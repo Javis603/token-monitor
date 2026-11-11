@@ -38,7 +38,7 @@
   // A local coercion rather than the injected optionalFiniteNumber: every host
   // that renders WorkBuddy totals must be able to sum them, including ones
   // that inject only the presentation API.
-  function spendNumber(value) {
+  /** @param {any} value @returns {any} */ function spendNumber(value) {
     if (value === null || value === undefined || value === '') return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
@@ -48,8 +48,8 @@
   // at least one account reports and stay partial while any account's figure
   // is incomplete. Rows from a device that predates spend tracking contribute
   // nothing rather than zeros.
-  function combinedWorkbuddyBalance(providers, remaining) {
-    const spend = {};
+  /** @param {any} providers @param {any} remaining @returns {any} */ function combinedWorkbuddyBalance(providers, remaining) {
+    /** @type {Record<string, any>} */ const spend = {};
     let tracked = false;
     for (const field of ['todaySpend', 'weekSpend', 'monthSpend', 'allTimeSpend']) {
       let sum = null;
@@ -68,7 +68,7 @@
       // window cannot reach its first day (monthSinceTracking) or when any
       // account reports no Spend at all — that row contributes nothing to the
       // sum, so a complete-looking total would be understated.
-      spend.monthSinceTracking = providers.some((provider) => provider?.balance?.monthSinceTracking === true
+      spend.monthSinceTracking = providers.some(/** @param {any} provider @returns {any} */ (provider) => provider?.balance?.monthSinceTracking === true
         || spendNumber(provider?.balance?.todaySpend) === null);
     }
     return { amount: remaining, currency: 'CREDITS', ...(tracked ? spend : {}) };
