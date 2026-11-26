@@ -3236,8 +3236,12 @@ function startCollector(options) {
         }
         // Entry attribution the anchored windows confirmed this tick joins the
         // saved anchor, so an unavailable read cannot erase it from the served
-        // broader periods; copying is fill-only, and revocations have already
-        // removed the value from the captured rows above.
+        // broader periods; copying is fill-only except for a confirmed `t3`
+        // entry, which upgrades a saved native-CLI label without requiring a
+        // link change. Revocations have already removed invalidated values
+        // from the captured rows above. A fill or upgrade counts as an anchor
+        // change, so a restart cannot lose the confirmed value.
+        let entriesFilled = false;
         for (const [capturedPeriod, anchorPeriod] of [
           [captured.windowsPeriods.today, anchor.today],
           [captured.windowsPeriods.month, anchor.month],
@@ -3245,8 +3249,10 @@ function startCollector(options) {
         ]) {
           for (const [key, capturedRow] of Object.entries(capturedPeriod?.sessions || {})) {
             const anchorRow = anchorPeriod?.sessions?.[key];
-            if (anchorRow && !anchorRow.sessionEntry && capturedRow.sessionEntry) {
+            if (anchorRow && capturedRow.sessionEntry && anchorRow.sessionEntry !== capturedRow.sessionEntry
+              && (!anchorRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
               anchorRow.sessionEntry = capturedRow.sessionEntry;
+              entriesFilled = true;
             }
           }
         }
@@ -3327,7 +3333,7 @@ function startCollector(options) {
           wslStatusAnchor = captured.wslStatus || null;
         }
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0;
+          || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled;
       }
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.
