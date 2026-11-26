@@ -168,15 +168,18 @@ test('both direct detail render paths hide the list filter immediately', () => {
     const start = app.indexOf(`function ${name}(`);
     const end = app.indexOf('  const head =', start);
     const hidden = new Set();
+    const entryHidden = new Set();
     const node = {classList:{add(name) {hidden.add(name);},remove(){}}};
     const subtotalClasses = new Set();
+    const entryNode = {classList:{add(name) {entryHidden.add(name);},remove(){}}};
     const sortClasses = new Set();
-<<<<<<< HEAD
-    const els = {sessionToolFilter:node, sessionEntryFilter:node, sessionSortToggle:{classList:{add(name){sortClasses.add(name);}}},
+    const els = {sessionToolFilter:node, sessionEntryFilter:entryNode,
       sessionToolSubtotal:{classList:{add(name){subtotalClasses.add(name);}}},
+      sessionSortToggle:{classList:{add(name){sortClasses.add(name);}}},
       breakdown:{classList:{add(){}}},sessionDetail:node,sessionDetailHead:node};
     Function('els', `${app.slice(start, end)}\n}; return ${name};`)(els)();
     assert.equal(hidden.has('hidden'), true, name);
+    assert.equal(entryHidden.has('hidden'), true, `${name}: entry filter`);
     assert.equal(sortClasses.has('hidden'), true, name);
     assert.equal(subtotalClasses.has('hidden'), true, name);
   }
@@ -199,15 +202,18 @@ test('hiding Sessions hides its toolbar after resolving the replacement view', (
   const state = {breakdown:'session',openSession:null};
   let hidden = false;
   let reasonixView;
+  let entryHidden = false;
   const render = Function('state', 'els', 'visibleStatsSurface', 'statsRenderScheduler', 'ensureBreakdownVisible',
     'loadReasonixSessionList', 'syncSessionSearchChrome',
     `${app.slice(start,end)}\n}; return renderAppContent;`)(state,
-    {sessionToolFilter:{classList:{add(name){hidden=name==='hidden';}}}, sessionEntryFilter:{classList:{add(){}}}},
-    ()=>'main', {request(){}}, ()=>{state.breakdown='tool';}, ()=>{reasonixView=state.breakdown;}, ()=>{}}
+    {sessionToolFilter:{classList:{add(name){hidden=name==='hidden';}}},
+      sessionEntryFilter:{classList:{add(name){entryHidden=name==='hidden';}}}},
+    ()=>'main', {request(){}}, ()=>{state.breakdown='tool';}, ()=>{reasonixView=state.breakdown;}, ()=>{});
   render();
   assert.equal(state.breakdown,'tool');
   assert.equal(reasonixView,'tool');
   assert.equal(hidden,true);
+  assert.equal(entryHidden,true);
 });
 
 test('a current synced TOTAL list cannot supply missing metrics even for the same device ID', () => {
