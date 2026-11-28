@@ -996,6 +996,29 @@
     });
   }
 
+  function sessionToolSubtotal(period, rows, client, incomplete) {
+    const tokens = Object.hasOwn(period.clients || {}, client) ? period.clients[client] : null;
+    const cost = Object.hasOwn(period.clientCosts || {}, client) ? period.clientCosts[client] : null;
+    const unpriced = Object.hasOwn(period.clientUnpricedTokens || {}, client)
+      ? period.clientUnpricedTokens[client] : null;
+    if (incomplete || (tokens !== null && cost !== null && unpriced !== null)) {
+      return { tokens, cost, unpriced };
+    }
+    let rowTokens = 0;
+    let rowCost = 0;
+    let rowUnpriced = 0;
+    for (const row of rows) {
+      const members = row.kind === 'summary' ? row.groupRows : [row];
+      for (const member of members) {
+        if (member.kind !== 'session' || member.client !== client) continue;
+        rowTokens += member.value;
+        rowCost += member.cost;
+        rowUnpriced += member.unpricedTokens || 0;
+      }
+    }
+    return { tokens: tokens ?? rowTokens, cost: cost ?? rowCost, unpriced: unpriced ?? rowUnpriced };
+  }
+
   function sessionBreakdownIncomplete(stats, periodName) {
     const omitted = stats?.sessionDetailsOmitted || {};
     if (periodName === 'today') return finiteNumber(omitted.today) > 0;
@@ -1037,6 +1060,7 @@
     sessionRowDetailAvailable,
     handleBreakdownRowKeydown,
     sessionBreakdownIncomplete,
+    sessionToolSubtotal,
     sessionCacheHitPercent,
     cacheHitLabel,
     sessionIdLabel,
