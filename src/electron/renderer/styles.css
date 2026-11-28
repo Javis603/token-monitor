@@ -5726,10 +5726,6 @@ html.is-windows .settings-panel select option {
   color: var(--readable-muted);
   font-size: 0.75rem;
 }
-.shell:not(.session-mode) .session-tool-subtotal,
-.session-tool-subtotal:has(+ .breakdown.hidden) {
-  display: none;
-}
 .session-tool-subtotal-metrics {
   display: flex;
   align-items: baseline;
