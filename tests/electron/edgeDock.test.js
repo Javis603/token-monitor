@@ -2732,7 +2732,7 @@ test('derived periods read History totals and stay unknown until they arrive', (
   const { PERIOD_TAB_OPTIONS } = require('../../src/electron/renderer/fixedPeriodRanges');
   const { MESSAGES } = require('../../src/electron/renderer/i18n');
   assert.deepEqual([...USAGE_PERIODS].sort(), [...PERIOD_TAB_OPTIONS].sort());
-  assert.deepEqual(DERIVED_PERIODS, ['yesterday', 'week', 'last7', 'last30']);
+  assert.deepEqual(DERIVED_PERIODS, ['yesterday', 'week', 'last7', 'last30', 'cycle']);
   for (const [locale, messages] of Object.entries(MESSAGES)) {
     assert.ok(messages['edgeDock.period.yesterday']?.trim(), `${locale} missing edgeDock.period.yesterday`);
     assert.ok(messages['edgeDock.periodShort.yesterday']?.trim(), `${locale} missing edgeDock.periodShort.yesterday`);

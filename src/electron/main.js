@@ -5949,7 +5949,9 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
   const native = {};
   if (mode === 'local') {
     for (const selection of selections) {
-      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, {
+        todayKey, locale, cycleStartDay: settings?.billingCycleStartDay
+      });
       if (snapshot) native[selection] = snapshot.period;
     }
   }
@@ -5968,7 +5970,7 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
 
   const devices = source.devices || [];
   const scope = JSON.stringify([
-    generation, mode, missing, todayKey, locale, historyEnabled,
+    generation, mode, missing, todayKey, locale, historyEnabled, settings?.billingCycleStartDay,
     settings?.clients, settings?.modelAliases, settings?.modelAliasGrouping,
     devices.map(device => [device.deviceId, device.trackedClients,
       device.periodWindows?.timeZone, fixedPeriodRangesApi.deviceDayState(device)?.currentKey])
@@ -5999,7 +6001,10 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
       const retry = await Promise.all(selectionsToRead.map(async selection => {
         let snapshot;
         let retrySelection = false;
-        if (useSyncedRanges) {
+        // Synced ranges are read from each device's own fixed-range names, which
+        // have no billing cycle: its start day is a local setting. History already
+        // joins the devices' histories, so the cycle total comes from there.
+        if (useSyncedRanges && selection !== 'cycle') {
           try {
             snapshot = await resolveSyncedPeriodForStats(source, generation, selection, {
               loadHistory, onRangeReadMiss: () => { retrySelection = true; }
@@ -6021,6 +6026,7 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
               historyAvailable: history.fixedPeriods?.historyTransportAvailable === true,
               todayKey,
               locale,
+              cycleStartDay: settings?.billingCycleStartDay,
               ...(mode === 'sync' ? { weekStartsOn: SYNC_WEEK_STARTS_ON } : {})
             });
           }
