@@ -327,6 +327,180 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   assert.equal(updates.at(-1).history.summary.totalTokens, 210);
 });
 
+test('Today History keeps archive-only models while matching live models grow or shrink', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'archived-today-history-'));
+  const initial = new Date(2026, 7, 11, 8).getTime();
+  const todayKey = localTodayKey(new Date(initial));
+  const archiveOptions = { path: path.join(homeDir, 'history.json') };
+  const graphRow = (modelId, tokens, cost) => ({ client: 'claude', modelId, tokens: { input: tokens }, cost, messages: 1 });
+  require('../../src/shared/dailyHistoryArchive').retainDailyHistory({
+    contributions: [{ date: todayKey, clients: [graphRow('archived', 80, 2)] }]
+  }, { ...archiveOptions, todayKey, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  let now = initial;
+  let entries = [{ client: 'claude', model: 'opus', input: 100, cost: 1 }];
+  let graphCalls = 0;
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2026-01-01', homeDir,
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: archiveOptions,
+    runTokscale: async () => ({ entries }),
+    runGraph: async () => {
+      graphCalls += 1;
+      return { contributions: [{ date: todayKey, clients: [graphRow('opus', 100, 1)] }] };
+    },
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  const assertHistory = (tokens, cost, archivedTokens) => {
+    const history = updates.at(-1).history;
+    for (const row of [history.daily[0], history.monthly[0]]) {
+      assert.equal(row.tokens, tokens);
+      assert.equal(row.cost, cost);
+      assert.equal(row.perClient.claude.tokens, tokens);
+      assert.equal(row.perModel.archived.tokens, archivedTokens);
+    }
+    assert.equal(history.summary.totalTokens, tokens);
+    assert.equal(history.summary.totalCost, cost);
+    assert.equal(history.summary.messages, 2);
+    assert.equal(graphCalls, 1);
+  };
+  assertHistory(180, 3, 80);
+
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(180, 3, 80);
+
+  entries = [{ ...entries[0], input: 220, cost: 4 }];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(300, 6, 80);
+
+  entries = [{ ...entries[0], input: 120, cost: 3 }];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(200, 5, 80);
+
+  entries = [...entries, { ...entries[0], model: 'archived', input: 85, cost: 2 }];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(205, 5, 85);
+
+  entries = [{ client: 'claude', input: 180, cost: 3 }];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history.summary.totalTokens, 180, 'do not add archive rows to unattributed live usage');
+  assert.equal(graphCalls, 1);
+});
+
+for (const [archivedClient, archivedModel, liveClient, liveModel, tokens, liveCost = 2] of [
+  ['claude', 'unknown', 'claude', 'opus', 80],
+  ['unknown', 'opus', 'claude', 'opus', 80],
+  ['pi', 'opus', 'omp', 'opus', 80],
+  ['claude', 'opus', 'claude', 'unknown', 0],
+  ['claude', 'opus', 'unknown', 'opus', 0],
+  ['claude', 'opus', 'claude', 'unknown', 0, 5e-10],
+  ['claude', 'opus', 'unknown', 'opus', 0, 5e-10]
+]) {
+  test(`Today History avoids overlap between archived ${archivedClient}/${archivedModel} and live ${liveClient}/${liveModel} at $${liveCost}`, async (t) => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlapping-today-history-'));
+    let now = new Date(2026, 7, 11, 8).getTime();
+    const date = localTodayKey(new Date(now));
+    const archivePath = path.join(homeDir, 'history.json');
+    fs.writeFileSync(archivePath, JSON.stringify({ version: 1, days: { [date]: {
+      date, observations: [{ client: archivedClient, modelId: archivedModel, tokens, cost: 2 }]
+    } } }));
+    let graphCalls = 0;
+    const updates = [];
+    const runtime = startCollector({
+      clients: archivedClient === 'pi' ? 'pi,omp' : 'claude',
+      allTimeSince: '2026-01-01', homeDir,
+      now: () => now, intervalMs: 60 * 60 * 1000,
+      watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+      dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
+      runTokscale: async () => ({ entries: [{ client: liveClient, model: liveModel, input: tokens, cost: liveCost }] }),
+      runGraph: async () => {
+        graphCalls += 1;
+        const clients = [{ client: liveClient, modelId: 'opus', tokens: { input: 80 }, cost: 2 }];
+        return { contributions: archivedClient === 'claude' || archivedClient === 'unknown' ? [] : [{ date, clients }] };
+      },
+      onUpdate: summary => updates.push(summary)
+    });
+    t.after(async () => {
+      runtime.stop();
+      await runtime.whenIdle();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    });
+    await waitForCondition(() => updates.length > 0);
+    assert.equal(updates.at(-1).history.summary.totalTokens, tokens);
+    now += 15 * 60_000;
+    await runtime.tick('interval', { todayOnly: true });
+    assert.equal(updates.at(-1).history.summary.totalTokens, tokens);
+    assert.equal(updates.at(-1).history.summary.totalCost, liveCost);
+    assert.equal(graphCalls, 1);
+  });
+}
+
+test('a failed Dots ledger read preserves published History and retries at the next interval', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-history-retry-'));
+  const state = createDeviceState();
+  const initial = new Date(2026, 5, 8, 12).getTime();
+  let now = initial;
+  let ledgerFailed = false;
+  let dotsTokens = 30;
+  let graphCalls = 0;
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude,codex', allTimeSince: '2026-01-01', homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: homeDir, CODEX_HOME: path.join(homeDir, '.codex') },
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: true,
+    codexLocalUsageStore: { rows() {
+      if (ledgerFailed) throw new Error('ledger temporarily unavailable');
+      return [{
+        threadId: 'dots-history-retry', model: 'unknown', observedAt: new Date(2026, 5, 7, 12).toISOString(),
+        usage: { input: dotsTokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: dotsTokens }
+      }];
+    } },
+    runTokscale: async () => usageSnapshot(100),
+    runGraph: async () => {
+      graphCalls += 1;
+      return { contributions: [{ ...SAMPLE_GRAPH.contributions[0], date: '2026-06-08' }] };
+    },
+    onUpdate(summary) { updates.push(state.updateUsage(summary)); }
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  const initialHistory = updates.at(-1).history;
+  assert.equal(initialHistory.daily.find(day => day.date === '2026-06-07').perClient.codex.tokens, 30);
+
+  now += 60_000;
+  ledgerFailed = true;
+  await runtime.tick('manual', { forceHistory: true });
+  assert.deepEqual(updates.at(-1).history, initialHistory);
+  assert.equal(runtime.getDiagnostics().lastHistoryFailureCode, 'codex-local-usage-read-failed');
+  assert.equal(graphCalls, 1);
+
+  ledgerFailed = false;
+  dotsTokens = 45;
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history.daily.find(day => day.date === '2026-06-07').perClient.codex.tokens, 45);
+  assert.equal(runtime.getDiagnostics().lastHistoryFailureCode, null);
+  assert.equal(graphCalls, 2);
+});
+
 test('Today refresh keeps the same active-time semantics as reconciled Dots History', async (t) => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-history-cadence-'));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));

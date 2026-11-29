@@ -12,6 +12,7 @@ const { abortReason, throwIfAborted } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
+const { splitClientIdFor } = require('./clientIdentitySplits');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
 const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
@@ -33,6 +34,7 @@ const {
   mergeNormalizedPeriods,
   mergePeriods,
   normalizeClientName,
+  normalizeModelNameForClient,
   normalizePeriod,
   UNATTRIBUTED_USAGE_CLIENT
 } = require('./usage');
@@ -1117,7 +1119,7 @@ function archivedHistory({ timeZone, todayKey, capDays = HISTORY_CAP_DAYS, ...ar
 // Replacing this bucket also handles retries and corrections that lower usage.
 // The period has no graph session spans, so retain the last reconciled timing
 // and message fields until the next graph.
-function historyWithToday(baseline, period, todayKey, capDays) {
+function historyWithToday(baseline, period, todayKey, capDays, localToday) {
   const previous = baseline.contributions.find(day => day.date === todayKey);
   const breakdown = (tokens, costs, unpriced, reads, writes, outputs, unclassified, prior) =>
     Object.fromEntries([...new Set([
@@ -1133,7 +1135,7 @@ function historyWithToday(baseline, period, todayKey, capDays) {
       outputTokens: outputs?.[key] || 0,
       unclassifiedTokens: unclassified?.[key] || 0
     }]));
-  const today = {
+  let today = {
     date: todayKey,
     tokens: period.totalTokens,
     cost: period.costUsd,
@@ -1152,6 +1154,41 @@ function historyWithToday(baseline, period, todayKey, capDays) {
       period.modelCacheReads, period.modelCacheWrites, period.modelOutputs,
       period.modelUnclassifiedTokens, previous?.perModel)
   };
+  if (baseline.archivedToday) {
+    // Preserve missing archive buckets without guessing whether unattributed
+    // live usage already covers them.
+    const sum = (values = {}) => Object.values(values).reduce((total, value) => total + value, 0);
+    const hasUnattributedUsage = period.totalTokens > sum(period.clients)
+      || period.costUsd > sum(period.clientCosts) + 1e-9;
+    const hasUsage = (client) => (period.clients[client] || 0) > (localToday?.clients[client] || 0)
+      || (period.clientCosts[client] || 0) > (localToday?.clientCosts[client] || 0);
+    const hasModelUsage = (client, model) =>
+      (period.clientModels[client]?.[model] || 0) > (localToday?.clientModels[client]?.[model] || 0)
+      || (period.clientModelCosts[client]?.[model] || 0) > (localToday?.clientModelCosts[client]?.[model] || 0);
+    const hasUnknownClient = hasUsage('unknown') || hasUsage(UNATTRIBUTED_USAGE_CLIENT);
+    const clients = baseline.archivedToday.clients.filter(row => {
+      const client = normalizeClientName(row.client);
+      const model = normalizeModelNameForClient(row.modelId, client);
+      if (hasUnattributedUsage || hasUnknownClient) return false;
+      if (client === 'unknown' || client === UNATTRIBUTED_USAGE_CLIENT) {
+        return !Object.keys(period.clients).some(hasUsage) && !Object.keys(period.clientCosts).some(hasUsage);
+      }
+      const split = baseline.archivedToday.preSplitClientIdentities && splitClientIdFor(client);
+      return (split ? [client, split] : [client]).every(id => {
+        if (model === 'unknown') return !hasUsage(id);
+        const tokens = period.clientModels[id] || {};
+        const costs = period.clientModelCosts[id] || {};
+        // The ledger is already in Today but never goes into the daily archive.
+        return !hasModelUsage(id, model) && !hasModelUsage(id, 'unknown')
+          && (period.clients[id] || 0) <= sum(tokens)
+          && (period.clientCosts[id] || 0) <= sum(costs) + 1e-9;
+      });
+    }).map(row => ({ ...row, messages: 0 }));
+    if (clients.length) {
+      const retained = parseGraphResult({ contributions: [{ date: todayKey, clients }] });
+      today = mergeDailyMaps([{ daily: [today] }, { daily: retained.contributions }])[0];
+    }
+  }
   const contributions = baseline.contributions.filter(day => day.date !== todayKey);
   if (previous || today.tokens > 0 || today.cost > 0) contributions.push(today);
   return normalizeHistory({ contributions, timeMetrics: baseline.timeMetrics }, { todayKey, capDays });
@@ -1176,6 +1213,11 @@ async function collectHistoryOnce(options) {
   };
   const clients = normalizeClientsCsv(options.clients);
   if (options.historyEnabled === false) return null;
+  if (options.codexLocalHistoryReadFailed) {
+    failureCode = 'codex-local-usage-read-failed';
+    reportStatus(false);
+    return null;
+  }
   if (options.cursorGraphFailed) {
     failureCode = 'history-graph-failed';
     reportStatus(false);
@@ -1219,7 +1261,7 @@ async function collectHistoryOnce(options) {
   }
   // Keep the supplemental ledger out of generic history retention too: a
   // retained maximum would survive when a native rollout replaces this thread.
-  const withLocalHistory = (history, graph) => {
+  const withLocalHistory = (history, graph, archivedToday) => {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
@@ -1233,7 +1275,8 @@ async function collectHistoryOnce(options) {
           ? mergeDailyMaps([graph, localGraph].map(item => ({ daily: item.contributions })))
           : graph.contributions,
         timeMetrics: result.summary.timeMetrics,
-        includesCodexLocal: Boolean(localGraph?.contributions.length)
+        includesCodexLocal: Boolean(localGraph?.contributions.length),
+        archivedToday
       });
     }
     return result;
@@ -1255,7 +1298,7 @@ async function collectHistoryOnce(options) {
       if (failureCode) history.summary.activeDaysComplete = false;
       const result = history.daily.length || history.monthly.length ? history : null;
       reportStatus(failureCode === null);
-      return withLocalHistory(result, parsed);
+      return withLocalHistory(result, parsed, retainedGraph.contributions.find(day => day.date === todayKey));
     } catch (error) {
       failureCode = failureCode || 'daily-history-archive-failed';
       if (liveHistory) liveHistory.summary.activeDaysComplete = false;
@@ -1892,6 +1935,7 @@ async function collectUsageOnce(options) {
   // This contribution is durable but has no rollout file. Keep it outside
   // windowsPeriods/todayPartitions so exact native watch deltas stay native.
   let codexLocalView = null;
+  let codexLocalHistoryReadFailed = false;
   if (trackedClientSet.has('codex') && options.codexLocalUsageEnabled !== false
     && options.codexDotsVisible !== false) {
     try {
@@ -1912,6 +1956,7 @@ async function collectUsageOnce(options) {
       options.onCodexLocalUsageComputed?.(codexLocalView);
     } catch (_error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
+      codexLocalHistoryReadFailed = !codexLocalView;
       try {
         options.onDiagnosticEvent?.({ subsystem: 'collector', code: 'codex-local-usage-read-failed' });
       } catch (_) {
@@ -2053,6 +2098,7 @@ async function collectUsageOnce(options) {
       // cross-client History until the initial offline snapshot is ready.
       cursorGraphFailed: cursorSnapshot?.revision === 0 || cursorSnapshot?.graphFailed,
       codexLocalGraph: codexLocalView?.graph || null,
+      codexLocalHistoryReadFailed,
       historyEnabled: options.historyEnabled,
       commandTimeoutMs: options.historyTimeoutMs,
       capDays: options.historyCapDays,
@@ -3079,7 +3125,7 @@ function startCollector(options) {
       // A visibility change queues a fresh projection, but must neither stop
       // the observer nor publish an in-flight result under the old selection.
       if (visibilityRevision !== codexVisibilityRevision) return false;
-      if (includeHistory && !summary.history
+      if (includeHistory && !summary.history && lastHistoryFailureCode !== 'codex-local-usage-read-failed'
         && (!codexDotsVisible || visibilityRevision !== publishedCodexVisibilityRevision)) {
         // An empty successful graph normally omits history so DeviceState can
         // keep its last snapshot. A visibility change must replace that old
@@ -3217,7 +3263,7 @@ function startCollector(options) {
         && (!baseline.includesCodexLocal || tickLocalView)
         && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, false, historyEnabled);
       const projectHistory = refreshTodayHistory
-        ? (visible) => historyWithToday(baseline, visible.today, todayKey, options.historyCapDays)
+        ? (visible) => historyWithToday(baseline, visible.today, todayKey, options.historyCapDays, tickLocalView?.today)
         : null;
       if (projectHistory) summary.history = projectHistory(summary);
       // A publication failure must leave reconciliation due at the normal
