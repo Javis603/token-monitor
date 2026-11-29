@@ -148,15 +148,87 @@ test('a pending local scan shows loading copy for missing range details', () => 
   const source = read('app.js');
   const state = { stats: { nativeRangesPending: true } };
   const context = { state, t: (key) => key };
-  vm.runInNewContext(source.slice(source.indexOf('function fixedPeriodMessage('),
+  vm.runInNewContext(source.slice(source.indexOf('function fixedPeriodMessageKey('),
     source.indexOf('function hidePeriodContentForMessage(')), context);
   const ready = { status: 'ready' };
-  assert.equal(context.fixedPeriodMessage(ready, 'session'), 'periodRange.sessionLoading');
-  assert.equal(context.fixedPeriodMessage(ready, 'project'), 'periodRange.projectLoading');
-  assert.equal(context.fixedPeriodMessage({ status: 'loading' }), 'periodRange.loading');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'session'), 'periodRange.sessionLoading');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'project'), 'periodRange.projectLoading');
+  assert.equal(context.fixedPeriodMessageKey({ status: 'loading' }), 'periodRange.loading');
   state.stats = {};
-  assert.equal(context.fixedPeriodMessage(ready, 'session'), 'periodRange.sessionUnavailable');
-  assert.equal(context.fixedPeriodMessage(ready, 'project'), 'periodRange.projectUnavailable');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'session'), 'periodRange.sessionUnavailable');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'project'), 'periodRange.projectUnavailable');
+});
+
+// Runs the real renderAppContent with every other renderer name stubbed, and
+// reports which view it drew and whether it gave the page over to a message.
+function renderHeldRange({ breakdown, messageKey, openSession = null }) {
+  const source = read('app.js');
+  const constants = ['PERIOD_LOADING_KEYS', 'PERIOD_INDEPENDENT_VIEWS'].map((name) => {
+    const start = source.indexOf(`const ${name} = `);
+    return source.slice(start, source.indexOf(';\n', start) + 2);
+  }).join('');
+  const start = source.indexOf('function renderAppContent(');
+  const body = source.slice(start, source.indexOf('\nfunction setStatus(', start));
+  const calls = [];
+  const stub = new Proxy(function () {}, { get: () => stub, apply: () => undefined });
+  const element = () => {
+    const classes = new Set(['hidden']);
+    return { classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name),
+      toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) } };
+  };
+  const els = new Proxy({}, { get: (target, key) => (target[key] ||= element()) });
+  const state = { breakdown, openSession, period: 'week', stats: { periods: {} }, settings: {} };
+  const record = (name) => (...args) => { calls.push([name, ...args]); };
+  const overrides = {
+    state, els, t: (key) => `t:${key}`,
+    visibleStatsSurface: () => 'main',
+    periodContentAvailability: () => ({ fixedUnavailable: true, detailUnavailable: breakdown === 'session' }),
+    fixedPeriodMessageKey: () => messageKey,
+    fixedPeriodRangesApi: { isDerived: () => true },
+    hidePeriodContentForMessage: record('message'),
+    renderPeriodLoadingRows: record('loadingRows'),
+    renderRows: record('rows'),
+    renderHome: record('home'),
+    renderLimits: record('limits'),
+    renderTrends: record('trends'),
+    renderServiceStatus: record('status')
+  };
+  const scope = new Proxy(overrides, {
+    has: (target, key) => typeof key === 'string' && !(key in globalThis),
+    get: (target, key) => (key === Symbol.unscopables ? undefined : key in target ? target[key] : stub)
+  });
+  Function('scope', `with (scope) { ${constants}${body}\nrenderAppContent(); }`)(scope);
+  return { calls, state, els };
+}
+
+test('a range still loading keeps the page shape instead of a lone message', () => {
+  for (const [breakdown, view] of [['session', 'loadingRows'], ['tool', 'loadingRows'], ['home', 'home'], ['trends', 'trends']]) {
+    const { calls, state, els } = renderHeldRange({ breakdown, messageKey: 'periodRange.loading' });
+    assert.deepEqual(calls.map(([name]) => name), [view], breakdown);
+    if (view === 'loadingRows') assert.equal(calls[0][1], 't:periodRange.loading');
+    assert.equal(state.periodLoadingReason, 't:periodRange.loading');
+    assert.equal(els.fixedPeriodMessage.classList.contains('hidden'), true);
+    assert.equal(els.totalTokens.textContent, '—');
+  }
+});
+
+test('Limits and Status do not wait for the selected range', () => {
+  for (const view of ['limits', 'status']) {
+    const { calls, state } = renderHeldRange({ breakdown: view, messageKey: 'periodRange.loading' });
+    assert.deepEqual(calls.map(([name]) => name), [view]);
+    assert.equal(state.periodLoadingReason, '');
+  }
+});
+
+test('a settled unavailable range and an open session detail keep the message', () => {
+  for (const options of [
+    { breakdown: 'session', messageKey: 'periodRange.sessionUnavailable' },
+    { breakdown: 'trends', messageKey: 'periodRange.historyDisabled' },
+    { breakdown: 'session', messageKey: 'periodRange.sessionLoading', openSession: { kind: 'session' } }
+  ]) {
+    const { calls } = renderHeldRange(options);
+    assert.deepEqual(calls, [['message', `t:${options.messageKey}`]], options.messageKey);
+  }
 });
 
 test('refresh renders native Devices before the pending History read completes', async () => {

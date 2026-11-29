@@ -8709,6 +8709,11 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .detail-note { color: var(--muted, #8a8a90); padding: 16px 4px; text-align: center; }
 .detail-exchange { border-bottom: 1px dashed rgba(255,255,255,0.08); padding: 6px 0; }
 .detail-exchange .bar { height: 3px; margin-left: 20px; width: auto; }
+.detail-ghost-list { margin-top: 6px; }
+.detail-exchange.is-ghost .detail-ex-label { gap: 6px; padding-block: 2px; }
+.detail-exchange.is-ghost .detail-ex-metrics { align-items: flex-end; gap: 6px; padding-block: 2px; }
+.detail-exchange.is-ghost .detail-chev { opacity: 0.35; }
+.detail-exchange.is-ghost .bar { background: rgba(var(--line-rgb), 0.06); box-shadow: none; }
 .detail-ex-head { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
 .detail-chev { align-self: flex-start; width: 12px; height: 12px; flex: 0 0 12px; margin-top: 2px; background: var(--muted, #8a8a90); -webkit-mask: url("icons/actions/chevron-down.svg") center / contain no-repeat; mask: url("icons/actions/chevron-down.svg") center / contain no-repeat; transform: rotate(-90deg); transition: transform 140ms ease; }
 .detail-exchange.expanded .detail-chev { transform: none; }
