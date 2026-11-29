@@ -21,7 +21,9 @@ const {
   deriveClientOverall
 } = require('./clientHealth');
 const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
-const { createTokscaleCapabilityResolver, filterSupportedClients, parseSupportedClients } = require('./tokscaleCapabilities');
+const {
+  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
+} = require('./tokscaleCapabilities');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
@@ -443,8 +445,15 @@ async function forkOnlyClientsAccepted(command, options = {}, clients = FORK_ONL
   }
 }
 
-async function probeTokscaleCapabilities(command, options = {}) {
-  const supported = await spawnTokscaleHelp(command, options);
+async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
+  let supported;
+  try {
+    supported = await spawnTokscaleHelp(command, options);
+  } catch (error) {
+    if (error.code === 'termination-unconfirmed') throw error;
+    supported = parseRejectedClientCapabilities(rejectedScanStderr);
+    if (!supported) throw error;
+  }
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
@@ -540,78 +549,21 @@ function waitForSharedCapabilityProbe(probe, signal) {
   });
 }
 
-// Reactive, not proactive: a binary that recognizes every requested client
-// never pays for a capability probe. Only once tokscale has actually
-// rejected the CSV (exit 2) do we spend one `--help` probe (plus one empty
-// fork-only scan, see forkOnlyClientsAccepted) to learn what the resolved
-// binary really supports, then retry with just those ids. A probe
-// success is cached per binary identity so a later tick on the same binary
-// filters proactively instead of failing first; a probe failure is cached
-// too (and warned once) so we don't re-probe on every subsequent failure —
-// the original tokscale error surfaces instead, same as before this filter
-// existed.
-
-// A probe that cannot answer must not end the scan. `--help` parsing is the
-// only way to learn the *whole* supported set, but the rejection itself already
-// names the one id clap refused, and that single fact is enough to make
-// progress: drop it and ask again. Each round removes one id, so the loop is
-// bounded by the requested set and always terminates.
-//
-// This is not a guess. The alternative — rethrowing because the capability list
-// is unknown — turns one unusable client into a total collection outage: a
-// saved client list that predates a tokscale release which dropped an id made
-// every tick exit 2, and the dashboard silently froze at the last good value
-// while the app looked healthy. A probe that times out under load (the probe
-// spawns the binary, and `--help` is not free on a machine with large stores)
-// is exactly when this path matters most.
-function rejectedClientId(error) {
-  const match = String(error?.tokscaleStderr || '').match(/invalid value '([^']*)' for '--client/i);
-  return match ? match[1].trim() : '';
-}
-
-function withoutClient(clientFilter, clientId) {
-  return String(clientFilter)
-    .split(',')
-    .map((id) => id.trim())
-    .filter((id) => id && id !== clientId)
-    .join(',');
-}
-
-// The retry has to chain its own rejections: the call site hands us a bare
-// `retry`, and only the first scan carries the catch that leads back here. So a
-// second rejected id would otherwise escape as a failure instead of removing
-// one more id. Depth is bounded twice over — every round strictly shrinks the
-// requested set, and the cap stops a pathological binary from spawning forever.
-const MAX_REJECTED_CLIENT_RETRIES = 8;
-
-function retryWithoutRejectedClient(error, requested, emptyResult, retry, depth = 0) {
-  const rejected = rejectedClientId(error);
-  if (!rejected) return Promise.reject(error);
-  const remaining = withoutClient(requested, rejected);
-  // The named id was not ours to drop (a stale rejection, or the binary
-  // complaining about something else entirely): surface the error rather than
-  // retrying the identical request forever.
-  if (remaining === requested) return Promise.reject(error);
-  if (!remaining) return emptyResult;
-  if (depth >= MAX_REJECTED_CLIENT_RETRIES) return Promise.reject(error);
-  return Promise.resolve(retry(remaining)).catch((next) => (
-    retryWithoutRejectedClient(next, remaining, emptyResult, retry, depth + 1)
-  ));
-}
-
+// Discover capabilities only after a client rejection. The client's enum
+// values can come from help or the rejection itself. Both sources need the
+// same empty-home checks for fork-only ids before filtering the scan.
 function retryWithKnownCapabilities(error, requested, command, emptyResult, retry, signal, options = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (!isUnknownTokscaleClientError(error)) return Promise.reject(error);
-  // The resolver caches failed probes as well as successful ones. Do not bind
-  // this process-wide capability lookup to one collector's lifetime: aborting a
-  // superseded collector must not poison the cache for every later runtime.
+  // Do not bind this process-wide lookup to one collector's lifetime. A
+  // superseded collector can give up its wait without aborting the probe.
   const sharedProbe = tokscaleCapabilityResolver.probe(
     command.identity,
-    () => probeTokscaleCapabilities(command, options)
+    () => probeTokscaleCapabilities(command, options, error.tokscaleStderr)
   );
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
-    if (!supported) return retryWithoutRejectedClient(error, requested, emptyResult, retry);
+    if (!supported) return Promise.reject(error);
     const filtered = filterSupportedClients(requested, supported);
     if (filtered === requested) return Promise.reject(error);
     if (!filtered) return emptyResult;

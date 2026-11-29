@@ -211,58 +211,71 @@ test('a probe that itself fails surfaces the original tokscale error, not a sile
   }
 });
 
-test('a probe that cannot answer still scans, by dropping the client clap named', async () => {
+test('an unparseable help probe preserves fork clients when the scan misidentifies one', async (t) => {
   const childProcess = require('node:child_process');
-  const originalSpawn = childProcess.spawn;
+  const date = '2026-06-07';
   const scans = [];
+  const entries = [
+    { client: 'claude', modelId: 'opus', input: 10 },
+    { client: 'qodercn', modelId: 'qoder', input: 100 }
+  ];
   let helpProbes = 0;
+  let forkProbes = 0;
 
-  // Two ids the vendored binary does not know: one from a fork build
-  // (`liveagent`) and one a later tokscale release dropped (`qodercn`). The
-  // probe answers with something that is not a --help payload, which is what a
-  // changed layout, a binary from another generation, or a probe that timed out
-  // under load all look like from here. The scans then reject one id at a time,
-  // exactly as clap does.
-  const rejected = ['liveagent', 'qodercn'];
-  childProcess.spawn = (_bin, args) => {
+  t.mock.method(childProcess, 'spawn', withoutWindowedScan((_bin, args) => {
     if (args.includes('--help')) {
       helpProbes += 1;
       return jsonChild({ not: 'a help payload' });
     }
-    const csv = String(args[args.indexOf('--client') + 1] || '');
-    if (!isForkOnlyProbe(args)) scans.push(csv);
-    const offender = rejected.find((id) => csv.split(',').includes(id));
-    if (offender) return exitChild(2, `error: invalid value '${offender}' for '--client <CLIENTS>'`);
-    return jsonChild({ entries: [] });
-  };
+    if (isForkOnlyProbe(args)) {
+      forkProbes += 1;
+      return jsonChild({ entries: [] });
+    }
+    const csv = args[args.indexOf('--client') + 1];
+    scans.push(csv);
+    const requested = csv.split(',');
+    if (requested.includes('dsh')) {
+      // The fork's second parse reports its own id when it appears before the
+      // unsupported upstream id. Its enum values omit the fork-only ids.
+      const named = requested.includes('qodercn') ? 'qodercn' : 'dsh';
+      return exitChild(2, `error: invalid value '${named}' for '--client <CLIENTS>'\n  [possible values: claude, codex]`);
+    }
+    const accepted = entries.filter(({ client }) => requested.includes(client));
+    if (args[0] === 'graph') {
+      const clients = accepted.map(({ client, modelId, input }) => ({
+        client, modelId, tokens: { input }
+      }));
+      return jsonChild({ contributions: [{ date, clients }] });
+    }
+    return jsonChild({ entries: accepted });
+  }));
+  t.after(() => { delete require.cache[collectorPath]; });
 
-  try {
-    const { collectUsageOnce } = freshCollector();
-    // The whole point: this resolves. Before the fallback, one unusable id plus
-    // an unanswerable probe rejected every tick and the dashboard froze at the
-    // last good value while the app looked healthy.
-    await collectUsageOnce({
-      clients: 'claude,liveagent,qodercn,codex',
-      allTimeSince: '2024-01-01',
-      commandTimeoutMs: 1000,
-      deviceId: 'test-device',
-      agentVersion: 'test',
-      limitsEnabled: false
-    });
-    assert.equal(helpProbes, 1, 'the unanswerable probe is attempted once, then cached');
-    assert.equal(scans[0], 'claude,liveagent,qodercn,codex', 'the first scan asks for everything requested');
-    assert.deepEqual(
-      rejected.filter((id) => scans.at(-1).split(',').includes(id)),
-      [],
-      'the scan that succeeded asked only for clients the binary accepts'
-    );
-    // Each round drops exactly one id, so the tail of the sequence is the
-    // requested list with the rejected ids removed and nothing else touched.
-    assert.equal(scans.at(-1), 'claude,codex');
-  } finally {
-    childProcess.spawn = originalSpawn;
-    delete require.cache[collectorPath];
-  }
+  const { collectUsageOnce, collectHistoryOnce } = freshCollector();
+  const options = {
+    clients: 'claude,qodercn,dsh',
+    todayKey: date,
+    allTimeSince: '2024-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'test-device',
+    agentVersion: 'test',
+    limitsEnabled: false
+  };
+  const usage = await collectUsageOnce(options);
+  const history = await collectHistoryOnce(options);
+  assert.deepEqual(
+    [usage.today.totalTokens, usage.month.totalTokens, usage.allTime.totalTokens, history?.summary.totalTokens],
+    [110, 110, 110, 110]
+  );
+  assert.equal(helpProbes, 1);
+  assert.equal(forkProbes, 1);
+  assert.deepEqual(scans, [
+    'claude,qodercn,dsh',
+    'claude,qodercn',
+    'claude,qodercn',
+    'claude,qodercn',
+    'claude,qodercn'
+  ]);
 });
 
 test('a timed-out capability probe waits through forced termination until close', async () => {
