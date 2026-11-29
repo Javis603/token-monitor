@@ -30,13 +30,29 @@ function cliDeps(respond) {
       child.kill = () => {};
       queueMicrotask(() => {
         try { callback(null, JSON.stringify(respond(args))); }
-        catch (error) { callback(error, ''); }
+        catch (error) { callback(error, '', error.stderr || ''); }
       });
       return child;
     },
     fetch() { throw new Error('Unexpected cookie request'); }
   };
 }
+
+test('Alibaba reports the Bailian crash and still uses a configured Cookie', async () => {
+  const crash = Object.assign(new Error('CLI exit'), {
+    code: 0xc0000409, stderr: 'Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)'
+  });
+  const deps = cliDeps(() => { throw crash; });
+  const [unavailable] = await fetchAlibabaLimits({}, deps);
+  assert.equal(unavailable.status, 'unavailable');
+  assert.equal(unavailable.actionRequired, 'bailianCliCrashed');
+  assert.equal(deps.calls[0].options.env.DO_NOT_TRACK, '1');
+  webFallback(deps);
+  const [fallback] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, deps);
+  assert.equal(fallback.status, 'ok');
+  assert.equal(fallback.source, 'web');
+  assert.equal(fallback.actionRequired, undefined);
+});
 
 test('Alibaba Personal CLI works without a cookie and reads monthly usage in the selected region', async () => {
   for (const variant of ['cn-personal', 'intl-personal']) {

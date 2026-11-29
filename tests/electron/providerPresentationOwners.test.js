@@ -30,10 +30,13 @@ for (const page of ['index.html', 'edgeDock/index.html']) {
       { provider: 'cline', source: 'oauth', status: 'unauthorized' },
       { provider: 'minimax', source: 'oauth', status: 'notConfigured' },
       { provider: 'workbuddy', actionRequired: 'appSessionEncrypted', status: 'unavailable' },
+      { provider: 'alibaba', actionRequired: 'bailianCliCrashed', status: 'unavailable' },
       { provider: 'antigravity', actionRequired: 'accountVerification', status: 'unauthorized' }
     ]) {
       assert.deepEqual(JSON.parse(JSON.stringify(browser.limitProviderStatusLabel(row))), presentation.limitProviderStatusLabel(row));
     }
+    assert.equal(browser.limitProviderStatusLabel({ provider: 'alibaba', actionRequired: 'bailianCliCrashed', status: 'unavailable' }).key,
+      'settings.limits.status.bailianCliCrashed');
     assert.equal(browser.limitProviderPlanDisplayLabel('zed', 'Zed Pro'), 'Pro');
     assert.equal(browser.limitProviderPlanDisplayLabel('zai', 'GLM Coding Max'), 'Max');
     assert.equal(browser.limitProviderSourceLabel({ provider: 'codex', source: 'rpc', sourceDetail: 'managed' }), 'Managed');

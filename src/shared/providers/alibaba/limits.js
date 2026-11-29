@@ -977,6 +977,7 @@ async function fetchAlibabaLimits(options = {}, deps = {}) {
       deps.noteLimitFailure?.(error, { source: 'cli' });
       if (!cookieHeader) return [normalizeLimitProvider({
         provider: 'alibaba', source: 'cli', status: providerStatusFromError(error), updatedAt,
+        actionRequired: error?.actionRequired,
         windows: [], region: variantId,
         ...(variant.personal ? { workspaceKind: 'personal' } : {})
       })];

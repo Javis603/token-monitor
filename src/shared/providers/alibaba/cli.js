@@ -64,12 +64,14 @@ function runBailian(command, args, env, timeout, deps) {
     const child = (deps.execFile || execFile)(command, args, {
       cwd: os.tmpdir(), env, encoding: 'utf8', windowsHide: true,
       timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024
-    }, (error, stdout) => {
+    }, (error, stdout, stderr) => {
       deps.signal?.removeEventListener('abort', onAbort);
       if (deps.signal?.aborted) return reject(abortError(deps.signal));
       if (error) {
         // Bailian's documented ExitCode.AUTH is 3 (missing/expired credentials).
         if (error.code === 3) error.status = 'notConfigured';
+        if (typeof error.code === 'number' && (error.code >>> 0) === 0xc0000409
+          && /UV_HANDLE_CLOSING/.test(stderr)) error.actionRequired = 'bailianCliCrashed';
         return reject(error);
       }
       resolve(stdout);

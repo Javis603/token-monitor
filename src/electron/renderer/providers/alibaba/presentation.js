@@ -7,7 +7,12 @@
   if (root) (root.TokenMonitorProviderPresentationPolicies ||= {})['alibaba'] = policy;
 })(typeof window !== 'undefined' ? window : null, function createPolicy() {
 
+  const crashKey = 'settings.limits.status.bailianCliCrashed';
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
+    failureLabel: (row, translate) => row.actionRequired === 'bailianCliCrashed' ? translate(crashKey) : undefined,
+    statusLabel: row => row.actionRequired === 'bailianCliCrashed'
+      ? { label: 'Bailian CLI crashed. Use a Cookie.', key: crashKey, tone: 'warn' }
+      : null,
     statusLabels: { notConfigured: "Sign in" }
   });
 });
