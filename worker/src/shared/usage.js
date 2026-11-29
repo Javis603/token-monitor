@@ -2445,6 +2445,7 @@ function deltaValue(base, fresh, anchor, key) {
   if (key === 'promptCache') return fresh === undefined ? base : normalizePromptCache(fresh);
   if (key === 'latestModel') return fresh === undefined ? base : fresh;
   if (key === 'reasoningEffort') return fresh === undefined ? base : normalizeReasoningEffort(fresh);
+  if (key === 'sessionEntry') return fresh === SESSION_ENTRY_T3 ? fresh : (base ?? fresh);
   if (key === 'tokenComponents') {
     // A warm tick may introduce aggregate-only fallback data. Boolean
     // provenance is not arithmetically subtractable, so retain exactness only
@@ -2514,6 +2515,7 @@ function deltaValue(base, fresh, anchor, key) {
       delete result.parentSessionId;
       delete result.parentClient;
       delete result.t3ParentLink;
+      if (result.sessionEntry === undefined) delete result.sessionEntry;
       applyParentLink(result, base?.parentSessionId ? base : fresh || {});
       const freshModelAt = timestampMs(fresh?.lastUsedAt);
       const retainedModelAt = timestampMs(base?.lastUsedAt);
