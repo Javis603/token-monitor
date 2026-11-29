@@ -2299,10 +2299,15 @@ function prefersReducedMotion() {
 
 function settleMotionAnimations() {
   cancelTokenRateBoost(undefined, { suppressClick: false });
+  // A headline at rest already reads its final value, which can be "—" for a
+  // total not known yet; only one mid-animation needs settling onto its number.
+  const headlineMoving = Boolean(numberAnimHandle || settleNumberRoll);
   cancelNumberAnimation();
-  numberAnimValue = state.currentTotal;
-  els.totalTokens.textContent = formatNumber(state.currentTotal);
-  updateTotalCompact(state.currentTotal);
+  if (headlineMoving) {
+    numberAnimValue = state.currentTotal;
+    els.totalTokens.textContent = formatNumber(state.currentTotal);
+    updateTotalCompact(state.currentTotal);
+  }
   settleRowNumberAnimations();
   limitResetAnimator.settle(els.limitsPanel);
   homeLimitMotion.settle();

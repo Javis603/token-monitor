@@ -50,6 +50,27 @@ test('enabling reduced motion settles active row counters immediately', () => {
   assert.match(app, /el\.dataset\.motionTarget = String\(to\)/);
 });
 
+test('settling motion leaves a headline at rest, including an unknown total', () => {
+  const vm = require('node:vm');
+  const app = read('app.js');
+  const start = app.indexOf('function settleMotionAnimations() {');
+  const settle = (moving) => {
+    const totalTokens = { textContent: '—' };
+    const context = {
+      state: { currentTotal: 0 }, els: { totalTokens, limitsPanel: {} },
+      numberAnimHandle: moving ? 7 : 0, settleNumberRoll: null, numberAnimValue: 0,
+      cancelTokenRateBoost() {}, cancelNumberAnimation() { context.numberAnimHandle = 0; },
+      formatNumber: String, updateTotalCompact() {}, settleRowNumberAnimations() {},
+      limitResetAnimator: { settle() {} }, homeLimitMotion: { settle() {} },
+      document: {}, rowBarAnimations: new Map()
+    };
+    vm.runInNewContext(`${app.slice(start, app.indexOf('\n}\n', start) + 2)}\nsettleMotionAnimations();`, context);
+    return totalTokens.textContent;
+  };
+  assert.equal(settle(false), '—', 'a resting "—" is not replaced by the initial zero');
+  assert.equal(settle(true), '0', 'a count in flight settles onto its total');
+});
+
 test('system reduced motion receives the same catch-all CSS as explicit On', () => {
   const css = read('styles.css');
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?:root:not\(\[data-reduce-motion="off"\]\) \*[\s\S]*?animation-duration: 0\.01ms !important[\s\S]*?transition-delay: 0s !important/);
