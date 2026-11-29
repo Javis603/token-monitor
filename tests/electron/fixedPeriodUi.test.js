@@ -177,6 +177,7 @@ function renderHeldRange({ breakdown, messageKey, openSession = null }) {
       toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) } };
   };
   const els = new Proxy({}, { get: (target, key) => (target[key] ||= element()) });
+  els.sessionToolSubtotal.classList.remove('hidden'); // Visible before switching ranges.
   const state = { breakdown, openSession, period: 'week', stats: { periods: {} }, settings: {} };
   const record = (name) => (...args) => { calls.push([name, ...args]); };
   const overrides = {
@@ -208,6 +209,7 @@ test('a range still loading keeps the page shape instead of a lone message', () 
     if (view === 'loadingRows') assert.equal(calls[0][1], 't:periodRange.loading');
     assert.equal(state.periodLoadingReason, 't:periodRange.loading');
     assert.equal(els.fixedPeriodMessage.classList.contains('hidden'), true);
+    assert.equal(els.sessionToolSubtotal.classList.contains('hidden'), true);
     assert.equal(els.totalTokens.textContent, '—');
   }
 });
