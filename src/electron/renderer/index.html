@@ -944,8 +944,9 @@
                 </span>
               </button>
               <div id="codexSettingsDetails" class="cursor-settings-details hidden">
-                <p id="codexAccountDescription" class="settings-note" data-i18n="settings.codex.description">Sign in to each Codex account you want to track. Tracking uses isolated managed logins; switch the local Codex account from the Limits page.</p>
+                <p id="codexAccountDescription" class="settings-note" data-i18n="settings.codex.description">Sign in to each Codex account you want to track. Tracking uses isolated managed logins.</p>
                 <div id="codexAccountList" class="managed-account-list"></div>
+                <div id="codexAccountSwitchError" class="settings-note error hidden" role="alert"></div>
                 <div class="settings-actions hidden">
                   <button id="codexAddAccountButton" data-i18n="settings.codex.addAccount">Add account</button>
                 </div>
@@ -1650,6 +1651,16 @@
           </button>
         </div>
         <span id="sessionSearchStatus" class="session-search-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="sessionToolSubtotal" class="session-tool-subtotal hidden">
+        <span class="session-tool-subtotal-heading">
+          <span id="sessionToolSubtotalLabel" class="session-tool-subtotal-label"></span>
+          <span id="sessionToolSubtotalShare" class="session-tool-subtotal-share"></span>
+        </span>
+        <span class="session-tool-subtotal-metrics">
+          <span id="sessionToolSubtotalTokens" class="session-tool-subtotal-tokens"></span>
+          <span id="sessionToolSubtotalCost" class="cost"></span>
+        </span>
       </div>
       <section id="breakdown" class="breakdown"></section>
       <div id="session-detail-head" class="detail-head hidden"></div>

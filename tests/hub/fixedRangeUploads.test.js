@@ -625,9 +625,14 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
     allTime: { totalTokens: 100_800, projects }
   };
   const upload = createSyncPayloadUploader();
+  const logs = [];
+  let rejectPages = true;
   let puts = 0;
   const changedRows = [];
   const inspect = async (url, init) => {
+    if (url === endpoint && init.method === 'PUT' && rejectPages) {
+      return Response.json({}, { status: 503 });
+    }
     const response = await send(url, init);
     if (url === endpoint && init.method === 'PUT') {
       puts++;
@@ -641,7 +646,10 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
     }
     return response;
   };
-  const deliver = data => upload(inspect, base + '/api/ingest', { headers, summary: data });
+  const deliver = data => upload(inspect, base + '/api/ingest', { headers, summary: data, logger: message => logs.push(message) });
+  assert.equal((await deliver(summary)).response.status, 200);
+  assert.deepEqual(logs.splice(0), ['all-time project upload deferred: Hub returned 503']);
+  rejectPages = false;
   const result = await deliver(summary);
   assert.equal(result.response.status, 200);
   assert.equal(result.payload.allTimeProjectsOmitted, true);
@@ -654,6 +662,7 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
   const publishedPuts = puts;
   await deliver({ ...summary, updatedAt: '2026-11-28T12:01:00.000Z' });
   assert.equal(puts, publishedPuts, 'unchanged projects do not republish on a new usage timestamp');
+  assert.deepEqual(logs, [], 'published and already-confirmed projects are silent');
   const modified = { ...projects, 'project-0000': { ...projects['project-0000'], costUsd: 2 } };
   const updated = await deliver({ ...summary, updatedAt: '2026-11-28T12:02:00.000Z',
     allTime: { ...summary.allTime, projects: modified } });

@@ -1498,6 +1498,45 @@ test('fleet and topology agree on shared running sessions, remote-only local bad
   assert.equal(localWithSavedUrl.topology.endpoints[0]?.deviceId, 'mac-local');
 });
 
+test('Dashboard keeps reasoning effort on sessions and their Live Flow endpoints', () => {
+  const nowMs = Date.parse('2026-11-28T12:00:00Z');
+  const session = (client, sessionId, latestModel, metadata = {}) => ({
+    client,
+    sessionId,
+    title: sessionId,
+    projectLabel: 'Repo',
+    latestModel,
+    models: { [latestModel]: 100 },
+    totalTokens: 100,
+    lastUsedAt: new Date(nowMs).toISOString(),
+    ...metadata
+  });
+  const overview = model.buildScopedOverview({
+    nowMs,
+    periodKey: 'today',
+    stats: {
+      localDeviceId: 'mac-1',
+      periods: {
+        today: {
+          totalTokens: 400,
+          sessions: {
+            'codex:main': session('codex', 'main', 'gpt-6.2-sol', { reasoningEffort: 'high' }),
+            'claude:parent': session('claude', 'parent', 'claude-sonnet-4-5', { reasoningEffort: 'medium' }),
+            'claude:child': session('claude', 'child', 'claude-haiku-4-5', { parentClient: 'claude', parentSessionId: 'parent', reasoningEffort: 'low' }),
+            'codex:legacy': session('codex', 'legacy', 'gpt-6.2-sol')
+          }
+        }
+      }
+    }
+  });
+
+  for (const [title, effort] of [['main', 'high'], ['parent', 'medium'], ['legacy', null]]) {
+    const row = overview.sessions.find(sessionRow => sessionRow.title === title);
+    assert.equal(row?.reasoningEffort, effort);
+    assert.equal(overview.topology.endpoints.find(endpoint => endpoint.id === row.key)?.reasoningEffort, effort);
+  }
+});
+
 test('buildSessionList folds subagents, background reviews, and Grok Bot runs while preserving Fleet and Topology parity', () => {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -2231,6 +2270,26 @@ test('Flow accents use active tools in each device and workspace even when endpo
   const { claude, codex, cursor, gemini } = usageCharts.clientColors;
   assert.deepEqual(hubs['ws:repo'], [claude, codex, gemini].sort());
   assert.deepEqual(hubs['ws:other'], [cursor]);
+});
+
+test('Flow device-to-workspace links carry every active tool in a stable order', () => {
+  const session = (key, client, isActive = true) => ({
+    key, client, isActive, sourceDevice: { deviceId: 'mac' }, projectLabel: 'Repo'
+  });
+  const build = (sessions) => model.buildTopologyGraph({
+    isSynced: true,
+    fleet: { machines: [{ deviceId: 'mac' }] },
+    sessions
+  }, { maxEndpoints: 1 }).devToHub.find(edge => edge.from === 'mac' && edge.to === 'ws:repo');
+  const { claude, codex } = usageCharts.clientColors;
+  const rows = [session('codex', 'codex'), session('claude', 'claude'), session('old', 'gemini', false)];
+  const edge = build(rows);
+  assert.deepEqual(edge.toolColors, [claude, codex].sort());
+  assert.equal(edge.color, edge.toolColors[0]);
+  // Endpoint order (and hidden endpoints) must not change the link's colour.
+  const reversed = build([rows[1], rows[0], rows[2]]);
+  assert.deepEqual(reversed.toolColors, edge.toolColors);
+  assert.equal(reversed.color, edge.color);
 });
 
 test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per-component flowPhase offsets in stagger mode', () => {

@@ -5,7 +5,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorCodexAccountControl = api;
 })(typeof window !== 'undefined' ? window : null, function createCodexAccountControlApi() {
-  // The Limits view and Edge Dock both expose the same Codex account action.
+  // Limits, Settings and Edge Dock share the same Codex account action.
   // Keep its DOM, hover lifetime, global in-flight lock and failure state here;
   // each surface only supplies the switch transport and its post-switch update.
   function createCodexAccountControl(options = {}) {
@@ -80,10 +80,8 @@
       return resultOrError?.error || resultOrError?.message || translate('limits.codex.switchFailed');
     }
 
-    async function runSwitch(event, switchAccount) {
-      event?.stopPropagation?.();
+    async function switchTo(accountId) {
       if (controlState.switchingAccountId) return;
-      const accountId = String(switchAccount?.id || '').trim();
       if (!accountId) return;
       controlState.switchingAccountId = accountId;
       controlState.errorAccountId = '';
@@ -139,7 +137,10 @@
           ? translate('limits.codex.switchFailedShort')
           : translate('limits.codex.switchAccount');
       wirePopoverLifetime(zone);
-      button.addEventListener('click', (event) => runSwitch(event, switchAccount));
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        return switchTo(accountId);
+      });
       popover.append(button);
       zone.append(titleNode, popover);
       return zone;
@@ -169,7 +170,7 @@
       ];
     }
 
-    return { deferRender, render, stateSignature };
+    return { deferRender, render, stateSignature, switchTo };
   }
 
   return { createCodexAccountControl };

@@ -1031,7 +1031,8 @@ html.native-high-contrast .dash-stage {
   min-height: 214px;
 }
 
-.dash-topo-links {
+.dash-topo-links,
+.dash-topo-beams {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1125,7 +1126,7 @@ html.native-high-contrast .dash-stage {
   z-index: 1;
 }
 
-.topo-node.is-active::before,
+.topo-sweep-border,
 .topo-workspace-border {
   position: absolute;
   inset: -1px;
@@ -1139,9 +1140,41 @@ html.native-high-contrast .dash-stage {
   mask-composite: exclude;
 }
 
-/* The border highlight and the sheen move together along the flow. */
-.topo-node.is-active::before {
+/* Keep the gradient still in its own layer. A 280% background translates
+   by -(280 - 100) / 280 times the old background-position percentage. */
+.topo-sweep-border,
+.topo-sweep-sheen {
+  overflow: hidden;
+}
+
+.topo-sweep-sheen,
+.topo-node--hub.has-tool-gradient::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.topo-node--hub.has-tool-gradient::after {
   content: '';
+  opacity: 0;
+}
+
+.topo-sweep-gradient {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 280%;
+  opacity: 0;
+  animation-duration: var(--topo-dur);
+  animation-timing-function: cubic-bezier(0.35, 0.05, 0.25, 1);
+  animation-delay: var(--topo-phase-offset);
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+}
+
+.topo-sweep-border > .topo-sweep-gradient {
+  --sweep-peak: 1;
   background-image: linear-gradient(
     95deg,
     transparent 0%,
@@ -1152,18 +1185,10 @@ html.native-high-contrast .dash-stage {
     transparent 66%,
     transparent 100%
   );
-  background-size: 280% 100%;
-  background-repeat: no-repeat;
-  opacity: 0;
 }
 
-.topo-node.is-active::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 0;
+.topo-sweep-sheen > .topo-sweep-gradient {
+  --sweep-peak: 0.85;
   background-image: linear-gradient(
     105deg,
     transparent 0%,
@@ -1172,30 +1197,22 @@ html.native-high-contrast .dash-stage {
     transparent 62%,
     transparent 100%
   );
-  background-size: 280% 100%;
-  background-repeat: no-repeat;
-  opacity: 0;
 }
 
-.topo-node--device.is-active::before {
-  animation: topoBorderEmit var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
-}
-.topo-node--device.is-active::after {
-  animation: topoSheenEmit var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
+.topo-node--hub .topo-sweep-sheen > .topo-sweep-gradient {
+  --sweep-peak: 0.9;
 }
 
-.topo-node--hub.is-active::before {
-  animation: topoBorderPass var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
-}
-.topo-node--hub.is-active::after {
-  animation: topoSheenPass var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
+.topo-node--device .topo-sweep-gradient {
+  animation-name: topoSweepEmit;
 }
 
-.topo-node--endpoint.is-active::before {
-  animation: topoBorderArrive var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
+.topo-node--hub .topo-sweep-gradient {
+  animation-name: topoSweepPass;
 }
-.topo-node--endpoint.is-active::after {
-  animation: topoSheenArrive var(--topo-dur) cubic-bezier(0.35, 0.05, 0.25, 1) var(--topo-phase-offset) infinite both;
+
+.topo-node--endpoint .topo-sweep-gradient {
+  animation-name: topoSweepArrive;
 }
 
 .topo-node:hover,
@@ -1215,10 +1232,6 @@ html.native-high-contrast .dash-stage {
 .topo-node--hub.has-tool-gradient {
   border-color: transparent;
   box-shadow: none;
-}
-
-.topo-node--hub.has-tool-gradient::before {
-  display: none;
 }
 
 .topo-workspace-border {
@@ -1317,6 +1330,20 @@ html.native-high-contrast .dash-stage {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.topo-session-meta {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.topo-session-meta,
+.topo-session-meta > .topo-node-sub-text {
+  white-space: pre;
+}
+
+.dash-session-effort {
+  flex: none;
 }
 
 .dash-client-marks {
@@ -1519,13 +1546,11 @@ html.native-high-contrast .dash-stage {
 }
 
 .topo-edge {
-  --topo-phase-offset: 0s;
   opacity: var(--edge-vis, 1);
   transition: opacity 180ms ease;
 }
 
-.dash-topo-canvas[data-flow-mode="stagger"] .topo-node,
-.dash-topo-canvas[data-flow-mode="stagger"] .topo-edge {
+.dash-topo-canvas[data-flow-mode="stagger"] .topo-node {
   --topo-phase-offset: calc(var(--topo-dur) * var(--topo-flow-phase, 0));
 }
 
@@ -1533,15 +1558,6 @@ html.native-high-contrast .dash-stage {
   opacity: 0;
   visibility: hidden;
 }
-
-/* Fully clipped links don't need to run their SVG effects. */
-.topo-edge.is-offscreen > :not(.topo-edge-base) {
-  display: none;
-}
-
-/* First hop arrives at 38%, second at 84%, when their card sweeps begin. */
-.topo-edge--hop1 { --topo-hop-delay: calc(var(--topo-dur) * 0.16); }
-.topo-edge--hop2 { --topo-hop-delay: calc(var(--topo-dur) * 0.62); }
 
 .topo-edge-base {
   fill: none;
@@ -1551,93 +1567,34 @@ html.native-high-contrast .dash-stage {
 }
 
 .topo-edge.is-active .topo-edge-base {
-  stroke-opacity: 0.30;
+  stroke-opacity: 0.22;
 }
 
-.topo-edge-aura {
-  fill: none;
-  stroke-linecap: round;
-  stroke-opacity: 0.08;
-  filter: url("#dashTopoAmbientGlow");
-  animation: topoAuraBreathe var(--topo-dur) ease-in-out calc(var(--topo-phase-offset) + var(--topo-hop-delay)) infinite both;
+/* Light travels on the .dash-topo-beams canvas (topologyBeams.js); the SVG keeps the rails. */
+.topo-rail-neutral {
+  stop-color: rgb(var(--overlay-rgb));
+  stop-opacity: 0.6;
 }
 
-.topo-beam-tail,
-.topo-beam-body,
-.topo-beam-head {
-  fill: none;
-  stroke-linecap: round;
-  animation: topoBeamTravel var(--topo-dur) linear calc(var(--topo-phase-offset) + var(--topo-hop-delay)) infinite both;
+@keyframes topoSweepEmit {
+  0% { transform: translateX(calc(-55% * 9 / 14)); opacity: 0; }
+  5% { opacity: var(--sweep-peak); }
+  15% { transform: translateX(calc(-18% * 9 / 14)); opacity: var(--sweep-peak); }
+  21%, 100% { transform: translateX(0%); opacity: 0; }
 }
 
-.topo-beam-tail {
-  --topo-beam-length: 28px;
-  --topo-beam-opacity: 0.42;
-  stroke-dasharray: 28 152;
-  filter: url("#dashTopoBeamGlow");
+@keyframes topoSweepPass {
+  0%, 38% { transform: translateX(calc(-92% * 9 / 14)); opacity: 0; }
+  43% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
+  58% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
+  62%, 100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
 }
 
-.topo-beam-body {
-  --topo-beam-length: 12px;
-  --topo-beam-opacity: 0.94;
-  stroke-dasharray: 12 168;
-  filter: url("#dashTopoBeamGlow");
-}
-
-.topo-beam-head {
-  --topo-beam-length: 3.2px;
-  --topo-beam-opacity: 1;
-  stroke-dasharray: 3.2 176.8;
-}
-
-@keyframes topoAuraBreathe {
-  0%, 30%, 100% { stroke-opacity: 0.08; }
-  12% { stroke-opacity: 0.30; }
-  22% { stroke-opacity: 0.22; }
-}
-
-@keyframes topoBeamTravel {
-  0% {
-    stroke-dashoffset: var(--topo-beam-length);
-    opacity: 0;
-    animation-timing-function: cubic-bezier(0.32, 0.04, 0.22, 1);
-  }
-  3% { opacity: var(--topo-beam-opacity); }
-  22% {
-    stroke-dashoffset: calc(var(--topo-beam-length) - 100px);
-    opacity: var(--topo-beam-opacity);
-    animation-timing-function: ease-out;
-  }
-  27% { stroke-dashoffset: -100px; opacity: 0; }
-  28%, 100% { stroke-dashoffset: -100px; opacity: 0; }
-}
-
-@keyframes topoBorderEmit {
-  0% { background-position: 55% 0; opacity: 0; }
-  5% { opacity: 1; }
-  15% { background-position: 18% 0; opacity: 1; }
-  21%, 100% { background-position: 0% 0; opacity: 0; }
-}
-
-@keyframes topoSheenEmit {
-  0% { background-position: 55% 0; opacity: 0; }
-  5% { opacity: 0.85; }
-  15% { background-position: 18% 0; opacity: 0.85; }
-  21%, 100% { background-position: 0% 0; opacity: 0; }
-}
-
-@keyframes topoBorderPass {
-  0%, 38% { background-position: 92% 0; opacity: 0; }
-  43% { background-position: 74% 0; opacity: 1; }
-  58% { background-position: 24% 0; opacity: 1; }
-  62%, 100% { background-position: 4% 0; opacity: 0; }
-}
-
-@keyframes topoSheenPass {
-  0%, 38% { background-position: 92% 0; opacity: 0; }
-  43% { background-position: 74% 0; opacity: 0.9; }
-  58% { background-position: 24% 0; opacity: 0.9; }
-  62%, 100% { background-position: 4% 0; opacity: 0; }
+@keyframes topoSweepArrive {
+  0%, 84% { transform: translateX(calc(-92% * 9 / 14)); opacity: 0; }
+  88% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
+  96% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
+  100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
 }
 
 @keyframes topoWorkspaceSweep {
@@ -1645,20 +1602,6 @@ html.native-high-contrast .dash-stage {
   43% { mask-position: 74% 0; opacity: var(--workspace-sweep-opacity, 0.22); }
   58% { mask-position: 24% 0; opacity: var(--workspace-sweep-opacity, 0.22); }
   62%, 100% { mask-position: 4% 0; opacity: 0; }
-}
-
-@keyframes topoBorderArrive {
-  0%, 84% { background-position: 92% 0; opacity: 0; }
-  88% { background-position: 74% 0; opacity: 1; }
-  96% { background-position: 24% 0; opacity: 1; }
-  100% { background-position: 4% 0; opacity: 0; }
-}
-
-@keyframes topoSheenArrive {
-  0%, 84% { background-position: 92% 0; opacity: 0; }
-  88% { background-position: 74% 0; opacity: 0.85; }
-  96% { background-position: 24% 0; opacity: 0.85; }
-  100% { background-position: 4% 0; opacity: 0; }
 }
 
 @keyframes topoPortEmit {
@@ -2130,12 +2073,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   min-height: 320px;
 }
 
-/* Empty states: static ghosts of the real rows; the card head says why. */
-.dash-ghost-list {
-  -webkit-mask-image: linear-gradient(to bottom, #000 35%, rgba(0, 0, 0, 0.3) 100%);
-  mask-image: linear-gradient(to bottom, #000 35%, rgba(0, 0, 0, 0.3) 100%);
-}
-
+/* Empty states: static ghosts of the real rows; the card head says why. The
+   shared ghost primitives live in styles.css beside Home's. */
 .dash-ghost-list--attribution {
   display: flex;
   flex-direction: column;
@@ -2157,37 +2096,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   grid-column: 1 / -1;
 }
 
-.is-ghost {
-  pointer-events: none;
-  cursor: default;
-}
-
-.dash-ghost-bar {
-  display: inline-block;
-  flex: none;
-  max-width: 100%;
-  height: 7px;
-  border-radius: 4px;
-  vertical-align: middle;
-  background: rgba(var(--line-rgb), 0.09);
-}
-
-.dash-ghost-fill {
-  background: rgba(var(--line-rgb), 0.09);
-}
-
-.dash-session-brand.dash-ghost-fill { border-radius: 4px; }
-
-.dash-ghost-bar.is-title { width: 148px; height: 8px; }
-.dash-ghost-bar.is-sub { width: 96px; height: 6px; opacity: 0.7; }
-.dash-ghost-bar.is-name { width: 92px; }
-.dash-ghost-bar.is-label { width: 48px; height: 6px; }
-.dash-ghost-bar.is-num { width: 34px; }
-.dash-ghost-bar.is-num-sm { width: 24px; height: 6px; }
-
-.is-ghost:nth-child(even) .dash-ghost-bar.is-title { width: 112px; }
-.is-ghost:nth-child(even) .dash-ghost-bar.is-name { width: 68px; }
-.is-ghost:nth-child(even) .dash-ghost-bar.is-sub { width: 72px; }
+.dash-session-brand.ghost-fill { border-radius: 4px; }
 
 .dash-session-row.is-ghost { min-height: 46px; }
 .dash-session-row.is-ghost .dash-session-body { gap: 7px; }
@@ -2195,15 +2104,6 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-bd-row.is-ghost { min-height: 26px; }
 .topo-node.is-ghost .topo-node-top { min-height: 15px; }
 .topo-node.is-ghost .topo-node-sub { min-height: 13px; }
-.home-limit-account.is-ghost .home-limit-account-head { min-height: 16px; }
-.home-limit-account.is-ghost .home-limit-track {
-  border-radius: 4px;
-  background: rgba(var(--line-rgb), 0.07);
-}
-.home-limit-account.is-ghost .home-list-mark {
-  background: rgba(var(--line-rgb), 0.14);
-  box-shadow: none;
-}
 
 .dash-breakdown {
   display: flex;
@@ -2342,8 +2242,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   background: linear-gradient(
     to right,
     rgba(var(--line-rgb), 0) 0,
-    rgba(var(--line-rgb), 0.07) 15%,
-    rgba(var(--line-rgb), 0.07) 85%,
+    var(--row-divider) 15%,
+    var(--row-divider) 85%,
     rgba(var(--line-rgb), 0) 100%
   );
 }
@@ -2434,6 +2334,11 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   gap: 4px;
   min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dash-session-meta-text:has(> .dash-session-effort) > span:not([class]) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2625,7 +2530,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   letter-spacing: 0.06em;
   color: var(--readable-muted, var(--muted));
   cursor: default;
-  border-bottom: 1px solid rgba(var(--overlay-rgb), 0.06);
+  border-bottom: 1px solid var(--row-divider);
   border-radius: 0;
 }
 .dash-ledger-row:not(.is-head):hover { background: rgba(var(--overlay-rgb), 0.045); }
@@ -2907,14 +2812,13 @@ body.flat .dash-drawer {
   transition-duration: 0.01ms !important;
 }
 
-:root[data-reduce-motion="on"] .topo-node.is-active::before,
-:root[data-reduce-motion="on"] .topo-node.is-active::after,
+:root[data-reduce-motion="on"] .topo-sweep-gradient,
+:root[data-reduce-motion="on"] .topo-node--hub.has-tool-gradient::after,
 :root[data-reduce-motion="on"] .topo-workspace-border::after {
   animation: none !important;
   opacity: 0 !important;
 }
 
-:root[data-reduce-motion="on"] .topo-edge-aura,
 :root[data-reduce-motion="on"] .topo-port.is-live,
 :root[data-reduce-motion="on"] .topo-node--device.is-active .topo-device-edge {
   animation: none !important;
@@ -2929,14 +2833,13 @@ body.flat .dash-drawer {
     transition-duration: 0.01ms !important;
   }
 
-  :root:not([data-reduce-motion="off"]) .topo-node.is-active::before,
-  :root:not([data-reduce-motion="off"]) .topo-node.is-active::after,
+  :root:not([data-reduce-motion="off"]) .topo-sweep-gradient,
+  :root:not([data-reduce-motion="off"]) .topo-node--hub.has-tool-gradient::after,
   :root:not([data-reduce-motion="off"]) .topo-workspace-border::after {
     animation: none !important;
     opacity: 0 !important;
   }
 
-  :root:not([data-reduce-motion="off"]) .topo-edge-aura,
   :root:not([data-reduce-motion="off"]) .topo-port.is-live,
   :root:not([data-reduce-motion="off"]) .topo-node--device.is-active .topo-device-edge {
     animation: none !important;
@@ -3007,7 +2910,7 @@ body.flat .dash-drawer {
 .dash-settings-group + .dash-settings-group {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid var(--dash-card-border);
+  border-top: 1px solid var(--row-divider);
 }
 .dash-settings-group .settings-group-header { margin: 0; }
 .dash-settings-group .main-view-link { justify-content: space-between; width: 100%; }
