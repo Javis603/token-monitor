@@ -214,10 +214,10 @@ test('Home limit rows share one column grid across accounts', () => {
   assert.match(cssRule(css, '.home-limit-reset'), /grid-column:\s*3;[^}]*justify-self:\s*end/s);
   // Hover reveal: a monochrome account shows its vendor colour.
   assert.match(css, /\.home-limit-account:hover \.home-limit-window:not\(\.is-low, \.is-exhausted\) \.home-limit-track\s*\{[^}]*--home-limit-bar:\s*var\(--home-vendor-color\)/s);
-  // Accounts are set apart by the Limits page's feathered hairline, softer than the module rules.
+  // Accounts share the Limits page's feathered hairline.
   const divider = cssRule(css, '.home-module-limits:not(.home-module-limits-classic) .home-limit-account + .home-limit-account::before,\n.home-session-row.starts-recent::after');
   assert.match(divider, /left:\s*0/);
-  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*rgba\(var\(--line-rgb\), 0\.075\) 22%/);
+  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*var\(--row-divider\) 22%/);
 });
 
 test('Home limit provider settings stay compact and list only enabled providers', () => {

@@ -74,6 +74,8 @@
   --glass-soft: rgba(var(--overlay-rgb), 0.05);
   --line: rgba(var(--line-rgb), var(--line-alpha));
   --line-strong: rgba(var(--line-rgb), var(--line-strong-alpha));
+  --row-divider: rgba(var(--line-rgb), 0.06);
+  --settings-row-divider: var(--row-divider);
   --text: #eef5fb;
   --muted: #a3adbb;
   --readable-muted: color-mix(in srgb, var(--muted) 78%, var(--text));
@@ -232,6 +234,8 @@ html.native-reduced-transparency body * {
 html.native-high-contrast {
   --line-alpha: 0.28 !important;
   --line-strong-alpha: 0.48 !important;
+  --row-divider: rgba(var(--line-rgb), 0.12);
+  --settings-row-divider: var(--line);
 }
 html.native-high-contrast .shell { border: 1px solid var(--line-strong); }
 html.is-windows {
@@ -821,7 +825,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   font-size: 0.6875rem;
 }
 .settings-item + .settings-item {
-  border-top: 1px solid rgba(var(--line-rgb), 0.06);
+  border-top: 1px solid var(--row-divider);
 }
 .settings-item-text {
   flex: 1 1 auto;
@@ -1261,7 +1265,7 @@ span.settings-note.settings-item-desc {
 .presence-feature { display: grid; min-width: 0; gap: 8px; }
 .presence-feature + .presence-feature {
   margin-top: 0; /* features read as consecutive rows of one list */
-  border-top: 1px solid rgba(var(--line-rgb), 0.06);
+  border-top: 1px solid var(--row-divider);
 }
 .presence-feature > * + * {
   margin-top: 2px;
@@ -2171,7 +2175,7 @@ span.settings-note.settings-item-desc {
 .sync-content-body { display: grid; min-width: 0; gap: 10px; }
 .sync-content-options { min-width: 0; }
 .settings-panel .sync-content-options .sync-content-option { flex-wrap: nowrap; align-items: center; min-height: 44px; padding: 8px 0; box-sizing: border-box; }
-.sync-content-options > .sync-content-option ~ .sync-content-option { border-top: 1px solid rgba(var(--line-rgb), 0.06); }
+.sync-content-options > .sync-content-option ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
 .sync-content-option .settings-item-text { flex: 1 1 0; gap: 3px; }
 .sync-content-option:has(> input:disabled) .settings-item-title { color: var(--muted); }
 .sync-content-notice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(var(--overlay-rgb), 0.04); }
@@ -2914,7 +2918,7 @@ button.tool-preference-main:focus-visible {
   line-height: 1.35;
 }
 .tool-health-group + .tool-health-group {
-  border-top: 1px solid rgba(var(--line-rgb), 0.1);
+  border-top: 1px solid var(--row-divider);
 }
 .tool-health-group-title {
   margin: 0;
@@ -3664,7 +3668,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
   padding: 8px 0;
 }
 .settings-panel .limit-provider-options-inner > .limit-provider-settings-list > .settings-item + .settings-item {
-  border-top-color: var(--line);
+  border-top-color: var(--settings-row-divider);
 }
 .settings-panel .limit-provider-options-inner > .limit-provider-settings-list > .settings-item:first-child {
   padding-top: 0;
@@ -3882,13 +3886,13 @@ p.settings-list-group-label { padding: 2px 0 0; }
   min-height: 32px;
   color: var(--text);
 }
-.color-picker-row + .color-picker-row { border-top: 1px solid rgba(var(--line-rgb), .12); }
-.color-picker-row:nth-child(4) { border-top-color: var(--line); }
+.color-picker-row + .color-picker-row { border-top: 1px solid var(--row-divider); }
+.color-picker-row:nth-child(4) { border-top-color: var(--settings-row-divider); }
 .settings-appearance-type .settings-font-field {
   grid-template-columns: minmax(0, 1fr) minmax(0, 57%);
   align-items: center;
   padding: 4px 0;
-  border-top: 1px solid rgba(var(--line-rgb), .06);
+  border-top: 1px solid var(--row-divider);
 }
 .settings-appearance-type .settings-font-custom-row { grid-column: 1 / -1; }
 .settings-section-details-inner > .settings-page-card,
@@ -4671,7 +4675,7 @@ html.is-windows .settings-panel select option {
   gap: 7px;
   padding: 0 0 12px;
   border: 0;
-  border-bottom: 1px solid rgba(var(--line-rgb), 0.12);
+  border-bottom: 1px solid var(--row-divider);
   border-radius: 0;
   background: transparent;
   color: inherit;
@@ -5000,9 +5004,7 @@ html.is-windows .settings-panel select option {
   grid-template-columns: subgrid;
   row-gap: 6px;
 }
-/* Accounts in the row layout are set apart by the same feathered hairline as
-   the Limits page's account rows, softer than the solid rules between
-   modules. */
+/* The Home account rows use the same feathered hairline as the Limits page. */
 .home-module-limits:not(.home-module-limits-classic) .home-module-body {
   row-gap: 0;
 }
@@ -5026,8 +5028,8 @@ html.is-windows .settings-panel select option {
   background: linear-gradient(
     to right,
     rgba(var(--line-rgb), 0) 0,
-    rgba(var(--line-rgb), 0.075) 22%,
-    rgba(var(--line-rgb), 0.075) 78%,
+    var(--row-divider) 22%,
+    var(--row-divider) 78%,
     rgba(var(--line-rgb), 0) 100%
   );
   content: '';
@@ -5706,7 +5708,7 @@ html.is-windows .settings-panel select option {
   font-size: 0.6875rem;
 }
 
-.row { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid rgba(var(--line-rgb), 0.12); }
+.row { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--row-divider); }
 .session-pager-host {
   position: relative;
   z-index: 1;
@@ -6302,13 +6304,19 @@ html.is-windows .settings-panel select option {
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .row-context-fill { transition: none; }
 }
-.shell.session-mode .breakdown,
+.shell.session-mode .breakdown {
+  gap: 4px;
+}
 .shell.session-mode .session-group-list {
   gap: 7px;
 }
 .shell.session-mode .row {
   gap: 5px;
   padding-bottom: 8px;
+}
+.shell.session-mode .breakdown > .row {
+  /* Keep the row cadence while moving the separator below the usage bar. */
+  padding-bottom: 11px;
 }
 .shell.session-mode .row-head {
   position: relative;
@@ -6441,7 +6449,7 @@ html.is-windows .settings-panel select option {
   gap: 5px;
   padding: 0 0 12px;
   border: 0;
-  border-bottom: 1px solid rgba(var(--line-rgb), 0.12);
+  border-bottom: 1px solid var(--row-divider);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -6521,7 +6529,7 @@ html.is-windows .settings-panel select option {
   display: grid;
   gap: 10px;
   padding: 0 0 13px;
-  border-bottom: 1px solid rgba(var(--line-rgb), 0.12);
+  border-bottom: 1px solid var(--row-divider);
 }
 .limit-head, .limit-window-text {
   display: flex;
@@ -6950,15 +6958,8 @@ html.is-windows .limit-live-badge {
   padding: 0;
   border-bottom: 0;
 }
-/* Accounts sit one tier below providers, so they get their own separator that
-   reads as weaker than the provider rule: half its alpha, and feathered at both
-   ends instead of hard full-bleed. The feathering is what actually carries the
-   tier — halved alpha on a 1px line is barely perceptible on the dark gradient,
-   whereas "no hard edge" is unmistakable next to the provider rule. 0.06 is
-   this stylesheet's floor for a hairline that survives the light theme, so the
-   weight can't go lower. Twice the within-account gap (.limit-row) carries the
-   grouping on its own; the rule just pins it. `+` keeps it strictly between
-   accounts.
+/* Feathered ends distinguish account dividers from solid provider dividers.
+   The extra spacing above the account reinforces the grouping.
 
    The reset forecast takes this same separator in every shape it is drawn in:
    it is a block of its own below the quota rows, and whether the provider above
@@ -6989,8 +6990,8 @@ html.is-windows .limit-live-badge {
   background: linear-gradient(
     to right,
     rgba(var(--line-rgb), 0) 0,
-    rgba(var(--line-rgb), 0.075) 22%,
-    rgba(var(--line-rgb), 0.075) 78%,
+    var(--row-divider) 22%,
+    var(--row-divider) 78%,
     rgba(var(--line-rgb), 0) 100%
   );
   content: '';
@@ -8484,7 +8485,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .app-update-release { display: grid; gap: 6px; min-width: 0; }
 .app-update-release + .app-update-release {
   padding-top: 10px;
-  border-top: 1px solid rgba(var(--line-rgb), 0.14);
+  border-top: 1px solid var(--row-divider);
 }
 .app-update-release-version {
   justify-self: start;
@@ -8563,7 +8564,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .app-update-release-older {
   justify-self: stretch;
   padding-top: 10px;
-  border-top: 1px solid rgba(var(--line-rgb), 0.14);
+  border-top: 1px solid var(--row-divider);
 }
 /* Part of the release above it, so no separating rule. */
 .app-update-release-full { padding-top: 4px; }
@@ -8733,7 +8734,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 }
 .detail-sort { flex-shrink: 0; background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; color: var(--muted, #8a8a90); font: inherit; font-size: 0.6875rem; cursor: pointer; padding: 2px 8px; margin-block: -4px; }
 .detail-note { color: var(--muted, #8a8a90); padding: 16px 4px; text-align: center; }
-.detail-exchange { border-bottom: 1px dashed rgba(255,255,255,0.08); padding: 6px 0; }
+.detail-exchange { border-bottom: 1px dashed var(--row-divider); padding: 6px 0; }
 .detail-exchange .bar { height: 3px; margin-left: 20px; width: auto; }
 .detail-ghost-list { margin-top: 6px; }
 .detail-exchange.is-ghost .detail-ex-label { gap: 6px; padding-block: 2px; }
@@ -9015,7 +9016,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   margin: 0;
   padding: 0;
   border-left: 0;
-  border-top: 1px solid rgba(var(--line-rgb), 0.1);
+  border-top: 1px solid var(--row-divider);
 }
 /* The inspector column is narrow; a long provider name must ellipsize rather
    than widen the list past the card. */
@@ -9035,7 +9036,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   min-height: 36px;
   margin: 0;
   padding: 0;
-  border-top: 1px solid rgba(var(--line-rgb), 0.08);
+  border-top: 1px solid var(--row-divider);
   border-radius: 0;
 }
 .settings-panel .main-view-inspector .home-settings-header + .home-module-preference-row { border-top: 0; }
@@ -9362,7 +9363,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 }
 .device-tool + .device-tool {
   padding-top: 6px;
-  border-top: 1px solid rgba(var(--overlay-rgb), 0.07);
+  border-top: 1px solid var(--row-divider);
 }
 .device-tool-head {
   display: flex;
@@ -9427,7 +9428,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 }
 .device-meta {
   padding-top: 6px;
-  border-top: 1px solid rgba(var(--overlay-rgb), 0.07);
+  border-top: 1px solid var(--row-divider);
   color: var(--muted);
   font-size: 0.5625rem;
   line-height: 1.35;
@@ -9579,10 +9580,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   background: none;
 }
 .model-settings-list-panel:has(> .slot-add:not(.hidden)) .custom-pricing-row:last-child {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--settings-row-divider);
 }
 .model-settings-list > .custom-pricing-row + .custom-pricing-row {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--settings-row-divider);
 }
 .model-settings-list-panel > .slot-add::before { content: '+ '; }
 .model-settings-list-panel .managed-account-list > .settings-note { padding: 7px 8px; }
@@ -10462,7 +10463,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   align-items: center;
   gap: 8px;
   min-height: 36px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--settings-row-divider);
 }
 .tray-composer-field-label {
   overflow: hidden;
@@ -10763,10 +10764,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-settings-list[aria-busy="true"] .plugin-catalog-tabs { opacity: .7; }
 .plugin-settings-list summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 .plugin-banner { margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 0.6875rem; color: var(--yellow); background: rgba(241, 217, 115, 0.1); }
-.plugin-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.plugin-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--settings-row-divider); min-width: 0; }
 .plugin-installed-card, .plugin-catalog-results > .plugin-card { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(var(--overlay-rgb), .025); gap: 10px; }
 .plugin-installed-card { padding: 10px 0 4px; border: 0; border-radius: 0; background: transparent; gap: 9px; }
-.plugin-installed-card + .plugin-installed-card { border-top: 1px solid var(--line); padding-top: 16px; }
+.plugin-installed-card + .plugin-installed-card { border-top: 1px solid var(--settings-row-divider); padding-top: 16px; }
 .plugin-installed-card > .plugin-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .plugin-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .plugin-placement-summary { min-width: 0; font-size: .625rem; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
@@ -10881,7 +10882,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-catalog-search, .plugin-source-form input, .plugin-source-form textarea, .plugin-version-picker :is(select, .select-control-trigger) { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.75rem; }
 .plugin-catalog input:focus-visible, .plugin-catalog textarea:focus-visible, .plugin-catalog select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .plugin-source-form, .plugin-source-form label { display: flex; flex-direction: column; gap: 7px; font-size: 0.6875rem; }
-.plugin-source-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.plugin-source-row { padding: 10px 0; border-bottom: 1px solid var(--settings-row-divider); }
 .plugin-source-form { margin-top: 12px; }
 .plugin-version-picker { display: flex; align-items: center; gap: 8px; font-size: 0.6875rem; }
 .plugin-version-picker :is(select, .select-control-trigger) { width: auto; min-width: 0; max-width: 100%; }
@@ -11166,7 +11167,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .display-settings-card > :not(.settings-group-header) + *,
 .display-settings-subblock > * { margin-top: 0; }
 .display-settings-card > :not(.settings-group-header) + .settings-item,
-.display-settings-subblock > .settings-item { border-top: 1px solid rgba(var(--line-rgb), .06); }
+.display-settings-subblock > .settings-item { border-top: 1px solid var(--row-divider); }
 .display-settings button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .plugin-about { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -11239,7 +11240,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 /* Local account slots keep live controls mounted across provider redraws. */
 .slot-panel { min-width: 0; max-width: 100%; margin-bottom: 0; }
 .slot-list { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--panel-rgb), .15); overflow: clip; }
-.slot-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, max-content) 28px; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.slot-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, max-content) 28px; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 6px 10px; border-bottom: 1px solid var(--settings-row-divider); }
 .slot-copy { min-width: 0; }
 .slot-copy .slot-detail { margin: 2px 0 0; font-size: .59375rem; line-height: 1.4; }
 .slot-name { overflow-wrap: anywhere; white-space: normal; text-wrap: balance; font-size: .6875rem; font-weight: 500; color: var(--text); }
@@ -11287,7 +11288,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .slot-add { display: block; width: calc(100% - 16px); min-height: 30px; margin: 6px 8px; padding: 6px; border: 1px dashed var(--line); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: .6875rem; text-align: center; cursor: pointer; }
 .slot-add:hover { color: var(--text); background: rgba(var(--overlay-rgb), .04); }
 .slot-rename { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
-.slot-editor { padding: 14px 12px; border-bottom: 1px solid var(--line); }
+.slot-editor { padding: 14px 12px; border-bottom: 1px solid var(--settings-row-divider); }
 .slot-editor > strong { display: block; font-size: .75rem; font-weight: 600; margin-bottom: 12px; }
 .slot-editor > .credential-input { margin-bottom: 12px; }
 .slot-editor .cursor-account-group { border: 0; background: transparent; margin: 0; padding: 0; }
@@ -11387,7 +11388,7 @@ button.slot-device-toggle { width: 100%; min-height: 0; padding: 0; border: 0; b
 .slot-device-token .device-kind-icon { margin-right: 0; }
 .slot-device-list { margin-top: 8px; grid-column: 2 / -1; }
 .slot-device-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 8px 0; }
-.slot-device-row { border-top: 1px solid var(--line); }
+.slot-device-row { border-top: 1px solid var(--settings-row-divider); }
 :root[data-reduce-motion="on"] .slot-device-list,
 :root[data-reduce-motion="on"] .slot-device-list > .accordion-animation-inner { transition: none; }
 .slot-device-name { min-width: 0; font-size: .625rem; }
