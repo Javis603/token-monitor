@@ -103,6 +103,7 @@ test('session detail renders its heading before loading, errors and empty result
     els, state, document: { createElement: element, querySelectorAll: () => [els.sessionDetailHead.querySelector('.detail-heading')].filter(Boolean) }, window: { addEventListener() {} }, t: (key, params) => translate('en', key, params),
     sessionDetailBack() { state.backClicked = true; },
     detailNote: text => ({ textContent: text }),
+    sessionDetailGhostNodes: () => [{ textContent: 'Loading…' }],
     sessionDetailApi: { exchangeRows: detail => detail?.exchanges || [] },
     sessionRowsApi: require('../../src/electron/renderer/sessionRows'),
     copyToClipboard: (text) => { state.copied = text; },
