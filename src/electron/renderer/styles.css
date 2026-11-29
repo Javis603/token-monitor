@@ -5719,28 +5719,46 @@ html.is-windows .settings-panel select option {
 }
 .session-tool-subtotal {
   display: flex;
-  align-items: baseline;
+  flex: 0 0 auto;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  padding: 5px 0 6px;
-  border-bottom: 1px solid rgba(var(--line-rgb), 0.22);
-  color: var(--readable-muted);
+  gap: 12px;
+  /* The list's scroller keeps 2px of right padding; match its right edge. */
+  padding: 2px 2px 10px 0;
+  border-bottom: 1px solid var(--row-divider);
   font-size: 0.75rem;
 }
+.session-tool-subtotal-heading {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.session-tool-subtotal-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--readable-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-tool-subtotal-share {
+  color: var(--muted);
+  font-size: 0.625rem;
+  white-space: nowrap;
+}
+.session-tool-subtotal-share:empty { display: none; }
 .session-tool-subtotal-metrics {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 0.4em;
-  margin-inline-start: auto;
-  color: var(--text);
+  display: grid;
+  flex: 0 0 auto;
+  gap: 2px;
+  justify-items: end;
   font-variant-numeric: tabular-nums;
 }
+.session-tool-subtotal-tokens { color: var(--text); white-space: nowrap; }
 .session-tool-subtotal-metrics .cost {
   margin: 0;
-  color: inherit;
-  font-size: inherit;
+  color: var(--muted);
+  font-size: 0.625rem;
+  white-space: nowrap;
 }
 
 .session-search-host {
