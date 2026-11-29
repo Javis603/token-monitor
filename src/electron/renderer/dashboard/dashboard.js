@@ -1936,6 +1936,23 @@ function sessionStateIconHtml(activityState) {
     + `</span>`;
 }
 
+// A rebuilt panel inserts fresh state marks, which would show their new state
+// with no transition. Like the context bars after a reorder, the marks that
+// changed start from their previous state, so the ring still closes, folds or
+// unfolds when the change also moved the row.
+function replaySessionStateChanges(container, previousStates) {
+  const changed = [];
+  container.querySelectorAll('.dash-session-row[data-session-key] .home-session-state').forEach((node) => {
+    const before = previousStates.get(node.closest('.dash-session-row').dataset.sessionKey);
+    if (!before || before === node.dataset.state) return;
+    changed.push([node, node.dataset.state]);
+    node.dataset.state = before;
+  });
+  if (!changed.length) return;
+  void container.offsetWidth; // commit the previous state so the change below transitions
+  for (const [node, activityState] of changed) node.dataset.state = activityState;
+}
+
 function sessionRowParts(s, overview) {
   const showDevice = overview?.fleet?.isFleetMode && state.selectedDeviceId === 'all';
   const metaParts = [];
@@ -2294,12 +2311,17 @@ function renderWorkPanel(overview) {
 
   const rowKey = (r) => r.dataset.deviceId || r.dataset.wsKey || r.dataset.sessionKey || '';
   const snapshot = captureListSnapshot(els.workPanel, '.dash-device-row, .dash-project-row, .dash-session-row', rowKey, '.home-session-context-fill');
+  const previousStates = new Map();
+  els.workPanel.querySelectorAll('.dash-session-row[data-session-key] .home-session-state').forEach((node) => {
+    previousStates.set(node.closest('.dash-session-row').dataset.sessionKey, node.dataset.state);
+  });
   lastWorkStructureSig = nextSig;
 
   withPreservedFocus(els.workPanel, '.dash-session-row[data-session-key]', (r) => r.dataset.sessionKey || '', () => {
     els.workPanel.innerHTML = renderSessionRowsHtml(list, overview) + incompleteFooter;
     applySwatchColors(els.workPanel);
   });
+  replaySessionStateChanges(els.workPanel, previousStates);
   animateListSnapshot(els.workPanel, '.dash-session-row', (r) => r.dataset.sessionKey, '.home-session-context-fill', snapshot);
 }
 

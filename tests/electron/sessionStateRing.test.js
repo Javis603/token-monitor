@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
 const read = (name) => fs.readFileSync(path.join(rendererDir, name), 'utf8');
@@ -77,10 +78,31 @@ test('every surface builds its state mark from the shared markup', () => {
   }
 });
 
-test('the dashboard keeps its state node when a session changes state', () => {
+test('the dashboard keeps its state node when a session changes state in place', () => {
   // Replacing the node would skip the ring's transition; the markup is the same
   // for every state, so only the attribute needs to change.
   const dashboard = read(path.join('dashboard', 'dashboard.js'));
   assert.match(dashboard, /if \(stateNode && stateNode\.dataset\.state !== s\.activityState\) stateNode\.dataset\.state = s\.activityState;/);
   assert.doesNotMatch(dashboard, /stateNode\.replaceWith/);
+});
+
+test('a dashboard rebuild starts changed state marks from their previous state', () => {
+  // A finishing session moves below the live ones, so the panel is rebuilt and
+  // its marks are fresh nodes. The ones that changed must render their previous
+  // state once before switching, or the ring would pop to "ended" unanimated.
+  const source = read(path.join('dashboard', 'dashboard.js'));
+  const body = source.slice(source.indexOf('function replaySessionStateChanges('), source.indexOf('\nfunction sessionRowParts('));
+  const replay = new vm.Script(`${body}\nreplaySessionStateChanges;`).runInNewContext({});
+  const mark = (key, state) => ({ dataset: { state }, closest: () => ({ dataset: { sessionKey: key } }) });
+  const finished = mark('codex:a', 'ended');
+  const unchanged = mark('codex:b', 'waiting');
+  const added = mark('codex:c', 'running');
+  let atFlush = null;
+  const container = {
+    querySelectorAll: () => [finished, unchanged, added],
+    get offsetWidth() { atFlush = [finished.dataset.state, unchanged.dataset.state, added.dataset.state]; return 0; },
+  };
+  replay(container, new Map([['codex:a', 'running'], ['codex:b', 'waiting']]));
+  assert.deepEqual(atFlush, ['running', 'waiting', 'running'], 'the previous state is committed before the change');
+  assert.deepEqual([finished.dataset.state, unchanged.dataset.state, added.dataset.state], ['ended', 'waiting', 'running']);
 });
