@@ -267,28 +267,29 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   // pass actually read is evidence. The values spell the evidence contract
   // shared with `usage.js` (SESSION_ENTRY_EVIDENCE); this module stays out of
   // the wire graph, so the watch policy can keep loading it.
+  const nativeEvidence = (sessionId, nativeSource) => {
+    if (typeof nativeSource !== 'string' || !nativeSource) return '';
+    // The persisted source is only evidence while this pass still sees the
+    // store and a validated row for the session: a confirmed miss or an
+    // unreadable store claims nothing, so an attribution already held can
+    // survive as unavailable instead of being re-proven by stale rows.
+    const selected = cache.get(nativeSource);
+    const validated = selected && currentStamps.get(nativeSource) && selected.validatedIds.has(sessionId);
+    if (!validated) return '';
+    return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
+  };
   const entryEvidenceFor = (sessionId, source) => {
     if (source && typeof source === 'object') {
       // A retained title source is not this tick's evidence: only a title the
-      // catalog read joined this pass proves t3. Title retention is display
-      // state and says nothing about the binding now; an unavailable read
-      // claims nothing, so a held entry survives instead of a missing one
-      // being established from old state.
-      if (!source.t3) return '';
-      const match = t3Relations.get(`antigravity:${sessionId}`);
-      return match?.title && match.titleStore === source.t3 ? 'verified-t3' : '';
+      // catalog read joined this pass proves t3, or a current validated ACP
+      // row in the object's native source when the T3 catalog is unavailable.
+      if (source.t3) {
+        const match = t3Relations.get(`antigravity:${sessionId}`);
+        if (match?.title && match.titleStore === source.t3) return 'verified-t3';
+      }
+      return nativeEvidence(sessionId, source.native);
     }
-    if (typeof source === 'string' && source) {
-      // The persisted source is only evidence while this pass still sees the
-      // store and a validated row for the session: a confirmed miss or an
-      // unreadable store claims nothing, so an attribution already held can
-      // survive as unavailable instead of being re-proven by stale rows.
-      const selected = cache.get(source);
-      const validated = selected && currentStamps.get(source) && selected.validatedIds.has(sessionId);
-      if (!validated) return '';
-      return acpSummaryDbs.has(source) ? 'verified-t3' : 'native';
-    }
-    return '';
+    return nativeEvidence(sessionId, source);
   };
 
   const currentStamps = new Map();
@@ -437,8 +438,14 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     } else if (previousT3Title && !nativeMeta?.title) {
       result.set(sessionId, { ...nativeMeta, catalogOnly: true, catalogTitle: null });
     }
-    if (ambiguous?.has(key) || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
-      result.set(sessionId, { catalogOnly: true, ...result.get(sessionId), t3ThreadRevoked: true });
+    const conflict = ambiguous?.has(key);
+    if (conflict || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
+      result.set(sessionId, {
+        catalogOnly: true,
+        ...result.get(sessionId),
+        t3ThreadRevoked: true,
+        ...(conflict ? { t3ThreadConflict: true } : {})
+      });
     }
     let contextReading = !match && !ambiguous?.has(key) ? cliReadings.get(sessionId) : undefined;
     if (match && Object.hasOwn(match, 'contextUsage')) {

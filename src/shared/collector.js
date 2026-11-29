@@ -35,6 +35,7 @@ const {
   mergePeriods,
   normalizeClientName,
   normalizePeriod,
+  SESSION_ENTRY_T3,
   UNATTRIBUTED_USAGE_CLIENT
 } = require('./usage');
 const { collectWslUsage: collectWslUsageImpl, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
@@ -1688,15 +1689,18 @@ async function collectUsageOnce(options) {
       for (const key of Object.keys(today.sessions || {})) {
         const currentToday = today.sessions[key];
         const metadata = localSessionMetadataDeps.metadataCache.get(key);
-        const revoked = metadata?.t3ThreadRevoked || localSessionMetadataDeps.revokedT3ThreadKeys.has(key);
+        const entryRevoked = metadata?.t3ThreadConflict || localSessionMetadataDeps.revokedT3ThreadKeys.has(key);
+        const revoked = entryRevoked || metadata?.t3ThreadRevoked;
         if (revoked) {
+          if (entryRevoked) localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
           for (const period of [today, month, allTime, ...Object.values(todayPartitions)]) {
             const retained = period.sessions?.[key];
             if (!retained) continue;
             if (!retained.t3ThreadId && !retained.t3ParentLink) {
-              // An entry-only row has no link to revoke, but its launch-entry
-              // attribution came from the identity the conflict invalidated.
-              delete retained.sessionEntry;
+              // An entry-only row has no link to revoke; only a verified
+              // conflict invalidates its launch-entry attribution (unbound
+              // Antigravity rows also set t3ThreadRevoked for link cleanup).
+              if (entryRevoked) delete retained.sessionEntry;
               continue;
             }
             revokeT3SessionLinks(retained);
@@ -1709,10 +1713,10 @@ async function collectUsageOnce(options) {
           // served summary takes this view from the anchor.
           for (const rows of Object.values(anchor.nativeSessions || {})) {
             const retained = rows?.[key];
-            if (retained) {
-              revokeT3SessionLinks(retained);
-              delete retained.sessionEntry;
-            }
+            if (!retained) continue;
+            const hadLink = Boolean(retained.t3ThreadId || retained.t3ParentLink);
+            if (hadLink) revokeT3SessionLinks(retained);
+            if (hadLink || entryRevoked) delete retained.sessionEntry;
           }
         }
         const broader = [[anchor.month, month], [anchor.allTime, allTime]];
@@ -2015,14 +2019,18 @@ async function collectUsageOnce(options) {
       const { metadataCache, revokedT3ThreadKeys } = localSessionMetadataDeps;
       for (const period of Object.values(days)) {
         for (const [key, row] of Object.entries(period.sessions)) {
-          const revoked = revokedT3ThreadKeys.has(key) || metadataCache.get(key)?.t3ThreadRevoked;
+          const entryRevoked = revokedT3ThreadKeys.has(key) || metadataCache.get(key)?.t3ThreadConflict;
+          const revoked = entryRevoked || metadataCache.get(key)?.t3ThreadRevoked;
+          if (!revoked) continue;
           if (!(row.t3ThreadId || row.t3ParentLink)) {
-            // Entry-only rows keep no link to revoke; the invalidated identity
-            // still unattributes them.
-            if (revoked) delete row.sessionEntry;
+            // Entry-only rows keep no link to revoke; a verified conflict
+            // still unattributes them and propagates to retained ranges.
+            if (entryRevoked) {
+              delete row.sessionEntry;
+              revokedT3ThreadKeys.add(key);
+            }
             continue;
           }
-          if (!revoked) continue;
           revokeT3SessionLinks(row);
           delete row.sessionEntry;
           revokedT3ThreadKeys.add(key);
