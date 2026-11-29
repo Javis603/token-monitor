@@ -444,12 +444,12 @@
             if (copyResult === false) key = 'copyCodeFailed';
             copyGuide.textContent = t(`settings.${form.id}.${key}`, { code: activeCode });
           };
-          const copyCode = async (code, target) => {
+          const copyCode = async code => {
             const current = flowId;
             let copied = false;
             try {
               if (typeof copyToClipboard === 'function') {
-                copied = await copyToClipboard(code, target);
+                copied = await copyToClipboard(code);
               } else {
                 const clipboard = document.defaultView?.navigator?.clipboard;
                 if (typeof clipboard?.writeText === 'function') {
@@ -462,6 +462,12 @@
             copyResult = Boolean(copied);
             updateCopyGuide();
           };
+          const codeRow = make('div', 'slot-login-code-row');
+          const code = make('code', 'slot-login-code');
+          const copyButton = button(t(`settings.${form.id}.copyCode`), () => copyCode(activeCode));
+          copyButton.className = 'slot-login-copy';
+          codeRow.append(code, copyButton);
+          const pollingNote = make('div', 'settings-note', t(`settings.${form.id}.polling`));
           const clearLoginStatus = () => {
             activeCode = '';
             copiedToClipboard = true;
@@ -475,30 +481,19 @@
               verdict.textContent = status.error || tr('failed');
               return;
             }
-            verdict.textContent = '';
             if (status.userCode) activeCode = String(status.userCode);
             if (typeof status.copiedToClipboard === 'boolean') copiedToClipboard = status.copiedToClipboard;
-            const nodes = [];
-            if (status.phase === 'requesting') {
-              nodes.push(make('div', 'settings-note', t(`settings.${form.id}.loginStarting`)));
-            } else if (status.phase === 'success') {
-              nodes.push(make('div', 'settings-note', t(`settings.${form.id}.loginSuccess`)));
-            } else if ((status.phase === 'authorize' || status.phase === 'polling') && activeCode) {
-              const codeRow = make('div', 'slot-login-code-row');
-              const code = make('code', 'slot-login-code', activeCode);
-              const copyButton = button(t(`settings.${form.id}.copyCode`), () => copyCode(activeCode, copyButton));
-              copyButton.className = 'slot-login-copy';
-              codeRow.append(code, copyButton);
-              nodes.push(codeRow);
+            if ((status.phase === 'authorize' || status.phase === 'polling') && activeCode) {
+              if (code.textContent !== activeCode) code.textContent = activeCode;
               updateCopyGuide();
-              nodes.push(copyGuide);
-              if (status.phase === 'polling') {
-                nodes.push(make('div', 'settings-note', t(`settings.${form.id}.polling`)));
-              }
+              if (!codeRow.isConnected) loginStatus.replaceChildren(codeRow, copyGuide);
+              if (status.phase === 'polling' && !pollingNote.isConnected) loginStatus.append(pollingNote);
             } else {
-              nodes.push(make('div', 'settings-note', t(`settings.${form.id}.polling`)));
+              let key = 'polling';
+              if (status.phase === 'requesting') key = 'loginStarting';
+              if (status.phase === 'success') key = 'loginSuccess';
+              loginStatus.replaceChildren(make('div', 'settings-note', t(`settings.${form.id}.${key}`)));
             }
-            loginStatus.replaceChildren(...nodes);
             loginStatus.classList.remove('hidden');
           };
           const signIn = button(t(form.loginAction.labelKey), async () => {

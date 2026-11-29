@@ -1093,7 +1093,7 @@ test('Copilot browser sign-in keeps the device code visible and copyable through
     cancelSignIn() {},
     onLoginStatus: listener => { status = listener; return () => {}; }
   };
-  const h = harness(t, 'copilot', loginAction, undefined, (text, button) => { copied.push([text, button]); return true; });
+  const h = harness(t, 'copilot', loginAction, undefined, (...args) => { copied.push(args); return true; });
   h.panel.openEditor(null);
   const signingIn = h.click(h.panel.element, t('settings.copilot.signIn'));
   const { flowId } = requests[0];
@@ -1112,7 +1112,11 @@ test('Copilot browser sign-in keeps the device code visible and copyable through
   assert.ok(loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
   assert.equal(verdict.textContent, '');
 
+  const focusedCopyButton = loginStatus.querySelector('.slot-login-copy');
+  focusedCopyButton.focus();
   status({ flowId, phase: 'polling', userCode: 'WXYZ-5678', copiedToClipboard: true });
+  assert.ok(loginStatus.querySelector('.slot-login-copy') === focusedCopyButton);
+  assert.equal(h.document.activeElement, focusedCopyButton);
   assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
   assert.ok(loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
   assert.ok(loginStatus.textContent.includes(t('settings.copilot.polling')));
@@ -1121,7 +1125,7 @@ test('Copilot browser sign-in keeps the device code visible and copyable through
   const copyButton = loginStatus.querySelector('.slot-login-copy');
   assert.ok(copyButton);
   await copyButton.click();
-  assert.deepEqual(copied, [['WXYZ-5678', copyButton]]);
+  assert.deepEqual(copied, [['WXYZ-5678']]);
 
   status({ flowId, phase: 'polling' });
   assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
@@ -1198,6 +1202,11 @@ test('Copilot keeps the polling code after a rejected manual token', async () =>
   assert.equal(h.loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
   assert.ok(h.loginStatus.querySelector('.slot-login-copy'));
   assert.equal(h.loginStatus.classList.contains('hidden'), false);
+  const verdict = h.document.getElementById('copilotSlotDraftVerdict');
+  const rejected = verdict.textContent;
+  assert.ok(rejected);
+  h.report('polling');
+  assert.equal(verdict.textContent, rejected);
 });
 
 for (const source of ['IPC', 'browser clipboard']) {
