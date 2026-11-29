@@ -128,6 +128,24 @@ test('a failed capability probe can recover on a later scan after the retry dela
   assert.deepEqual(resolver.known(key), new Set(['claude']));
 });
 
+test('an unconfirmed probe termination prevents further probes for that binary', async (t) => {
+  let now = 100_000;
+  t.mock.method(Date, 'now', () => now);
+  const resolver = createTokscaleCapabilityResolver();
+  const probeFn = t.mock.fn(async () => {
+    throw Object.assign(new Error('child did not close'), { code: 'termination-unconfirmed' });
+  });
+
+  assert.equal(await resolver.probe('bundled|stuck', probeFn), null);
+  now += 60_000;
+  assert.equal(await resolver.probe('bundled|stuck', probeFn), null);
+  assert.equal(probeFn.mock.callCount(), 1);
+  assert.deepEqual(
+    await resolver.probe('bundled|replacement', async () => new Set(['claude'])),
+    new Set(['claude'])
+  );
+});
+
 test('resolver reset clears both the capability cache and the warned set', async () => {
   let attempts = 0;
   let warnings = 0;

@@ -82,7 +82,12 @@ function createTokscaleCapabilityResolver({ warn = () => {} } = {}) {
         return supported;
       })
       .catch((error) => {
-        retryAfter.set(key, Date.now() + FAILED_PROBE_RETRY_MS);
+        // If the probe child may still be running, keep this identity blocked
+        // for the process lifetime rather than risk starting another child.
+        const deadline = error.code === 'termination-unconfirmed'
+          ? Infinity
+          : Date.now() + FAILED_PROBE_RETRY_MS;
+        retryAfter.set(key, deadline);
         if (!warned.has(key)) {
           warned.add(key);
           warn(`[collector] tokscale capability probe failed for ${key}; the original tokscale error will surface instead: ${error.message}`);
