@@ -1001,12 +1001,13 @@
     const cost = Object.hasOwn(period.clientCosts || {}, client) ? period.clientCosts[client] : null;
     const unpriced = Object.hasOwn(period.clientUnpricedTokens || {}, client)
       ? period.clientUnpricedTokens[client] : null;
+    // Sparse period cost maps omit zero entries. A zero total with attributed
+    // charges can still reflect offsetting adjustments.
+    const zeroCost = period.costUsd === 0 && Object.values(period.clientCosts || {}).every(value => value === 0);
+    const periodTotals = { tokens, cost: cost ?? (zeroCost ? 0 : null), unpriced };
     // Reasonix session telemetry is separate from Tokscale period accounting.
     if (incomplete || client === 'reasonix' || (tokens !== null && cost !== null && unpriced !== null)) {
-      // Sparse period cost maps omit zero entries. Preserve unknown when any
-      // attributed charge remains, even if adjustments net the period to zero.
-      const zeroCost = period.costUsd === 0 && Object.values(period.clientCosts || {}).every(value => value === 0);
-      return { tokens, cost: cost ?? (zeroCost ? 0 : null), unpriced };
+      return periodTotals;
     }
     let rowTokens = 0;
     let rowCost = 0;
@@ -1015,6 +1016,7 @@
       const members = row.kind === 'summary' ? row.groupRows : [row];
       for (const member of members) {
         if (member.kind !== 'session' || member.client !== client) continue;
+        if (member.tokenDataUnavailable) return periodTotals;
         rowTokens += member.value;
         rowCost += member.cost;
         rowUnpriced += member.unpricedTokens || 0;
