@@ -439,12 +439,70 @@ function applyBarScale(fill, scale) {
 // Track first opening for tooltip entrance motion across retained cards.
 const limitTooltip = { opened: false };
 
+function cardTooltipTop() {
+  return surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0;
+}
+
+let detachedSpendReading = null;
+const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
+  openIfClipped(anchor, tooltip, entries, keyboard, remeasure) {
+    const rect = tooltip.getBoundingClientRect();
+    const card = state.payload?.shape?.contentBounds;
+    const zoom = state.payload?.zoom || 1;
+    const top = cardTooltipTop();
+    const bottom = card ? top + card.height / zoom : document.documentElement.clientHeight;
+    if (rect.top >= top && rect.bottom <= bottom && rect.left >= 0
+      && rect.right <= document.documentElement.clientWidth) {
+      this.close();
+      detachedSpendReading = { anchor, remeasure };
+      return false;
+    }
+    const { x, y, width, height } = anchor.getBoundingClientRect();
+    const style = getComputedStyle(anchor);
+    const payload = {
+      cellId: state.payload?.cell?.id,
+      anchor: { x, y, width, height },
+      prefersBelow: tooltip.classList.contains('is-below'),
+      entries,
+      keyboard,
+      font: style.fontFamily
+    };
+    detachedSpendReading = { anchor, payload, key: JSON.stringify(entries) };
+    bridge.showSpendTooltip(payload);
+    return true;
+  },
+  close(anchor) {
+    if (anchor && detachedSpendReading?.anchor !== anchor) return;
+    const wasDetached = Boolean(detachedSpendReading?.payload);
+    detachedSpendReading = null;
+    if (wasDetached) bridge.hideSpendTooltip();
+  },
+  sync(card) {
+    if (!detachedSpendReading) return;
+    const { anchor, payload, remeasure } = detachedSpendReading;
+    const entries = window.TokenMonitorDomReconcile.data(anchor);
+    if (!card?.contains(anchor) || !entries?.length) {
+      this.close();
+      return;
+    }
+    if (remeasure) {
+      remeasure();
+      return;
+    }
+    const key = JSON.stringify(entries);
+    if (key === detachedSpendReading.key) return;
+    detachedSpendReading.key = key;
+    bridge.showSpendTooltip({ ...payload, entries, update: true });
+  }
+} : null;
+
 function createCardWindowsView(cell = () => state.payload?.cell, forecast = () => cardForecast) {
   return limitWindowsViewApi.createLimitWindowsView({
     document,
     t,
     settings: appearance,
-    tooltipTop: () => surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0,
+    tooltipTop: cardTooltipTop,
+    detachedSpendTooltip,
     currentLocale: () => state.locale,
     presentation: limitPresentationApi,
     // Which device a row's reading came from — "· imac-m1" beside the provider's
@@ -2081,6 +2139,7 @@ function commitCard(card, cellId) {
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
+  detachedSpendTooltip?.sync(card);
   animateSessionActivity(card);
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
@@ -2147,6 +2206,7 @@ function renderBubble(payload) {
   root.style.setProperty('--edge-dock-card-width', `${payload.cardWidth || 280}px`);
   const cell = payload.cell;
   if (!cell) {
+    detachedSpendTooltip?.sync(null);
     clearCardSwitch();
     bubbleLayout.cancel();
     if (observedPluginCard) bubbleSizeObserver?.unobserve(observedPluginCard);
@@ -2262,6 +2322,9 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+if (detachedSpendTooltip) root.addEventListener('scroll', () => {
+  if (detachedSpendReading?.payload) detachedSpendTooltip.close();
+}, true);
 bridge.onShapeFrame?.(({ shape, side }) => {
   if ((surface !== 'rail' && surface !== 'bubble') || !state.payload) return;
   // Geometry can arrive before the next reading. A timer repaint in between

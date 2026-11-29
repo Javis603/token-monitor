@@ -224,6 +224,7 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     let observedPluginCard = null;
+    const detachedSpendTooltip = null;
     ${commitSource}
     ${renderSource}
     return renderBubble;
@@ -277,6 +278,7 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
+    const detachedSpendTooltip = null;
     let observedPluginCard = deps.card;
     const clearCardSwitch = () => {};
     ${source}
@@ -3644,6 +3646,7 @@ for (const kind of ['provider', 'stat']) {
         const pluginContent = null, bubbleSizeObserver = null;
         let observedPluginCard = null;
         const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
+        const detachedSpendTooltip = null;
         ${pluginSource}
         ${source}
         return { renderBubble };
@@ -3691,14 +3694,16 @@ for (const kind of ['provider', 'stat']) {
 }
 
 test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
+  const { detailTooltipOpensBelow } = require('../../src/electron/renderer/limits/windowsView');
   const source = fs.readFileSync(path.join(rendererDir, 'limits/windowsView.js'), 'utf8');
   const body = source.slice(source.indexOf('function attachLimitDetailTooltip('), source.indexOf('// Entries are rows'));
   for (const zoom of [1, 1.25]) {
     for (const cardY of [0, 400]) {
       for (const triggerY of [50, 150]) {
         const events = {}, flips = [];
-        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
-          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {});
+        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', 'detailTooltipOpensBelow',
+          `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
+          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {}, detailTooltipOpensBelow);
         const wrap = { setAttribute() {}, style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
           getBoundingClientRect: () => ({ top: (cardY + triggerY) / zoom }), addEventListener: (name, fn) => { events[name] = fn; } };
         const tooltip = { style: { setProperty() {} }, setAttribute() {}, childElementCount: 1, offsetHeight: 120 / zoom,
@@ -3710,6 +3715,28 @@ test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
   }
 });
 
+
+test('an open spend tooltip moves to a popup when the card shrinks without changing its entries', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function cardTooltipTop()'), dock.indexOf('function createCardWindowsView('));
+  const entries = [['Week', '$1.44']];
+  const payload = { cell: { id: 'thirdparty' }, shape: { contentBounds: { y: 0, height: 150 } } };
+  const shown = [];
+  const spend = Function('state', 'surface', 'bridge', 'document', 'window', 'getComputedStyle',
+    `${source}; return detachedSpendTooltip;`)(
+    { payload }, 'bubble', { showSpendTooltip: value => shown.push(value), hideSpendTooltip() {} },
+    { documentElement: { clientWidth: 280 } }, { TokenMonitorDomReconcile: { data: () => entries } }, () => ({}));
+  const anchor = { getBoundingClientRect: () => ({ x: 150, y: 60, width: 14, height: 14 }) };
+  const tooltip = {
+    getBoundingClientRect: () => ({ top: 80, bottom: 120, left: 100, right: 160 }),
+    classList: { contains: () => true }
+  };
+  const measure = () => spend.openIfClipped(anchor, tooltip, entries, false, measure);
+  assert.equal(measure(), false);
+  payload.shape.contentBounds.height = 110;
+  spend.sync({ contains: node => node === anchor });
+  assert.deepEqual(shown.map(value => value.entries), [entries]);
+});
 
 test('a fixed third-party headline keeps sibling accounts in the card and never switches on failure', () => {
   const money = (accountKey, amount, extra = {}) => provider('thirdparty', {

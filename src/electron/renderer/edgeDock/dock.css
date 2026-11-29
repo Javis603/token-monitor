@@ -760,6 +760,13 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 .edge-dock-sessions .limit-detail-tooltip {
   max-width: 248px;
 }
+.edge-dock-accounts .limit-spend-info-wrap .limit-detail-tooltip {
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+}
+.edge-dock-accounts .limit-spend-info-wrap .limit-detail-tooltip-row > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .edge-dock-note { font-size: 11px; color: var(--muted); }
 .edge-dock-note.is-warning { color: var(--orange); }
