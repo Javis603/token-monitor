@@ -180,6 +180,7 @@ const {
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
 const { createHub } = require('../hub/server');
+const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
 const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
@@ -290,7 +291,7 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, normalizePeriod } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
@@ -411,6 +412,7 @@ const {
 const {
   describeWindowBehavior,
   floatingAlwaysOnTopLevel,
+  normalizeWindowBehavior,
   normalizeWindowBehaviorSettings,
   windowBehaviorSelection
 } = require('./windowBehavior');
@@ -530,6 +532,8 @@ function appWindowIcon() {
 
 const DEFAULT_WINDOW = { width: 340, height: 650 };
 const WINDOW_LIMITS = { minWidth: 240, minHeight: 140, maxWidth: 1200, maxHeight: 1400 };
+const DEFAULT_DASHBOARD_WINDOW = { width: 1180, height: 760 };
+const DASHBOARD_WINDOW_LIMITS = { minWidth: 720, minHeight: 520 };
 const ZOOM_LIMITS = { min: 0.7, max: 1.6, step: 0.1 };
 const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
@@ -552,6 +556,7 @@ const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'tre
 let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
+let pendingDashboardWindowBounds = null;
 let settingsPath = null;
 let settings = null;
 let initialLimitProvidersPending = false;
@@ -647,6 +652,18 @@ function defaultSettings() {
     compactTokenUnits: 'western',
     tokenRateMode: 'speed',
     heatmapMetric: 'cost',
+    dashboardHeatmapMetric: null,
+    dashboardStageView: 'flow',
+    dashboardBackdrop: 'inherit',
+    dashboardWindowBehavior: 'normal',
+    dashboardWindowBounds: null,
+    dashboardFlowMode: 'sync',
+    dashboardFollowPeriodTabs: false,
+    dashboardVisiblePeriods: [],
+    dashboardShowVelocity: true,
+    dashboardShowQuotas: true,
+    dashboardHighlightLowLimits: true,
+    dashboardQuotaProviderOrder: '',
     modelRankingMetric: 'tokens',
     homeActiveDaysWindow: 'all',
     showExactHomeTrendTokens: false,
@@ -825,6 +842,20 @@ function defaultSettings() {
       dismissedVersion: null
     }
   };
+}
+
+function normalizeDashboardStageView(value) {
+  return value === '2d' || value === '3d' ? value : 'flow';
+}
+
+function normalizeDashboardFlowMode(value) {
+  return value === 'stagger' ? 'stagger' : 'sync';
+}
+
+function normalizeDashboardPeriods(value) {
+  return Array.isArray(value)
+    ? fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.filter(period => value.includes(period))
+    : [];
 }
 
 function resettableSettingsDefaults() {
@@ -1518,11 +1549,10 @@ function isBoundsOnScreen(bounds) {
   } catch (_) { return false; }
 }
 
-function restoredBounds() {
-  const saved = settings?.windowBounds;
-  if (!saved || typeof saved.width !== 'number' || typeof saved.height !== 'number') return null;
-  const width = Math.min(WINDOW_LIMITS.maxWidth, Math.max(WINDOW_LIMITS.minWidth, saved.width));
-  const height = Math.min(WINDOW_LIMITS.maxHeight, Math.max(WINDOW_LIMITS.minHeight, saved.height));
+function restoredBounds(saved, { minWidth, minHeight, maxWidth = Infinity, maxHeight = Infinity } = WINDOW_LIMITS) {
+  if (!Number.isFinite(saved?.width) || !Number.isFinite(saved?.height)) return null;
+  const width = Math.min(maxWidth, Math.max(minWidth, saved.width));
+  const height = Math.min(maxHeight, Math.max(minHeight, saved.height));
   if (!isBoundsOnScreen({ ...saved, width, height })) return { width, height };
   return { x: saved.x, y: saved.y, width, height };
 }
@@ -1800,10 +1830,10 @@ function collapsedMargin() {
   return floatingBubbleCollapsedMargin(process.platform);
 }
 
-function persistWindowBounds(next) {
-  const prev = settings.windowBounds || {};
+function persistWindowBounds(next, key = 'windowBounds') {
+  const prev = settings[key] || {};
   if (prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return false;
-  settings.windowBounds = next;
+  settings[key] = next;
   saveSettings();
   return true;
 }
@@ -2203,6 +2233,19 @@ function readSettings() {
     merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
+    merged.dashboardHeatmapMetric = merged.dashboardHeatmapMetric == null ? null : normalizeHeatmapMetric(merged.dashboardHeatmapMetric);
+    merged.dashboardStageView = normalizeDashboardStageView(merged.dashboardStageView);
+    merged.dashboardBackdrop = normalizeDashboardBackdrop(saved.dashboardBackdrop ?? (saved.dashboardFlat === true ? 'solid' : 'inherit'));
+    merged.dashboardWindowBehavior = normalizeWindowBehavior(merged.dashboardWindowBehavior, 'normal');
+    merged.dashboardFlowMode = normalizeDashboardFlowMode(merged.dashboardFlowMode);
+    merged.dashboardVisiblePeriods = normalizeDashboardPeriods(merged.dashboardVisiblePeriods);
+    merged.dashboardFollowPeriodTabs = parseBoolean(merged.dashboardFollowPeriodTabs, false);
+    merged.dashboardShowVelocity = parseBoolean(merged.dashboardShowVelocity, true);
+    merged.dashboardShowQuotas = parseBoolean(merged.dashboardShowQuotas, true);
+    merged.dashboardHighlightLowLimits = parseBoolean(merged.dashboardHighlightLowLimits, true);
+    merged.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
+      merged.dashboardQuotaProviderOrder ?? '', parseLimitProviders
+    );
     merged.modelRankingMetric = normalizeRankingMetric(merged.modelRankingMetric);
     merged.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(merged.homeActiveDaysWindow);
     merged.showExactHomeTrendTokens = parseBoolean(merged.showExactHomeTrendTokens, false);
@@ -2616,13 +2659,44 @@ function nativeBlurEnabled(source = settings) {
   return floatingBubbleNativeGlassEnabled(source);
 }
 
+function normalizeDashboardBackdrop(value, platform = process.platform) {
+  if (value === 'solid') return value;
+  if (platform === 'darwin' && (value === 'vibrancy' || isLiquidGlassBackdrop(value))) return value;
+  if (platform === 'win32' && ['acrylic', 'mica', 'mica-alt', 'accent'].includes(value)) return value;
+  return 'inherit';
+}
+
+function dashboardMaterialSettings(source) {
+  const mode = normalizeDashboardBackdrop(source.dashboardBackdrop);
+  if (mode === 'inherit') return source;
+  if (mode === 'solid') return { ...source, systemGlass: false };
+  return process.platform === 'darwin'
+    ? { ...source, systemGlass: true, macBackdrop: mode }
+    : { ...source, systemGlass: true, windowsBackdrop: mode };
+}
+
+function applyDashboardWindowBehavior(win, source = settings) {
+  if (!win || win.isDestroyed()) return;
+  const mode = normalizeWindowBehavior(source.dashboardWindowBehavior, 'normal');
+  const behavior = describeWindowBehavior({ windowBehavior: mode });
+  win.setAlwaysOnTop(behavior.alwaysOnTop, floatingAlwaysOnTopLevel());
+  win.setMovable(behavior.draggable);
+  win.setResizable(behavior.resizable);
+}
+
+function syncDashboardWindowsBackdrop(win, source = settings) {
+  const effective = dashboardMaterialSettings(source);
+  syncWindowsBackdrop(win, { enabled: nativeBlurEnabled(effective), mode: effective.windowsBackdrop });
+}
+
 function nativeMaterialOptions(source = settings, dashboard = false) {
+  if (dashboard) source = dashboardMaterialSettings(source);
   return {
     enabled: nativeBlurEnabled(source),
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
     tintOpacity: liquidGlassTint(source),
-    opaque: dashboard && source.dashboardFlat === true,
+    opaque: dashboard && source.dashboardBackdrop === 'solid',
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
     dark: !isLightHex(source.themeColors?.bg),
@@ -2636,7 +2710,7 @@ function applyNativeMaterial(source = settings) {
   const windowsMaterial = { enabled: nativeBlurEnabled(source), mode: source.windowsBackdrop };
   const hadAccent = windowsAccentActive(mainWindow);
   syncWindowsBackdrop(mainWindow, windowsMaterial);
-  syncWindowsBackdrop(dashboardWindow, windowsMaterial);
+  syncDashboardWindowsBackdrop(dashboardWindow, source);
   limitsHistoryController?.syncMaterial();
   return hadAccent !== windowsAccentActive(mainWindow);
 }
@@ -2835,16 +2909,28 @@ function rendererAllTimeSessions(stats) {
     const devices = hubSnapshot?.localDevice
       ? [...(complete.devices || []).filter(device => device.deviceId !== hubSnapshot.localDevice.deviceId), hubSnapshot.localDevice]
       : complete.devices;
-    const sourced = projectSessionDeviceSessions(sessions, devices, ['month', 'allTime']);
+    const unstamped = Object.fromEntries(Object.entries(sessions).map(([id, { sourceDevice: _owner, ...session }]) => [id, session]));
+    const sourced = projectSessionDeviceSessions(unstamped, devices, ['month', 'allTime']);
     const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
-    if (!stats.sessionDetailsOmitted?.month || !Object.keys(stats.fixedRangeRevisions || {}).length) return inline;
+    if (!stats.sessionDetailsOmitted?.month) return inline;
+
+    const withoutConfirmedOwners = rows => Object.fromEntries(Object.entries(rows).map(([id, session]) => [
+      id, { ...session, sourceDevice: { ambiguous: true } }
+    ]));
+    if (!Object.keys(stats.fixedRangeRevisions || {}).length) return withoutConfirmedOwners(inline);
     return resolveSyncedPeriodForStats(stats, hubModeGeneration, 'month').then(paged => {
-      if (!paged?.period?.sessions) return inline;
+      const pagedSessions = paged?.period?.sessions || {};
       const local = hubSnapshot?.localDevice?.allTime?.sessions || {};
-      return {
-        ...inline,
-        ...Object.fromEntries(Object.entries(paged.period.sessions).filter(([id]) => !Object.hasOwn(local, id)))
-      };
+      const merged = { ...inline };
+      for (const [id, session] of Object.entries(pagedSessions)) {
+        if (!Object.hasOwn(local, id)) {
+          merged[id] = session;
+        } else if (!merged[id]?.sourceDevice || session.sourceDevice?.ambiguous
+          || session.sourceDevice?.deviceId !== hubSnapshot.localDevice.deviceId) {
+          merged[id] = { ...merged[id], sourceDevice: { ambiguous: true } };
+        }
+      }
+      return paged?.detailsAvailable === true ? merged : withoutConfirmedOwners(merged);
     });
   });
 }
@@ -4327,11 +4413,23 @@ function startHostCollector() {
         if (stale && stale !== visibleSummary.deviceId) {
           handle.hub.deleteDevice(stale);
         }
-        const payload = syncPayload(visibleSummary, options);
+        let projects;
+        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
+        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
         if (payload.allTimeProjectsOmitted === true) {
           console.log('[host-ingest] all-time project breakdown omitted to reduce the sync snapshot size');
         }
         const accepted = embeddedHub.hub.ingest(payload);
+        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
+          try {
+            for (const page of projectUploadPages(projects)) {
+              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
+              if (result.status !== 200 || result.complete) break;
+            }
+          } catch (error) {
+            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
+          }
+        }
         const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
         if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
           try {
@@ -4682,7 +4780,7 @@ function publishLocalSessionActivity(patch) {
   const previousDevice = lastCollectedDevice;
   lastCollectedDevice = projectLocalActivity(lastCollectedDevice, patch);
   if (localDevice) localDevice = localDevice === previousDevice ? lastCollectedDevice : applyActivityPatch(localDevice, patch);
-  if (!latestStats) return;
+  if (!latestStatsMatchCurrentSource()) return;
   const previous = latestStats;
   latestStats = projectLocalActivity(previous, patch);
   const localSnapshot = snapshotLocalDevices.get(previous);
@@ -4704,6 +4802,11 @@ function publishLocalSessionActivity(patch) {
   pluginRuntime?.publishStats(activityStats, latestStats);
   updateEdgeDockCells(activityStats);
   sendPush({ event: 'session-activity', data: { patch: visiblePatch, snapshot } });
+}
+
+function latestStatsMatchCurrentSource() {
+  return latestStats && latestStatsSource?.generation === hubModeGeneration
+    && latestStatsSource.identity === currentHubStatsIdentity();
 }
 
 // Two options, both for the cold-start seed and neither for live stats.
@@ -4731,7 +4834,9 @@ function mainWindowStatsPushWanted() {
 function sendPush(payload, options = {}) {
   const previousHistoryRevision = statsHistoryRevision(latestStats);
   const wantsRenderer = options.deferToRenderer === true || mainWindowStatsPushWanted();
+  const wantsDashboard = dashboardStatsPushWanted();
   let rendererPayload = payload;
+  let dashboardPayload = payload;
   let rendererFingerprint = null;
   if (payload?.data?.stats) {
     payload.data.stats = injectLocalDeviceStatus(payload.data.stats);
@@ -4750,21 +4855,27 @@ function sendPush(payload, options = {}) {
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
-    if (wantsRenderer) {
+    if (wantsRenderer || wantsDashboard) {
       const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-      const allowDelta = options.deferToRenderer !== true
-        && payload.data.reason !== 'read'
-        && payload.data.reason !== 'presentation';
-      const built = allowDelta
-        ? buildStatsDelta(lastRendererStatsFingerprint, copy)
-        : { delta: null, fingerprint: fingerprintStats(copy) };
-      rendererFingerprint = built.fingerprint;
-      if (built.delta) {
-        const data = { ...payload.data };
-        delete data.stats;
-        rendererPayload = { ...payload, data: { ...data, statsDelta: built.delta } };
-      } else {
-        rendererPayload = { ...payload, data: { ...payload.data, stats: copy } };
+      if (wantsDashboard) {
+        const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+        dashboardPayload = { ...payload, data: { ...payload.data, stats: dashboardStats } };
+      }
+      if (wantsRenderer) {
+        const allowDelta = options.deferToRenderer !== true
+          && payload.data.reason !== 'read'
+          && payload.data.reason !== 'presentation';
+        const built = allowDelta
+          ? buildStatsDelta(lastRendererStatsFingerprint, copy)
+          : { delta: null, fingerprint: fingerprintStats(copy) };
+        rendererFingerprint = built.fingerprint;
+        if (built.delta) {
+          const data = { ...payload.data };
+          delete data.stats;
+          rendererPayload = { ...payload, data: { ...data, statsDelta: built.delta } };
+        } else {
+          rendererPayload = { ...payload, data: { ...payload.data, stats: copy } };
+        }
       }
     }
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
@@ -4797,6 +4908,9 @@ function sendPush(payload, options = {}) {
       }
     }
   }
+  if (wantsDashboard && !options.deferToRenderer && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    try { dashboardWindow.webContents.send('stats:push', dashboardPayload); } catch (_) {}
+  }
   if (payload?.data?.stats) {
     const nextHistoryRevision = statsHistoryRevision(payload.data.stats);
     if (nextHistoryRevision !== previousHistoryRevision && dashboardWindow && !dashboardWindow.isDestroyed()) {
@@ -4804,6 +4918,14 @@ function sendPush(payload, options = {}) {
     }
     maybeAdoptSharedSubscriptionRevision(payload.data.stats);
   }
+}
+
+function dashboardStatsPushWanted() {
+  return Boolean(dashboardWindow
+    && dashboardWindowReady
+    && !dashboardWindow.isDestroyed()
+    && dashboardWindow.isVisible()
+    && !dashboardWindow.isMinimized());
 }
 
 function statsHistoryRevision(stats) {
@@ -5765,19 +5887,34 @@ function edgeDockLiveRateSample(visibleStats) {
   return edgeDockRateTracker.getSample();
 }
 
-// Week / last-7 / last-30 are not collector periods; the widget sums them from
-// History. The dock does the same, once per History revision and day, and
-// re-projects when the answer lands. Until then those readouts show unknown.
-let edgeDockDerivedPeriods = {};
-let edgeDockDerivedSignature = '';
+// Only ranges without a matching local snapshot need an asynchronous read.
+let edgeDockPeriodRead = null;
+let edgeDockPeriodTimer = null;
+
+function scheduleEdgeDockPeriodRollover(devices) {
+  clearTimeout(edgeDockPeriodTimer);
+  edgeDockPeriodTimer = null;
+  if (!devices) return;
+  const now = Date.now();
+  let deadline = new Date(now).setHours(24, 0, 0, 0);
+  for (const device of devices) {
+    const boundary = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now);
+    if (boundary > now) deadline = Math.min(deadline, boundary);
+  }
+  edgeDockPeriodTimer = setTimeout(repaintDockSurfaces, deadline - now);
+  edgeDockPeriodTimer.unref();
+}
 
 // A manual read is not a shared push snapshot. Keep it for dock re-projections
 // until the next push, without changing the renderer/widget snapshot source.
 let edgeDockManualStats = null;
 
+function edgeDockHasCurrentManualStats() {
+  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle;
+}
+
 function edgeDockStats() {
-  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle
-    ? edgeDockManualStats.stats : latestStats;
+  return edgeDockHasCurrentManualStats() ? edgeDockManualStats.stats : latestStats;
 }
 
 function repaintDockSurfaces() {
@@ -5792,46 +5929,122 @@ function edgeDockDerivedSelections() {
 
 function refreshEdgeDockDerivedPeriods(visibleStats) {
   const selections = edgeDockDerivedSelections();
-  if (!selections.length || !visibleStats) {
-    edgeDockDerivedPeriods = {};
-    edgeDockDerivedSignature = '';
-    return;
+  if (!selections.length || !visibleStats || (!edgeDockHasCurrentManualStats() && !latestStatsMatchCurrentSource())) {
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
+    return {};
   }
+
+  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || []);
   const todayKey = fixedPeriodRangesApi.localDayKey();
-  const signature = [
-    selections.join(','),
-    todayKey,
-    settings?.historyEnabled !== false,
-    fixedPeriodRangesApi.deviceInventorySignature(visibleStats.devices || []),
-    visibleStats.deviceHistoryRevision || visibleStats.historyRevision || ''
-  ].join('|');
-  if (signature === edgeDockDerivedSignature) return;
-  edgeDockDerivedSignature = signature;
-  getDashboardHistory({ includeDevices: true })
-    .then((history) => {
-      const source = edgeDockStats();
-      if (signature !== edgeDockDerivedSignature || !source) return;
-      const stats = electronPresentationStats(source);
-      const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history?.deviceHistories || [], stats.devices || []);
-      const preferred = typeof app.getPreferredSystemLanguages === 'function' ? app.getPreferredSystemLanguages() : [app.getLocale()];
-      const next = {};
-      for (const selection of selections) {
-        const snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
-          historyEnabled: settings?.historyEnabled !== false,
-          historyAvailable: history?.fixedPeriods?.historyTransportAvailable === true,
-          todayKey,
-          locale: resolveRegionalLocale([...preferred, trayMenuLocale()])
+  const locale = collectorCalendarLocale();
+  const native = {};
+  if (mode === 'local') {
+    for (const selection of selections) {
+      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+      if (snapshot) native[selection] = snapshot.period;
+    }
+  }
+  const missing = selections.filter(selection => !native[selection]);
+  const historyEnabled = settings?.historyEnabled !== false;
+  // Use the captured stats, which owns the local scan reference used by the
+  // sync resolver. Quota and presentation projections can copy that object.
+  const source = edgeDockStats() || visibleStats;
+  const generation = hubModeGeneration;
+  const revisions = Object.entries(source.fixedRangeRevisions || {}).sort();
+  const useSyncedRanges = mode === 'sync' && (revisions.length > 0 || source.localFixedRangeRevision);
+  if (!missing.length || (!useSyncedRanges && !historyEnabled)) {
+    edgeDockPeriodRead = null;
+    return native;
+  }
+
+  const devices = source.devices || [];
+  const scope = JSON.stringify([
+    generation, mode, missing, todayKey, locale, historyEnabled,
+    settings?.clients, settings?.modelAliases, settings?.modelAliasGrouping,
+    devices.map(device => [device.deviceId, device.trackedClients,
+      device.periodWindows?.timeZone, fixedPeriodRangesApi.deviceDayState(device)?.currentKey])
+  ]);
+  const signature = JSON.stringify([
+    scope, visibleStats.deviceHistoryRevision || visibleStats.historyRevision,
+    revisions, source.localFixedRangeRevision,
+    useSyncedRanges ? devices.map(device => device.updatedAt) : null
+  ]);
+  if (edgeDockPeriodRead?.signature !== signature) {
+    const periods = edgeDockPeriodRead?.scope === scope ? edgeDockPeriodRead.periods : {};
+    const request = { scope, signature, periods };
+    edgeDockPeriodRead = request;
+    const isCurrent = () => edgeDockPeriodRead === request && generation === hubModeGeneration
+      && (edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource());
+
+    async function loadPeriods(selectionsToRead, retriesLeft) {
+      if (!isCurrent()) return;
+      let historyRead;
+      let dashboardHistory;
+      const loadHistory = () => {
+        if (!isCurrent()) return Promise.resolve(null);
+        return historyRead ??= resolveCompleteHistoryWithDevices(historyResolverOptions()).catch(error => {
+          console.log(`[edge-dock] History fallback failed: ${error.message}`);
+          return null;
         });
-        if (snapshot?.status === 'ready' && snapshot.period) next[selection] = snapshot.period;
+      };
+      const retry = await Promise.all(selectionsToRead.map(async selection => {
+        let snapshot;
+        let retrySelection = false;
+        if (useSyncedRanges) {
+          try {
+            snapshot = await resolveSyncedPeriodForStats(source, generation, selection, {
+              loadHistory, onRangeReadMiss: () => { retrySelection = true; }
+            });
+          } catch (error) {
+            console.log(`[edge-dock] fixed period read failed: ${error.message}`);
+          }
+        }
+        if (!isCurrent()) return false;
+        if (!snapshot && historyEnabled) {
+          dashboardHistory ??= getDashboardHistory({ includeDevices: true }, loadHistory);
+          const history = await dashboardHistory;
+          if (!isCurrent()) return false;
+          retrySelection ||= history === null;
+          if (history) {
+            const stats = electronPresentationStats(edgeDockStats());
+            const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history.deviceHistories || [], stats.devices || []);
+            snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
+              historyAvailable: history.fixedPeriods?.historyTransportAvailable === true,
+              todayKey,
+              locale,
+              ...(mode === 'sync' ? { weekStartsOn: SYNC_WEEK_STARTS_ON } : {})
+            });
+          }
+        }
+        if (snapshot?.status === 'ready' && snapshot.period) {
+          request.periods = { ...request.periods, [selection]: snapshot.period };
+        } else if (Object.hasOwn(request.periods, selection)) {
+          const { [selection]: _previous, ...periods } = request.periods;
+          request.periods = periods;
+        }
+        repaintDockSurfaces();
+        return retrySelection;
+      }));
+      const pending = selectionsToRead.filter((_, index) => retry[index]);
+      if (!isCurrent() || !pending.length) return;
+      if (retriesLeft) {
+        setTimeout(() => void loadPeriods(pending, retriesLeft - 1), 5000).unref();
+      } else {
+        const retryAt = Date.now() + 30_000;
+        request.resume = () => {
+          if (Date.now() < retryAt) return;
+          request.resume = null;
+          void loadPeriods(pending, 2);
+        };
       }
-      edgeDockDerivedPeriods = next;
-      updateEdgeDockCells(stats);
-    })
-    .catch((error) => {
-      console.log(`[edge-dock] history for derived periods failed: ${error.message}`);
-      // Let the next stats push retry rather than pinning the failure.
-      if (signature === edgeDockDerivedSignature) edgeDockDerivedSignature = '';
-    });
+    }
+
+    // Defer the first read so its repaint cannot re-enter the current projection.
+    void Promise.resolve().then(() => loadPeriods(missing, 2));
+  }
+  edgeDockPeriodRead.resume?.();
+  return { ...edgeDockPeriodRead.periods, ...native };
 }
 
 // The Codex reset forecast is the Limits view's opt-in; the dock shows it on the
@@ -5880,13 +6093,13 @@ async function refreshStatsFromEdgeDock() {
 
 function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options = {}) {
   visibleStats = desktopQuotaStats(visibleStats);
-  refreshEdgeDockDerivedPeriods(visibleStats);
+  const derivedPeriods = refreshEdgeDockDerivedPeriods(visibleStats);
   refreshEdgeDockForecast();
   syncCodexPresentationActiveAccount();
   return buildEdgeDockCells(visibleStats, {
     includeUnavailableAccounts: options.includeUnavailableAccounts === true,
     availablePluginRefs: (pluginRuntime?.manager.surfaceCatalog('edgeDock') || []).map(view => view.ref),
-    derivedPeriods: edgeDockDerivedPeriods,
+    derivedPeriods,
     codexResetForecast: edgeDockForecastWanted() ? edgeDockForecast : null,
     localDeviceId: settings?.deviceId,
     // What the card's rows need to name the device a reading came from. The
@@ -6069,6 +6282,8 @@ function syncDockSurfaces(rendererSettings) {
   syncNotch(rendererSettings);
   if (!canUseEdgeDock(settings)) {
     edgeDockController?.stop();
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
     // The same sample feeds top-only rate and sessions items.
     if (!notchController?.isRunning()) {
       if (edgeDockRateTimer) clearTimeout(edgeDockRateTimer);
@@ -6097,22 +6312,35 @@ function syncDockSurfaces(rendererSettings) {
 }
 
 function sendStatsPresentationToRenderer(options = {}) {
-  if (!latestStats || !mainWindow || mainWindow.isDestroyed()) return false;
-  if (options.force !== true && !mainWindowStatsPushWanted()) return false;
+  if (!latestStatsMatchCurrentSource()) return false;
+  const wantsMain = Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
+  const wantsDashboard = dashboardStatsPushWanted();
+  if (!wantsMain && !wantsDashboard) return false;
   const visibleStats = electronPresentationStats(latestStats);
   const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-  try {
-    mainWindow.webContents.send('stats:push', {
-      event: 'stats',
-      data: { type: 'stats', reason: 'presentation', mode, stats: copy }
-    });
-    const fingerprint = fingerprintStats(copy);
-    if (fingerprint) lastRendererStatsFingerprint = fingerprint;
-    return true;
-  } catch (_) {
-    lastRendererStatsFingerprint = null;
-    return false;
+  const message = {
+    event: 'stats',
+    data: { type: 'stats', reason: 'presentation', mode, stats: copy }
+  };
+  let delivered = false;
+  if (wantsMain) {
+    try {
+      mainWindow.webContents.send('stats:push', message);
+      const fingerprint = fingerprintStats(copy);
+      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
+      delivered = true;
+    } catch (_) {
+      lastRendererStatsFingerprint = null;
+    }
   }
+  if (wantsDashboard) {
+    try {
+      const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+      dashboardWindow.webContents.send('stats:push', { ...message, data: { ...message.data, stats: dashboardStats } });
+      delivered = true;
+    } catch (_) {}
+  }
+  return delivered;
 }
 
 function refreshLimitStatsPresentation() {
@@ -6493,7 +6721,7 @@ function exitTrayMode() {
     if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(skipTaskbarForSettings(settings));
     setWindowMaximizable(mainWindow, true);
     applyMacSpaceBehavior(false);
-    const restore = restoredBounds() || DEFAULT_WINDOW;
+    const restore = restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
     mainWindow.setBounds({
       width: restore.width,
       height: restore.height,
@@ -6655,6 +6883,7 @@ function stopAll() {
   disposePluginRuntime();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
+  persistDashboardWindowBounds(dashboardWindow);
   stopLocalCollector({ skipCloseWatchers: true });
   stopStatsStream();
   stopHostStats();
@@ -6876,7 +7105,10 @@ async function fetchStats(options = {}) {
     }
   }
   const url = `${hubUrl.replace(/\/$/, '')}/api/stats`;
-  const response = await fetchFromHub(url, { headers: secret ? { authorization: `Bearer ${secret}` } : {} });
+  const response = await fetchFromHub(url, {
+    headers: secret ? { authorization: `Bearer ${secret}` } : {},
+    signal: AbortSignal.timeout(15_000)
+  });
   if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
   const stats = await response.json();
   if (!hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) {
@@ -7440,7 +7672,7 @@ function createWindow(boundsOverride, options = {}) {
   cancelMainWindowHibernate();
   ensureSettingsLoaded();
   const collapsedFloatingBubble = options.collapsedFloatingBubble === true;
-  const bounds = boundsOverride || restoredBounds() || DEFAULT_WINDOW;
+  const bounds = boundsOverride || restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
   const collapsedSizeLimits = {
     minWidth: bounds.width,
     minHeight: bounds.height,
@@ -7696,10 +7928,58 @@ function discardFailedDashboardWindow(win, reason) {
   win.destroy();
 }
 
-function showDashboardWindow(win) {
+function showDashboardWindow(win, bounds) {
   if (win.isMinimized()) win.restore();
+  if (bounds) {
+    const { x, y, width, height } = win.getBounds();
+    if (width !== bounds.width || height !== bounds.height) {
+      win.setMinimumSize(
+        Math.min(bounds.width, DASHBOARD_WINDOW_LIMITS.minWidth),
+        Math.min(bounds.height, DASHBOARD_WINDOW_LIMITS.minHeight)
+      );
+    }
+    if (width !== bounds.width || height !== bounds.height
+      || (bounds.x !== undefined && (x !== bounds.x || y !== bounds.y))) {
+      win.setBounds(bounds);
+    }
+  }
   win.show();
   win.focus();
+  // macOS can reposition the window as it orders it front for the first time.
+  if (process.platform === 'darwin' && typeof bounds?.x === 'number') {
+    const [x, y] = win.getPosition();
+    if (x !== bounds.x || y !== bounds.y) win.setPosition(bounds.x, bounds.y);
+  }
+}
+
+function persistDashboardWindowBounds(win) {
+  if (!dashboardWindowReady || win !== dashboardWindow) return;
+  const bounds = normalWindowBounds(win) || pendingDashboardWindowBounds;
+  if (!bounds) return;
+  pendingDashboardWindowBounds = null;
+  if (!canPositionWindow()) {
+    bounds.x = settings.dashboardWindowBounds?.x;
+    bounds.y = settings.dashboardWindowBounds?.y;
+  }
+  persistWindowBounds(bounds, 'dashboardWindowBounds');
+}
+
+function restoredDashboardBounds() {
+  const saved = restoredBounds(settings?.dashboardWindowBounds, DASHBOARD_WINDOW_LIMITS);
+  const bounds = saved || DEFAULT_DASHBOARD_WINDOW;
+  const canPosition = canPositionWindow();
+  const { workArea } = (canPosition && displayForBounds(saved)) || screen.getPrimaryDisplay();
+  const width = Math.min(bounds.width, workArea.width);
+  const height = Math.min(bounds.height, workArea.height);
+  if (!saved || !canPosition) return { width, height };
+  const x = saved.x ?? workArea.x + Math.floor((workArea.width - width) / 2);
+  const y = saved.y ?? workArea.y + Math.floor((workArea.height - height) / 2);
+  return {
+    x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
+    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)),
+    width,
+    height
+  };
 }
 
 function createDashboardWindow() {
@@ -7709,11 +7989,11 @@ function createDashboardWindow() {
     if (dashboardWindowReady) showDashboardWindow(dashboardWindow);
     return dashboardWindow;
   }
+  const bounds = restoredDashboardBounds();
   const windowOptions = {
-    width: 920,
-    height: 620,
-    minWidth: 560,
-    minHeight: 420,
+    ...bounds,
+    minWidth: Math.min(bounds.width, DASHBOARD_WINDOW_LIMITS.minWidth),
+    minHeight: Math.min(bounds.height, DASHBOARD_WINDOW_LIMITS.minHeight),
     frame: false,
     transparent: true,
     show: false,
@@ -7732,7 +8012,8 @@ function createDashboardWindow() {
   dashboardWindowReady = false;
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);
-  syncWindowsBackdrop(win, { enabled: nativeBlurEnabled(), mode: settings.windowsBackdrop });
+  applyDashboardWindowBehavior(win);
+  syncDashboardWindowsBackdrop(win);
   attachNativeMaterialVisibility(win, () => nativeMaterialOptions(settings, true));
   syncNativeMaterialVisibility(win, nativeMaterialOptions(settings, true));
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -7754,22 +8035,66 @@ function createDashboardWindow() {
   win.on('unresponsive', () => {
     if (!win.isVisible()) discardFailedDashboardWindow(win, 'renderer became unresponsive while opening');
   });
+  let boundsTimer;
+  const scheduleBoundsSave = () => {
+    if (!dashboardWindowReady || win !== dashboardWindow) return;
+    const bounds = normalWindowBounds(win);
+    if (!bounds) return;
+    pendingDashboardWindowBounds = bounds;
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => persistDashboardWindowBounds(win), 400);
+  };
+  for (const event of ['resize', 'resized', 'move', 'moved']) win.on(event, scheduleBoundsSave);
+  win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
+    clearTimeout(boundsTimer);
     if (dashboardWindow === win) {
       dashboardWindow = null;
       dashboardWindowReady = false;
+      pendingDashboardWindowBounds = null;
     }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'))
+  win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
     .catch((error) => discardFailedDashboardWindow(win, `load failed: ${error.message}`));
   return win;
 }
 
-async function getSyncedFixedPeriod(snapshotId, source, selection) {
-  return resolveSyncedPeriodForStats(rendererSnapshots.get(snapshotId, source), source, selection);
+async function getSyncedFixedPeriod(snapshotId, source, selection, deviceId) {
+  const stats = rendererSnapshots.get(snapshotId, source);
+  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, deviceId);
+  return resolveSyncedPeriodForStats(stats, source, selection);
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection) {
+async function resolveAllTimeProjects(stats, source, id) {
+  if (mode !== 'sync' || source !== hubModeGeneration || typeof id !== 'string') return null;
+  const revisions = stats?.allTimeProjectRevisions || {};
+  const revision = Object.hasOwn(revisions, id) && revisions[id];
+  const device = stats?.devices?.find(device => device.deviceId === id);
+  if (!revision || !device?.allTimeProjectsOmitted || device.allTimeProjectsIncomplete || device.projectsEnabled === false) return null;
+  const config = historyResolverOptions();
+  const headers = config.secret ? { authorization: `Bearer ${config.secret}` } : {};
+  try {
+    let projects;
+    if (config.hubMode === 'host') {
+      const snapshot = config.embeddedHub?.hub.getProjectPages(id);
+      if (snapshot?.revision === revision) projects = Object.fromEntries(snapshot.pages.flat());
+    } else if (config.hubUrl) {
+      const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), 'allTimeProjects', id, revision]);
+      projects = await fixedRangeReads.read(key, abort => {
+        const signal = AbortSignal.any([abort, AbortSignal.timeout(15_000)]);
+        return fetchProjectPages((url, init) => fetchFromHub(url, { ...init, signal, redirect: 'error' }),
+          config.hubUrl, id, revision, headers);
+      });
+    }
+    const current = currentHubStatsCache();
+    if (!projects || source !== hubModeGeneration || current && current.allTimeProjectRevisions?.[id] !== revision) return null;
+    return normalizePeriod({ projects }).projects;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7795,13 +8120,13 @@ async function resolveSyncedPeriodForStats(stats, source, selection) {
   const history = async (devices) => {
     if (!config.historyEnabled) return null;
     try {
-      const resolved = await resolveCompleteHistoryWithDevices(config);
-      return historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
+      const resolved = await (loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config));
+      return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
     } catch (_) { return null; }
   };
   const fixed = legacyPeriod
     ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
-    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history });
+    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history, onRangeReadMiss });
   if (!fixed || source !== hubModeGeneration) return null;
   const current = config.hubMode === 'icloud'
     ? config.icloudSync?.getStats() : currentHubStatsCache();
@@ -7822,11 +8147,12 @@ async function resolveSyncedPeriodForStats(stats, source, selection) {
   };
 }
 
-async function getDashboardHistory(options = {}) {
+async function getDashboardHistory(options = {}, loadWithDevices = () => resolveCompleteHistoryWithDevices(historyResolverOptions())) {
   const includeDevices = options?.includeDevices === true;
   const resolved = includeDevices
-    ? await resolveCompleteHistoryWithDevices(historyResolverOptions())
+    ? await loadWithDevices()
     : { history: await getCompleteHistory(), deviceHistories: undefined };
+  if (!resolved) return null;
   const history = resolved.history;
   const source = completeHistorySource(historyResolverOptions());
   return projectModelAliasHistory({
@@ -8277,6 +8603,24 @@ app.whenReady().then(() => {
     if (patch.collectionIntervalMs !== undefined) normalizedPatch.collectionIntervalMs = normalizeCollectionIntervalMs(patch.collectionIntervalMs, settings.collectionIntervalMs);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     if (patch.heatmapMetric !== undefined) normalizedPatch.heatmapMetric = normalizeHeatmapMetric(patch.heatmapMetric, settings.heatmapMetric);
+    if (patch.dashboardHeatmapMetric !== undefined) {
+      normalizedPatch.dashboardHeatmapMetric = patch.dashboardHeatmapMetric === null ? null : normalizeHeatmapMetric(patch.dashboardHeatmapMetric);
+    }
+    if (patch.dashboardWindowBehavior !== undefined) {
+      normalizedPatch.dashboardWindowBehavior = normalizeWindowBehavior(patch.dashboardWindowBehavior, 'normal');
+    }
+    if (patch.dashboardBackdrop !== undefined) normalizedPatch.dashboardBackdrop = normalizeDashboardBackdrop(patch.dashboardBackdrop);
+    if (patch.dashboardStageView !== undefined) normalizedPatch.dashboardStageView = normalizeDashboardStageView(patch.dashboardStageView);
+    if (patch.dashboardFlowMode !== undefined) normalizedPatch.dashboardFlowMode = normalizeDashboardFlowMode(patch.dashboardFlowMode);
+    if (patch.dashboardQuotaProviderOrder !== undefined) {
+      normalizedPatch.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
+        patch.dashboardQuotaProviderOrder ?? '', parseLimitProviders
+      );
+    }
+    if (patch.dashboardVisiblePeriods !== undefined) normalizedPatch.dashboardVisiblePeriods = normalizeDashboardPeriods(patch.dashboardVisiblePeriods);
+    for (const key of ['dashboardFollowPeriodTabs', 'dashboardShowVelocity', 'dashboardShowQuotas', 'dashboardHighlightLowLimits']) {
+      if (patch[key] !== undefined) normalizedPatch[key] = parseBoolean(patch[key], settings[key]);
+    }
     if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);
     if (patch.sessionContextMetric !== undefined) normalizedPatch.sessionContextMetric = normalizeSessionContextMetric(patch.sessionContextMetric, settings.sessionContextMetric);
     settings = normalizeWindowBehaviorSettings({
@@ -8532,6 +8876,9 @@ app.whenReady().then(() => {
       || settings.language !== previousLanguage
     ) && latestStats) updateDiscordRpcDisplay(latestStats);
     applyWindowSettings();
+    if (settings.dashboardWindowBehavior !== previousSettingsState.dashboardWindowBehavior) {
+      applyDashboardWindowBehavior(dashboardWindow);
+    }
     syncFloatingBubbleAvailability();
     syncDockSurfaces();
     applyNativeMaterial();
@@ -8764,8 +9111,6 @@ app.whenReady().then(() => {
   ipcMain.handle('stats:get', async (event, options) => {
     if (options?.deltaResync === true) {
       if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return null;
-      if (latestStatsSource?.generation !== hubModeGeneration
-        || latestStatsSource.identity !== currentHubStatsIdentity()) return null;
       // Send the full snapshot on the same channel as subsequent deltas.
       // An invoke reply can arrive after a newer push and roll the view back.
       sendStatsPresentationToRenderer({ force: true });
@@ -8792,6 +9137,9 @@ app.whenReady().then(() => {
       const fingerprint = fingerprintStats(copy);
       if (fingerprint) lastRendererStatsFingerprint = fingerprint;
     }
+    if (dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents) {
+      return { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+    }
     return copy;
   });
   ipcMain.handle('devices:delete', async (_event, deviceId) => {
@@ -8802,7 +9150,11 @@ app.whenReady().then(() => {
       throw new Error(error.code || error.message, { cause: error });
     }
   });
-  ipcMain.handle('stats:allTimeSessions', (_event, snapshotId) => rendererAllTimeSessions(rendererSnapshots.get(snapshotId)));
+  ipcMain.handle('stats:allTimeSessions', async (_event, snapshotId) => {
+    const source = hubModeGeneration;
+    const sessions = await rendererAllTimeSessions(rendererSnapshots.get(snapshotId, source));
+    return source === hubModeGeneration ? sessions : null;
+  });
   // While a headless agent owns host or sync collection, this app's record stops
   // updating and the agent applies its own archive, so there is no count to show.
   ipcMain.handle('stats:archivedSessionCount', () => (
@@ -8850,7 +9202,8 @@ app.whenReady().then(() => {
     ]));
   });
   ipcMain.handle('session:getDetail', (_event, args) => {
-    const { client, sessionId, period, sessionCost, reasonixSessionRef } = args || {};
+    const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
+    if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
     return readSessionDetailForPlatform({ client, sessionId, period, sessionCost, reasonixSessionRef }, {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
@@ -9172,8 +9525,12 @@ app.whenReady().then(() => {
     // A shared renderer can retain an opaque canvas over the native material.
     // Restore transparency after load, before revealing the prepared Dashboard.
     if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
+    const bounds = dashboardWindowReady ? null : restoredDashboardBounds();
     dashboardWindowReady = true;
-    showDashboardWindow(win);
+    showDashboardWindow(win, bounds);
+  });
+  ipcMain.on('dashboard:openAppSettings', (event) => {
+    if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();
   });
   ipcMain.on('dashboard:minimize', (event) => { BrowserWindow.fromWebContents(event.sender)?.minimize(); });
   ipcMain.on('dashboard:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close(); });
