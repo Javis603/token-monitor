@@ -382,9 +382,7 @@
         verdict.setAttribute('role', 'alert');
         verdict.id = `${prefix}Verdict`;
         const choices = make('div', 'settings-actions');
-        let clearLoginStatus = () => {};
         const submit = async (values, clearInput, asNew = false) => {
-          clearLoginStatus();
           const original = Object.fromEntries([...keys].map(([key, mapped]) => [key, values[mapped]]));
           const result = await run(slot && !asNew ? 'replace' : 'add', ...(slot && !asNew ? [slot.id, original] : [original, name.value]));
           if (!result || revision !== editorRevision) return;
@@ -439,14 +437,35 @@
           const loginStatus = make('div', 'slot-login-status hidden');
           loginStatus.setAttribute('role', 'status');
           loginStatus.setAttribute('aria-live', 'polite');
-          const copyCode = (code, target) => {
-            if (typeof copyToClipboard === 'function') return void copyToClipboard(code, target);
-            const clipboard = document.defaultView?.navigator?.clipboard;
-            if (typeof clipboard?.writeText === 'function') void clipboard.writeText(code).catch(() => {});
+          const copyGuide = make('div', 'settings-note');
+          let copyResult;
+          const updateCopyGuide = () => {
+            let key = (copyResult ?? copiedToClipboard) ? 'authorize' : 'authorizeManual';
+            if (copyResult === false) key = 'copyCodeFailed';
+            copyGuide.textContent = t(`settings.${form.id}.${key}`, { code: activeCode });
           };
-          clearLoginStatus = () => {
+          const copyCode = async (code, target) => {
+            const current = flowId;
+            let copied = false;
+            try {
+              if (typeof copyToClipboard === 'function') {
+                copied = await copyToClipboard(code, target);
+              } else {
+                const clipboard = document.defaultView?.navigator?.clipboard;
+                if (typeof clipboard?.writeText === 'function') {
+                  await clipboard.writeText(code);
+                  copied = true;
+                }
+              }
+            } catch (_) {}
+            if (flowId !== current || activeCode !== code || !copyGuide.isConnected) return;
+            copyResult = Boolean(copied);
+            updateCopyGuide();
+          };
+          const clearLoginStatus = () => {
             activeCode = '';
             copiedToClipboard = true;
+            copyResult = undefined;
             loginStatus.replaceChildren();
             loginStatus.classList.add('hidden');
           };
@@ -471,8 +490,8 @@
               copyButton.className = 'slot-login-copy';
               codeRow.append(code, copyButton);
               nodes.push(codeRow);
-              const guideKey = copiedToClipboard ? 'authorize' : 'authorizeManual';
-              nodes.push(make('div', 'settings-note', t(`settings.${form.id}.${guideKey}`, { code: activeCode })));
+              updateCopyGuide();
+              nodes.push(copyGuide);
               if (status.phase === 'polling') {
                 nodes.push(make('div', 'settings-note', t(`settings.${form.id}.polling`)));
               }

@@ -1093,7 +1093,7 @@ test('Copilot browser sign-in keeps the device code visible and copyable through
     cancelSignIn() {},
     onLoginStatus: listener => { status = listener; return () => {}; }
   };
-  const h = harness(t, 'copilot', loginAction, undefined, (text, button) => { copied.push([text, button]); });
+  const h = harness(t, 'copilot', loginAction, undefined, (text, button) => { copied.push([text, button]); return true; });
   h.panel.openEditor(null);
   const signingIn = h.click(h.panel.element, t('settings.copilot.signIn'));
   const { flowId } = requests[0];
@@ -1120,7 +1120,7 @@ test('Copilot browser sign-in keeps the device code visible and copyable through
 
   const copyButton = loginStatus.querySelector('.slot-login-copy');
   assert.ok(copyButton);
-  copyButton.click();
+  await copyButton.click();
   assert.deepEqual(copied, [['WXYZ-5678', copyButton]]);
 
   status({ flowId, phase: 'polling' });
@@ -1167,6 +1167,61 @@ test('Copilot browser sign-in uses manual-entry copy when clipboard copy fails a
   await signingIn;
   assert.equal(verdict.textContent, 'GitHub sign-in timed out.');
 });
+
+function pendingCopilotLogin(copyToClipboard) {
+  let flowId, status;
+  const h = harness(t, 'copilot', {
+    signIn: request => {
+      flowId = request.flowId;
+      return new Promise(() => {});
+    },
+    cancelSignIn() {},
+    onLoginStatus: listener => { status = listener; return () => {}; }
+  }, undefined, copyToClipboard);
+  h.panel.openEditor(null);
+  h.click(h.panel.element, t('settings.copilot.signIn'));
+  return Object.assign(h, {
+    report: (phase, copiedToClipboard = true) => status({ flowId, phase, userCode: 'WXYZ-5678', copiedToClipboard }),
+    loginStatus: h.panel.element.querySelector('.slot-login-status')
+  });
+}
+
+test('Copilot keeps the polling code after a rejected manual token', async () => {
+  const h = pendingCopilotLogin();
+  h.report('polling');
+  h.verdict = { saved: false, verdict: 'invalid', status: 'unauthorized' };
+  const input = h.document.getElementById('copilotSlotDraftcopilotApiTokenInput');
+  input.value = 'fixture-rejected-token';
+  await h.document.getElementById('copilotSlotDraftCredentialSubmit').click();
+
+  assert.equal(input.attributes['aria-invalid'], 'true');
+  assert.equal(h.loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+  assert.ok(h.loginStatus.querySelector('.slot-login-copy'));
+  assert.equal(h.loginStatus.classList.contains('hidden'), false);
+});
+
+for (const source of ['IPC', 'browser clipboard']) {
+  test(`Copilot keeps the code and reports a failed ${source} copy`, async () => {
+    let fails = true;
+    const h = pendingCopilotLogin(source === 'IPC' ? async () => !fails : undefined);
+    h.document.defaultView.navigator = { clipboard: { async writeText() {
+      if (fails) throw new Error('Clipboard unavailable');
+    } } };
+    h.report('authorize', false);
+    await h.loginStatus.querySelector('.slot-login-copy').click();
+    const failure = t('settings.copilot.copyCodeFailed', { code: 'WXYZ-5678' });
+    assert.ok(h.loginStatus.textContent.includes(failure));
+
+    h.report('polling', false);
+    assert.ok(h.loginStatus.textContent.includes(failure));
+    assert.equal(h.loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+
+    fails = false;
+    await h.loginStatus.querySelector('.slot-login-copy').click();
+    assert.ok(h.loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
+    assert.ok(!h.loginStatus.textContent.includes(failure));
+  });
+}
 
 test('token providers say token in the replace and fix actions', () => {
   for (const [id, expected] of [['copilot', /Replace token/], ['qoder', /Replace cookie/], ['openrouter', /Replace API key/]]) {
