@@ -648,9 +648,8 @@ Object.assign(els, {
   chooseBackgroundImageButton: document.getElementById('chooseBackgroundImageButton'),
   clearBackgroundImageButton: document.getElementById('clearBackgroundImageButton'),
   subscriptionsSettingsSummary: document.getElementById('subscriptionsSettingsSummary'),
-  macGlassThemeRow: document.getElementById('macGlassThemeRow'),
-  macGlassFollowSystemInput: document.getElementById('macGlassFollowSystemInput'),
-  macGlassEditingNote: document.getElementById('macGlassEditingNote'),
+  followSystemAppearanceInput: document.getElementById('followSystemAppearanceInput'),
+  themeEditingNote: document.getElementById('themeEditingNote'),
   themePresetChips: document.getElementById('themePresetChips'),
   themeColorGrid: document.getElementById('themeColorGrid'),
   themeCodeInput: document.getElementById('themeCodeInput'),
@@ -9990,7 +9989,6 @@ function applyAppearanceSettings(settings) {
   document.documentElement.classList.toggle('system-glass-disabled', systemGlassDisabled);
   const nativeMaterial = glassRenderingApi.usesNativeMaterial(nativeMaterialState);
   const nativeTint = nativeMaterialState.type === 'liquid-glass';
-  els.macGlassThemeRow?.classList.toggle('hidden', !nativeMaterialState.liquidGlassSupported);
   els.glassOpacityRow?.classList.toggle('hidden', nativeTint);
   for (const [key, mode] of nativeGlassTintSettings) {
     const active = nativeTint && macGlass.backdropMode === mode;
@@ -10208,12 +10206,12 @@ function resolvedThemeColor(key) {
 
 function buildAppearanceColorControls(paletteChanged = false) {
   const automatic = activeThemeKey !== 'themeColors';
-  if (els.macGlassFollowSystemInput) els.macGlassFollowSystemInput.checked = state.settings?.macGlassFollowSystem !== false;
+  if (els.followSystemAppearanceInput) els.followSystemAppearanceInput.checked = state.settings?.macGlassFollowSystem !== false;
   els.themePresetChips?.classList.toggle('hidden', automatic);
-  if (els.macGlassEditingNote) {
-    els.macGlassEditingNote.classList.toggle('hidden', !automatic);
+  if (els.themeEditingNote) {
+    els.themeEditingNote.classList.toggle('hidden', !automatic);
     const preset = activeThemeKey === 'macGlassDarkColors' ? 'obsidian' : 'porcelain';
-    els.macGlassEditingNote.textContent = automatic ? t('settings.appearance.editingGlassTheme', { theme: t(`settings.appearance.preset.${preset}`) }) : '';
+    els.themeEditingNote.textContent = automatic ? t('settings.appearance.editingTheme', { theme: t(`settings.appearance.preset.${preset}`) }) : '';
   }
   if (!automatic) renderThemePresetChips();
   renderThemeColorGrid();
@@ -17141,7 +17139,7 @@ els.resetThemeColorsButton?.addEventListener('click', () => {
   const slot = activeThemeKey;
   return queueAppearanceColorChange(() => commitThemeColors({}, true, slot));
 });
-els.macGlassFollowSystemInput?.addEventListener('change', event => {
+els.followSystemAppearanceInput?.addEventListener('change', event => {
   const macGlassFollowSystem = event.currentTarget.checked;
   void queueAppearanceColorChange(() => saveSettings({ macGlassFollowSystem }));
 });

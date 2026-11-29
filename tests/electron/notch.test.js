@@ -72,7 +72,7 @@ function fixture(t, settings = {}, options = {}) {
   screen.getCursorScreenPoint = () => screen.point;
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
-  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
+  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
   const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
@@ -1866,7 +1866,7 @@ test('Liquid Glass follows both theme directions without recreating windows', (t
   let dark = true;
   const updates = [];
   const f = fixture(t, { notchStyle: 'liquid-glass', notchShape: 'pill' }, {
-    nativeGlass: () => true, liquidGlass: () => ({ dark }),
+    nativeGlass: () => true, liquidGlass: () => ({ dark }), getSystemColorScheme: () => dark ? 'dark' : 'light',
     createGlass: () => ({ update(value) { updates.push(value.dark); }, dispose() {} })
   });
   assert.equal(updates.at(-1), true);
@@ -1967,11 +1967,11 @@ test('material failure still falls back when native cleanup also throws', (t) =>
   assert.doesNotThrow(() => f.controller.stop());
 });
 
-test('a failed notch glass appearance update publishes the saved palette with unchanged geometry', (t) => {
+test('a detached notch keeps the system palette after native glass fails', (t) => {
   const screens = { screens: [native], mainDisplayId: 1 };
   let failUpdate = false;
   const f = fixture(t, { notchStyle: 'liquid-glass', notchShape: 'pill' }, {
-    readScreens: () => screens, liquidGlass: () => ({ dark: false }),
+    readScreens: () => screens, liquidGlass: () => ({ dark: false }), getSystemColorScheme: () => 'light',
     createGlass: () => ({
       update() { if (failUpdate) throw new Error('fixture appearance update failed'); },
       dispose() {}
@@ -1987,7 +1987,7 @@ test('a failed notch glass appearance update publishes the saved palette with un
   f.controller.sync();
   assert.equal(last(win).liquidGlass, false);
   assert.equal(last(win).glass, false);
-  assert.deepEqual(last(win).appearance.themeColors, themeColors);
+  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'porcelain').colors);
 });
 
 test('a mid-animation material failure restores fallback state on the failing frame', (t) => {

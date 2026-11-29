@@ -94,7 +94,7 @@ function normalizeNotchShape(value) {
 // One persistent panel shell shares data with the side dock; window ownership,
 // intent and IPC are independent.
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
-  rendererDir, preloadPath, platform = process.platform, readScreens = readMacNotchScreens,
+  rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, applyShapeMask,
   onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
@@ -295,7 +295,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     onWebSurfaceChanged();
     const win = windows[surface];
     if (!alive(win) || !ready[surface] || !current) return;
-    const scheme = glass[surface] && (glassOptions(surface, current).dark ? 'dark' : 'light');
+    const scheme = current.geometry.notched || settings().notchStyle === 'black' ? 'dark' : getSystemColorScheme();
     const themeColors = themePalette(appearance, themePaletteKey(appearance, scheme));
     const base = { surface, notch: true, shape: shapes[surface], platform, osRelease: os.release(),
       appearance: { ...appearance, themeColors,
@@ -879,12 +879,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (settings().notchProgressiveBlur === false || blurAvailable() !== true) blurFailed = false;
     if (!blurEnabled()) destroyBlur();
     if (!screenListeners) { for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, invalidateGeometry); screenListeners = true; }
-    // A failed appearance update disposes the glass; publish its fallback too.
-    const hadGlass = Boolean(glass.notch);
     updateGlassAppearance();
     startScrollMonitor();
     refreshGeometry(); visibility();
-    if (restoreSummary || hadGlass) refreshLayout();
+    refreshLayout();
     if (!pollTimer) schedulePoll();
   }
   function stop({ preserveSummary = false } = {}) {

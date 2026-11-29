@@ -80,6 +80,7 @@ function createEdgeDockController(deps) {
     preloadPath,
     getSettings,
     nativeGlass,
+    getSystemColorScheme,
     // Returns `{ dark }` when the surfaces should use shaped Liquid Glass, or
     // null for the classic masked vibrancy.
     liquidGlass = () => null,
@@ -573,11 +574,10 @@ function createEdgeDockController(deps) {
     const side = layout()?.side || placement().side;
     const shapedGlass = nativeMaterial[surface] === true && glasses[surface] !== null
       && (surface !== 'peek' || peekMode === 'refresh');
-    const base = { surface, side, platform, osRelease: os.release(), appearance, glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
-    if (shapedGlass) {
-      const key = themePaletteKey(appearance, liquidGlass()?.dark === false ? 'light' : 'dark');
-      base.appearance = { ...appearance, themeColors: themePalette(appearance, key) };
-    }
+    const key = themePaletteKey(appearance, getSystemColorScheme());
+    const base = { surface, side, platform, osRelease: os.release(),
+      appearance: { ...appearance, themeColors: themePalette(appearance, key) },
+      glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
     if (surface === 'rail') {
       return {
         ...base,

@@ -45,9 +45,9 @@
     { id: 'porcelain', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#f6f7f9', text: '#1c1f26', muted: '#5b626d' } }
   ];
 
-  function themePaletteKey(settings, glassScheme) {
-    if (!glassScheme || settings?.macGlassFollowSystem === false) return 'themeColors';
-    return glassScheme === 'dark' ? 'macGlassDarkColors' : 'macGlassLightColors';
+  function themePaletteKey(settings, systemScheme) {
+    if (!systemScheme || settings?.macGlassFollowSystem === false) return 'themeColors';
+    return systemScheme === 'dark' ? 'macGlassDarkColors' : 'macGlassLightColors';
   }
 
   function themePalette(settings, key) {

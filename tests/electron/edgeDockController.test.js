@@ -184,6 +184,7 @@ function createFixture(options = {}) {
     preloadPath: '/preload.js',
     getSettings: () => settings,
     nativeGlass: () => options.nativeGlass === true,
+    getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'),
     liquidGlass: () => (typeof options.liquidGlass === 'function' ? options.liquidGlass() : options.liquidGlass || null),
     createGlass: options.createGlass,
     windowsBackdrop: options.windowsBackdrop,
@@ -1137,7 +1138,7 @@ test('macOS dock styles override System Glass while inherit follows it', (t) => 
 test('Regular and Clear update the retained dock glass without rebuilding windows', (t) => {
   const factory = fakeGlassFactory();
   let wanted = { dark: true, style: 'regular' };
-  const fixture = createFixture({ platform: 'darwin', nativeGlass: true, liquidGlass: () => wanted, createGlass: factory.create });
+  const fixture = createFixture({ platform: 'darwin', nativeGlass: true, liquidGlass: () => wanted, getSystemColorScheme: () => wanted.dark ? 'dark' : 'light', createGlass: factory.create });
   t.after(() => fixture.controller.stop());
   const rail = fixture.windowFor('rail');
   for (const [style, tintOpacity] of [['clear', 0.35], ['clear', 0.7], ['regular', 0.12]]) {
@@ -1164,7 +1165,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
     const original = { language: 'zh-TW', currency: 'HKD', currencyRatesEffective: { HKD: 7.8 },
       subscriptions: [{ id: 'subscription', amount: 20 }], themeColors: { bg: '#123456' },
       glassOpacity: 68, glassBlur: 32 };
-    const themeColors = wanted ? THEME_PRESETS.find(p => p.id === 'obsidian').colors : original.themeColors;
+    const themeColors = THEME_PRESETS.find(p => p.id === 'obsidian').colors;
     fixture.controller.setAppearance(original);
     const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
     const windowCount = FakeBrowserWindow.instances.length;

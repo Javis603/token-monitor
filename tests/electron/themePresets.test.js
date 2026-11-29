@@ -45,7 +45,7 @@ test('interface palette includes chart colour independently from semantic colour
   assert.equal(hexToRgbTriplet(DEFAULT_THEME.bg), '48, 52, 56');
 });
 
-test('Liquid Glass keeps independent per-scheme overrides and restores manual colors', () => {
+test('System appearance keeps independent per-scheme overrides and restores manual colors', () => {
   const settings = {
     themeColors: { bg: '#304050' }, macGlassDarkColors: { chart: '#907080' },
     macGlassLightColors: { muted: '#123456' }

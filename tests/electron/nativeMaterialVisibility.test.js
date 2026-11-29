@@ -83,7 +83,7 @@ test('an unchanged material preference does not recreate its native container', 
   assert.equal(disposals, 1);
 });
 
-test('the renderer receives a color scheme only while native Liquid Glass is active', () => {
+test('the renderer retains its color scheme when switching between macOS materials', () => {
   const win = fakeWindow();
   const updates = [], messages = [];
   const deps = { osRelease: '25.0', createGlass: () => ({ update: options => updates.push(options), dispose() {} }) };
@@ -100,9 +100,27 @@ test('the renderer receives a color scheme only while native Liquid Glass is act
       assert.equal(updates.at(-1).tintOpacity, 0.25);
     }
     for (const fallback of [{ reducedTransparency: true }, { opaque: true }, { liquidGlass: false }, { enabled: false }]) {
-      syncNativeMaterialVisibility(win, { ...options, ...fallback }, 'darwin', deps);
-      assert.equal(getNativeMaterialState(win).colorScheme, undefined);
+      for (const dark of [true, false]) {
+        syncNativeMaterialVisibility(win, { ...options, ...fallback, dark }, 'darwin', deps);
+        assert.equal(getNativeMaterialState(win).colorScheme, dark ? 'dark' : 'light');
+      }
     }
+  }
+});
+
+test('Windows and Linux publish palette changes independently of native glass', () => {
+  const { normalizeNativeMaterialState } = require('../../src/electron/renderer/glassRendering');
+  for (const platform of ['win32', 'linux']) {
+    const win = fakeWindow();
+    const schemes = [];
+    win.webContents.send = (_channel, state) => schemes.push(normalizeNativeMaterialState(state).colorScheme);
+    for (const enabled of [false, true]) {
+      for (const dark of [false, true, true, false]) {
+        syncNativeMaterialVisibility(win, { enabled, dark }, platform);
+      }
+    }
+    assert.deepEqual(schemes, ['light', 'dark', 'light', 'dark', 'light']);
+    assert.deepEqual(win.materials, []);
   }
 });
 
@@ -255,6 +273,7 @@ test('dropping the Liquid Glass opt-in swaps back to HUD vibrancy without a fail
   assert.deepEqual(win.materials, [null, 'hud']);
   assert.deepEqual(getNativeMaterialState(win), {
     type: 'vibrancy',
+    colorScheme: 'dark',
     reducedTransparency: false,
     highContrast: false,
     fallbackReason: null,
