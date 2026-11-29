@@ -390,6 +390,9 @@ function scanRange(fd, start, length, state, fsApi) {
   // A complete final JSONL record is valid even when the writer omitted its
   // newline. Keep the bytes as trailing state too, so a partial concurrent
   // write can still be completed on the next append-only scan.
+  // That replay reads the record again, so a caveat it consumes here must
+  // still be there for the replay, or the command becomes a prompt.
+  const localCommandCaveat = state.localCommandCaveat;
   if (state.droppingLongLine) {
     // EOF is not necessarily the end of the record: a transcript being written
     // right now stops mid-record, and the next tick reads only the bytes that
@@ -406,6 +409,7 @@ function scanRange(fd, start, length, state, fsApi) {
   } else if (state.trailing.length > 0) {
     applyMetadataLine(state, state.trailing);
   }
+  state.localCommandCaveat = localCommandCaveat;
 }
 
 function statIdentity(stat) {

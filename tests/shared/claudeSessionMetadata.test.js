@@ -266,6 +266,20 @@ test('readSessionTurnEnded does not treat a local slash command like /compact as
   fs.appendFileSync(split.file, `${compactCommand}\n${compacted}\n`);
   assert.equal(readSessionTurnEnded(split.file, { cache: splitCache }), true, 'the caveat survives the append resume');
 
+  // A scan can also stop after the command but before its newline. The record
+  // is applied at EOF and read again once the line ends, and both readings
+  // must see the caveat, for ordinary and oversized command records alike.
+  for (const [label, command] of [['ordinary', compactCommand],
+    ['oversized', user(`<command-name>/context</command-name><command-args>${'a'.repeat(100 * 1024)}</command-args>`)]]) {
+    const open = fixture([]);
+    t.after(() => fs.rmSync(open.dir, { recursive: true, force: true }));
+    fs.writeFileSync(open.file, `${manualCompact.slice(0, 4).join('\n')}\n${command}`);
+    const openCache = new Map();
+    assert.equal(readSessionTurnEnded(open.file, { cache: openCache }), true, `${label} command at EOF`);
+    fs.appendFileSync(open.file, `\n${compacted}\n`);
+    assert.equal(readSessionTurnEnded(open.file, { cache: openCache }), true, `${label} command read again after its newline`);
+  }
+
   // The oversized path agrees with the ordinary parser on local command output.
   const bigOutput = fixture([assistant('end_turn'), caveat, user('<command-name>/context</command-name>'),
     user(`<local-command-stdout>${'z'.repeat(300 * 1024)}</local-command-stdout>`)]);
