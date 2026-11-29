@@ -373,7 +373,7 @@ async function fetchCopilotLimits(options = {}, deps = {}) {
   // must be retired through the runtime's internal removal marker.
   if (!Object.keys(options.copilotProfiles || {}).length) {
     const key = configured[0] ? scopedKey(configured[0]) : '';
-    const row = await fetchCopilotAccountLimits(key ? { ...options, accountKey: key } : options, deps);
+    const row = await fetchCopilotAccountLimits(key ? { ...options, scopedAccountKey: key } : options, deps);
     if (scope?.accountKey && row.accountKey !== scope.accountKey) return [];
     const rows = retireCopilotFallbacks([row], configured, options);
     return rows.length === 1 ? row : rows;
@@ -393,7 +393,7 @@ async function fetchCopilotLimits(options = {}, deps = {}) {
   });
   const rows = await Promise.all(accounts.map(account => fetchCopilotAccountLimits({
     copilotApiToken: account.token, copilotEnterpriseHost: account.enterpriseHost,
-    accountKey: account.accountKey || scopedKey(account), accountName: account.accountName, sourceDetail: 'managed'
+    accountKey: account.accountKey, scopedAccountKey: scopedKey(account), accountName: account.accountName, sourceDetail: 'managed'
   }, deps)));
   const seen = new Set();
   const selected = rows.filter(row => {
@@ -444,14 +444,16 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
       });
     }
     const credentialKey = copilotAccountKey(token, enterpriseHost);
-    const accountKey = options.accountKey || (accountSeed ? copilotAccountKey(accountSeed, enterpriseHost) : remembered?.accountKey) || credentialKey;
+    const accountKey = options.accountKey || options.scopedAccountKey || (accountSeed ? copilotAccountKey(accountSeed, enterpriseHost) : remembered?.accountKey) || credentialKey;
     // A legacy profile can retain an earlier token hash. Verify the selected
     // key against a GitHub identity, including the login saved with a profile.
     const credentialFallback = accountKey === credentialKey;
     const identitySeeds = [login, identity.id == null ? '' : String(identity.id), options.accountName];
     const verified = !credentialFallback && (accountKey === remembered?.accountKey
       || identitySeeds.some(seed => seed && accountKey === copilotAccountKey(seed, enterpriseHost)));
-    const pairableFallback = credentialFallback && !accountSeed
+    // An imported credential key cannot tell us whether a previous process
+    // already identified this account. Only an unbound fallback may be linked.
+    const pairableFallback = credentialFallback && !options.accountKey && !accountSeed
       && runtimeState?.get(identityCacheKey)?.fingerprint !== fingerprint
       && normalizedEnterpriseHost(enterpriseHost) === COPILOT_DEFAULT_HOST;
     return mapCopilotUsageToProvider(usage, {
@@ -470,7 +472,7 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
       provider: 'copilot',
       // The slot dispatcher owns the saved identity when the server cannot
       // answer; a token hash must not replace that identity on a failed call.
-      accountKey: options.accountKey || remembered?.accountKey || (deps.accountSlotSaved ? '' : copilotAccountKey(token, enterpriseHost)),
+      accountKey: options.accountKey || options.scopedAccountKey || remembered?.accountKey || (deps.accountSlotSaved ? '' : copilotAccountKey(token, enterpriseHost)),
       accountName: options.accountName || remembered?.accountName || '',
       source: 'api',
       sourceDetail: deps.accountSlotSaved ? 'managed' : options.sourceDetail,

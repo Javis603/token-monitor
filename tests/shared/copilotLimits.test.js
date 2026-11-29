@@ -246,7 +246,7 @@ test('named Copilot profiles keep the provenance of their actual key across GitH
     deviceId: `device-${index}`, limits: { providers: [row] }
   })), 0, now, { copilot: { labels: Object.fromEntries(rows.map(row => [row.accountKey, 'Work'])), order: [] } });
 
-  const fallbacks = await Promise.all(profiles.map(profile => collect({ ...profile, accountKey: copilotAccountKey(profile.token) })));
+  const fallbacks = await Promise.all(profiles.map(collect));
   for (const [index, row] of fallbacks.entries()) {
     assert.equal(row.status, 'ok');
     assert.equal(row.accountName, 'octocat');
@@ -287,6 +287,18 @@ test('named Copilot profiles keep the provenance of their actual key across GitH
   assert.equal(refreshed.linkCandidates, undefined);
   const replacement = await collect({ token: 'replacement-token' });
   assert.equal(replacement.accountKeyPortable, false);
+
+  // Restart with only the saved profiles and the old Hub link available.
+  identityAvailable = false;
+  const restarted = await Promise.all(profiles.map(async profile => {
+    const [row] = await fetchCopilotLimits({
+      copilotProfiles: { saved: { ...profile, accountKey: copilotAccountKey(profile.token) } }
+    }, { ...deps, providerRuntimeState: new Map() });
+    return row;
+  }));
+  const afterRestart = aggregate(restarted);
+  assert.equal(withLimitAccountLinks({ limits: afterRestart }, { value }).limits.providers.length, 2);
+  assert.equal(afterRestart.linkCandidates, undefined);
 });
 
 test('fetchCopilotLimits surfaces unauthorized responses', async () => {
