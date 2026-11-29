@@ -2299,8 +2299,9 @@ function prefersReducedMotion() {
 
 function settleMotionAnimations() {
   cancelTokenRateBoost(undefined, { suppressClick: false });
-  // A headline at rest already reads its final value, which can be "—" for a
-  // total not known yet; only one mid-animation needs settling onto its number.
+  // A visible headline at rest already reads its final value, which can be "—"
+  // for a total not known yet; only one mid-animation needs settling onto its
+  // number. A built-in view repaints its headline before it is shown again.
   const headlineMoving = Boolean(numberAnimHandle || settleNumberRoll);
   cancelNumberAnimation();
   if (headlineMoving) {
