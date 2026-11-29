@@ -744,8 +744,6 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
     .map((day) => ({
       date: day.date,
       activeTimeMs: day.activeTimeMs,
-      ...(day.date === todayKey && normalizedArchive.days[day.date] && isPreSplitEntry(normalizedArchive.days[day.date])
-        ? { preSplitClientIdentities: true } : {}),
       ...(day.componentSummary ? { tokenComponentSummary: day.componentSummary } : {}),
       clients: Object.values(day.observations)
         .sort((left, right) => observationKey(left).localeCompare(observationKey(right)))

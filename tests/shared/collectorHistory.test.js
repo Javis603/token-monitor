@@ -235,7 +235,8 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   let now = initial;
   let todayTokens = 100;
   let olderTokens = 40;
-  let graphCalls = 0;
+  const graphCalls = [];
+  let failDayGraph = false;
   let emptyGraph = false;
   let failPublication = false;
   const updates = [];
@@ -254,12 +255,13 @@ test('resident History replaces Today every 15 minutes and reconciles older days
     sessionActivityPolling: false,
     now: () => now,
     runTokscale: async () => usageSnapshot(todayTokens),
-    runGraph: async () => {
-      graphCalls += 1;
+    runGraph: async ({ day: graphDay }) => {
+      graphCalls.push(graphDay || 'full');
+      if (graphDay && failDayGraph) throw new Error('day graph unavailable');
       if (emptyGraph) return { contributions: [] };
       const day = (date, tokens) => ({
-        date, activeTimeMs: 500, clients: [
-          { client: 'claude', modelId: 'opus', tokens: { input: tokens }, cost: 0, messages: 2 },
+        date, activeTimeMs: graphDay && date === today ? 900 : 500, clients: [
+          { client: 'claude', modelId: 'opus', tokens: { input: tokens }, cost: 0, messages: graphDay && date === today ? 4 : 2 },
           ...(date === today ? [{ client: 'codex', modelId: 'gpt-5', tokens: { input: 0 }, cost: 0, messages: 1 }] : [])
         ]
       });
@@ -285,12 +287,13 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   now = initial + 15 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
   const projected = updates.at(-1).history;
-  assert.equal(graphCalls, 1);
+  assert.deepEqual(graphCalls, ['full', today]);
   assert.equal(projected.daily.find(day => day.date === today).tokens, 150);
   assert.equal(projected.monthly.find(month => month.month === '2026-07').tokens, 40);
   assert.equal(projected.summary.totalTokens, 190);
   assert.equal(projected.summary.timeMetrics.longestContinuousMs, 500);
-  assert.equal(projected.summary.messages, 5);
+  assert.equal(projected.summary.messages, 7);
+  assert.equal(projected.daily.find(day => day.date === today).activeTimeMs, 900);
   assert.equal(projected.daily.find(day => day.date === today).perClient.codex.messages, 1);
   assert.equal(projected.daily.find(day => day.date === today).perClient.codex.tokens, 0);
 
@@ -298,36 +301,41 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   now = initial + 30 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
   assert.equal(updates.at(-1).history.summary.totalTokens, 160);
-  assert.equal(graphCalls, 1);
+  assert.deepEqual(graphCalls, ['full', today, today]);
+  failDayGraph = true;
+  now = initial + 45 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history, undefined, 'a failed day graph leaves published History intact');
+  failDayGraph = false;
 
   now = initial + 6 * 60 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
-  assert.equal(graphCalls, 2);
+  assert.deepEqual(graphCalls, ['full', today, today, today, 'full']);
   assert.equal(updates.at(-1).history.summary.totalTokens, 190);
 
   emptyGraph = true;
   now = initial + 12 * 60 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
-  assert.equal(graphCalls, 3);
+  assert.equal(graphCalls.length, 6);
   assert.equal(updates.at(-1).history, undefined, 'retain the published History on an empty graph');
   now += 15 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
-  assert.equal(graphCalls, 3);
-  assert.equal(updates.at(-1).history.monthly.find(month => month.month === '2026-07').tokens, 70);
-  assert.equal(updates.at(-1).history.summary.totalTokens, 190);
+  assert.equal(graphCalls.at(-1), today);
+  assert.deepEqual(updates.at(-1).history.daily, [], 'a successful empty day clears Today');
+  assert.equal(updates.at(-1).history.summary.totalTokens, 70, 'the earlier graph day is retained');
   emptyGraph = false;
   olderTokens = 90;
   failPublication = true;
   assert.equal(await runtime.tick('manual', { forceHistory: true }), false);
-  assert.equal(graphCalls, 4);
+  assert.equal(graphCalls.at(-1), 'full');
   failPublication = false;
   now += 15 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
-  assert.equal(graphCalls, 5, 'retry an unpublished full scan at the configured interval');
+  assert.deepEqual(graphCalls.slice(-2), ['full', 'full'], 'retry an unpublished full scan at the configured interval');
   assert.equal(updates.at(-1).history.summary.totalTokens, 210);
 });
 
-test('Today History keeps archive-only models while matching live models grow or shrink', async (t) => {
+test('Today History keeps archive-only models with the same retention rules as a full graph', async (t) => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'archived-today-history-'));
   const initial = new Date(2026, 7, 11, 8).getTime();
   const todayKey = localTodayKey(new Date(initial));
@@ -348,7 +356,7 @@ test('Today History keeps archive-only models while matching live models grow or
     runTokscale: async () => ({ entries }),
     runGraph: async () => {
       graphCalls += 1;
-      return { contributions: [{ date: todayKey, clients: [graphRow('opus', 100, 1)] }] };
+      return { contributions: [{ date: todayKey, clients: [graphRow('opus', entries[0].input, entries[0].cost)] }] };
     },
     onUpdate: summary => updates.push(summary)
   });
@@ -369,7 +377,6 @@ test('Today History keeps archive-only models while matching live models grow or
     assert.equal(history.summary.totalTokens, tokens);
     assert.equal(history.summary.totalCost, cost);
     assert.equal(history.summary.messages, 2);
-    assert.equal(graphCalls, 1);
   };
   assertHistory(180, 3, 80);
 
@@ -382,70 +389,8 @@ test('Today History keeps archive-only models while matching live models grow or
   await runtime.tick('interval', { todayOnly: true });
   assertHistory(300, 6, 80);
 
-  entries = [{ ...entries[0], input: 120, cost: 3 }];
-  now += 15 * 60_000;
-  await runtime.tick('interval', { todayOnly: true });
-  assertHistory(200, 5, 80);
-
-  entries = [...entries, { ...entries[0], model: 'archived', input: 85, cost: 2 }];
-  now += 15 * 60_000;
-  await runtime.tick('interval', { todayOnly: true });
-  assertHistory(205, 5, 85);
-
-  entries = [{ client: 'claude', input: 180, cost: 3 }];
-  now += 15 * 60_000;
-  await runtime.tick('interval', { todayOnly: true });
-  assert.equal(updates.at(-1).history.summary.totalTokens, 180, 'do not add archive rows to unattributed live usage');
-  assert.equal(graphCalls, 1);
+  assert.equal(graphCalls, 3);
 });
-
-for (const [archivedClient, archivedModel, liveClient, liveModel, tokens, liveCost = 2] of [
-  ['claude', 'unknown', 'claude', 'opus', 80],
-  ['unknown', 'opus', 'claude', 'opus', 80],
-  ['pi', 'opus', 'omp', 'opus', 80],
-  ['claude', 'opus', 'claude', 'unknown', 0],
-  ['claude', 'opus', 'unknown', 'opus', 0],
-  ['claude', 'opus', 'claude', 'unknown', 0, 5e-10],
-  ['claude', 'opus', 'unknown', 'opus', 0, 5e-10]
-]) {
-  test(`Today History avoids overlap between archived ${archivedClient}/${archivedModel} and live ${liveClient}/${liveModel} at $${liveCost}`, async (t) => {
-    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlapping-today-history-'));
-    let now = new Date(2026, 7, 11, 8).getTime();
-    const date = localTodayKey(new Date(now));
-    const archivePath = path.join(homeDir, 'history.json');
-    fs.writeFileSync(archivePath, JSON.stringify({ version: 1, days: { [date]: {
-      date, observations: [{ client: archivedClient, modelId: archivedModel, tokens, cost: 2 }]
-    } } }));
-    let graphCalls = 0;
-    const updates = [];
-    const runtime = startCollector({
-      clients: archivedClient === 'pi' ? 'pi,omp' : 'claude',
-      allTimeSince: '2026-01-01', homeDir,
-      now: () => now, intervalMs: 60 * 60 * 1000,
-      watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
-      dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
-      runTokscale: async () => ({ entries: [{ client: liveClient, model: liveModel, input: tokens, cost: liveCost }] }),
-      runGraph: async () => {
-        graphCalls += 1;
-        const clients = [{ client: liveClient, modelId: 'opus', tokens: { input: 80 }, cost: 2 }];
-        return { contributions: archivedClient === 'claude' || archivedClient === 'unknown' ? [] : [{ date, clients }] };
-      },
-      onUpdate: summary => updates.push(summary)
-    });
-    t.after(async () => {
-      runtime.stop();
-      await runtime.whenIdle();
-      fs.rmSync(homeDir, { recursive: true, force: true });
-    });
-    await waitForCondition(() => updates.length > 0);
-    assert.equal(updates.at(-1).history.summary.totalTokens, tokens);
-    now += 15 * 60_000;
-    await runtime.tick('interval', { todayOnly: true });
-    assert.equal(updates.at(-1).history.summary.totalTokens, tokens);
-    assert.equal(updates.at(-1).history.summary.totalCost, liveCost);
-    assert.equal(graphCalls, 1);
-  });
-}
 
 test('a failed Dots ledger read preserves published History and retries at the next interval', async (t) => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-history-retry-'));
@@ -534,6 +479,41 @@ test('Today refresh keeps the same active-time semantics as reconciled Dots Hist
   await runtime.tick('interval', { todayOnly: true });
   assert.equal(updates.at(-1).history.summary.activeTimeMs, 900);
   assert.equal(updates.at(-1).history.summary.totalTokens, 40);
+});
+
+test('a successful empty day graph clears Dots Today while retaining Yesterday', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-day-graph-clear-'));
+  let now = new Date(2026, 5, 8, 12).getTime();
+  let ledgerRows = [{
+    threadId: 'dots-today', model: 'unknown', observedAt: new Date(now).toISOString(),
+    usage: { input: 30, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 30 }
+  }];
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude,codex', allTimeSince: '2026-01-01', homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: homeDir, CODEX_HOME: path.join(homeDir, '.codex') },
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(homeDir, 'history.json') },
+    codexLocalUsageEnabled: true,
+    codexLocalUsageStore: { rows: () => ledgerRows },
+    runTokscale: async () => ({ entries: [] }),
+    runGraph: async ({ day }) => day ? { contributions: [] } : SAMPLE_GRAPH,
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  assert.equal(updates.at(-1).history.summary.totalTokens, 60);
+
+  ledgerRows = [];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.deepEqual(updates.at(-1).history.daily.map(row => [row.date, row.tokens]), [['2026-06-07', 30]]);
 });
 
 test('routine Today tick preserves fallback History published by a failed archive read', async (t) => {

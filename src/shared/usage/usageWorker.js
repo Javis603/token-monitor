@@ -84,9 +84,8 @@ function collectDeadHeap() {
   });
 }
 
-function transformed(type, summary, reason, meta) {
+function transformed(type, summary, reason) {
   const visible = transform.transform(summary, reason, { preview: type === 'preview' });
-  if (meta?.projectHistory) visible.history = meta.projectHistory(visible);
   post({ type, summary: visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
   collectDeadHeap();
   return visible;
@@ -100,7 +99,7 @@ collector = startCollector({
   ...(config.archiveWritesYieldToAgent
     ? { dailyHistoryArchiveWriteEnabled: () => !isExternalAgentActive() }
     : {}),
-  onUpdate: (summary, reason, meta) => transformed('update', summary, reason, meta),
+  onUpdate: (summary, reason) => transformed('update', summary, reason),
   ...(callbacks.activity ? { onSessionActivity: (patch) => post({ type: 'activity', patch }) } : {}),
   ...(callbacks.preview ? { onPreview: (summary, reason) => { transformed('preview', summary, reason); } } : {}),
   ...(callbacks.error
