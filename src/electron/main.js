@@ -4416,15 +4416,13 @@ function startHostCollector() {
         let projects;
         const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
         const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
-        if (payload.allTimeProjectsOmitted === true) {
-          console.log('[host-ingest] all-time project breakdown omitted to reduce the sync snapshot size');
-        }
         const accepted = embeddedHub.hub.ingest(payload);
         if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
           try {
             for (const page of projectUploadPages(projects)) {
               const result = handle.hub.acceptProjectPage(payload.deviceId, page);
-              if (result.status !== 200 || result.complete) break;
+              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
+              if (result.complete) break;
             }
           } catch (error) {
             console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
