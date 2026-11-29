@@ -1001,7 +1001,8 @@
     const cost = Object.hasOwn(period.clientCosts || {}, client) ? period.clientCosts[client] : null;
     const unpriced = Object.hasOwn(period.clientUnpricedTokens || {}, client)
       ? period.clientUnpricedTokens[client] : null;
-    if (incomplete || (tokens !== null && cost !== null && unpriced !== null)) {
+    // Reasonix session telemetry is separate from Tokscale period accounting.
+    if (incomplete || client === 'reasonix' || (tokens !== null && cost !== null && unpriced !== null)) {
       return { tokens, cost, unpriced };
     }
     let rowTokens = 0;

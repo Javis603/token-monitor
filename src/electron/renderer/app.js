@@ -3547,9 +3547,14 @@ function renderSessionToolSubtotal(rows, incomplete) {
   els.sessionToolSubtotal.classList.toggle('hidden', !client);
   if (!client) return;
   const period = state.stats.periods[state.period];
-  // The previous TOTAL session list can remain attached during a fresh pull.
-  const staleAllTimeRows = state.period === 'allTime' && state.stats.snapshot && !allTimeSessions.current();
-  const { tokens, cost, unpriced } = sessionRowsApi.sessionToolSubtotal(period, rows, client, incomplete || staleAllTimeRows);
+  // A fresh TOTAL list still contains only Month detail for remote Hub devices.
+  const partialAllTimeRows = state.period === 'allTime' && (
+    (state.stats.snapshot && !allTimeSessions.current())
+    || (state.mode === 'sync' && state.stats.devices?.some(device => (
+      device.deviceId !== state.settings?.deviceId && device.periods?.allTime?.clients?.[client] > 0
+    )))
+  );
+  const { tokens, cost, unpriced } = sessionRowsApi.sessionToolSubtotal(period, rows, client, incomplete || partialAllTimeRows);
   els.sessionToolSubtotalLabel.textContent = t('sessions.toolSubtotal', { tool: clientLabels[client] || client });
   els.sessionToolSubtotalTokens.textContent = tokens === null ? '—'
     : t('sessions.toolSubtotalTokens', { tokens: formatNumber(tokens) });

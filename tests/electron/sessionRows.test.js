@@ -38,6 +38,12 @@ test('selected tool subtotal fills missing metrics from its session group member
   assert.deepEqual(sessionToolSubtotal(complete, rows, 'codex', false), { tokens: 600, cost: 0, unpriced: 0 });
 });
 
+test('Reasonix period subtotal does not use local sidecar telemetry for missing metrics', () => {
+  const period = { clients: { reasonix: 800 }, costUsd: 0 };
+  const rows = [{ kind: 'session', client: 'reasonix', value: 500, cost: 0.2, unpricedTokens: 25 }];
+  assert.deepEqual(sessionToolSubtotal(period, rows, 'reasonix', false), { tokens: 800, cost: null, unpriced: null });
+});
+
 test('session groups can rank by tokens with recent activity breaking ties', () => {
   const rows = [
     { key: 'small', name: 'Small', value: 100, sortTime: 30 },

@@ -208,3 +208,32 @@ test('hiding Sessions hides its toolbar after resolving the replacement view', (
   assert.equal(reasonixView,'tool');
   assert.equal(hidden,true);
 });
+
+test('a current synced TOTAL list cannot supply missing remote tool metrics', () => {
+  const start = app.indexOf('function renderSessionToolSubtotal(');
+  const end = app.indexOf('\nfunction renderRows(', start);
+  const state = {
+    period: 'allTime', mode: 'sync', sessionToolFilter: 'codex',
+    settings: { deviceId: 'local' },
+    stats: { snapshot: { id: 'current' }, periods: { allTime: { clients: { codex: 800 } } }, devices: [
+      { deviceId: 'local', periods: { allTime: { clients: { codex: 200 } } } },
+      { deviceId: 'remote', periods: { allTime: { clients: { codex: 600 } } } }
+    ] }
+  };
+  const els = {
+    sessionToolSubtotal: { classList: { toggle() {} } }, sessionToolSubtotalLabel: {},
+    sessionToolSubtotalTokens: {}, sessionToolSubtotalCost: {}
+  };
+  const readings = [];
+  const render = Function('state', 'els', 'allTimeSessions', 'sessionRowsApi', 't', 'formatNumber', 'setTotalCost', 'clientLabels',
+    `${app.slice(start, end)}\nreturn renderSessionToolSubtotal;`)(state, els, { current: () => true },
+    require('../../src/electron/renderer/sessionRows'), (_key, params) => params.tokens ?? params.tool,
+    String, (...args) => readings.push(args.slice(0, 2)), { codex: 'Codex' });
+  const rows = [{ kind: 'session', client: 'codex', value: 500, cost: 0.2, unpricedTokens: 25 }];
+  render(rows, false);
+  assert.equal(els.sessionToolSubtotalTokens.textContent, '800');
+  assert.deepEqual(readings.at(-1), [null, null]);
+  state.stats.devices.pop();
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0.2, 25]);
+});
