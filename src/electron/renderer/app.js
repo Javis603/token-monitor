@@ -3547,12 +3547,9 @@ function renderSessionToolSubtotal(rows, incomplete) {
   els.sessionToolSubtotal.classList.toggle('hidden', !client);
   if (!client) return;
   const period = state.stats.periods[state.period];
-  // A fresh TOTAL list still contains only Month detail for remote Hub devices.
+  // Synced TOTAL can include Month-only detail, even for a same-device headless agent.
   const partialAllTimeRows = state.period === 'allTime' && (
-    (state.stats.snapshot && !allTimeSessions.current())
-    || (state.mode === 'sync' && state.stats.devices?.some(device => (
-      device.deviceId !== state.settings?.deviceId && device.periods?.allTime?.clients?.[client] > 0
-    )))
+    state.mode === 'sync' || (state.stats.snapshot && !allTimeSessions.current())
   );
   const { tokens, cost, unpriced } = sessionRowsApi.sessionToolSubtotal(period, rows, client, incomplete || partialAllTimeRows);
   els.sessionToolSubtotalLabel.textContent = t('sessions.toolSubtotal', { tool: clientLabels[client] || client });

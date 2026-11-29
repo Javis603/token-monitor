@@ -209,15 +209,14 @@ test('hiding Sessions hides its toolbar after resolving the replacement view', (
   assert.equal(hidden,true);
 });
 
-test('a current synced TOTAL list cannot supply missing remote tool metrics', () => {
+test('a current synced TOTAL list cannot supply missing metrics even for the same device ID', () => {
   const start = app.indexOf('function renderSessionToolSubtotal(');
   const end = app.indexOf('\nfunction renderRows(', start);
   const state = {
     period: 'allTime', mode: 'sync', sessionToolFilter: 'codex',
     settings: { deviceId: 'local' },
     stats: { snapshot: { id: 'current' }, periods: { allTime: { clients: { codex: 800 } } }, devices: [
-      { deviceId: 'local', periods: { allTime: { clients: { codex: 200 } } } },
-      { deviceId: 'remote', periods: { allTime: { clients: { codex: 600 } } } }
+      { deviceId: 'local', periods: { allTime: { clients: { codex: 800 } } } }
     ] }
   };
   const els = {
@@ -233,7 +232,7 @@ test('a current synced TOTAL list cannot supply missing remote tool metrics', ()
   render(rows, false);
   assert.equal(els.sessionToolSubtotalTokens.textContent, '800');
   assert.deepEqual(readings.at(-1), [null, null]);
-  state.stats.devices.pop();
+  state.mode = 'local';
   render(rows, false);
   assert.deepEqual(readings.at(-1), [0.2, 25]);
 });
