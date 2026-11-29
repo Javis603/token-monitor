@@ -2320,8 +2320,9 @@ function renderWorkPanel(overview) {
   withPreservedFocus(els.workPanel, '.dash-session-row[data-session-key]', (r) => r.dataset.sessionKey || '', () => {
     els.workPanel.innerHTML = renderSessionRowsHtml(list, overview) + incompleteFooter;
     applySwatchColors(els.workPanel);
+    // Before focus is restored: focusing a row commits its new state first.
+    replaySessionStateChanges(els.workPanel, previousStates);
   });
-  replaySessionStateChanges(els.workPanel, previousStates);
   animateListSnapshot(els.workPanel, '.dash-session-row', (r) => r.dataset.sessionKey, '.home-session-context-fill', snapshot);
 }
 
