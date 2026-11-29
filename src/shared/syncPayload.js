@@ -377,24 +377,8 @@ async function postSyncPayload(fetchFn, url, { headers = {}, summary, logger, sy
     syncOptions.omitHistory = true;
   }
   let serialized = serializeSyncPayload(summary, syncOptions);
-  if (serialized.payload?.allTimeProjectsOmitted === true && typeof logger === 'function') {
-    logger(`all-time project breakdown omitted; payload reduced to ${serialized.bytes} bytes (budget ${SYNC_PAYLOAD_BUDGET_BYTES})`);
-  }
-  if (serialized.payload?.sessionDetailsOmitted && typeof logger === 'function') {
-    const omitted = Object.entries(serialized.payload.sessionDetailsOmitted)
-      .map(([period, count]) => `${period}: ${count}`)
-      .join(', ');
-    logger(`session detail omitted for sync (${omitted}); payload reduced to ${serialized.bytes} bytes (budget ${SYNC_PAYLOAD_BUDGET_BYTES})`);
-  }
-  if (serialized.payload?.periodProjectsOmitted && typeof logger === 'function') {
-    const omitted = Object.entries(serialized.payload.periodProjectsOmitted)
-      .map(([period, count]) => `${period}: ${count}`)
-      .join(', ');
-    logger(`project detail omitted for sync (${omitted}); payload reduced to ${serialized.bytes} bytes (budget ${SYNC_PAYLOAD_BUDGET_BYTES})`);
-  }
-  if (serialized.payload?.history?.dailyTotalsOmitted > 0 && typeof logger === 'function') {
-    logger(`all-time daily history omitted from sync (${serialized.payload.history.dailyTotalsOmitted} days); payload reduced to ${serialized.bytes} bytes (budget ${SYNC_PAYLOAD_BUDGET_BYTES})`);
-  }
+  // Inline omissions can be recovered by side uploads or an existing Hub
+  // revision. Log failures at those uploads, where the outcome is known.
   let response = await fetchFn(url, { method: 'POST', headers, body: serialized.body });
   const retrySerialized = response.status === 413
     ? serializeSyncPayload(summary, {
@@ -533,6 +517,10 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
             acknowledgedFixedRangeAt = daily && !ready ? null : fixedRangeAt;
             fixedRangeBaseline = ack.fixedRangeDelta === 1 ? committed : null;
           }
+          if (!ready) {
+            const detail = daily && committed ? 'daily session ranges' : 'fixed ranges';
+            options.logger?.(`fixed range upload deferred: could not publish ${detail}`);
+          }
         } catch (error) {
           options.logger?.(`fixed range upload deferred: ${error.message}`);
         }
@@ -553,13 +541,15 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
           };
           const body = JSON.stringify({ deviceId: summary.deviceId, baseRevision: deltaBaseline.revision,
             patch: statsPatch(deltaBaseline.payload, compact) });
-          if (Buffer.byteLength(body) <= MAX_JSON_BODY_BYTES) {
-            const compactHeaders = new Headers(headers);
-            compactHeaders.set(FIXED_RANGE_HEADER, FIXED_RANGE_VERSION);
-            const response = await fetchFn(`${url}/compact`, { method: 'POST', headers: compactHeaders, body });
-            if (response.ok) return { ...result, response };
-            await response.arrayBuffer();
+          if (Buffer.byteLength(body) > MAX_JSON_BODY_BYTES) {
+            throw new RangeError('History calendar patch exceeds the Hub upload limit');
           }
+          const compactHeaders = new Headers(headers);
+          compactHeaders.set(FIXED_RANGE_HEADER, FIXED_RANGE_VERSION);
+          const response = await fetchFn(`${url}/compact`, { method: 'POST', headers: compactHeaders, body });
+          if (response.ok) return { ...result, response };
+          await response.arrayBuffer();
+          throw new Error(`Hub returned ${response.status}`);
         } catch (error) {
           options.logger?.(`compact ingest deferred: ${error.message}`);
         }
