@@ -883,6 +883,28 @@ test('Copilot imported token hashes do not prove a saved identity or become pair
   }
 });
 
+test('Copilot scoped refresh of a held provisional key keeps only explicit fallback eligibility', async () => {
+  const accountKey = hashKey('copilot', 'account-slot', 'slot:pending');
+  const options = {
+    copilotAccountSlots: [{ id: 'pending', enabled: true, values: { copilotApiToken: 'fixture-pending' } }],
+    limitRefreshScope: { provider: 'copilot', accountKey },
+    previousLimits: { providers: [{ provider: 'copilot', accountKey }] }
+  };
+  async function refresh(identity, holdsKey = true) {
+    return LIMIT_PROVIDER_FETCHERS.copilot(holdsKey ? options : { ...options, previousLimits: undefined }, {
+      env: {}, providerRuntimeState: new Map(),
+      fetch: async url => url.includes('/copilot_internal/user')
+        ? response({ quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } } })
+        : identity ? response({ login: 'alice' }) : response({}, 503)
+    });
+  }
+  const [fallback] = await refresh(false);
+  assert.deepEqual([fallback.accountKey, fallback.status, fallback.accountKeyPortable], [accountKey, 'ok', false]);
+  const [verified] = await refresh(true);
+  assert.deepEqual([verified.accountKey, verified.status, verified.accountKeyPortable], [accountKey, 'ok', undefined]);
+  assert.deepEqual(await refresh(false, false), []);
+});
+
 test('Copilot environment fallback has no manual link eligibility after restart', async () => {
   const provider = await LIMIT_PROVIDER_FETCHERS.copilot({}, {
     env: { COPILOT_API_TOKEN: 'fixture-env' }, providerRuntimeState: new Map(),

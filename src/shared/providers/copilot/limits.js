@@ -374,7 +374,8 @@ async function fetchCopilotLimits(options = {}, deps = {}) {
   if (!Object.keys(options.copilotProfiles || {}).length) {
     const key = configured[0] ? scopedKey(configured[0]) : '';
     const row = await fetchCopilotAccountLimits(key ? { ...options, scopedAccountKey: key } : options, deps);
-    if (scope?.accountKey && row.accountKey !== scope.accountKey) return [];
+    // The slot dispatcher validates scoped answers and can recover a held provisional key.
+    if (scope?.accountKey && row.accountKey !== scope.accountKey && !deps.accountSlotSaved) return [];
     const rows = retireCopilotFallbacks([row], configured, options);
     return rows.length === 1 ? row : rows;
   }
