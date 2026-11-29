@@ -92,7 +92,12 @@ function slotAccounts(entry, options, deps) {
   };
 
   const slots = normalizeAccountSlots(entry, options[accountSlotKey(entry)]);
-  const enabled = slots.filter(slot => slot.enabled).map(slot => describe(slot));
+  const enabled = slots.filter(slot => slot.enabled).map(slot => ({
+    ...describe(slot),
+    ...(entry.id === 'copilot' && slot.serverIdentity ? { fetchDeps: {
+      copilotSavedSlotIdentity: { accountKey: slot.accountKey, accountName: slot.accountName }
+    } } : {})
+  }));
   const values = defaultAccountValues(entry, options, deps.env || process.env);
   const discovered = ambientAccounts(entry, options, deps);
   const discoveryFailed = discovered.discoveryFailed === true;
