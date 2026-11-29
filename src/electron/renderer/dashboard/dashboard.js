@@ -760,9 +760,7 @@ function populateRangeSelect() {
 }
 
 function displayColor(hex) {
-  // Expand shorthand (Pi ships `#000`) so it gets the same dark-colour lift as `#000000`.
-  const short = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(String(hex || ''));
-  const m = /^#([0-9a-fA-F]{6})$/.exec(short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : String(hex || ''));
+  const m = /^#([0-9a-fA-F]{6})$/.exec(String(hex || ''));
   if (!m) return hex || '#6ab4f0';
   const r = parseInt(m[1].slice(0, 2), 16), g = parseInt(m[1].slice(2, 4), 16), b = parseInt(m[1].slice(4, 6), 16);
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;

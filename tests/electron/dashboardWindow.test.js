@@ -5201,11 +5201,3 @@ test('a multi-tool Live Flow link passes every tool to its beam and traces them 
   const stops = [...markup.matchAll(/<stop offset="([\d.]+)"(?: class="topo-rail-neutral")?(?: stop-color="([^"]+)")?/g)].map((m) => [Number(m[1]), m[2] || 'neutral']);
   assert.deepEqual(stops, [[0, 'neutral'], [0.28, '#0000aa'], [0.64, '#00aa00'], [1, '#aa0000']]);
 });
-
-test('displayColor lifts shorthand dark hex like its six-digit form', () => {
-  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  const context = {};
-  vm.runInNewContext(js.slice(js.indexOf('function displayColor('), js.indexOf('\nfunction colorFor(')), context);
-  assert.equal(context.displayColor('#000'), context.displayColor('#000000'));
-  assert.match(context.displayColor('#000'), /^rgb\(/);
-});
