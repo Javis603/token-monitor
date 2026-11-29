@@ -1003,7 +1003,10 @@
       ? period.clientUnpricedTokens[client] : null;
     // Reasonix session telemetry is separate from Tokscale period accounting.
     if (incomplete || client === 'reasonix' || (tokens !== null && cost !== null && unpriced !== null)) {
-      return { tokens, cost, unpriced };
+      // Sparse period cost maps omit zero entries. Preserve unknown when any
+      // attributed charge remains, even if adjustments net the period to zero.
+      const zeroCost = period.costUsd === 0 && Object.values(period.clientCosts || {}).every(value => value === 0);
+      return { tokens, cost: cost ?? (zeroCost ? 0 : null), unpriced };
     }
     let rowTokens = 0;
     let rowCost = 0;

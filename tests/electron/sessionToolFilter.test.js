@@ -232,6 +232,14 @@ test('a current synced TOTAL list cannot supply missing metrics even for the sam
   render(rows, false);
   assert.equal(els.sessionToolSubtotalTokens.textContent, '800');
   assert.deepEqual(readings.at(-1), [null, null]);
+  state.stats.periods.allTime.costUsd = 0;
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0, null]);
+  state.stats.periods.allTime.clientUnpricedTokens = { codex: 25 };
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0, 25]);
+  delete state.stats.periods.allTime.costUsd;
+  delete state.stats.periods.allTime.clientUnpricedTokens;
   state.mode = 'local';
   render(rows, false);
   assert.deepEqual(readings.at(-1), [0.2, 25]);
