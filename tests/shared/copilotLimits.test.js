@@ -227,7 +227,7 @@ test('named Copilot profiles keep the provenance of their actual key across GitH
   const now = Date.parse('2026-06-25T00:00:00.000Z');
   let identityAvailable = false;
   const deps = {
-    env: {}, now: () => now,
+    env: {}, now: () => now, providerRuntimeState: new Map(),
     fetch: async (url, init) => {
       if (url === 'https://api.github.com/user') {
         if (!identityAvailable) return { ok: false, status: 503, json: async () => ({}) };
@@ -278,6 +278,15 @@ test('named Copilot profiles keep the provenance of their actual key across GitH
   const value = [{ provider: 'copilot', scope, keys: restored.map(row => row.accountKey) }];
   assert.equal(withLimitAccountLinks({ limits }, { value }).limits.providers.length, 2);
   assert.equal(limits.linkCandidates, undefined);
+
+  identityAvailable = false;
+  const duringOutage = await Promise.all(profiles.map(profile => collect({ ...profile, accountKey: copilotAccountKey(profile.token) })));
+  assert.deepEqual(duringOutage.map(row => row.accountKey), fallbacks.map(row => row.accountKey));
+  const refreshed = aggregate(duringOutage);
+  assert.equal(withLimitAccountLinks({ limits: refreshed }, { value }).limits.providers.length, 2);
+  assert.equal(refreshed.linkCandidates, undefined);
+  const replacement = await collect({ token: 'replacement-token' });
+  assert.equal(replacement.accountKeyPortable, false);
 });
 
 test('fetchCopilotLimits surfaces unauthorized responses', async () => {

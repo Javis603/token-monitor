@@ -412,13 +412,13 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
   const token = copilotToken(env, options);
   const enterpriseHost = options.copilotEnterpriseHost || env.COPILOT_ENTERPRISE_HOST || env.GITHUB_ENTERPRISE_HOST || '';
   const requestDeps = { ...deps, copilotEnterpriseHost: enterpriseHost };
-  // A legacy/environment login has no saved account metadata. Retain only its
-  // last resolved identity in the runtime, bound to the full token and host,
-  // so expiry reports against the same row without attributing a replacement
-  // credential's failure to the previous account.
+  // Remember the last resolved identity for this token and host. A saved
+  // legacy key can stay in use, but a later lookup failure must not make it
+  // linkable again after GitHub has identified the credential.
   const runtimeState = deps.providerRuntimeState;
   const fingerprint = hashKey('copilot-credential', normalizedEnterpriseHost(enterpriseHost), token);
-  const previous = runtimeState?.get(`copilot:legacy-identity:${fingerprint}`);
+  const identityCacheKey = `copilot:legacy-identity:${fingerprint}`;
+  const previous = runtimeState?.get(identityCacheKey);
   const remembered = previous?.fingerprint === fingerprint ? previous : null;
 
   if (!token) {
@@ -438,8 +438,8 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
     ]);
     const login = String(identity.login || '').trim();
     const accountSeed = login || (identity.id != null ? String(identity.id) : '');
-    if (!options.accountKey && accountSeed) {
-      runtimeState?.set(`copilot:legacy-identity:${fingerprint}`, {
+    if (accountSeed) {
+      runtimeState?.set(identityCacheKey, {
         fingerprint, accountKey: copilotAccountKey(accountSeed, enterpriseHost), accountName: login
       });
     }
@@ -451,8 +451,8 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
     const identitySeeds = [login, identity.id == null ? '' : String(identity.id), options.accountName];
     const verified = !credentialFallback && (accountKey === remembered?.accountKey
       || identitySeeds.some(seed => seed && accountKey === copilotAccountKey(seed, enterpriseHost)));
-    // A successful identity lookup can still leave a legacy key in use.
     const pairableFallback = credentialFallback && !accountSeed
+      && runtimeState?.get(identityCacheKey)?.fingerprint !== fingerprint
       && normalizedEnterpriseHost(enterpriseHost) === COPILOT_DEFAULT_HOST;
     return mapCopilotUsageToProvider(usage, {
       accountKey,
