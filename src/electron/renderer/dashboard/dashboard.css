@@ -2242,8 +2242,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   background: linear-gradient(
     to right,
     rgba(var(--line-rgb), 0) 0,
-    rgba(var(--line-rgb), 0.07) 15%,
-    rgba(var(--line-rgb), 0.07) 85%,
+    var(--row-divider) 15%,
+    var(--row-divider) 85%,
     rgba(var(--line-rgb), 0) 100%
   );
 }
@@ -2530,7 +2530,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   letter-spacing: 0.06em;
   color: var(--readable-muted, var(--muted));
   cursor: default;
-  border-bottom: 1px solid rgba(var(--overlay-rgb), 0.06);
+  border-bottom: 1px solid var(--row-divider);
   border-radius: 0;
 }
 .dash-ledger-row:not(.is-head):hover { background: rgba(var(--overlay-rgb), 0.045); }
@@ -2910,7 +2910,7 @@ body.flat .dash-drawer {
 .dash-settings-group + .dash-settings-group {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid var(--dash-card-border);
+  border-top: 1px solid var(--row-divider);
 }
 .dash-settings-group .settings-group-header { margin: 0; }
 .dash-settings-group .main-view-link { justify-content: space-between; width: 100%; }
