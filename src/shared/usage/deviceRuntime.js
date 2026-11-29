@@ -88,6 +88,9 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: false })
           : summary;
+        if (options.transformUsage && meta?.projectHistory) {
+          transformed.history = meta.projectHistory(transformed);
+        }
         deviceState.updateUsage(transformed, reason, { epoch, preview: false, ownsSummary: meta?.ownsSummary === true });
         return transformed;
       },

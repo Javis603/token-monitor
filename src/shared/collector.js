@@ -1088,6 +1088,7 @@ const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle, t
 const HISTORY_CAP_DAYS = 370;
 const HISTORY_TIMEOUT_MS = 60000;
 const DEFAULT_HISTORY_INTERVAL_MS = 15 * 60 * 1000;
+const FULL_HISTORY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const HISTORY_INTERVAL_VALUES = new Set([5, 10, 15, 30, 60].map((minutes) => minutes * 60 * 1000));
 
 function normalizeHistoryIntervalMs(value) {
@@ -1110,6 +1111,50 @@ function archivedHistory({ timeZone, todayKey, capDays = HISTORY_CAP_DAYS, ...ar
   const archive = readDailyHistoryArchive({ ...archiveOptions, timeZone });
   const graph = graphFromDailyHistoryArchive([], archive, { timeZone, todayKey });
   return historyFromArchiveGraph(graph, { capDays, todayKey, complete: false });
+}
+
+// Today is a complete period, including frozen partitions on targeted ticks.
+// Replacing this bucket also handles retries and corrections that lower usage.
+// The period has no graph session spans, so retain the last reconciled timing
+// and message fields until the next graph.
+function historyWithToday(baseline, period, todayKey, capDays) {
+  const previous = baseline.contributions.find(day => day.date === todayKey);
+  const breakdown = (tokens, costs, unpriced, reads, writes, outputs, unclassified, prior) =>
+    Object.fromEntries([...new Set([
+      ...Object.keys(tokens), ...Object.keys(costs),
+      ...Object.keys(prior || {}).filter(key => prior[key].messages > 0)
+    ])].map(key => [key, {
+      ...prior?.[key],
+      tokens: tokens[key] || 0,
+      cost: costs[key] || 0,
+      unpricedTokens: unpriced?.[key] || 0,
+      cacheReadTokens: reads?.[key] || 0,
+      cacheWriteTokens: writes?.[key] || 0,
+      outputTokens: outputs?.[key] || 0,
+      unclassifiedTokens: unclassified?.[key] || 0
+    }]));
+  const today = {
+    date: todayKey,
+    tokens: period.totalTokens,
+    cost: period.costUsd,
+    unpricedTokens: period.unpricedTokens || 0,
+    activeTimeMs: previous?.activeTimeMs || 0,
+    messages: previous?.messages || 0,
+    cacheReadTokens: period.cacheReadTokens,
+    cacheWriteTokens: period.cacheWriteTokens,
+    outputTokens: period.outputTokens,
+    unclassifiedTokens: period.unclassifiedTokens,
+    tokenComponentsAvailable: period.capabilities?.tokenComponents === true,
+    perClient: breakdown(period.clients, period.clientCosts, period.clientUnpricedTokens,
+      period.clientCacheReads, period.clientCacheWrites, period.clientOutputs,
+      period.clientUnclassifiedTokens, previous?.perClient),
+    perModel: breakdown(period.models, period.modelCosts, period.modelUnpricedTokens,
+      period.modelCacheReads, period.modelCacheWrites, period.modelOutputs,
+      period.modelUnclassifiedTokens, previous?.perModel)
+  };
+  const contributions = baseline.contributions.filter(day => day.date !== todayKey);
+  if (previous || today.tokens > 0 || today.cost > 0) contributions.push(today);
+  return normalizeHistory({ contributions, timeMetrics: baseline.timeMetrics }, { todayKey, capDays });
 }
 
 async function collectHistoryOnce(options) {
@@ -1137,6 +1182,7 @@ async function collectHistoryOnce(options) {
     return null;
   }
   let liveHistory = null;
+  let liveGraph = null;
   const rawGraphs = [];
   const runGraph = options.runGraph || runTokscaleGraph;
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
@@ -1151,7 +1197,8 @@ async function collectHistoryOnce(options) {
       });
       throwIfAborted(options.signal);
       rawGraphs.push(graphJson);
-      liveHistory = normalizeHistory(parseGraphResult(graphJson), { capDays, todayKey });
+      liveGraph = parseGraphResult(graphJson);
+      liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
       failureCode = 'history-graph-failed';
@@ -1164,20 +1211,32 @@ async function collectHistoryOnce(options) {
     // Merge uncapped parsed days, then derive lifetime statistics once. Each
     // graph's component summary remains scoped to its own client rows. Cursor
     // events have no activity spans; preserve the native graph's time metrics.
-    liveHistory = normalizeHistory({
+    liveGraph = {
       contributions: mergeDailyMaps(graphs.map(graph => ({ daily: graph.contributions }))),
       ...(graphs[0]?.timeMetrics ? { timeMetrics: graphs[0].timeMetrics } : {})
-    }, { capDays, todayKey });
+    };
+    liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
   }
   // Keep the supplemental ledger out of generic history retention too: a
   // retained maximum would survive when a native rollout replaces this thread.
-  const withLocalHistory = (history) => {
+  const withLocalHistory = (history, graph) => {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    return options.codexLocalGraph
-      ? mergeHistories([history, normalizeHistory(parseGraphResult(options.codexLocalGraph), { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
+    const localGraph = options.codexLocalGraph && parseGraphResult(options.codexLocalGraph);
+    const result = localGraph
+      ? mergeHistories([history, normalizeHistory(localGraph, { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
       : history;
+    if (!failureCode && result && graph && options.onHistoryBaseline) {
+      options.onHistoryBaseline({
+        contributions: localGraph
+          ? mergeDailyMaps([graph, localGraph].map(item => ({ daily: item.contributions })))
+          : graph.contributions,
+        timeMetrics: result.summary.timeMetrics,
+        includesCodexLocal: Boolean(localGraph?.contributions.length)
+      });
+    }
+    return result;
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
@@ -1191,11 +1250,12 @@ async function collectHistoryOnce(options) {
         capDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
-      const result = historyFromArchiveGraph(retainedGraph, {
-        capDays, todayKey, complete: failureCode !== 'history-graph-failed'
-      });
+      const parsed = parseGraphResult(retainedGraph);
+      const history = normalizeHistory(parsed, { capDays, todayKey });
+      if (failureCode) history.summary.activeDaysComplete = false;
+      const result = history.daily.length || history.monthly.length ? history : null;
       reportStatus(failureCode === null);
-      return withLocalHistory(result);
+      return withLocalHistory(result, parsed);
     } catch (error) {
       failureCode = failureCode || 'daily-history-archive-failed';
       if (liveHistory) liveHistory.summary.activeDaysComplete = false;
@@ -1208,7 +1268,7 @@ async function collectHistoryOnce(options) {
   }
   const result = liveHistory.daily.length || liveHistory.monthly.length ? liveHistory : null;
   reportStatus(failureCode === null);
-  return withLocalHistory(result);
+  return withLocalHistory(result, liveGraph);
 }
 
 function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, enabled = true) {
@@ -2007,6 +2067,7 @@ async function collectUsageOnce(options) {
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
+      onHistoryBaseline: options.onHistoryBaseline,
       logger: options.logger
     });
     throwIfAborted(options.signal);
@@ -2458,6 +2519,8 @@ function startCollector(options) {
   let pendingTargetClients = null;
   let pendingActivityRevision = null;
   let lastHistoryAt = 0;
+  let lastTodayHistoryAt = 0;
+  let historyBaseline = null;
   let lastHistoryAttemptAt = 0;
   let lastHistorySuccessAt = 0;
   let lastHistoryFailureCode = null;
@@ -2808,7 +2871,9 @@ function startCollector(options) {
     const ampImportInProgress = Boolean(ampImport);
     const tickAmpCacheRevision = ampCacheRevision;
     const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
-    if (!ampImportInProgress && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker)) {
+    const ampHistoryChanged = !ampImportInProgress
+      && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
+    if (ampHistoryChanged) {
       // An export can update older threads. Keep demanding a full scan until
       // the import has been published, even if the first scan fails.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
@@ -2838,13 +2903,20 @@ function startCollector(options) {
     // The previous live DAY becomes durable history at local midnight. Finalize
     // it before publishing the new day, even when the normal History interval
     // is not due yet, so fixed ranges never wait for the next scheduled graph.
-    const localDayRolledOver = Boolean(anchor?.dateKey && anchor.dateKey !== todayKey);
+    const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
+    const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    let includeHistory = shouldIncludeHistory(
+    const forceHistory = Boolean(tickOptions.forceHistory) || localDayRolledOver
+      || pricingChanged || sourcesChanged || timezoneChanged;
+    if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
+      || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+    const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
+      || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
+    let includeHistory = (forceHistory || historyNeedsReconciliation) && shouldIncludeHistory(
       collectedAt.getTime(),
       lastHistoryAt,
       historyIntervalMs,
-      Boolean(tickOptions.forceHistory) || localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged,
+      forceHistory,
       historyEnabled
     );
     if (includeHistory) {
@@ -2868,6 +2940,7 @@ function startCollector(options) {
       const tickCursorSnapshot = cursorSource?.getSnapshot();
       if (tickCursorSnapshot && tickCursorSnapshot.revision !== publishedCursorRevision) {
         anchored = false;
+        historyBaseline = null;
         includeHistory = historyEnabled;
         historyScanSucceeded = !includeHistory;
         if (includeHistory) {
@@ -2876,6 +2949,7 @@ function startCollector(options) {
         }
       }
       let captured = null;
+      let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
       const summary = await collectUsageOnce({
@@ -2896,6 +2970,7 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
         customPricingActive: Object.keys(readJson(options.pricingPath || customPricingPath({ env: tokscaleEnvWithBlanksDropped(process.env) }), {})?.models || {}).length > 0,
         // Capture after the runtime's transformUsage hook so the archive uses
@@ -3012,6 +3087,7 @@ function startCollector(options) {
         // created hidden collector must do the same after replacement/fallback:
         // its local revision starts at zero, but DeviceState keeps old history.
         summary.history = historyScanSucceeded ? normalizeHistory([], { todayKey }) : null;
+        if (summary.history) nextHistoryBaseline = { contributions: [] };
       }
       if (sourceChangeObserved || scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) {
         return sourcesChangedDuringScan;
@@ -3136,7 +3212,26 @@ function startCollector(options) {
           persistAnchor(tickPricingRevision, tickSourceRevision);
         }
       }
-      const transformedSummary = await onUpdate?.(summary, reason);
+      const baseline = historyBaseline;
+      const refreshTodayHistory = !includeHistory && baseline
+        && (!baseline.includesCodexLocal || tickLocalView)
+        && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, false, historyEnabled);
+      const projectHistory = refreshTodayHistory
+        ? (visible) => historyWithToday(baseline, visible.today, todayKey, options.historyCapDays)
+        : null;
+      if (projectHistory) summary.history = projectHistory(summary);
+      const transformedSummary = await onUpdate?.(summary, reason, projectHistory ? { projectHistory } : undefined);
+      if (includeHistory && summary.history && !nextHistoryBaseline) {
+        // A fallback replaces the published History without establishing a
+        // compatible snapshot for later Today updates.
+        historyBaseline = null;
+      } else if (includeHistory && historyScanSucceeded) {
+        // An empty graph can leave the last published History in place. Keep
+        // its matching baseline rather than projecting Today over empty days.
+        const reconciled = nextHistoryBaseline || historyBaseline;
+        if (reconciled) historyBaseline = { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() };
+      }
+      if (refreshTodayHistory || nextHistoryBaseline) lastTodayHistoryAt = collectedAt.getTime();
       if (tickCursorSnapshot) publishedCursorRevision = tickCursorSnapshot.revision;
       if (historyScanSucceeded && !ampImportInProgress) {
         publishedAmpCacheRevision = tickAmpCacheRevision;
@@ -3168,7 +3263,7 @@ function startCollector(options) {
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before
             // the next tick or local-day rollover.
-            writeEnabled: !anchored || includeHistory
+            writeEnabled: !anchored || includeHistory || refreshTodayHistory
               || anchor?.dateKey !== visibleDateKey
               ? options.dailyHistoryArchiveWriteEnabled
               : false
