@@ -394,6 +394,9 @@ state.fixedPeriodHistoryRetryTimer = null;
 state.fixedPeriodHistoryPromise = null;
 state.fixedPeriodHistoryCoordinator = null;
 state.fixedPeriodSnapshot = null;
+// Set while a fixed range is still loading: views keep their shape with pulsing
+// ghosts under this reason instead of giving the page over to one line of text.
+state.periodLoadingReason = '';
 state.syncedFixedPeriod = null;
 state.syncedFixedPeriodCache = new Map();
 state.syncedFixedPeriodWarmup = null;
@@ -3529,11 +3532,11 @@ function breakdownGhostRow(lines) {
 // An empty list keeps the page's shape with ghosts of its rows under a line
 // that says why. As on Home, a first scan still landing pulses and reads as
 // collecting; a settled empty period stays still.
-function breakdownGhostNodes(pending) {
+function breakdownGhostNodes(pending, reasonText = '') {
   const reason = document.createElement('p');
   reason.className = 'breakdown-empty-reason';
   reason.setAttribute('role', 'status');
-  reason.textContent = t(pending ? 'home.usageCollecting' : BREAKDOWN_EMPTY_KEYS[state.breakdown] || 'home.noTools');
+  reason.textContent = reasonText || t(pending ? 'home.usageCollecting' : BREAKDOWN_EMPTY_KEYS[state.breakdown] || 'home.noTools');
   const list = document.createElement('div');
   list.className = `ghost-list breakdown-ghost-list${pending ? ' is-pending' : ''}`;
   list.setAttribute('aria-hidden', 'true');
@@ -3556,6 +3559,21 @@ function renderSessionToolSubtotal(rows, incomplete) {
   els.sessionToolSubtotalTokens.textContent = tokens === null ? '—'
     : t('sessions.toolSubtotalTokens', { tokens: formatNumber(tokens) });
   setTotalCost(cost, unpriced, true, els.sessionToolSubtotalCost);
+}
+
+// A fixed range still loading shows its list as pulsing ghosts under the
+// loading reason. The cleared row signature lets the first real rows replace them.
+function renderPeriodLoadingRows(reason) {
+  const signature = JSON.stringify(['period-loading', state.breakdown, reason]);
+  if (els.breakdown.dataset.ghost !== signature || !els.breakdown.querySelector(':scope > .breakdown-ghost-list')) {
+    els.breakdown.replaceChildren(...breakdownGhostNodes(true, reason));
+    els.breakdown.dataset.ghost = signature;
+  }
+  state.rowSignature = '';
+  state.sessionRowsCache = null;
+  renderSessionPager(null);
+  // The query stays; its result count belonged to the previous range.
+  setSessionSearchStatus('', 0);
 }
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
@@ -6125,6 +6143,38 @@ function sessionDetailBack() {
   closeSessionDetail();
 }
 
+const SESSION_DETAIL_GHOST_ROWS = 4;
+
+// A transcript still being read shows ghosts of its exchanges under the
+// loading line, so the page already has its populated shape.
+function sessionDetailGhostNodes() {
+  const reason = document.createElement('p');
+  reason.className = 'breakdown-empty-reason';
+  reason.setAttribute('role', 'status');
+  reason.textContent = t('detailLoading');
+  const list = document.createElement('div');
+  list.className = 'ghost-list detail-ghost-list is-pending';
+  list.setAttribute('aria-hidden', 'true');
+  for (let index = 0; index < SESSION_DETAIL_GHOST_ROWS; index++) {
+    const exchange = document.createElement('div');
+    exchange.className = 'detail-exchange is-ghost';
+    const head = document.createElement('div');
+    head.className = 'detail-ex-head';
+    const label = document.createElement('div');
+    label.className = 'detail-ex-label';
+    label.append(ghostCell('detail-ex-title', ghostBar('title')), ghostCell('detail-ex-sub', ghostBar('sub')));
+    const metrics = document.createElement('div');
+    metrics.className = 'detail-ex-metrics';
+    metrics.append(ghostCell('detail-ex-value', ghostBar('num')), ghostCell('detail-ex-cost', ghostBar('num-sm')));
+    head.append(ghostCell('detail-chev'), label, metrics);
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    exchange.append(head, bar);
+    list.append(exchange);
+  }
+  return [reason, list];
+}
+
 function renderSessionDetail({ detail, loading, error, preserveScroll = false } = {}) {
   els.sessionToolFilter.classList.add('hidden');
   els.sessionToolSubtotal?.classList.add('hidden');
@@ -6166,7 +6216,7 @@ function renderSessionDetail({ detail, loading, error, preserveScroll = false } 
     container.append(provenance);
   }
 
-  if (loading) { container.append(detailNote(t('detailLoading') || 'Loading…')); return; }
+  if (loading) { container.append(...sessionDetailGhostNodes()); return; }
   if (error || detail?.error) {
     container.append(detailNote(t(detail?.error === 'line-too-large' ? 'detailRecordTooLarge' : 'detailReadFailed')));
     return;
@@ -6668,12 +6718,12 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
 // Trends with no history keeps its layout: the reason in the caption, an empty
 // plot, and the stat cards with their labels but no readings.
 function trendsGhostNodes() {
-  const pending = state.trendsActivating || state.stats?.nativeRangesPending === true;
+  const pending = Boolean(state.periodLoadingReason) || state.trendsActivating || state.stats?.nativeRangesPending === true;
   const cap = document.createElement('div');
   cap.className = 'trends-cap is-reason';
   cap.setAttribute('role', 'status');
   const reason = document.createElement('span');
-  reason.textContent = t(pending ? 'home.historyLoading' : 'trends.empty');
+  reason.textContent = state.periodLoadingReason || t(pending ? 'home.historyLoading' : 'trends.empty');
   cap.append(reason);
   const ghost = document.createElement('div');
   ghost.className = `ghost-list trends-ghost${pending ? ' is-pending' : ''}`;
@@ -6708,7 +6758,8 @@ function renderTrends() {
   const { points, metric, labelKey } = selected;
   const finalPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;
 
-  if (finalPoints.length === 0) {
+  // A loading range would describe its active time and peak from no data.
+  if (finalPoints.length === 0 || state.periodLoadingReason) {
     hideTrendTooltip();
     state.trendTooltipBinding = null;
     rendererDom.reconcileChildren(els.trendsPanel, trendsGhostNodes());
@@ -7359,23 +7410,25 @@ async function warmFixedPeriodHistory(options = {}) {
   return true;
 }
 
-function fixedPeriodMessage(snapshot, breakdown = '') {
+function fixedPeriodMessageKey(snapshot, breakdown = '') {
   if (state.syncedFixedPeriod?.pending && state.syncedFixedPeriod.key === syncedFixedPeriodKey()
     && (snapshot?.status !== 'ready' || breakdown === 'session' || breakdown === 'project')) {
-    return t(breakdown === 'session' ? 'periodRange.sessionLoading'
-      : breakdown === 'project' ? 'periodRange.projectLoading' : 'periodRange.loading');
+    return breakdown === 'session' ? 'periodRange.sessionLoading'
+      : breakdown === 'project' ? 'periodRange.projectLoading' : 'periodRange.loading';
   }
   if (state.stats?.nativeRangesPending && (breakdown === 'session' || breakdown === 'project')) {
-    return t(breakdown === 'session' ? 'periodRange.sessionLoading' : 'periodRange.projectLoading');
+    return breakdown === 'session' ? 'periodRange.sessionLoading' : 'periodRange.projectLoading';
   }
-  if (snapshot?.status === 'loading') return t('periodRange.loading');
-  if (breakdown === 'session') return t('periodRange.sessionUnavailable');
-  if (breakdown === 'project') return t('periodRange.projectUnavailable');
-  if (snapshot?.reason === 'historyDisabled') return t('periodRange.historyDisabled');
-  if (snapshot?.reason === 'historyUnavailable') return t('periodRange.historyUnavailable');
-  return t('periodRange.historyUnavailable');
+  if (snapshot?.status === 'loading') return 'periodRange.loading';
+  if (breakdown === 'session') return 'periodRange.sessionUnavailable';
+  if (breakdown === 'project') return 'periodRange.projectUnavailable';
+  if (snapshot?.reason === 'historyDisabled') return 'periodRange.historyDisabled';
+  return 'periodRange.historyUnavailable';
 }
 
+const PERIOD_LOADING_KEYS = new Set(['periodRange.loading', 'periodRange.sessionLoading', 'periodRange.projectLoading']);
+// Limits and Status read nothing from the selected range.
+const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'status']);
 function hidePeriodContentForMessage(message) {
   hideHomeTrendTooltip();
   els.fixedPeriodMessage.textContent = message;
@@ -9135,6 +9188,9 @@ function renderHomePluginModule(id) {
   return module;
 }
 
+// Home modules that read the selected range; the others stay live while it loads.
+const HOME_PERIOD_MODULE_TITLES = { tool: 'home.tools', model: 'home.models', device: 'home.devices' };
+
 function renderHome() {
   if (!els.homePanel) return;
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
@@ -9165,6 +9221,13 @@ function renderHome() {
   const limitMotion = homeLimitMotion.capture(els.homePanel);
   const nodes = moduleIds.map((id) => {
     if (id === 'limits') return renderHomeLimitModule();
+    if (state.periodLoadingReason && HOME_PERIOD_MODULE_TITLES[id]) {
+      return homeGhostModule(id, t(HOME_PERIOD_MODULE_TITLES[id]), id, {
+        reason: state.periodLoadingReason,
+        pending: true,
+        count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, id))
+      });
+    }
     if (id === 'tool') return renderHomeToolModule(period);
     if (id === 'device') return renderHomeDeviceModule();
     if (id === 'model') return renderHomeModelModule(period);
@@ -9368,18 +9431,25 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (state.openSession) { els.sessionDetail.classList.remove('hidden'); els.sessionDetailHead.classList.remove('hidden'); } else { els.sessionDetail.classList.add('hidden'); els.sessionDetailHead.classList.add('hidden'); }
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
   const { fixedUnavailable, detailUnavailable } = periodContentAvailability();
-  if (fixedUnavailable || detailUnavailable) {
+  const periodHeld = fixedUnavailable || detailUnavailable;
+  const messageKey = periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)
+    ? fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '') : '';
+  // An open session detail has no ghost of its own, so it keeps the message.
+  state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !state.openSession ? t(messageKey) : '';
+  if (periodHeld) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
-    els.sessionSortToggle.classList.add('hidden');
-    els.sessionSearchToggle.classList.add('hidden');
-    els.sessionSearchHost.classList.add('hidden');
     cancelNumberAnimation();
     els.totalTokens.textContent = fixedUnavailable ? '—' : formatNumber(Number(period.totalTokens || 0));
     updateTotalCompact(fixedUnavailable ? 0 : Number(period.totalTokens || 0));
     setTotalCost(period.costUsd || 0, period.unpricedTokens, !fixedUnavailable);
     state.currentTotal = fixedUnavailable ? 0 : Number(period.totalTokens || 0);
-    hidePeriodContentForMessage(fixedPeriodMessage(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : ''));
+  }
+  if (messageKey && !state.periodLoadingReason) {
+    els.sessionSortToggle.classList.add('hidden');
+    els.sessionSearchToggle.classList.add('hidden');
+    els.sessionSearchHost.classList.add('hidden');
+    hidePeriodContentForMessage(t(messageKey));
     renderFloatingBubbleContent();
     signalContentReady();
     return;
@@ -9387,7 +9457,9 @@ function renderAppContent({ fromSearch = false } = {}) {
   els.fixedPeriodMessage.classList.add('hidden');
   const nextTotal = Number(period.totalTokens || 0);
   const totalChanged = nextTotal !== state.currentTotal;
-  if (state.suppressInitialNumberAnimation) {
+  if (periodHeld) {
+    // The headline was settled above; a held range has no total to count toward.
+  } else if (state.suppressInitialNumberAnimation) {
     cancelNumberAnimation();
     numberAnimValue = nextTotal;
     els.totalTokens.textContent = formatNumber(nextTotal);
@@ -9412,8 +9484,10 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.totalTokens.textContent = formatNumber(nextTotal);
     updateTotalCompact(nextTotal);
   }
-  state.currentTotal = nextTotal;
-  setTotalCost(period.costUsd || 0, period.unpricedTokens);
+  if (!periodHeld) {
+    state.currentTotal = nextTotal;
+    setTotalCost(period.costUsd || 0, period.unpricedTokens);
+  }
   renderTokenRate();
   if (!state.refreshBusy && !state.refreshFeedbackTimer) setRefreshButtonState('idle');
   els.shell.classList.toggle('session-mode', state.breakdown === 'session');
@@ -9489,6 +9563,12 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
     els.breakdown.classList.remove('hidden');
+    if (state.periodLoadingReason) {
+      renderPeriodLoadingRows(state.periodLoadingReason);
+      renderFloatingBubbleContent();
+      signalContentReady();
+      return;
+    }
     const projectStats = state.breakdown === 'project' && state.period === 'allTime'
       ? readAllTimeProjects(state.stats, state.settings) : state.stats;
     const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
