@@ -17195,6 +17195,7 @@ let sessionSearchComposing = false;
 els.modelSearchInput?.addEventListener('input', event => {
   if (!event.isComposing) render({ fromSearch: true });
 });
+els.modelSearchInput?.addEventListener('compositionend', () => render({ fromSearch: true }));
 els.sessionSearchInput?.addEventListener('compositionstart', () => {
   sessionSearchComposing = true;
 });

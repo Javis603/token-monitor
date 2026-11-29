@@ -41,3 +41,18 @@ test('Models filters its rows without touching the usage snapshot or other views
   assert.throws(render, error => error === stopAtPagination);
   assert.deepEqual(visible, rows);
 });
+
+test('committing an IME model query repaints without another input event', () => {
+  const start = app.indexOf("els.modelSearchInput?.addEventListener('input'");
+  const end = app.indexOf('els.sessionSearchInput?.addEventListener', start);
+  const listeners = new Map();
+  let renders = 0;
+  vm.runInNewContext(app.slice(start, end), {
+    els: { modelSearchInput: { addEventListener: (name, listener) => listeners.set(name, listener) } },
+    render: () => { renders++; }
+  });
+  listeners.get('input')({ isComposing: true });
+  assert.equal(renders, 0);
+  listeners.get('compositionend')();
+  assert.equal(renders, 1);
+});
