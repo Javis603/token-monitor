@@ -215,22 +215,23 @@ test('a current synced TOTAL list cannot supply missing metrics even for the sam
   const state = {
     period: 'allTime', mode: 'sync', sessionToolFilter: 'codex',
     settings: { deviceId: 'local' },
-    stats: { snapshot: { id: 'current' }, periods: { allTime: { clients: { codex: 800 } } }, devices: [
+    stats: { snapshot: { id: 'current' }, periods: { allTime: { totalTokens: 1000, clients: { codex: 800 } } }, devices: [
       { deviceId: 'local', periods: { allTime: { clients: { codex: 800 } } } }
     ] }
   };
   const els = {
     sessionToolSubtotal: { classList: { toggle() {} } }, sessionToolSubtotalLabel: {},
-    sessionToolSubtotalTokens: {}, sessionToolSubtotalCost: {}
+    sessionToolSubtotalShare: {}, sessionToolSubtotalTokens: {}, sessionToolSubtotalCost: {}
   };
   const readings = [];
   const render = Function('state', 'els', 'allTimeSessions', 'sessionRowsApi', 't', 'formatNumber', 'setTotalCost', 'clientLabels',
     `${app.slice(start, end)}\nreturn renderSessionToolSubtotal;`)(state, els, { current: () => true },
-    require('../../src/electron/renderer/sessionRows'), (_key, params) => params.tokens ?? params.tool,
+    require('../../src/electron/renderer/sessionRows'), (_key, params) => params.percent ?? params.tool,
     String, (...args) => readings.push(args.slice(0, 2)), { codex: 'Codex' });
   const rows = [{ kind: 'session', client: 'codex', value: 500, cost: 0.2, unpricedTokens: 25 }];
   render(rows, false);
   assert.equal(els.sessionToolSubtotalTokens.textContent, '800');
+  assert.equal(els.sessionToolSubtotalShare.textContent, '80%');
   assert.deepEqual(readings.at(-1), [null, null]);
   state.stats.periods.allTime.costUsd = 0;
   render(rows, false);
