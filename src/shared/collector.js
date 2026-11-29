@@ -3220,16 +3220,16 @@ function startCollector(options) {
         ? (visible) => historyWithToday(baseline, visible.today, todayKey, options.historyCapDays)
         : null;
       if (projectHistory) summary.history = projectHistory(summary);
+      // A publication failure must leave reconciliation due at the normal
+      // History interval, even when the graph itself succeeded.
+      if (includeHistory) historyBaseline = null;
       const transformedSummary = await onUpdate?.(summary, reason, projectHistory ? { projectHistory } : undefined);
-      if (includeHistory && summary.history && !nextHistoryBaseline) {
-        // A fallback replaces the published History without establishing a
-        // compatible snapshot for later Today updates.
-        historyBaseline = null;
-      } else if (includeHistory && historyScanSucceeded) {
-        // An empty graph can leave the last published History in place. Keep
-        // its matching baseline rather than projecting Today over empty days.
-        const reconciled = nextHistoryBaseline || historyBaseline;
-        if (reconciled) historyBaseline = { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() };
+      if (includeHistory) {
+        // Only restore the old baseline when publication kept the old History.
+        const reconciled = nextHistoryBaseline || (summary.history ? null : baseline);
+        historyBaseline = historyScanSucceeded && reconciled
+          ? { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() }
+          : reconciled;
       }
       if (refreshTodayHistory || nextHistoryBaseline) lastTodayHistoryAt = collectedAt.getTime();
       if (tickCursorSnapshot) publishedCursorRevision = tickCursorSnapshot.revision;

@@ -237,6 +237,7 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   let olderTokens = 40;
   let graphCalls = 0;
   let emptyGraph = false;
+  let failPublication = false;
   const updates = [];
   const today = '2026-08-11';
   const older = '2026-07-31';
@@ -267,7 +268,10 @@ test('resident History replaces Today every 15 minutes and reconciles older days
         timeMetrics: { totalActiveTimeMs: 1000, longestContinuousMs: 500 }
       };
     },
-    onUpdate: summary => updates.push(summary)
+    onUpdate(summary) {
+      if (failPublication) throw new Error('publication unavailable');
+      updates.push(summary);
+    }
   });
   t.after(() => runtime.stop());
   await waitForCondition(() => updates.length > 0);
@@ -311,6 +315,16 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   assert.equal(graphCalls, 3);
   assert.equal(updates.at(-1).history.monthly.find(month => month.month === '2026-07').tokens, 70);
   assert.equal(updates.at(-1).history.summary.totalTokens, 190);
+  emptyGraph = false;
+  olderTokens = 90;
+  failPublication = true;
+  assert.equal(await runtime.tick('manual', { forceHistory: true }), false);
+  assert.equal(graphCalls, 4);
+  failPublication = false;
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(graphCalls, 5, 'retry an unpublished full scan at the configured interval');
+  assert.equal(updates.at(-1).history.summary.totalTokens, 210);
 });
 
 test('Today refresh keeps the same active-time semantics as reconciled Dots History', async (t) => {
