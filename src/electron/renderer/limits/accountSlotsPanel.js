@@ -138,7 +138,7 @@
     };
   }
 
-  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
+  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
     const make = (tag, className = '', text) => {
       const el = document.createElement(tag);
       el.className = className;
@@ -714,6 +714,19 @@
         fix.className = 'slot-fix plugin-inline-action';
         copy.append(fix);
         item.fix = fix;
+        if (inlineAction) {
+          item.inlineButton = button('', () => {
+            if (!item.inlineButton.hidden && item.inlineButton.getAttribute('aria-disabled') !== 'true') {
+              return item.inlineCommand?.();
+            }
+          });
+          // Icon-only, beside the name, so the status column keeps one width across rows.
+          item.inlineButton.className = 'slot-inline-action';
+          item.currentLabel = make('div', 'slot-current-label');
+          item.inlineButton.hidden = item.currentLabel.hidden = true;
+          nameLine.insertBefore(item.inlineButton, renameButton);
+          copy.insertBefore(item.currentLabel, nameLine);
+        }
         actions.append(shared.element);
         Object.assign(item, { up, down, pause, fix, replace, remove });
         el.addEventListener('keydown', event => {
@@ -954,6 +967,28 @@
         if (item.detail) {
           item.detail.textContent = detail;
           item.detail.classList.toggle('hidden', !detail);
+        }
+        if (item.inlineButton) {
+          const action = inlineAction(slot, item.name.textContent || account.accountDisplayName);
+          const runnable = Boolean(action?.run);
+          const current = Boolean(action?.current);
+          item.inlineCommand = action?.run;
+          if (!runnable && document.activeElement === item.inlineButton) item.el.focus({ preventScroll: true });
+          item.inlineButton.hidden = !runnable;
+          item.currentLabel.hidden = !current;
+          item.el.classList.toggle('is-current', current);
+          if (current && item.currentLabel.textContent !== action.label) item.currentLabel.textContent = action.label;
+          const tip = runnable ? action.label : '';
+          if (item.inlineTip !== tip) {
+            item.inlineTip = tip;
+            setTooltip?.(item.inlineButton, tip ? [{ full: tip }] : null);
+          }
+          if (runnable) {
+            // The tooltip stays short; the spoken name says which account it switches to.
+            item.inlineButton.setAttribute('aria-label', action.ariaLabel || action.label);
+            item.inlineButton.classList.toggle('is-pending', Boolean(action.pending));
+            item.inlineButton.setAttribute('aria-disabled', String(Boolean(action.pending || isBusy() || operationsPending || presentationPending)));
+          }
         }
         const permission = permissions(slot);
         item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions
