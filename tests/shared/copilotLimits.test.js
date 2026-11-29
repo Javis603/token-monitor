@@ -222,13 +222,18 @@ test('fetchCopilotLimits uses the GitHub OAuth token directly for Copilot intern
   assert.equal(authorizations[1], 'token gho-token');
 });
 
-test('named Copilot profiles keep the provenance of their actual key when GitHub identity is unavailable', async () => {
-  const { aggregateLimits } = require('../../src/shared/limits/core');
+test('named Copilot profiles keep the provenance of their actual key across GitHub identity lookup outcomes', async () => {
+  const { aggregateLimits, withLimitAccountLinks } = require('../../src/shared/limits/core');
   const now = Date.parse('2026-06-25T00:00:00.000Z');
+  let identityAvailable = false;
   const deps = {
     env: {}, now: () => now,
-    fetch: async url => {
-      if (url === 'https://api.github.com/user') return { ok: false, status: 503, json: async () => ({}) };
+    fetch: async (url, init) => {
+      if (url === 'https://api.github.com/user') {
+        if (!identityAvailable) return { ok: false, status: 503, json: async () => ({}) };
+        const login = init.headers.Authorization.endsWith('fixture-a') ? 'alice' : 'bob';
+        return { ok: true, status: 200, json: async () => ({ login }) };
+      }
       assert.equal(url, 'https://api.github.com/copilot_internal/user');
       return { ok: true, status: 200, json: async () => ({
         copilot_plan: 'free', quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } }
@@ -263,6 +268,16 @@ test('named Copilot profiles keep the provenance of their actual key when GitHub
   const mixed = aggregate([verified, fallbacks[1]]);
   assert.equal(mixed.providers.length, 2);
   assert.deepEqual(mixed.linkCandidates.map(row => row.accountKey), [fallbacks[1].accountKey]);
+
+  identityAvailable = true;
+  const restored = await Promise.all(profiles.map(profile => collect({ ...profile, accountKey: copilotAccountKey(profile.token) })));
+  assert.deepEqual(restored.map(row => row.accountName), ['alice', 'bob']);
+  assert.deepEqual(restored.map(row => row.accountKey), fallbacks.map(row => row.accountKey));
+  const limits = aggregate(restored);
+  const [{ scope }] = aggregate(fallbacks).linkCandidates;
+  const value = [{ provider: 'copilot', scope, keys: restored.map(row => row.accountKey) }];
+  assert.equal(withLimitAccountLinks({ limits }, { value }).limits.providers.length, 2);
+  assert.equal(limits.linkCandidates, undefined);
 });
 
 test('fetchCopilotLimits surfaces unauthorized responses', async () => {

@@ -451,7 +451,9 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
     const identitySeeds = [login, identity.id == null ? '' : String(identity.id), options.accountName];
     const verified = !credentialFallback && (accountKey === remembered?.accountKey
       || identitySeeds.some(seed => seed && accountKey === copilotAccountKey(seed, enterpriseHost)));
-    const pairableFallback = credentialFallback && normalizedEnterpriseHost(enterpriseHost) === COPILOT_DEFAULT_HOST;
+    // A successful identity lookup can still leave a legacy key in use.
+    const pairableFallback = credentialFallback && !accountSeed
+      && normalizedEnterpriseHost(enterpriseHost) === COPILOT_DEFAULT_HOST;
     return mapCopilotUsageToProvider(usage, {
       accountKey,
       ...(verified || pairableFallback ? { accountKeyPortable: verified } : {}),
