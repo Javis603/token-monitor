@@ -1718,7 +1718,9 @@ function providerCard(cell, view = limitWindowsView) {
   } else if (records.length === 1) {
     accounts.append(view.renderLimitProviderSolo(cell.provider, label, records[0], color));
   } else {
-    accounts.append(el('div', 'edge-dock-note', t('edgeDock.unavailable')));
+    // No record yet (first probe pending, or no device synced one): still the
+    // Limits page's row, so the card keeps its mark and name.
+    accounts.append(view.renderLimitProviderSolo(cell.provider, label, { provider: cell.provider, status: 'unavailable', windows: [] }, color));
   }
   card.append(accounts);
 
