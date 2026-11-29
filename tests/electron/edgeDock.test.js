@@ -2920,6 +2920,25 @@ test('activity rings do not retime retained CSS animations on repaint', () => {
   assert.match(ring, /spinner\.setAttribute\('aria-hidden', 'true'\)/);
 });
 
+// The rail's indicators stay on screen whenever a session runs or waits, so
+// they must animate on the compositor. Chromium only does that for an HTML box:
+// the same animation on the <svg> restyled the page 60 times a second.
+test('rail activity indicators animate an HTML wrapper, not the svg', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
+  const ring = dock.slice(dock.indexOf('function ringNode('), dock.indexOf('function providerCellNode('));
+  assert.match(ring, /const spinner = el\('span', 'edge-dock-ring-spinner'\);[\s\S]*?spinner\.append\(spinnerSvg\);/);
+  assert.match(ring, /const waiting = el\('span', 'edge-dock-ring-waiting'\);[\s\S]*?waiting\.append\(waitingSvg\);/);
+  assert.doesNotMatch(ring, /setAttribute\('class', 'edge-dock-ring-(spinner|waiting)'\)/);
+  // The inner svg keeps the ring's static -90deg turn, so the wrapper sweeps
+  // 0 to 360 and the arc travels the same -90 to 270 path as before.
+  assert.match(css, /\.edge-dock-ring svg \{[^}]*transform: rotate\(-90deg\);/);
+  assert.match(css, /@keyframes edge-dock-running-spin \{\n {2}from \{ transform: rotate\(0deg\); \}\n {2}to \{ transform: rotate\(360deg\); \}\n\}/);
+  for (const name of ['spinner', 'waiting']) {
+    assert.match(css, new RegExp(`\\.edge-dock-ring-${name} \\{\\n {2}position: absolute;\\n {2}inset: 0;`));
+  }
+});
+
 // The handle's exit is a move now rather than a blink. The window's fade is the main
 // process's and outlasts it, so the retreat leads the fade - shorter and front-loaded
 // - or the glass dims past the movement before it has travelled, the same cancellation

@@ -199,6 +199,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 /* Running work has its own inner arc, independent of the quota ring. Only
    transform animates; reduced motion leaves the same short arc still. */
 .edge-dock-ring-spinner {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
   opacity: 0;
 }
@@ -212,11 +214,15 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   opacity: 1;
   animation: edge-dock-running-spin 1400ms linear infinite;
 }
+/* The inner <svg> keeps the ring's static -90deg turn, so the wrapper's 0 to
+   360 sweep draws the same -90 to 270 path as before. */
 @keyframes edge-dock-running-spin {
-  from { transform: rotate(-90deg); }
-  to { transform: rotate(270deg); }
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 .edge-dock-ring-waiting {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
   opacity: 0;
 }
