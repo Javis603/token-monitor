@@ -180,6 +180,7 @@ const {
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
 const { createHub } = require('../hub/server');
+const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
 const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
@@ -290,7 +291,7 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, isPeriodExpired, normalizePeriod } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
@@ -4421,11 +4422,21 @@ function startHostCollector() {
         if (stale && stale !== visibleSummary.deviceId) {
           handle.hub.deleteDevice(stale);
         }
-        const payload = syncPayload(visibleSummary, options);
-        if (payload.allTimeProjectsOmitted === true) {
-          console.log('[host-ingest] all-time project breakdown omitted to reduce the sync snapshot size');
-        }
+        let projects;
+        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
+        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
         const accepted = embeddedHub.hub.ingest(payload);
+        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
+          try {
+            for (const page of projectUploadPages(projects)) {
+              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
+              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
+              if (result.complete) break;
+            }
+          } catch (error) {
+            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
+          }
+        }
         const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
         if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
           try {
@@ -5168,9 +5179,15 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
   }, { skipExport: true, deferToRenderer: true, widgetProducerOwner });
 }
 
+const LOCAL_USAGE_WINDOWS = ['today', 'month', 'allTime'];
+
 function coldLocalStats(device) {
-  const stats = withHistoryPreview(aggregateDevices([device], 0), [device]);
+  const now = Date.now();
+  const stats = withHistoryPreview(aggregateDevices([device], 0, now), [device]);
   stats.nativeRangesPending = true;
+  // A window neither the scan nor a still-current seed has filled aggregates to
+  // zero; the widget shows it as not yet known instead of as no usage.
+  stats.pendingPeriods = LOCAL_USAGE_WINDOWS.filter((period) => device[period] == null || isPeriodExpired(device, period, now));
   return attachLocalNativeRanges(stats, device);
 }
 
@@ -5886,19 +5903,34 @@ function edgeDockLiveRateSample(visibleStats) {
   return edgeDockRateTracker.getSample();
 }
 
-// Week / last-7 / last-30 are not collector periods; the widget sums them from
-// History. The dock does the same, once per History revision and day, and
-// re-projects when the answer lands. Until then those readouts show unknown.
-let edgeDockDerivedPeriods = {};
-let edgeDockDerivedSignature = '';
+// Only ranges without a matching local snapshot need an asynchronous read.
+let edgeDockPeriodRead = null;
+let edgeDockPeriodTimer = null;
+
+function scheduleEdgeDockPeriodRollover(devices) {
+  clearTimeout(edgeDockPeriodTimer);
+  edgeDockPeriodTimer = null;
+  if (!devices) return;
+  const now = Date.now();
+  let deadline = new Date(now).setHours(24, 0, 0, 0);
+  for (const device of devices) {
+    const boundary = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now);
+    if (boundary > now) deadline = Math.min(deadline, boundary);
+  }
+  edgeDockPeriodTimer = setTimeout(repaintDockSurfaces, deadline - now);
+  edgeDockPeriodTimer.unref();
+}
 
 // A manual read is not a shared push snapshot. Keep it for dock re-projections
 // until the next push, without changing the renderer/widget snapshot source.
 let edgeDockManualStats = null;
 
+function edgeDockHasCurrentManualStats() {
+  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle;
+}
+
 function edgeDockStats() {
-  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle
-    ? edgeDockManualStats.stats : latestStats;
+  return edgeDockHasCurrentManualStats() ? edgeDockManualStats.stats : latestStats;
 }
 
 function repaintDockSurfaces() {
@@ -5913,46 +5945,122 @@ function edgeDockDerivedSelections() {
 
 function refreshEdgeDockDerivedPeriods(visibleStats) {
   const selections = edgeDockDerivedSelections();
-  if (!selections.length || !visibleStats) {
-    edgeDockDerivedPeriods = {};
-    edgeDockDerivedSignature = '';
-    return;
+  if (!selections.length || !visibleStats || (!edgeDockHasCurrentManualStats() && !latestStatsMatchCurrentSource())) {
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
+    return {};
   }
+
+  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || []);
   const todayKey = fixedPeriodRangesApi.localDayKey();
-  const signature = [
-    selections.join(','),
-    todayKey,
-    settings?.historyEnabled !== false,
-    fixedPeriodRangesApi.deviceInventorySignature(visibleStats.devices || []),
-    visibleStats.deviceHistoryRevision || visibleStats.historyRevision || ''
-  ].join('|');
-  if (signature === edgeDockDerivedSignature) return;
-  edgeDockDerivedSignature = signature;
-  getDashboardHistory({ includeDevices: true })
-    .then((history) => {
-      const source = edgeDockStats();
-      if (signature !== edgeDockDerivedSignature || !source) return;
-      const stats = electronPresentationStats(source);
-      const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history?.deviceHistories || [], stats.devices || []);
-      const preferred = typeof app.getPreferredSystemLanguages === 'function' ? app.getPreferredSystemLanguages() : [app.getLocale()];
-      const next = {};
-      for (const selection of selections) {
-        const snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
-          historyEnabled: settings?.historyEnabled !== false,
-          historyAvailable: history?.fixedPeriods?.historyTransportAvailable === true,
-          todayKey,
-          locale: resolveRegionalLocale([...preferred, trayMenuLocale()])
+  const locale = collectorCalendarLocale();
+  const native = {};
+  if (mode === 'local') {
+    for (const selection of selections) {
+      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+      if (snapshot) native[selection] = snapshot.period;
+    }
+  }
+  const missing = selections.filter(selection => !native[selection]);
+  const historyEnabled = settings?.historyEnabled !== false;
+  // Use the captured stats, which owns the local scan reference used by the
+  // sync resolver. Quota and presentation projections can copy that object.
+  const source = edgeDockStats() || visibleStats;
+  const generation = hubModeGeneration;
+  const revisions = Object.entries(source.fixedRangeRevisions || {}).sort();
+  const useSyncedRanges = mode === 'sync' && (revisions.length > 0 || source.localFixedRangeRevision);
+  if (!missing.length || (!useSyncedRanges && !historyEnabled)) {
+    edgeDockPeriodRead = null;
+    return native;
+  }
+
+  const devices = source.devices || [];
+  const scope = JSON.stringify([
+    generation, mode, missing, todayKey, locale, historyEnabled,
+    settings?.clients, settings?.modelAliases, settings?.modelAliasGrouping,
+    devices.map(device => [device.deviceId, device.trackedClients,
+      device.periodWindows?.timeZone, fixedPeriodRangesApi.deviceDayState(device)?.currentKey])
+  ]);
+  const signature = JSON.stringify([
+    scope, visibleStats.deviceHistoryRevision || visibleStats.historyRevision,
+    revisions, source.localFixedRangeRevision,
+    useSyncedRanges ? devices.map(device => device.updatedAt) : null
+  ]);
+  if (edgeDockPeriodRead?.signature !== signature) {
+    const periods = edgeDockPeriodRead?.scope === scope ? edgeDockPeriodRead.periods : {};
+    const request = { scope, signature, periods };
+    edgeDockPeriodRead = request;
+    const isCurrent = () => edgeDockPeriodRead === request && generation === hubModeGeneration
+      && (edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource());
+
+    async function loadPeriods(selectionsToRead, retriesLeft) {
+      if (!isCurrent()) return;
+      let historyRead;
+      let dashboardHistory;
+      const loadHistory = () => {
+        if (!isCurrent()) return Promise.resolve(null);
+        return historyRead ??= resolveCompleteHistoryWithDevices(historyResolverOptions()).catch(error => {
+          console.log(`[edge-dock] History fallback failed: ${error.message}`);
+          return null;
         });
-        if (snapshot?.status === 'ready' && snapshot.period) next[selection] = snapshot.period;
+      };
+      const retry = await Promise.all(selectionsToRead.map(async selection => {
+        let snapshot;
+        let retrySelection = false;
+        if (useSyncedRanges) {
+          try {
+            snapshot = await resolveSyncedPeriodForStats(source, generation, selection, {
+              loadHistory, onRangeReadMiss: () => { retrySelection = true; }
+            });
+          } catch (error) {
+            console.log(`[edge-dock] fixed period read failed: ${error.message}`);
+          }
+        }
+        if (!isCurrent()) return false;
+        if (!snapshot && historyEnabled) {
+          dashboardHistory ??= getDashboardHistory({ includeDevices: true }, loadHistory);
+          const history = await dashboardHistory;
+          if (!isCurrent()) return false;
+          retrySelection ||= history === null;
+          if (history) {
+            const stats = electronPresentationStats(edgeDockStats());
+            const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history.deviceHistories || [], stats.devices || []);
+            snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
+              historyAvailable: history.fixedPeriods?.historyTransportAvailable === true,
+              todayKey,
+              locale,
+              ...(mode === 'sync' ? { weekStartsOn: SYNC_WEEK_STARTS_ON } : {})
+            });
+          }
+        }
+        if (snapshot?.status === 'ready' && snapshot.period) {
+          request.periods = { ...request.periods, [selection]: snapshot.period };
+        } else if (Object.hasOwn(request.periods, selection)) {
+          const { [selection]: _previous, ...periods } = request.periods;
+          request.periods = periods;
+        }
+        repaintDockSurfaces();
+        return retrySelection;
+      }));
+      const pending = selectionsToRead.filter((_, index) => retry[index]);
+      if (!isCurrent() || !pending.length) return;
+      if (retriesLeft) {
+        setTimeout(() => void loadPeriods(pending, retriesLeft - 1), 5000).unref();
+      } else {
+        const retryAt = Date.now() + 30_000;
+        request.resume = () => {
+          if (Date.now() < retryAt) return;
+          request.resume = null;
+          void loadPeriods(pending, 2);
+        };
       }
-      edgeDockDerivedPeriods = next;
-      updateEdgeDockCells(stats);
-    })
-    .catch((error) => {
-      console.log(`[edge-dock] history for derived periods failed: ${error.message}`);
-      // Let the next stats push retry rather than pinning the failure.
-      if (signature === edgeDockDerivedSignature) edgeDockDerivedSignature = '';
-    });
+    }
+
+    // Defer the first read so its repaint cannot re-enter the current projection.
+    void Promise.resolve().then(() => loadPeriods(missing, 2));
+  }
+  edgeDockPeriodRead.resume?.();
+  return { ...edgeDockPeriodRead.periods, ...native };
 }
 
 // The Codex reset forecast is the Limits view's opt-in; the dock shows it on the
@@ -6001,13 +6109,13 @@ async function refreshStatsFromEdgeDock() {
 
 function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options = {}) {
   visibleStats = desktopQuotaStats(visibleStats);
-  refreshEdgeDockDerivedPeriods(visibleStats);
+  const derivedPeriods = refreshEdgeDockDerivedPeriods(visibleStats);
   refreshEdgeDockForecast();
   syncCodexPresentationActiveAccount();
   return buildEdgeDockCells(visibleStats, {
     includeUnavailableAccounts: options.includeUnavailableAccounts === true,
     availablePluginRefs: (pluginRuntime?.manager.surfaceCatalog('edgeDock') || []).map(view => view.ref),
-    derivedPeriods: edgeDockDerivedPeriods,
+    derivedPeriods,
     codexResetForecast: edgeDockForecastWanted() ? edgeDockForecast : null,
     localDeviceId: settings?.deviceId,
     // What the card's rows need to name the device a reading came from. The
@@ -6190,6 +6298,8 @@ function syncDockSurfaces(rendererSettings) {
   syncNotch(rendererSettings);
   if (!canUseEdgeDock(settings)) {
     edgeDockController?.stop();
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
     // The same sample feeds top-only rate and sessions items.
     if (!notchController?.isRunning()) {
       if (edgeDockRateTimer) clearTimeout(edgeDockRateTimer);
@@ -6988,7 +7098,9 @@ async function fetchStats(options = {}) {
   }
   if (mode === 'local') {
     if (localStats) return localStats;
-    return withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    const stats = withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    // Nothing collected or seeded yet, so no window is known.
+    return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     return injectLocalDeviceStatus(embeddedHub.hub.getStats());
@@ -7965,11 +8077,42 @@ function createDashboardWindow() {
   return win;
 }
 
-async function getSyncedFixedPeriod(snapshotId, source, selection) {
-  return resolveSyncedPeriodForStats(rendererSnapshots.get(snapshotId, source), source, selection);
+async function getSyncedFixedPeriod(snapshotId, source, selection, deviceId) {
+  const stats = rendererSnapshots.get(snapshotId, source);
+  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, deviceId);
+  return resolveSyncedPeriodForStats(stats, source, selection);
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection) {
+async function resolveAllTimeProjects(stats, source, id) {
+  if (mode !== 'sync' || source !== hubModeGeneration || typeof id !== 'string') return null;
+  const revisions = stats?.allTimeProjectRevisions || {};
+  const revision = Object.hasOwn(revisions, id) && revisions[id];
+  const device = stats?.devices?.find(device => device.deviceId === id);
+  if (!revision || !device?.allTimeProjectsOmitted || device.allTimeProjectsIncomplete || device.projectsEnabled === false) return null;
+  const config = historyResolverOptions();
+  const headers = config.secret ? { authorization: `Bearer ${config.secret}` } : {};
+  try {
+    let projects;
+    if (config.hubMode === 'host') {
+      const snapshot = config.embeddedHub?.hub.getProjectPages(id);
+      if (snapshot?.revision === revision) projects = Object.fromEntries(snapshot.pages.flat());
+    } else if (config.hubUrl) {
+      const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), 'allTimeProjects', id, revision]);
+      projects = await fixedRangeReads.read(key, abort => {
+        const signal = AbortSignal.any([abort, AbortSignal.timeout(15_000)]);
+        return fetchProjectPages((url, init) => fetchFromHub(url, { ...init, signal, redirect: 'error' }),
+          config.hubUrl, id, revision, headers);
+      });
+    }
+    const current = currentHubStatsCache();
+    if (!projects || source !== hubModeGeneration || current && current.allTimeProjectRevisions?.[id] !== revision) return null;
+    return normalizePeriod({ projects }).projects;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7995,13 +8138,13 @@ async function resolveSyncedPeriodForStats(stats, source, selection) {
   const history = async (devices) => {
     if (!config.historyEnabled) return null;
     try {
-      const resolved = await resolveCompleteHistoryWithDevices(config);
-      return historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
+      const resolved = await (loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config));
+      return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
     } catch (_) { return null; }
   };
   const fixed = legacyPeriod
     ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
-    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history });
+    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history, onRangeReadMiss });
   if (!fixed || source !== hubModeGeneration) return null;
   const current = config.hubMode === 'icloud'
     ? config.icloudSync?.getStats() : currentHubStatsCache();
@@ -8022,11 +8165,12 @@ async function resolveSyncedPeriodForStats(stats, source, selection) {
   };
 }
 
-async function getDashboardHistory(options = {}) {
+async function getDashboardHistory(options = {}, loadWithDevices = () => resolveCompleteHistoryWithDevices(historyResolverOptions())) {
   const includeDevices = options?.includeDevices === true;
   const resolved = includeDevices
-    ? await resolveCompleteHistoryWithDevices(historyResolverOptions())
+    ? await loadWithDevices()
     : { history: await getCompleteHistory(), deviceHistories: undefined };
+  if (!resolved) return null;
   const history = resolved.history;
   const source = completeHistorySource(historyResolverOptions());
   return projectModelAliasHistory({

@@ -21,7 +21,9 @@ const {
   deriveClientOverall
 } = require('./clientHealth');
 const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
-const { createTokscaleCapabilityResolver, filterSupportedClients, parseSupportedClients } = require('./tokscaleCapabilities');
+const {
+  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
+} = require('./tokscaleCapabilities');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
@@ -443,8 +445,15 @@ async function forkOnlyClientsAccepted(command, options = {}, clients = FORK_ONL
   }
 }
 
-async function probeTokscaleCapabilities(command, options = {}) {
-  const supported = await spawnTokscaleHelp(command, options);
+async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
+  let supported;
+  try {
+    supported = await spawnTokscaleHelp(command, options);
+  } catch (error) {
+    if (error.code === 'termination-unconfirmed') throw error;
+    supported = parseRejectedClientCapabilities(rejectedScanStderr);
+    if (!supported) throw error;
+  }
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
@@ -540,25 +549,17 @@ function waitForSharedCapabilityProbe(probe, signal) {
   });
 }
 
-// Reactive, not proactive: a binary that recognizes every requested client
-// never pays for a capability probe. Only once tokscale has actually
-// rejected the CSV (exit 2) do we spend one `--help` probe (plus one empty
-// fork-only scan, see forkOnlyClientsAccepted) to learn what the resolved
-// binary really supports, then retry with just those ids. A probe
-// success is cached per binary identity so a later tick on the same binary
-// filters proactively instead of failing first; a probe failure is cached
-// too (and warned once) so we don't re-probe on every subsequent failure —
-// the original tokscale error surfaces instead, same as before this filter
-// existed.
+// Discover capabilities only after a client rejection. The client's enum
+// values can come from help or the rejection itself. Both sources need the
+// same empty-home checks for fork-only ids before filtering the scan.
 function retryWithKnownCapabilities(error, requested, command, emptyResult, retry, signal, options = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (!isUnknownTokscaleClientError(error)) return Promise.reject(error);
-  // The resolver caches failed probes as well as successful ones. Do not bind
-  // this process-wide capability lookup to one collector's lifetime: aborting a
-  // superseded collector must not poison the cache for every later runtime.
+  // Do not bind this process-wide lookup to one collector's lifetime. A
+  // superseded collector can give up its wait without aborting the probe.
   const sharedProbe = tokscaleCapabilityResolver.probe(
     command.identity,
-    () => probeTokscaleCapabilities(command, options)
+    () => probeTokscaleCapabilities(command, options, error.tokscaleStderr)
   );
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);

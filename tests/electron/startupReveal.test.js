@@ -176,6 +176,7 @@ function initialAppearance({ nativeHidden, windowVisible, search = '', stats = {
     document: { hidden: nativeHidden },
     isRendererWindowHidden: () => nativeHidden || !windowVisible,
     applyVisibleSettingsAppearance: () => { applied += 1; },
+    renderAppContent: () => {},
     URLSearchParams,
     window: { location: { search }, tokenMonitor: { signalAppearanceReady: () => { signaled += 1; } } },
     requestAnimationFrame: callback => { frames.push(callback); }

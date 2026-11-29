@@ -10,6 +10,7 @@ const { EventEmitter } = require('node:events');
 const rootDir = path.join(__dirname, '..', '..');
 const read = (...p) => fs.readFileSync(path.join(rootDir, ...p), 'utf8');
 const { usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
+const sessionRowsApi = require('../../src/electron/renderer/sessionRows');
 
 function dashboardFunction(name, endMarker, context) {
   const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
@@ -356,7 +357,7 @@ test('Dashboard and Widget share the complete local/host/client history resolver
 
 test('getDashboardHistory reads local history directly without a blocking collection tick', () => {
   const main = read('src', 'electron', 'main.js');
-  const fn = /async function getDashboardHistory\(options = \{\}\)\s*\{([\s\S]*?)\n\}/.exec(main);
+  const fn = /async function getDashboardHistory\([^\n]*?\)\s*\{([\s\S]*?)\n\}/.exec(main);
   assert.ok(fn, 'getDashboardHistory should be defined');
   // Awaiting a full collection tick here delayed the fetch for seconds; on a
   // quick close/reopen the response outlived the renderer and the dashboard
@@ -463,6 +464,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(html, /<script src="\.\.\/accountIdentity\.js"><\/script>/);
   assert.match(html, /<script src="dashboardModel\.js"><\/script>/);
   assert.match(html, /<script src="activitySkyline3d\.js"><\/script>/);
+  assert.match(html, /<script src="activitySkyline3d\.js"><\/script>\s*<script src="topologyBeams\.js"><\/script>\s*<script src="dashboard\.js">/);
   assert.match(js, /TokenMonitorContentBlur/);
   const skylineJs = read('src', 'electron', 'renderer', 'dashboard', 'activitySkyline3d.js');
   assert.match(html, /id="dashDeviceMenu"[^>]*popover="manual"/);
@@ -497,23 +499,25 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /--edge-vis/);
   assert.match(js, /is-offscreen/);
   assert.doesNotMatch(js, /topologyExpanded|topo-more-btn|topo-collapse-btn/);
-  assert.match(js, /topo-beam-tail/);
-  assert.match(js, /topo-beam-body/);
-  assert.match(js, /topo-beam-head/);
-  assert.match(js, /topo-edge--hop/);
+  assert.match(js, /class="dash-topo-beams" data-dom-island/);
+  assert.match(js, /createTopologyBeamRenderer/);
+  assert.doesNotMatch(js, /topo-beam-(?:tail|body|head)|feGaussianBlur|topo-edge--hop/);
   assert.match(js, /topo-node--device/);
   assert.match(js, /topo-node--hub/);
   assert.match(js, /topo-node--endpoint/);
-  assert.match(js, /pathLength="100"/);
   assert.doesNotMatch(js, /topo-packet-core/);
   assert.doesNotMatch(js, /<animateMotion/);
   assert.match(css, /\.dash-topo-col-scroll\b/);
   assert.match(css, /\.has-bottom-fade/);
   assert.match(css, /\.topo-edge\.is-offscreen/);
-  assert.match(css, /\.topo-beam-head/);
+  assert.match(css, /\.dash-topo-beams/);
+  assert.doesNotMatch(css, /topo-edge-aura|topoBeamTravel/);
   assert.match(css, /mask-composite:\s*exclude/);
-  assert.match(css, /topoBorderPass/);
-  assert.match(css, /topoSheenPass/);
+  assert.match(js, /topo-sweep-border/);
+  assert.match(js, /topo-sweep-sheen/);
+  const sweepPass = css.match(/@keyframes topoSweepPass\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/)?.[1] ?? '';
+  assert.match(sweepPass, /transform:\s*translateX\(/);
+  assert.doesNotMatch(sweepPass, /background-position\s*:/);
   assert.match(css, /topoPortEmit/);
   assert.match(css, /topoPortHubIn/);
   assert.match(css, /topoPortHubOut/);
@@ -1529,6 +1533,39 @@ test('remote sessions never read local transcripts, delayed Hub A history is fen
   assert.equal(context.state.stats.snapshot.source, 2);
 });
 
+test('Attribution says "no usage history" only for confirmed zero usage', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const breakdown = { innerHTML: '' };
+  const summary = { textContent: '' };
+  const context = {
+    els: { breakdown, breakdownSummary: summary },
+    state: { breakdownMode: 'both', locale: 'en' },
+    lastBreakdownStructureSig: '',
+    escapeHtml: (s) => String(s ?? ''),
+    t: (k) => k
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function renderBreakdown('), js.indexOf('\nfunction captureListSnapshot(')), context);
+  vm.runInNewContext(js.slice(js.indexOf('function ghostBar('), js.indexOf('\nfunction ghostTopologyNodeHtml')), context);
+  const ghosts = () => breakdown.innerHTML.match(/dash-bd-row is-ghost/g)?.length || 0;
+
+  context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0 }, tools: [], models: [] });
+  assert.equal(summary.textContent, 'dashboard.empty');
+  assert.equal(ghosts(), 6);
+
+  // Usage without breakdown detail, or not yet accounted, must not claim there is no history.
+  context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 40 }, tools: [], models: [] });
+  assert.equal(summary.textContent, '');
+  assert.equal(ghosts(), 6);
+  context.renderBreakdown({ hero: { accountingStatus: 'unavailable', tokens: 0 }, tools: [], models: [] });
+  assert.equal(summary.textContent, '');
+
+  // A filtered-out kind with data in the other kind is not "no history" either.
+  context.state.breakdownMode = 'model';
+  context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 40 }, tools: [{ id: 'codex', tokens: 40 }], models: [] });
+  assert.equal(summary.textContent, '');
+  assert.equal(ghosts(), 5);
+});
+
 test('renderQuotas renders expired plan status without meter, hover refresh handles quotes, rate expiry clears idle topology rates, and ledger matches chart range and focus', async () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const charts = require('../../src/electron/renderer/usageCharts');
@@ -1552,6 +1589,18 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => (k === 'limits.mimo.planExpired' ? 'Expired' : k)
   };
   vm.runInNewContext(js.slice(js.indexOf('function quotaWindowFlags'), js.indexOf('\nfunction sessionStateIconHtml')), quotaContext);
+  vm.runInNewContext(js.slice(js.indexOf('function ghostBar('), js.indexOf('\nfunction ghostTopologyNodeHtml')), quotaContext);
+
+  // Empty quotas show the ghost rows again after accounts come and go.
+  const ghostQuotas = () => quotasEl.innerHTML.match(/home-limit-account is-ghost/g)?.length || 0;
+  quotaContext.renderQuotas({ quotas: [] });
+  assert.equal(ghostQuotas(), 3);
+  assert.equal(qCountEl.textContent, 'dashboard.quotas.empty');
+  quotaContext.renderQuotas({ quotas: [{ key: 'codex:0', providerId: 'codex', name: 'Codex', windows: [] }] });
+  assert.equal(ghostQuotas(), 0);
+  quotaContext.renderQuotas({ quotas: [] });
+  assert.equal(ghostQuotas(), 3);
+
   quotaContext.renderQuotas({
     quotas: [{
       key: 'mimo:1',
@@ -3040,6 +3089,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 projectLabel: 'Repo',
                 latestModel: 'claude-sonnet-4-5',
                 models: { 'claude-sonnet-4-5': 3000 },
+                reasoningEffort: 'high',
                 totalTokens: 3000,
                 costUsd: 1.5,
                 lastUsedAt: nowIso,
@@ -3054,6 +3104,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 parentSessionId: 'parent-s',
                 latestModel: 'claude-haiku-4-5',
                 models: { 'claude-haiku-4-5': 1200 },
+                reasoningEffort: 'low',
                 totalTokens: 1200,
                 costUsd: 0.6,
                 lastUsedAt: nowIso,
@@ -3064,6 +3115,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 sessionId: 'bg-1',
                 sessionKind: 'background-review',
                 latestModel: 'gpt-6.2-sol',
+                reasoningEffort: 'medium',
                 totalTokens: 800,
                 costUsd: 0.4,
                 lastUsedAt: nowIso,
@@ -3096,6 +3148,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
     modelApi: dashboardModel,
     charts,
     sessionLiveApi: require('../../src/shared/sessionLive'),
+    sessionRowsApi,
     fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
     sessionTitleDisplayApi: require('../../src/electron/sessionTitleDisplay'),
     sessionActivityProjectionApi: null,
@@ -3186,10 +3239,13 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(workPanel.innerHTML, /1 subagents/);
   assert.match(workPanel.innerHTML, /1 background runs/);
   assert.match(workPanel.innerHTML, /Main Task/);
+  assert.match(workPanel.innerHTML, /claude-sonnet-4-5 \+1<\/span><span class="dash-meta-dot"[^>]*>·<\/span><span class="dash-session-effort"[^>]*>high<\/span>/);
+  assert.doesNotMatch(workPanel.innerHTML, />(low|medium)<\/span>/);
   assert.doesNotMatch(workPanel.innerHTML, /Child Helper/, 'child session stays folded under parent row');
 
   context.renderTopology(overview);
-  assert.match(topology.innerHTML, /1 subagents/);
+  assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><span[^>]*> · 1 subagents/);
+  assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
   assert.match(topology.innerHTML, /1 background runs/);
   const device = overview.topology.devices[0];
   device.cardProject = 'Token Monitor';
@@ -3206,6 +3262,22 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   const localDeviceId = context.state.stats.localDeviceId;
   context.renderTopology(syntheticOverview, false, { [localDeviceId]: { speed: 150, idle: true } });
   assert.match(topology.innerHTML, /class="topo-live-rate is-rate is-idle">150 tok\/s/);
+
+  const emptyFlow = {
+    hero: { accountingStatus: 'ready', tokens: 0 },
+    topology: {
+      devices: [{ ...device, tokens: 0, activeToolColors: [], activeSessionCount: 0 }],
+      hubs: [], endpoints: [],
+      counts: { devices: 1, hubs: 0, endpoints: 0 }
+    }
+  };
+  context.renderTopology(emptyFlow);
+  assert.equal(topology.innerHTML.match(/class="topo-node is-ghost" aria-hidden="true"/g)?.length, 2);
+  assert.doesNotMatch(topology.innerHTML.slice(topology.innerHTML.indexOf('is-ghost')), /data-topo-kind/);
+  context.renderTopology({ ...emptyFlow, hero: { accountingStatus: 'unavailable', tokens: 0 } });
+  assert.doesNotMatch(topology.innerHTML, /is-ghost/);
+  context.renderTopology(overview);
+  assert.doesNotMatch(topology.innerHTML, /is-ghost/);
 
   const groupedParent = overview.sessions.find((s) => s.subagentGroup);
   context.openDrawer({ kind: 'session', session: groupedParent });
@@ -3275,6 +3347,10 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     querySelectorAll: () => [],
     contains: () => false
   });
+  const deviceScope = makeEl();
+  const scopeClasses = new Set(['hidden']);
+  deviceScope.classList.add = (name) => scopeClasses.add(name);
+  deviceScope.classList.remove = (name) => scopeClasses.delete(name);
   const deviceMenu = makeEl();
   const deviceTrigger = makeEl();
   const chartEl = makeEl();
@@ -3312,7 +3388,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       drawer: null
     },
     els: {
-      deviceScope: makeEl(),
+      deviceScope,
       deviceTrigger,
       deviceMenu,
       empty: makeEl(),
@@ -3384,6 +3460,8 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     + '\n'
     + js.slice(js.indexOf('function renderDeviceSelector('), js.indexOf('\nfunction animateMetricText('))
     + '\n'
+    + js.slice(js.indexOf('function isSyncedStatsContext('), js.indexOf('\nfunction hasPendingSyncedOwnership('))
+    + '\n'
     + js.slice(js.indexOf('function closeRolledOverAccountingDrawer('), js.indexOf('\nconst dashboardRenderScheduler'));
   vm.runInNewContext(snippet, context);
 
@@ -3427,6 +3505,13 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   assert.doesNotMatch(dailyLedgerEl.innerHTML, />300</);
   const aggregateBar = context.state.chartModel?.bars?.find((b) => b.label === today);
   assert.equal(aggregateBar?.total, 900);
+  assert.equal(scopeClasses.has('hidden'), false, 'a single synced device still has a details shortcut');
+
+  context.state.statsMode = 'local';
+  context.renderNow();
+  assert.ok(scopeClasses.has('hidden'), 'local mode hides the header device shortcut');
+  assert.equal(context.state.overview?.dailyLedger?.[0]?.tokens, 900);
+  context.state.statsMode = 'sync';
 
   const now = Date.now();
   const expiredStats = mkStats(['dev-a', 'dev-b']);
@@ -3436,6 +3521,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   context.state.stats = expiredStats;
   context.renderNow();
   context.renderNow();
+  assert.equal(scopeClasses.has('hidden'), false, 'the selector returns when the fleet changes');
   assert.equal(boundaryRefreshes, 1, 'the first repaint queues refresh even if it beat the timer');
   assert.match(deviceMenu.innerHTML, /dash-device-menu-val">—<\/span><span class="dash-device-menu-share">—/);
   assert.match(deviceMenu.innerHTML, /dash-device-menu-val">600<\/span><span class="dash-device-menu-share">—/);
@@ -4052,6 +4138,7 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
     state: { workMode: 'sessions', selectedDeviceId: 'all', locale: 'en' },
     els: { workPanel, workTitle: { textContent: '' }, workSummary: { textContent: '' } },
     sessionLiveApi: require('../../src/shared/sessionLive'),
+    sessionRowsApi,
     lastWorkStructureSig: '',
     displayColor: (c) => String(c || '#6ab4f0'),
     escapeHtml: (s) => String(s ?? ''),
@@ -4797,6 +4884,7 @@ test('Work Panel updates workspace tool attribution without replacing a retained
     els: { workPanel: panel }, state: { workMode: 'workspaces', locale: 'en' },
     lastWorkStructureSig: '', t: String, escapeHtml: String, formatCompact: String, formatCost: String,
     captureListSnapshot() {}, animateListSnapshot() {}, applySwatchColors() {},
+    clientMarksHtml: () => '', setClientMarks() {},
     withPreservedFocus(_root, _selector, _key, update) { rebuilds++; update(); }
   });
   const workspace = { key: 'repo', name: 'Repo', relWidth: 1, barBackground: 'red' };
@@ -4974,4 +5062,97 @@ test('returning to Live Flow requests clock sync even when its topology is retai
   context.lastRenderedTab = 'trends';
   renderActivity({});
   assert.deepEqual(reveals, [true, false, true]);
+});
+
+test('re-enabling motion while Live Flow stays mounted resyncs card sweeps even with unchanged rails', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  let reduced = true;
+  let syncCalls = 0;
+  let created = 0;
+  let destroyed = 0;
+  let markupCalls = 0;
+  const beamUpdates = [];
+  const attrs = new Map();
+  const beamCanvas = {};
+  const port = (key, x, y) => ({
+    getAttribute: (name) => name === 'data-port' ? key : null,
+    getBoundingClientRect: () => ({ left: x, top: y, width: 8, height: 8 }),
+    closest: () => null
+  });
+  const svg = {
+    getAttribute: (name) => attrs.get(name) ?? null,
+    setAttribute: (name, value) => attrs.set(name, value),
+    querySelectorAll: () => []
+  };
+  const canvas = {
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 180 }),
+    querySelector: (sel) => sel === '.dash-topo-beams' ? beamCanvas : null,
+    querySelectorAll: (sel) => {
+      if (sel === '[data-port]') return [port('dev:mac', 40, 60), port('hub-in:codex', 200, 60)];
+      return [];
+    }
+  };
+  const context = {
+    state: { flowMode: 'sync' },
+    els: {
+      topology: {
+        querySelector: (sel) => {
+          if (sel === '.dash-topo-canvas') return canvas;
+          if (sel === '.dash-topo-links') return svg;
+          return null;
+        }
+      }
+    },
+    activeHover: null,
+    topologyBeams: null,
+    topologyBeamsWereReduced: false,
+    topologyBeamEdgeEls: new Map(),
+    topologyBeamsApi: {
+      createTopologyBeamRenderer(el) {
+        created += 1;
+        return {
+          canvas: el,
+          update(beams) { beamUpdates.push(beams.length); },
+          destroy() { destroyed += 1; }
+        };
+      }
+    },
+    window: { devicePixelRatio: 2 },
+    document: { hidden: false, documentElement: {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '2.9s', colorScheme: 'dark' }),
+    prefersReducedMotion: () => reduced,
+    displayColor: (c) => c,
+    escapeHtml: String,
+    patchDashboardMarkup: () => ++markupCalls === 1,
+    syncTopologyAnimationClock: (target) => {
+      if (target === canvas) syncCalls += 1;
+    }
+  };
+  vm.runInNewContext(
+    js.slice(js.indexOf('function layoutTopologyLinks('), js.indexOf('\nfunction renderTopology(')),
+    context
+  );
+  const graph = {
+    devices: [{ id: 'mac' }],
+    hubs: [{ id: 'codex' }],
+    devToHub: [{ id: 'mac->codex', from: 'mac', to: 'codex', active: true, color: '#34d399', share: 1 }],
+    hubToEnd: []
+  };
+
+  context.layoutTopologyLinks(graph);
+  assert.equal(created, 1);
+  assert.equal(destroyed, 0);
+  assert.equal(syncCalls, 0);
+  assert.deepEqual(beamUpdates, [0]);
+
+  reduced = false;
+  context.layoutTopologyLinks(graph);
+  assert.equal(created, 1);
+  assert.equal(syncCalls, 1);
+  assert.deepEqual(beamUpdates, [0, 1]);
+
+  context.layoutTopologyLinks(graph);
+  assert.equal(syncCalls, 1);
+  assert.deepEqual(beamUpdates, [0, 1, 1]);
 });

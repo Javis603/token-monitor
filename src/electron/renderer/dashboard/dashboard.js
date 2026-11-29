@@ -19,11 +19,18 @@ const homeLimitMotionApi = window.TokenMonitorHomeLimitMotion;
 const limitResetMotionApi = window.TokenMonitorLimitResetMotion;
 const limitResetAnimatorApi = window.TokenMonitorLimitResetAnimator;
 const sessionLiveApi = window.TokenMonitorSessionLive;
+const sessionRowsApi = window.TokenMonitorSessionRows;
 const sessionActivityProjectionApi = window.TokenMonitorSessionActivityProjection;
 const sessionTitleDisplayApi = window.TokenMonitorSessionTitleDisplay;
 const allTimeSessionsApi = window.TokenMonitorAllTimeSessions;
 const fixedPeriodRangesApi = window.TokenMonitorFixedPeriodRanges;
+const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectReader(
+  (snapshot, deviceId) => window.tokenMonitor.getSyncedFixedPeriod?.(snapshot.id, snapshot.source, 'allTimeProjects', deviceId),
+  render
+);
+
 const skylineApi = window.TokenMonitorActivitySkyline3D;
+const topologyBeamsApi = window.TokenMonitorTopologyBeams;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
 // Canonical brand colours captured before overrides (clientColors is shared by reference).
@@ -84,6 +91,7 @@ const els = {
   workSummary: document.getElementById('dashWorkSummary'),
   workPanel: document.getElementById('dashWorkPanel'),
   breakdown: document.getElementById('dashBreakdown'),
+  breakdownSummary: document.getElementById('dashBreakdownSummary'),
   dailyLedger: document.getElementById('dashDailyLedger'),
   ledgerMeta: document.getElementById('dashLedgerMeta'),
   rangeSelect: document.getElementById('rangeSelect'),
@@ -204,6 +212,9 @@ const metricTextAnimations = new WeakMap();
 let topologyLayoutFrame = 0;
 let topologyScrollFrame = 0;
 let topologyResizeObserver = null;
+let topologyBeams = null;
+let topologyBeamsWereReduced = false;
+const topologyBeamEdgeEls = new Map();
 let skylineController = null;
 let skylineResizeObserver = null;
 let skylineHintDismissed = false;
@@ -512,6 +523,9 @@ function applyAppearance(settings) {
   els.body.classList.toggle('flat', settings?.dashboardBackdrop === 'solid');
   els.body.classList.toggle('desktop-mode', settings?.dashboardWindowBehavior === 'desktop');
   skylineController?.refreshTheme?.();
+  if (state.stageView === 'flow' && state.overview?.topology) {
+    layoutTopologyLinks(state.overview.topology);
+  }
 }
 
 function applyFontSettings(settings) {
@@ -1006,18 +1020,28 @@ function renderBreakdown(overview) {
   if (!elsBreakdown) return;
   const tools = overview?.tools || [];
   const models = overview?.models || [];
-  if (tools.length === 0 && models.length === 0) {
-    lastBreakdownStructureSig = '';
-    elsBreakdown.innerHTML = '';
-    return;
-  }
-
   const groups = [];
   if (state.breakdownMode !== 'model' && tools.length > 0) {
     groups.push({ kind: 'client', titleKey: 'dashboard.stack.client', rows: tools.slice(0, 6) });
   }
   if (state.breakdownMode !== 'client' && models.length > 0) {
     groups.push({ kind: 'model', titleKey: 'dashboard.stack.model', rows: models.slice(0, 6) });
+  }
+  // Only confirmed zero usage reads as "no history"; missing detail or a
+  // filtered-out kind leaves the ghosts without a claim.
+  const confirmedEmpty = overview?.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0;
+  if (els.breakdownSummary) els.breakdownSummary.textContent = !groups.length && confirmedEmpty ? t('dashboard.empty') : '';
+  if (groups.length === 0) {
+    lastBreakdownStructureSig = '';
+    const ghostGroups = [
+      state.breakdownMode !== 'model' ? 'dashboard.stack.client' : '',
+      state.breakdownMode !== 'client' ? 'dashboard.stack.model' : ''
+    ].filter(Boolean);
+    elsBreakdown.innerHTML = '<div class="ghost-list dash-ghost-list dash-ghost-list--attribution" aria-hidden="true">'
+      + ghostGroups.map((titleKey) => `<div class="dash-breakdown-group"><div class="dash-breakdown-title">${escapeHtml(t(titleKey))}</div>`
+        + ghostRowHtml('attribution').repeat(ghostGroups.length > 1 ? 3 : 5) + '</div>').join('')
+      + '</div>';
+    return;
   }
 
   const nextSig = JSON.stringify([
@@ -1203,9 +1227,9 @@ function setDeviceMenuOpen(nextOpen) {
 }
 
 function renderDeviceSelector(fleet) {
-  if (!els.deviceScope || !els.deviceTrigger || !els.deviceMenu || !fleet) return;
-  const machines = fleet.machines || [];
-  if (machines.length === 0) {
+  if (!els.deviceScope || !els.deviceTrigger || !els.deviceMenu) return;
+  const machines = fleet?.machines || [];
+  if (machines.length === 0 || (!fleet.isFleetMode && !isSyncedStatsContext())) {
     state.selectedDeviceId = 'all';
     els.deviceScope.classList.add('hidden');
     setDeviceMenuOpen(false);
@@ -1584,7 +1608,9 @@ function renderVelocity(overview) {
   }
 
   if (els.velocityModels) {
-    const models = (vel.models || []).slice(0, 3);
+    const models = vel.models || [];
+    // Rows rebuild on every tick; keep the reader's place in a scrolled list.
+    const scrollTop = els.velocityModels.scrollTop;
     els.velocityModels.innerHTML = models.map((m) => {
       const color = displayColor(m.color);
       const iconHtml = m.iconClass
@@ -1597,6 +1623,8 @@ function renderVelocity(overview) {
         + `</div>`;
     }).join('');
     applySwatchColors(els.velocityModels);
+    els.velocityModels.scrollTop = scrollTop;
+    syncScrollFades(els.velocityModels);
   }
 }
 
@@ -1657,12 +1685,12 @@ function renderQuotas(overview) {
   if (els.quotasCount) {
     els.quotasCount.textContent = accounts.length
       ? t(showUsed ? 'settings.limits.barsUsed' : 'settings.limits.barsRemaining')
-      : '';
+      : t('dashboard.quotas.empty');
   }
 
   if (accounts.length === 0) {
     lastQuotasStructureSig = '';
-    els.quotas.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.quotas.empty'))}</div>`;
+    els.quotas.innerHTML = ghostListHtml('quotas', 3);
     return;
   }
 
@@ -1838,14 +1866,62 @@ function sessionGroupBadgeLabel(s) {
   return '';
 }
 
-function topologyEndpointSubText(ep, isSessionMode) {
-  if (!isSessionMode) return ep.latestModel && ep.latestModel !== ep.title ? ep.latestModel : (ep.clientLabel || '');
+function sessionEffortHtml(effort) {
+  const label = escapeHtml(t('session.reasoningEffortLabel', { effort }));
+  return `<span class="dash-session-effort" aria-label="${label}">${escapeHtml(effort)}</span>`;
+}
+
+function topologyEndpointSubHtml(ep, isSessionMode) {
+  if (!isSessionMode) {
+    const text = ep.latestModel && ep.latestModel !== ep.title ? ep.latestModel : (ep.clientLabel || '');
+    return `<span class="topo-node-sub-text">${escapeHtml(text)}</span>`;
+  }
   const countLabel = sessionGroupBadgeLabel(ep);
   const rawModel = ep.modelLabel || ep.latestModel;
   const modelOrClient = (ep.groupKind === 'background-review' || ep.groupKind === 'grok-bot')
     ? (rawModel && rawModel !== ep.title ? rawModel : '')
     : (rawModel && rawModel !== ep.title ? rawModel : (ep.clientLabel || ''));
-  return [modelOrClient, countLabel].filter(Boolean).join(' · ');
+  const effort = sessionRowsApi.sessionReasoningEffortForRow(ep);
+  if (!effort) {
+    return `<span class="topo-node-sub-text">${escapeHtml([modelOrClient, countLabel].filter(Boolean).join(' · '))}</span>`;
+  }
+  const model = modelOrClient ? `<span class="topo-node-sub-text">${escapeHtml(modelOrClient)}</span>` : '';
+  const count = countLabel ? `<span class="topo-node-sub-text"> · ${escapeHtml(countLabel)}</span>` : '';
+  return `<span class="topo-session-meta">${model}${model ? ' · ' : ''}${sessionEffortHtml(effort)}${count}</span>`;
+}
+
+const CLIENT_MARK_LIMIT = 3;
+
+function sharePercent(share) {
+  const percent = share * 100;
+  return percent > 0 && percent < 1 ? '<1%' : `${Math.round(percent)}%`;
+}
+
+// Brand marks replace the "claude · codex" text, which truncated in narrow cards.
+// With `shares`, each mark also gets its bar colour (unlifted, exactly as the bar
+// draws it) and token share (Work Panel).
+function clientMarksHtml(marks, { shares = false } = {}) {
+  if (!marks?.length) return '';
+  const withShares = shares && marks.every(mark => mark.share !== null && mark.share !== undefined);
+  const names = marks.map(mark => (withShares ? `${mark.label} ${sharePercent(mark.share)}` : mark.label)).join(', ');
+  const items = marks.slice(0, CLIENT_MARK_LIMIT).map((mark) => {
+    const icon = mark.iconClass
+      ? `<span class="dash-client-mark row-icon ${escapeHtml(mark.iconClass)}"></span>`
+      : `<span class="dash-client-mark dash-client-mark--initial">${escapeHtml(mark.label.slice(0, 1).toUpperCase())}</span>`;
+    if (!withShares) return icon;
+    return `<span class="dash-client-share"><span class="dash-client-share-swatch" data-c="${escapeHtml(mark.color)}"></span>${icon}<span class="dash-client-share-value">${sharePercent(mark.share)}</span></span>`;
+  }).join('');
+  const more = marks.length > CLIENT_MARK_LIMIT ? `<span class="dash-client-mark-more">+${marks.length - CLIENT_MARK_LIMIT}</span>` : '';
+  return `<span class="dash-client-marks${withShares ? ' has-shares' : ''}" role="img" aria-label="${escapeHtml(names)}">${items}${more}</span>`;
+}
+
+function setClientMarks(container, marks, options) {
+  const html = clientMarksHtml(marks, options);
+  if (container.dataset.marks !== html) {
+    container.dataset.marks = html;
+    container.innerHTML = html;
+    applySwatchColors(container);
+  }
 }
 
 function sessionStateIconHtml(activityState) {
@@ -1872,6 +1948,8 @@ function sessionRowParts(s, overview) {
   if (s.projectLabel) metaParts.push(`<span>${escapeHtml(s.projectLabel)}</span>`);
   const modelText = s.modelLabel || s.latestModel;
   if (modelText) metaParts.push(`<span>${escapeHtml(modelText)}</span>`);
+  const effort = sessionRowsApi.sessionReasoningEffortForRow({ client: s.client, reasoningEffort: s.reasoningEffort });
+  if (effort) metaParts.push(sessionEffortHtml(effort));
 
   const subExtras = [];
   const groupBadge = sessionGroupBadgeLabel(s);
@@ -1918,6 +1996,53 @@ function renderSessionRowsHtml(list, overview) {
   }).join('');
 }
 
+function ghostBar(cls) {
+  return `<span class="ghost-bar ${cls}"></span>`;
+}
+
+// Empty states draw static, non-interactive ghosts of the real rows (same
+// classes, so they keep the live geometry); the card head's subtitle says
+// why. They never shimmer: a shimmer would read as loading, not "nothing here".
+function ghostRowHtml(kind) {
+  if (kind === 'quotas') {
+    return '<div class="home-limit-account is-ghost">'
+      + `<div class="home-limit-account-head"><span class="home-list-mark dash-quota-mark"></span><span class="home-list-name">${ghostBar('is-name')}</span></div>`
+      + '<div class="home-limit-windows"><div class="home-limit-window">'
+      + `<span class="home-limit-window-label">${ghostBar('is-label')}</span><span class="home-limit-reset"></span>`
+      + `<div class="home-limit-track"></div><span class="home-list-value">${ghostBar('is-num')}</span>`
+      + '</div></div></div>';
+  }
+  if (kind === 'attribution') {
+    return '<div class="dash-bd-row is-ghost">'
+      + `<span class="dash-bd-name"><span class="dash-bd-swatch ghost-fill"></span>${ghostBar('is-name')}</span>`
+      + '<div class="dash-bd-bar-bg"></div>'
+      + `<span class="dash-bd-val">${ghostBar('is-num')}</span><span class="dash-bd-pct">${ghostBar('is-num-sm')}</span>`
+      + '</div>';
+  }
+  return '<div class="dash-session-row is-ghost">'
+    + '<span class="dash-session-lead"><span class="dash-session-brand ghost-fill"></span></span>'
+    + `<div class="dash-session-body">${ghostBar('is-title')}${ghostBar('is-sub')}</div>`
+    + `<div class="dash-session-metrics">${ghostBar('is-num')}${ghostBar('is-num-sm')}</div>`
+    + '</div>';
+}
+
+function ghostListHtml(kind, count) {
+  return `<div class="ghost-list dash-ghost-list dash-ghost-list--${kind}" aria-hidden="true">${ghostRowHtml(kind).repeat(count)}</div>`;
+}
+
+function showWorkEmpty(key) {
+  if (els.workSummary) els.workSummary.textContent = t(key);
+  els.workPanel.innerHTML = ghostListHtml('work', 4);
+}
+
+function ghostTopologyNodeHtml(withBar) {
+  return '<div class="topo-node is-ghost" aria-hidden="true">'
+    + `<div class="topo-node-top"><span class="topo-node-ident"><span class="dash-bd-swatch ghost-fill"></span>${ghostBar('is-name')}</span>${ghostBar('is-num-sm')}</div>`
+    + `<div class="topo-node-sub">${ghostBar('is-sub')}</div>`
+    + (withBar ? '<div class="topo-mini-bar"></div>' : '')
+    + '</div>';
+}
+
 function renderWorkPanel(overview) {
   if (!els.workPanel) return;
   const allSessions = overview?.sessions || [];
@@ -1946,7 +2071,7 @@ function renderWorkPanel(overview) {
     const hasFleetShares = fleet?.aggregateAccounting?.hasShares === true;
     if (machines.length === 0) {
       lastWorkStructureSig = '';
-      els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.empty'))}</div>`;
+      showWorkEmpty('dashboard.empty');
       return;
     }
     const nextSig = JSON.stringify(['devices', state.locale, state.selectedDeviceId, machines.map((m) => [m.deviceId, m.name, m.isLocal, m.deviceKind])]);
@@ -2023,26 +2148,42 @@ function renderWorkPanel(overview) {
     const workspaces = overview?.workspaces || [];
     if (workspaces.length === 0) {
       lastWorkStructureSig = '';
-      els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(overview?.sessionsIncomplete ? 'sessions.incomplete' : 'dashboard.work.emptyWorkspaces'))}</div>`;
+      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+      else showWorkEmpty('dashboard.work.emptyWorkspaces');
       return;
     }
     const visibleWs = workspaces.slice(0, 12);
-    const nextSig = JSON.stringify(['workspaces', state.locale, visibleWs.map((w) => [w.key, w.activeSessionCount > 0])]);
+    // A device name only distinguishes rows when more than one device appears.
+    const showDevices = new Set(visibleWs.flatMap((w) => w.devices || [])).size > 1;
+    const deviceKinds = new Map((overview?.fleet?.machines || []).map((m) => [m.name, m.deviceKind]));
+    // Devices sit beside the name (where the work ran); the second row is the tool mix.
+    const devicesHtml = (ws) => {
+      if (!showDevices) return '';
+      const names = ws.devices || [];
+      const shown = names.slice(0, 2).map((name) => `<span class="dash-project-device">`
+        + `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(deviceKinds.get(name) || 'desktop')}" aria-hidden="true"></span>`
+        + `<span class="dash-project-device-name">${escapeHtml(name)}</span></span>`).join('');
+      return shown + (names.length > 2 ? `<span class="dash-project-device">+${names.length - 2}</span>` : '');
+    };
+    const nextSig = JSON.stringify(['workspaces', state.locale, showDevices, visibleWs.map((w) => [w.key, w.activeSessionCount > 0])]);
     if (nextSig === lastWorkStructureSig) {
       const rowMap = new Map();
       els.workPanel.querySelectorAll('.dash-project-row').forEach((r) => rowMap.set(r.dataset.wsKey, r));
       visibleWs.forEach((ws) => {
         const row = rowMap.get(ws.key);
         if (!row) return;
-        const clientsLabel = (ws.clients || []).slice(0, 3).join(' · ');
-        const devsLabel = (ws.devices || []).slice(0, 2).join(', ');
-        const subParts = [devsLabel, clientsLabel].filter(Boolean).join(' · ');
-        const metaEl = row.querySelector('.dash-session-meta-text');
+        const devsHtml = devicesHtml(ws);
+        const devicesEl = row.querySelector('.dash-project-devices');
+        const marksEl = row.querySelector('.dash-project-marks');
         const chipEl = row.querySelector('.dash-live-chip');
         const fillEl = row.querySelector('.dash-project-bar-fill');
         const tokEl = row.querySelector('.dash-row-tokens');
         const costEl = row.querySelector('.dash-row-cost');
-        if (metaEl) metaEl.textContent = subParts;
+        if (devicesEl && devicesEl.dataset.devices !== devsHtml) {
+          devicesEl.dataset.devices = devsHtml;
+          devicesEl.innerHTML = devsHtml;
+        }
+        if (marksEl) setClientMarks(marksEl, ws.clientMarks, { shares: true });
         if (chipEl && ws.activeSessionCount > 0) chipEl.textContent = t('dashboard.fleet.activeAgents', { count: ws.activeSessionCount });
         if (fillEl) {
           const w = ws.relWidth.toFixed(4);
@@ -2065,22 +2206,24 @@ function renderWorkPanel(overview) {
 
     withPreservedFocus(els.workPanel, '.dash-project-row[data-ws-key]', (r) => r.dataset.wsKey || '', () => {
       els.workPanel.innerHTML = visibleWs.map((ws) => {
-        const clientsLabel = (ws.clients || []).slice(0, 3).join(' · ');
-        const devsLabel = (ws.devices || []).slice(0, 2).join(', ');
-        const subParts = [devsLabel, clientsLabel].filter(Boolean).join(' · ');
+        const devsHtml = devicesHtml(ws);
+        const marksHtml = clientMarksHtml(ws.clientMarks, { shares: true });
         const liveChip = ws.activeSessionCount > 0
           ? `<span class="dash-live-chip">${escapeHtml(t('dashboard.fleet.activeAgents', { count: ws.activeSessionCount }))}</span>`
           : '';
+        // Left column: name, devices and status, then the tool mix. Right column: tokens, then cost.
         return `<div class="dash-project-row" data-ws-key="${escapeHtml(ws.key)}" tabindex="0" role="button">`
-          + `<span class="dash-session-lead"><span class="row-icon row-icon-project" aria-hidden="true"></span></span>`
           + `<div class="dash-project-body">`
-          + `<div class="dash-project-title"><span class="dash-session-title-text">${escapeHtml(ws.name)}</span>${liveChip}</div>`
-          + `<div class="dash-project-sub"><span class="dash-session-meta-text">${escapeHtml(subParts || '')}</span></div>`
-          + `<div class="dash-project-bar"><div class="dash-project-bar-fill" data-w="${ws.relWidth.toFixed(4)}" data-bg="${escapeHtml(ws.barBackground)}"></div></div>`
-          + `</div>`
-          + `<div class="dash-project-metrics">`
+          + `<div class="dash-project-line">`
+          + `<div class="dash-project-title"><span class="dash-session-title-text">${escapeHtml(ws.name)}</span>`
+          + `<span class="dash-project-devices" data-devices="${escapeHtml(devsHtml)}">${devsHtml}</span>${liveChip}</div>`
           + `<span class="dash-row-tokens">${escapeHtml(formatCompact(ws.tokens))}</span>`
+          + `</div>`
+          + `<div class="dash-project-line">`
+          + `<div class="dash-project-sub"><span class="dash-project-marks" data-marks="${escapeHtml(marksHtml)}">${marksHtml}</span></div>`
           + `<span class="dash-row-cost">${escapeHtml(formatCost(ws.cost, ws.unpricedTokens))}</span>`
+          + `</div>`
+          + `<div class="dash-project-bar"><div class="dash-project-bar-fill" data-w="${ws.relWidth.toFixed(4)}" data-bg="${escapeHtml(ws.barBackground)}"></div></div>`
           + `</div>`
           + `</div>`;
       }).join('');
@@ -2096,9 +2239,9 @@ function renderWorkPanel(overview) {
     : '';
   if (list.length === 0) {
     lastWorkStructureSig = '';
-    const emptyKey = overview?.sessionsIncomplete ? 'sessions.incomplete'
-      : state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
-    els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(emptyKey))}</div>`;
+    const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
+    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+    else showWorkEmpty(emptyKey);
     return;
   }
 
@@ -2263,7 +2406,8 @@ function showTopologyTooltip(kind, id, anchorEl) {
     head = ep.title;
     rows.push([t('dashboard.hero.tokens'), formatCompact(ep.totalTokens)]);
     rows.push([t('dashboard.hero.cost'), formatCost(ep.costUsd, ep.unpricedTokens)]);
-    if (ep.modelLabel || ep.latestModel) rows.push([t('dashboard.stack.model'), ep.modelLabel || ep.latestModel]);
+    const modelMetadata = sessionRowsApi.sessionModelMetadataLabel(ep);
+    if (modelMetadata) rows.push([t('dashboard.stack.model'), modelMetadata]);
     const groupBadge = sessionGroupBadgeLabel(ep);
     if (groupBadge) rows.push([t('dashboard.work.sessions'), groupBadge]);
     if (ep.context) rows.push([t('dashboard.sessions.context'), `${ep.context.displayPercent}%`]);
@@ -2276,13 +2420,15 @@ function showTopologyTooltip(kind, id, anchorEl) {
   positionTooltip(anchorEl);
 }
 
+function syncScrollFades(scroller) {
+  const overflow = scroller.scrollHeight > scroller.clientHeight + 2;
+  scroller.classList.toggle('has-top-fade', overflow && scroller.scrollTop > 3);
+  scroller.classList.toggle('has-bottom-fade', overflow && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 3);
+}
+
 function syncTopologyScrollFades(canvas) {
   if (!canvas) return;
-  canvas.querySelectorAll('.dash-topo-col-scroll').forEach((scroller) => {
-    const overflow = scroller.scrollHeight > scroller.clientHeight + 2;
-    scroller.classList.toggle('has-top-fade', overflow && scroller.scrollTop > 3);
-    scroller.classList.toggle('has-bottom-fade', overflow && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 3);
-  });
+  canvas.querySelectorAll('.dash-topo-col-scroll').forEach(syncScrollFades);
 }
 
 function syncTopologyAnimationClock(canvas) {
@@ -2302,7 +2448,8 @@ function layoutTopologyLinks(graph) {
   const rect = canvas.getBoundingClientRect?.();
   if (!rect || rect.width <= 0 || rect.height <= 0) return;
 
-  svg.setAttribute('viewBox', `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+  const viewBox = `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`;
+  if (svg.getAttribute('viewBox') !== viewBox) svg.setAttribute('viewBox', viewBox);
 
   const colBounds = new Map();
   canvas.querySelectorAll('.dash-topo-col-scroll[data-topo-col]').forEach((scroller) => {
@@ -2344,63 +2491,106 @@ function layoutTopologyLinks(graph) {
     const swNum = 1.15 + Math.max(0, Math.min(1, Number(spec.edge.share || 0))) * 0.85;
     const sw = swNum.toFixed(2);
     const vis = Math.min(p1.vis, p2.vis);
-    return { ...spec, d, color, swNum, sw, vis };
+    return { ...spec, p1, p2, d, color, swNum, sw, vis };
   }).filter(Boolean);
-
-  const applyEdgeVisibility = (g, vis) => {
-    if (!g) return;
-    g.classList.toggle('is-offscreen', vis <= 0.01);
-    g.style?.setProperty?.('--edge-vis', vis >= 0.99 ? '1' : vis.toFixed(3));
-  };
 
   const reduced = prefersReducedMotion();
   const stagger = graph.flowMode === 'stagger' || (!graph.flowMode && state.flowMode === 'stagger');
-  const gradientHubs = new Set(graph.hubs
-    .filter(hub => hub.activeSessionCount > 0 && hub.activeToolColors?.length > 1)
-    .map(hub => hub.id));
-  const edgesHtml = edgeSpecs.map(({ edge, hop, d, color, swNum, sw }) => {
+  const railDefs = [];
+  const edgesHtml = edgeSpecs.map(({ edge, hop, p1, p2, d, color, sw }) => {
     const active = Boolean(edge.active);
-    const classes = ['topo-edge', `topo-edge--hop${hop}`];
-    let activeLayers = '';
+    const classes = ['topo-edge'];
+    let stroke = escapeHtml(color);
     if (active) {
       classes.push('is-active');
-      if (!reduced) {
-        const beamColor = gradientHubs.has(hop === 1 ? edge.to : edge.from)
-          ? `color-mix(in srgb, ${color} 78%, white)`
-          : '#ffffff';
-        activeLayers = `<path class="topo-edge-aura" stroke="${escapeHtml(color)}" stroke-width="${(swNum + 3.2).toFixed(2)}" d="${d}"></path>`
-          + `<path class="topo-beam-tail" pathLength="100" stroke="${escapeHtml(color)}" stroke-width="${(swNum + 1.8).toFixed(2)}" d="${d}"></path>`
-          + `<path class="topo-beam-body" pathLength="100" stroke="${escapeHtml(color)}" stroke-width="${Math.max(1.5, swNum + 0.35).toFixed(2)}" d="${d}"></path>`
-          + `<path class="topo-beam-head" pathLength="100" stroke="${escapeHtml(beamColor)}" stroke-width="1.25" d="${d}"></path>`;
+      // Device ports are neutral, so the first hop warms into the tool colour.
+      if (hop === 1) {
+        const id = `dashTopoRail${railDefs.length}`;
+        railDefs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}">`
+          + `<stop offset="0" class="topo-rail-neutral"></stop><stop offset="0.28" stop-color="${stroke}"></stop><stop offset="1" stop-color="${stroke}"></stop></linearGradient>`);
+        stroke = `url(#${id})`;
       }
     }
-    const edgePhase = stagger ? Number(edge.flowPhase || 0) : 0;
-    return `<g class="${classes.join(' ')}" data-edge-id="${escapeHtml(edge.id)}" data-key="${escapeHtml(edge.id)}" data-flow-phase="${edgePhase}">`
-      + `<path class="topo-edge-base" stroke="${escapeHtml(color)}" stroke-width="${sw}" d="${d}"></path>`
-      + activeLayers
+    return `<g class="${classes.join(' ')}" data-edge-id="${escapeHtml(edge.id)}" data-key="${escapeHtml(edge.id)}">`
+      + `<path class="topo-edge-base" stroke="${stroke}" stroke-width="${sw}" d="${d}"></path>`
       + `</g>`;
   }).join('');
 
-  const linksChanged = patchDashboardMarkup(svg, `<defs>`
-    + `<filter id="dashTopoBeamGlow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.4" result="b"></feGaussianBlur><feMerge><feMergeNode in="b"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge></filter>`
-    + `<filter id="dashTopoAmbientGlow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="5"></feGaussianBlur></filter>`
-    + `</defs>${edgesHtml}`);
+  const linksChanged = patchDashboardMarkup(svg, `<defs>${railDefs.join('')}</defs>${edgesHtml}`);
 
-  if (!reduced && linksChanged) syncTopologyAnimationClock(canvas);
-
+  let resumedActiveEdge = false;
   const edgeSpecById = new Map(edgeSpecs.map((spec) => [spec.edge.id, spec]));
   svg.querySelectorAll('g.topo-edge[data-edge-id]').forEach((g) => {
     const spec = edgeSpecById.get(g.getAttribute('data-edge-id'));
-    if (spec) {
-      applyEdgeVisibility(g, spec.vis);
-      g.style?.setProperty?.('--topo-flow-phase', String(stagger ? Number(spec.edge.flowPhase || 0) : 0));
-    }
+    if (!spec) return;
+    const offscreen = spec.vis <= 0.01;
+    if (!offscreen && spec.edge.active && g.classList.contains('is-offscreen')) resumedActiveEdge = true;
+    g.classList.toggle('is-offscreen', offscreen);
+    g.style.setProperty('--edge-vis', spec.vis >= 0.99 ? '1' : spec.vis.toFixed(3));
   });
+  const motionResumed = !reduced && topologyBeamsWereReduced;
+  if (!reduced && (linksChanged || resumedActiveEdge || motionResumed)) syncTopologyAnimationClock(canvas);
+  layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced);
+  topologyBeamsWereReduced = reduced;
 
   if (activeHover?.kind === 'topo') {
     applyTopologyFocus(activeHover.nodeKind, activeHover.nodeId);
   }
 }
+
+function destroyTopologyBeams() {
+  topologyBeams?.destroy();
+  topologyBeams = null;
+  topologyBeamsWereReduced = false;
+  topologyBeamEdgeEls.clear();
+}
+
+function topologyDurationMs(canvas) {
+  const m = /^\s*([\d.]+)(ms|s)\s*$/.exec(getComputedStyle(canvas).getPropertyValue('--topo-dur'));
+  return m ? Number(m[1]) * (m[2] === 's' ? 1000 : 1) : 2900;
+}
+
+// Beams follow the card sweeps: hop 1 lands on the hub at 38%, hop 2 on the endpoint at 84%.
+const TOPOLOGY_HOP_DELAY = { 1: 0.16, 2: 0.62 };
+
+function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
+  const beamCanvas = canvas.querySelector('.dash-topo-beams');
+  if (!beamCanvas || !topologyBeamsApi) return;
+  if (topologyBeams?.canvas !== beamCanvas) {
+    destroyTopologyBeams();
+    topologyBeams = topologyBeamsApi.createTopologyBeamRenderer(beamCanvas, {
+      paused: () => prefersReducedMotion() || document.hidden,
+      edgeAlpha: (id) => {
+        if (canvas.getAttribute('data-focus') !== 'true') return 1;
+        return topologyBeamEdgeEls.get(id)?.getAttribute('data-related') === 'true' ? 1 : 0.12;
+      }
+    });
+  }
+  topologyBeamEdgeEls.clear();
+  svg.querySelectorAll('g.topo-edge[data-edge-id]').forEach((g) => topologyBeamEdgeEls.set(g.getAttribute('data-edge-id'), g));
+  const beams = reduced ? [] : edgeSpecs
+    .filter((spec) => spec.edge.active && spec.vis > 0.01)
+    .map((spec) => ({
+      id: spec.edge.id,
+      p1: spec.p1,
+      p2: spec.p2,
+      color: spec.color,
+      width: spec.swNum,
+      rate: Number(spec.edge.liveRate || 0),
+      delay: (stagger ? Number(spec.edge.flowPhase || 0) : 0) + TOPOLOGY_HOP_DELAY[spec.hop],
+      vis: spec.vis
+    }));
+  topologyBeams.update(beams, {
+    width: rect.width,
+    height: rect.height,
+    dpr: window.devicePixelRatio || 1,
+    durationMs: topologyDurationMs(canvas),
+    dark: getComputedStyle(document.documentElement).colorScheme.trim() !== 'light'
+  });
+}
+
+const topologySweepHtml = '<span class="topo-sweep-border" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>'
+  + '<span class="topo-sweep-sheen" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>';
 
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!els.topology) return;
@@ -2408,6 +2598,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!graph || !graph.devices?.length) {
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = null;
+    destroyTopologyBeams();
     patchDashboardMarkup(els.topology, `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.topology.empty'))}</div>`);
     return;
   }
@@ -2454,6 +2645,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       + `</div>`
       + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${escapeHtml(subRight)}</span></div>`
       + `<div class="topo-mini-bar"><div class="topo-mini-bar-fill" data-w="${shareScale}" data-c="${barColor}"></div></div>`
+      + (hasLiveFlow ? topologySweepHtml : '')
       + (borderColor ? `<span class="topo-device-edge" data-bg="${escapeHtml(borderColor)}" aria-hidden="true"></span>` : '')
       + `<span class="topo-port topo-port--out${hasLiveFlow ? ' is-live' : ''}" data-port="dev:${escapeHtml(d.id)}"></span>`
       + `</div>`;
@@ -2471,8 +2663,10 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     const iconHtml = isSessionMode
       ? `<span class="row-icon row-icon-project" aria-hidden="true"></span>`
       : (h.iconClass ? `<span class="dash-bd-icon row-icon ${escapeHtml(h.iconClass)}" aria-hidden="true"></span>` : `<span class="dash-bd-swatch" data-c="${accent}"></span>`);
-    const subLeft = isSessionMode ? (h.clients || []).slice(0, 2).join(' · ') : '';
-    const subRight = active ? `<span class="topo-live-rate">${escapeHtml(t('dashboard.fleet.activeAgents', { count: h.activeSessionCount }))}</span>` : escapeHtml(formatCost(h.cost, h.unpricedTokens));
+    const subLeft = isSessionMode ? clientMarksHtml(h.clientMarks) : '';
+    // Running counts live on the device card and the session column; the active
+    // border marks this workspace, so the right column stays tokens over cost.
+    const subRight = escapeHtml(formatCost(h.cost, h.unpricedTokens));
     const fillScale = Math.max(0.04, Math.min(1, h.tokens / maxHubTokens)).toFixed(3);
     const barAttr = h.barBackground ? `data-bg="${escapeHtml(h.barBackground)}"` : `data-c="${accent}"`;
     const borderAttr = border ? ` data-workspace-gradient="${escapeHtml(border)}"` : '';
@@ -2482,8 +2676,9 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       + `<span class="topo-node-ident">${iconHtml}<span class="topo-node-title">${escapeHtml(titleText)}</span></span>`
       + `<span class="topo-node-val">${escapeHtml(formatCompact(h.tokens))}</span>`
       + `</div>`
-      + `<div class="topo-node-sub"><span class="topo-node-sub-text">${escapeHtml(subLeft)}</span><span>${subRight}</span></div>`
+      + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${subRight}</span></div>`
       + `<div class="topo-mini-bar"><div class="topo-mini-bar-fill" data-w="${fillScale}" ${barAttr}></div></div>`
+      + (active && !border ? topologySweepHtml : '')
       + (border ? '<span class="topo-workspace-border" aria-hidden="true"></span>' : '')
       + `<span class="topo-port topo-port--out${active ? ' is-live' : ''}" data-port="hub-out:${escapeHtml(h.id)}"></span>`
       + `</div>`;
@@ -2496,7 +2691,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       ? `<span class="dash-session-brand row-icon ${escapeHtml(ep.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
     const stateHtml = isSessionMode ? sessionStateIconHtml(ep.activityState) : '';
-    const subLeft = topologyEndpointSubText(ep, isSessionMode);
+    const subLeft = topologyEndpointSubHtml(ep, isSessionMode);
     const rightMeta = ep.context
       ? `<span class="home-session-context"${ep.context.tone ? ` data-tone="${escapeHtml(ep.context.tone)}"` : ''}><span class="home-session-context-meter"><span class="home-session-context-fill" data-w="${Math.max(0, Math.min(1, Number(ep.context.displayPercent || 0) / 100)).toFixed(3)}"></span></span><span class="home-session-context-value">${ep.context.displayPercent}%</span></span>`
       : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
@@ -2506,20 +2701,26 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(ep.title)}</span></span>`
       + `<span class="topo-node-val">${escapeHtml(formatCompact(ep.totalTokens))}</span>`
       + `</div>`
-      + `<div class="topo-node-sub"><span class="topo-node-sub-text">${escapeHtml(subLeft)}</span>${rightMeta}</div>`
+      + `<div class="topo-node-sub">${subLeft}${rightMeta}</div>`
+      + (ep.isActive ? topologySweepHtml : '')
       + `</div>`;
   }).join('');
 
   const hubColTitle = t(isSessionMode ? 'dashboard.topology.colWorkspaces' : 'dashboard.topology.colTools');
   const endColTitle = t(isSessionMode ? 'dashboard.topology.colSessions' : 'dashboard.topology.colModels');
+  const emptyFlow = overview.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0
+    && graph.hubs.length === 0 && graph.endpoints.length === 0;
+  const ghostHub = emptyFlow ? ghostTopologyNodeHtml(true) : '';
+  const ghostEndpoint = emptyFlow ? ghostTopologyNodeHtml(false) : '';
 
   // Keep the scroll containers and focused nodes on membership/rank changes.
   // The link layer owns its SVG children and stays mounted through node updates.
   const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas" data-flow-mode="${flowMode}">`
     + `<svg class="dash-topo-links" data-dom-island aria-hidden="true"></svg>`
+    + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${graph.counts.devices}</span></div><div class="dash-topo-col-scroll" data-topo-col="devices">${devicesHtml}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${graph.counts.hubs}</span></div><div class="dash-topo-col-scroll" data-topo-col="hubs">${hubsHtml}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${graph.counts.endpoints}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${graph.counts.hubs}</span></div><div class="dash-topo-col-scroll" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${graph.counts.endpoints}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
     + `</div>`);
 
   if (changed) applySwatchColors(els.topology);
@@ -3963,7 +4164,8 @@ function renderNow() {
     rateSamplesByDevice[devId] = devState.history.getSamples?.() || [];
   }
   const overview = modelApi?.buildScopedOverview?.({
-    stats: state.stats,
+    stats: state.periodKey === 'allTime' && state.stats?.allTimeProjectRevisions && readAllTimeProjects
+      ? readAllTimeProjects(state.stats, state.settings) : state.stats,
     history: state.history,
     periodKey: state.periodKey,
     selectedDeviceId: state.selectedDeviceId,
@@ -4101,8 +4303,12 @@ function handleDashboardVisibilityChange() {
     dashboardRenderScheduler.flush();
     scheduleDashboardRefresh();
     if (typeof scheduleRateExpiry === 'function') scheduleRateExpiry();
+    if (typeof state !== 'undefined' && state.stageView === 'flow' && state.overview?.topology) {
+      layoutTopologyLinks(state.overview.topology);
+    }
     return;
   }
+  if (typeof topologyBeams !== 'undefined') topologyBeams?.stop?.(true);
   if (dashboardRefreshFrame) cancelAnimationFrame(dashboardRefreshFrame);
   dashboardRefreshFrame = 0;
   if (typeof rateExpiryTimer !== 'undefined' && rateExpiryTimer) {
@@ -5225,6 +5431,8 @@ els.topology?.addEventListener('pointerleave', () => {
   clearTopologyFocus();
   if (activeHover?.kind === 'topo') hideTooltip();
 });
+
+els.velocityModels?.addEventListener('scroll', () => syncScrollFades(els.velocityModels), { passive: true });
 
 els.topology?.addEventListener('scroll', (ev) => {
   if (!ev.target?.classList?.contains('dash-topo-col-scroll')) return;
