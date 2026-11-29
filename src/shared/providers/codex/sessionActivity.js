@@ -1,10 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
+const { normalizeLatestModel } = require('../../usage');
 const path = require('node:path');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { nativeIdForFile } = require('./sessionIdentity');
-const { readT3Activity } = require('../../t3SessionActivity');
+const { readT3Activity } = require('../../t3/sessionActivity');
 const { clientSourceRoots } = require('../../clientSources');
 const { codexSessionFile, preferredCodexSessionFile } = require('../../sessionFiles');
 const { RUNNING_WINDOW_MS, isArchivedSession, sessionActivityState } = require('../../sessionLive');
@@ -200,6 +201,8 @@ async function readSessionActivity(summary, options = {}) {
       ...metadata.get(id),
       ...(!generatedTitleIds.get(id) ? t3Metadata.get(id) : {}),
       turnEnded: state.turnEnded, waitingForInput: state.waitingForInput,
+      ...(Object.prototype.hasOwnProperty.call(state, 'latestModel') ? { latestModel: normalizeLatestModel(state.latestModel, 'codex') } : {}),
+      ...(Object.prototype.hasOwnProperty.call(state, 'reasoningEffort') ? { reasoningEffort: state.reasoningEffort } : {}),
       ...(reading ? { liveActivity: reading } : {})
     };
     if (!['running', 'waiting'].includes(sessionActivityState(session, options.now))) continue;

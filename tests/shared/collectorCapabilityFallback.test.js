@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
 const { referencedTerminationOptions } = require('../helpers/referencedTerminationTimers');
+const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 const collectorPath = require.resolve('../../src/shared/collector');
 
@@ -76,10 +77,10 @@ test('a binary that supports every requested client never spawns a capability pr
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     calls.push(args);
     return jsonChild({ entries: [] });
-  };
+  });
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -106,7 +107,7 @@ test('an unknown-client rejection probes once, retries, then filters proactively
   let helpProbes = 0;
   let forkOnlyProbes = 0;
 
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     calls.push(args);
     if (args.includes('--help')) {
       helpProbes += 1;
@@ -119,7 +120,7 @@ test('an unknown-client rejection probes once, retries, then filters proactively
       return exitChild(2, 'error: invalid value \'dsh\' for --client');
     }
     return jsonChild({ entries: [] });
-  };
+  });
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -157,10 +158,10 @@ test('an exit-2 failure unrelated to --client never triggers a probe', async () 
   const originalSpawn = childProcess.spawn;
   let helpProbes = 0;
 
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     if (args.includes('--help')) { helpProbes += 1; return jsonChild({}); }
     return exitChild(2, 'error: invalid value for --since');
-  };
+  });
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -186,10 +187,10 @@ test('a probe that itself fails surfaces the original tokscale error, not a sile
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
 
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     if (args.includes('--help')) return jsonChild({ not: 'a help payload' });
     return exitChild(2, 'error: invalid value \'dsh\' for --client');
-  };
+  });
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -341,7 +342,7 @@ test('an old binary that rejects both the join and a client retries once per rej
   const originalSpawn = childProcess.spawn;
   const calls = [];
 
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     calls.push(args);
     if (args.includes('--help')) return helpChild(['claude']);
     const groupBy = args[args.indexOf('--group-by') + 1];
@@ -353,7 +354,7 @@ test('an old binary that rejects both the join and a client retries once per rej
       return exitChild(2, 'error: invalid value \'dsh\' for --client');
     }
     return jsonChild({ entries: [] });
-  };
+  });
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -384,20 +385,20 @@ test('an old binary that rejects both the join and a client retries once per rej
   }
 });
 
-async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients = ['proma', 'catpaw', 'qodercn']) {
+async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients = ['catpaw', 'qodercn']) {
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     if (args.includes('--help')) return helpChild(['claude', 'dsh']);
     const requested = args[args.indexOf('--client') + 1].split(',');
     if (!isForkOnlyProbe(args)) calls.push(requested.join(','));
     if (requested.includes('amp')) return exitChild(2, "error: invalid value 'amp' for --client");
     if (!acceptsForkOnly && requested.some((id) => rejectedForkClients.includes(id))) {
-      return exitChild(2, "error: invalid value 'proma' for --client");
+      return exitChild(2, "error: invalid value 'catpaw' for --client");
     }
     return jsonChild({ entries: [] });
-  };
+  });
   try {
     const { collectUsageOnce } = freshCollector();
     await collectUsageOnce({
@@ -418,31 +419,31 @@ async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients
 test('fork-only clients survive a capability fallback on the pinned fork', async () => {
   // They are absent from --help by design, so filtering by --help alone would
   // drop them for the binary's whole lifetime once any other id is rejected.
-  const calls = await collectWithFallback('claude,amp,proma,catpaw,qodercn', true);
+  const calls = await collectWithFallback('claude,amp,catpaw,qodercn', true);
   assert.deepEqual(calls, [
-    'claude,amp,proma,catpaw,qodercn',
-    'claude,proma,catpaw,qodercn',
-    'claude,proma,catpaw,qodercn',
-    'claude,proma,catpaw,qodercn'
+    'claude,amp,catpaw,qodercn',
+    'claude,catpaw,qodercn',
+    'claude,catpaw,qodercn',
+    'claude,catpaw,qodercn'
   ]);
 });
 
 test('an upstream binary that rejects fork-only ids drops them like any unsupported id', async () => {
-  const calls = await collectWithFallback('claude,amp,proma,catpaw,qodercn', false);
-  assert.deepEqual(calls, ['claude,amp,proma,catpaw,qodercn', 'claude', 'claude', 'claude']);
+  const calls = await collectWithFallback('claude,amp,catpaw,qodercn', false);
+  assert.deepEqual(calls, ['claude,amp,catpaw,qodercn', 'claude', 'claude', 'claude']);
 });
 
-test('an older fork missing CatPaw retains its supported Proma and Qoder CN clients', async () => {
-  const calls = await collectWithFallback('claude,proma,catpaw,qodercn', false, ['catpaw']);
+test('an older fork missing CatPaw retains its supported Qoder CN client', async () => {
+  const calls = await collectWithFallback('claude,catpaw,qodercn', false, ['catpaw']);
   assert.deepEqual(calls, [
-    'claude,proma,catpaw,qodercn',
-    'claude,proma,qodercn',
-    'claude,proma,qodercn',
-    'claude,proma,qodercn'
+    'claude,catpaw,qodercn',
+    'claude,qodercn',
+    'claude,qodercn',
+    'claude,qodercn'
   ]);
 });
 
 test('CatPaw probing preserves the existing fork-client batch acceptance rule', async () => {
-  const calls = await collectWithFallback('claude,amp,proma,qodercn', false, ['catpaw', 'qodercn']);
-  assert.deepEqual(calls, ['claude,amp,proma,qodercn', 'claude', 'claude', 'claude']);
+  const calls = await collectWithFallback('claude,amp,qodercn', false, ['catpaw', 'qodercn']);
+  assert.deepEqual(calls, ['claude,amp,qodercn', 'claude', 'claude', 'claude']);
 });

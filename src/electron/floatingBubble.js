@@ -1,11 +1,13 @@
 'use strict';
 
+const { isHomeToken } = require('../shared/plugins/placements');
+
 const FLOATING_BUBBLE_HANDLE_WIDTH = 18;
 const FLOATING_BUBBLE_HANDLE_HEIGHT = 34;
 const FLOATING_BUBBLE_MARGIN = 8;
 const FLOATING_BUBBLE_COLLAPSED_MARGIN = { x: 0, y: FLOATING_BUBBLE_MARGIN };
 const FLOATING_BUBBLE_WINDOWS_COLLAPSED_MARGIN = { x: 0, y: 0 };
-const INITIAL_RENDERER_PERIODS = new Set(['today', 'month', 'week', 'last7', 'last30', 'allTime']);
+const INITIAL_RENDERER_PERIODS = new Set(['today', 'month', 'yesterday', 'week', 'last7', 'last30', 'allTime']);
 const INITIAL_RENDERER_BREAKDOWNS = new Set(['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends']);
 
 function clamp(value, min, max) {
@@ -42,7 +44,7 @@ function floatingBubbleWindowChrome(platform = process.platform, collapsed = fal
 
 function normalizedInitialRendererValue(value, allowed, fallback) {
   const raw = String(value || '').trim();
-  return allowed.has(raw) ? raw : fallback;
+  return allowed.has(raw) || (allowed === INITIAL_RENDERER_BREAKDOWNS && isHomeToken(raw)) ? raw : fallback;
 }
 
 function normalizeInitialRendererViewState(value = {}, fallback = {}) {

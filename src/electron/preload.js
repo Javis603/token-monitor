@@ -2,6 +2,15 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+async function pluginSettingsResult(promise) {
+  const result = await promise;
+  if (result?.ok === true) return result.value;
+  // contextBridge strips custom properties from Error instances. A plain
+  // rejection record preserves validation fields in the isolated main world.
+  return Promise.reject({ message: result?.error?.code || 'settings-unavailable',
+    code: result?.error?.code || 'settings-unavailable', fields: result?.error?.fields || {} });
+}
+
 contextBridge.exposeInMainWorld('tokenMonitor', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => {
@@ -31,12 +40,15 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   getStats: (options) => ipcRenderer.invoke('stats:get', options),
   deleteDevice: (deviceId) => ipcRenderer.invoke('devices:delete', deviceId),
   getAllTimeSessions: (snapshotId) => ipcRenderer.invoke('stats:allTimeSessions', snapshotId),
+  getArchivedSessionCount: () => ipcRenderer.invoke('stats:archivedSessionCount'),
+  listReasonixSessions: () => ipcRenderer.invoke('session:listReasonix'),
   getSessionDetail: (args) => ipcRenderer.invoke('session:getDetail', args),
   getStreamStatus: () => ipcRenderer.invoke('stream:status'),
   getServiceStatus: (options) => ipcRenderer.invoke('serviceStatus:get', options),
   getCodexResetForecast: (options) => ipcRenderer.invoke('codexResetForecast:get', options),
   openDashboard: () => ipcRenderer.invoke('dashboard:open'),
   getDashboardHistory: (options) => ipcRenderer.invoke('dashboard:getHistory', options),
+  getSyncedFixedPeriod: (...args) => ipcRenderer.invoke('stats:fixedPeriod', ...args),
   onDashboardHistoryChanged: (callback) => {
     const listener = () => { try { callback(); } catch (_) {} };
     ipcRenderer.on('dashboard:historyChanged', listener);
@@ -44,6 +56,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   dashboard: {
     ready: () => ipcRenderer.send('dashboard:ready'),
+    openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
     close: () => ipcRenderer.send('dashboard:close')
   },
@@ -74,6 +87,16 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('window:visibility', listener);
     return () => ipcRenderer.removeListener('window:visibility', listener);
   },
+  onWindowSummoned: (callback) => {
+    const listener = () => { try { callback(); } catch (_) {} };
+    ipcRenderer.on('window:summoned', listener);
+    return () => ipcRenderer.removeListener('window:summoned', listener);
+  },
+  onWindowSummonCancelled: (callback) => {
+    const listener = () => { try { callback(); } catch (_) {} };
+    ipcRenderer.on('window:summonCancelled', listener);
+    return () => ipcRenderer.removeListener('window:summonCancelled', listener);
+  },
   onSettingsPush: (callback) => {
     const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
     ipcRenderer.on('settings:push', listener);
@@ -100,9 +123,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     return () => ipcRenderer.removeListener('view:open', listener);
   },
   getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
+  getRepositoryStars: () => ipcRenderer.invoke('app:repositoryStars'),
   generateDiagnosticReport: () => ipcRenderer.invoke('diagnostics:generate'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
   clientSources: (clientId) => ipcRenderer.invoke('usage:clientSources', clientId),
+  untrackedClientsWithData: () => ipcRenderer.invoke('usage:untrackedClientsWithData'),
   pickCustomScanPath: (clientId) => ipcRenderer.invoke('usage:pickCustomScanPath', clientId),
   revealClientSource: (clientId) => ipcRenderer.invoke('usage:revealClientSource', clientId),
   revealClientSyncLock: (clientId) => ipcRenderer.invoke('usage:revealClientSyncLock', clientId),
@@ -157,6 +182,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   expandFloatingBubble: () => ipcRenderer.invoke('floatingBubble:expand'),
   moveFloatingBubble: (delta) => ipcRenderer.invoke('floatingBubble:move', delta),
   signalContentReady: () => ipcRenderer.send('window:contentReady'),
+  signalAppearanceReady: () => ipcRenderer.send('window:appearanceReady'),
   setViewState: (patch) => ipcRenderer.send('window:viewState', patch),
   peekFloatingBubble: () => ipcRenderer.invoke('floatingBubble:peek'),
   collapseFloatingBubbleIfIdle: () => ipcRenderer.invoke('floatingBubble:collapseIfIdle'),
@@ -178,10 +204,33 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     logout: (accountId) => ipcRenderer.invoke('cursor:logout', accountId),
     status: (options = {}) => ipcRenderer.invoke('cursor:status', options)
   },
+  claude: {
+    accounts: () => ipcRenderer.invoke('claude:accounts'),
+    saveWebAccount: (values) => ipcRenderer.invoke('claude:saveWebAccount', values),
+    removeWebAccount: (id) => ipcRenderer.invoke('claude:removeWebAccount', id),
+    setAccountEnabled: (id, enabled) => ipcRenderer.invoke('claude:setAccountEnabled', id, enabled)
+  },
   limits: {
+    openHistory: (key, rect, interactive = false, requestId) => ipcRenderer.invoke('limitsHistory:open', { key, rect, interactive, requestId }),
+    enterHistory: key => ipcRenderer.send('limitsHistory:enter', key),
+    leaveHistory: key => ipcRenderer.send('limitsHistory:leave', key),
+    closeHistory: (requestId = null) => ipcRenderer.send('limitsHistory:close', requestId),
+    onHistoryState: callback => {
+      const listener = (_event, open, key) => callback(open, key);
+      ipcRenderer.on('limitsHistory:state', listener);
+      return () => ipcRenderer.removeListener('limitsHistory:state', listener);
+    },
+    accountSlots: Object.fromEntries(['list', 'add', 'replace', 'rename', 'setEnabled', 'remove', 'move', 'presentation'].map(operation => [operation, (...args) => ipcRenderer.invoke(`limits:accountSlots:${operation}`, ...args)])),
     saveCredential: (providerId, values) => ipcRenderer.invoke('limits:saveCredential', providerId, values),
     listOrganizationChoices: (providerId) => ipcRenderer.invoke('limits:listOrganizationChoices', providerId),
-    clearCredential: (providerId) => ipcRenderer.invoke('limits:clearCredential', providerId)
+    clearCredential: (providerId) => ipcRenderer.invoke('limits:clearCredential', providerId),
+    refresh: (providerId, account) => ipcRenderer.invoke('limits:refresh', providerId, account),
+    probes: () => ipcRenderer.invoke('limits:probes'),
+    onProbes: callback => {
+      const listener = (_event, probes) => callback(probes);
+      ipcRenderer.on('limits:probes', listener);
+      return () => ipcRenderer.removeListener('limits:probes', listener);
+    }
   },
   opencode: {
     saveCookie: (cookie) => ipcRenderer.invoke('opencode:saveCookie', cookie),
@@ -196,12 +245,10 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     setProfileEnabled: (name, enabled) => ipcRenderer.invoke('opencode:setProfileEnabled', name, enabled),
     setAmbientEnabled: (enabled) => ipcRenderer.invoke('opencode:setAmbientEnabled', enabled)
   },
-  openrouter: {
-    getProfiles: () => ipcRenderer.invoke('openrouter:getProfiles'),
-    saveProfile: (name, apiKey) => ipcRenderer.invoke('openrouter:saveProfile', name, apiKey),
-    deleteProfile: (name) => ipcRenderer.invoke('openrouter:deleteProfile', name),
-    renameProfile: (oldName, newName) => ipcRenderer.invoke('openrouter:renameProfile', oldName, newName),
-    setProfileEnabled: (name, enabled) => ipcRenderer.invoke('openrouter:setProfileEnabled', name, enabled)
+  minimax: {
+    getKeys: () => ipcRenderer.invoke('minimax:getKeys'),
+    addKey: (key) => ipcRenderer.invoke('minimax:addKey', key),
+    removeKey: (id) => ipcRenderer.invoke('minimax:removeKey', id)
   },
   thirdparty: {
     getProfiles: () => ipcRenderer.invoke('thirdparty:getProfiles'),
@@ -231,6 +278,10 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     }
   },
   copilot: {
+    getAccounts: () => ipcRenderer.invoke('copilot:getAccounts'),
+    addAccount: (token) => ipcRenderer.invoke('copilot:addAccount', token),
+    removeAccount: (id) => ipcRenderer.invoke('copilot:removeAccount', id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('copilot:setEnabled', id, enabled),
     signIn: (options = {}) => ipcRenderer.invoke('copilot:signIn', options),
     cancelSignIn: (options = {}) => ipcRenderer.invoke('copilot:cancelSignIn', options),
     onLoginStatus: (callback) => {
@@ -239,6 +290,84 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
       return () => ipcRenderer.removeListener('copilot:loginStatus', handler);
     }
   },
+  // Plugin management and the views this window draws (Home, tray bitmap).
+  // Trust and installation run in main; enabled author UI executes in this page.
+  plugins: {
+    limitsDemand: value => ipcRenderer.invoke('plugins:limitsDemand', value),
+    forgetCredentials: id => ipcRenderer.invoke('plugins:forgetCredentials', id),
+
+    getSettings: id => pluginSettingsResult(ipcRenderer.invoke('plugins:getSettings', id)),
+    updateSettings: (id, input) => pluginSettingsResult(ipcRenderer.invoke('plugins:updateSettings', id, input)),
+    list: () => ipcRenderer.invoke('plugins:list'),
+    setEnabled: (id, enabled, initialSetup) => ipcRenderer.invoke('plugins:setEnabled', { id, enabled, initialSetup }),
+    setBackground: (id, enabled) => ipcRenderer.invoke('plugins:setBackground', { id, enabled }),
+    restart: (id) => ipcRenderer.invoke('plugins:restart', { id }),
+    reload: () => ipcRenderer.invoke('plugins:reload'),
+    openFolder: () => ipcRenderer.invoke('plugins:openFolder'),
+    openPage: ref => ipcRenderer.invoke('plugins:openPage', ref),
+    catalog: () => ipcRenderer.invoke('plugins:catalog'),
+    recover: id => ipcRenderer.invoke('plugins:recover', id),
+    discoverCatalog: force => ipcRenderer.invoke('plugins:discoverCatalog', force === true),
+    catalogDetails: (source, id) => ipcRenderer.invoke('plugins:catalogDetails', source, id),
+    closeCatalogDetails: () => ipcRenderer.invoke('plugins:closeCatalogDetails'),
+    catalogReadmeImage: (documentId, index) => ipcRenderer.invoke('plugins:catalogReadmeImage', documentId, index),
+    configureUpdates: (id, value) => ipcRenderer.invoke('plugins:configureUpdates', id, value),
+    catalogPreview: (source, id, version) => ipcRenderer.invoke('plugins:catalogPreview', source, id, version),
+    addSource: input => ipcRenderer.invoke('plugins:addSource', input),
+    refreshSource: id => ipcRenderer.invoke('plugins:refreshSource', id),
+    removeSource: id => ipcRenderer.invoke('plugins:removeSource', id),
+    importPackage: kind => ipcRenderer.invoke('plugins:import', kind),
+    install: (token, options) => ipcRenderer.invoke('plugins:install', token, options),
+    cancelInstall: token => ipcRenderer.invoke('plugins:cancelInstall', token),
+    rollback: id => ipcRenderer.invoke('plugins:rollback', id),
+    uninstall: (id, options) => ipcRenderer.invoke('plugins:uninstall', id, options),
+    place: (ref, surface, placed) => ipcRenderer.invoke('plugins:place', { ref, surface, placed }),
+    skins: () => ipcRenderer.invoke('plugins:skins'),
+    views: (surface) => ipcRenderer.invoke('plugins:views', { surface }),
+    setDemand: (surface, refs) => ipcRenderer.send('plugins:demand', { surface, refs }),
+    onViews: (callback) => {
+      const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+      ipcRenderer.on('plugins:views', listener);
+      return () => ipcRenderer.removeListener('plugins:views', listener);
+    },
+    onChanged: (callback) => {
+      const listener = () => { try { callback(); } catch (_) {} };
+      ipcRenderer.on('plugins:changed', listener);
+      return () => ipcRenderer.removeListener('plugins:changed', listener);
+    }
+  },
   minimize: () => ipcRenderer.send('window:minimize'),
   close: () => ipcRenderer.send('window:close')
+});
+
+// Trusted plugin UI shares this renderer. This is routing, not plugin isolation.
+contextBridge.exposeInMainWorld('tokenMonitorTrustedPlugins', {
+  uiLoading: id => ipcRenderer.send('plugins:uiLoading', id),
+  onLifecycle(callback) {
+    const listener = async (_event, request) => {
+      try { ipcRenderer.send('plugins:lifecycleReply', { request: request.request, value: await callback(request) }); }
+      catch (error) { ipcRenderer.send('plugins:lifecycleReply', { request: request.request, error: String(error?.message || error) }); }
+    };
+    ipcRenderer.on('plugins:lifecycle', listener);
+    ipcRenderer.send('plugins:lifecycleHost', true);
+    return () => { ipcRenderer.removeListener('plugins:lifecycle', listener); ipcRenderer.send('plugins:lifecycleHost', false); };
+  },
+  contentSelections: () => ipcRenderer.invoke('plugins:contentSelections'),
+  orderContent: (target, refs) => ipcRenderer.invoke('plugins:orderContent', target, refs),
+  selectContent: (target, ref) => ipcRenderer.invoke('plugins:selectContent', target, ref),
+  call: (id, method, args) => ipcRenderer.invoke('plugins:call', id, method, args),
+  host: (id, method, args) => ipcRenderer.invoke('plugins:host', id, method, args),
+  views: surface => ipcRenderer.invoke('plugins:views', { surface }),
+  subscribe(id, callback) {
+    const listener = (_event, message) => { if (message.id === id) callback(message.value); };
+    ipcRenderer.on('plugins:backend', listener);
+    return () => ipcRenderer.removeListener('plugins:backend', listener);
+  },
+  subscribeData: (id, query) => ipcRenderer.invoke('plugins:subscribe', id, query),
+  unsubscribeData: subscription => ipcRenderer.invoke('plugins:unsubscribe', subscription),
+  onData(callback) {
+    const listener = (_event, message) => callback(message);
+    ipcRenderer.on('plugins:data', listener);
+    return () => ipcRenderer.removeListener('plugins:data', listener);
+  }
 });

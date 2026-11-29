@@ -84,6 +84,8 @@ function normalizeManagedAccounts(value, options = {}) {
       id,
       accountKey: trimmed(entry?.accountKey) || identity,
       accountEmail,
+      // Google profile name. Older logins stored it in `accountLabel`.
+      accountName: trimmed(entry?.accountName),
       accountLabel: trimmed(entry?.accountLabel),
       enabled: entry?.enabled !== false,
       addedAt: trimmed(entry?.addedAt),
@@ -132,6 +134,8 @@ function candidateOAuthArtifacts(options = {}) {
   const roots = options.applicationRoots || [
     '/Applications/Antigravity.app',
     path.join(home, 'Applications', 'Antigravity.app'),
+    '/Applications/Antigravity IDE.app',
+    path.join(home, 'Applications', 'Antigravity IDE.app'),
     '/Applications/Gemini.app',
     path.join(home, 'Applications', 'Gemini.app')
   ];

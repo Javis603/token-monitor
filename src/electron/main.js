@@ -4,18 +4,26 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, screen, session, shell, systemPreferences } = require('electron');
+const { contentSecurityPolicyForRequest } = require('./contentSecurityPolicy');
+const { initializeHubProfiles, hubProfilesForRenderer, prepareHubProfilePatch } = require('./hubProfiles');
+const { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, webContents } = require('electron');
+// The renderer's 8 MiB semi-space keeps the long-lived widget lean.
+const RENDERER_JS_FLAGS = '--max-semi-space-size=8 --expose-gc';
+const existingJsFlags = app.commandLine.getSwitchValue('js-flags').trim();
+app.commandLine.appendSwitch('js-flags', existingJsFlags ? `${existingJsFlags} ${RENDERER_JS_FLAGS}` : RENDERER_JS_FLAGS);
+
+// All of the app's pages are the same local bundle, and every window Chromium
+// gives its own renderer costs a process baseline plus a compositor for what is
+// often a small card. Process-per-site shares one renderer across them; heavy
+// work already runs in the usage worker, so the shared main thread carries UI
+// only. A renderer crash now takes every window down instead of one surface.
+app.commandLine.appendSwitch('process-per-site');
+
+const { createRetainedWindow, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
+const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, pidFilePath, readJson, sharedDataDir } = require('../shared/config');
-const {
-  CredentialStore,
-  credentialSettingsForRenderer,
-  hasCredentialSettings,
-  persistSettingsAndCredentials,
-  readRegularFileNoFollow,
-  stripCredentialSettings,
-  writePrivateJsonAtomic
-} = require('../shared/credentialStore');
+const { CredentialStore, credentialSettingsForRenderer, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
@@ -24,12 +32,14 @@ const { createDefaultTrayLayout, normalizeTrayLayout } = require('../shared/tray
 const fontSettingsApi = require('../shared/fontSettings');
 const motionPreferenceApi = require('./motionPreference');
 const tokenNumberAnimationApi = require('./tokenNumberAnimation');
+const { createRepositoryStars } = require('./repositoryStars');
 const { clearBackgroundImage, getBackgroundImage, importBackgroundImage } = require('./backgroundImage');
 const { createClientSourceIpcHandlers } = require('./clientSourceIpc');
+const { detectWslClientsAsync } = require('../shared/wslUsage');
 const { createClaudeWebFetch } = require('./providers/claude/webFetch');
 const { createMimoExchangeFetch } = require('./providers/mimo/exchangeFetch');
-const { runAntigravityOAuthLogin } = require('./providers/antigravity/oauthLogin');
-const antigravityOAuth = require('../shared/providers/antigravity/oauth');
+
+
 const workbuddyOAuth = require('../shared/providers/workbuddy/oauth');
 const { createWorkbuddyManagedAccounts } = require('./providers/workbuddy/managedAccounts');
 const {
@@ -37,11 +47,29 @@ const {
   isSupportedWorkbuddyLocalAppPlatform
 } = require('./providers/workbuddy/localAuth');
 const { createElectronLimitsFetch } = require('./limits/fetch');
+const { createLimitsHistoryStore } = require('./limits/historyStore');
+const { historyRowKey } = require('./limits/historyIdentity');
+const { createLimitsHistoryController } = require('./limits/historyController');
+const { LIMIT_PROVIDER_CATALOG: historyProviderCatalog } = require('../shared/limits/providers');
+const { isLimitWindowHidden: historyWindowHidden } = require('../shared/limits/usageItems');
+const { maskEmailAddress: historyMaskEmail } = require('./renderer/accountIdentity');
+const { vendorColors: historyVendorColors } = require('../shared/vendorPresentation');
+const {
+  createDesktopHubFetch,
+  createSessionProxyApplier,
+  createProxyReadyFetch,
+  networkProxySource,
+  normalizeNoProxy,
+  noProxyError,
+  normalizeProxyUrl,
+  outboundRouteForSettings,
+  proxyUrlError,
+  sessionProxyConfig
+} = require('./networkProxy');
 const {
   expandedBoundsForCollapse,
   normalWindowBounds,
   persistWindowState,
-  rebuildWindowBounds,
   restoreWindowMaximized,
   restoreWindowMaximizedForReveal,
   setWindowMaximizable,
@@ -54,7 +82,7 @@ const {
 // a closed parent pipe turns the next log call into an unhandled 'error'
 // event and Electron pops a "JavaScript error in the main process" dialog.
 installSafeStdout();
-const electronClaudeWebFetch = createClaudeWebFetch(net);
+const electronClaudeWebFetch = createProxyReadyFetch(createClaudeWebFetch(net), () => sessionProxy.ensureReady());
 const electronWorkbuddyLocalAuth = createWorkbuddyLocalAuth({
   fetch: electronLimitsFetch()
 });
@@ -66,23 +94,48 @@ const electronWorkbuddyLocalAuth = createWorkbuddyLocalAuth({
 // exchange on the mimoExchangeFetch below, which keeps undici for the per-hop
 // request it needs but still asks Chromium which proxy to use.
 function electronLimitsFetch() {
-  return createElectronLimitsFetch({ net, env: process.env });
+  return createElectronLimitsFetch({
+    net: { fetch: createProxyReadyFetch(net.fetch.bind(net), () => sessionProxy.ensureReady()) },
+    getRoute: networkProxyRoute
+  });
 }
+
+// Read per request: the app proxy setting can change after a caller captured
+// its fetch, and `settings` is still null while this module loads.
+function networkProxyRoute() {
+  return outboundRouteForSettings(settings || {}, process.env);
+}
+
+// The Chromium half of the app proxy setting, so net.fetch/net.request callers
+// and MiMo's resolveProxy route the same way as the Node-side transport.
+// Untouched until a proxy is configured, so an install without one keeps
+// Electron's own default; clearing it restores that default.
+const sessionProxy = createSessionProxyApplier({
+  getSession: () => session.defaultSession,
+  getConfig: () => sessionProxyConfig(settings || {}),
+  log: (message) => console.log(message)
+});
+const fetchFromHub = createDesktopHubFetch(electronLimitsFetch());
 
 // Lazy because `session.defaultSession` only exists once the app is ready, and
 // process-wide because the transport caches one proxy agent per proxy URL.
 let mimoExchangeFetch = null;
 function ensureMimoExchangeFetch() {
-  if (!mimoExchangeFetch) mimoExchangeFetch = createMimoExchangeFetch({ session: session.defaultSession });
+  if (!mimoExchangeFetch) mimoExchangeFetch = createMimoExchangeFetch({
+    session: { resolveProxy: createProxyReadyFetch((url) => session.defaultSession.resolveProxy(url), () => sessionProxy.ensureReady()) },
+    getRoute: networkProxyRoute
+  });
   return mimoExchangeFetch;
 }
 
+// Muse's web action also needs Node headers and manual redirects. Reuse the
+// exchange transport so its requests inherit the same app/env/system proxy route.
 // Settings-side provider probes take the same transport as the collector's.
 // Most of them are what an account save is gated on, so leaving one on the
 // global fetch refuses to save an account on exactly the machines this
 // transport exists for.
 function electronProviderDeps(deps = {}) {
-  return { ...deps, fetch: electronLimitsFetch(), mimoExchangeFetch: ensureMimoExchangeFetch() };
+  return { ...deps, fetch: electronLimitsFetch(), mimoExchangeFetch: ensureMimoExchangeFetch(), museWebFetch: ensureMimoExchangeFetch() };
 }
 const {
   DEFAULT_CLIENTS,
@@ -103,7 +156,7 @@ const {
   antigravitySyncLockPath,
   repairAntigravitySyncLock
 } = require('../shared/providers/antigravity/selfSync');
-const { deviceRecordFromAnchor } = require('../shared/anchorSeed');
+const { deviceRecordFromAnchor, seedWithColdPreview } = require('../shared/anchorSeed');
 const { sendWhenRendererReady } = require('./deferredWindowSend');
 const { actionWindowForEvent, activateWindowAction, handoffWindow, showWindow } = require('./windowLifecycle');
 const { applyInitialLimitProviderSeed } = require('./initialLimitProviderSeed');
@@ -127,49 +180,43 @@ const {
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
 const { createHub } = require('../hub/server');
+const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
+const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
+const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
+const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
 const { probeHubBuild } = require('./hubBuildStatus');
-const {
-  normalizeLimitsRefreshMode,
-  normalizeLimitsRefreshMs,
-  parseBoolean,
-  parseLimitProviders,
-  runCodexLogin
-} = require('../shared/limits/collector');
+const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = require('../shared/limits/collector');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
-const { limitProviderUrlAllowed } = require('../shared/limits/accounts');
+const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
 const { normalizeLimitProviderHiddenItems } = require('../shared/limits/usageItems');
-const {
-  accountFieldProjection,
-  accountStatusProjection,
-  finalAccountSettings,
-  initialAccountSettings,
-  limitAccountFormsForRenderer,
-  normalizeAccountField,
-  normalizeAccountPatch,
-  redactOpenRouterProfilesForRenderer,
-  redactThirdPartyProfilesForRenderer,
-  rendererOmittedAccountKeys
-} = require('./limits/accountSettings');
+const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, initialAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
+const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
+function ordinarySlotPersistence(provider) {
+  return createOwnerSlotPersistence(provider, () => settings, () => accountSlotService, id => {
+    const store = ensureCredentialStore();
+    if (provider === 'claude') return store.readClaudeWebCredential(id);
+    if (provider === 'antigravity') return store.readAntigravityCredential(id);
+    if (provider === 'workbuddy') return store.readWorkbuddyCredential(id);
+    return null;
+  });
+}
+const { migrateAccountSlots } = require('./limits/accountSlotMigration');
+const { createAccountSlotService, invalidateAccountSlotChange } = require('./limits/accountSlotService');
+const { LIMIT_PROVIDER_REGISTRY } = require('../shared/limits/registry');
+const { isProviderStale } = require('../shared/limits/core');
+const ACCOUNT_SLOT_PROVIDER_IDS = new Set(LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).map(entry => entry.id));
+const { normalizeAccountPresentation } = require('./limits/accountPresentation');
+const { applyAccountOrder } = require('./renderer/limits/accountSlotsPanel');
+let accountSlotService;
 const { createCredentialCommands } = require('./limits/credentialCommands');
+const { createCopilotAccounts } = require('./providers/copilot/accounts');
+const { createMinimaxApiKeys } = require('./providers/minimax/apiKeys');
+const { createClaudeManagedAccounts, claudeAccountChangeScope } = require('./providers/claude/managedAccounts');
 const { copilotLoginErrorMessage, isAllowedVerificationUrl, runCopilotDeviceFlowLogin } = require('../shared/providers/copilot/deviceFlow');
-const {
-  codexAuthIdentity,
-  codexAccountKey,
-  codexManagedAccountIdentityKey,
-  codexManagedAccountMatchesIdentity,
-  hashAccountKey,
-  preserveCodexManagedHydrationCollisions,
-  upgradeCodexManagedAccountIdentity
-} = require('../shared/providers/codex/auth');
-const { codexLoginUrlFromOutput, isAllowedCodexLoginUrl } = require('../shared/providers/codex/login');
-const { listCodexWorkspaces, normalizeWorkspaceId } = require('../shared/providers/codex/workspaces');
-const {
-  codexAuthMaterialForWorkspace,
-  codexAccountMatchesIdentity,
-  liveCodexAuthPath,
-  readCodexAuthMaterial,
-  writeCodexAuthFile
-} = require('../shared/providers/codex/systemSwitch');
+
+const { isAllowedCodexLoginUrl } = require('../shared/providers/codex/login');
+
+
 const {
   normalizeClientDisplayOrder,
   normalizeHiddenClients,
@@ -184,10 +231,12 @@ const {
 } = require('./renderer/viewDisplayPreferences');
 const {
   defaultHomeModulePreferences,
+  migrateHomeLimitDisplayMode,
   normalizeHiddenHomeModules,
   normalizeHomeLimitDisplayMode,
   normalizeHomeModuleCounts,
-  normalizeHomeModuleOrder
+  normalizeHomeModuleOrder,
+  normalizeHomeSessionDisplayMode
 } = require('./renderer/homeModulePreferences');
 const {
   APP_UPDATE_STARTUP_DELAY_MS,
@@ -207,17 +256,13 @@ const {
   shouldSkipAppUpdateCheck,
   updateInstallQuitPolicy
 } = require('../shared/appUpdater');
-const cursorAuth = require('../shared/providers/cursor/auth');
-const cursorProbe = require('../shared/providers/cursor/probe');
+
+
 const { stepfunToken } = require('../shared/providers/stepfun/limits');
-const opencodeWeb = require('../shared/providers/opencode/web');
-const opencodeGoApi = require('../shared/providers/opencode/goApi');
-const opencodeProfiles = require('../shared/providers/opencode/profiles');
 
 // The collector reaches the usage API behind a probe deadline; these settings
 // paths call it directly, so they need their own bound or a hung request leaves
 // the account panel spinning and "Save account" pending forever.
-const OPENCODE_API_PROBE_TIMEOUT_MS = 15_000;
 
 // The auto-detected key has an account of its own for exactly as long as no
 // stored account claims it. Ownership is the shared predicate the collector
@@ -228,32 +273,9 @@ const OPENCODE_API_PROBE_TIMEOUT_MS = 15_000;
 // row or retire it: removing the credential that claimed the key left the card
 // without the account that took it over, and naming it left the old synthetic
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
-function refreshOpencodeAmbientOwnership(wasActive) {
-  if (opencodeAmbientKeyActive(settings.opencodeProfiles || {}) === wasActive) return;
-  void queueLimitInvalidation({ provider: 'opencode' }, 'ambient-ownership', { clear: true });
-}
 
-function opencodeAmbientKeyActive(profiles) {
-  const ambientKey = opencodeGoApi.readGoApiKey(process.env);
-  if (!ambientKey) return false;
-  const ambientIdentity = opencodeGoApi.goApiIdentity(ambientKey);
-  return !opencodeProfiles.ambientKeyClaimed(profiles, ambientKey, ambientIdentity);
-}
-
-async function probeOpenCodeApiKey(apiKey) {
-  try {
-    return await opencodeGoApi.fetchGoApi(apiKey, {
-      fetch: electronLimitsFetch(),
-      signal: AbortSignal.timeout(OPENCODE_API_PROBE_TIMEOUT_MS)
-    });
-  } catch (_) {
-    return { status: 'unavailable', windows: [] };
-  }
-}
-const openrouterLimits = require('../shared/providers/openrouter/limits');
-const thirdPartyLimits = require('../shared/providers/thirdparty/limits');
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
-const { normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
+const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { normalizeCompactTokenUnits } = require('../shared/compactTokens');
 const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
 const {
@@ -269,28 +291,24 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, normalizePeriod } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
   HUB_STREAM_HEADER,
   HUB_STREAM_VERSION,
-  applyFreshnessEvent
+  createStatsStreamReceiver
 } = require('../shared/hubProtocol');
-const { postSyncPayload, syncPayload } = require('../shared/syncPayload');
+const { createSyncPayloadUploader, syncPayload } = require('../shared/syncPayload');
+const postSyncPayload = createSyncPayloadUploader();
 const { mergedLocalAllTimeSessions } = require('../shared/localSessions');
-const {
-  MIMO_PLATFORM_CONSOLE_URL,
-  createMimoManagedAccount,
-  fetchMimoLimits,
-  normalizeMimoCookieHeader,
-  withDetectedMimoAccount
-} = require('../shared/providers/mimo/limits');
-const { createMimoAccountMetadataReader } = require('./providers/mimo/accountMetadata');
+const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCount');
+const { MIMO_PLATFORM_CONSOLE_URL } = require('../shared/providers/mimo/limits');
+
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
-const { readSessionDetailForPlatform } = require('../shared/sessionDetailResolver');
+const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
 const {
   commitMacWidgetSnapshot,
@@ -311,6 +329,7 @@ const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
 const linuxAutostart = require('./linuxAutostart');
+const { canPositionWindow, suppressLinuxSystemContextMenu } = require('./linuxDisplayServer');
 const { codexAccountIdForProvider, localLiveCodexProvider } = require('./renderer/accountIdentity');
 const {
   buildTrayIcon,
@@ -343,6 +362,7 @@ const { createCodexResetForecastClient } = require('./providers/codex/resetForec
 const { createUpdateInstallQuitGuard, observeUpdateInstallHandoff } = require('./updateInstallQuit');
 const { classifyStreamFailure } = require('./syncConnection');
 const {
+  attachLocalNativeRanges,
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
@@ -357,12 +377,15 @@ const {
   createStatsPublicationBatcher,
   rendererStats
 } = require('./statsPublisher');
+const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
+const { buildStatsDelta, fingerprintStats } = require('../shared/statsDelta');
 const { withoutSessionTitleStats, withoutSessionTitles } = require('./sessionTitleDisplay');
 const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
 const { createLatestWinsReconciler } = require('./latestWinsReconciler');
 const { createIcloudSyncStore } = require('./icloudSync');
 const { createIcloudSyncRuntime } = require('./icloudSyncRuntime');
+
 const {
   classifySettingsChange,
   diagnosticConfigurationFromSettings,
@@ -381,6 +404,7 @@ const {
 const {
   canRefreshUsageRuntime,
   drainPendingUsageClientRefreshes: drainPendingUsageClientRefreshQueue,
+  limitRefreshOutcome,
   runLimitInvalidation,
   runManualDeviceRefresh,
   settingsLimitInvalidationPlan
@@ -388,6 +412,7 @@ const {
 const {
   describeWindowBehavior,
   floatingAlwaysOnTopLevel,
+  normalizeWindowBehavior,
   normalizeWindowBehaviorSettings,
   windowBehaviorSelection
 } = require('./windowBehavior');
@@ -430,12 +455,24 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
-  normalizeEdgeDockSize
+  normalizeEdgeDockSize,
+  normalizeEdgeDockTriggerRange,
+  normalizeEdgeDockBubbleSize
 } = require('./edgeDock/geometry');
 const { buildEdgeDockCells } = require('./renderer/edgeDock/presentation');
+const edgeDockPresentationApi = require('./renderer/edgeDock/presentation');
+const { createPluginRuntime, registerPluginScheme, normalizePluginAuthorSkin } = require('./plugins/runtime');
+const { prepareSkinSettings } = require('./plugins/skinSettings');
+const { normalizePluginStates } = require('./plugins/manager');
+const pluginPlacements = require('../shared/plugins/placements');
+// Created after 'ready' by startPluginRuntime(); null in safe paths and tests.
+let pluginRuntime = null;
+const { createWindowVisibilityActions } = require('./plugins/windowVisibility');
+const pluginWindowActions = createWindowVisibilityActions(syncPluginWindowVisibility);
 const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS, normalizeEdgeDockItems } = require('./renderer/edgeDock/items');
 const fixedPeriodRangesApi = require('./renderer/fixedPeriodRanges');
 const { normalizeBackgroundImageOpacity } = require('./renderer/glassRendering');
@@ -446,15 +483,15 @@ const { NOTCH_BLUR_ALPHA, NOTCH_BLUR_RADIUS, NOTCH_BLUR_STRENGTH, notchBlurMask 
 const { applyProgressiveBlur } = require('./notch/macProgressiveBlur');
 const { monitorMacScrollGesture } = require('./notch/macScrollGesture');
 const { applyVibrancyMask } = require('./edgeDock/macVibrancyMask');
+const { maskCardMaterial } = require('./cardCanvas');
 const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
 const { preventAppActivation, setMoveToActiveSpace } = require('./macosSpaceBehavior');
 const {
-  WINDOWS_BACKDROP_ACCENT,
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
 } = require('./windowsBackdropMode');
-const { applyWindowsAccentBlur } = require('./windowsBackdrop');
+const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
@@ -495,20 +532,10 @@ function appWindowIcon() {
 
 const DEFAULT_WINDOW = { width: 340, height: 650 };
 const WINDOW_LIMITS = { minWidth: 240, minHeight: 140, maxWidth: 1200, maxHeight: 1400 };
+const DEFAULT_DASHBOARD_WINDOW = { width: 1180, height: 760 };
+const DASHBOARD_WINDOW_LIMITS = { minWidth: 720, minHeight: 520 };
 const ZOOM_LIMITS = { min: 0.7, max: 1.6, step: 0.1 };
-const CSP_HEADER = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data: blob:",
-  "font-src 'self'",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'"
-].join('; ');
-const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
+const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
 const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map((option) => option.value));
 const COLLECTION_MODE_VALUES = new Set(['live', 'smart', 'interval']);
@@ -528,6 +555,8 @@ const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'tre
 
 let mainWindow = null;
 let dashboardWindow = null;
+let dashboardWindowReady = false;
+let pendingDashboardWindowBounds = null;
 let settingsPath = null;
 let settings = null;
 let initialLimitProvidersPending = false;
@@ -536,13 +565,21 @@ let initialLimitProvidersPending = false;
 // settings are written through saveSettings() after the window exists, so the flag
 // carries the decision from the read to that first save.
 let seededClientSplitsPending = false;
+// Set by readSettings() when the one-time reset of the Home limits layout to
+// `default` changed a saved value; saved at the same point as a client split.
+let homeLimitDisplayModePending = false;
 let persistedSettingsSnapshot = null;
 let credentialStore = null;
+let openrouterSlotsMigrated = false;
+let copilotSlotsMigrated = false;
 let credentialStorageErrorShown = false;
-let antigravityOAuthLoginController = null;
+
 const sessionUsageArchiveStore = createSessionUsageArchiveStore({ cursorUsageEvents: createCursorUsageEventIndex() });
 let rendererViewState = normalizeInitialRendererViewState();
-const serviceStatusClient = createServiceStatusClient();
+// Cursor's status page now redirects to status.x.ai, which is unreachable from
+// mainland China without a proxy — on the global fetch that card would read
+// "Unable to check status" on exactly the networks this transport exists for.
+const serviceStatusClient = createServiceStatusClient({ fetchImpl: electronLimitsFetch() });
 const codexResetForecastClient = createCodexResetForecastClient({
   fetchImpl: electronLimitsFetch()
 });
@@ -552,13 +589,12 @@ const recoverMacWidgetLaunchServicesRegistration = createMacWidgetLaunchServices
 
 app.setName(APP_NAME);
 if (process.platform === 'win32') app.setAppUserModelId('com.javis.tokenmonitor');
-
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
 
 const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'week', 'last7', 'last30']);
+const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
 
 function normalizePeriodMonthMode(value) {
   return PERIOD_MONTH_MODES.has(value) ? value : 'month';
@@ -580,6 +616,8 @@ function defaultSettings() {
   return {
     hubMode: envHubUrl ? 'client' : 'local',
     hubUrl: envHubUrl,
+    hubProfiles: [],
+    activeHubProfileId: '',
     hubHostPort: Math.max(1, Math.min(65535, Number(process.env.TOKEN_MONITOR_PORT) || HUB_DEFAULT_PORT)),
     // Default to TOKEN_MONITOR_SECRET so agents that already trust this env
     // value (matching what the CLI hub uses) can connect to the widget's
@@ -606,14 +644,29 @@ function defaultSettings() {
     showLiveDot: true,
     showToolIcons: true,
     titleIconOnly: true,
+    settingsInTitlebar: false,
     showCompactTotalTokens: false,
+    detailTokensUseCompactUnits: false,
     showLiveTokenRate: false,
     liveTokenRateScope: 'all',
     compactTokenUnits: 'western',
     tokenRateMode: 'speed',
     heatmapMetric: 'cost',
+    dashboardHeatmapMetric: null,
+    dashboardStageView: 'flow',
+    dashboardBackdrop: 'inherit',
+    dashboardWindowBehavior: 'normal',
+    dashboardWindowBounds: null,
+    dashboardFlowMode: 'sync',
+    dashboardFollowPeriodTabs: false,
+    dashboardVisiblePeriods: [],
+    dashboardShowVelocity: true,
+    dashboardShowQuotas: true,
+    dashboardHighlightLowLimits: true,
+    dashboardQuotaProviderOrder: '',
     modelRankingMetric: 'tokens',
     homeActiveDaysWindow: 'all',
+    showExactHomeTrendTokens: false,
     // How a live session's context gauge reads. That direction is a choice the
     // gauge cannot make on its own, so it is stated here rather than assumed:
     // `used` is what the Sessions view and this app's own readouts show, while
@@ -621,6 +674,7 @@ function defaultSettings() {
     sessionContextMetric: 'used',
     sessionTitlesEnabled: true,
     periodMonthMode: 'month',
+    periodTabOrder: [],
     themeColors: {},
     vendorColors: {},
     textSize: 'standard',
@@ -655,18 +709,33 @@ function defaultSettings() {
     edgeDockRunningIndicatorEnabled: true,
     edgeDockMode: 'autoHide',
     edgeDockHaptic: true,
+    edgeDockTriggerRange: 'rail',
     edgeDockWarnColors: false,
     edgeDockMacBackdrop: 'inherit',
     edgeDockWindowsBackdrop: 'inherit',
     edgeDockSize: 'medium',
+    edgeDockBubbleSize: 'inherit',
+    edgeDockBubbleCustomScale: 1,
     edgeDockCustomScale: 1,
     edgeDockSide: 'right',
+    edgeDockFloatingX: null,
     edgeDockOffset: null,
     edgeDockDisplayId: null,
     edgeDockItems: null,
+    pluginsEnabled: true,
+    pluginStates: {},
+    pluginInitialSetup: {},
+    pluginAuthorSkin: null,
+    notchPluginPages: [],
+    notchPageOrder: [],
+    notchBuiltinPages: [...pluginPlacements.NOTCH_BUILTIN_PAGES],
+    pluginMainPages: [],
+    pluginContentSelections: {},
+    pluginContentOrder: {},
     lastViewState: { period: 'today', breakdown: 'home' },
     discordRpcEnabled: false,
     deviceId: process.env.TOKEN_MONITOR_DEVICE_ID || defaultDeviceId(),
+    deviceIconOverrides: {},
     icloudWriterId: '',
     lastPostedDeviceId: '',
     clients: clientsCsvForSetting(process.env.TOKEN_MONITOR_CLIENTS),
@@ -674,6 +743,7 @@ function defaultSettings() {
     codexDotsVisible: true,
     customScanPaths: {},
     clientDisplayOrder: '',
+    separateQoderClients: false,
     hiddenClients: '',
     pinnedClients: '',
     viewDisplayOrder: '',
@@ -682,14 +752,17 @@ function defaultSettings() {
     hiddenHomeModules: defaultHomeModulePreferences().hiddenHomeModules,
     homeModuleCounts: normalizeHomeModuleCounts(),
     showHomeLimitBars: false,
-    homeLimitDisplayMode: 'text',
+    homeVendorColors: false,
+    homeLimitDisplayMode: 'default',
+    homeLimitDisplayModeDefaulted: true,
+    homeSessionDisplayMode: 'compact',
     showHomeLimitProviderNames: false,
     projectsEnabled: parseBoolean(process.env.TOKEN_MONITOR_PROJECTS_ENABLED, true),
     projectBreakdownMode: 'tool',
     historyEnabled: true,
     historyIntervalMs: normalizeHistoryIntervalMs(process.env.TOKEN_MONITOR_HISTORY_INTERVAL_MS),
     sessionUsageArchiveEnabled: parseBoolean(process.env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED, true),
-    wslScanEnabled: parseBoolean(process.env.TOKEN_MONITOR_WSL_SCAN, true),
+    wslScanEnabled: parseBoolean(process.env.TOKEN_MONITOR_WSL_SCAN, false),
     exportAutoEnabled: false,
     exportDir: '',
     exportIntervalMs: 60 * 1000,
@@ -706,6 +779,7 @@ function defaultSettings() {
     modelAliases: {},
     modelAliasGrouping: 'off',
     limitsEnabled: parseBoolean(process.env.TOKEN_MONITOR_LIMITS_ENABLED, true),
+    limitAccountPresentation: {},
     limitProviders: parseLimitProviders(process.env.TOKEN_MONITOR_LIMIT_PROVIDERS).join(','),
     limitProviderOrder: defaultLimitProviderOrder(),
     homeLimitProviderOrder: '',
@@ -719,7 +793,10 @@ function defaultSettings() {
     cursorManualAccountIds: [],
     showLimitSource: parseBoolean(process.env.TOKEN_MONITOR_SHOW_LIMIT_SOURCE, false),
     maskLimitAccountEmails: false,
+    limitsHistoryOpenMode: 'hover',
     claudePrepaidBalanceEnabled: parseBoolean(process.env.TOKEN_MONITOR_CLAUDE_PREPAID_BALANCE, true),
+    claudeCliFallbackEnabled: true,
+    antigravityLocalLimitsEnabled: true,
     // The key OpenCode stores for itself needs no setup, so tracking it is the
     // default. This turns that off for a machine that is signed in to an account
     // the user does not want reported.
@@ -755,6 +832,8 @@ function defaultSettings() {
     currencyRates: {},
     startAtLogin: false,
     automaticAppUpdates: false,
+    proxyUrl: '',
+    noProxy: '',
     language: 'auto',
     ...initialAccountSettings(process.env),
     appUpdate: {
@@ -762,6 +841,48 @@ function defaultSettings() {
       lastKnownLatest: null,
       dismissedVersion: null
     }
+  };
+}
+
+function normalizeDashboardStageView(value) {
+  return value === '2d' || value === '3d' ? value : 'flow';
+}
+
+function normalizeDashboardFlowMode(value) {
+  return value === 'stagger' ? 'stagger' : 'sync';
+}
+
+function normalizeDashboardPeriods(value) {
+  return Array.isArray(value)
+    ? fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.filter(period => value.includes(period))
+    : [];
+}
+
+function resettableSettingsDefaults() {
+  const defaults = defaultSettings();
+  const keys = [
+    'language', 'startAtLogin', 'automaticAppUpdates', 'discordRpcEnabled',
+    'periodMonthMode', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
+    'homeModuleCounts', 'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount',
+    'homeVendorColors', 'homeSessionDisplayMode',
+    'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
+    'windowBehavior', 'keepAboveTaskbar', 'floatingBubbleTrigger', 'floatingBubbleContent',
+    'hideAppIcon', 'trayContent', 'showTrayProviderBadge',
+    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
+    'edgeDockBubbleSize', 'edgeDockBubbleCustomScale', 'edgeDockMacBackdrop', 'edgeDockWindowsBackdrop',
+    'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHaptic',
+    'notchHoverAction', 'notchShape', 'notchSize', 'notchCustomScale',
+    'notchStyle', 'notchProgressiveBlur', 'notchSummaryEnabled', 'notchSummaryMode',
+    'notchHideSummaryInFullScreen', 'notchRunningIndicatorEnabled', 'notchWarnColors', 'notchHaptic', 'notchSwipeGestures',
+    'systemGlass', 'windowsBackdrop', 'macBackdrop', 'textSize', 'reduceMotion', 'tokenNumberAnimation',
+    'showCompactTotalTokens', 'detailTokensUseCompactUnits', 'compactTokenUnits', 'showLiveTokenRate', 'liveTokenRateScope',
+    'settingsInTitlebar', 'showLiveDot', 'showToolIcons', 'titleIconOnly',
+    'collectionMode', 'exportIntervalMs',
+    'showLimitSource', 'showLimitUsed', 'workbuddyQuotaTotalEnabled', 'syncUploadIntervalMs'
+  ];
+  return {
+    ...Object.fromEntries(keys.map(key => [key, defaults[key]])),
+    limitsRefresh: defaults.limitsRefreshMode === 'adaptive' ? 'adaptive' : String(defaults.limitsRefreshMs)
   };
 }
 
@@ -836,29 +957,39 @@ function syncUploadIntervalMs() {
   return normalizeSyncUploadIntervalMs(settings?.syncUploadIntervalMs);
 }
 
-function electronUsageConfig(errorPrefix) {
+// The collector composes the native Week range for this calendar week. The
+// renderer resolves the same locale and checks the range it receives.
+function collectorCalendarLocale() {
+  const preferred = typeof app.getPreferredSystemLanguages === 'function' ? app.getPreferredSystemLanguages() : [app.getLocale()];
+  return resolveRegionalLocale([...preferred, settings?.locale]);
+}
+
+function collectorWeekStartsOn() {
+  return fixedPeriodRangesApi.weekStartsOn(collectorCalendarLocale());
+}
+
+function electronUsageConfig(errorPrefix, { synced = false } = {}) {
   return usageConfigFromSettings(settings, {
+    nativeRangesEnabled: true,
+    dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
     commandTimeoutMs: 120 * 1000,
     defaultDeviceId: defaultDeviceId(),
     intervalMs: collectorIntervalMs(),
     historyIntervalMs: normalizeHistoryIntervalMs(settings.historyIntervalMs),
-    reasonixNativeSessionsEnabled: true,
     watchEnabled: collectorWatchEnabled(),
     // No watchUsePolling on purpose. The widget states no preference so the
     // shared default in resolveWatchUsePolling() governs and the widget cannot
     // drift from the headless agent, which has never passed one. That default
-    // is native events on every platform: chokidar 4 dropped the bundled
-    // fsevents backend, so every platform now watches through the same
-    // per-directory fs.watch path, and the earlier attempt that observed missed
-    // events ran on the chokidar 3 backend that no longer exists. Where the
-    // kernel cannot supply watch descriptors the collector degrades to polling
-    // by itself; TOKEN_MONITOR_WATCH_POLLING overrides in both directions.
+    // is native events on every platform. Where the kernel cannot supply watch
+    // descriptors the collector degrades to polling by itself;
+    // TOKEN_MONITOR_WATCH_POLLING overrides in both directions.
     watchTriggersCollection: collectorWatchTriggersCollection(),
     intervalRequiresActivity: collectorIntervalRequiresActivity(),
     watchDebounceMs: 1500,
     dailyHistoryArchiveWriteEnabled: () => !isExternalAgentActive(),
+    weekStartsOn: synced ? SYNC_WEEK_STARTS_ON : collectorWeekStartsOn(),
     onError: (error, reason) => console.log(`[${errorPrefix}] ${reason}: ${error.message}`),
     logger: (message) => console.log(`[${errorPrefix}] ${message}`)
   });
@@ -871,6 +1002,8 @@ function electronLimitsConfig() {
   const workbuddyDesktopSessionEnabled = workbuddyEnabled && workbuddyDesktopSessionSupported;
   return limitsConfigFromSettings(settings, {
     env: process.env,
+    openrouterSlotsMigrated,
+    copilotSlotsMigrated,
     workbuddyDesktopSessionOnly: true,
     workbuddyDesktopSessionSupported,
     workbuddyDesktopSessionEnabled,
@@ -900,21 +1033,161 @@ function defaultLimitProviderOrder() {
   return parseLimitProviders().join(',');
 }
 
-function persistClaudeWebCookieRenewal({ previousCookie, cookie } = {}) {
-  if (!settings?.claudeWebCookie) return false;
-  let expected;
-  let renewed;
-  try {
-    expected = normalizeAccountField('claudeWebCookie', previousCookie);
-    renewed = normalizeAccountField('claudeWebCookie', cookie);
-  } catch (_) {
-    return false;
+const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+let antigravityAccountsOwner;
+function antigravityAccountService() {
+  return antigravityAccountsOwner ||= createAntigravityAccountService({
+    slotPersistence: ordinarySlotPersistence('antigravity'),
+    getAntigravityManagedAccounts: () => settings?.antigravityManagedAccounts,
+    getCredentialStore: ensureCredentialStore,
+    electronLimitsFetch,
+    openExternal: url => shell.openExternal(url),
+    setAntigravityManagedAccounts: value => { settings.antigravityManagedAccounts = value; },
+    saveSettings,
+    pushSettingsToRenderer,
+    sendAntigravityAccountsPush,
+    queueLimitInvalidation,
+  });
+}
+function normalizeAntigravityManagedAccounts(...args) { return antigravityAccountService().normalizeAntigravityManagedAccounts(...args); }
+function antigravityAccountsForRenderer(...args) { return antigravityAccountService().antigravityAccountsForRenderer(...args); }
+
+function antigravityManagedAccountsForCollector(...args) { return antigravityAccountService().antigravityManagedAccountsForCollector(...args); }
+function persistAntigravityCredentialsRenewal(...args) { return antigravityAccountService().persistAntigravityCredentialsRenewal(...args); }
+function addAntigravityManagedAccount(...args) { return antigravityAccountService().addAntigravityManagedAccount(...args); }
+function cancelAntigravityManagedAccountLogin(...args) { return antigravityAccountService().cancelAntigravityManagedAccountLogin(...args); }
+function removeAntigravityManagedAccount(...args) { return antigravityAccountService().removeAntigravityManagedAccount(...args); }
+function setAntigravityManagedAccountEnabled(...args) { return antigravityAccountService().setAntigravityManagedAccountEnabled(...args); }
+
+const { createMimoAccountService } = require('./providers/mimo/accountService');
+let mimoAccountsOwner;
+function mimoAccountService() {
+  return mimoAccountsOwner ||= createMimoAccountService({
+    getMimoManagedAccounts: () => settings?.mimoManagedAccounts,
+    getUserDataPath: () => app.getPath('userData'),
+    getCredentialStore: ensureCredentialStore,
+    credentialProbeDeps,
+    setMimoManagedAccounts: value => { settings.mimoManagedAccounts = value; },
+    saveSettings,
+    pushSettingsToRenderer,
+    sendMimoAccountsPush,
+    queueLimitInvalidation,
+  });
+}
+function normalizeMimoManagedAccounts(...args) { return mimoAccountService().normalizeMimoManagedAccounts(...args); }
+
+function mimoAccountsForRenderer(...args) { return mimoAccountService().mimoAccountsForRenderer(...args); }
+function mimoManagedAccountsForCollector(...args) { return mimoAccountService().mimoManagedAccountsForCollector(...args); }
+
+function addMimoManagedAccount(...args) { return mimoAccountService().addMimoManagedAccount(...args); }
+function removeMimoManagedAccount(...args) { return mimoAccountService().removeMimoManagedAccount(...args); }
+function setMimoManagedAccountEnabled(...args) { return mimoAccountService().setMimoManagedAccountEnabled(...args); }
+function migrateLegacyMimoCredentialFiles(...args) { return mimoAccountService().migrateLegacyMimoCredentialFiles(...args); }
+
+const { createCodexAccountService } = require('./providers/codex/accountService');
+let codexAccountsOwner;
+function codexAccountService() {
+  return codexAccountsOwner ||= createCodexAccountService({
+    getLimitsRuntime: () => deviceRuntimeHandle,
+    isEnabled: () => settings?.limitsEnabled !== false && parseLimitProviders(settings?.limitProviders).includes('codex'),
+    getCodexManagedAccounts: () => settings?.codexManagedAccounts,
+    electronProviderDeps,
+    setCodexManagedAccounts: value => { settings.codexManagedAccounts = value; },
+    saveSettings,
+    pushSettingsToRenderer,
+    queueLimitInvalidation,
+    getUserDataPath: () => app.getPath('userData'),
+  });
+}
+function normalizeCodexManagedAccounts(...args) { return codexAccountService().normalizeCodexManagedAccounts(...args); }
+function hydrateCodexManagedAccounts(...args) { return codexAccountService().hydrateCodexManagedAccounts(...args); }
+function hydrateCodexManagedWorkspaceLabels(...args) { return codexAccountService().hydrateCodexManagedWorkspaceLabels(...args); }
+
+function codexAccountsForRenderer(...args) { return codexAccountService().codexAccountsForRenderer(...args); }
+function codexManagedAccountsForCollector(...args) { return codexAccountService().codexManagedAccountsForCollector(...args); }
+
+
+
+
+function removeCodexManagedAccount(...args) { return codexAccountService().removeCodexManagedAccount(...args); }
+function setCodexManagedAccountEnabled(...args) { return codexAccountService().setCodexManagedAccountEnabled(...args); }
+
+
+const { createCursorAccountService } = require('./providers/cursor/accountService');
+let cursorAccountsOwner;
+function cursorAccountService() {
+  return cursorAccountsOwner ||= createCursorAccountService({
+    isExternalAgentActive,
+    getCursorDisabledAccountIds: () => settings?.cursorDisabledAccountIds,
+    getCursorManualAccountIds: () => settings?.cursorManualAccountIds,
+    setCursorDisabledAccountIds: value => { settings.cursorDisabledAccountIds = value; },
+    setCursorManualAccountIds: value => { settings.cursorManualAccountIds = value; },
+    saveSettings,
+    reconfigureLimits: () => deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig()),
+    queueLimitInvalidation,
+    refreshUsage: () => bestEffortTrackedUsageRefresh('cursor', { forceSync: true }),
+  });
+}
+
+
+const { createOpencodeAccountService } = require('./providers/opencode/accountService');
+let opencodeAccountsOwner;
+function opencodeAccountService() {
+  return opencodeAccountsOwner ||= createOpencodeAccountService({
+    getOpencodeProfiles: () => settings?.opencodeProfiles,
+    queueLimitInvalidation,
+    electronLimitsFetch,
+    setOpencodeProfiles: value => { settings.opencodeProfiles = value; },
+    setOpencodeCookie: value => { settings.opencodeCookie = value; },
+    saveSettings,
+    electronProviderDeps,
+    getOpencodeAmbientEnabled: () => settings?.opencodeAmbientEnabled,
+    getOpencodeCookie: () => settings?.opencodeCookie,
+    setOpencodeAmbientEnabled: value => { settings.opencodeAmbientEnabled = value; },
+  });
+}
+
+const { createThirdpartyAccountService } = require('./providers/thirdparty/accountService');
+let thirdpartyAccountsOwner;
+function thirdpartyAccountService() {
+  return thirdpartyAccountsOwner ||= createThirdpartyAccountService({
+    getThirdPartyProfiles: () => settings?.thirdPartyProfiles,
+    setThirdPartyProfiles: value => { settings.thirdPartyProfiles = value; },
+    saveSettings,
+    electronProviderDeps,
+    queueLimitInvalidation,
+  });
+}
+function persistThirdPartyCredentialsRenewal(...args) { return thirdpartyAccountService().persistThirdPartyCredentialsRenewal(...args); }
+function persistThirdPartyAccountKey(...args) { return thirdpartyAccountService().persistThirdPartyAccountKey(...args); }
+
+let claudeManagedAccountService = null;
+
+function claudeAccountService() {
+  if (!claudeManagedAccountService) {
+    claudeManagedAccountService = createClaudeManagedAccounts({
+      slotPersistence: ordinarySlotPersistence('claude'),
+      getSettings: () => settings,
+      setSettings: (next) => { settings = next; },
+      saveSettings: () => saveSettings({ throwOnError: true }),
+      credentialStore: ensureCredentialStore(),
+      getLegacyCredential: () => currentAccountField('claudeWebCookie', settings, process.env),
+      probeDeps: credentialProbeDeps,
+      projectSettings: settingsForRenderer,
+      onChanged: (account, reason, options) => {
+        pushSettingsToRenderer();
+        if (reason === 'login-status') return;
+        deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
+        const scope = claudeAccountChangeScope(account, options);
+        return queueLimitInvalidation(scope, reason, options);
+      }
+    });
   }
-  if (!renewed || normalizeAccountField('claudeWebCookie', settings.claudeWebCookie) !== expected) return false;
-  if (settings.claudeWebCookie === renewed) return true;
-  settings.claudeWebCookie = renewed;
-  saveSettings({ throwOnError: true });
-  return true;
+  return claudeManagedAccountService;
+}
+
+function persistClaudeWebCookieRenewal(renewal = {}) {
+  return claudeAccountService().renewCookie(renewal);
 }
 
 // The StepFun Oasis token's access half expires every 30 minutes; the limits
@@ -964,6 +1237,7 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
+    museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
     workbuddyFetch: async (url, init = {}, expectedSession = null) => {
       const result = await electronWorkbuddyLocalAuth.request(url, init, expectedSession);
@@ -973,217 +1247,103 @@ function electronLimitsDeps() {
         json: () => result.json()
       };
     },
+    onAccountSlotResolved: (...args) => { void accountSlotService?.resolved(...args).catch(() => {}); },
+    onAccountSlotCredentialRenewed: renewal => accountSlotService?.renew(renewal),
     resolveConfigSnapshot: () => electronLimitsConfig(),
     onClaudeWebCookieRenewed: persistClaudeWebCookieRenewal,
+    onClaudeWebAccountResolved: (observation) => claudeAccountService().resolved(observation),
+    resolveClaudeWebCredential: (account) => claudeAccountService().resolveCredential(account),
     onStepfunTokenRenewed: persistStepfunTokenRenewal,
     onAntigravityCredentialsRenewed: persistAntigravityCredentialsRenewal,
     resolveWorkbuddyManagedCredential: (account, options) => workbuddyAccountService().resolveCredential(account, options),
     onThirdPartyCredentialsRenewed: persistThirdPartyCredentialsRenewal,
-    onThirdPartyAccountKeyResolved: persistThirdPartyAccountKey
+    onThirdPartyAccountKeyResolved: persistThirdPartyAccountKey,
+    onUpdate: updateSettingsLocalLimits,
+    onEvent: (event) => {
+      if (event?.type === 'probe-start' || event?.type === 'probe-finish') publishLimitProbes(event.probes);
+    }
   };
 }
 
+// One provider's quota, or one account's where the provider can narrow to it:
+// the settings panel's refresh and a quota row's own button, on any surface.
+// The rows repaint from the limits update the probe publishes; the answer says
+// whether one is coming (limitRefreshOutcome).
+async function refreshLimitProvider(providerId, account) {
+  const provider = String(providerId || '').trim();
+  const parsed = parseLimitProviders(provider);
+  if (parsed.length !== 1 || parsed[0] !== provider) return { ok: false, reason: 'unavailable', error: 'unknown provider' };
+  if (!deviceRuntimeHandle) return { ok: false, reason: 'unavailable', error: 'limits runtime is not ready' };
+  const scope = account && typeof account === 'object'
+    ? limitAccountRefreshScope(provider, account)
+    : { provider };
+  try {
+    return limitRefreshOutcome(await runLimitInvalidation(deviceRuntimeHandle, scope, 'account-panel', { clear: false }));
+  } catch (error) {
+    return { ok: false, reason: 'failed', error: error?.message || String(error) };
+  }
+}
 
-let codexLoginController = null;
-let codexLoginFlowId = '';
-let codexLoginCanCancel = false;
-let codexWorkspaceSelection = null;
-let codexWorkspaceLabelHydrationPromise = null;
+// The limits probes running right now, for the quota rows' refresh buttons to
+// show a background refresh as well as one the user started.
+let limitProbes = [];
+let settingsLocalLimits = null;
+let settingsLimitsRevision = 0;
+let settingsLimitsPushQueued = false;
+function updateSettingsLocalLimits(limits) {
+  settingsLocalLimits = { deviceId: settings.deviceId, limits, revision: ++settingsLimitsRevision };
+  if (settingsLimitsPushQueued) return;
+  settingsLimitsPushQueued = true;
+  // Limit rows commit before probe-finish. Send the result and the final probe
+  // list together. Changes without a lifecycle event still reach Settings.
+  queueMicrotask(() => {
+    if (settingsLimitsPushQueued) pushSettingsLimitState();
+  });
+}
+function settingsLimitState() {
+  return { probes: limitProbes, local: settingsLocalLimits };
+}
+function pushSettingsLimitState() {
+  settingsLimitsPushQueued = false;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('limits:probes', settingsLimitState());
+  } catch (_) {}
+}
+function publishLimitProbes(probes) {
+  limitProbes = Array.isArray(probes) ? probes : [];
+  edgeDockController?.setLimitProbes(limitProbes);
+  pushSettingsLimitState();
+}
+function clearSettingsLimitState() {
+  if (!settingsLocalLimits && !limitProbes.length) return;
+  settingsLocalLimits = null;
+  publishLimitProbes([]);
+}
+
+
+
+
+
+
+
 let copilotLoginController = null;
 let copilotLoginFlowId = '';
-const CODEX_WORKSPACE_LABEL_HYDRATION_CONCURRENCY = 3;
+
 
 // Startup label hydration is a small one-shot map. LimitsRuntime's bounded
 // executor owns lane-aware provider refresh state, so it is not reusable here.
-async function mapWithConcurrency(items, concurrency, mapper) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  async function worker() {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await mapper(items[index], index);
-    }
-  }
-  const workerCount = Math.min(items.length, Math.max(1, Math.trunc(concurrency) || 1));
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return results;
-}
-
-function normalizeCodexManagedAccounts(value) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  const accounts = [];
-  for (const account of value) {
-    if (!account || typeof account !== 'object') continue;
-    const id = String(account.id || '').trim();
-    const homePath = String(account.homePath || '').trim();
-    if (!id || !homePath) continue;
-    const email = String(account.email || '').trim().toLowerCase();
-    const workspaceAccountId = normalizeWorkspaceId(
-      account.workspaceAccountId
-      || account.providerAccountId
-    );
-    const rawWorkspaceLabel = String(account.workspaceLabel || '').trim();
-    const workspaceKind = account.workspaceKind === 'personal' ? 'personal' : '';
-    const accountKey = String(account.accountKey || '').trim();
-    const dedupe = codexManagedAccountIdentityKey({
-      id,
-      accountKey,
-      email,
-      workspaceAccountId
-    });
-    if (seen.has(dedupe)) continue;
-    seen.add(dedupe);
-    accounts.push({
-      id,
-      email,
-      accountKey,
-      accountLabel: String(account.accountLabel || '').trim(),
-      workspaceAccountId,
-      workspaceLabel: workspaceKind ? '' : rawWorkspaceLabel,
-      workspaceKind,
-      homePath,
-      authPath: String(account.authPath || path.join(homePath, 'auth.json')).trim(),
-      addedAt: account.addedAt || new Date().toISOString(),
-      updatedAt: account.updatedAt || account.addedAt || new Date().toISOString(),
-      enabled: account.enabled !== false
-    });
-  }
-  return accounts;
-}
-
-function hydrateCodexManagedAccounts(value) {
-  const storedAccounts = normalizeCodexManagedAccounts(value);
-  const hydratedAccounts = storedAccounts.map((account) => {
-    try {
-      const auth = JSON.parse(readRegularFileNoFollow(account.authPath, {
-        fs,
-        description: 'Managed Codex auth',
-        encoding: 'utf8'
-      }));
-      return upgradeCodexManagedAccountIdentity(account, codexAuthIdentity(auth));
-    } catch (_) {
-      return account;
-    }
-  });
-  const resolvedAccounts = preserveCodexManagedHydrationCollisions(storedAccounts, hydratedAccounts);
-  if (resolvedAccounts.some((account, index) => account !== hydratedAccounts[index])) {
-    console.warn('[codex] Managed account identity hydration found a collision; preserved stored identities.');
-  }
-  return resolvedAccounts;
-}
-
-function hydrateCodexManagedWorkspaceLabels() {
-  if (codexWorkspaceLabelHydrationPromise) return codexWorkspaceLabelHydrationPromise;
-  if (
-    settings?.limitsEnabled === false
-    || !parseLimitProviders(settings?.limitProviders).includes('codex')
-  ) return Promise.resolve(false);
-  const candidates = normalizeCodexManagedAccounts(settings?.codexManagedAccounts)
-    .filter((account) => (
-      account.enabled !== false
-      && account.workspaceAccountId
-      && !account.workspaceLabel
-      && !account.workspaceKind
-    ));
-  if (candidates.length === 0) return Promise.resolve(false);
-
-  const task = mapWithConcurrency(
-    candidates,
-    CODEX_WORKSPACE_LABEL_HYDRATION_CONCURRENCY,
-    async (account) => {
-      try {
-        const auth = JSON.parse(readRegularFileNoFollow(account.authPath, {
-          fs,
-          description: 'Managed Codex auth',
-          encoding: 'utf8'
-        }));
-        const workspaces = await listCodexWorkspaces(auth, electronProviderDeps({ env: process.env }));
-        const workspace = workspaces.find((entry) => entry.id === account.workspaceAccountId);
-        return workspace
-          ? {
-              id: account.id,
-              workspaceAccountId: account.workspaceAccountId,
-              label: workspace.label,
-              workspaceKind: workspace.workspaceKind
-            }
-          : null;
-      } catch (_) {
-        return null;
-      }
-    }
-  ).then((results) => {
-    const labels = new Map(
-      results.filter(Boolean).map((result) => [result.id, result])
-    );
-    if (labels.size === 0) return false;
-    let changed = false;
-    const accounts = normalizeCodexManagedAccounts(settings?.codexManagedAccounts).map((account) => {
-      const resolved = labels.get(account.id);
-      if (!resolved || account.enabled === false || account.workspaceAccountId !== resolved.workspaceAccountId) {
-        return account;
-      }
-      const shouldHydrateLabel = !account.workspaceLabel && !account.workspaceKind;
-      if (!shouldHydrateLabel) return account;
-      changed = true;
-      return {
-        ...account,
-        ...(shouldHydrateLabel ? {
-          workspaceLabel: resolved.label,
-          workspaceKind: resolved.workspaceKind
-        } : {}),
-        updatedAt: new Date().toISOString()
-      };
-    });
-    if (!changed) return false;
-    settings.codexManagedAccounts = accounts;
-    saveSettings();
-    pushSettingsToRenderer();
-    void queueLimitInvalidation({ provider: 'codex' }, 'workspace-label-hydrated');
-    return true;
-  });
-
-  codexWorkspaceLabelHydrationPromise = task.finally(() => {
-    codexWorkspaceLabelHydrationPromise = null;
-  });
-  return codexWorkspaceLabelHydrationPromise;
-}
-
-function codexAccountsForRenderer() {
-  return normalizeCodexManagedAccounts(settings?.codexManagedAccounts).map(({
-    id, email, accountKey, accountLabel, workspaceAccountId, workspaceLabel, workspaceKind, addedAt, updatedAt, enabled
-  }) => ({
-    id,
-    email,
-    accountKey,
-    accountLabel,
-    workspaceAccountId,
-    workspaceLabel,
-    workspaceKind,
-    addedAt,
-    updatedAt,
-    enabled
-  }));
-}
-
-function codexManagedAccountsForCollector() {
-  return normalizeCodexManagedAccounts(settings?.codexManagedAccounts);
-}
-
-function normalizeAntigravityManagedAccounts(value) {
-  return antigravityOAuth.normalizeManagedAccounts(value);
-}
 
 let workbuddyManagedAccountService = null;
 
 function workbuddyAccountsForRenderer() {
-  return workbuddyOAuth.normalizeManagedAccounts(settings?.workbuddyManagedAccounts);
+  return workbuddyOAuth.normalizeManagedAccounts(ordinarySlotPersistence('workbuddy').accounts());
 }
 
 function workbuddyAccountService() {
   if (!workbuddyManagedAccountService) {
     workbuddyManagedAccountService = createWorkbuddyManagedAccounts({
+      slotPersistence: ordinarySlotPersistence('workbuddy'),
       getAccounts: () => settings?.workbuddyManagedAccounts,
       setAccounts: (accounts) => { settings.workbuddyManagedAccounts = accounts; },
       saveSettings: () => saveSettings({ throwOnError: true }),
@@ -1219,746 +1379,6 @@ async function workbuddyAccountOperation(operation) {
   }
 }
 
-function antigravityAccountsForRenderer() {
-  return normalizeAntigravityManagedAccounts(settings?.antigravityManagedAccounts);
-}
-
-function readAntigravityCredential(id) {
-  try {
-    return ensureCredentialStore().readAntigravityCredential(id);
-  } catch (_) {
-    return null;
-  }
-}
-
-function writeAntigravityCredential(id, credentials) {
-  try {
-    return ensureCredentialStore().writeAntigravityCredential(id, credentials);
-  } catch (_) {
-    return false;
-  }
-}
-
-function removeAntigravityCredential(id) {
-  try {
-    return ensureCredentialStore().removeAntigravityCredential(id);
-  } catch (_) {
-    return false;
-  }
-}
-
-function antigravityManagedAccountsForCollector() {
-  return antigravityOAuth.managedAccountsForCollector(
-    settings?.antigravityManagedAccounts,
-    readAntigravityCredential
-  );
-}
-
-function persistAntigravityCredentialsRenewal({ account, credentials, previous } = {}) {
-  const accountId = String(account?.id || '').trim();
-  if (!accountId || !credentials || typeof credentials !== 'object') return false;
-  const current = readAntigravityCredential(accountId);
-  if (!current || JSON.stringify(current) !== JSON.stringify(previous || {})) return false;
-  return writeAntigravityCredential(accountId, credentials);
-}
-
-async function addAntigravityManagedAccount() {
-  if (antigravityOAuthLoginController) return { ok: false, errorCode: 'loginInProgress' };
-  const controller = new AbortController();
-  antigravityOAuthLoginController = controller;
-  try {
-    const { credential, identity } = await runAntigravityOAuthLogin({
-      env: process.env,
-      fetch: electronLimitsFetch(),
-      openExternal: (url) => shell.openExternal(url),
-      signal: controller.signal,
-      logger: (message) => console.log(`[antigravity-oauth] ${message}`)
-    });
-    const accounts = normalizeAntigravityManagedAccounts(settings?.antigravityManagedAccounts);
-    const now = new Date().toISOString();
-    const existing = accounts.find((account) => account.accountEmail === identity.email);
-    const account = {
-      id: existing?.id || `antigravity-${crypto.randomUUID()}`,
-      accountKey: antigravityOAuth.accountKey(identity.email),
-      accountEmail: identity.email,
-      accountLabel: existing?.accountLabel || identity.name || '',
-      enabled: true,
-      addedAt: existing?.addedAt || now,
-      updatedAt: now
-    };
-    const previousCredential = existing ? readAntigravityCredential(existing.id) : null;
-    if (!writeAntigravityCredential(account.id, {
-      ...credential,
-      refreshToken: credential.refreshToken || previousCredential?.refreshToken || ''
-    })) {
-      return { ok: false, errorCode: 'credentialStorageUnavailable' };
-    }
-    settings.antigravityManagedAccounts = normalizeAntigravityManagedAccounts([
-      ...accounts.filter((entry) => entry.id !== account.id && entry.accountEmail !== account.accountEmail),
-      account
-    ]);
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (_) {
-      if (previousCredential) writeAntigravityCredential(account.id, previousCredential);
-      else removeAntigravityCredential(account.id);
-      return { ok: false, errorCode: 'credentialStorageUnavailable' };
-    }
-    pushSettingsToRenderer();
-    sendAntigravityAccountsPush();
-    void queueLimitInvalidation({
-      provider: 'antigravity',
-      accountId: account.id,
-      accountKey: account.accountKey,
-      accountEmail: account.accountEmail,
-      sourceDetail: 'oauth'
-    }, 'account-added');
-    return { ok: true, accounts: antigravityAccountsForRenderer() };
-  } catch (error) {
-    const cancelled = controller.signal.aborted || error?.code === 'CANCELLED' || error?.name === 'AbortError';
-    return {
-      ok: false,
-      errorCode: cancelled ? 'cancelled' : error?.code || 'loginFailed',
-      error: cancelled ? '' : String(error?.message || error)
-    };
-  } finally {
-    if (antigravityOAuthLoginController === controller) antigravityOAuthLoginController = null;
-  }
-}
-
-function cancelAntigravityManagedAccountLogin() {
-  if (!antigravityOAuthLoginController) return false;
-  antigravityOAuthLoginController.abort();
-  return true;
-}
-
-async function removeAntigravityManagedAccount(id) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeAntigravityManagedAccounts(settings?.antigravityManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  const previousCredential = readAntigravityCredential(accountId);
-  if (!removeAntigravityCredential(accountId)) return { ok: false, error: 'Could not remove stored credential' };
-  settings.antigravityManagedAccounts = accounts.filter((entry) => entry.id !== accountId);
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (_) {
-    if (previousCredential) writeAntigravityCredential(accountId, previousCredential);
-    return { ok: false, error: 'Could not persist account removal' };
-  }
-  pushSettingsToRenderer();
-  sendAntigravityAccountsPush();
-  void queueLimitInvalidation({ provider: 'antigravity', accountId, accountKey: account.accountKey }, 'account-removed', {
-    clear: true,
-    refresh: false
-  });
-  return { ok: true, accounts: antigravityAccountsForRenderer() };
-}
-
-function setAntigravityManagedAccountEnabled(id, enabled) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeAntigravityManagedAccounts(settings?.antigravityManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  account.enabled = Boolean(enabled);
-  account.updatedAt = new Date().toISOString();
-  settings.antigravityManagedAccounts = accounts;
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (_) {
-    return { ok: false, error: 'Could not persist account state' };
-  }
-  pushSettingsToRenderer();
-  sendAntigravityAccountsPush();
-  void queueLimitInvalidation({ provider: 'antigravity', accountId, accountKey: account.accountKey }, 'account-state', {
-    clear: !account.enabled,
-    refresh: account.enabled
-  });
-  return { ok: true, accounts: antigravityAccountsForRenderer() };
-}
-
-function normalizeMimoManagedAccounts(value) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  const accounts = [];
-  for (const account of value) {
-    if (!account || typeof account !== 'object') continue;
-    const id = String(account.id || '').trim();
-    const accountKey = String(account.accountKey || '').trim();
-    if (!id || !accountKey) continue;
-    if (seen.has(accountKey)) continue;
-    seen.add(accountKey);
-    accounts.push({
-      id,
-      accountKey,
-      accountEmail: String(account.accountEmail || '').trim().slice(0, 254),
-      accountLabel: String(account.accountLabel || '').trim(),
-      addedAt: account.addedAt || new Date().toISOString(),
-      updatedAt: account.updatedAt || account.addedAt || new Date().toISOString(),
-      enabled: account.enabled !== false
-    });
-  }
-  return accounts;
-}
-
-// Synthetic settings-row id for the session discovered from MiMo Desktop. It is
-// local UI state, not a provider id.
-const MIMO_DETECTED_ACCOUNT_ID = 'mimo-local-session';
-const detectedMimoAccountKey = createMimoAccountMetadataReader();
-
-// Settings lists a detected Desktop identity without retaining its credential.
-function mimoDetectedAccount() {
-  const accountKey = detectedMimoAccountKey();
-  if (!accountKey) return null;
-  return {
-    id: MIMO_DETECTED_ACCOUNT_ID,
-    accountKey,
-    accountEmail: '',
-    accountLabel: '',
-    enabled: true
-  };
-}
-
-function mimoAccountsForRenderer() {
-  const accounts = normalizeMimoManagedAccounts(settings?.mimoManagedAccounts).map(({
-    id, accountKey, accountEmail, accountLabel, addedAt, updatedAt, enabled
-  }) => ({ id, accountKey, accountEmail, accountLabel, addedAt, updatedAt, enabled }));
-  return withDetectedMimoAccount(accounts, mimoDetectedAccount());
-}
-
-// Every saved account is handed over, including one whose credential cannot be
-// read right now: the provider answers that account with its own not-configured
-// row, which keeps the failure on the account it belongs to. Dropping it here
-// instead used to leave the provider with no accounts at all, and a provider with
-// no accounts answers once for the whole lane — which cleared every other
-// account's row with it.
-function mimoManagedAccountsForCollector() {
-  return normalizeMimoManagedAccounts(settings?.mimoManagedAccounts).map((account) => ({
-    ...account,
-    cookieHeader: readMimoCredential(account.id)
-  }));
-}
-
-function legacyMimoCredentialPath(id) {
-  const digest = crypto.createHash('sha256').update(String(id || '')).digest('hex');
-  return path.join(app.getPath('userData'), 'mimo-credentials', `${digest}.cookie`);
-}
-
-function writeMimoCredential(id, value) {
-  const cookieHeader = normalizeMimoCookieHeader(value);
-  if (!cookieHeader) return false;
-  try {
-    return ensureCredentialStore().writeMimoCredential(id, cookieHeader);
-  } catch (_) {
-    return false;
-  }
-}
-
-function readMimoCredential(id) {
-  try {
-    return normalizeMimoCookieHeader(ensureCredentialStore().readMimoCredential(id));
-  } catch (_) {
-    return '';
-  }
-}
-
-function removeMimoCredential(id) {
-  try {
-    return ensureCredentialStore().removeMimoCredential(id);
-  } catch (_) {
-    return false;
-  }
-}
-
-async function addMimoManagedAccount(cookieValue) {
-  const accounts = normalizeMimoManagedAccounts(settings?.mimoManagedAccounts);
-  const result = createMimoManagedAccount(cookieValue, accounts);
-  if (!result.ok) return result;
-  const [validation] = await fetchMimoLimits({
-    mimoManagedAccounts: [result.account],
-    limitRefreshScope: { provider: 'mimo', accountKey: result.account.accountKey }
-  }, credentialProbeDeps());
-  if (validation?.status !== 'ok') {
-    const errorCode = validation?.status === 'unauthorized'
-      ? 'invalidCookie'
-      : validation?.status === 'sourceRateLimited' ? 'validationRateLimited' : 'validationUnavailable';
-    return { ok: false, errorCode };
-  }
-  result.account.accountEmail = String(validation.accountEmail || '').trim().slice(0, 254);
-  const previousCookie = readMimoCredential(result.account.id);
-  const credentialStored = writeMimoCredential(result.account.id, result.account.cookieHeader);
-  delete result.account.cookieHeader;
-  if (!credentialStored) return { ok: false, errorCode: 'credentialStorageUnavailable' };
-  settings.mimoManagedAccounts = normalizeMimoManagedAccounts([
-    ...accounts.filter((account) => account.accountKey !== result.account.accountKey),
-    result.account
-  ]);
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (_) {
-    if (previousCookie) writeMimoCredential(result.account.id, previousCookie);
-    else removeMimoCredential(result.account.id);
-    return { ok: false, errorCode: 'credentialStorageUnavailable' };
-  }
-  pushSettingsToRenderer();
-  sendMimoAccountsPush();
-  void queueLimitInvalidation({
-    provider: 'mimo',
-    accountId: result.account.id,
-    accountKey: result.account.accountKey
-  }, 'account-added');
-  return { ok: true, accounts: mimoAccountsForRenderer() };
-}
-
-async function removeMimoManagedAccount(id) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeMimoManagedAccounts(settings.mimoManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  const previousCookie = readMimoCredential(accountId);
-  if (!removeMimoCredential(accountId)) return { ok: false, error: 'Could not remove stored credential' };
-  settings.mimoManagedAccounts = accounts.filter((entry) => entry.id !== accountId);
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (_) {
-    if (previousCookie) writeMimoCredential(accountId, previousCookie);
-    return { ok: false, error: 'Could not persist account removal' };
-  }
-  pushSettingsToRenderer();
-  sendMimoAccountsPush();
-  void queueLimitInvalidation({ provider: 'mimo', accountId, accountKey: account.accountKey }, 'account-removed', {
-    clear: true,
-    refresh: false
-  });
-  return { ok: true, accounts: mimoAccountsForRenderer() };
-}
-
-function setMimoManagedAccountEnabled(id, enabled) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeMimoManagedAccounts(settings.mimoManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  account.enabled = Boolean(enabled);
-  account.updatedAt = new Date().toISOString();
-  settings.mimoManagedAccounts = accounts;
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (_) {
-    return { ok: false, error: 'Could not persist account state' };
-  }
-  pushSettingsToRenderer();
-  sendMimoAccountsPush();
-  void queueLimitInvalidation({ provider: 'mimo', accountId, accountKey: account.accountKey }, 'account-state', {
-    clear: !account.enabled,
-    refresh: account.enabled
-  });
-  return { ok: true, accounts: mimoAccountsForRenderer() };
-}
-
-function codexManagedRoot() {
-  return path.join(app.getPath('userData'), 'managed-codex-homes');
-}
-
-function codexManagedHomePath(accountId) {
-  const resolvedRoot = path.resolve(codexManagedRoot());
-  const resolvedHome = path.resolve(resolvedRoot, String(accountId || ''));
-  if (resolvedHome === resolvedRoot) return '';
-  if (!resolvedHome.startsWith(`${resolvedRoot}${path.sep}`)) return '';
-  return resolvedHome;
-}
-
-function findExistingCodexAccount(accounts, identity) {
-  return accounts.find((account) => codexManagedAccountMatchesIdentity(account, identity));
-}
-
-function codexAccountId(identity, existing) {
-  if (existing?.id) return existing.id;
-  return `codex-${(identity.accountKey || hashAccountKey(identity.email)).replace(/^sha256:/, '').slice(0, 12)}`;
-}
-
-// Deletes a managed home only when it resolves under our managed root, mirroring
-// CodexBar's safe-delete guard so a bad record can never wipe an arbitrary path.
-async function removeManagedHomeIfSafe(homePath) {
-  if (!homePath) return;
-  const resolvedHome = path.resolve(homePath);
-  const resolvedRoot = path.resolve(codexManagedRoot());
-  if (resolvedHome === resolvedRoot) return;
-  if (!resolvedHome.startsWith(`${resolvedRoot}${path.sep}`)) return;
-  await fs.promises.rm(resolvedHome, { recursive: true, force: true });
-}
-
-// Records a managed account for the auth that already lives in `homePath`, then
-// reloads the collector so the new account's limits show up immediately.
-function commitCodexManagedAccount(identity, homePath, existing, options = {}) {
-  const now = new Date().toISOString();
-  const id = codexAccountId(identity, existing);
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const record = {
-    id,
-    email: identity.email,
-    accountKey: identity.accountKey || hashAccountKey(identity.email || id),
-    accountLabel: identity.accountLabel,
-    workspaceAccountId: identity.workspaceAccountId || identity.providerAccountId || '',
-    workspaceLabel: String(identity.workspaceLabel || '').trim(),
-    workspaceKind: identity.workspaceKind === 'personal' ? 'personal' : '',
-    homePath,
-    authPath: path.join(homePath, 'auth.json'),
-    addedAt: existing?.addedAt || now,
-    updatedAt: now,
-    enabled: options.enabled ?? true
-  };
-  settings.codexManagedAccounts = normalizeCodexManagedAccounts([
-    ...accounts.filter((account) => account.id !== id),
-    record
-  ]);
-  if (options.persist !== false) saveSettings({ throwOnError: true });
-  return codexAccountsForRenderer().find((account) => account.id === id);
-}
-
-function hasCodexIdentity(identity) {
-  return Boolean(identity?.accountKey || identity?.email);
-}
-
-async function snapshotCodexAuthFile(authPath) {
-  let parentExisted = true;
-  try { await fs.promises.stat(path.dirname(authPath)); } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-    parentExisted = false;
-  }
-  try {
-    return { authPath, data: await fs.promises.readFile(authPath, 'utf8'), existed: true, parentExisted };
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-    return { authPath, data: '', existed: false, parentExisted };
-  }
-}
-
-async function restoreCodexAuthFileSnapshot(snapshot, options = {}) {
-  if (snapshot.existed) {
-    await writeCodexAuthFile(snapshot.authPath, snapshot.data);
-    return;
-  }
-  await fs.promises.rm(snapshot.authPath, { force: true });
-  if (options.removeNewParent && !snapshot.parentExisted) {
-    await removeManagedHomeIfSafe(path.dirname(snapshot.authPath));
-  }
-}
-
-async function preserveLiveCodexAuthAsManagedAccount(targetIdentity) {
-  let liveMaterial;
-  try {
-    liveMaterial = await readCodexAuthMaterial(liveCodexAuthPath(process.env));
-  } catch (error) {
-    if (error?.code !== 'ENOENT') console.warn('Could not read live Codex auth before switching accounts:', error?.message || error);
-    return null;
-  }
-  if (!hasCodexIdentity(liveMaterial.identity)) return null;
-  if (codexAccountMatchesIdentity(targetIdentity, liveMaterial.identity)) return null;
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const existing = findExistingCodexAccount(accounts, liveMaterial.identity);
-  const homePath = codexManagedHomePath(codexAccountId(liveMaterial.identity, existing));
-  if (!homePath) return null;
-  const authSnapshot = await snapshotCodexAuthFile(path.join(homePath, 'auth.json'));
-  try {
-    await writeCodexAuthFile(authSnapshot.authPath, liveMaterial.data);
-    const account = commitCodexManagedAccount(liveMaterial.identity, homePath, existing, {
-      enabled: existing?.enabled ?? true,
-      persist: false,
-      restart: false
-    });
-    return {
-      account,
-      rollback: () => restoreCodexAuthFileSnapshot(authSnapshot, { removeNewParent: true })
-    };
-  } catch (error) {
-    await restoreCodexAuthFileSnapshot(authSnapshot, { removeNewParent: true }).catch(() => {});
-    throw error;
-  }
-}
-
-function codexLoginErrorMessage(result) {
-  const detail = result.output ? `\n\n${result.output}` : '';
-  switch (result.outcome) {
-    case 'missingBinary':
-      return 'Codex CLI not found. Install Codex, then try again.';
-    case 'launchFailed':
-      return `Could not start codex login.${detail}`;
-    case 'timedOut':
-      return `Sign-in timed out. Finish the browser login, then try again.${detail}`;
-    case 'cancelled':
-      return 'Sign-in cancelled.';
-    default:
-      return `codex login failed.${detail}`;
-  }
-}
-
-function cancelledCodexLoginResult() {
-  return {
-    ok: false,
-    error: codexLoginErrorMessage({ outcome: 'cancelled' }),
-    outcome: 'cancelled'
-  };
-}
-
-async function rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal) {
-  if (movedToFinal) await removeManagedHomeIfSafe(homePath);
-  if (backupHomePath) await fs.promises.rename(backupHomePath, homePath);
-}
-
-async function resolveCodexWorkspaceAfterLogin(auth, _homePath, options = {}) {
-  const initialIdentity = codexAuthIdentity(auth);
-  let workspaces;
-  try {
-    workspaces = await listCodexWorkspaces(auth, electronProviderDeps({
-      env: process.env,
-      signal: options.signal
-    }));
-  } catch (error) {
-    if (options.signal?.aborted) return { cancelled: true };
-    console.warn('Could not list Codex workspaces after sign-in:', error?.message || error);
-    return { auth, identity: initialIdentity };
-  }
-  if (options.signal?.aborted) return { cancelled: true };
-  if (workspaces.length === 0) return { auth, identity: initialIdentity };
-
-  const currentWorkspaceId = normalizeWorkspaceId(initialIdentity.workspaceAccountId);
-  let selected;
-  if (workspaces.length === 1) {
-    selected = workspaces[0];
-  } else if (typeof options.selectWorkspace === 'function') {
-    const selectedId = normalizeWorkspaceId(await options.selectWorkspace({
-      email: initialIdentity.email,
-      currentWorkspaceId,
-      workspaces
-    }));
-    if (!selectedId || options.signal?.aborted) return { cancelled: true };
-    selected = workspaces.find((workspace) => workspace.id === selectedId) || null;
-    if (!selected) throw new Error('The selected Codex workspace is no longer available.');
-  } else {
-    selected = workspaces.find((workspace) => workspace.id === currentWorkspaceId) || null;
-  }
-  if (!selected) return { auth, identity: initialIdentity };
-
-  const workspaceAccountId = normalizeWorkspaceId(selected.id);
-  return {
-    auth,
-    identity: {
-      ...initialIdentity,
-      providerAccountId: workspaceAccountId,
-      workspaceAccountId,
-      accountKey: codexAccountKey(initialIdentity.email, workspaceAccountId),
-      workspaceLabel: selected.label,
-      workspaceKind: selected.workspaceKind
-    }
-  };
-}
-
-// Best practice: each account gets its own OAuth grant via an isolated
-// `codex login` (CodexBar/tokscale model), so it never shares a refresh-token
-// lineage with the user's live Codex CLI login.
-async function addCodexManagedAccount(onOutput, options = {}) {
-  await fs.promises.mkdir(codexManagedRoot(), { recursive: true });
-  const tempHome = path.join(codexManagedRoot(), `pending-${crypto.randomUUID()}`);
-  await fs.promises.mkdir(tempHome, { recursive: true });
-  let backupHomePath = '';
-  let movedToFinal = false;
-  let accountCommitted = false;
-  try {
-    const result = await runCodexLogin({ homePath: tempHome, onOutput, signal: options.signal }, { env: process.env });
-    if (result.outcome !== 'success') {
-      return { ok: false, error: codexLoginErrorMessage(result), outcome: result.outcome };
-    }
-    if (options.signal?.aborted) return cancelledCodexLoginResult();
-    let auth;
-    try {
-      auth = JSON.parse(await fs.promises.readFile(path.join(tempHome, 'auth.json'), 'utf8'));
-    } catch (_) {
-      return { ok: false, error: 'Sign-in finished but no Codex credentials were written.' };
-    }
-    const workspaceResult = await resolveCodexWorkspaceAfterLogin(auth, tempHome, options);
-    if (workspaceResult.cancelled) return cancelledCodexLoginResult();
-    auth = workspaceResult.auth;
-    const identity = workspaceResult.identity;
-    if (!identity.accountKey && !identity.email) {
-      return { ok: false, error: 'Could not identify the Codex account after sign-in.' };
-    }
-    if (options.signal?.aborted) return cancelledCodexLoginResult();
-    const existing = findExistingCodexAccount(normalizeCodexManagedAccounts(settings.codexManagedAccounts), identity);
-    const homePath = codexManagedHomePath(codexAccountId(identity, existing));
-    if (!homePath) return { ok: false, error: 'The saved Codex account path is invalid.' };
-    if (path.resolve(homePath) !== path.resolve(tempHome)) {
-      if (options.signal?.aborted) return cancelledCodexLoginResult();
-      const candidateBackupPath = `${homePath}.backup-${crypto.randomUUID()}`;
-      try {
-        await fs.promises.rename(homePath, candidateBackupPath);
-        backupHomePath = candidateBackupPath;
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error;
-      }
-      if (options.signal?.aborted) {
-        await rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal);
-        backupHomePath = '';
-        return cancelledCodexLoginResult();
-      }
-      try {
-        await fs.promises.rename(tempHome, homePath);
-        movedToFinal = true;
-      } catch (error) {
-        await rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal);
-        backupHomePath = '';
-        throw error;
-      }
-      if (options.signal?.aborted) {
-        await rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal);
-        backupHomePath = '';
-        movedToFinal = false;
-        return cancelledCodexLoginResult();
-      }
-    }
-    if (options.signal?.aborted) {
-      await rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal);
-      backupHomePath = '';
-      movedToFinal = false;
-      return cancelledCodexLoginResult();
-    }
-    const previousAccounts = settings.codexManagedAccounts;
-    options.onCommit?.();
-    let account;
-    try {
-      account = commitCodexManagedAccount(identity, homePath, existing, { restart: false });
-      if (backupHomePath) {
-        await removeManagedHomeIfSafe(backupHomePath);
-        backupHomePath = '';
-      }
-      accountCommitted = true;
-    } catch (error) {
-      settings.codexManagedAccounts = previousAccounts;
-      try {
-        saveSettings();
-      } catch (rollbackError) {
-        console.warn('Could not restore Codex account settings:', rollbackError?.message || rollbackError);
-      }
-      await rollbackCodexManagedHome(homePath, backupHomePath, movedToFinal);
-      backupHomePath = '';
-      movedToFinal = false;
-      throw error;
-    }
-    void queueLimitInvalidation({
-      provider: 'codex',
-      accountId: account.id,
-      accountKey: account.accountKey || ''
-    }, 'account-added');
-    return { ok: true, account };
-  } finally {
-    if (!accountCommitted) await removeManagedHomeIfSafe(tempHome).catch(() => {});
-  }
-}
-
-async function removeCodexManagedAccount(id) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  settings.codexManagedAccounts = accounts.filter((entry) => entry.id !== accountId);
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (error) {
-    return { ok: false, error: error?.message || 'Could not persist account removal' };
-  }
-  await removeManagedHomeIfSafe(account.homePath);
-  void queueLimitInvalidation({ provider: 'codex', accountId, accountKey: account.accountKey || '' }, 'account-removed', {
-    clear: true,
-    refresh: false
-  });
-  return { ok: true, accounts: codexAccountsForRenderer() };
-}
-
-function setCodexManagedAccountEnabled(id, enabled) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  account.enabled = Boolean(enabled);
-  settings.codexManagedAccounts = accounts;
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (error) {
-    return { ok: false, error: error?.message || 'Could not persist account state' };
-  }
-  void queueLimitInvalidation({ provider: 'codex', accountId, accountKey: account.accountKey || '' }, 'account-state', {
-    clear: !account.enabled,
-    refresh: account.enabled
-  });
-  return { ok: true, accounts: codexAccountsForRenderer() };
-}
-
-async function performCodexSystemAccountSwitch(id) {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  if (account.enabled === false) return { ok: false, error: 'Account is disabled' };
-
-  let targetMaterial;
-  try {
-    targetMaterial = await readCodexAuthMaterial(account.authPath || path.join(account.homePath, 'auth.json'));
-  } catch (error) {
-    return { ok: false, error: `Could not read the selected Codex account credentials: ${error?.message || error}` };
-  }
-  if (!hasCodexIdentity(targetMaterial.identity)) {
-    return { ok: false, error: 'Could not identify the selected Codex account credentials.' };
-  }
-  let selectedMaterial;
-  try {
-    selectedMaterial = codexAuthMaterialForWorkspace(targetMaterial, account.workspaceAccountId);
-  } catch (error) {
-    return { ok: false, error: error?.message || 'Could not prepare the selected Codex workspace.' };
-  }
-  const targetIdentity = {
-    ...selectedMaterial.identity,
-    workspaceLabel: account.workspaceLabel,
-    workspaceKind: account.workspaceKind
-  };
-
-  const previousAccounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const liveAuthPath = liveCodexAuthPath(process.env);
-  let liveAuthSnapshot;
-  try {
-    liveAuthSnapshot = await snapshotCodexAuthFile(liveAuthPath);
-  } catch (error) {
-    return { ok: false, error: `Could not back up the local Codex account: ${error?.message || error}` };
-  }
-  let preservedLiveAccount = null;
-  try {
-    preservedLiveAccount = await preserveLiveCodexAuthAsManagedAccount(targetIdentity);
-    await writeCodexAuthFile(liveAuthPath, selectedMaterial.data);
-    const refreshedAccounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-    const refreshed = refreshedAccounts.find((entry) => entry.id === account.id) || account;
-    commitCodexManagedAccount(targetIdentity, refreshed.homePath, refreshed, {
-      enabled: refreshed.enabled !== false,
-      restart: false
-    });
-    const activeAccountId = codexAccountId(targetIdentity, refreshed);
-    const accountsForRenderer = codexAccountsForRenderer();
-    return {
-      ok: true,
-      activeAccountId,
-      activeAccount: accountsForRenderer.find((entry) => entry.id === activeAccountId) || null,
-      accounts: accountsForRenderer
-    };
-  } catch (error) {
-    settings.codexManagedAccounts = previousAccounts;
-    const rollbackErrors = [];
-    try { await restoreCodexAuthFileSnapshot(liveAuthSnapshot); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
-    try { await preservedLiveAccount?.rollback?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
-    const rollbackDetail = rollbackErrors.length > 0
-      ? ` Rollback also failed: ${rollbackErrors.map((rollbackError) => rollbackError?.message || rollbackError).join('; ')}`
-      : '';
-    return { ok: false, error: `Could not switch the local Codex account: ${error?.message || error}.${rollbackDetail}` };
-  }
-}
-
-let codexSystemSwitchInFlight = false;
 
 function pushCodexActiveAccountToRenderer(account) {
   if (!account || !mainWindow || mainWindow.isDestroyed()) return;
@@ -1969,12 +1389,7 @@ function pushCodexActiveAccountToRenderer(account) {
 // locks keep each button tidy; this process-wide guard prevents two windows or
 // the tray from writing the live auth file at the same time.
 async function switchCodexSystemAccount(id) {
-  if (codexSystemSwitchInFlight) {
-    return { ok: false, error: 'A Codex account switch is already in progress.' };
-  }
-  codexSystemSwitchInFlight = true;
-  try {
-    const result = await performCodexSystemAccountSwitch(id);
+  return codexAccountService().switchSystemAccount(id, async result => {
     if (result?.ok) {
       // Publish the optimistic selection from the shared lane so the App,
       // Edge Dock and tray agree immediately regardless of which one initiated
@@ -1996,10 +1411,7 @@ async function switchCodexSystemAccount(id) {
           console.log(`[codex] post-switch refresh failed: ${error?.message || error}`);
         });
     }
-    return result;
-  } finally {
-    codexSystemSwitchInFlight = false;
-  }
+  });
 }
 
 // The Edge Dock uses the same shared switch lane as the App and tray. That lane
@@ -2014,51 +1426,24 @@ async function switchCodexAccountFromEdgeDock(accountId) {
   return result;
 }
 
-async function refreshCodexManagedAccountLimits(id, reason = 'account-refresh') {
-  const accountId = String(id || '').trim();
-  const accounts = normalizeCodexManagedAccounts(settings.codexManagedAccounts);
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return { ok: false, error: 'Account not found' };
-  if (account.enabled === false) return { ok: false, error: 'Account is disabled' };
-  if (!deviceRuntimeHandle) return { ok: false, error: 'Limits runtime is not ready' };
-  try {
-    const result = await deviceRuntimeHandle.refreshLimits({
-      provider: 'codex',
-      accountId: account.id,
-      accountKey: account.accountKey || ''
-    }, reason);
-    const summary = result?.snapshot || deviceRuntimeHandle.getSnapshot()?.limits;
-    const providers = (summary?.providers || []).filter((provider) => {
-      if (provider?.provider !== 'codex') return false;
-      if (account.accountKey) return provider.accountKey === account.accountKey;
-      if (account.email) return String(provider.accountEmail || '').toLowerCase() === account.email;
-      return provider.sourceDetail === 'managed';
-    });
-    return {
-      ok: true,
-      providers
-    };
-  } catch (error) {
-    return { ok: false, error: `Could not refresh Codex account limits: ${error?.message || error}` };
-  }
-}
+function refreshCodexManagedAccountLimits(...args) { return codexAccountService().refreshCodexManagedAccountLimits(...args); }
 
 function migrateLimitProviders(value) {
   // Saved provider selections are user intent. Normalize ids, but do not expand
   // older defaults into today's full provider list because the saved shape is
   // indistinguishable from a deliberate "only these providers" choice.
-  return parseLimitProviders(value).join(',');
+  return require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders);
 }
 
 function migrateLimitProviderOrder(value) {
-  return parseLimitProviders(value).join(',') || defaultLimitProviderOrder();
+  return require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders) || defaultLimitProviderOrder();
 }
 
 function migrateHomeLimitProviderOrder(value) {
   const isEmpty = value === undefined || value === null || value === ''
     || (Array.isArray(value) && value.length === 0);
   if (isEmpty) return '';
-  const normalized = parseLimitProviders(value).join(',');
+  const normalized = require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders);
   return normalized && normalized !== defaultLimitProviderOrder() ? normalized : '';
 }
 
@@ -2069,7 +1454,7 @@ function normalizeHiddenLimitProviders(value) {
   const hidden = [];
   for (const item of raw) {
     const id = String(item || '').trim().toLowerCase();
-    if (!known.has(id) || seen.has(id)) continue;
+    if ((!known.has(id) && !require('../shared/limits/providers').isPluginLimitModuleId(id)) || seen.has(id)) continue;
     seen.add(id);
     hidden.push(id);
   }
@@ -2134,6 +1519,7 @@ function normalizeLanguageSetting(value, fallback = 'auto') {
   if (lower === 'zh-tw' || lower.startsWith('zh-hant') || /-(tw|hk|mo)\b/i.test(raw)) return 'zh-TW';
   if (lower === 'zh-cn' || lower.startsWith('zh-hans') || /-(cn|sg|my)\b/i.test(raw)) return 'zh-CN';
   if (lower === 'pt' || lower.startsWith('pt-')) return 'pt-BR';
+  if (lower === 'es' || lower.startsWith('es-')) return 'es';
   return LANGUAGE_VALUES.has(raw) ? raw : fallback;
 }
 
@@ -2163,11 +1549,10 @@ function isBoundsOnScreen(bounds) {
   } catch (_) { return false; }
 }
 
-function restoredBounds() {
-  const saved = settings?.windowBounds;
-  if (!saved || typeof saved.width !== 'number' || typeof saved.height !== 'number') return null;
-  const width = Math.min(WINDOW_LIMITS.maxWidth, Math.max(WINDOW_LIMITS.minWidth, saved.width));
-  const height = Math.min(WINDOW_LIMITS.maxHeight, Math.max(WINDOW_LIMITS.minHeight, saved.height));
+function restoredBounds(saved, { minWidth, minHeight, maxWidth = Infinity, maxHeight = Infinity } = WINDOW_LIMITS) {
+  if (!Number.isFinite(saved?.width) || !Number.isFinite(saved?.height)) return null;
+  const width = Math.min(maxWidth, Math.max(minWidth, saved.width));
+  const height = Math.min(maxHeight, Math.max(minHeight, saved.height));
   if (!isBoundsOnScreen({ ...saved, width, height })) return { width, height };
   return { x: saved.x, y: saved.y, width, height };
 }
@@ -2176,6 +1561,61 @@ let persistBoundsTimer = null;
 let floatingBubbleAutoCollapseTimer = null;
 const floatingBubbleState = { collapsed: false, side: null, collapsedBounds: null, expandedBounds: null, suppressNextCollapse: false, contentSize: null };
 let mainWindowChrome = { collapsedFloatingBubble: false };
+let mainWindowReplacementEpoch = 0;
+let mainWindowReplacementTask = Promise.resolve();
+const MAIN_WINDOW_HIBERNATE_MS = 10 * 60 * 1000;
+const MAIN_WINDOW_HIBERNATE_RETRY_MS = 60 * 1000;
+const MAIN_WINDOW_WAKE_FALLBACK_MS = 800;
+let mainWindowHibernateTimer = null;
+let mainWindowHibernated = false;
+let mainWindowPopoverReveal = null;
+let screenUiSuspended = false;
+
+function supportsMainWindowHibernate() {
+  // Windows keeps a WebContentsView across BaseWindow replacements. Its
+  // ownership and teardown differ from BrowserWindow.
+  return process.platform === 'darwin' || process.platform === 'linux';
+}
+
+function hasDependentAppWindow() {
+  return BaseWindow.getAllWindows().some(win => win !== mainWindow
+    && !edgeDockController?.owns(win) && !notchController?.owns(win)
+    && !limitsHistoryController?.isIdleWindow(win));
+}
+
+function cancelMainWindowHibernate() {
+  clearTimeout(mainWindowHibernateTimer);
+  mainWindowHibernateTimer = null;
+}
+
+function hibernateMainWindow() {
+  cancelMainWindowHibernate();
+  const win = mainWindow;
+  mainWindowHibernated = true;
+  mainWindowPopoverReveal = null;
+  mainWindow = null;
+  lastRendererStatsFingerprint = null;
+  if (win && !win.isDestroyed()) win.destroy();
+}
+
+function scheduleMainWindowHibernate(win) {
+  if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
+    || screenUiSuspended || !supportsMainWindowHibernate()) return;
+  const attempt = () => {
+    mainWindowHibernateTimer = null;
+    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
+    if (rendererHiddenStatsNeeded() || hasDependentAppWindow()) {
+      // A generated tray icon or dependent window can clear later; keep retrying
+      // instead of dropping the only hibernation attempt.
+      mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
+      mainWindowHibernateTimer.unref();
+      return;
+    }
+    hibernateMainWindow();
+  };
+  mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_MS);
+  mainWindowHibernateTimer.unref();
+}
 
 function stopPersistBoundsTimer() {
   if (persistBoundsTimer) clearTimeout(persistBoundsTimer);
@@ -2206,12 +1646,13 @@ function ensureSettingsLoaded() {
       settings.codexManagedAccounts = hydratedCodexAccounts;
     }
   }
-  // A seeded client identity split is an in-memory addition at this point.
-  // Persist it with the same retry-on-next-save tolerance as the migration
-  // above, so a read-only or failing settings file delays the write instead of
-  // losing the tracked client.
-  if (seededClientSplitsPending) {
+  // A seeded client identity split and the one-time Home limits layout reset are
+  // in-memory changes at this point. Persist them with the same
+  // retry-on-next-save tolerance as the migration above, so a read-only or
+  // failing settings file delays the write instead of losing the change.
+  if (seededClientSplitsPending || homeLimitDisplayModePending) {
     seededClientSplitsPending = false;
+    homeLimitDisplayModePending = false;
     saveSettings();
   }
   rendererViewState = normalizeInitialRendererViewState(settings.lastViewState, rendererViewState);
@@ -2238,9 +1679,101 @@ function sendFloatingBubbleState() {
   try { mainWindow.webContents.send('floatingBubble:state', floatingBubblePayload()); } catch (_) {}
 }
 
+function syncPluginWindowVisibility(win) {
+  pluginRuntime?.refreshWindowVisibility(win);
+  sendMainWindowVisibility(win);
+}
+
+let mainWindowVisibilitySyncedAt = 0;
+let mainWindowShowSyncTimer = null;
+
+function scheduleMainWindowShowSync(scheduledAt = Date.now()) {
+  if (mainWindowShowSyncTimer) clearTimeout(mainWindowShowSyncTimer);
+  mainWindowShowSyncTimer = setTimeout(() => {
+    mainWindowShowSyncTimer = null;
+    if (quitRequested || !mainWindow || mainWindow.isDestroyed()) return;
+    // The native show event already delivered the current snapshot.
+    if (mainWindowVisibilitySyncedAt >= scheduledAt) return;
+    if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
+    sendMainWindowVisibility(mainWindow);
+  }, 100);
+  mainWindowShowSyncTimer.unref?.();
+}
+
 function sendMainWindowVisibility(win = mainWindow) {
   if (!win || win !== mainWindow || win.isDestroyed() || win.webContents.isDestroyed()) return;
-  win.webContents.send('window:visibility', win.isVisible() && !win.isMinimized());
+  const visible = win.isVisible() && !win.isMinimized();
+  if (visible) mainWindowVisibilitySyncedAt = Date.now();
+  if (visible) {
+    // A hidden window may have skipped full pushes; hand it the current
+    // snapshot before the visibility event so its first visible frame is fresh.
+    sendStatsPresentationToRenderer();
+  } else {
+    // macOS can emit 'show' before isVisible() flips, which would leave the
+    // renderer believing it is still hidden. Recheck on the next turn: a window
+    // that really revealed gets the current snapshot and a true visibility
+    // event; one that is still hidden or was hidden again does nothing.
+    const timer = setTimeout(() => {
+      if (quitRequested || win.isDestroyed() || win.webContents.isDestroyed()) return;
+      if (!win.isVisible() || win.isMinimized()) return;
+      // Re-enter so the sync timestamp is recorded and the show-path helper
+      // does not send the same snapshot again.
+      sendMainWindowVisibility(win);
+    }, 50);
+    timer.unref?.();
+  }
+  win.webContents.send('window:visibility', visible);
+}
+
+// Every local page shares one renderer process, but a split process or a
+// DevTools window must not be collected twice. `gc` comes from the js-flags
+// switch; a page that did not load it simply reports false.
+const IDLE_RENDERER_GC_TIMEOUT_MS = 5000;
+function windowShowsRendererContent(win) {
+  if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return false;
+  try {
+    // Edge-dock and history cards are shown once and then faded to opacity 0
+    // instead of hidden, so isVisible() alone would keep the renderer pass off
+    // forever after a card was opened. Only content the user can see blocks it.
+    if (typeof win.getOpacity === 'function') return win.getOpacity() > 0;
+  } catch (_) {
+    // If opacity cannot be read, assume the window is showing content.
+    return true;
+  }
+  return true;
+}
+
+function collectIdleRendererHeaps() {
+  // The renderer pass is for hidden surfaces. A full collection can pause a
+  // window showing content for tens of milliseconds, so leave those windows
+  // (dashboard, dock, history cards at opacity > 0, retained BaseWindow hosts)
+  // to Chromium.
+  for (const win of BaseWindow.getAllWindows()) {
+    if (windowShowsRendererContent(win)) return Promise.resolve();
+  }
+  const seen = new Set();
+  const jobs = [];
+  for (const contents of webContents.getAllWebContents()) {
+    if (!contents || contents.isDestroyed()) continue;
+    // executeJavaScript on a loading page is queued until did-stop-loading;
+    // a window revealed in that gap would collect while visible. A later idle
+    // pass picks the renderer up once it has finished loading.
+    if (typeof contents.isLoading === 'function' && contents.isLoading()) continue;
+    let key = null;
+    try { key = contents.getOSProcessId(); } catch (_) {}
+    if (key === null) key = `contents:${contents.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    jobs.push(new Promise((resolve) => {
+      const timer = setTimeout(resolve, IDLE_RENDERER_GC_TIMEOUT_MS);
+      timer.unref?.();
+      contents.executeJavaScript('typeof gc === "function" ? gc() : false', true).then(
+        () => { clearTimeout(timer); resolve(); },
+        () => { clearTimeout(timer); resolve(); }
+      );
+    }));
+  }
+  return Promise.all(jobs);
 }
 
 function stopFloatingBubbleAutoCollapseTimer() {
@@ -2297,10 +1830,10 @@ function collapsedMargin() {
   return floatingBubbleCollapsedMargin(process.platform);
 }
 
-function persistWindowBounds(next) {
-  const prev = settings.windowBounds || {};
+function persistWindowBounds(next, key = 'windowBounds') {
+  const prev = settings[key] || {};
   if (prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return false;
-  settings.windowBounds = next;
+  settings[key] = next;
   saveSettings();
   return true;
 }
@@ -2315,7 +1848,7 @@ function collapseFloatingBubble(plan) {
   floatingBubbleState.collapsedBounds = collapsedBounds;
   floatingBubbleState.expandedBounds = expandedBounds;
   settings.floatingBubbleBounds = collapsedBounds;
-  applyNativeMaterial();
+  if (applyNativeMaterial()) pushSettingsToRenderer();
   if (process.platform === 'win32') {
     persistWindowBounds(expandedBounds);
     replaceMainWindow(collapsedBounds, {
@@ -2323,7 +1856,6 @@ function collapseFloatingBubble(plan) {
       focus: false,
       waitForContent: settings.floatingBubbleContent !== 'icon'
     });
-    sendFloatingBubbleState();
     return true;
   }
   applyCollapsedFloatingBubbleLimits(collapsedBounds);
@@ -2366,7 +1898,7 @@ function expandFloatingBubble(options = {}) {
   floatingBubbleState.side = null;
   floatingBubbleState.collapsedBounds = current;
   floatingBubbleState.expandedBounds = target;
-  applyNativeMaterial();
+  if (applyNativeMaterial()) pushSettingsToRenderer();
   if (target) {
     floatingBubbleState.suppressNextCollapse = true;
     if (process.platform === 'win32' && mainWindowChrome.collapsedFloatingBubble) {
@@ -2379,7 +1911,6 @@ function expandFloatingBubble(options = {}) {
         inactive: options.focus === false
       });
       setTimeout(() => { floatingBubbleState.suppressNextCollapse = false; }, 300);
-      sendFloatingBubbleState();
       return true;
     }
     // Unlock, re-limit and resize in one helper rather than inline: the order
@@ -2457,6 +1988,10 @@ function persistBoundsSoon() {
         previousBubble.height === next.height) return;
       settings.floatingBubbleBounds = next;
     } else {
+      if (!canPositionWindow()) {
+        next.x = prev.x;
+        next.y = prev.y;
+      }
       if (prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return;
       settings.windowBounds = next;
     }
@@ -2518,7 +2053,30 @@ function loadCredentialSettings(saved) {
   try {
     const store = ensureCredentialStore();
     store.migrateLegacySettings(saved);
-    const stored = store.settingsCredentials();
+    // A failed slot migration leaves its source untouched; it must not hide
+    // every other provider's credentials for this session.
+    let stored;
+    try {
+      stored = migrateAccountSlots(store, saved, Date.now, process.env);
+    } catch (error) {
+      reportCredentialStorageError('could not move saved accounts into the account list', error);
+      stored = store.settingsCredentials();
+    }
+    // A destination with a matching ID can also be an import conflict.
+    // A matching copy and no remaining source credential prove cleanup.
+    const document = store.readDocument();
+    for (const provider of ['claude', 'antigravity', 'workbuddy']) {
+      const records = document.credentials.providers?.[provider]?.accounts || {};
+      const moved = new Map((stored[`${provider}AccountSlots`] || []).map(slot => [slot.owner?.metadata?.id, slot.owner?.metadata]));
+      saved[`${provider}ManagedAccounts`] = (saved[`${provider}ManagedAccounts`] || []).filter(account =>
+        Object.hasOwn(records, account.id) || !require('node:util').isDeepStrictEqual(moved.get(account.id), account));
+    }
+    openrouterSlotsMigrated = Number(document.migrations.accountSlots?.openrouter || 0) >= 1;
+    copilotSlotsMigrated = Number(document.migrations.accountSlots?.copilot || 0) >= 1;
+    for (const entry of LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots)) {
+      for (const field of entry.fields.filter(field => field.kind === 'credential')) saved[field.key] = '';
+      delete saved[`${entry.id}DefaultAccountIdentity`];
+    }
     // Cleanup is intentionally independent from the migration marker. If the
     // first cleanup write fails after credentials.json was committed, retry on
     // every startup until no credential keys remain in settings.json.
@@ -2533,31 +2091,6 @@ function loadCredentialSettings(saved) {
   } catch (error) {
     reportCredentialStorageError('could not load credentials.json', error);
     return {};
-  }
-}
-
-function migrateLegacyMimoCredentialFiles(accounts) {
-  const entries = [];
-  for (const account of accounts || []) {
-    try {
-      const cookieHeader = normalizeMimoCookieHeader(readRegularFileNoFollow(legacyMimoCredentialPath(account.id), {
-        fs,
-        description: 'Legacy MiMo credential',
-        encoding: 'utf8'
-      }));
-      if (cookieHeader) entries.push({ id: account.id, cookieHeader });
-    } catch (_) {}
-  }
-  if (entries.length === 0) return;
-  try {
-    ensureCredentialStore().migrateLegacyMimoCredentials(entries);
-    for (const entry of entries) {
-      if (!readMimoCredential(entry.id)) continue;
-      try { fs.rmSync(legacyMimoCredentialPath(entry.id), { force: true }); } catch (_) {}
-    }
-    try { fs.rmdirSync(path.join(app.getPath('userData'), 'mimo-credentials')); } catch (_) {}
-  } catch (error) {
-    console.warn(`[credentials] Could not migrate MiMo credentials: ${error.message}`);
   }
 }
 
@@ -2582,7 +2115,10 @@ function readSettings() {
     const storedCredentials = loadCredentialSettings(saved);
     if (!saved.secret && defaults.secret) delete saved.secret;
     const merged = { ...defaults, ...saved, ...storedCredentials };
+    Object.assign(merged, initializeHubProfiles(merged));
+    merged.limitAccountPresentation = normalizeAccountPresentation(merged.limitAccountPresentation);
     merged.clients = clientsCsvForSetting(merged.clients);
+    merged.separateQoderClients = parseBoolean(merged.separateQoderClients, false);
     // A client identity split (see clientIdentitySplits.js) is not a new tool:
     // the user tracking its parent was already counting it, so the split has to
     // be seeded or their usage drops. `seededClientSplits` makes that a one-time
@@ -2650,11 +2186,19 @@ function readSettings() {
       merged.hiddenHomeModules = normalizeHiddenHomeModules(saved.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST);
     }
     merged.showHomeLimitBars = parseBoolean(merged.showHomeLimitBars, false);
+    merged.homeVendorColors = parseBoolean(merged.homeVendorColors, false);
     merged.homeModuleCounts = normalizeHomeModuleCounts(merged.homeModuleCounts);
-    merged.homeLimitDisplayMode = normalizeHomeLimitDisplayMode(merged.homeLimitDisplayMode);
+    merged.homeSessionDisplayMode = normalizeHomeSessionDisplayMode(merged.homeSessionDisplayMode);
+    const homeLimitDisplay = migrateHomeLimitDisplayMode(saved.homeLimitDisplayMode, saved.homeLimitDisplayModeDefaulted);
+    merged.homeLimitDisplayMode = homeLimitDisplay.mode;
+    merged.homeLimitDisplayModeDefaulted = true;
+    homeLimitDisplayModePending = homeLimitDisplay.changed;
     merged.showHomeLimitProviderNames = parseBoolean(merged.showHomeLimitProviderNames, false);
+    merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
+    merged.antigravityLocalLimitsEnabled = parseBoolean(merged.antigravityLocalLimitsEnabled, true);
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
     merged.workbuddyQuotaTotalEnabled = parseBoolean(merged.workbuddyQuotaTotalEnabled, false);
+    merged.limitsHistoryOpenMode = ['hover', 'click', 'off'].includes(merged.limitsHistoryOpenMode) ? merged.limitsHistoryOpenMode : 'hover';
     merged.showCodexAdditionalLimits = parseBoolean(merged.showCodexAdditionalLimits, true);
     merged.opencodeLocalLimitsEnabled = parseBoolean(merged.opencodeLocalLimitsEnabled, false);
     delete merged.workbuddyLocalAppEnabled;
@@ -2669,6 +2213,7 @@ function readSettings() {
     merged.limitProviderHiddenItems = normalizeLimitProviderHiddenItems(merged.limitProviderHiddenItems);
     merged.homeLimitAccountCount = normalizeHomeLimitAccountCount(merged.homeLimitAccountCount);
     merged.periodMonthMode = normalizePeriodMonthMode(merged.periodMonthMode);
+    merged.periodTabOrder = fixedPeriodRangesApi.normalizePeriodTabOrder(merged.periodTabOrder);
     if (saved.historyEnabled !== undefined) {
       merged.historyEnabled = parseBoolean(saved.historyEnabled, false);
     }
@@ -2680,7 +2225,7 @@ function readSettings() {
       merged.sessionUsageArchiveEnabled = parseBoolean(saved.sessionUsageArchiveEnabled, true);
     }
     if (saved.wslScanEnabled !== undefined) {
-      merged.wslScanEnabled = parseBoolean(saved.wslScanEnabled, true);
+      merged.wslScanEnabled = parseBoolean(saved.wslScanEnabled, false);
     }
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
@@ -2688,8 +2233,22 @@ function readSettings() {
     merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
+    merged.dashboardHeatmapMetric = merged.dashboardHeatmapMetric == null ? null : normalizeHeatmapMetric(merged.dashboardHeatmapMetric);
+    merged.dashboardStageView = normalizeDashboardStageView(merged.dashboardStageView);
+    merged.dashboardBackdrop = normalizeDashboardBackdrop(saved.dashboardBackdrop ?? (saved.dashboardFlat === true ? 'solid' : 'inherit'));
+    merged.dashboardWindowBehavior = normalizeWindowBehavior(merged.dashboardWindowBehavior, 'normal');
+    merged.dashboardFlowMode = normalizeDashboardFlowMode(merged.dashboardFlowMode);
+    merged.dashboardVisiblePeriods = normalizeDashboardPeriods(merged.dashboardVisiblePeriods);
+    merged.dashboardFollowPeriodTabs = parseBoolean(merged.dashboardFollowPeriodTabs, false);
+    merged.dashboardShowVelocity = parseBoolean(merged.dashboardShowVelocity, true);
+    merged.dashboardShowQuotas = parseBoolean(merged.dashboardShowQuotas, true);
+    merged.dashboardHighlightLowLimits = parseBoolean(merged.dashboardHighlightLowLimits, true);
+    merged.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
+      merged.dashboardQuotaProviderOrder ?? '', parseLimitProviders
+    );
     merged.modelRankingMetric = normalizeRankingMetric(merged.modelRankingMetric);
     merged.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(merged.homeActiveDaysWindow);
+    merged.showExactHomeTrendTokens = parseBoolean(merged.showExactHomeTrendTokens, false);
     merged.sessionTitlesEnabled = parseBoolean(merged.sessionTitlesEnabled, true);
     merged.sessionContextMetric = normalizeSessionContextMetric(merged.sessionContextMetric);
     merged.reduceMotion = motionPreferenceApi.normalize(merged.reduceMotion);
@@ -2698,6 +2257,7 @@ function readSettings() {
     merged.tokenNumberAnimation = tokenNumberAnimationApi.normalize(merged.tokenNumberAnimation);
     merged.showLiveTokenRate = parseBoolean(merged.showLiveTokenRate, false);
     merged.liveTokenRateScope = normalizeLiveTokenRateScope(merged.liveTokenRateScope);
+    merged.detailTokensUseCompactUnits = parseBoolean(merged.detailTokensUseCompactUnits, false);
     merged.compactTokenUnits = normalizeCompactTokenUnits(merged.compactTokenUnits);
     merged.modelAliases = normalizeModelAliases(merged.modelAliases);
     merged.syncContentState = normalizeSyncContentState(merged.syncContentState);
@@ -2768,16 +2328,32 @@ function readSettings() {
     merged.edgeDockRefreshEnabled = parseBoolean(merged.edgeDockRefreshEnabled, false);
     merged.edgeDockRunningIndicatorEnabled = parseBoolean(merged.edgeDockRunningIndicatorEnabled, true);
     merged.edgeDockSide = normalizeEdgeDockSide(merged.edgeDockSide);
+    merged.edgeDockFloatingX = normalizeEdgeDockFloatingX(merged.edgeDockFloatingX);
     merged.edgeDockOffset = normalizeEdgeDockOffset(merged.edgeDockOffset);
     merged.edgeDockDisplayId = normalizeEdgeDockDisplayId(merged.edgeDockDisplayId);
     merged.edgeDockMode = normalizeEdgeDockMode(merged.edgeDockMode);
+    merged.edgeDockTriggerRange = normalizeEdgeDockTriggerRange(merged.edgeDockTriggerRange);
     merged.edgeDockHaptic = parseBoolean(merged.edgeDockHaptic, true);
     merged.edgeDockWarnColors = parseBoolean(merged.edgeDockWarnColors, false);
     merged.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode(merged.edgeDockMacBackdrop);
     merged.edgeDockWindowsBackdrop = normalizeWindowsDockBackdropMode(merged.edgeDockWindowsBackdrop);
+    merged.edgeDockBubbleSize = normalizeEdgeDockBubbleSize(merged.edgeDockBubbleSize);
+    merged.edgeDockBubbleCustomScale = normalizeEdgeDockCustomScale(merged.edgeDockBubbleCustomScale);
     merged.edgeDockSize = normalizeEdgeDockSize(merged.edgeDockSize);
     merged.edgeDockCustomScale = normalizeEdgeDockCustomScale(merged.edgeDockCustomScale);
     merged.edgeDockItems = normalizeEdgeDockItems(merged.edgeDockItems);
+    merged.pluginsEnabled = parseBoolean(merged.pluginsEnabled, true);
+    merged.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(merged.deviceIconOverrides);
+    merged.pluginStates = normalizePluginStates(merged.pluginStates);
+    merged.pluginInitialSetup = require('./plugins/initialSetup').normalizeInitialSetup(merged.pluginInitialSetup);
+    merged.pluginContentOrder = pluginPlacements.normalizeContentOrder(merged.pluginContentOrder);
+    merged.pluginContentSelections = pluginPlacements.normalizeContentSelections(merged.pluginContentSelections);
+    merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
+    delete merged.pluginSkinRef;
+    merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
+    merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
+    merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
+    merged.notchPluginPages = pluginPlacements.normalizeNotchPluginPages(merged.notchPluginPages);
     merged.trayCustomLayout = normalizeTrayLayout(merged.trayCustomLayout);
     merged.showTrayProviderBadge = parseBoolean(merged.showTrayProviderBadge, false);
     merged.windowToggleShortcut = normalizeWindowToggleShortcut(merged.windowToggleShortcut);
@@ -2883,8 +2459,9 @@ function removedTrackedClients(previousClients, nextClients) {
   return Array.from(previous).filter((client) => !next.has(client));
 }
 
-function localArchiveSourceDevice() {
+function localDeviceRecord({ forClientArchive = false } = {}) {
   return selectLocalDeviceRecord({
+    forClientArchive,
     deviceId: settings?.deviceId || defaultDeviceId(),
     externalAgentActive: isExternalAgentActive(),
     hubMode: settings?.hubMode,
@@ -2895,11 +2472,29 @@ function localArchiveSourceDevice() {
   });
 }
 
+function assertClientArchiveCaptureReady(nextClients, sessionUsageArchiveEnabled) {
+  const deviceId = settings?.deviceId || defaultDeviceId();
+  if (mode !== 'sync' || lastCollectedDevice?.deviceId === deviceId
+    || !sessionUsageArchiveEnabled
+    || (isExternalAgentActive() && settings?.hubMode !== 'icloud')
+    || !removedTrackedClients(settings?.clients, nextClients).length) return;
+
+  // A Hub snapshot can arrive before the first full collection. Its aggregate
+  // has no lifetime session IDs to reconcile against the SQLite archive.
+  if (localDeviceRecord()) throw new Error('tracking-scan-pending');
+}
+
 function updateArchivedClientUsage(previousClients, nextClients) {
   const removedClients = removedTrackedClients(previousClients, nextClients);
   let archive = pruneArchivedClientUsage(settings.archivedClientUsage, nextClients);
   if (removedClients.length > 0) {
-    archive = captureArchivedClientUsage(archive, localArchiveSourceDevice(), removedClients);
+    // Before this run's first complete record, localDevice may be a first-scan
+    // preview whose unscanned windows would archive as zero. Only the seed, or
+    // nothing, stands for the client then.
+    const source = mode === 'local' && !lastCollectedDevice
+      ? anchorSeedDevice
+      : localDeviceRecord({ forClientArchive: settings.sessionUsageArchiveEnabled !== false });
+    archive = captureArchivedClientUsage(archive, source, removedClients);
   }
   settings.archivedClientUsage = archive;
 }
@@ -2934,10 +2529,14 @@ function createElectronUsageRuntime(options) {
     ...(options.onPreview ? { onPreview: releaseOnWorkerDelivery(options.onPreview) } : {})
   }, {
     agentPidPath: AGENT_PID_PATH,
-    transformSettings: usageTransformSettings(settings)
+    transformSettings: usageTransformSettings(settings),
+    // A young generation includes three semi-spaces worth of capacity.
+    workerResourceLimits: { maxYoungGenerationSizeMb: 24 }
   });
   return latestUsageHost;
 }
+
+let macDockIconApplied = false;
 
 function applyMacActivationPolicy(state = {}) {
   if (process.platform !== 'darwin') return;
@@ -2951,8 +2550,18 @@ function applyMacActivationPolicy(state = {}) {
     try { app.setActivationPolicy(mode); } catch (_) {}
   }
   if (!app.dock) return;
-  if (mode === 'accessory') app.dock.hide();
-  else app.dock.show();
+  if (mode === 'accessory') {
+    app.dock.hide();
+    return;
+  }
+  app.dock.show();
+  // The 1024px app icon is only decoded when a Dock tile can show it. Doing
+  // this unconditionally at startup cost about 32 MB of CGImage in accessory
+  // mode, where the Dock is hidden and nothing reads the artwork.
+  if (!macDockIconApplied) {
+    app.dock.setIcon(APP_ICON_PATH);
+    macDockIconApplied = true;
+  }
 }
 
 function applyMacSpaceBehavior(trayMode = Boolean(settings?.trayMode)) {
@@ -3050,13 +2659,44 @@ function nativeBlurEnabled(source = settings) {
   return floatingBubbleNativeGlassEnabled(source);
 }
 
+function normalizeDashboardBackdrop(value, platform = process.platform) {
+  if (value === 'solid') return value;
+  if (platform === 'darwin' && (value === 'vibrancy' || isLiquidGlassBackdrop(value))) return value;
+  if (platform === 'win32' && ['acrylic', 'mica', 'mica-alt', 'accent'].includes(value)) return value;
+  return 'inherit';
+}
+
+function dashboardMaterialSettings(source) {
+  const mode = normalizeDashboardBackdrop(source.dashboardBackdrop);
+  if (mode === 'inherit') return source;
+  if (mode === 'solid') return { ...source, systemGlass: false };
+  return process.platform === 'darwin'
+    ? { ...source, systemGlass: true, macBackdrop: mode }
+    : { ...source, systemGlass: true, windowsBackdrop: mode };
+}
+
+function applyDashboardWindowBehavior(win, source = settings) {
+  if (!win || win.isDestroyed()) return;
+  const mode = normalizeWindowBehavior(source.dashboardWindowBehavior, 'normal');
+  const behavior = describeWindowBehavior({ windowBehavior: mode });
+  win.setAlwaysOnTop(behavior.alwaysOnTop, floatingAlwaysOnTopLevel());
+  win.setMovable(behavior.draggable);
+  win.setResizable(behavior.resizable);
+}
+
+function syncDashboardWindowsBackdrop(win, source = settings) {
+  const effective = dashboardMaterialSettings(source);
+  syncWindowsBackdrop(win, { enabled: nativeBlurEnabled(effective), mode: effective.windowsBackdrop });
+}
+
 function nativeMaterialOptions(source = settings, dashboard = false) {
+  if (dashboard) source = dashboardMaterialSettings(source);
   return {
     enabled: nativeBlurEnabled(source),
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
     tintOpacity: liquidGlassTint(source),
-    opaque: dashboard && source.dashboardFlat === true,
+    opaque: dashboard && source.dashboardBackdrop === 'solid',
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
     dark: !isLightHex(source.themeColors?.bg),
@@ -3067,8 +2707,12 @@ function nativeMaterialOptions(source = settings, dashboard = false) {
 function applyNativeMaterial(source = settings) {
   syncNativeMaterialVisibility(mainWindow, nativeMaterialOptions(source));
   syncNativeMaterialVisibility(dashboardWindow, nativeMaterialOptions(source, true));
-  // Windows' material is still construction-time; its existing rebuild path
-  // handles setting changes. The macOS manager avoids recreating stable views.
+  const windowsMaterial = { enabled: nativeBlurEnabled(source), mode: source.windowsBackdrop };
+  const hadAccent = windowsAccentActive(mainWindow);
+  syncWindowsBackdrop(mainWindow, windowsMaterial);
+  syncDashboardWindowsBackdrop(dashboardWindow, source);
+  limitsHistoryController?.syncMaterial();
+  return hadAccent !== windowsAccentActive(mainWindow);
 }
 
 function withHistoryPreview(stats, devices) {
@@ -3100,21 +2744,105 @@ const usageRuntimeReconciler = createLatestWinsReconciler({
 });
 let localDevice = null;
 let localStats = null;
+// The cold-start seed as projected, kept until this run's first complete record
+// so each preview of the first scan is laid over it rather than over the last.
+let anchorSeedDevice = null;
 let sseAbortController = null;
 let sseRetryTimer = null;
 let streamConnected = false;
 let streamFailure = null;
 let lastCollectedDevice = null;
+// Before the first scan, the cold-start seed already carries the replayed archive.
+const localArchivedSessionCount = createLocalArchivedSessionCounter(() => lastCollectedDevice || anchorSeedDevice);
 let latestHubStats = null;
 let latestHubStatsReceivedAt = null;
+// Matches the renderer's connected-stream fallback interval.
+const HUB_STREAM_CACHE_FRESH_MS = 5 * 60 * 1000;
 let latestHubStatsSource = 'none';
 let latestHubStatsGeneration = null;
 let latestHubStatsIdentity = null;
 let hubModeGeneration = 0;
 let tray = null;
 let latestStats = null;
+let latestStatsSource = null;
+let limitsHistoryStore = null;
+let limitsHistoryController = null;
+
+function getLimitsHistoryStore() {
+  if (!limitsHistoryStore) limitsHistoryStore = createLimitsHistoryStore(path.join(app.getPath('userData'), 'limits-history.sqlite'), {
+    onError: error => console.log(`[limits-history] ${error.message}`),
+    onChange: () => limitsHistoryController?.refresh(),
+    legacyScopes: () => {
+      const urls = [...new Set(['none',
+        effectiveHubConfig({ ...settings, hubMode: 'client' }).url,
+        effectiveHubConfig({ ...settings, hubMode: 'host' }).url
+      ].filter(Boolean).map(url => String(url).replace(/\/$/, '')))];
+      return ['local', 'client', 'host', 'icloud'].flatMap(mode => urls.map(url => `${mode}|${url}`));
+    }
+  });
+  return limitsHistoryStore;
+}
+
+async function limitsHistoryPayload(key) {
+  if (statsPushSource && (statsPushSource.generation !== hubModeGeneration
+    || statsPushSource.identity !== currentHubStatsIdentity())) return null;
+  const publication = latestStats;
+  const stats = electronPresentationStats(publication);
+  const provider = stats?.limits?.providers?.find(row => historyRowKey(row) === key);
+  if (!provider) return null;
+  const scope = currentHubStatsIdentity();
+  const history = await getLimitsHistoryStore().query(scope, provider);
+  // Activity-only publications retain the quota snapshot and do not invalidate this read.
+  if (scope !== currentHubStatsIdentity()) return null;
+  // A newer quota publication will trigger its own history refresh. Keep the
+  // current card visible while discarding this superseded query.
+  if (publication?.limits !== latestStats?.limits) {
+    const stillPresent = electronPresentationStats(latestStats)?.limits?.providers?.some(row => historyRowKey(row) === key);
+    return stillPresent ? undefined : null;
+  }
+  history.windows = history.windows.filter(entry => !historyWindowHidden(settings?.limitProviderHiddenItems, provider.provider, entry.window)
+    && !(provider.provider === 'codex' && settings?.showCodexAdditionalLimits === false && entry.window.additional === true));
+  if (!history.windows.length) return null;
+  const slots = accountSlotService?.list(provider.provider).accounts || [];
+  const [presented] = applyAccountOrder([provider], { [provider.provider]: slots }, settings?.deviceId, settings?.limitAccountPresentation);
+  const email = provider.accountEmail || '';
+  const account = settings?.maskLimitAccountEmails === true
+    ? historyMaskEmail(email) : email;
+  const colorId = provider.provider === 'factory' ? 'droid' : provider.provider;
+  const palette = { ...historyVendorColors(), ...settings?.vendorColors };
+  const locale = trayMenuLocale();
+  return {
+    ...history, key,
+    source: crypto.createHash('sha256').update(scope).digest('hex'),
+    provider: provider.provider,
+    label: historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
+    account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
+    updatedAt: provider.updatedAt,
+    locale, colors: settings?.themeColors, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
+    color: palette[colorId] || palette.default,
+    interfaceFont: fontSettingsApi.resolveEffectiveFontSettings(settings, windowsFontContext(locale)).interfaceFont,
+    appearance: {
+      glassOpacity: settings.glassOpacity, glassBlur: settings.glassBlur, systemGlass: settings.systemGlass, reduceMotion: settings.reduceMotion,
+      systemReducedMotion: systemPreferences.getAnimationSettings?.().prefersReducedMotion === true,
+    }
+  };
+}
+
+function getLimitsHistoryController() {
+  if (!limitsHistoryController) limitsHistoryController = createLimitsHistoryController({
+    BrowserWindow, screen, ipcMain,
+    isOwner: win => win === mainWindow || win === dashboardWindow,
+    read: limitsHistoryPayload,
+    getOpenMode: () => settings.limitsHistoryOpenMode,
+    getMaterialOptions: () => ({ ...nativeMaterialOptions(), windowsBackdrop: settings.windowsBackdrop, radius: 14 })
+  });
+  return limitsHistoryController;
+}
 let statsPushSource = null;
 let statsPushRevision = 0;
+// The renderer's current session rows, as hashes. A fingerprint keeps the base
+// for a delta without retaining a second full stats tree in main.
+let lastRendererStatsFingerprint = null;
 let macWidgetSnapshotController = null;
 let macWidgetDemand = null;
 let macWidgetPublicationReady = false;
@@ -3131,6 +2859,7 @@ function syncProvenanceActive() {
 }
 
 const presentationCache = createStatsPresentationCache();
+const { projectSessionDeviceSessions, projectSessionDeviceStats } = require('./sessionDeviceSources');
 
 // Every input besides `stats` belongs in the cache key, or a settings change
 // would keep serving the projection it replaced.
@@ -3138,19 +2867,24 @@ function electronPresentationStats(stats) {
   const limitOptions = {
     localDeviceId: settings?.deviceId,
     syncActive: syncProvenanceActive(),
-    opencodeLocalLimitsEnabled: settings?.opencodeLocalLimitsEnabled === true
+    opencodeLocalLimitsEnabled: settings?.opencodeLocalLimitsEnabled === true,
+    antigravityLocalLimitsEnabled: settings?.antigravityLocalLimitsEnabled !== false
   };
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
   const key = JSON.stringify([limitOptions, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
-  return presentationCache.get(stats, key, () => projectModelAliasStats(
-    projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(stats) : stats, limitOptions),
-    aliases,
-    { grouping }
-  ));
+  return presentationCache.get(stats, key, () => {
+    const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
+    return projectModelAliasStats(
+      projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, limitOptions),
+      aliases,
+      { grouping }
+    );
+  });
 }
 
 const allTimeSessionsCache = createStatsPresentationCache();
+const fixedRangeReads = createFixedRangeReadCache();
 const rendererSnapshots = createRendererSnapshots({ source: () => hubModeGeneration });
 // The local record each Hub snapshot was shown with, captured where the
 // snapshot was built. The collector replaces the live one between publishes.
@@ -3172,7 +2906,32 @@ function rendererAllTimeSessions(stats) {
     const sessions = hubSnapshot
       ? mergedLocalAllTimeSessions(complete.periods, materializeActivity(hubSnapshot.localDevice))
       : complete.periods?.allTime?.sessions || {};
-    return projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sessions) : sessions, aliases, { grouping });
+    const devices = hubSnapshot?.localDevice
+      ? [...(complete.devices || []).filter(device => device.deviceId !== hubSnapshot.localDevice.deviceId), hubSnapshot.localDevice]
+      : complete.devices;
+    const unstamped = Object.fromEntries(Object.entries(sessions).map(([id, { sourceDevice: _owner, ...session }]) => [id, session]));
+    const sourced = projectSessionDeviceSessions(unstamped, devices, ['month', 'allTime']);
+    const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
+    if (!stats.sessionDetailsOmitted?.month) return inline;
+
+    const withoutConfirmedOwners = rows => Object.fromEntries(Object.entries(rows).map(([id, session]) => [
+      id, { ...session, sourceDevice: { ambiguous: true } }
+    ]));
+    if (!Object.keys(stats.fixedRangeRevisions || {}).length) return withoutConfirmedOwners(inline);
+    return resolveSyncedPeriodForStats(stats, hubModeGeneration, 'month').then(paged => {
+      const pagedSessions = paged?.period?.sessions || {};
+      const local = hubSnapshot?.localDevice?.allTime?.sessions || {};
+      const merged = { ...inline };
+      for (const [id, session] of Object.entries(pagedSessions)) {
+        if (!Object.hasOwn(local, id)) {
+          merged[id] = session;
+        } else if (!merged[id]?.sourceDevice || session.sourceDevice?.ambiguous
+          || session.sourceDevice?.deviceId !== hubSnapshot.localDevice.deviceId) {
+          merged[id] = { ...merged[id], sourceDevice: { ambiguous: true } };
+        }
+      }
+      return paged?.detailsAvailable === true ? merged : withoutConfirmedOwners(merged);
+    });
   });
 }
 
@@ -3266,7 +3025,7 @@ const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
   getLatestHubStatsIdentity: () => latestHubStatsIdentity,
   getHubModeGeneration: () => hubModeGeneration,
   getCurrentHubStatsIdentity: (hubMode) => currentHubStatsIdentity(hubMode),
-  getLocalRecord: localArchiveSourceDevice,
+  getLocalRecord: localDeviceRecord,
   getTokscaleStatus,
   getConfiguration: () => diagnosticConfigurationFromSettings(settings || {}, {
     usage: {
@@ -3334,17 +3093,26 @@ function limitInvalidationKey(scope) {
     || scope?.accountLabel
     || ''
   ).trim();
-  return account ? `${provider}:${account}` : `${provider}:*`;
+  if (account) return `${provider}:${account}`;
+  return provider === 'minimax' && scope?.source === 'api' ? `${provider}:source:api` : `${provider}:*`;
 }
 
 function rememberPendingLimitInvalidation(scope, reason, options = {}) {
-  const clear = options.clear === true;
   const refresh = options.refresh !== false;
   const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
   const key = limitInvalidationKey(normalized);
+  const broad = pendingLimitInvalidations.get(`${normalized.provider}:*`);
+  if (normalized.provider === 'minimax' && normalized.source === 'api' && broad?.clear) {
+    broad.refresh ||= refresh;
+    return;
+  }
+  let clear = options.clear === true || pendingLimitInvalidations.get(key)?.clear === true;
   if (key.endsWith(':*')) {
     for (const pendingKey of pendingLimitInvalidations.keys()) {
-      if (pendingKey.startsWith(`${normalized.provider}:`)) pendingLimitInvalidations.delete(pendingKey);
+      if (pendingKey.startsWith(`${normalized.provider}:`)) {
+        clear = clear || pendingLimitInvalidations.get(pendingKey).clear;
+        pendingLimitInvalidations.delete(pendingKey);
+      }
     }
   }
   pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh });
@@ -3464,7 +3232,7 @@ function getHubInfo() {
 async function getHubBuildStatus() {
   if (settings?.hubMode !== 'client') return { status: 'notConfigured', runtime: '', hubUrl: '' };
   const hubUrl = String(settings.hubUrl || '').trim();
-  return probeHubBuild(hubUrl);
+  return probeHubBuild(hubUrl, { fetchImpl: fetchFromHub });
 }
 
 async function startEmbeddedHub() {
@@ -3489,6 +3257,7 @@ async function startEmbeddedHub() {
     }
     const hub = createHub({
       port,
+      deployment: 'app',
       host: '0.0.0.0',
       secret: settings.hubHostSecret,
       syncSessionTitles: settings.hubSyncSessionTitles === true,
@@ -3531,7 +3300,7 @@ async function deleteDeviceFromHub(deviceId) {
   const { url: hubUrl, secret } = effectiveHubConfig();
   if (!hubUrl) return;
   const base = hubUrl.replace(/\/$/, '');
-  const response = await fetch(`${base}/api/devices/${encodeURIComponent(deviceId)}`, {
+  const response = await fetchFromHub(`${base}/api/devices/${encodeURIComponent(deviceId)}`, {
     method: 'DELETE',
     headers: secret ? { authorization: `Bearer ${secret}` } : {}
   });
@@ -3597,7 +3366,7 @@ async function postToHub(summary) {
     || syncOptions.identity !== getSyncContentRuntime().status().identity
     || !sameDestination(uploadContext, syncContentContext())
     || summary.deviceId !== syncContentContext().deviceId) throw new Error('hub_changed');
-  const fetchForUpload = (target, options) => fetch(target, { ...options, redirect: 'error',
+  const fetchForUpload = (target, options) => fetchFromHub(target, { ...options, redirect: 'error',
     signal: AbortSignal.any([syncOptions.signal, AbortSignal.timeout(15_000)]) });
   const { response } = await postSyncPayload(fetchForUpload, url, {
     syncSessionTitles: syncOptions.syncSessionTitles,
@@ -3626,9 +3395,91 @@ function syncContentContext(sourceSettings = settings) {
   return { ...endpoint, mode: sourceSettings?.hubMode, deviceId: sourceSettings?.deviceId || defaultDeviceId() };
 }
 
+async function requestSyncContent(context, pathname, method, body) {
+  // The embedded Hub uses the same authenticated protocol in-process. Its
+  // own usage must keep working when outbound loopback traffic is blocked.
+  if (context.mode === 'host' && embeddedHub
+    && ((context.url === `http://127.0.0.1:${embeddedHub.port}` && context.secret === embeddedHub.secret)
+      // Every embedded host generation shares this app's hubDataFile. Old
+      // host journals may scrub that same store after port/secret rotation;
+      // they cannot read or admit a new generation through this exception.
+      || (method === 'PUT' && /^\/api\/sync\/titles\//.test(pathname) && body?.enabled === false))) {
+    const hub = embeddedHub.hub;
+    try {
+      if (pathname === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
+      const match = pathname.match(/^\/api\/sync\/settings\/(modelAliases|customPricing|limitAccountPresentation)$/);
+      if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
+        ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
+      const titleMatch = pathname.match(/^\/api\/sync\/titles\/([^/]+)$/);
+      if (titleMatch && method === 'PUT') return { status: 200,
+        body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled) } };
+      return { status: 404, body: null };
+    } catch (error) {
+      return { status: error.code === 'stale_write' ? 409 : error.code === 'forbidden' ? 403 : 400,
+        body: error.current || null };
+    }
+  }
+  const response = await fetchFromHub(`${context.url.replace(/\/$/, '')}${pathname}`, {
+    method, redirect: 'error',
+    headers: { 'content-type': 'application/json', ...(context.secret ? { authorization: `Bearer ${context.secret}` } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(15_000)
+  });
+  let data;
+  try { data = await response.json(); } catch (_) { data = null; }
+  return { status: response.status, body: data };
+
+}
+
+let syncContentCredentials;
+// Destination bindings stay in CredentialStore; preferences contain only opaque IDs.
+function getSyncContentCredentials() {
+  return syncContentCredentials ||= createSyncContentCredentialQueue(ensureCredentialStore);
+}
+
+const { createAccountPresentationSync } = require('./limits/accountPresentationSync');
+let accountPresentationSync;
+function getAccountPresentationSync() {
+  return accountPresentationSync ||= createAccountPresentationSync({
+    getContext: syncContentContext,
+    identity: (context) => {
+      try { return getSyncContentCredentials().resolvePresentationIdentity(context); } catch (_) { return ''; }
+    },
+    getCacheIdentity: () => settings.limitAccountPresentationCacheIdentity || '',
+    loadJournal: () => (Array.isArray(settings.limitAccountPresentationPending) ? settings.limitAccountPresentationPending : []),
+    saveJournal: (journal) => {
+      settings = { ...settings, limitAccountPresentationPending: journal };
+      saveSettings({ throwOnError: true });
+    },
+    getLocalLabels: () => LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).flatMap(entry =>
+      accountSlotService?.localLabels(entry.id) || []),
+    getSeed: () => {
+      const seed = structuredClone(settings.limitAccountPresentation || {});
+      for (const entry of LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots)) {
+        const accounts = accountSlotService?.list(entry.id).accounts || [];
+        if (!accounts.length) continue;
+        const group = seed[entry.id] ||= { labels: {}, order: [] };
+        for (const slot of accounts) {
+          const key = slot.presentationKey || slot.accountKey;
+          if (slot.label && !Object.hasOwn(group.labels, key)) group.labels[key] = slot.label;
+        }
+        group.order = [...new Set([...group.order, ...accounts.map(slot => slot.presentationKey || slot.accountKey)])];
+      }
+      return normalizeSharedSyncValue('limitAccountPresentation', normalizeAccountPresentation(seed));
+    },
+    request: requestSyncContent,
+    apply: (value, identity) => {
+      settings = { ...settings, limitAccountPresentation: value, limitAccountPresentationCacheIdentity: identity };
+      saveSettings({ throwOnError: true });
+      pushSettingsToRenderer();
+      void accountSlotService?.adoptSharedLabels(value);
+    }
+  });
+}
+
 function getSyncContentRuntime() {
   if (syncContentRuntime) return syncContentRuntime;
-  const cleanupCredentials = createSyncContentCredentialQueue(ensureCredentialStore);
+  const cleanupCredentials = getSyncContentCredentials();
   syncContentRuntime = createSyncContentRuntime({
     resolveIdentity: cleanupCredentials.resolveIdentity,
     loadCleanupContexts: cleanupCredentials.read,
@@ -3654,40 +3505,7 @@ function getSyncContentRuntime() {
       return applySyncSettingsPatch(kind === 'modelAliases' ? value : { customModelPricing: value });
     },
     normalizeValue: normalizeSharedSyncValue,
-    request: async (context, pathname, method, body) => {
-      // The embedded Hub uses the same authenticated protocol in-process. Its
-      // own usage must keep working when outbound loopback traffic is blocked.
-      if (context.mode === 'host' && embeddedHub
-        && ((context.url === `http://127.0.0.1:${embeddedHub.port}` && context.secret === embeddedHub.secret)
-          // Every embedded host generation shares this app's hubDataFile. Old
-          // host journals may scrub that same store after port/secret rotation;
-          // they cannot read or admit a new generation through this exception.
-          || (method === 'PUT' && /^\/api\/sync\/titles\//.test(pathname) && body?.enabled === false))) {
-        const hub = embeddedHub.hub;
-        try {
-          if (pathname === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
-          const match = pathname.match(/^\/api\/sync\/settings\/(modelAliases|customPricing)$/);
-          if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
-            ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
-          const titleMatch = pathname.match(/^\/api\/sync\/titles\/([^/]+)$/);
-          if (titleMatch && method === 'PUT') return { status: 200,
-            body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled) } };
-          return { status: 404, body: null };
-        } catch (error) {
-          return { status: error.code === 'stale_write' ? 409 : error.code === 'forbidden' ? 403 : 400,
-            body: error.current || null };
-        }
-      }
-      const response = await fetch(`${context.url.replace(/\/$/, '')}${pathname}`, {
-        method, redirect: 'error',
-        headers: { 'content-type': 'application/json', ...(context.secret ? { authorization: `Bearer ${context.secret}` } : {}) },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(15_000)
-      });
-      let data;
-      try { data = await response.json(); } catch (_) { data = null; }
-      return { status: response.status, body: data };
-    },
+    request: requestSyncContent,
     onStatus: (status) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         try { mainWindow.webContents.send('syncContent:push', status); } catch (_) {}
@@ -3784,6 +3602,9 @@ function cacheSharedSubscriptions(doc, hub) {
     settings.subscriptionsCacheHub = hub;
     persistSubscriptionState();
   }
+  // Cache ownership commits in memory even when disk persistence fails. Only
+  // the currently selected backend may invalidate its captured business data.
+  if (hub === currentHubIdentity()) pluginRuntime?.refreshBusinessData();
   return changed;
 }
 
@@ -3853,7 +3674,7 @@ async function fetchSharedSubscriptions() {
   // lane open for the rest of the session, and every later read and save for that
   // hub behind it. fetch() has no deadline of its own, so it gets the same 15s
   // the other hub requests use.
-  const response = await fetch(endpoint.url, { headers: endpoint.headers, signal: AbortSignal.timeout(15_000) });
+  const response = await fetchFromHub(endpoint.url, { headers: endpoint.headers, signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
   return response.json();
 }
@@ -3908,7 +3729,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
-  const response = await fetch(endpoint.url, {
+  const response = await fetchFromHub(endpoint.url, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...endpoint.headers },
     body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),
@@ -4266,6 +4087,7 @@ async function saveSubscriptions(list, base) {
       error.code = 'write_failed';
       throw error;
     }
+    pluginRuntime?.refreshBusinessData();
     return settingsForRenderer();
   }
   // The hub is checked at all — rather than left to the version — because a
@@ -4302,6 +4124,8 @@ function stopSyncCollector(options = {}) {
   usageRuntimeReconciler.setActiveKey(null);
   if (deviceRuntimeHandle) { try { deviceRuntimeHandle.stop(options); } catch (_) {} }
   deviceRuntimeHandle = null;
+  // A stopped runtime's probes finish unobserved.
+  clearSettingsLimitState();
 }
 
 async function stopIcloudRuntime() {
@@ -4463,7 +4287,7 @@ async function startIcloudCollector() {
       flush: () => runtime.flush(),
       stop: () => runtime.stop()
     };
-    const usageOptions = electronUsageConfig('icloud-collector');
+    const usageOptions = electronUsageConfig('icloud-collector', { synced: true });
     createdDeviceRuntime = createDeviceRuntime({
       envelope: electronDeviceEnvelope(),
       initialLimits: lastCollectedDevice?.limits,
@@ -4545,7 +4369,7 @@ function startSyncCollector() {
     flush: () => syncUploadScheduler.flush(),
     stop: () => syncUploadScheduler.stop()
   };
-  const usageOptions = electronUsageConfig('sync-collector');
+  const usageOptions = electronUsageConfig('sync-collector', { synced: true });
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
     initialLimits: lastCollectedDevice?.limits,
@@ -4589,11 +4413,48 @@ function startHostCollector() {
         if (stale && stale !== visibleSummary.deviceId) {
           handle.hub.deleteDevice(stale);
         }
-        const payload = syncPayload(visibleSummary, options);
+        let projects;
+        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
+        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
         if (payload.allTimeProjectsOmitted === true) {
           console.log('[host-ingest] all-time project breakdown omitted to reduce the sync snapshot size');
         }
-        embeddedHub.hub.ingest(payload);
+        const accepted = embeddedHub.hub.ingest(payload);
+        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
+          try {
+            for (const page of projectUploadPages(projects)) {
+              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
+              if (result.status !== 200 || result.complete) break;
+            }
+          } catch (error) {
+            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
+          }
+        }
+        const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
+        if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
+          try {
+            const publish = record => {
+              try {
+                for (const page of fixedRangeUploadPages(record, options)) {
+                  const accepted = handle.hub.acceptFixedRange(record.deviceId, page);
+                  if (accepted.status !== 200) return false;
+                  if (accepted.complete) return true;
+                }
+              } catch (error) {
+                if (!record.dailySessionPeriods || !(error instanceof RangeError)) throw error;
+              }
+              return false;
+            };
+            if (publish(visibleSummary)) handle.fixedRangeAt = fixedRangeAt;
+            else if (visibleSummary.dailySessionPeriods) publish({ ...visibleSummary, dailySessionPeriods: undefined });
+          } catch (error) {
+            console.log(`[host-ingest] fixed range upload deferred: ${error.message}`);
+          }
+        }
+        if (visibleSummary.dailySessionPeriods && handle.fixedRangeAt === fixedRangeAt
+          && payload.history?.dailyTotalsOmitted > 0 && accepted.history?.summary?.activeDaysComplete !== true) {
+          embeddedHub.hub.restoreHistory(syncPayload(visibleSummary, { ...options, pagedSessions: true }));
+        }
         if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
           settings.lastPostedDeviceId = visibleSummary.deviceId;
           saveSettings();
@@ -4603,7 +4464,7 @@ function startHostCollector() {
       });
     }
   };
-  const usageOptions = electronUsageConfig('host-collector');
+  const usageOptions = electronUsageConfig('host-collector', { synced: true });
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
     initialLimits: lastCollectedDevice?.limits,
@@ -4672,7 +4533,21 @@ function injectLocalDeviceStatus(stats) {
     const activity = localActivityPatch(lastCollectedDevice);
     if (activity) stats = projectLocalActivity(stats, activity);
   }
-  if (mode !== 'local') snapshotLocalDevices.set(stats, { localDevice: lastCollectedDevice });
+  // Account disclosures and connection sources use per-device quota rows.
+  // Apply the aggregate freshness rule to those rows for every provider.
+  const now = Date.now();
+  for (const device of stats.devices) if (device.limits) device.limits = { ...device.limits, providers: device.limits.providers.map(row => ({
+    ...row, stale: isProviderStale(row, device.limits, device, stats.staleAfterMs, now)
+  })) };
+  if (mode !== 'local') {
+    snapshotLocalDevices.set(stats, { localDevice: lastCollectedDevice });
+    delete stats.localFixedRangeRevision;
+    if (settings?.hubMode === 'client' && ownsUsageRuntime() && lastCollectedDevice?.nativeRanges
+      && stats.devices.some(device => device.deviceId === lastCollectedDevice.deviceId
+        && device.updatedAt === lastCollectedDevice.updatedAt)) {
+      stats.localFixedRangeRevision = JSON.stringify([lastCollectedDevice.deviceId, lastCollectedDevice.updatedAt]);
+    }
+  }
   return stats;
 }
 
@@ -4727,6 +4602,7 @@ function historyResolverOptions() {
   return {
     aggregateHistory,
     embeddedHub,
+    fetchImpl: fetchFromHub,
     historyEnabled: settings?.historyEnabled !== false,
     hubMode: settings?.hubMode,
     hubUrl,
@@ -4904,7 +4780,7 @@ function publishLocalSessionActivity(patch) {
   const previousDevice = lastCollectedDevice;
   lastCollectedDevice = projectLocalActivity(lastCollectedDevice, patch);
   if (localDevice) localDevice = localDevice === previousDevice ? lastCollectedDevice : applyActivityPatch(localDevice, patch);
-  if (!latestStats) return;
+  if (!latestStatsMatchCurrentSource()) return;
   const previous = latestStats;
   latestStats = projectLocalActivity(previous, patch);
   const localSnapshot = snapshotLocalDevices.get(previous);
@@ -4922,8 +4798,15 @@ function publishLocalSessionActivity(patch) {
         .map(([name, sessions]) => [name, withoutSessionTitles(sessions)])) }
     : displayPatch;
   presentationCache.updateActivity(previous, latestStats, (stats) => applyActivityPatch(stats, visiblePatch));
-  updateEdgeDockCells(electronPresentationStats(latestStats));
+  const activityStats = electronPresentationStats(latestStats);
+  pluginRuntime?.publishStats(activityStats, latestStats);
+  updateEdgeDockCells(activityStats);
   sendPush({ event: 'session-activity', data: { patch: visiblePatch, snapshot } });
+}
+
+function latestStatsMatchCurrentSource() {
+  return latestStats && latestStatsSource?.generation === hubModeGeneration
+    && latestStatsSource.identity === currentHubStatsIdentity();
 }
 
 // Two options, both for the cold-start seed and neither for live stats.
@@ -4933,27 +4816,70 @@ function publishLocalSessionActivity(patch) {
 // push that lands mid-load is already covered by the refreshStats() the renderer
 // runs on init, so deferring every one of them would only queue a listener per
 // frame against a slow load and then replay a burst of superseded stats.
+function rendererHiddenStatsNeeded() {
+  return rendererNeedsStatsWhileHidden({
+    trayContent: settings?.trayContent,
+    showTrayIcon: settings?.showTrayIcon !== false,
+    floatingBubbleEnabled: settings?.floatingBubbleEnabled === true,
+    floatingBubbleCollapsed: floatingBubbleState.collapsed === true
+  });
+}
+
+function mainWindowStatsPushWanted() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isVisible() && !mainWindow.isMinimized()) return true;
+  return rendererHiddenStatsNeeded();
+}
+
 function sendPush(payload, options = {}) {
   const previousHistoryRevision = statsHistoryRevision(latestStats);
+  const wantsRenderer = options.deferToRenderer === true || mainWindowStatsPushWanted();
+  const wantsDashboard = dashboardStatsPushWanted();
   let rendererPayload = payload;
+  let dashboardPayload = payload;
+  let rendererFingerprint = null;
   if (payload?.data?.stats) {
     payload.data.stats = injectLocalDeviceStatus(payload.data.stats);
     latestStats = payload.data.stats;
+    latestStatsSource = { generation: hubModeGeneration, identity: currentHubStatsIdentity() };
     // Client local batches overlay usage on the cached Hub snapshot; they do
     // not supersede an in-flight read of fresh remote stats.
     if (!(settings?.hubMode === 'client' && payload.data.reason === 'local')) {
       statsPushRevision += 1;
-      statsPushSource = { generation: hubModeGeneration, identity: currentHubStatsIdentity() };
+      statsPushSource = latestStatsSource;
     }
     edgeDockManualStats = null;
     getSyncContentRuntime().notifyStats(latestStats);
+    getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
+    getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
+    limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
-    rendererPayload = {
-      ...payload,
-      data: { ...payload.data, stats: rendererSnapshots.stamp(latestStats, rendererStats(visibleStats)) }
-    };
+    if (wantsRenderer || wantsDashboard) {
+      const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
+      if (wantsDashboard) {
+        const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+        dashboardPayload = { ...payload, data: { ...payload.data, stats: dashboardStats } };
+      }
+      if (wantsRenderer) {
+        const allowDelta = options.deferToRenderer !== true
+          && payload.data.reason !== 'read'
+          && payload.data.reason !== 'presentation';
+        const built = allowDelta
+          ? buildStatsDelta(lastRendererStatsFingerprint, copy)
+          : { delta: null, fingerprint: fingerprintStats(copy) };
+        rendererFingerprint = built.fingerprint;
+        if (built.delta) {
+          const data = { ...payload.data };
+          delete data.stats;
+          rendererPayload = { ...payload, data: { ...data, statsDelta: built.delta } };
+        } else {
+          rendererPayload = { ...payload, data: { ...payload.data, stats: copy } };
+        }
+      }
+    }
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
+    pluginRuntime?.publishStats(visibleStats, latestStats);
     updateEdgeDockCells(visibleStats);
     syncCodexPresentationActiveAccount();
     updateTrayDisplay();
@@ -4969,8 +4895,21 @@ function sendPush(payload, options = {}) {
     // walk the numbers backwards until the next push.
     const deferred = payload?.data?.stats;
     sendMainWindowEvent('stats:push', rendererPayload, () => !deferred || latestStats === deferred);
+    if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
   } else if (mainWindow && !mainWindow.isDestroyed()) {
-    try { mainWindow.webContents.send('stats:push', rendererPayload); } catch (_) {}
+    // Status and activity patches stay small and keep the hidden window's
+    // connection/activity state current. A full snapshot is the expensive one.
+    if (!payload?.data?.stats || wantsRenderer) {
+      try {
+        mainWindow.webContents.send('stats:push', rendererPayload);
+        if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
+      } catch (_) {
+        lastRendererStatsFingerprint = null;
+      }
+    }
+  }
+  if (wantsDashboard && !options.deferToRenderer && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    try { dashboardWindow.webContents.send('stats:push', dashboardPayload); } catch (_) {}
   }
   if (payload?.data?.stats) {
     const nextHistoryRevision = statsHistoryRevision(payload.data.stats);
@@ -4979,6 +4918,14 @@ function sendPush(payload, options = {}) {
     }
     maybeAdoptSharedSubscriptionRevision(payload.data.stats);
   }
+}
+
+function dashboardStatsPushWanted() {
+  return Boolean(dashboardWindow
+    && dashboardWindowReady
+    && !dashboardWindow.isDestroyed()
+    && dashboardWindow.isVisible()
+    && !dashboardWindow.isMinimized());
 }
 
 function statsHistoryRevision(stats) {
@@ -5007,8 +4954,11 @@ function writeRateCache(data) {
 }
 
 function applyEffectiveRates() {
-  effectiveRates = resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {});
+  const next = resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {});
+  const changed = CURRENCY_CODES.some(code => effectiveRates?.[code] !== next[code]);
+  effectiveRates = next;
   configureRates(effectiveRates);          // main process's own currency module
+  if (changed) pluginRuntime?.refreshBusinessData();
   return effectiveRates;
 }
 
@@ -5043,12 +4993,52 @@ function refreshTrayContextMenu() {
   if (typeof tray.refreshContextMenu === 'function') tray.refreshContextMenu();
 }
 
-function updateTrayDisplay() {
+function desktopQuotaStats(stats) {
+  const projected = require('./plugins/limitsPresentation').projectPluginLimits(stats, pluginRuntime?.limitsSnapshot());
+  if (!projected?.limits) return projected;
+  const slotLists = Object.fromEntries(LIMIT_PROVIDER_REGISTRY
+    .filter(entry => entry.accountSlots)
+    .map(entry => [entry.id, accountSlotService?.list(entry.id).accounts || []]));
+  return { ...projected, limits: { ...projected.limits,
+    providers: applyAccountOrder(projected.limits.providers || [], slotLists, settings.deviceId, settings.limitAccountPresentation) } };
+}
+
+function syncPluginQuotaSurfaceDemand() {
+  if (!pluginRuntime) return;
+  const trayNeeds = settings?.showTrayIcon !== false && (['limitsAllSessions', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions'].includes(settings?.trayContent)
+    || (settings?.trayContent === 'custom' && trayLayoutApi.usesLimits(settings?.trayCustomLayout)));
+  const dockNeeds = edgeDockController?.limitsVisible?.() && (settings.edgeDockItems === null || (settings.edgeDockItems || []).some(item => item.type === 'limit'));
+  const notch = notchController?.quotaVisibility?.();
+  const summaryMode = notchSummaryMode(settings);
+  const notchNeeds = notch?.panel || (notch?.summary && (summaryMode === 'auto'
+    || (['tray', 'custom'].includes(summaryMode) && trayLayoutApi.usesLimits(notchSummaryLayout(settings)))));
+  pluginRuntime.demandLimits(Boolean(settings?.limitsEnabled !== false && (trayNeeds || dockNeeds || notchNeeds)), 'desktop.native');
+}
+
+let pluginQuotaRepaintPending = false;
+function pluginQuotaChanged() {
+  if (pluginQuotaRepaintPending) return;
+  pluginQuotaRepaintPending = true;
+  setImmediate(() => {
+    pluginQuotaRepaintPending = false;
+    syncPluginQuotaSurfaceDemand();
+    repaintDockSurfaces();
+    updateTrayDisplay();
+  });
+}
+
+function updateTrayDisplay({ wakeRenderer = true } = {}) {
   if (!tray || tray.isDestroyed()) return;
+  // A tray menu can switch to a live bitmap while the main renderer is asleep.
+  if (wakeRenderer && !screenUiSuspended && mainWindowHibernated && settings?.trayMode
+    && !quitRequested && rendererHiddenStatsNeeded()) {
+    createWindow(undefined, { popoverReveal: { requested: false } });
+  }
   // Keep the exported D-Bus menu in sync (radio checks, refresh state, Codex
   // accounts) — see the Linux note in createTray().
   refreshTrayContextMenu();
-  const visibleStats = electronPresentationStats(latestStats);
+  syncPluginQuotaSurfaceDemand();
+  const visibleStats = desktopQuotaStats(electronPresentationStats(latestStats));
   const mode = settings?.trayContent || 'tokens';
   const currency = normalizeCurrency(settings?.currency);
   const compactOptions = compactTokenDisplayOptions();
@@ -5115,8 +5105,11 @@ function stopLocalCollector(options = {}) {
   usageRuntimeReconciler.setActiveKey(null);
   if (deviceRuntimeHandle) { try { deviceRuntimeHandle.stop(options); } catch (_) {} }
   deviceRuntimeHandle = null;
+  // A stopped runtime's probes finish unobserved.
+  clearSettingsLimitState();
   localDevice = null;
   localStats = null;
+  anchorSeedDevice = null;
 }
 
 // Show the last full scan's totals while the first one of this run is still
@@ -5136,7 +5129,12 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
       projectsEnabled: usageOptions.projectsEnabled,
       customScanPaths: usageOptions.customScanPaths,
       wslScanEnabled: usageOptions.wslScanEnabled,
+      nativeRangesEnabled: usageOptions.nativeRangesEnabled,
+      weekStartsOn: usageOptions.weekStartsOn,
+      codexDotsVisible: usageOptions.codexDotsVisible,
       wslSupported: process.platform === 'win32',
+      historyEnabled: usageOptions.historyEnabled,
+      dailyHistoryArchiveEnabled: usageOptions.dailyHistoryArchiveEnabled,
       hostname: os.hostname(),
       platform: `${process.platform}-${process.arch}`
     }
@@ -5158,8 +5156,9 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
     sendStatus(false, { reason: `session-archive:${error.message}` });
     return;
   }
+  anchorSeedDevice = visible;
   localDevice = visible;
-  localStats = withHistoryPreview(aggregateDevices([visible], 0), [visible]);
+  localStats = coldLocalStats(visible);
   // Through the normal publisher, not straight to the renderer: the tray reads
   // what sendPush sets, and in tray mode the window is hidden, so a seed that
   // only reached the renderer would leave the one visible surface on zero.
@@ -5171,6 +5170,27 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
     event: 'stats',
     data: { type: 'stats', reason: 'anchor', stats: localStats, at: deviceRecord.receivedAt }
   }, { skipExport: true, deferToRenderer: true, widgetProducerOwner });
+}
+
+function coldLocalStats(device) {
+  const stats = withHistoryPreview(aggregateDevices([device], 0), [device]);
+  stats.nativeRangesPending = true;
+  return attachLocalNativeRanges(stats, device);
+}
+
+// The first scan holds its record back until all-time is in, which on a long
+// history is minutes after Today was ready. Show each window as it lands, over
+// the seed's last known values when there is one. Display only: nothing here is
+// exported, because a record missing windows reads as zero wherever it lands.
+function publishColdPreview(preview, reason, widgetProducerOwner) {
+  if (lastCollectedDevice) return;
+  const device = seedWithColdPreview(anchorSeedDevice || preview, preview);
+  localDevice = device;
+  localStats = coldLocalStats(device);
+  sendPush({
+    event: 'stats',
+    data: { type: 'stats', reason, stats: localStats, at: new Date().toISOString() }
+  }, { skipExport: true, widgetProducerOwner });
 }
 
 function startLocalCollector() {
@@ -5190,7 +5210,9 @@ function startLocalCollector() {
     usageOptions,
     progressive: true,
     onSessionActivity: publishLocalSessionActivity,
+    onColdPreview: (preview, meta) => publishColdPreview(preview, meta.reason, widgetProducerOwner),
     onRecord: (summary, meta) => {
+      anchorSeedDevice = null;
       seedInitialLimitProviders(summary);
       const reason = meta.reason;
       const visibleSummary = summary;
@@ -5199,6 +5221,7 @@ function startLocalCollector() {
       localStats = composeLocalOnlySummary(localDevice, (stats) => {
         withHistoryPreview(stats, [localDevice]);
         attachLocalNativeViews(stats, localDevice);
+        attachLocalNativeRanges(stats, localDevice);
         return stats;
       });
       updateDiscordRpcDisplay(localStats);
@@ -5228,6 +5251,9 @@ function stopStatsStream() {
 
 async function startStatsStream(options = {}) {
   stopStatsStream();
+  // Legacy History needs reconciliation after reconnect. Negotiated uploads
+  // keep their independent baseline and recover through 409 if the Hub lost it.
+  postSyncPayload.resetHistory({ preserveDelta: !options.resetSnapshot });
   const generation = hubModeGeneration;
   const widgetProducerOwner = captureMacWidgetProducerOwner();
   if (settings?.hubMode !== 'client') return;
@@ -5241,8 +5267,22 @@ async function startStatsStream(options = {}) {
   const url = `${hubUrl.replace(/\/$/, '')}/api/stats/stream`;
   const controller = new AbortController();
   sseAbortController = controller;
+  let activityTimer = null;
+  let timedOut = false;
+  // Hubs send a heartbeat every 30s. Bound both opening the request and waiting
+  // for bytes, since a half-open connection may never report an error or EOF.
+  function armActivityTimeout(delayMs) {
+    clearTimeout(activityTimer);
+    activityTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, delayMs);
+    activityTimer.unref?.();
+  }
+  controller.signal.addEventListener('abort', () => clearTimeout(activityTimer), { once: true });
   try {
-    const response = await fetch(url, {
+    armActivityTimeout(15_000);
+    const response = await fetchFromHub(url, {
       headers: {
         accept: 'text/event-stream',
         [HUB_STREAM_HEADER]: HUB_STREAM_VERSION,
@@ -5250,31 +5290,37 @@ async function startStatsStream(options = {}) {
       },
       signal: controller.signal
     });
-    if (!hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+    if (controller !== sseAbortController || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+    controller.signal.throwIfAborted();
     if (!response.ok || !response.body) {
       sendStatus(false, classifyStreamFailure({ status: response.status }));
       scheduleStreamRetry();
       return;
     }
+    armActivityTimeout(90_000);
     sendStatus(true);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const blocks = createSseBlockReader();
+    const streamSnapshot = createStatsStreamReceiver();
     for (;;) {
-      if (!hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+      if (controller !== sseAbortController || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
       const { value, done } = await reader.read();
-      if (!hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+      if (controller !== sseAbortController || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+      controller.signal.throwIfAborted();
       if (done) break;
+      // Count comments and partial frames too: large snapshots may span reads.
+      if (value.byteLength) armActivityTimeout(90_000);
       for (const block of blocks.push(decoder.decode(value, { stream: true }))) {
         const parsed = parseSseBlock(block);
         if (parsed) {
-          if ((parsed.event === 'stats' || parsed.event === 'snapshot') && parsed.data?.stats) {
-            setLatestHubStatsCache(parsed.data.stats, 'client', generation, cacheIdentity);
-            requestSyncDisplayStats({ reason: parsed.data.reason, at: parsed.data.at, generation, widgetProducerOwner });
-          } else if (parsed.event === 'freshness') {
-            const refreshed = applyFreshnessEvent(latestHubStats, parsed.data);
+          if (['snapshot', 'stats', 'freshness', 'delta'].includes(parsed.event)) {
+            const refreshed = streamSnapshot.receive(parsed.event, parsed.data);
             if (!refreshed) continue;
-            setLatestHubStatsCache(refreshed, 'client', generation, cacheIdentity);
+            // Presentation overlays mutate root/device metadata. The delta base
+            // belongs to the connection, so keep those containers private.
+            const displayCache = { ...refreshed, devices: refreshed.devices.map(device => ({ ...device })) };
+            setLatestHubStatsCache(displayCache, 'client', generation, cacheIdentity);
             requestSyncDisplayStats({ reason: parsed.data?.reason || 'ingest', at: parsed.data?.at, generation, widgetProducerOwner });
           } else {
             sendPush(parsed, { widgetProducerOwner });
@@ -5282,18 +5328,34 @@ async function startStatsStream(options = {}) {
         }
       }
     }
-    if (!hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+    if (controller !== sseAbortController || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
     sendStatus(false, classifyStreamFailure({ eof: true }));
     scheduleStreamRetry();
   } catch (error) {
-    if (controller.signal.aborted || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
-    sendStatus(false, classifyStreamFailure({ errorCode: error?.cause?.code || error?.code, message: error?.message }));
+    if ((controller.signal.aborted && !timedOut) || controller !== sseAbortController
+      || !hubModeRequestIsCurrent(generation, 'client', cacheIdentity)) return;
+    sendStatus(false, classifyStreamFailure({ errorCode: timedOut ? 'ETIMEDOUT' : error?.cause?.code || error?.code, message: error?.message }));
     scheduleStreamRetry();
+  } finally {
+    clearTimeout(activityTimer);
+    controller.abort();
   }
 }
 
-function showPopover(clickPoint = null) {
-  if (!mainWindow || mainWindow.isDestroyed() || !tray) return;
+function showPopover(clickPoint = null, summon = false) {
+  if (!tray || quitRequested || screenUiSuspended) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    applyMacActivationPolicy();
+    createWindow(undefined, { popoverReveal: { requested: true, clickPoint, summon } });
+    return;
+  }
+  if (mainWindowPopoverReveal) {
+    mainWindowPopoverReveal.requested = true;
+    if (clickPoint) mainWindowPopoverReveal.clickPoint = clickPoint;
+    mainWindowPopoverReveal.summon ||= summon;
+    return;
+  }
+  cancelMainWindowHibernate();
   recentPopoverBlur = null;
   applyMacActivationPolicy();
   applyMacSpaceBehavior(true);
@@ -5302,7 +5364,10 @@ function showPopover(clickPoint = null) {
   const target = popoverBounds(tray, current.width, current.height, { clickPoint });
   mainWindow.setBounds(target);
   suppressNextBlurHide = true;
+  const showSyncAt = Date.now();
   mainWindow.show();
+  scheduleMainWindowShowSync(showSyncAt);
+  if (summon && mainWindow.isVisible()) sendMainWindowEvent('window:summoned');
   // The focus event itself may not fire a blur; the suppress flag covers the
   // case where macOS fires blur immediately after show because the click that
   // opened us still has the menu bar as the focused element.
@@ -5311,36 +5376,47 @@ function showPopover(clickPoint = null) {
 
 function hidePopover() {
   recentPopoverBlur = null;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isVisible()) mainWindow.hide();
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  pluginWindowActions.hide(win);
+  // macOS can change visibility through hide() without emitting 'hide'.
+  if (!win.isDestroyed() && !win.isVisible()) scheduleMainWindowHibernate(win);
 }
 
-function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, summon = false) {
+  const liveWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const action = popoverToggleAction({
-    visible: mainWindow.isVisible(),
-    focused: mainWindow.isFocused(),
+    visible: liveWindow?.isVisible(),
+    focused: liveWindow?.isFocused(),
     visibleAtMouseDown: wasVisibleAtMouseDown,
     blurMatchedAtMouseDown
   });
   recentPopoverBlur = null;
   if (action === 'hide') hidePopover();
-  else showPopover(clickPoint);
+  else showPopover(clickPoint, summon);
 }
 
 function focusExistingWindow() {
+  if (quitRequested || screenUiSuspended) return;
   applyMacActivationPolicy({ mainWindowVisible: true });
+  if (settings?.trayMode && (!mainWindow || mainWindow.isDestroyed() || mainWindowPopoverReveal)) {
+    showPopover();
+    return;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
     return;
   }
+  if (mainWindowPopoverReveal) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (settings?.trayMode) showPopover();
   else {
     applyMacSpaceBehavior(false);
     if (floatingBubbleState.collapsed) expandFloatingBubble();
     else {
+      const showSyncAt = Date.now();
       mainWindow.show();
+      scheduleMainWindowShowSync(showSyncAt);
       restoreWindowMaximized(mainWindow, settings);
     }
   }
@@ -5357,88 +5433,30 @@ function currentWindowToggleShortcutStatus() {
 // Default-deny: name every field allowed through instead of spreading the stored
 // profile. A spread hands any field added later to the renderer verbatim, which
 // is exactly how a credential leaks.
-// Sub2API rotates its single-use refresh token on every renewal. Persist the
-// new pair with a compare-and-swap before the collector retries with it.
-// New profiles require a current access token and are never persisted from a
-// renewal callback while their save probe is still in flight.
-function persistThirdPartyCredentialsRenewal(renewal = {}) {
-  const accountName = String(renewal.accountName || '').trim();
-  const adapter = thirdPartyLimits.normalizeAdapterId(renewal.adapter);
-  const profiles = settings?.thirdPartyProfiles || {};
-  const profile = profiles[accountName];
-  if (!accountName || !profile || profile.adapter !== adapter) return false;
-  const previousAccessToken = String(renewal.previous?.accessToken || '');
-  const previousRefreshToken = String(renewal.previous?.refreshToken || '');
-  if (
-    String(profile.accessToken || '') !== previousAccessToken
-    || String(profile.refreshToken || '') !== previousRefreshToken
-  ) return false;
-  const normalized = thirdPartyLimits.normalizeThirdPartyProfile({
-    ...profile,
-    accessToken: renewal.next?.accessToken,
-    refreshToken: renewal.next?.refreshToken
-  });
-  if (!normalized) return false;
-  settings.thirdPartyProfiles = {
-    ...profiles,
-    [accountName]: { ...normalized, enabled: profile.enabled !== false }
-  };
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (error) {
-    // Keep the rotated pair in memory so this process can recover on a later
-    // settings write, but tell the caller not to present this renewal as durable.
-    console.log(`[thirdparty] credential renewal persist failed: ${error?.message || error}`);
-    return false;
+
+// The command carries identity only. Resolve at commit time, after any IPC
+// awaits, and persist the host-declared palette and finite tokens together.
+function preparePluginSkinSettings(patch, current, runtime) {
+  if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
+  if (!Object.hasOwn(patch, 'pluginSkinRef')) return { patch, authorSkin: normalizePluginAuthorSkin(current.pluginAuthorSkin) };
+  if (patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors'].includes(key))) {
+    const { pluginSkinRef: _reset, ...colors } = patch;
+    return { patch: colors, authorSkin: null };
   }
-  return true;
+  if (Object.keys(patch).length !== 1) throw new Error('plugin skin selection must be a standalone command');
+  const skin = runtime?.resolveSkin(patch.pluginSkinRef);
+  if (!skin) throw new Error('plugin skin is unavailable');
+  const authorSkin = normalizePluginAuthorSkin({ ref: skin.ref, appearance: skin.appearance || {} });
+  if (!authorSkin) throw new Error('invalid author skin');
+  return prepareSkinSettings(current, { ...skin, appearance: authorSkin.appearance });
 }
 
-function persistThirdPartyAccountKey(update = {}) {
-  const accountName = String(update.accountName || '').trim();
-  const adapter = thirdPartyLimits.normalizeAdapterId(update.adapter);
-  const accountKey = thirdPartyLimits.normalizeCanonicalAccountKey(update.accountKey);
-  const profiles = settings?.thirdPartyProfiles || {};
-  const profile = profiles[accountName];
-  if (
-    !accountName
-    || adapter !== thirdPartyLimits.SUB2API_ADAPTER
-    || !accountKey
-    || !profile
-    || profile.adapter !== adapter
-  ) return false;
-  const baseUrl = thirdPartyLimits.normalizeThirdPartyBaseUrl(update.baseUrl);
-  if (thirdPartyLimits.normalizeThirdPartyBaseUrl(profile.baseUrl) !== baseUrl) return false;
-  if (
-    String(profile.accessToken || '') !== String(update.previous?.accessToken || '')
-    || String(profile.refreshToken || '') !== String(update.previous?.refreshToken || '')
-  ) return false;
-  if (thirdPartyLimits.normalizeCanonicalAccountKey(profile.canonicalAccountKey) === accountKey) {
-    return true;
-  }
-  const normalized = thirdPartyLimits.normalizeThirdPartyProfile({
-    ...profile,
-    canonicalAccountKey: accountKey
-  });
-  if (!normalized) return false;
-  settings.thirdPartyProfiles = {
-    ...profiles,
-    [accountName]: { ...normalized, enabled: profile.enabled !== false }
-  };
-  try {
-    saveSettings({ throwOnError: true });
-  } catch (error) {
-    console.log(`[thirdparty] account identity persist failed: ${error?.message || error}`);
-    return false;
-  }
-  return true;
-}
-
-function thirdPartyProfileWithCanonicalIdentity(profile, provider) {
-  return thirdPartyLimits.normalizeThirdPartyProfile({
-    ...profile,
-    canonicalAccountKey: provider?.accountKey
-  });
+function assertPluginSkinRequest(event, patch) {
+  if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
+  if (!Object.hasOwn(patch, 'pluginSkinRef')) return;
+  if (Object.keys(patch).length !== 1 && !(patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors'].includes(key)))) throw new Error('plugin skin selection must be a standalone command');
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+    || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('plugin skin selection requires the main window');
 }
 
 function settingsForRenderer() {
@@ -5451,13 +5469,28 @@ function settingsForRenderer() {
   const rendererSettings = { ...settings };
   delete rendererSettings.icloudRetiredDeviceIds;
   delete rendererSettings.icloudWriterId;
+  delete rendererSettings.limitAccountPresentationCacheIdentity;
+  delete rendererSettings.limitAccountPresentationPending;
   delete rendererSettings.syncContentState;
+  delete rendererSettings.pluginSkinRef;
+  // Usage retained for untracked clients: only the collector transform reads
+  // it, and it is most of the settings payload a renderer would clone and keep.
+  delete rendererSettings.archivedClientUsage;
+  rendererSettings.pluginAuthorSkin = normalizePluginAuthorSkin(settings.pluginAuthorSkin);
   for (const key of rendererOmittedAccountKeys()) delete rendererSettings[key];
+  const locale = trayMenuLocale();
   return {
     ...rendererSettings,
+    windowsAccentActive: windowsAccentActive(mainWindow),
+    windowsBackdropFallback: windowsBackdropFallback(mainWindow),
     syncContentStatus: getSyncContentRuntime().status(),
-    locale: trayMenuLocale(),
+    locale,
+    calendarLocale: collectorCalendarLocale(),
+    syncWeekStartsOn: SYNC_WEEK_STARTS_ON,
+    fontContext: windowsFontContext(locale),
+    deviceIconScope: currentHubIdentity() || 'local',
     ...redactedCredentials,
+    hubProfiles: hubProfilesForRenderer(settings),
     // On a hub the shared list is the truth; settings.subscriptions is only the
     // last-known cache behind it.
     subscriptions: effectiveSubscriptions(),
@@ -5470,15 +5503,20 @@ function settingsForRenderer() {
     subscriptionsUpdatedAt: subscriptionDocumentVersion(subscriptionsDocumentFor(currentHubIdentity())),
     subscriptionsOrphaned: pendingOrphanedSubscriptions(),
     ...accountFieldProjection(settings, process.env),
+    claudeManagedAccounts: claudeAccountService().accounts(),
     codexManagedAccounts: codexAccountsForRenderer(),
     antigravityManagedAccounts: antigravityAccountsForRenderer(),
     workbuddyManagedAccounts: workbuddyAccountsForRenderer(),
     mimoManagedAccounts: mimoAccountsForRenderer(),
     ...accountStatusProjection(settings, process.env),
+    claudeWebLegacyAccount: claudeAccountService().legacyAccount(),
+    claudeWebLoginStatuses: claudeAccountService().loginStatuses(),
     limitAccountForms: limitAccountFormsForRenderer(),
+    limitConnectionSources: limitConnectionSourcesForRenderer(),
     currencyRatesEffective: effectiveRates || resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {}),
     currencyRateInfo: rateCache ? { source: rateCache.source, date: rateCache.date, fetchedAt: rateCache.fetchedAt } : null,
-    windowToggleShortcutStatus: currentWindowToggleShortcutStatus()
+    windowToggleShortcutStatus: currentWindowToggleShortcutStatus(),
+    networkProxySource: networkProxySource(settings, process.env)
   };
 }
 
@@ -5528,7 +5566,17 @@ function currentSystemDarkTrayUi() {
 function pushSystemUiThemeToRenderer(dark) {
   const value = typeof dark === 'boolean' ? dark : currentSystemDarkTrayUi();
   currentSystemDarkUi = value;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (mainWindowHibernated) {
+      // The renderer is the only source of re-inked provider tray icons. Drop
+      // the cached bitmaps so the next tray paint cannot keep the previous
+      // theme's ink; the default icon stands in until the window wakes.
+      for (const id of Object.keys(providerTrayIcons)) delete providerTrayIcons[id];
+      defaultTrayIcon = null;
+      updateTrayDisplay();
+    }
+    return;
+  }
   try { mainWindow.webContents.send('theme:systemUi', { dark: value }); } catch (_) {}
 }
 
@@ -5553,6 +5601,7 @@ async function pushSystemUiThemeAfterChange() {
 
 function pushSettingsToRenderer() {
   const payload = settingsForRenderer();
+  limitsHistoryController?.refresh();
   syncDockSurfaces(payload);
   if (mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.webContents.send('settings:push', payload); } catch (_) {}
@@ -5670,6 +5719,7 @@ function ensureNotchController() {
     onToggleRateMode: toggleDockRateMode,
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
+    onWebSurfaceChanged: () => { pluginRuntime?.refreshSurfaces(); syncPluginQuotaSurfaceDemand(); },
     installNonActivatingInput: (win) => preventAppActivation(win),
     blurAvailable: () => nativeTheme.prefersReducedTransparency !== true,
     applyBlurMask: (win, mask, display) => {
@@ -5717,7 +5767,10 @@ function syncNotch(rendererSettings) {
 // allowlisted appearance projection instead of the full renderer settings.
 function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
   const source = rendererSettings || {};
+  const deviceIconScope = source.deviceIconScope || 'local';
   return {
+    deviceIconScope,
+    deviceIconOverrides: { [deviceIconScope]: source.deviceIconOverrides?.[deviceIconScope] },
     language: source.language,
     currency: source.currency,
     currencyRatesEffective: source.currencyRatesEffective,
@@ -5732,6 +5785,7 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     tokenNumberAnimation: source.tokenNumberAnimation,
     interfaceFontFamily: source.interfaceFontFamily,
     displayFontFamily: source.displayFontFamily,
+    fontContext: source.fontContext,
     showLimitUsed: source.showLimitUsed,
     // The card's quota rows are built by the same view as the Limits page, so
     // every preference that view reads has to reach this renderer as well —
@@ -5746,6 +5800,7 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     // list, so its Remaining/Used preference has to reach this renderer too.
     sessionContextMetric: source.sessionContextMetric,
     maskLimitAccountEmails: source.maskLimitAccountEmails,
+    limitsHistoryOpenMode: source.limitsHistoryOpenMode,
     edgeDockWarnColors: source.edgeDockWarnColors === true,
     edgeDockRunningIndicatorEnabled: source.edgeDockRunningIndicatorEnabled !== false,
     // The user's own subscription records, so the card's plan cell can decorate
@@ -5763,6 +5818,7 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
 const EDGE_DOCK_RATE_ACTIVE_MS = 8000;
 const EDGE_DOCK_RATE_CLEAR_MS = 3 * 60 * 1000;
 let edgeDockRateTracker = null;
+const edgeDockRateHistory = tokenRateApi.createLiveTokenRateHistory();
 let edgeDockRateContext = '';
 let edgeDockRateTimer = null;
 
@@ -5788,6 +5844,7 @@ function edgeDockLiveRateSample(visibleStats) {
   edgeDockRateTimer = null;
   if (!edgeDockShowsLiveRate()) {
     edgeDockRateTracker = null;
+    edgeDockRateHistory.reset();
     edgeDockRateContext = '';
     return null;
   }
@@ -5795,7 +5852,7 @@ function edgeDockLiveRateSample(visibleStats) {
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   const scope = syncMode && settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
   const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
-  const context = [mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', scope, selection.source].join('|');
+  const context = [mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', scope, selection.source].join('|');
   if (!edgeDockRateTracker) {
     edgeDockRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
       // Expiry timers subtract Date.now(), so samples must use epoch time too.
@@ -5809,12 +5866,19 @@ function edgeDockLiveRateSample(visibleStats) {
   if (context !== edgeDockRateContext) {
     edgeDockRateContext = context;
     edgeDockRateTracker.reset(selection.entries);
+    edgeDockRateHistory.reset();
   } else {
-    edgeDockRateTracker.observe(selection.entries);
+    const result = edgeDockRateTracker.observe(selection.entries);
+    if (result.changed && !result.sample) edgeDockRateHistory.reset();
+    // Only the side dock's speed card draws history. The Notch and sessions
+    // readouts share the live sample but do not create a chart demand.
+    const historyEnabled = settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate');
+    if (historyEnabled) edgeDockRateHistory.observe(result.sample);
+    else edgeDockRateHistory.reset();
   }
   // A sample goes idle and then clears without any new push; re-project then.
-  const expiresAt = edgeDockRateTracker.nextExpiryAt();
-  if (expiresAt) {
+  const expiresAt = Math.min(...[edgeDockRateTracker.nextExpiryAt(), edgeDockRateHistory.nextExpiryAt()].filter(Boolean));
+  if (Number.isFinite(expiresAt)) {
     edgeDockRateTimer = setTimeout(() => {
       edgeDockRateTimer = null;
       repaintDockSurfaces();
@@ -5823,19 +5887,34 @@ function edgeDockLiveRateSample(visibleStats) {
   return edgeDockRateTracker.getSample();
 }
 
-// Week / last-7 / last-30 are not collector periods; the widget sums them from
-// History. The dock does the same, once per History revision and day, and
-// re-projects when the answer lands. Until then those readouts show unknown.
-let edgeDockDerivedPeriods = {};
-let edgeDockDerivedSignature = '';
+// Only ranges without a matching local snapshot need an asynchronous read.
+let edgeDockPeriodRead = null;
+let edgeDockPeriodTimer = null;
+
+function scheduleEdgeDockPeriodRollover(devices) {
+  clearTimeout(edgeDockPeriodTimer);
+  edgeDockPeriodTimer = null;
+  if (!devices) return;
+  const now = Date.now();
+  let deadline = new Date(now).setHours(24, 0, 0, 0);
+  for (const device of devices) {
+    const boundary = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now);
+    if (boundary > now) deadline = Math.min(deadline, boundary);
+  }
+  edgeDockPeriodTimer = setTimeout(repaintDockSurfaces, deadline - now);
+  edgeDockPeriodTimer.unref();
+}
 
 // A manual read is not a shared push snapshot. Keep it for dock re-projections
 // until the next push, without changing the renderer/widget snapshot source.
 let edgeDockManualStats = null;
 
+function edgeDockHasCurrentManualStats() {
+  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle;
+}
+
 function edgeDockStats() {
-  return edgeDockManualStats?.generation === hubModeGeneration && edgeDockManualStats.runtime === deviceRuntimeHandle
-    ? edgeDockManualStats.stats : latestStats;
+  return edgeDockHasCurrentManualStats() ? edgeDockManualStats.stats : latestStats;
 }
 
 function repaintDockSurfaces() {
@@ -5850,46 +5929,122 @@ function edgeDockDerivedSelections() {
 
 function refreshEdgeDockDerivedPeriods(visibleStats) {
   const selections = edgeDockDerivedSelections();
-  if (!selections.length || !visibleStats) {
-    edgeDockDerivedPeriods = {};
-    edgeDockDerivedSignature = '';
-    return;
+  if (!selections.length || !visibleStats || (!edgeDockHasCurrentManualStats() && !latestStatsMatchCurrentSource())) {
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
+    return {};
   }
+
+  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || []);
   const todayKey = fixedPeriodRangesApi.localDayKey();
-  const signature = [
-    selections.join(','),
-    todayKey,
-    settings?.historyEnabled !== false,
-    fixedPeriodRangesApi.deviceInventorySignature(visibleStats.devices || []),
-    visibleStats.deviceHistoryRevision || visibleStats.historyRevision || ''
-  ].join('|');
-  if (signature === edgeDockDerivedSignature) return;
-  edgeDockDerivedSignature = signature;
-  getDashboardHistory({ includeDevices: true })
-    .then((history) => {
-      const source = edgeDockStats();
-      if (signature !== edgeDockDerivedSignature || !source) return;
-      const stats = electronPresentationStats(source);
-      const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history?.deviceHistories || [], stats.devices || []);
-      const preferred = typeof app.getPreferredSystemLanguages === 'function' ? app.getPreferredSystemLanguages() : [app.getLocale()];
-      const next = {};
-      for (const selection of selections) {
-        const snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
-          historyEnabled: settings?.historyEnabled !== false,
-          historyAvailable: history?.fixedPeriods?.historyTransportAvailable === true,
-          todayKey,
-          locale: resolveRegionalLocale([...preferred, trayMenuLocale()])
+  const locale = collectorCalendarLocale();
+  const native = {};
+  if (mode === 'local') {
+    for (const selection of selections) {
+      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+      if (snapshot) native[selection] = snapshot.period;
+    }
+  }
+  const missing = selections.filter(selection => !native[selection]);
+  const historyEnabled = settings?.historyEnabled !== false;
+  // Use the captured stats, which owns the local scan reference used by the
+  // sync resolver. Quota and presentation projections can copy that object.
+  const source = edgeDockStats() || visibleStats;
+  const generation = hubModeGeneration;
+  const revisions = Object.entries(source.fixedRangeRevisions || {}).sort();
+  const useSyncedRanges = mode === 'sync' && (revisions.length > 0 || source.localFixedRangeRevision);
+  if (!missing.length || (!useSyncedRanges && !historyEnabled)) {
+    edgeDockPeriodRead = null;
+    return native;
+  }
+
+  const devices = source.devices || [];
+  const scope = JSON.stringify([
+    generation, mode, missing, todayKey, locale, historyEnabled,
+    settings?.clients, settings?.modelAliases, settings?.modelAliasGrouping,
+    devices.map(device => [device.deviceId, device.trackedClients,
+      device.periodWindows?.timeZone, fixedPeriodRangesApi.deviceDayState(device)?.currentKey])
+  ]);
+  const signature = JSON.stringify([
+    scope, visibleStats.deviceHistoryRevision || visibleStats.historyRevision,
+    revisions, source.localFixedRangeRevision,
+    useSyncedRanges ? devices.map(device => device.updatedAt) : null
+  ]);
+  if (edgeDockPeriodRead?.signature !== signature) {
+    const periods = edgeDockPeriodRead?.scope === scope ? edgeDockPeriodRead.periods : {};
+    const request = { scope, signature, periods };
+    edgeDockPeriodRead = request;
+    const isCurrent = () => edgeDockPeriodRead === request && generation === hubModeGeneration
+      && (edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource());
+
+    async function loadPeriods(selectionsToRead, retriesLeft) {
+      if (!isCurrent()) return;
+      let historyRead;
+      let dashboardHistory;
+      const loadHistory = () => {
+        if (!isCurrent()) return Promise.resolve(null);
+        return historyRead ??= resolveCompleteHistoryWithDevices(historyResolverOptions()).catch(error => {
+          console.log(`[edge-dock] History fallback failed: ${error.message}`);
+          return null;
         });
-        if (snapshot?.status === 'ready' && snapshot.period) next[selection] = snapshot.period;
+      };
+      const retry = await Promise.all(selectionsToRead.map(async selection => {
+        let snapshot;
+        let retrySelection = false;
+        if (useSyncedRanges) {
+          try {
+            snapshot = await resolveSyncedPeriodForStats(source, generation, selection, {
+              loadHistory, onRangeReadMiss: () => { retrySelection = true; }
+            });
+          } catch (error) {
+            console.log(`[edge-dock] fixed period read failed: ${error.message}`);
+          }
+        }
+        if (!isCurrent()) return false;
+        if (!snapshot && historyEnabled) {
+          dashboardHistory ??= getDashboardHistory({ includeDevices: true }, loadHistory);
+          const history = await dashboardHistory;
+          if (!isCurrent()) return false;
+          retrySelection ||= history === null;
+          if (history) {
+            const stats = electronPresentationStats(edgeDockStats());
+            const sources = fixedPeriodRangesApi.joinDeviceHistorySources(history.deviceHistories || [], stats.devices || []);
+            snapshot = fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices(selection, sources, {
+              historyAvailable: history.fixedPeriods?.historyTransportAvailable === true,
+              todayKey,
+              locale,
+              ...(mode === 'sync' ? { weekStartsOn: SYNC_WEEK_STARTS_ON } : {})
+            });
+          }
+        }
+        if (snapshot?.status === 'ready' && snapshot.period) {
+          request.periods = { ...request.periods, [selection]: snapshot.period };
+        } else if (Object.hasOwn(request.periods, selection)) {
+          const { [selection]: _previous, ...periods } = request.periods;
+          request.periods = periods;
+        }
+        repaintDockSurfaces();
+        return retrySelection;
+      }));
+      const pending = selectionsToRead.filter((_, index) => retry[index]);
+      if (!isCurrent() || !pending.length) return;
+      if (retriesLeft) {
+        setTimeout(() => void loadPeriods(pending, retriesLeft - 1), 5000).unref();
+      } else {
+        const retryAt = Date.now() + 30_000;
+        request.resume = () => {
+          if (Date.now() < retryAt) return;
+          request.resume = null;
+          void loadPeriods(pending, 2);
+        };
       }
-      edgeDockDerivedPeriods = next;
-      updateEdgeDockCells(stats);
-    })
-    .catch((error) => {
-      console.log(`[edge-dock] history for derived periods failed: ${error.message}`);
-      // Let the next stats push retry rather than pinning the failure.
-      if (signature === edgeDockDerivedSignature) edgeDockDerivedSignature = '';
-    });
+    }
+
+    // Defer the first read so its repaint cannot re-enter the current projection.
+    void Promise.resolve().then(() => loadPeriods(missing, 2));
+  }
+  edgeDockPeriodRead.resume?.();
+  return { ...edgeDockPeriodRead.periods, ...native };
 }
 
 // The Codex reset forecast is the Limits view's opt-in; the dock shows it on the
@@ -5937,12 +6092,14 @@ async function refreshStatsFromEdgeDock() {
 }
 
 function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options = {}) {
-  refreshEdgeDockDerivedPeriods(visibleStats);
+  visibleStats = desktopQuotaStats(visibleStats);
+  const derivedPeriods = refreshEdgeDockDerivedPeriods(visibleStats);
   refreshEdgeDockForecast();
   syncCodexPresentationActiveAccount();
   return buildEdgeDockCells(visibleStats, {
     includeUnavailableAccounts: options.includeUnavailableAccounts === true,
-    derivedPeriods: edgeDockDerivedPeriods,
+    availablePluginRefs: (pluginRuntime?.manager.surfaceCatalog('edgeDock') || []).map(view => view.ref),
+    derivedPeriods,
     codexResetForecast: edgeDockForecastWanted() ? edgeDockForecast : null,
     localDeviceId: settings?.deviceId,
     // What the card's rows need to name the device a reading came from. The
@@ -5956,6 +6113,7 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
     limitProviders: settings?.limitProviders,
     limitProviderOrder: settings?.limitProviderOrder,
     liveRate: edgeDockLiveRateSample(visibleStats),
+    liveRateHistory: edgeDockRateHistory.getSamples(),
     tokenRateMode: settings?.tokenRateMode
   });
 }
@@ -6003,8 +6161,13 @@ const notchHistory = createNotchHistory({
 });
 
 function pushNotchCells(visibleStats) {
+  visibleStats = desktopQuotaStats(visibleStats);
   notchLastCells = edgeDockCellsFor(visibleStats, notchPanelItems(visibleStats, settings), { includeUnavailableAccounts: true });
   const data = notchDataFor(visibleStats, notchLastCells);
+  // Tab names and icons are metadata; opening a page alone requests its data.
+  if (pluginRuntime) data.panel.pluginCatalog = Object.fromEntries(pluginRuntime.manager.surfaceCatalog('notch')
+    .map(view => [view.ref, { title: view.title, icon: view.icon, identityIcon: view.identityIcon }]));
+  data.panel.pluginPages = data.panel.pluginPages.filter(ref => Object.hasOwn(data.panel.pluginCatalog || {}, ref));
   const history = notchHistory.read(visibleStats, { enabled: settings.historyEnabled !== false, generation: hubModeGeneration });
   if (history) data.panel.week = notchWeek(visibleStats, new Date(), history);
   notchController.setData(data);
@@ -6080,10 +6243,10 @@ function ensureEdgeDockController() {
     ),
     applyShapeMask: (win, commands, width, height, currentDisplay) => {
       const scale = currentDisplay?.scaleFactor || screen.getDisplayMatching?.(win.getBounds())?.scaleFactor || 2;
-      const { buffer, pixelWidth, pixelHeight } = rasterizeMask(toPolygons(commands), width, height, scale);
-      return applyVibrancyMask(win, { buffer, pixelWidth, pixelHeight }, width, height);
+      return maskCardMaterial(win, commands, width, height, scale);
     },
     primaryButtonDown: () => primaryButtonDown(process.platform),
+    onWebSurfaceChanged: () => { pluginRuntime?.refreshSurfaces(); syncPluginQuotaSurfaceDemand(); },
     installNonActivatingInput: (win) => process.platform === 'darwin' ? preventAppActivation(win)
       : installWindowsNonActivatingInput(win, { logger: (message) => console.log(message) }),
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
@@ -6093,13 +6256,16 @@ function ensureEdgeDockController() {
     onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
+    onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
+    limitProbes: () => limitProbes,
     onOpenResetForecastSource: () => {
       if (isAllowedExternalUrl(CODEX_RESET_FORECAST_SOURCE_URL)) void shell.openExternal(CODEX_RESET_FORECAST_SOURCE_URL);
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
-    onPlacementChange: ({ side, offset, displayId }) => {
+    onPlacementChange: ({ side, offset, displayId, floatingX }) => {
       settings.edgeDockSide = normalizeEdgeDockSide(side);
+      settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
       settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
       settings.edgeDockDisplayId = normalizeEdgeDockDisplayId(displayId);
       saveSettings();
@@ -6112,15 +6278,21 @@ function ensureEdgeDockController() {
 
 function syncDockSurfaces(rendererSettings) {
   dockAppearancePreview = null;
-  if (!settings) return;
+  if (!settings || screenUiSuspended) return;
   syncNotch(rendererSettings);
   if (!canUseEdgeDock(settings)) {
     edgeDockController?.stop();
+    edgeDockPeriodRead = null;
+    scheduleEdgeDockPeriodRollover(null);
     // The same sample feeds top-only rate and sessions items.
     if (!notchController?.isRunning()) {
       if (edgeDockRateTimer) clearTimeout(edgeDockRateTimer);
       edgeDockRateTimer = null;
+      edgeDockRateTracker = null;
+      edgeDockRateContext = '';
+      edgeDockRateHistory.reset();
     }
+    syncPluginQuotaSurfaceDemand();
     return;
   }
   const controller = ensureEdgeDockController();
@@ -6136,6 +6308,39 @@ function syncDockSurfaces(rendererSettings) {
   // Now that the controller is running (sync() starts it when enabled), arm the
   // timer against the cells that were just handed over.
   scheduleSessionExpiry();
+  syncPluginQuotaSurfaceDemand();
+}
+
+function sendStatsPresentationToRenderer(options = {}) {
+  if (!latestStatsMatchCurrentSource()) return false;
+  const wantsMain = Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
+  const wantsDashboard = dashboardStatsPushWanted();
+  if (!wantsMain && !wantsDashboard) return false;
+  const visibleStats = electronPresentationStats(latestStats);
+  const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
+  const message = {
+    event: 'stats',
+    data: { type: 'stats', reason: 'presentation', mode, stats: copy }
+  };
+  let delivered = false;
+  if (wantsMain) {
+    try {
+      mainWindow.webContents.send('stats:push', message);
+      const fingerprint = fingerprintStats(copy);
+      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
+      delivered = true;
+    } catch (_) {
+      lastRendererStatsFingerprint = null;
+    }
+  }
+  if (wantsDashboard) {
+    try {
+      const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+      dashboardWindow.webContents.send('stats:push', { ...message, data: { ...message.data, stats: dashboardStats } });
+      delivered = true;
+    } catch (_) {}
+  }
+  return delivered;
 }
 
 function refreshLimitStatsPresentation() {
@@ -6145,14 +6350,7 @@ function refreshLimitStatsPresentation() {
   scheduleMacWidgetSnapshot(visibleStats, captureMacWidgetProducerOwner());
   repaintDockSurfaces();
   updateTrayDisplay();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.webContents.send('stats:push', {
-        event: 'stats',
-        data: { type: 'stats', reason: 'presentation', mode, stats: rendererSnapshots.stamp(latestStats, rendererStats(visibleStats)) }
-      });
-    } catch (_) {}
-  }
+  sendStatsPresentationToRenderer();
 }
 
 function sendMimoAccountsPush() {
@@ -6174,23 +6372,31 @@ function unregisterWindowToggleShortcut() {
 }
 
 function handleWindowToggleShortcut() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (settings?.trayMode) togglePopover(null, null, false, true);
+    else if (mainWindowHibernated) focusExistingWindow();
+    return;
+  }
   const action = windowToggleShortcutAction({
     trayMode: Boolean(settings?.trayMode),
     floatingBubbleCollapsed: Boolean(floatingBubbleState.collapsed),
     visible: mainWindow.isVisible(),
     minimized: typeof mainWindow.isMinimized === 'function' ? mainWindow.isMinimized() : false
   });
-  if (action === 'togglePopover') togglePopover();
-  else if (action === 'expandFloatingBubble') expandFloatingBubble();
-  else if (action === 'hideWindow') mainWindow.hide();
+  if (action === 'togglePopover') return togglePopover(null, null, false, true);
+  if (action === 'expandFloatingBubble') expandFloatingBubble();
+  else if (action === 'hideWindow') pluginWindowActions.hide(mainWindow);
   else focusExistingWindow();
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) sendMainWindowEvent('window:summoned');
 }
 
-function handleTrayToggle(_tray, clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false) {
+function handleTrayToggle(_tray, clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, pointerActivation = false) {
   const action = trayToggleAction(settings);
-  if (action === 'togglePopover') togglePopover(clickPoint, wasVisibleAtMouseDown, blurMatchedAtMouseDown);
-  else if (action === 'focusWindow') focusExistingWindow();
+  if (action === 'togglePopover') return togglePopover(clickPoint, wasVisibleAtMouseDown, blurMatchedAtMouseDown, pointerActivation);
+  if (action === 'focusWindow') focusExistingWindow();
+  // Explicit summons share one focus policy. OS app switching and accessibility
+  // activation preserve their existing focus without requesting a reset.
+  if (pointerActivation && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) sendMainWindowEvent('window:summoned');
 }
 
 function trayMenuLocale() {
@@ -6198,6 +6404,11 @@ function trayMenuLocale() {
     ? app.getPreferredSystemLanguages()
     : [app.getLocale()];
   return resolveLocale(settings?.language || 'auto', preferredLanguages);
+}
+
+function windowsFontContext(locale) {
+  if (process.platform !== 'win32') return undefined;
+  return { platform: process.platform, locale, preferredLanguages: app.getPreferredSystemLanguages?.() };
 }
 
 // `isStillCurrent`, when given, is re-checked after the wait: see
@@ -6215,6 +6426,7 @@ async function refreshFromTray() {
     refreshContextMenu: refreshTrayContextMenu,
     action: async () => {
       try {
+        void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
         const stats = await fetchStats({ force: true, forceUsage: true });
         // Collector ticks normally publish their own final snapshot. Only bridge the
         // result when fetchStats returned a different object (for example, a remote hub
@@ -6236,13 +6448,21 @@ function setTrayContentFromMenu(value) {
   settings.trayContent = next;
   saveSettings();
   updateTrayDisplay();
+  const hidden = !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized();
+  // A generated tray icon is composed from the renderer's last stats. When the
+  // window is hidden, deliver the current snapshot before the settings push so
+  // the first icon is not rendered from a stale reading.
+  if (hidden && rendererHiddenStatsNeeded()) sendStatsPresentationToRenderer({ force: true });
   pushSettingsToRenderer();
 }
 
 function setEdgeDockFromMenu(patch = {}) {
   if (patch.edgeDockEnabled !== undefined) settings.edgeDockEnabled = parseBoolean(patch.edgeDockEnabled, false);
   if (patch.edgeDockMode !== undefined) settings.edgeDockMode = normalizeEdgeDockMode(patch.edgeDockMode);
-  if (patch.edgeDockSide !== undefined) settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
+  if (patch.edgeDockSide !== undefined) {
+    settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
+    settings.edgeDockFloatingX = null;
+  }
   saveSettings();
   // Also re-syncs the dock itself (pushSettingsToRenderer → syncEdgeDock).
   pushSettingsToRenderer();
@@ -6289,6 +6509,9 @@ function setWindowPresentationFromMenu(value) {
 
 function openSettingsFromTray(section) {
   focusExistingWindow();
+  // The tray action can render before the reveal sync's snapshot lands; send
+  // the current presentation first so the first paint is not stale.
+  sendStatsPresentationToRenderer({ force: true });
   sendMainWindowEvent('settings:open', section === 'notch' ? 'notch' : undefined);
 }
 
@@ -6296,6 +6519,8 @@ function openViewFromTray(viewId) {
   const normalized = String(viewId || '').trim().toLowerCase();
   if (!TRAY_OPEN_VIEW_IDS.has(normalized)) return;
   focusExistingWindow();
+  // Same first-paint protection as openSettingsFromTray.
+  sendStatsPresentationToRenderer({ force: true });
   sendMainWindowEvent('view:open', normalized);
 }
 
@@ -6396,10 +6621,16 @@ function ensureTray() {
   if (!shouldCreateTray(settings)) return false;
   if (tray && !tray.isDestroyed()) return;
   tray = createTray({
+    onPluginMenu: (id, action) => { void pluginRuntime?.trayAction(id, action).catch(error => console.warn(`[plugins] Tray action: ${error.message}`)); },
+    onRestartPluginsSafe: () => {
+      app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== '--plugins-safe-mode'), '--plugins-safe-mode'] });
+      requestAppQuit();
+    },
     getMenuState: () => {
       const codex = trayCodexMenuState();
       return {
         appVersion: appVersion(),
+        pluginMenu: pluginRuntime?.trayMenu() || [],
         locale: trayMenuLocale(),
         refreshing: trayRefreshInFlight,
         trayContent: settings?.trayContent || 'tokens',
@@ -6422,7 +6653,7 @@ function ensureTray() {
           home: true,
           project: settings?.projectsEnabled !== false,
           session: true,
-          limits: settings?.limitsEnabled !== false && parseLimitProviders(settings?.limitProviders).length > 0,
+          limits: settings?.limitsEnabled !== false && migrateLimitProviders(settings?.limitProviders).length > 0,
           trends: settings?.historyEnabled !== false,
           status: true
         }
@@ -6470,11 +6701,18 @@ function enterTrayMode() {
     suspendWindowMaximized(mainWindow);
     setWindowMaximizable(mainWindow, false);
     applyMacSpaceBehavior(true);
-    mainWindow.hide();
+    if (mainWindow.isVisible()) hidePopover();
+    else {
+      pluginWindowActions.hide(mainWindow);
+      // Hiding an already-hidden window emits no native hide event, so the
+      // quiet-period timer the show/hide cycle would arm never starts here.
+      scheduleMainWindowHibernate(mainWindow);
+    }
   }
 }
 
 function exitTrayMode() {
+  cancelMainWindowHibernate();
   applyMacActivationPolicy({ mainWindowVisible: true });
   if (mainWindow && !mainWindow.isDestroyed()) {
     // Not an unconditional false: leaving tray-only mode with hideAppIcon still
@@ -6483,15 +6721,19 @@ function exitTrayMode() {
     if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(skipTaskbarForSettings(settings));
     setWindowMaximizable(mainWindow, true);
     applyMacSpaceBehavior(false);
-    const restore = restoredBounds() || DEFAULT_WINDOW;
+    const restore = restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
     mainWindow.setBounds({
       width: restore.width,
       height: restore.height,
       ...(typeof restore.x === 'number' ? { x: restore.x, y: restore.y } : {})
     });
     applyWindowSettings();
-    mainWindow.show();
-    restoreWindowMaximized(mainWindow, settings);
+    if (!mainWindowPopoverReveal) {
+      mainWindow.show();
+      restoreWindowMaximized(mainWindow, settings);
+    }
+  } else if (mainWindowHibernated) {
+    focusExistingWindow();
   }
   if (!shouldCreateTray(settings)) destroyTray();
   else ensureTray();
@@ -6502,6 +6744,7 @@ function startMode() {
   hubModeGeneration += 1;
   advanceMacWidgetProducerAndSourceEpoch();
   clearLatestHubStatsCache();
+  fixedRangeReads.clear();
   edgeDockManualStats = null;
   const icloudStop = stopIcloudRuntime();
   // Tear down collectors synchronously so they can't double-run while the
@@ -6538,6 +6781,7 @@ function startMode() {
       startHostStats();
       startHostCollector();
       void getSyncContentRuntime().refresh();
+      void getAccountPresentationSync().refresh();
       reconcileSharedSubscriptions();
       return;
     }
@@ -6551,6 +6795,7 @@ function startMode() {
       startStatsStream({ resetSnapshot: true });
       startSyncCollector();
       void getSyncContentRuntime().refresh();
+      void getAccountPresentationSync().refresh();
       reconcileSharedSubscriptions();
     } else {
       startLocalCollector();
@@ -6610,7 +6855,7 @@ function usageCollectorNameForMode() {
 }
 
 function usageConfigForMode() {
-  return electronUsageConfig(usageCollectorNameForMode());
+  return electronUsageConfig(usageCollectorNameForMode(), { synced: mode !== 'local' });
 }
 
 function applyUsageRuntimeForMode() {
@@ -6635,7 +6880,10 @@ function reconfigureUsageRuntimeForMode() {
 // stopLocalCollector() / stopSyncCollector() behaviour so the old watcher is
 // really gone before a new one starts on the same paths.
 function stopAll() {
+  disposePluginRuntime();
+  cancelMainWindowHibernate();
   stopPersistBoundsTimer();
+  persistDashboardWindowBounds(dashboardWindow);
   stopLocalCollector({ skipCloseWatchers: true });
   stopStatsStream();
   stopHostStats();
@@ -6660,11 +6908,22 @@ function stopAll() {
   try { sessionUsageArchiveStore.close(); } catch (error) {
     console.log(`[session-archive] close failed: ${error?.message || error}`);
   }
+  limitsHistoryController?.dispose();
+  limitsHistoryStore?.closeSync();
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
 }
 
+// Plugin teardown must never skip the host's own collector and stream shutdown.
+function disposePluginRuntime() {
+  try {
+    const pending = pluginRuntime?.dispose();
+    pending?.catch(error => console.warn(`[plugins] dispose failed: ${error.message}`));
+  } catch (error) { console.warn(`[plugins] dispose failed: ${error.message}`); }
+}
+
 let quitRequested = false;
+let idleHeapCollector = null;
 let quitInProgress = false;
 // Owned by the update-install guard below and by nothing else: electron-updater
 // restarts the process itself, so the exit has to stand down or the install
@@ -6783,6 +7042,7 @@ function refreshManualStats() {
   if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation) {
     return manualStatsRefreshInFlight.promise;
   }
+  void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
   const request = { runtime, generation, promise: null };
   request.promise = fetchStats({ force: true, forceHistory: true, forceSelfSync: true }).then((stats) => {
@@ -6835,8 +7095,20 @@ async function fetchStats(options = {}) {
   }
   const { url: hubUrl, secret } = effectiveHubConfig();
   if (!hubUrl) return withHistoryPreview(aggregateDevices([], 0), []);
+  // A connected stream keeps this cache current. The renderer's periodic
+  // fallback only needs a full download once stream data has gone quiet. Other
+  // reads, such as deletion eligibility checks, always read the Hub.
+  if (options?.streamCache === true && streamConnected) {
+    const cached = currentHubStatsCache();
+    if (cached && Date.now() - Date.parse(latestHubStatsReceivedAt) < HUB_STREAM_CACHE_FRESH_MS) {
+      return injectLocalDeviceStatus(composeLocalSyncSummary(cached, lastCollectedDevice));
+    }
+  }
   const url = `${hubUrl.replace(/\/$/, '')}/api/stats`;
-  const response = await fetch(url, { headers: secret ? { authorization: `Bearer ${secret}` } : {} });
+  const response = await fetchFromHub(url, {
+    headers: secret ? { authorization: `Bearer ${secret}` } : {},
+    signal: AbortSignal.timeout(15_000)
+  });
   if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
   const stats = await response.json();
   if (!hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) {
@@ -6927,6 +7199,13 @@ function configureNativeAppUpdater() {
   appUpdateNativeConfigured = true;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  if (process.platform === 'win32' && appUpdateInstallSupport({
+    isPackaged: app.isPackaged, platform: process.platform, env: process.env
+  }).supported) {
+    // Keep NSIS updates in the running installation even if its registry records
+    // are missing. NsisUpdater forwards this through the installer's /D= option.
+    autoUpdater.installDirectory = path.dirname(process.execPath);
+  }
   // Notes for every release between this version and the latest, not only the
   // latest's, so the update card covers everything the user is about to receive.
   autoUpdater.fullChangelog = true;
@@ -7337,14 +7616,21 @@ function isAllowedExternalUrl(value) {
 
 function revealWindow(target = mainWindow, options = {}) {
   const inactive = options.inactive === true || (target === mainWindow && floatingBubbleState.collapsed);
+  const showSyncAt = Date.now();
   showWindow(target, inactive);
+  if (target === mainWindow) scheduleMainWindowShowSync(showSyncAt);
 }
 
 function loadWindowFile(target, options = {}) {
   let revealed = false;
   const reveal = () => {
-    if (revealed) return;
+    if (revealed || target.isDestroyed()) return;
     revealed = true;
+    if (options.onAppearanceReady) {
+      cleanup();
+      options.onAppearanceReady();
+      return;
+    }
     if (settings?.trayMode) return; // stay hidden until tray click
     if (restoreWindowMaximizedForReveal(target, settings, {
       restoreMaximized: options.restoreMaximized === true,
@@ -7354,63 +7640,59 @@ function loadWindowFile(target, options = {}) {
     revealWindow(target, { inactive: options.inactive === true });
   };
   const waitForContent = options.waitForContent === true;
+  const readyChannel = waitForContent ? 'window:contentReady' : 'window:appearanceReady';
   const onContentReady = (event) => {
     if (event.sender === target.webContents) reveal();
   };
-  const fallbackTimer = setTimeout(reveal, 2500);
+  const fallbackTimer = setTimeout(reveal, options.onAppearanceReady ? MAIN_WINDOW_WAKE_FALLBACK_MS : 2500);
   const cleanup = () => {
     clearTimeout(fallbackTimer);
-    ipcMain.removeListener('window:contentReady', onContentReady);
+    ipcMain.removeListener(readyChannel, onContentReady);
   };
   target.once('show', cleanup);
   target.once('closed', cleanup);
-  if (waitForContent) {
-    // A recreated window paints its static "0" defaults before the renderer's
-    // async stats fetch resolves; revealing on load would flash empty content.
-    // Wait until the renderer reports it has rendered real data instead.
-    ipcMain.on('window:contentReady', onContentReady);
-    target.webContents.once('did-finish-load', () => applyZoomFactor(target));
-  } else {
-    target.once('ready-to-show', reveal);
-    target.webContents.once('did-finish-load', () => {
-      applyZoomFactor(target);
-      reveal();
-    });
-  }
+  // Startup needs the saved appearance, not stats or provider/network work.
+  // Window replacements can still wait for real content to avoid empty flashes.
+  ipcMain.on(readyChannel, onContentReady);
+  target.webContents.once('did-finish-load', () => applyZoomFactor(target));
   target.webContents.once('did-fail-load', (_event, code, description) => {
     console.log(`[window] renderer load failed: ${code} ${description}`);
     reveal();
   });
   const filePath = path.join(__dirname, 'renderer', 'index.html');
-  const load = options.query ? target.loadFile(filePath, { query: options.query }) : target.loadFile(filePath);
+  const load = options.query ? target.webContents.loadFile(filePath, { query: options.query }) : target.webContents.loadFile(filePath);
   load.catch((error) => {
+    if (target.isDestroyed()) return;
     console.log(`[window] renderer load failed: ${error.message}`);
     reveal();
   });
 }
 
 function createWindow(boundsOverride, options = {}) {
+  cancelMainWindowHibernate();
   ensureSettingsLoaded();
   const collapsedFloatingBubble = options.collapsedFloatingBubble === true;
-  const glass = nativeBlurEnabled();
-  const windowsBackdrop = normalizeWindowsBackdropMode(settings?.windowsBackdrop);
-  const windowsAccent = process.platform === 'win32' && glass && windowsBackdrop === WINDOWS_BACKDROP_ACCENT;
-  const bounds = boundsOverride || restoredBounds() || DEFAULT_WINDOW;
+  const bounds = boundsOverride || restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
   const collapsedSizeLimits = {
     minWidth: bounds.width,
     minHeight: bounds.height,
     maxWidth: bounds.width,
     maxHeight: bounds.height
   };
-  const win = new BrowserWindow({
+  const windowOptions = {
     width: bounds.width,
     height: bounds.height,
     ...(typeof bounds.x === 'number' ? { x: bounds.x, y: bounds.y } : {}),
     ...(collapsedFloatingBubble ? collapsedSizeLimits : WINDOW_LIMITS),
     frame: false,
-    transparent: !(process.platform === 'win32' && glass),
+    transparent: true,
     resizable: !collapsedFloatingBubble,
     show: false,
+    // A tray-mode widget can stay closed for a whole session. Electron paints a
+    // show:false window by default, which allocates a compositor surface (and its
+    // textures) even while the window is never revealed. Defer painting until the
+    // first reveal; the renderer still loads and reports readiness as before.
+    ...(settings?.trayMode ? { paintWhenInitiallyHidden: false } : {}),
     backgroundColor: '#00000000',
     ...appWindowIcon(),
     skipTaskbar: collapsedFloatingBubble || skipTaskbarForSettings(settings),
@@ -7421,26 +7703,26 @@ function createWindow(boundsOverride, options = {}) {
     // Seed the legacy fallback's construction-only active state. The material
     // manager immediately replaces HUD with Liquid Glass when supported.
     ...(process.platform === 'darwin' ? { vibrancy: 'hud', visualEffectState: 'active' } : {}),
-    ...(process.platform === 'win32' && glass && !windowsAccent ? { backgroundMaterial: 'acrylic' } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      zoomFactor: clampZoom(settings.zoomFactor),
       contextIsolation: true,
       nodeIntegration: false
     }
-  });
+  };
+  const win = process.platform === 'win32'
+    ? createRetainedWindow({ BaseWindow, WebContentsView }, windowOptions, options.previousWindow, {
+      beforeReveal: refreshWindowsBackdrop
+    })
+    : new BrowserWindow(windowOptions);
   mainWindow = win;
+  mainWindowHibernated = false;
+  const popoverReveal = options.popoverReveal;
+  mainWindowPopoverReveal = popoverReveal || null;
   mainWindowChrome = { collapsedFloatingBubble };
   applyMacSpaceBehavior();
   applyWindowsChrome(win, { round: true });
-  let windowsAccentFallback = false;
-  if (windowsAccent && !applyWindowsAccentBlur(win)) {
-    // The Accent API is undocumented and can disappear or reject a window on
-    // a future Windows build. This window is still non-transparent, so the
-    // documented Electron Acrylic material is a safe in-place fallback.
-    windowsAccentFallback = true;
-    console.warn('[window] AccentBlurBehind unavailable; falling back to Acrylic');
-    try { win.setBackgroundMaterial('acrylic'); } catch (_) {}
-  }
+  suppressLinuxSystemContextMenu(win);
   win.on('maximize', () => {
     if (!shouldTrackWindowMaximized(settings, floatingBubbleState)) {
       // A tray popover is sized from getBounds() on every open, so a maximized
@@ -7457,11 +7739,11 @@ function createWindow(boundsOverride, options = {}) {
     persistWindowState(settings, saveSettings, normalWindowBounds(win), false);
     persistBoundsSoon();
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  if (!options.previousWindow) win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedExternalUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (event, url) => {
+  if (!options.previousWindow) win.webContents.on('will-navigate', (event, url) => {
     event.preventDefault();
     if (isAllowedExternalUrl(url)) shell.openExternal(url);
   });
@@ -7469,25 +7751,27 @@ function createWindow(boundsOverride, options = {}) {
   attachNativeMaterialVisibility(win, () => nativeMaterialOptions());
   applyNativeMaterial();
   win.on('focus', () => {
+    if (win === mainWindow) cancelMainWindowHibernate();
     stopFloatingBubbleAutoCollapseTimer();
   });
   win.on('blur', () => {
+    limitsHistoryController?.hide();
     nudgeTaskbarZOrder();
+    if (!suppressNextBlurHide) sendMainWindowEvent('window:summonCancelled');
     if (settings?.trayMode && !suppressNextBlurHide && !quitRequested) {
       const wasVisible = win.isVisible();
       const point = wasVisible && process.platform === 'darwin' ? screen.getCursorScreenPoint() : null;
       if (wasVisible) {
         hidePopover();
         // Cocoa can send this blur before Tray.mouse-down for the same click.
-        // The cursor point lets that later click identify its own blur without
-        // mistaking a quick click on another app followed by a tray click.
+        // Retain its cursor point for that later tray press.
         if (point && tray?.isPointerOverIcon?.(point)) recentPopoverBlur = { at: performance.now(), point };
       }
     }
     else if (!quitRequested) scheduleFloatingBubbleAutoCollapse();
   });
-  win.on('resized', () => { persistBoundsSoon(); syncTaskbarZOrder(); });
-  win.on('moved', () => { persistBoundsSoon(); syncTaskbarZOrder(); });
+  const onBoundsChange = () => { persistBoundsSoon(); syncTaskbarZOrder(); };
+  for (const eventName of ['resize', 'resized', 'move', 'moved']) win.on(eventName, onBoundsChange);
   win.on('show', syncTaskbarZOrder);
   win.on('restore', syncTaskbarZOrder);
   win.on('hide', stopTaskbarZOrderKeeper);
@@ -7500,39 +7784,54 @@ function createWindow(boundsOverride, options = {}) {
       hidePopover();
     } else if (action === 'hideWindow') {
       event.preventDefault();
-      win.hide();
+      pluginWindowActions.hide(win);
       applyMacActivationPolicy({ mainWindowVisible: false });
     }
   });
-  win.webContents.on('before-input-event', handleZoomShortcut);
+  if (!options.previousWindow) win.webContents.on('before-input-event', handleZoomShortcut);
   // The dock's own windows would otherwise keep the process alive after the
   // last real window closes, which window-all-closed relies on for quitting.
   win.on('closed', () => {
-    if (quitRequested || process.platform === 'darwin') return;
-    if (BrowserWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
+    if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
+    if (BaseWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
   });
-  win.on('show', () => sendMainWindowVisibility(win));
-  win.on('hide', () => sendMainWindowVisibility(win));
-  win.on('minimize', () => sendMainWindowVisibility(win));
-  win.on('restore', () => sendMainWindowVisibility(win));
-  win.webContents.on('did-finish-load', () => {
+  win.on('show', () => syncPluginWindowVisibility(win));
+  win.on('hide', () => syncPluginWindowVisibility(win));
+  win.on('minimize', () => syncPluginWindowVisibility(win));
+  win.on('restore', () => syncPluginWindowVisibility(win));
+  win.on('hide', () => scheduleMainWindowHibernate(win));
+  for (const event of ['show', 'restore', 'closed']) {
+    win.on(event, () => { if (win === mainWindow) cancelMainWindowHibernate(); });
+  }
+  if (!options.previousWindow) win.webContents.on('did-finish-load', () => {
+    // A window rebuilt after hibernation can share a renderer with the dock or
+    // notch, which leaves an opaque canvas over the native material (as with
+    // the Dashboard). Restore transparency on every completed load.
+    if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
+    if (win === mainWindow) lastRendererStatsFingerprint = null;
     sendFloatingBubbleState();
     // Only report a window that is already on screen. A window still awaiting its
-    // reveal reports isVisible() === false, and loadWindowFile({ waitForContent })
-    // reveals it *because* the renderer painted real content — pushing "hidden"
-    // here stops that render, so the reveal could only come from the 2.5s
-    // fallback. Electron reports visibilityState 'visible' for a show:false
+    // reveal reports isVisible() === false. loadWindowFile waits for renderer
+    // appearance/content readiness; pushing "hidden" here prevents that work,
+    // leaving only the 2.5s fallback. Electron reports visibilityState 'visible' for a show:false
     // window, which is the default the renderer keeps; trayMode instead seeds the
     // hidden state through the windowHidden query flag. Keep this listener for
     // later loads too: Cmd+Shift+R retains that query flag, so a visible tray
     // window needs its native visibility resynced after every renderer reload.
-    if (win.isVisible()) sendMainWindowVisibility(win);
+    if (mainWindow?.isVisible()) sendMainWindowVisibility(mainWindow);
   });
+  if (options.previousWindow) return win;
   loadWindowFile(win, {
     waitForContent: options.waitForContent === true,
     inactive: options.inactive === true,
     collapsedFloatingBubble,
     restoreMaximized: !collapsedFloatingBubble,
+    onAppearanceReady: popoverReveal ? () => {
+      if (win !== mainWindow || win.isDestroyed() || quitRequested) return;
+      mainWindowPopoverReveal = null;
+      if (!settings?.trayMode) focusExistingWindow();
+      else if (popoverReveal.requested) showPopover(popoverReveal.clickPoint, popoverReveal.summon);
+    } : undefined,
     query: {
       ...floatingBubbleInitialRendererQuery(floatingBubbleState, {
         collapsedWindow: collapsedFloatingBubble,
@@ -7540,16 +7839,21 @@ function createWindow(boundsOverride, options = {}) {
         viewState: rendererViewState
       }),
       ...(settings?.trayMode ? { windowHidden: '1' } : {}),
-      ...(settings?.systemGlass === false ? { systemGlassDisabled: '1' } : {}),
-      ...(windowsAccentFallback ? { windowsBackdropFallback: '1' } : {})
+      ...(popoverReveal ? { hibernateReveal: '1' } : {}),
+      ...(settings?.systemGlass === false ? { systemGlassDisabled: '1' } : {})
     }
   });
+  // A tray startup window is created hidden and may never be shown. Start the
+  // same hibernate clock here so a window that never emits a native hide event
+  // still releases its renderer after the quiet period.
+  if (settings?.trayMode) scheduleMainWindowHibernate(win);
 }
 
 function handleZoomShortcut(event, input) {
   if (input.type !== 'keyDown') return;
   const key = input.key;
-  if (key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && canUseFloatingBubble(settings)) {
+  if (key === 'Escape' && mainWindow && !mainWindow.isDestroyed()
+    && !input.control && !input.meta && !input.alt && !input.shift && canUseFloatingBubble(settings)) {
     event.preventDefault();
     maybeCollapseFloatingBubble(mainWindow.getBounds());
     return;
@@ -7561,21 +7865,61 @@ function handleZoomShortcut(event, input) {
 }
 
 function replaceMainWindow(bounds, options = {}) {
-  const old = mainWindow;
-  const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
-  if (old && !old.isDestroyed()) old.removeAllListeners('close');
-  // Build the new window first so total window count never drops to 0
-  // (otherwise window-all-closed fires and quits the app on Windows).
-  createWindow(bounds, {
-    collapsedFloatingBubble: options.collapsedFloatingBubble === true,
-    suppressInitialNumberAnimation: options.suppressInitialNumberAnimation === true,
-    waitForContent: options.waitForContent === true,
-    inactive: options.inactive === true
+  const epoch = ++mainWindowReplacementEpoch;
+  mainWindowReplacementTask = mainWindowReplacementTask.then(async () => {
+    if (epoch !== mainWindowReplacementEpoch || screenUiSuspended) return;
+    const old = mainWindow;
+    if (process.platform === 'win32') {
+      if (!mainWindowChrome.collapsedFloatingBubble) {
+        await captureRetainedWindowState(old)
+          .catch(error => console.warn(`[window] view capture failed: ${error.message}`));
+      }
+      if (epoch !== mainWindowReplacementEpoch || old !== mainWindow || old.isDestroyed()
+        || (options.collapsedFloatingBubble === true) !== floatingBubbleState.collapsed) {
+        // An in-place expansion can supersede a collapse while capture is in
+        // flight without requesting another native host. Release its snapshot.
+        if (old === mainWindow && !old.isDestroyed() && !mainWindowChrome.collapsedFloatingBubble) {
+          await restoreRetainedWindowState(old);
+        }
+        return;
+      }
+    }
+    const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
+    if (old && !old.isDestroyed()) old.removeAllListeners('close');
+    if (old && !old.isDestroyed()) old.removeAllListeners('blur');
+    // Build the new window first so total window count never drops to 0
+    // (otherwise window-all-closed fires and quits the app on Windows).
+    createWindow(bounds, {
+      previousWindow: process.platform === 'win32' ? old : undefined,
+      collapsedFloatingBubble: options.collapsedFloatingBubble === true,
+      suppressInitialNumberAnimation: options.suppressInitialNumberAnimation === true,
+      waitForContent: options.waitForContent === true,
+      inactive: options.inactive === true
+    });
+    const next = mainWindow;
+    if (process.platform === 'win32') {
+      if (windowsBackdropFallback(old) !== windowsBackdropFallback(next)
+        || windowsAccentActive(old) !== windowsAccentActive(next)) pushSettingsToRenderer();
+      sendFloatingBubbleState();
+      if (old?.isMinimized()) next.minimize();
+      else if (old?.isVisible()) {
+        restoreWindowMaximized(next, settings, { collapsedFloatingBubble: options.collapsedFloatingBubble === true });
+        revealWindow(next, { inactive: options.focus === false || !wasFocused });
+      }
+      if (!next.isVisible() || next.isMinimized()) {
+        old?.destroy();
+        await restoreRetainedWindowState(next, !options.collapsedFloatingBubble);
+        return;
+      }
+    }
+    handoffWindow(old, next, {
+      focus: options.focus === true || (options.focus !== false && wasFocused)
+    });
+    if (process.platform === 'win32') await restoreRetainedWindowState(next, !options.collapsedFloatingBubble);
+  }).catch(error => {
+    console.warn(`[window] host replacement failed: ${error.message}`);
   });
-  const next = mainWindow;
-  handoffWindow(old, next, {
-    focus: options.focus === true || (options.focus !== false && wasFocused)
-  });
+  return mainWindowReplacementTask;
 }
 
 function discardFailedDashboardWindow(win, reason) {
@@ -7584,36 +7928,92 @@ function discardFailedDashboardWindow(win, reason) {
   win.destroy();
 }
 
+function showDashboardWindow(win, bounds) {
+  if (win.isMinimized()) win.restore();
+  if (bounds) {
+    const { x, y, width, height } = win.getBounds();
+    if (width !== bounds.width || height !== bounds.height) {
+      win.setMinimumSize(
+        Math.min(bounds.width, DASHBOARD_WINDOW_LIMITS.minWidth),
+        Math.min(bounds.height, DASHBOARD_WINDOW_LIMITS.minHeight)
+      );
+    }
+    if (width !== bounds.width || height !== bounds.height
+      || (bounds.x !== undefined && (x !== bounds.x || y !== bounds.y))) {
+      win.setBounds(bounds);
+    }
+  }
+  win.show();
+  win.focus();
+  // macOS can reposition the window as it orders it front for the first time.
+  if (process.platform === 'darwin' && typeof bounds?.x === 'number') {
+    const [x, y] = win.getPosition();
+    if (x !== bounds.x || y !== bounds.y) win.setPosition(bounds.x, bounds.y);
+  }
+}
+
+function persistDashboardWindowBounds(win) {
+  if (!dashboardWindowReady || win !== dashboardWindow) return;
+  const bounds = normalWindowBounds(win) || pendingDashboardWindowBounds;
+  if (!bounds) return;
+  pendingDashboardWindowBounds = null;
+  if (!canPositionWindow()) {
+    bounds.x = settings.dashboardWindowBounds?.x;
+    bounds.y = settings.dashboardWindowBounds?.y;
+  }
+  persistWindowBounds(bounds, 'dashboardWindowBounds');
+}
+
+function restoredDashboardBounds() {
+  const saved = restoredBounds(settings?.dashboardWindowBounds, DASHBOARD_WINDOW_LIMITS);
+  const bounds = saved || DEFAULT_DASHBOARD_WINDOW;
+  const canPosition = canPositionWindow();
+  const { workArea } = (canPosition && displayForBounds(saved)) || screen.getPrimaryDisplay();
+  const width = Math.min(bounds.width, workArea.width);
+  const height = Math.min(bounds.height, workArea.height);
+  if (!saved || !canPosition) return { width, height };
+  const x = saved.x ?? workArea.x + Math.floor((workArea.width - width) / 2);
+  const y = saved.y ?? workArea.y + Math.floor((workArea.height - height) / 2);
+  return {
+    x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
+    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)),
+    width,
+    height
+  };
+}
+
 function createDashboardWindow() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-    // Reload so a reopened window always picks up the latest renderer + fresh history,
-    // instead of showing whatever was loaded when it first opened.
-    dashboardWindow.hide();
-    dashboardWindow.webContents.reload();
+    // Focus/visibility already refresh history in place. Preserve the selected
+    // view, and let the initial ready event reveal a still-loading Dashboard.
+    if (dashboardWindowReady) showDashboardWindow(dashboardWindow);
     return dashboardWindow;
   }
-  const glass = nativeBlurEnabled();
-  const win = new BrowserWindow({
-    width: 920,
-    height: 620,
-    minWidth: 560,
-    minHeight: 420,
+  const bounds = restoredDashboardBounds();
+  const windowOptions = {
+    ...bounds,
+    minWidth: Math.min(bounds.width, DASHBOARD_WINDOW_LIMITS.minWidth),
+    minHeight: Math.min(bounds.height, DASHBOARD_WINDOW_LIMITS.minHeight),
     frame: false,
-    transparent: !(process.platform === 'win32' && glass),
+    transparent: true,
     show: false,
     backgroundColor: '#00000000',
     ...appWindowIcon(),
     skipTaskbar: false,
     ...(process.platform === 'darwin' ? { vibrancy: 'hud', visualEffectState: 'active' } : {}),
-    ...(process.platform === 'win32' && glass ? { backgroundMaterial: 'acrylic' } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
-  });
+  };
+  const win = new BrowserWindow(windowOptions);
   dashboardWindow = win;
+  dashboardWindowReady = false;
   applyWindowsChrome(win, { round: true });
+  suppressLinuxSystemContextMenu(win);
+  applyDashboardWindowBehavior(win);
+  syncDashboardWindowsBackdrop(win);
   attachNativeMaterialVisibility(win, () => nativeMaterialOptions(settings, true));
   syncNativeMaterialVisibility(win, nativeMaterialOptions(settings, true));
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -7624,32 +8024,135 @@ function createDashboardWindow() {
     event.preventDefault();
     if (isAllowedExternalUrl(url)) shell.openExternal(url);
   });
-  // Only dashboard:ready may reveal a healthy window. Slow hub history must not
-  // race a wall-clock fallback and expose the unprepared heatmap. Actual load or
-  // renderer failures discard the hidden window so the next open starts cleanly.
+  // Only dashboard:ready may first reveal a healthy window. Slow hub history must not
+  // race a wall-clock fallback and expose the unprepared heatmap. Actual load
+  // failures discard the hidden window so the next open starts cleanly.
+  // Renderer crashes use the shared app recovery handler instead.
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return; // ERR_ABORTED is expected during reloads.
     discardFailedDashboardWindow(win, `load failed: ${errorDescription}`);
   });
-  win.webContents.on('render-process-gone', (_event, details) => {
-    discardFailedDashboardWindow(win, `renderer stopped: ${details.reason}`);
-  });
   win.on('unresponsive', () => {
     if (!win.isVisible()) discardFailedDashboardWindow(win, 'renderer became unresponsive while opening');
   });
+  let boundsTimer;
+  const scheduleBoundsSave = () => {
+    if (!dashboardWindowReady || win !== dashboardWindow) return;
+    const bounds = normalWindowBounds(win);
+    if (!bounds) return;
+    pendingDashboardWindowBounds = bounds;
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => persistDashboardWindowBounds(win), 400);
+  };
+  for (const event of ['resize', 'resized', 'move', 'moved']) win.on(event, scheduleBoundsSave);
+  win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
-    dashboardWindow = null;
+    clearTimeout(boundsTimer);
+    if (dashboardWindow === win) {
+      dashboardWindow = null;
+      dashboardWindowReady = false;
+      pendingDashboardWindowBounds = null;
+    }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'))
+  win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
     .catch((error) => discardFailedDashboardWindow(win, `load failed: ${error.message}`));
   return win;
 }
 
-async function getDashboardHistory(options = {}) {
+async function getSyncedFixedPeriod(snapshotId, source, selection, deviceId) {
+  const stats = rendererSnapshots.get(snapshotId, source);
+  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, deviceId);
+  return resolveSyncedPeriodForStats(stats, source, selection);
+}
+
+async function resolveAllTimeProjects(stats, source, id) {
+  if (mode !== 'sync' || source !== hubModeGeneration || typeof id !== 'string') return null;
+  const revisions = stats?.allTimeProjectRevisions || {};
+  const revision = Object.hasOwn(revisions, id) && revisions[id];
+  const device = stats?.devices?.find(device => device.deviceId === id);
+  if (!revision || !device?.allTimeProjectsOmitted || device.allTimeProjectsIncomplete || device.projectsEnabled === false) return null;
+  const config = historyResolverOptions();
+  const headers = config.secret ? { authorization: `Bearer ${config.secret}` } : {};
+  try {
+    let projects;
+    if (config.hubMode === 'host') {
+      const snapshot = config.embeddedHub?.hub.getProjectPages(id);
+      if (snapshot?.revision === revision) projects = Object.fromEntries(snapshot.pages.flat());
+    } else if (config.hubUrl) {
+      const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), 'allTimeProjects', id, revision]);
+      projects = await fixedRangeReads.read(key, abort => {
+        const signal = AbortSignal.any([abort, AbortSignal.timeout(15_000)]);
+        return fetchProjectPages((url, init) => fetchFromHub(url, { ...init, signal, redirect: 'error' }),
+          config.hubUrl, id, revision, headers);
+      });
+    }
+    const current = currentHubStatsCache();
+    if (!projects || source !== hubModeGeneration || current && current.allTimeProjectRevisions?.[id] !== revision) return null;
+    return normalizePeriod({ projects }).projects;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss } = {}) {
+  const revisions = stats?.fixedRangeRevisions || {};
+  const legacyPeriod = selection === 'today' || selection === 'month';
+  if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
+    || (!stats?.localFixedRangeRevision && !Object.keys(revisions).length)) return null;
+  const config = historyResolverOptions();
+  const localDevice = stats.localFixedRangeRevision ? snapshotLocalDevices.get(stats)?.localDevice : null;
+  const options = { weekStartsOn: SYNC_WEEK_STARTS_ON, now: Date.now() };
+  const { sessionTitlesEnabled, modelAliases, modelAliasGrouping } = settings || {};
+  const headers = config.secret ? { authorization: `Bearer ${config.secret}` } : {};
+  const read = (deviceId, name, window, revision) => {
+    if (config.hubMode === 'icloud') return config.icloudSync?.readFixedRange(deviceId, name, window, revision);
+    if (config.hubMode === 'host') return config.embeddedHub?.hub.readFixedRange(deviceId, name, window, revision);
+    if (!config.hubUrl) return null;
+    const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), deviceId, name, window.start, window.end, revision]);
+    return fixedRangeReads.read(key, async (abort) => {
+      const signal = AbortSignal.any([abort, AbortSignal.timeout(15_000)]);
+      return fetchFixedRange(
+        (url, init) => fetchFromHub(url, { ...init, signal, redirect: 'error' }),
+        config.hubUrl, deviceId, name, window, headers, revision
+      );
+    });
+  };
+  const history = async (devices) => {
+    if (!config.historyEnabled) return null;
+    try {
+      const resolved = await (loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config));
+      return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
+    } catch (_) { return null; }
+  };
+  const fixed = legacyPeriod
+    ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
+    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history, onRangeReadMiss });
+  if (!fixed || source !== hubModeGeneration) return null;
+  const current = config.hubMode === 'icloud'
+    ? config.icloudSync?.getStats() : currentHubStatsCache();
+  if (current && Object.entries(revisions).some(([id, revision]) => (
+    id !== localDevice?.deviceId && current.fixedRangeRevisions?.[id] !== revision
+  ))) return null;
+  const input = {
+    periods: { [selection]: fixed.period },
+    devices: fixed.devices.map(({ period, ...device }) => ({ ...device, periods: { [selection]: period } }))
+  };
+  const visible = sessionTitlesEnabled === false || settings?.sessionTitlesEnabled === false
+    ? withoutSessionTitleStats(input) : input;
+  const projected = projectModelAliasStats(visible, modelAliases, { grouping: modelAliasGrouping });
+  return {
+    ...fixed,
+    period: projected.periods[selection],
+    devices: projected.devices.map(({ periods, ...device }) => ({ ...device, period: periods[selection] }))
+  };
+}
+
+async function getDashboardHistory(options = {}, loadWithDevices = () => resolveCompleteHistoryWithDevices(historyResolverOptions())) {
   const includeDevices = options?.includeDevices === true;
   const resolved = includeDevices
-    ? await resolveCompleteHistoryWithDevices(historyResolverOptions())
+    ? await loadWithDevices()
     : { history: await getCompleteHistory(), deviceHistories: undefined };
+  if (!resolved) return null;
   const history = resolved.history;
   const source = completeHistorySource(historyResolverOptions());
   return projectModelAliasHistory({
@@ -7661,76 +8164,65 @@ async function getDashboardHistory(options = {}) {
   }, settings?.modelAliases, { grouping: settings?.modelAliasGrouping });
 }
 
-let cursorStatusCache = { value: null, at: 0 };
-let opencodeStatusCache = { value: null, at: 0 };
-const CURSOR_STATUS_TTL_MS = 30 * 1000;
-const CURSOR_EXTERNAL_AGENT_ERROR = 'Stop the headless agent before managing Cursor accounts.';
+// Plugin hosts load from their own privileged scheme, which Chromium only
+// accepts before 'ready'.
+registerPluginScheme(protocol);
 
-function normalizeManualCookie(input) {
-  return cursorAuth.normalizeCursorSessionToken(input);
+function focusedAppWindow() {
+  try {
+    if (typeof BaseWindow.getFocusedWindow === 'function') {
+      const focused = BaseWindow.getFocusedWindow();
+      if (focused) return focused;
+    }
+  } catch (_) {}
+  return BrowserWindow.getFocusedWindow();
 }
 
-async function cursorStatusValue({ discover = false } = {}) {
-  const managementBlocked = isExternalAgentActive();
-  let accounts = cursorAuth.listAccounts();
-  if (discover && !managementBlocked) {
-    try { await cursorAuth.runCursorDiscover(); } catch (_) { /* signed-out or unavailable Cursor app */ }
-    accounts = cursorAuth.listAccounts();
-  }
-  const disabled = new Set(normalizeCursorDisabledAccountIds(settings?.cursorDisabledAccountIds));
-  const manual = new Set(normalizeCursorAccountIds(settings?.cursorManualAccountIds));
-  const safeAccounts = await Promise.all(accounts.map(async (account) => {
-    const probeResult = await cursorProbe.probe(account.sessionToken);
-    return {
-      id: account.id,
-      enabled: !disabled.has(account.id),
-      removable: manual.has(account.id),
-      email: probeResult.ok ? probeResult.user?.email || '' : '',
-      label: account.label || '',
-      membershipType: probeResult.ok ? probeResult.usage.membershipType || '' : '',
-      expired: !probeResult.ok && probeResult.error?.kind === 'unauthorized',
-      error: probeResult.ok ? '' : probeResult.error?.message || ''
-    };
-  }));
-  return {
-    loggedIn: safeAccounts.length > 0,
-    accounts: safeAccounts,
-    linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length,
-    managementBlocked
-  };
+function appIsIdleForHeapCollection() {
+  // A full collection pauses main for tens of milliseconds. Defer while an app
+  // window has focus. Activity elsewhere can otherwise keep GC from ever running
+  // if we wait for the whole system to go idle.
+  return !quitRequested && focusedAppWindow() === null;
 }
 
-function rebuildWindow() {
-  if (!mainWindow) return;
-  const bounds = rebuildWindowBounds(mainWindow, floatingBubbleState);
-  const wasFocused = mainWindow.isFocused();
-  const old = mainWindow;
-  floatingBubbleState.collapsed = false;
-  floatingBubbleState.side = null;
-  floatingBubbleState.collapsedBounds = null;
-  floatingBubbleState.expandedBounds = null;
-  floatingBubbleState.suppressNextCollapse = false;
-  stopFloatingBubbleAutoCollapseTimer();
-  old.removeAllListeners('close');
-  // Build the new window first so total window count never drops to 0
-  // (otherwise window-all-closed fires and quits the app on Windows).
-  createWindow(bounds);
-  mainWindow.once('show', () => {
-    if (!old.isDestroyed()) old.destroy();
-    if (wasFocused && !mainWindow.isDestroyed()) mainWindow.focus();
-  });
+function suspendScreenUi() {
+  notchController?.setLocked(true);
+  // Electron emits powerMonitor lock-screen/unlock-screen only on macOS and
+  // Windows. Windows keeps its retained BaseWindow path, so suspension is
+  // macOS-only; Linux keeps the quiet-period hibernate timer.
+  if (screenUiSuspended || quitRequested || !settings?.trayMode
+    || process.platform !== 'darwin' || hasDependentAppWindow()) return;
+  screenUiSuspended = true;
+  edgeDockController?.stop();
+  notchController?.stop({ preserveSummary: true });
+  hidePopover();
+  hibernateMainWindow();
+  // A parked history card has no owner and can be rebuilt on the next open.
+  limitsHistoryController?.dispose();
+}
+
+function resumeScreenUi() {
+  const wasSuspended = screenUiSuspended;
+  screenUiSuspended = false;
+  notchController?.setLocked(false);
+  if (!wasSuspended || quitRequested) return;
+  syncDockSurfaces();
+  // Use cached artwork for this refresh. The normal tray update can wake the
+  // main renderer later if its selected artwork requires a fresh bitmap.
+  updateTrayDisplay({ wakeRenderer: false });
+  if (!settings?.trayMode) focusExistingWindow();
 }
 
 app.whenReady().then(() => {
-  if (process.platform === 'darwin' && app.dock) app.dock.setIcon(APP_ICON_PATH);
   ensureSettingsLoaded();
-  powerMonitor.on('lock-screen', () => notchController?.setLocked(true));
-  powerMonitor.on('unlock-screen', () => notchController?.setLocked(false));
+  powerMonitor.on('lock-screen', suspendScreenUi);
+  powerMonitor.on('unlock-screen', resumeScreenUi);
+  void sessionProxy.apply();
   // Switching the OS between light and dark repaints the taskbar underneath an
   // icon we have already handed to the shell, so the renderer has to recompose
   // it — nothing else in the app would notice the change.
   nativeTheme.on('updated', () => {
-    applyNativeMaterial();
+    if (applyNativeMaterial()) pushSettingsToRenderer();
     // Rebuilds the dock only when Reduce Transparency moved its material.
     if (edgeDockController?.isRunning()) edgeDockController.sync();
     if (notchController?.isRunning()) notchController.sync();
@@ -7759,12 +8251,17 @@ app.whenReady().then(() => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': [CSP_HEADER]
+        'Content-Security-Policy': [contentSecurityPolicyForRequest(details)]
       }
     });
   });
   applyMacActivationPolicy();
   createWindow();
+  idleHeapCollector = createIdleHeapCollector({
+    isIdle: appIsIdleForHeapCollection,
+    collectRenderers: collectIdleRendererHeaps
+  });
+  idleHeapCollector.start();
   syncLoginItemSettingFromOs();
   configureWindowToggleShortcut();
   // The retired in-app npm updater kept upstream tokscale builds here; the
@@ -7776,7 +8273,19 @@ app.whenReady().then(() => {
   regenerateTokscalePricing();
   if (widgetRuntimeSupported) ensureMacWidgetDemand();
   startMode();
-  void widgetRecovery.finally(() => {
+  void widgetRecovery.then((result) => {
+    if (result.status !== 'completed' || widgetRecoveryAbort?.signal.aborted) return;
+    const config = macWidgetConfiguration();
+    if (!config) return;
+    // The retained snapshot may be unchanged after an update, so publication
+    // deduplication alone cannot wake the newly registered extension. Do not
+    // require a recent demand heartbeat from the extension we just retired.
+    requestMacWidgetReload({
+      widgetKind: config.widgetKind,
+      isCurrent: () => !widgetRecoveryAbort?.signal.aborted,
+      logger: (message) => console.warn(message)
+    });
+  }).finally(() => {
     if (widgetRecoveryAbort) app.removeListener('before-quit', abortWidgetRecovery);
     if (!widgetRecoveryAbort?.signal.aborted) {
       macWidgetPublicationReady = true;
@@ -7792,11 +8301,14 @@ app.whenReady().then(() => {
   syncDockSurfaces();
   ipcMain.handle('settings:get', () => settingsForRenderer());
   ipcMain.handle('appearance:getBackgroundImage', () => getBackgroundImage(app.getPath('userData')));
-  ipcMain.handle('appearance:chooseBackgroundImage', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+  ipcMain.handle('appearance:chooseBackgroundImage', async (event) => {
+    /** @type {import('electron').OpenDialogOptions} */
+    const options = {
       properties: ['openFile'],
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }]
-    });
+    };
+    const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : actionWindowForEvent(BrowserWindow, event, null);
+    const result = await (owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options));
     if (result.canceled || !result.filePaths[0]) return { canceled: true };
     return { bytes: await importBackgroundImage(result.filePaths[0], app.getPath('userData'), nativeImage) };
   });
@@ -7853,6 +8365,7 @@ app.whenReady().then(() => {
       sessionUsageArchiveStore.clear();
       clearDailyHistoryArchive();
       usageTransform.reset();
+      localArchivedSessionCount.archiveCleared();
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error.message };
@@ -7874,37 +8387,143 @@ app.whenReady().then(() => {
   ipcMain.handle('syncContent:configure', (_event, options) => getSyncContentRuntime().configure(options));
   ipcMain.handle('syncContent:retryCleanup', () => getSyncContentRuntime().retryCleanup());
   const credentialCommands = createCredentialCommands({
+    allowRetainedFixedCredentials: true,
     getSettings: () => settings,
-    applySettingsPatch,
+    applySettingsPatch: applyCredentialSettingsPatch,
     probeDeps: credentialProbeDeps
   });
+  accountSlotService = createAccountSlotService({
+    getSettings: () => settings,
+    ownerWrite: (provider, patch, legacyMetadata, legacyWrites) => {
+      const store = legacyMetadata !== undefined && provider !== 'minimax' ? ensureCredentialStore() : null;
+      const previousDocument = store?.readDocument();
+      const previousSettings = settings;
+      try {
+        if (store) {
+          const document = structuredClone(previousDocument);
+          const records = document.credentials.providers?.[provider]?.accounts;
+          for (const { id, credential } of legacyWrites) {
+            if (!records) throw new Error('Legacy credential context missing');
+            if (credential === null) delete records[id];
+            else records[id] = { ...records[id], [provider === 'claude' ? 'cookie' : 'credentials']: credential };
+          }
+          store.writeDocument(document);
+        }
+        const legacyPatch = legacyMetadata === undefined ? {} : (provider === 'minimax'
+          ? { minimaxApiProfiles: legacyMetadata, minimaxApiKey: '' }
+          : { [`${provider}ManagedAccounts`]: legacyMetadata });
+        settings = { ...settings, ...patch, ...legacyPatch };
+        saveSettings({ throwOnError: true });
+      } catch (error) {
+        settings = previousSettings;
+        store?.writeDocument(previousDocument);
+        throw error;
+      }
+    },
+    presentationAccounts: async provider => {
+      const rows = [...(localStats?.limits?.providers || []), ...(latestStats?.limits?.providers || [])].filter(row => row.provider === provider);
+      if (provider === 'codex') rows.push(...codexAccountsForRenderer());
+      if (provider === 'cursor') rows.push(...cursorAccountService().presentationAccounts());
+      if (provider === 'mimo') rows.push(...mimoAccountsForRenderer());
+      if (provider === 'opencode') {
+        const result = await opencodeAccountService().getProfiles();
+        rows.push(...Object.values(result?.profiles || {}));
+        if (result?.ambientAccountKey) rows.push({ accountKey: result.ambientAccountKey });
+      }
+      if (provider === 'thirdparty') {
+        const result = await thirdpartyAccountService().getProfiles();
+        rows.push(...Object.values(result?.profiles || {}));
+        if (result?.environmentAccountKey) rows.push({ accountKey: result.environmentAccountKey });
+      }
+      return rows.map(row => row.accountKey || row.canonicalAccountKey).filter(Boolean);
+    },
+    write: (patch) => {
+      const { limitProviders, limitsEnabled, ...slotPatch } = patch;
+      settings = { ...settings, ...slotPatch };
+      saveSettings({ throwOnError: true });
+      if (patch.limitAccountPresentation) pushSettingsToRenderer();
+      // Turning a provider on takes the ordinary settings path (selection
+      // normalization, runtime start) and is published to the renderer.
+      // The account is already durable here: an activation failure is reported
+      // but must not turn the save into a failure the user retries as a duplicate.
+      if (limitProviders !== undefined && (limitProviders !== settings.limitProviders || limitsEnabled !== settings.limitsEnabled)) {
+        try {
+          applySettingsPatch({ limitProviders, limitsEnabled });
+          pushSettingsToRenderer();
+        } catch (error) {
+          console.error(`[limits] could not turn on collection after saving an account: ${error?.message || error}`);
+        }
+      }
+    },
+    owners: {
+      claude: (id, operation, value) => operation === 'remove' ? claudeAccountService().removeAccount(id) : claudeAccountService().setAccountEnabled(id, value),
+      workbuddy: (id, operation, value) => operation === 'remove' ? workbuddyAccountService().removeAccount(id) : workbuddyAccountService().setAccountEnabled(id, value),
+      antigravity: (id, operation, value) => operation === 'remove' ? antigravityAccountService().removeAntigravityManagedAccount(id) : antigravityAccountService().setAntigravityManagedAccountEnabled(id, value)
+    },
+    onPresentation: (operations) => getAccountPresentationSync().publish(operations),
+    probeDeps: credentialProbeDeps,
+    onChanged: (provider, change) => {
+      deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
+      // A rename or reorder is re-projected by the reconfigure above; asking the
+      // provider again would only spend its rate limit.
+      if (change?.refresh === false) return;
+      if (deviceRuntimeHandle) return invalidateAccountSlotChange(deviceRuntimeHandle, provider, change);
+      // No runtime yet: the retired accounts are cleared once one starts.
+      for (const accountKey of change?.retiredAccountKeys || []) {
+        void queueLimitInvalidation({ provider, accountKey }, 'settings-change', { clear: true, refresh: false });
+      }
+    }
+  });
+  for (const operation of ['list', 'add', 'replace', 'rename', 'setEnabled', 'remove', 'move', 'presentation']) {
+    ipcMain.handle(`limits:accountSlots:${operation}`, (_event, ...args) => accountSlotService[operation](...args));
+  }
   // Resolves only once a worker-hosted transform runs with the saved settings:
   // pausing the session archive must not be reported done while the worker can
   // still capture under the old value.
-  ipcMain.handle('settings:update', async (_event, patch) => {
+  ipcMain.handle('settings:update', async (event, patch) => {
+    const finishPluginChange = await pluginRuntime?.beforeSettingsChange(event, patch);
+    assertPluginSkinRequest(event, patch);
     const contentRuntime = getSyncContentRuntime();
     const sharedEdit = patch.modelAliases !== undefined || patch.modelAliasGrouping !== undefined
       || patch.customModelPricing !== undefined;
     const settingsIdentity = contentRuntime.status().identity;
     await contentRuntime.publishPatch(patch, patch?.syncContentBase);
     if (sharedEdit && settingsIdentity !== contentRuntime.status().identity) throw new Error('hub_changed');
+    assertPluginSkinRequest(event, patch);
     let dotsVisibilityApplied = Promise.resolve();
     applySettingsPatch(patch, (refresh) => { dotsVisibilityApplied = refresh; });
     await latestUsageHost?.transformSettingsApplied?.();
     await dotsVisibilityApplied;
+    await finishPluginChange?.();
     // Other settings writes may finish while this visibility projection waits.
     // Return the latest saved selection rather than restoring an older one.
     return settingsForRenderer();
   });
+  async function applyCredentialSettingsPatch(patch, { provider }) {
+    const refreshes = [];
+    applySettingsPatch(patch, undefined, {
+      ensureLimitProvider: provider,
+      onLimitsRefresh: (_scope, refresh) => refreshes.push(refresh)
+    });
+    // The write is already durable; a refresh failure must not report it as an
+    // unsuccessful save or launch a second check from the renderer.
+    await Promise.all(refreshes).catch((error) => {
+      console.log(`[limits-runtime] credential refresh failed: ${error.message}`);
+    });
+    return settingsForRenderer();
+  }
+
   // The settings:update body, named so a credential save persists through the
   // exact same normalization, runtime reconfigure and limit invalidation.
-  function applySettingsPatch(patch, onDotsVisibilityRefresh = () => {}) {
+  function applySettingsPatch(patch, onDotsVisibilityRefresh = () => {}, limitContext = {}) {
+    patch = prepareHubProfilePatch(settings, patch);
+    const skinSelection = preparePluginSkinSettings(patch, settings, pluginRuntime);
+    patch = skinSelection.patch;
     const contentRuntime = getSyncContentRuntime();
     credentialCommands.noteSettingsPatch(patch);
+    minimaxApiKeys.noteSettingsPatch(patch);
     const previousSettingsState = settings;
     const previousRuntimeSettings = JSON.parse(JSON.stringify(settings));
-    const previousNativeMaterial = nativeBlurEnabled();
-    const previousWindowsBackdrop = normalizeWindowsBackdropMode(settings?.windowsBackdrop);
     const previousClients = settings.clients;
     const previousDiscordRpcEnabled = settings.discordRpcEnabled;
     const previousShowTrayIcon = settings.showTrayIcon;
@@ -7915,14 +8534,18 @@ app.whenReady().then(() => {
     const previousFloatingBubbleCustomLayout = JSON.stringify(settings.floatingBubbleCustomLayout || {});
     const previousShowTrayProviderBadge = settings.showTrayProviderBadge;
     const previousOpenCodeLocalLimitsEnabled = settings.opencodeLocalLimitsEnabled === true;
+    const previousAntigravityLocalLimitsEnabled = settings.antigravityLocalLimitsEnabled !== false;
     const previousCurrency = settings.currency;
     const previousCompactTokenUnits = settings.compactTokenUnits;
     const previousLanguage = settings.language;
     const previousStartAtLogin = settings.startAtLogin;
     const previousAutomaticAppUpdates = settings.automaticAppUpdates;
     const previousCustomModelPricing = JSON.stringify(settings.customModelPricing || []);
+    const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
     const normalizedCurrency = patch.currency !== undefined ? normalizeCurrency(patch.currency, settings.currency) : normalizeCurrency(settings.currency);
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
+    // Only Cursor's explicit account lifecycle can assign manual ownership.
+    delete normalizedPatch.cursorManualAccountIds;
     delete normalizedPatch.windowMaximized;
     delete normalizedPatch.workbuddyEndpoint;
     delete normalizedPatch.workbuddyLocalAppEnabled;
@@ -7930,6 +8553,10 @@ app.whenReady().then(() => {
     delete normalizedPatch.syncContentState;
     delete normalizedPatch.syncContentStatus;
     delete normalizedPatch.syncContentBase;
+    delete normalizedPatch.pluginStates;
+    delete normalizedPatch.pluginInitialSetup;
+    delete normalizedPatch.pluginContentSelections;
+    delete normalizedPatch.pluginContentOrder;
     // Account fields declared persist:'never' (managed account lists, profile
     // maps, workbuddy session fields) are stripped by the registry walk below.
     normalizeAccountPatch(patch, normalizedPatch);
@@ -7942,23 +8569,58 @@ app.whenReady().then(() => {
     delete normalizedPatch.subscriptionsOrphaned;
     delete normalizedPatch.subscriptionsCacheHub;
     delete normalizedPatch.icloudWriterId;
+    // Presentation writes use the serialized account command lane.
+    delete normalizedPatch.limitAccountPresentation;
+    delete normalizedPatch.limitAccountPresentationCacheIdentity;
+    delete normalizedPatch.limitAccountPresentationPending;
     // Derived for the renderer from the hub document, not settings. Persisting a
     // copy would leave a key on disk that describes a hub as of whenever a form
     // was last saved, waiting to be mistaken for the real thing.
     delete normalizedPatch.subscriptionsShared;
     delete normalizedPatch.subscriptionsHub;
     delete normalizedPatch.subscriptionsUpdatedAt;
-    if (patch.clients !== undefined) normalizedPatch.clients = clientsCsvForSetting(patch.clients, '');
+    const sessionUsageArchiveEnabled = parseBoolean(patch.sessionUsageArchiveEnabled ?? settings.sessionUsageArchiveEnabled, true);
+    if (patch.clients !== undefined) {
+      normalizedPatch.clients = clientsCsvForSetting(patch.clients, '');
+      assertClientArchiveCaptureReady(normalizedPatch.clients, sessionUsageArchiveEnabled);
+    }
     if (patch.customScanPaths !== undefined) {
       const limitError = customScanPathLimitError(patch.customScanPaths);
       if (limitError) throw new Error(limitError);
       normalizedPatch.customScanPaths = normalizeCustomScanPaths(patch.customScanPaths);
     }
+    if (patch.proxyUrl !== undefined) {
+      const proxyError = proxyUrlError(patch.proxyUrl);
+      if (proxyError) throw new Error(proxyError);
+    }
+    if (patch.noProxy !== undefined) {
+      const bypassError = noProxyError(patch.noProxy);
+      if (bypassError) throw new Error(bypassError);
+    }
     if (patch.vendorColors !== undefined) normalizedPatch.vendorColors = migrateVendorColors(patch.vendorColors);
+    if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
     if (patch.collectionMode !== undefined) normalizedPatch.collectionMode = normalizeCollectionMode(patch.collectionMode, settings.collectionMode);
     if (patch.collectionIntervalMs !== undefined) normalizedPatch.collectionIntervalMs = normalizeCollectionIntervalMs(patch.collectionIntervalMs, settings.collectionIntervalMs);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     if (patch.heatmapMetric !== undefined) normalizedPatch.heatmapMetric = normalizeHeatmapMetric(patch.heatmapMetric, settings.heatmapMetric);
+    if (patch.dashboardHeatmapMetric !== undefined) {
+      normalizedPatch.dashboardHeatmapMetric = patch.dashboardHeatmapMetric === null ? null : normalizeHeatmapMetric(patch.dashboardHeatmapMetric);
+    }
+    if (patch.dashboardWindowBehavior !== undefined) {
+      normalizedPatch.dashboardWindowBehavior = normalizeWindowBehavior(patch.dashboardWindowBehavior, 'normal');
+    }
+    if (patch.dashboardBackdrop !== undefined) normalizedPatch.dashboardBackdrop = normalizeDashboardBackdrop(patch.dashboardBackdrop);
+    if (patch.dashboardStageView !== undefined) normalizedPatch.dashboardStageView = normalizeDashboardStageView(patch.dashboardStageView);
+    if (patch.dashboardFlowMode !== undefined) normalizedPatch.dashboardFlowMode = normalizeDashboardFlowMode(patch.dashboardFlowMode);
+    if (patch.dashboardQuotaProviderOrder !== undefined) {
+      normalizedPatch.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
+        patch.dashboardQuotaProviderOrder ?? '', parseLimitProviders
+      );
+    }
+    if (patch.dashboardVisiblePeriods !== undefined) normalizedPatch.dashboardVisiblePeriods = normalizeDashboardPeriods(patch.dashboardVisiblePeriods);
+    for (const key of ['dashboardFollowPeriodTabs', 'dashboardShowVelocity', 'dashboardShowQuotas', 'dashboardHighlightLowLimits']) {
+      if (patch[key] !== undefined) normalizedPatch[key] = parseBoolean(patch[key], settings[key]);
+    }
     if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);
     if (patch.sessionContextMetric !== undefined) normalizedPatch.sessionContextMetric = normalizeSessionContextMetric(patch.sessionContextMetric, settings.sessionContextMetric);
     settings = normalizeWindowBehaviorSettings({
@@ -7991,6 +8653,7 @@ app.whenReady().then(() => {
       showToolIcons: patch.showToolIcons ?? settings.showToolIcons ?? true,
       titleIconOnly: parseBoolean(patch.titleIconOnly ?? settings.titleIconOnly, false),
       showCompactTotalTokens: parseBoolean(patch.showCompactTotalTokens ?? settings.showCompactTotalTokens, false),
+      detailTokensUseCompactUnits: parseBoolean(patch.detailTokensUseCompactUnits ?? settings.detailTokensUseCompactUnits, false),
       showLiveTokenRate: parseBoolean(patch.showLiveTokenRate ?? settings.showLiveTokenRate, false),
       liveTokenRateScope: normalizeLiveTokenRateScope(patch.liveTokenRateScope ?? settings.liveTokenRateScope),
       compactTokenUnits: normalizeCompactTokenUnits(patch.compactTokenUnits ?? settings.compactTokenUnits),
@@ -8011,6 +8674,15 @@ app.whenReady().then(() => {
       notchSize: normalizeEdgeDockSize(patch.notchSize ?? settings.notchSize),
       notchCustomScale: normalizeEdgeDockCustomScale(patch.notchCustomScale ?? settings.notchCustomScale),
       notchItems: normalizeEdgeDockItems('notchItems' in (patch || {}) ? patch.notchItems : settings.notchItems),
+      notchPageOrder: pluginPlacements.normalizeNotchPageOrder(patch.notchPageOrder ?? settings.notchPageOrder),
+      notchBuiltinPages: pluginPlacements.normalizeNotchBuiltinPages(patch.notchBuiltinPages ?? settings.notchBuiltinPages),
+      notchPluginPages: pluginPlacements.normalizeNotchPluginPages('notchPluginPages' in (patch || {}) ? patch.notchPluginPages : settings.notchPluginPages),
+      pluginMainPages: pluginPlacements.normalizeRefList('pluginMainPages' in (patch || {}) ? patch.pluginMainPages : settings.pluginMainPages, 32),
+      pluginsEnabled: parseBoolean(patch.pluginsEnabled ?? settings.pluginsEnabled, true),
+      // Consent is written only by the plugin manager (plugins:setEnabled),
+      // never by a generic settings patch from a renderer.
+      pluginStates: normalizePluginStates(settings.pluginStates),
+      pluginAuthorSkin: skinSelection.authorSkin,
       notchRunningIndicatorEnabled: parseBoolean(patch.notchRunningIndicatorEnabled ?? settings.notchRunningIndicatorEnabled, false),
       notchWarnColors: parseBoolean(patch.notchWarnColors ?? settings.notchWarnColors, false),
       notchHoverAction: normalizeNotchHoverAction(patch.notchHoverAction ?? settings.notchHoverAction),
@@ -8028,13 +8700,17 @@ app.whenReady().then(() => {
       edgeDockRefreshEnabled: parseBoolean(patch.edgeDockRefreshEnabled ?? settings.edgeDockRefreshEnabled, false),
       edgeDockRunningIndicatorEnabled: parseBoolean(patch.edgeDockRunningIndicatorEnabled ?? settings.edgeDockRunningIndicatorEnabled, true),
       edgeDockSide: normalizeEdgeDockSide(patch.edgeDockSide ?? settings.edgeDockSide),
+      edgeDockFloatingX: patch.edgeDockSide !== undefined ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
       edgeDockOffset: normalizeEdgeDockOffset(patch.edgeDockOffset ?? settings.edgeDockOffset),
       edgeDockDisplayId: normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? settings.edgeDockDisplayId),
       edgeDockMode: normalizeEdgeDockMode(patch.edgeDockMode ?? settings.edgeDockMode),
+      edgeDockTriggerRange: normalizeEdgeDockTriggerRange(patch.edgeDockTriggerRange ?? settings.edgeDockTriggerRange),
       edgeDockHaptic: parseBoolean(patch.edgeDockHaptic ?? settings.edgeDockHaptic, true),
       edgeDockWarnColors: parseBoolean(patch.edgeDockWarnColors ?? settings.edgeDockWarnColors, false),
       edgeDockMacBackdrop: normalizeEdgeDockBackdropMode(patch.edgeDockMacBackdrop ?? settings.edgeDockMacBackdrop),
       edgeDockWindowsBackdrop: normalizeWindowsDockBackdropMode(patch.edgeDockWindowsBackdrop ?? settings.edgeDockWindowsBackdrop),
+      edgeDockBubbleSize: normalizeEdgeDockBubbleSize(patch.edgeDockBubbleSize ?? settings.edgeDockBubbleSize),
+      edgeDockBubbleCustomScale: normalizeEdgeDockCustomScale(patch.edgeDockBubbleCustomScale ?? settings.edgeDockBubbleCustomScale),
       edgeDockSize: normalizeEdgeDockSize(patch.edgeDockSize ?? settings.edgeDockSize),
       edgeDockCustomScale: normalizeEdgeDockCustomScale(patch.edgeDockCustomScale ?? settings.edgeDockCustomScale),
       // `null` is a real value here (back to the automatic default), so the
@@ -8059,9 +8735,10 @@ app.whenReady().then(() => {
           { currencyApi: { normalizeCurrency } }
         )
       },
-      limitProviders: patch.limitProviders !== undefined ? parseLimitProviders(patch.limitProviders).join(',') : settings.limitProviders,
+      limitProviders: patch.limitProviders !== undefined ? migrateLimitProviders(patch.limitProviders) : settings.limitProviders,
       limitProviderOrder: patch.limitProviderOrder !== undefined ? migrateLimitProviderOrder(patch.limitProviderOrder) : settings.limitProviderOrder,
       clientDisplayOrder: patch.clientDisplayOrder !== undefined ? migrateClientDisplayOrder(patch.clientDisplayOrder) : (settings.clientDisplayOrder || ''),
+      separateQoderClients: parseBoolean(patch.separateQoderClients ?? settings.separateQoderClients, false),
       hiddenClients: patch.hiddenClients !== undefined ? migrateClientSelection(patch.hiddenClients, normalizeHiddenClients) : migrateClientSelection(settings.hiddenClients, normalizeHiddenClients),
       pinnedClients: patch.pinnedClients !== undefined ? migrateClientSelection(patch.pinnedClients, normalizePinnedClients) : migrateClientSelection(settings.pinnedClients, normalizePinnedClients),
       viewDisplayOrder: patch.viewDisplayOrder !== undefined ? migrateViewDisplayOrder(patch.viewDisplayOrder) : (settings.viewDisplayOrder || ''),
@@ -8070,13 +8747,18 @@ app.whenReady().then(() => {
       hiddenHomeModules: patch.hiddenHomeModules !== undefined ? normalizeHiddenHomeModules(patch.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST) : normalizeHiddenHomeModules(settings.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST),
       homeModuleCounts: normalizeHomeModuleCounts(patch.homeModuleCounts, settings.homeModuleCounts),
       showHomeLimitBars: parseBoolean(patch.showHomeLimitBars ?? settings.showHomeLimitBars, false),
+      showExactHomeTrendTokens: parseBoolean(patch.showExactHomeTrendTokens ?? settings.showExactHomeTrendTokens, false),
+      homeVendorColors: parseBoolean(patch.homeVendorColors ?? settings.homeVendorColors, false),
       homeLimitDisplayMode: normalizeHomeLimitDisplayMode(patch.homeLimitDisplayMode ?? settings.homeLimitDisplayMode),
+      homeSessionDisplayMode: normalizeHomeSessionDisplayMode(patch.homeSessionDisplayMode ?? settings.homeSessionDisplayMode),
       showHomeLimitProviderNames: parseBoolean(patch.showHomeLimitProviderNames ?? settings.showHomeLimitProviderNames, false),
       homeLimitProviderOrder: patch.homeLimitProviderOrder !== undefined ? migrateHomeLimitProviderOrder(patch.homeLimitProviderOrder) : (settings.homeLimitProviderOrder || ''),
       hiddenHomeLimitProviders: patch.hiddenHomeLimitProviders !== undefined ? normalizeHiddenLimitProviders(patch.hiddenHomeLimitProviders) : normalizeHiddenLimitProviders(settings.hiddenHomeLimitProviders),
       limitProviderHiddenItems: normalizeLimitProviderHiddenItems(patch.limitProviderHiddenItems ?? settings.limitProviderHiddenItems),
       homeLimitAccountCount: normalizeHomeLimitAccountCount(patch.homeLimitAccountCount ?? settings.homeLimitAccountCount),
       periodMonthMode: normalizePeriodMonthMode(patch.periodMonthMode ?? settings.periodMonthMode),
+      periodTabOrder: patch.periodTabOrder === undefined ? settings.periodTabOrder
+        : fixedPeriodRangesApi.normalizePeriodTabOrder(patch.periodTabOrder),
       modelRankingMetric: normalizeRankingMetric(patch.modelRankingMetric ?? settings.modelRankingMetric),
       sessionTitlesEnabled: parseBoolean(patch.sessionTitlesEnabled ?? settings.sessionTitlesEnabled, true),
       sessionContextMetric: normalizeSessionContextMetric(patch.sessionContextMetric ?? settings.sessionContextMetric),
@@ -8084,8 +8766,8 @@ app.whenReady().then(() => {
       projectsEnabled: parseBoolean(patch.projectsEnabled ?? settings.projectsEnabled, true),
       projectBreakdownMode: normalizeProjectBreakdownMode(patch.projectBreakdownMode ?? settings.projectBreakdownMode),
       historyIntervalMs: normalizeHistoryIntervalMs(patch.historyIntervalMs ?? settings.historyIntervalMs),
-      sessionUsageArchiveEnabled: parseBoolean(patch.sessionUsageArchiveEnabled ?? settings.sessionUsageArchiveEnabled, true),
-      wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, true),
+      sessionUsageArchiveEnabled,
+      wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),
       collectionMode: normalizeCollectionMode(patch.collectionMode ?? settings.collectionMode),
       collectionIntervalMs: normalizeCollectionIntervalMs(patch.collectionIntervalMs ?? settings.collectionIntervalMs),
       syncUploadIntervalMs: normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs ?? settings.syncUploadIntervalMs),
@@ -8096,7 +8778,10 @@ app.whenReady().then(() => {
       limitsRefreshMs: normalizeLimitsRefreshMs(patch.limitsRefreshMs ?? settings.limitsRefreshMs),
       showLimitSource: parseBoolean(patch.showLimitSource ?? settings.showLimitSource, false),
       maskLimitAccountEmails: parseBoolean(patch.maskLimitAccountEmails ?? settings.maskLimitAccountEmails, false),
+      limitsHistoryOpenMode: ['hover', 'click', 'off'].includes(patch.limitsHistoryOpenMode ?? settings.limitsHistoryOpenMode) ? (patch.limitsHistoryOpenMode ?? settings.limitsHistoryOpenMode) : 'hover',
       claudePrepaidBalanceEnabled: parseBoolean(patch.claudePrepaidBalanceEnabled ?? settings.claudePrepaidBalanceEnabled, true),
+      claudeCliFallbackEnabled: parseBoolean(patch.claudeCliFallbackEnabled ?? settings.claudeCliFallbackEnabled, true),
+      antigravityLocalLimitsEnabled: parseBoolean(patch.antigravityLocalLimitsEnabled ?? settings.antigravityLocalLimitsEnabled, true),
       codexResetForecastEnabled: parseBoolean(patch.codexResetForecastEnabled ?? settings.codexResetForecastEnabled, false),
       workbuddyQuotaTotalEnabled: parseBoolean(patch.workbuddyQuotaTotalEnabled ?? settings.workbuddyQuotaTotalEnabled, false),
       showCodexAdditionalLimits: parseBoolean(patch.showCodexAdditionalLimits ?? settings.showCodexAdditionalLimits, true),
@@ -8122,6 +8807,10 @@ app.whenReady().then(() => {
       language: patch.language !== undefined ? normalizeLanguageSetting(patch.language, settings.language) : normalizeLanguageSetting(settings.language),
       startAtLogin: loginItemEnabledHere() ? parseBoolean(patch.startAtLogin ?? settings.startAtLogin, false) : false,
       automaticAppUpdates: parseBoolean(patch.automaticAppUpdates ?? settings.automaticAppUpdates, false),
+      // A hand-edited settings.json value the form would refuse is kept as-is
+      // so the transport fails closed on it rather than silently going direct.
+      proxyUrl: patch.proxyUrl !== undefined ? normalizeProxyUrl(patch.proxyUrl) : String(settings.proxyUrl || ''),
+      noProxy: patch.noProxy !== undefined ? normalizeNoProxy(patch.noProxy) : String(settings.noProxy || ''),
       ...finalAccountSettings(patch, settings),
       customModelPricing: patch.customModelPricing !== undefined
         ? normalizeCustomPricingSetting(patch.customModelPricing)
@@ -8163,6 +8852,15 @@ app.whenReady().then(() => {
       settings.startAtLogin = applyLoginItem(settings.startAtLogin);
       saveSettings({ throwOnError: true });
     }
+    // Every save re-applies, so re-saving the same proxy retries a session
+    // apply that failed earlier. Every provider answer so far came over the
+    // previous route; ask again over the new one instead of waiting out each
+    // provider's interval.
+    const proxySettingChanged = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']) !== previousProxyKey;
+    void sessionProxy.apply().then((sessionChanged) => {
+      if (proxySettingChanged || sessionChanged) return queueLimitInvalidation({ all: true }, 'settings-change');
+      return null;
+    }).catch((error) => console.log(`[limits-runtime] proxy refresh failed: ${error.message}`));
     if (settings.automaticAppUpdates && !previousAutomaticAppUpdates) {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
@@ -8178,31 +8876,28 @@ app.whenReady().then(() => {
       || settings.language !== previousLanguage
     ) && latestStats) updateDiscordRpcDisplay(latestStats);
     applyWindowSettings();
+    if (settings.dashboardWindowBehavior !== previousSettingsState.dashboardWindowBehavior) {
+      applyDashboardWindowBehavior(dashboardWindow);
+    }
     syncFloatingBubbleAvailability();
     syncDockSurfaces();
-    const nextNativeMaterial = nativeBlurEnabled();
-    const nextWindowsBackdrop = normalizeWindowsBackdropMode(settings?.windowsBackdrop);
-    const windowsBackdropChanged = previousWindowsBackdrop !== nextWindowsBackdrop
-      && (previousNativeMaterial || nextNativeMaterial);
-    if (process.platform === 'win32' && (previousNativeMaterial !== nextNativeMaterial || windowsBackdropChanged)) {
-      rebuildWindow();
-    } else {
-      applyNativeMaterial();
-    }
+    applyNativeMaterial();
     const runtimeChange = classifySettingsChange(previousRuntimeSettings, settings);
     const widgetHistorySourceChanged = previousRuntimeSettings.historyEnabled !== settings.historyEnabled;
     if (widgetHistorySourceChanged && !runtimeChange.modeStructural) {
       refreshMacWidgetHistorySource();
     }
-    const limitInvalidations = settingsLimitInvalidationPlan(runtimeChange);
+    const limitInvalidations = settingsLimitInvalidationPlan(runtimeChange, limitContext.ensureLimitProvider);
     if (runtimeChange.modeStructural || (receiverPermissionChanged && settings.hubMode === 'host')) {
       for (const { scope, reason, options } of limitInvalidations) {
         rememberPendingLimitInvalidation(scope, reason, options);
+        limitContext.onLimitsRefresh?.(scope, Promise.resolve({ queued: true }));
       }
       startMode();
     } else if (runtimeChange.sinkStructural) {
       for (const { scope, reason, options } of limitInvalidations) {
         rememberPendingLimitInvalidation(scope, reason, options);
+        limitContext.onLimitsRefresh?.(scope, Promise.resolve({ queued: true }));
       }
       restartDeviceRuntimeForMode();
     } else {
@@ -8221,10 +8916,15 @@ app.whenReady().then(() => {
         deviceRuntimeHandle.reconfigureLimits(electronLimitsConfig());
       }
       for (const { scope, reason, options } of limitInvalidations) {
-        void queueLimitInvalidation(scope, reason, options).catch((error) => {
+        const refresh = queueLimitInvalidation(scope, reason, options);
+        limitContext.onLimitsRefresh?.(scope, refresh);
+        void refresh.catch((error) => {
           console.log(`[limits-runtime] settings refresh failed: ${error.message}`);
         });
       }
+    }
+    if (proxySettingChanged && !runtimeChange.modeStructural && settings.hubMode === 'client') {
+      void startStatsStream();
     }
     if (settings.showTrayIcon !== previousShowTrayIcon) {
       if (settings.showTrayIcon) ensureTray();
@@ -8255,7 +8955,8 @@ app.whenReady().then(() => {
       if (settings.discordRpcEnabled && latestStats) updateDiscordRpcDisplay(latestStats);
       refreshExchangeRates();              // async: fetch if stale, then re-push
     }
-    if ((settings.opencodeLocalLimitsEnabled === true) !== previousOpenCodeLocalLimitsEnabled) {
+    if ((settings.opencodeLocalLimitsEnabled === true) !== previousOpenCodeLocalLimitsEnabled
+      || (settings.antigravityLocalLimitsEnabled !== false) !== previousAntigravityLocalLimitsEnabled) {
       // Re-project the cached aggregate immediately. The Hub can be offline and
       // therefore may not send another frame after this local-only setting changes.
       refreshLimitStatsPresentation();
@@ -8270,10 +8971,14 @@ app.whenReady().then(() => {
         try { dashboardWindow.webContents.send('dashboard:historyChanged'); } catch (_) {}
       }
     }
+    if (settings.sessionTitlesEnabled !== previousSettingsState.sessionTitlesEnabled
+      || settings.hubSyncSessionTitles !== previousSettingsState.hubSyncSessionTitles
+      || settings.projectsEnabled !== previousSettingsState.projectsEnabled) fixedRangeReads.clear();
     pushSettingsToRenderer();
     if (settings.sessionTitlesEnabled !== previousSettingsState.sessionTitlesEnabled) {
       refreshLimitStatsPresentation();
     }
+    pluginRuntime?.settingsChanged();
     return settingsForRenderer();
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
@@ -8287,6 +8992,9 @@ app.whenReady().then(() => {
     }
     if (patch && patch.edgeDockCustomScale !== undefined && edgeDockController?.isRunning()) {
       edgeDockController.previewScale(patch.edgeDockCustomScale);
+    }
+    if (patch && patch.edgeDockBubbleCustomScale !== undefined && edgeDockController?.isRunning()) {
+      edgeDockController.previewScale(patch.edgeDockBubbleCustomScale, 'bubble');
     }
     if (patch && patch.notchCustomScale !== undefined && notchController?.isRunning()) {
       notchController.previewScale(patch.notchCustomScale);
@@ -8400,7 +9108,15 @@ app.whenReady().then(() => {
     updateTrayDisplay();
     return true;
   });
-  ipcMain.handle('stats:get', async (_event, options) => {
+  ipcMain.handle('stats:get', async (event, options) => {
+    if (options?.deltaResync === true) {
+      if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return null;
+      // Send the full snapshot on the same channel as subsequent deltas.
+      // An invoke reply can arrive after a newer push and roll the view back.
+      sendStatsPresentationToRenderer({ force: true });
+      return null;
+    }
+
     const revision = statsPushRevision;
     const fetched = await (options?.force === true && options?.feedback === true ? refreshManualStats() : fetchStats(options));
     // A push from the same source/generation supersedes its pending read. A
@@ -8415,7 +9131,16 @@ app.whenReady().then(() => {
     // The stream normally carries the stamp, but it is precisely when the stream
     // is down that this read is the only thing still arriving from the hub.
     maybeAdoptSharedSubscriptionRevision(stats);
-    return rendererSnapshots.stamp(stats, rendererStats(electronPresentationStats(stats)));
+    const visibleStats = electronPresentationStats(stats);
+    const copy = rendererSnapshots.stamp(stats, rendererStats(visibleStats), visibleStats);
+    if (event?.sender && mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
+      const fingerprint = fingerprintStats(copy);
+      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
+    }
+    if (dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents) {
+      return { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
+    }
+    return copy;
   });
   ipcMain.handle('devices:delete', async (_event, deviceId) => {
     try {
@@ -8425,7 +9150,18 @@ app.whenReady().then(() => {
       throw new Error(error.code || error.message, { cause: error });
     }
   });
-  ipcMain.handle('stats:allTimeSessions', (_event, snapshotId) => rendererAllTimeSessions(rendererSnapshots.get(snapshotId)));
+  ipcMain.handle('stats:allTimeSessions', async (_event, snapshotId) => {
+    const source = hubModeGeneration;
+    const sessions = await rendererAllTimeSessions(rendererSnapshots.get(snapshotId, source));
+    return source === hubModeGeneration ? sessions : null;
+  });
+  // While a headless agent owns host or sync collection, this app's record stops
+  // updating and the agent applies its own archive, so there is no count to show.
+  ipcMain.handle('stats:archivedSessionCount', () => (
+    settings?.hubMode !== 'icloud' && !canRefreshUsageRuntime(mode, isExternalAgentActive)
+      ? null
+      : localArchivedSessionCount()
+  ));
   ipcMain.handle('export:now', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory'],
@@ -8445,9 +9181,30 @@ app.whenReady().then(() => {
     if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
     return { ok: true, dir: result.filePaths[0] };
   });
+  let reasonixSessionRead;
+  ipcMain.handle('session:listReasonix', async (event) => {
+    if (event.sender !== mainWindow?.webContents || !trackedClientSet(clientsCsvForSetting(settings?.clients)).has('reasonix')) return {};
+    const allTimeSince = settings.allTimeSince;
+    const todayKey = fixedPeriodRangesApi.localDayKey();
+    if (!reasonixSessionRead || reasonixSessionRead.allTimeSince !== allTimeSince || reasonixSessionRead.todayKey !== todayKey) {
+      const request = { allTimeSince, todayKey, promise: null };
+      request.promise = runSessionDetailWorker({ action: 'listReasonixSessions', allTimeSince }).finally(() => {
+        if (reasonixSessionRead === request) reasonixSessionRead = null;
+      });
+      reasonixSessionRead = request;
+    }
+    const sessions = await reasonixSessionRead.promise;
+    const { modelAliases, modelAliasGrouping, sessionTitlesEnabled } = settings;
+    return Object.fromEntries(Object.entries(sessions).map(([period, rows]) => [
+      period,
+      projectModelAliasSessions(latestStats || {}, sessionTitlesEnabled === false ? withoutSessionTitles(rows) : rows,
+        modelAliases, { grouping: modelAliasGrouping })
+    ]));
+  });
   ipcMain.handle('session:getDetail', (_event, args) => {
-    const { client, sessionId, period, sessionCost } = args || {};
-    return readSessionDetailForPlatform({ client, sessionId, period, sessionCost }, {
+    const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
+    if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
+    return readSessionDetailForPlatform({ client, sessionId, period, sessionCost, reasonixSessionRef }, {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
   });
@@ -8472,7 +9229,13 @@ app.whenReady().then(() => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return getNativeMaterialState(win);
   });
+  let repositoryStars = null;
+  ipcMain.handle('app:repositoryStars', () => {
+    repositoryStars ||= createRepositoryStars({ userAgent: `token-monitor/${app.getVersion()}` });
+    return repositoryStars.get();
+  });
   ipcMain.handle('app:getInfo', () => ({
+    resettableSettingsDefaults: resettableSettingsDefaults(),
     notchCapabilities: notchController?.getCapabilities() || null,
     version: app.getVersion(),
     platform: process.platform,
@@ -8510,14 +9273,15 @@ app.whenReady().then(() => {
   // paths stay local by design — they carry the user's home directory and never
   // go on the wire — so the renderer asks the main process for them instead.
   //
-  // Probe only the client whose detail panel is open. The renderer caches the
-  // result for the current health snapshot, or for the current device/client
-  // pair when the tool is not tracked, avoiding eager filesystem work.
+  // Probe a single client's roots when its detail panel is open, or return
+  // only client ids with an existing root when the Collection section is
+  // expanded. The renderer caches both to avoid eager filesystem work.
   const clientSourceIpcHandlers = createClientSourceIpcHandlers({
     knownClients: KNOWN_CLIENTS,
     trackedClients: () => trackedClientSet(clientsCsvForSetting(settings?.clients)),
     visibleDiagnosticRoots: (clients) => visibleDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
     clientDiagnosticRoots: (clients) => clientDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
+    detectWslClients: (clients) => (settings?.wslScanEnabled === true ? detectWslClientsAsync({ clients }) : []),
     showItemInFolder: (target) => shell.showItemInFolder(target),
     openPath: (target) => shell.openPath(target),
     revealClientSyncLock: () => {
@@ -8534,6 +9298,7 @@ app.whenReady().then(() => {
     onRescanError: (error) => console.log(`[usage-runtime] rescan failed: ${error.message}`)
   });
   ipcMain.handle('usage:clientSources', (_event, clientId) => clientSourceIpcHandlers.clientSources(clientId));
+  ipcMain.handle('usage:untrackedClientsWithData', () => clientSourceIpcHandlers.untrackedClientsWithData());
   ipcMain.handle('usage:pickCustomScanPath', async (_event, clientId) => {
     const client = String(clientId || '').trim().toLowerCase();
     if (!CUSTOM_SCAN_CLIENT_IDS.includes(client)) return { ok: false, error: 'unsupported-client' };
@@ -8553,8 +9318,8 @@ app.whenReady().then(() => {
   ipcMain.handle('usage:revealClientSyncLock', (_event, clientId) => clientSourceIpcHandlers.revealClientSyncLock(clientId));
   ipcMain.handle('usage:rescanClient', (_event, clientId) => clientSourceIpcHandlers.rescanClient(clientId));
   ipcMain.handle('usage:repairClientSyncLock', (_event, clientId) => clientSourceIpcHandlers.repairClientSyncLock(clientId));
-  ipcMain.handle('clipboard:write', (_event, text) => {
-    clipboard.writeText(String(text || ''));
+  ipcMain.handle('clipboard:write', async (_event, text) => {
+    await clipboard.writeText(String(text || ''));
     return true;
   });
   ipcMain.handle('app:openExternal', (_event, url) => {
@@ -8587,853 +9352,102 @@ app.whenReady().then(() => {
   ipcMain.handle('appUpdate:download', () => downloadAndPrepareAppUpdate());
   ipcMain.handle('appUpdate:install', () => installDownloadedAppUpdate());
   ipcMain.handle('appUpdate:dismiss', (_event, version) => dismissAppUpdateVersion(version));
-  ipcMain.handle('cursor:loginManual', async (_event, raw) => {
-    if (isExternalAgentActive()) {
-      return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-    }
-    const token = normalizeManualCookie(raw);
-    if (!token) return { ok: false, error: 'Empty or malformed token' };
-    try {
-      const probeResult = await cursorProbe.probe(token);
-      if (!probeResult.ok) return { ok: false, error: probeResult.error?.message || 'Cursor rejected the token' };
-      const accountId = await cursorAuth.runCursorLogin(token);
-      const disabled = normalizeCursorDisabledAccountIds(settings.cursorDisabledAccountIds)
-        .filter((id) => id !== accountId);
-      const limitsChanged = disabled.length !== settings.cursorDisabledAccountIds.length;
-      settings.cursorDisabledAccountIds = disabled;
-      settings.cursorManualAccountIds = normalizeCursorAccountIds([
-        ...settings.cursorManualAccountIds,
-        accountId
-      ]);
-      saveSettings({ throwOnError: true });
-      if (limitsChanged) {
-        deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
-      }
-      cursorStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
-      bestEffortTrackedUsageRefresh('cursor', { forceSync: true });
-      return { ok: true, email: probeResult.user.email, status: await cursorStatusValue() };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('limits:saveCredential', (_event, providerId, values) => credentialCommands.saveCredential(providerId, values));
+  ipcMain.handle('cursor:loginManual', (_event, ...args) => cursorAccountService().loginManual(...args));
+  ipcMain.handle('claude:accounts', () => claudeAccountService().accounts());
+  ipcMain.handle('claude:saveWebAccount', (_event, values) => claudeAccountService().saveAccount(values));
+  ipcMain.handle('claude:removeWebAccount', (_event, id) => claudeAccountService().removeAccount(String(id || '')));
+  ipcMain.handle('claude:setAccountEnabled', (_event, id, enabled) => claudeAccountService().setAccountEnabled(String(id || ''), enabled));
+  // Claude managed accounts have their own IPC. This form serves the legacy Web lane.
+  ipcMain.handle('limits:saveCredential', (_event, providerId, values) => providerId !== 'claude' && ACCOUNT_SLOT_PROVIDER_IDS.has(providerId) && !credentialCommands.hasRetainedCredential(providerId) ? accountSlotService.add(providerId, values) : credentialCommands.saveCredential(providerId, values));
+  getLimitsHistoryController().register();
   ipcMain.handle('limits:listOrganizationChoices', (_event, providerId) => credentialCommands.listOrganizationChoices(providerId));
   ipcMain.handle('limits:clearCredential', (_event, providerId) => credentialCommands.clearCredential(providerId));
-  ipcMain.handle('opencode:saveCookie', async (_event, raw) => {
-    const cookie = opencodeWeb.sanitizeCookieHeader(raw, '__Host-console_session');
-    if (!cookie) {
-      settings.opencodeProfiles = {};
-      settings.opencodeCookie = '';
-      try {
-        saveSettings({ throwOnError: true });
-      } catch (error) {
-        return { ok: false, error: error?.message || 'Could not persist OpenCode credentials' };
-      }
-      opencodeStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'opencode' }, 'logout', { clear: true });
-      return { ok: true, cleared: true };
-    }
-    try {
-      const [go, zen] = await opencodeWeb.fetchWeb(cookie, electronProviderDeps());
-      if (opencodeWeb.summarizeLink(go, zen).expired) {
-        return { ok: false, error: 'OpenCode rejected the cookie (it may be expired)' };
-      }
-      const profiles = settings.opencodeProfiles || {};
-      profiles.default = { cookie, enabled: true };
-      settings.opencodeProfiles = profiles;
-      settings.opencodeCookie = cookie;
-      saveSettings({ throwOnError: true });
-      opencodeStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'opencode' }, 'credential-save', { clear: true });
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('cursor:setAccountEnabled', async (_event, accountId, enabled) => {
-    try {
-      const id = String(accountId || '').trim();
-      if (!id || !cursorAuth.listAccounts().some((account) => account.id === id)) {
-        return { ok: false, error: 'Cursor account not found' };
-      }
-      const disabled = new Set(normalizeCursorDisabledAccountIds(settings.cursorDisabledAccountIds));
-      if (enabled) disabled.delete(id);
-      else disabled.add(id);
-      settings.cursorDisabledAccountIds = [...disabled];
-      saveSettings({ throwOnError: true });
-      cursorStatusCache = { value: null, at: 0 };
-      deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
-      void queueLimitInvalidation({ provider: 'cursor' }, 'account-toggle', { clear: true });
-      return { ok: true, status: await cursorStatusValue() };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('cursor:logout', async (_event, accountId) => {
-    if (isExternalAgentActive()) {
-      return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-    }
-    try {
-      const removeId = String(accountId || '').trim();
-      const manual = new Set(normalizeCursorAccountIds(settings.cursorManualAccountIds));
-      if (!removeId || !manual.has(removeId)) {
-        return { ok: false, error: 'Only manually added Cursor accounts can be removed' };
-      }
-      await cursorAuth.runCursorLogout({ accountId: removeId });
-      const disabled = normalizeCursorDisabledAccountIds(settings.cursorDisabledAccountIds)
-        .filter((id) => id !== removeId);
-      const limitsChanged = disabled.length !== settings.cursorDisabledAccountIds.length;
-      settings.cursorDisabledAccountIds = disabled;
-      settings.cursorManualAccountIds = [...manual].filter((id) => id !== removeId);
-      saveSettings({ throwOnError: true });
-      if (limitsChanged) {
-        deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
-      }
-      cursorStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'cursor' }, 'logout', { clear: true });
-      bestEffortTrackedUsageRefresh('cursor', { forceSync: true });
-      return { ok: true, status: await cursorStatusValue() };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('opencode:logout', async () => {
-    try {
-      settings.opencodeProfiles = {};
-      settings.opencodeCookie = '';
-      saveSettings({ throwOnError: true });
-      opencodeStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'opencode' }, 'logout', { clear: true });
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('cursor:status', async (_event, options = {}) => {
-    const now = Date.now();
-    if (options?.force !== true && options?.discover !== true && cursorStatusCache.value && now - cursorStatusCache.at < CURSOR_STATUS_TTL_MS) {
-      return cursorStatusCache.value;
-    }
-    const value = await cursorStatusValue({ discover: options?.discover === true });
-    cursorStatusCache = { value, at: now };
-    return value;
-  });
-  ipcMain.handle('opencode:status', async () => {
-    const now = Date.now();
-    if (opencodeStatusCache.value && now - opencodeStatusCache.at < CURSOR_STATUS_TTL_MS) {
-      return opencodeStatusCache.value;
-    }
-    const profiles = settings.opencodeProfiles || {};
-    // A profile that only names the auto-detected key stores no credential of
-    // its own, so filtering on `cookie || apiKey` alone would skip it and leave
-    // its row stuck on the placeholder while the collector reads live quota
-    // from that very key. Resolve the key the same way the collector does.
-    const ambientKey = opencodeGoApi.readGoApiKey(process.env);
-    const ambientIdentity = ambientKey ? opencodeGoApi.goApiIdentity(ambientKey) : '';
-    const profileKey = (p) => p.apiKey || opencodeProfiles.ambientKeyFor(p, ambientKey, ambientIdentity);
-    // A reference that no longer resolves still has to answer for its row. It
-    // has a credential the user stored, so filtering it out here would leave the
-    // row on its placeholder forever with nothing saying what to do about it.
-    const needsRebind = (p) => Boolean(p.useAmbientKey) && !profileKey(p) && !p.cookie;
-    const entries = Object.entries(profiles)
-      .filter(([, p]) => (p.cookie || profileKey(p) || needsRebind(p)) && p.enabled);
-
-    // Query all profiles in parallel
-    const results = await Promise.all(
-      entries.map(async ([name, profile]) => {
-        const apiKey = profileKey(profile);
-        if (needsRebind(profile)) {
-          return [name, {
-            linked: false,
-            expired: false,
-            go: false,
-            zen: false,
-            hasBalance: false,
-            balanceUsd: null,
-            needsRebind: true
-          }];
-        }
-        // An API key reaches Go quota and nothing else, so it reports the same
-        // shape as a cookie with the Zen half permanently absent. Without this
-        // branch an API account is never probed and the panel sits at "0/1".
-        // Only a cookie account can be probed for Zen, so a profile holding both
-        // falls through to the cookie path and its key is used by the collector.
-        if (apiKey && !profile.cookie) {
-          const probe = await probeOpenCodeApiKey(apiKey);
-          // The renderer checks `linked` before `error`, so anything short of a
-          // working key must not claim linked or it renders a bare "✓" with no
-          // plan behind it.
-          if (probe.status === 'ok') {
-            return [name, { linked: true, expired: false, go: true, zen: false, hasBalance: false, balanceUsd: null }];
-          }
-          if (probe.status === 'unauthorized') {
-            return [name, { linked: true, expired: true, go: false, zen: false, hasBalance: false, balanceUsd: null }];
-          }
-          return [name, {
-            linked: false,
-            expired: false,
-            go: false,
-            zen: false,
-            hasBalance: false,
-            balanceUsd: null,
-            error: probe.status
-          }];
-        }
-        const [[go, zen], apiProbe] = await Promise.all([
-          opencodeWeb.fetchWeb(profile.cookie, electronProviderDeps(), { isolateErrors: true }),
-          apiKey ? probeOpenCodeApiKey(apiKey) : null
-        ]);
-        const summary = { ...opencodeWeb.summarizeLink(go, zen), balanceUsd: zen.balanceUsd };
-        // A bound key answers for Go on its own, so the row must not read as
-        // expired just because the cookie half died: the collector still has
-        // quota, and only the Zen balance is actually missing.
-        if (apiProbe?.status === 'ok') {
-          summary.go = true;
-          summary.linked = true;
-          summary.expired = false;
-          delete summary.error;
-        }
-        return [name, summary];
-      })
-    );
-
-    const result = Object.fromEntries(results);
-
-    // Legacy env cookie. Skip it when it matches an enabled profile so the
-    // panel doesn't report an extra "connected" account that the collector
-    // dedupes away (otherwise it shows 2/2 while only one account is tracked).
-    const envCookie = process.env.TOKEN_MONITOR_OPENCODE_COOKIE || '';
-    if (envCookie && !entries.some(([, p]) => p.cookie === envCookie)) {
-      const [go, zen] = await opencodeWeb.fetchWeb(envCookie, electronProviderDeps(), { isolateErrors: true });
-      let envKey = 'env';
-      for (let i = 1; Object.prototype.hasOwnProperty.call(profiles, envKey); i += 1) {
-        envKey = `env:${i}`;
-      }
-      result[envKey] = { ...opencodeWeb.summarizeLink(go, zen), balanceUsd: zen.balanceUsd, env: true };
-    }
-    // Zero configuration still has an account behind it. Without probing the key
-    // OpenCode stored for itself, the panel reports "not set up" while the limits
-    // card is showing live quota read from that very key.
-    //
-    // It rides in its own field rather than under a reserved name inside
-    // `profiles`: account names are user-chosen, so any sentinel key is one a
-    // user can also type, and the synthetic entry would then overwrite their
-    // account's real status (and collide with its DOM id in the renderer).
-    let ambient = null;
-    if (opencodeAmbientKeyActive(profiles) && settings.opencodeAmbientEnabled === false) {
-      ambient = { linked: false, expired: false, go: false, zen: false, hasBalance: false, balanceUsd: null, ambient: true, disabled: true };
-    } else if (opencodeAmbientKeyActive(profiles)) {
-      const probe = await probeOpenCodeApiKey(opencodeGoApi.readGoApiKey(process.env));
-      ambient = {
-        linked: probe.status === 'ok',
-        expired: probe.status === 'unauthorized',
-        go: probe.status === 'ok',
-        zen: false,
-        hasBalance: false,
-        balanceUsd: null,
-        ambient: true,
-        ...(probe.status === 'ok' || probe.status === 'unauthorized' ? {} : { error: probe.status })
-      };
-    }
-    const value = {
-      profiles: result,
-      ambient,
-      linked: Object.values(result).some(s => s.linked) || Boolean(ambient?.linked)
-    };
-    opencodeStatusCache = { value, at: now };
-    return value;
-  });
-  ipcMain.handle('opencode:getProfiles', async () => {
-    const profiles = settings.opencodeProfiles || {};
-    // The Go quota also arrives with no configuration at all, from the key
-    // OpenCode itself stores. Without counting that, the panel reports "not set
-    // up" while the limits card is showing live API data from the same account.
-    const hasEnvVar = Boolean(process.env.TOKEN_MONITOR_OPENCODE_COOKIE);
-    // Kept as its own field rather than folded into hasEnvVar: an environment
-    // cookie and a key OpenCode stored for itself are different sources, and a
-    // later reader seeing hasEnvVar would reasonably assume the former.
-    const hasAmbientKey = opencodeAmbientKeyActive(profiles);
-    // Credential values never cross to the renderer; which kinds exist does, so
-    // the list can show what a profile actually holds.
-    const ambientKey = opencodeGoApi.readGoApiKey(process.env);
-    const ambientIdentity = ambientKey ? opencodeGoApi.goApiIdentity(ambientKey) : '';
-    // Keyed on user-typed names, so it must not inherit one. Structured clone
-    // hands the renderer a plain object either way.
-    const safe = Object.create(null);
-    for (const [name, p] of Object.entries(profiles)) {
-      safe[name] = {
-        enabled: p.enabled,
-        hasApiKey: Boolean(p.apiKey),
-        hasCookie: Boolean(p.cookie),
-        usesAmbientKey: Boolean(p.useAmbientKey),
-        // Held but not resolving, because the key it was bound to is no longer
-        // the one on this machine. Without saying so the list shows the
-        // credential as present while the collector ignores it, and on an
-        // account that also has a cookie nothing else would reveal it.
-        ambientStale: Boolean(p.useAmbientKey)
-          && !opencodeProfiles.ambientKeyFor(p, ambientKey, ambientIdentity)
-      };
-    }
-    return {
-      profiles: safe,
-      hasEnvVar,
-      hasAmbientKey,
-      ambientEnabled: settings.opencodeAmbientEnabled !== false
-    };
-  });
+  // Explicit panel refreshes collect only their provider. Save and clear reuse
+  // the refresh scheduled by the credential settings write above. A quota row's
+  // own refresh button also names its account, which narrows the probe to that
+  // account where the provider supports it.
+  ipcMain.handle('limits:probes', settingsLimitState);
+  ipcMain.handle('limits:refresh', (_event, providerId, account) => refreshLimitProvider(providerId, account));
+  ipcMain.handle('opencode:saveCookie', (_event, ...args) => opencodeAccountService().saveCookie(...args));
+  ipcMain.handle('cursor:setAccountEnabled', (_event, ...args) => cursorAccountService().setAccountEnabled(...args));
+  ipcMain.handle('cursor:logout', (_event, ...args) => cursorAccountService().logout(...args));
+  ipcMain.handle('opencode:logout', (_event, ...args) => opencodeAccountService().logout(...args));
+  ipcMain.handle('cursor:status', (_event, ...args) => cursorAccountService().status(...args));
+  ipcMain.handle('opencode:status', (_event, ...args) => opencodeAccountService().status(...args));
+  ipcMain.handle('opencode:getProfiles', (_event, ...args) => opencodeAccountService().getProfiles(...args));
   // `kind` defaults to 'cookie' so an older renderer calling with two arguments
   // keeps its existing behavior.
-  ipcMain.handle('opencode:saveProfile', async (_event, name, raw, kind = 'cookie', options = {}) => {
-    // Trimmed, so whitespace cannot create an account name that renders blank
-    // and that nobody could ever type again to attach a second credential.
-    name = String(name || '').trim();
-    if (!name) return { ok: false, error: 'Empty name' };
-    // Reject anything else rather than treating it as a cookie: an unrecognized
-    // kind would store the value in the wrong field and read as a credential it
-    // is not.
-    if (!['api', 'cookie', 'ambient'].includes(kind)) {
-      return { ok: false, error: `Unknown credential kind: ${kind}` };
-    }
-    try {
-      let credential;
-      if (kind === 'ambient') {
-        // Naming the auto-detected credential. A reference is stored, never the
-        // key itself, so the key is re-read every tick rather than going stale
-        // at 401 behind a snapshot.
-        const ambientKey = opencodeGoApi.readGoApiKey(process.env);
-        if (!ambientKey) {
-          return { ok: false, error: 'No OpenCode credential found on this machine' };
-        }
-        // Records which account the reference was bound to, so a key that later
-        // changes stops resolving here instead of quietly pairing whoever is
-        // signed in next with this account's cookie. It is a digest, not the
-        // key: the value itself is never stored for this credential kind.
-        credential = {
-          useAmbientKey: true,
-          ambientKeyIdentity: opencodeGoApi.goApiIdentity(ambientKey)
-        };
-      } else if (kind === 'api') {
-        const apiKey = String(raw || '').trim();
-        if (!apiKey) return { ok: false, error: 'Empty API key' };
-        const probe = await probeOpenCodeApiKey(apiKey);
-        if (probe.status === 'unauthorized') {
-          return { ok: false, error: 'OpenCode rejected the API key' };
-        }
-        // The key authenticates but the workspace has no Go plan, so this
-        // profile would render permanently empty. Say so instead of saving it.
-        if (probe.status === 'notConfigured') {
-          return { ok: false, error: 'That account has no OpenCode Go subscription' };
-        }
-        if (probe.status !== 'ok') {
-          return { ok: false, error: 'Could not reach the OpenCode usage API' };
-        }
-        credential = { apiKey };
-      } else {
-        const cookie = opencodeWeb.sanitizeCookieHeader(raw, '__Host-console_session');
-        if (!cookie) return { ok: false, error: 'Empty cookie' };
-        const [go, zen] = await opencodeWeb.fetchWeb(cookie, electronProviderDeps());
-        if (opencodeWeb.summarizeLink(go, zen).expired) {
-          return { ok: false, error: 'OpenCode rejected the cookie (it may be expired)' };
-        }
-        credential = { cookie };
-      }
-      // Saving one credential replaces only that kind and keeps the others. Two
-      // kinds under one profile name is how a user says "these are the same
-      // account", which is the only thing that licenses reading Go quota from
-      // the key while Zen balance comes from the cookie. Nothing associates them
-      // automatically — same machine is not evidence of same account — so the
-      // binding is refused here until the caller confirms it, whichever UI path
-      // asked. A blur that happens to land on an existing name must not be able
-      // to make that claim on the user's behalf.
-      const ambientWasActive = opencodeAmbientKeyActive(settings.opencodeProfiles || {});
-      const result = opencodeProfiles.saveCredential(
-        settings.opencodeProfiles || {},
-        name,
-        credential,
-        { merge: options.merge === true }
-      );
-      if (!result.ok) return result;
-      settings.opencodeProfiles = result.profiles;
-      saveSettings({ throwOnError: true });
-      opencodeStatusCache = { value: null, at: 0 };
-      void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'profile-save');
-      refreshOpencodeAmbientOwnership(ambientWasActive);
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-  ipcMain.handle('opencode:deleteProfile', async (_event, name) => {
-    const profiles = settings.opencodeProfiles || {};
-    const ambientWasActive = opencodeAmbientKeyActive(profiles);
-    const deletedProfile = opencodeProfiles.readProfile(profiles, name);
-    delete profiles[name];
-    if (deletedProfile?.cookie && settings.opencodeCookie === deletedProfile.cookie) {
-      settings.opencodeCookie = '';
-    }
-    settings.opencodeProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenCode profile deletion' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'profile-delete', {
-      clear: true,
-      refresh: false
-    });
-    refreshOpencodeAmbientOwnership(ambientWasActive);
-    return { ok: true };
-  });
+  ipcMain.handle('opencode:saveProfile', (_event, ...args) => opencodeAccountService().saveProfile(...args));
+  ipcMain.handle('opencode:deleteProfile', (_event, ...args) => opencodeAccountService().deleteProfile(...args));
   // Removes one credential from an account, leaving the others. Deleting the
   // account removes all of them; this is how a binding is undone without
   // losing the credential the user wanted to keep.
-  ipcMain.handle('opencode:removeCredential', async (_event, name, kind) => {
-    const ambientWasActive = opencodeAmbientKeyActive(settings.opencodeProfiles || {});
-    const result = opencodeProfiles.removeCredential(settings.opencodeProfiles || {}, name, kind);
-    if (!result.ok) return result;
-    if (result.removedCookie && settings.opencodeCookie === result.removedCookie) {
-      settings.opencodeCookie = '';
-    }
-    settings.opencodeProfiles = result.profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenCode credential removal' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'credential-remove', {
-      clear: true
-    });
-    refreshOpencodeAmbientOwnership(ambientWasActive);
-    return { ok: true };
-  });
+  ipcMain.handle('opencode:removeCredential', (_event, ...args) => opencodeAccountService().removeCredential(...args));
   // Moves one credential to another account name, creating it when needed. This
   // is what "rename a credential" means in a model where the name is the
   // account: moving it to a fresh name splits it off, moving it onto an
   // existing name binds it there. The value never crosses to the renderer.
-  ipcMain.handle('opencode:moveCredential', async (_event, name, kind, targetName, options = {}) => {
-    const ambientWasActive = opencodeAmbientKeyActive(settings.opencodeProfiles || {});
-    const result = opencodeProfiles.moveCredential(
-      settings.opencodeProfiles || {},
-      name,
-      kind,
-      targetName,
-      { merge: options.merge === true }
-    );
-    if (!result.ok) return result;
-    if (result.unchanged) return { ok: true };
-    const target = String(targetName || '').trim();
-    settings.opencodeProfiles = result.profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenCode credential move' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    for (const account of [name, target]) {
-      void queueLimitInvalidation({ provider: 'opencode', accountName: account }, 'credential-move', {
-        clear: true
-      });
-    }
-    refreshOpencodeAmbientOwnership(ambientWasActive);
-    return { ok: true };
-  });
+  ipcMain.handle('opencode:moveCredential', (_event, ...args) => opencodeAccountService().moveCredential(...args));
   // `merge` is the caller confirming that renaming onto an existing account
   // asserts the two are the same OpenCode account — the same claim as saving a
   // second credential under one name, and the only thing that licenses reading
   // quota from one credential while identity comes from another. Without it an
   // existing name is refused, so the assertion is never made by accident.
-  ipcMain.handle('opencode:renameProfile', async (_event, oldName, newName, options = {}) => {
-    const ambientWasActive = opencodeAmbientKeyActive(settings.opencodeProfiles || {});
-    const result = opencodeProfiles.renameProfile(
-      settings.opencodeProfiles || {},
-      oldName,
-      newName,
-      { merge: options.merge === true }
-    );
-    if (!result.ok) return result;
-    settings.opencodeProfiles = result.profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenCode profile rename' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    void queueLimitInvalidation({ provider: 'opencode', accountName: oldName }, 'profile-rename', {
-      clear: true,
-      refresh: false
-    });
-    void queueLimitInvalidation({ provider: 'opencode', accountName: newName }, 'profile-rename');
-    refreshOpencodeAmbientOwnership(ambientWasActive);
-    return { ok: true };
-  });
-  ipcMain.handle('opencode:setProfileEnabled', async (_event, name, enabled) => {
-    const profiles = settings.opencodeProfiles || {};
-    // Own properties only. An inherited key resolves to an object that is not an
-    // account, and writing `enabled` onto it would reach whatever else shares
-    // that prototype.
-    const profile = opencodeProfiles.readProfile(profiles, name);
-    if (!profile) return { ok: false, error: 'Profile not found' };
-    profile.enabled = Boolean(enabled);
-    settings.opencodeProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenCode profile state' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'profile-state', {
-      clear: !enabled,
-      refresh: Boolean(enabled)
-    });
-    return { ok: true };
-  });
+  ipcMain.handle('opencode:renameProfile', (_event, ...args) => opencodeAccountService().renameProfile(...args));
+  ipcMain.handle('opencode:setProfileEnabled', (_event, ...args) => opencodeAccountService().setProfileEnabled(...args));
   // The auto-detected account has no stored record to carry an enabled flag, so
   // its switch is a device preference rather than a credential. Writing one
   // instead would mean a toggle that creates an account under a name the user
   // can also type, cannot be undone symmetrically once that account is edited,
   // and quietly comes back enabled when the key it pinned is rotated.
-  ipcMain.handle('opencode:setAmbientEnabled', async (_event, enabled) => {
-    settings.opencodeAmbientEnabled = enabled !== false;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist the OpenCode detection setting' };
-    }
-    opencodeStatusCache = { value: null, at: 0 };
-    // Provider-wide, for the same reason every ownership change is: this row has
-    // no account name for a scoped refresh to address. It must still refresh
-    // afterwards. Clearing without one wipes every OpenCode account and rebuilds
-    // none of them, so switching off the detected key read as switching off the
-    // whole provider — the rest of the accounts are unaffected by this setting
-    // and have to come straight back.
-    void queueLimitInvalidation({ provider: 'opencode' }, 'ambient-toggle', { clear: true });
-    return { ok: true };
-  });
-  ipcMain.handle('openrouter:getProfiles', async () => {
-    return {
-      profiles: redactOpenRouterProfilesForRenderer(settings.openrouterProfiles || {}),
-      hasEnvVar: Boolean(openrouterLimits.openrouterToken(process.env))
-    };
-  });
-  ipcMain.handle('openrouter:saveProfile', async (_event, rawName, rawApiKey) => {
-    const name = openrouterLimits.openrouterProfileName(rawName);
-    const apiKey = openrouterLimits.openrouterToken({}, rawApiKey);
-    if (!name) return { ok: false, errorCode: 'invalidName' };
-    if (!apiKey) return { ok: false, errorCode: 'missingApiKey' };
-    try {
-      const provider = await openrouterLimits.fetchOpenRouterAccount(name, apiKey, electronProviderDeps({
-        env: process.env,
-        signal: AbortSignal.timeout(15_000)
-      }));
-      if (provider?.status !== 'ok') {
-        return { ok: false, error: provider?.status === 'unauthorized' ? 'OpenRouter rejected the API key' : 'Could not validate the OpenRouter API key' };
-      }
-      settings.openrouterProfiles = {
-        ...(settings.openrouterProfiles || {}),
-        [name]: { apiKey, enabled: true }
-      };
-      saveSettings({ throwOnError: true });
-      void queueLimitInvalidation({ provider: 'openrouter', accountName: name }, 'profile-save');
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not validate the OpenRouter API key' };
+  ipcMain.handle('opencode:setAmbientEnabled', (_event, ...args) => opencodeAccountService().setAmbientEnabled(...args));
+  const minimaxApiKeys = createMinimaxApiKeys({
+    slotPersistence: ordinarySlotPersistence('minimax'),
+    getSettings: () => settings, saveSettings,
+    probeDeps: () => electronProviderDeps({ env: {}, signal: AbortSignal.timeout(15_000) }),
+    changed: (accountKey, refresh, reason) => {
+      credentialCommands.noteSettingsPatch({ minimaxApiKey: '' });
+      deviceRuntimeHandle?.reconfigureLimits(electronLimitsConfig());
+      void queueLimitInvalidation({ provider: 'minimax', source: 'api', accountKey }, reason, { clear: true, refresh });
+      pushSettingsToRenderer();
     }
   });
-  ipcMain.handle('openrouter:deleteProfile', async (_event, rawName) => {
-    const name = String(rawName || '').trim();
-    const profiles = { ...(settings.openrouterProfiles || {}) };
-    if (!profiles[name]) return { ok: false, error: 'Profile not found' };
-    delete profiles[name];
-    settings.openrouterProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenRouter profile deletion' };
-    }
-    void queueLimitInvalidation({ provider: 'openrouter', accountName: name }, 'profile-delete', {
-      clear: true,
-      refresh: false
+  ipcMain.handle('minimax:getKeys', () => minimaxApiKeys.getKeys());
+  for (const method of ['addKey', 'removeKey']) {
+    ipcMain.handle(`minimax:${method}`, async (_event, ...args) => {
+      try { return await minimaxApiKeys[method](...args); }
+      catch (error) { return { ok: false, error: error?.message || 'Could not save MiniMax API key' }; }
     });
-    return { ok: true };
-  });
-  ipcMain.handle('openrouter:renameProfile', async (_event, rawOldName, rawNewName) => {
-    const oldName = String(rawOldName || '').trim();
-    const newName = openrouterLimits.openrouterProfileName(rawNewName);
-    const profiles = { ...(settings.openrouterProfiles || {}) };
-    if (!newName || oldName === newName) return { ok: false, errorCode: 'invalidName' };
-    if (!profiles[oldName]) return { ok: false, error: 'Profile not found' };
-    if (profiles[newName]) return { ok: false, error: 'Profile name already exists' };
-    profiles[newName] = profiles[oldName];
-    delete profiles[oldName];
-    settings.openrouterProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenRouter profile rename' };
-    }
-    void queueLimitInvalidation({ provider: 'openrouter', accountName: oldName }, 'profile-rename', {
-      clear: true,
-      refresh: false
-    });
-    void queueLimitInvalidation({ provider: 'openrouter', accountName: newName }, 'profile-rename');
-    return { ok: true };
-  });
-  ipcMain.handle('openrouter:setProfileEnabled', async (_event, rawName, enabled) => {
-    const name = String(rawName || '').trim();
-    const profiles = { ...(settings.openrouterProfiles || {}) };
-    if (!profiles[name]) return { ok: false, error: 'Profile not found' };
-    profiles[name] = { ...profiles[name], enabled: Boolean(enabled) };
-    settings.openrouterProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist OpenRouter profile state' };
-    }
-    void queueLimitInvalidation({ provider: 'openrouter', accountName: name }, 'profile-state', {
-      clear: !enabled,
-      refresh: Boolean(enabled)
-    });
-    return { ok: true };
-  });
-  ipcMain.handle('thirdparty:getProfiles', async () => {
-    return {
-      profiles: redactThirdPartyProfilesForRenderer(settings.thirdPartyProfiles || {}),
-      hasEnvVar: thirdPartyLimits.configuredAccounts({}, { env: process.env }).length > 0
-    };
-  });
-  ipcMain.handle('thirdparty:saveProfile', async (_event, rawProfile = {}) => {
-    const name = thirdPartyLimits.thirdPartyProfileName(rawProfile.name);
-    const adapter = thirdPartyLimits.normalizeAdapterId(rawProfile.adapter);
-    const customAdapter = adapter === thirdPartyLimits.CUSTOM_BALANCE_ADAPTER;
-    const baseUrl = thirdPartyLimits.normalizeThirdPartyBaseUrl(rawProfile.baseUrl, {
-      stripTerminalV1: !customAdapter
-    });
-    if (!name) return { ok: false, errorCode: 'invalidName' };
-    if (!adapter) return { ok: false, errorCode: 'invalidAdapter' };
-    if (!baseUrl) return { ok: false, errorCode: 'invalidBaseUrl' };
-    if (
-      adapter === thirdPartyLimits.NEWAPI_ACCOUNT_ADAPTER
-      && !thirdPartyLimits.newapiAccessToken({}, rawProfile.accessToken)
-    ) return { ok: false, errorCode: 'missingAccessToken' };
-    if (
-      adapter === thirdPartyLimits.SUB2API_ADAPTER
-      && !thirdPartyLimits.newapiAccessToken({}, rawProfile.accessToken)
-    ) return { ok: false, errorCode: 'missingAccessToken' };
-    if (
-      [thirdPartyLimits.NEWAPI_TOKEN_ADAPTER, thirdPartyLimits.CUSTOM_BALANCE_ADAPTER].includes(adapter)
-      && !thirdPartyLimits.newapiApiKey({}, rawProfile.apiKey)
-    ) return { ok: false, errorCode: 'missingApiKey' };
-    if (
-      customAdapter
-      && !thirdPartyLimits.normalizeCustomEndpointPath(rawProfile.endpointPath)
-    ) return { ok: false, errorCode: 'invalidEndpointPath' };
-    if (
-      customAdapter
-      && !thirdPartyLimits.normalizeCustomAuthMode(rawProfile.authMode)
-    ) return { ok: false, errorCode: 'invalidAuthMode' };
-    if (
-      customAdapter
-      && (
-        !thirdPartyLimits.normalizeCustomJsonPath(rawProfile.remainingPath)
-        || (
-          String(rawProfile.usedPath || '').trim()
-          && !thirdPartyLimits.normalizeCustomJsonPath(rawProfile.usedPath)
-        )
-        || (
-          String(rawProfile.totalPath || '').trim()
-          && !thirdPartyLimits.normalizeCustomJsonPath(rawProfile.totalPath)
-        )
-      )
-    ) return { ok: false, errorCode: 'invalidJsonPath' };
-    if (
-      customAdapter
-      && !thirdPartyLimits.normalizeCustomCurrency(rawProfile.currency)
-    ) return { ok: false, errorCode: 'invalidCurrency' };
-    if (
-      customAdapter
-      && thirdPartyLimits.normalizeCustomDivisor(rawProfile.divisor) === null
-    ) return { ok: false, errorCode: 'invalidDivisor' };
-    const profile = thirdPartyLimits.normalizeThirdPartyProfile({
-      ...rawProfile,
-      adapter,
-      baseUrl,
-      enabled: true
-    });
-    if (!profile) return { ok: false, errorCode: 'invalidCredential' };
-    try {
-      const provider = await thirdPartyLimits.fetchThirdPartyAccount({ name, ...profile }, electronProviderDeps({
-        env: process.env,
-        signal: AbortSignal.timeout(15_000)
-      }));
-      if (provider?.status !== 'ok') {
-        return {
-          ok: false,
-          errorCode: provider?.status === 'unauthorized' ? 'invalidCredential' : 'unavailable'
-        };
-      }
-      const storedProfile = thirdPartyProfileWithCanonicalIdentity(profile, provider) || profile;
-      settings.thirdPartyProfiles = {
-        ...(settings.thirdPartyProfiles || {}),
-        [name]: storedProfile
-      };
-      saveSettings({ throwOnError: true });
-      void queueLimitInvalidation({ provider: 'thirdparty', accountName: name }, 'profile-save');
-      return { ok: true };
-    } catch (_) {
-      return { ok: false, errorCode: 'unavailable' };
-    }
-  });
-  ipcMain.handle('thirdparty:deleteProfile', async (_event, rawName) => {
-    const name = String(rawName || '').trim();
-    const profiles = { ...(settings.thirdPartyProfiles || {}) };
-    if (!profiles[name]) return { ok: false, error: 'Profile not found' };
-    delete profiles[name];
-    settings.thirdPartyProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist third-party API profile deletion' };
-    }
-    void queueLimitInvalidation({ provider: 'thirdparty', accountName: name }, 'profile-delete', {
-      clear: true,
-      refresh: false
-    });
-    return { ok: true };
-  });
-  ipcMain.handle('thirdparty:renameProfile', async (_event, rawOldName, rawNewName) => {
-    const oldName = String(rawOldName || '').trim();
-    const newName = thirdPartyLimits.thirdPartyProfileName(rawNewName);
-    const profiles = { ...(settings.thirdPartyProfiles || {}) };
-    if (!newName || oldName === newName) return { ok: false, errorCode: 'invalidName' };
-    if (!profiles[oldName]) return { ok: false, error: 'Profile not found' };
-    if (profiles[newName]) return { ok: false, error: 'Profile name already exists' };
-    profiles[newName] = profiles[oldName];
-    delete profiles[oldName];
-    settings.thirdPartyProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist third-party API profile rename' };
-    }
-    void queueLimitInvalidation({ provider: 'thirdparty', accountName: oldName }, 'profile-rename', {
-      clear: true,
-      refresh: false
-    });
-    void queueLimitInvalidation({ provider: 'thirdparty', accountName: newName }, 'profile-rename');
-    return { ok: true };
-  });
-  ipcMain.handle('thirdparty:setProfileEnabled', async (_event, rawName, enabled) => {
-    const name = String(rawName || '').trim();
-    const profiles = { ...(settings.thirdPartyProfiles || {}) };
-    if (!profiles[name]) return { ok: false, error: 'Profile not found' };
-    profiles[name] = { ...profiles[name], enabled: Boolean(enabled) };
-    settings.thirdPartyProfiles = profiles;
-    try {
-      saveSettings({ throwOnError: true });
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Could not persist third-party API profile state' };
-    }
-    void queueLimitInvalidation({ provider: 'thirdparty', accountName: name }, 'profile-state', {
-      clear: !enabled,
-      refresh: Boolean(enabled)
-    });
-    return { ok: true };
-  });
+  }
+  ipcMain.handle('thirdparty:getProfiles', (_event, ...args) => thirdpartyAccountService().getProfiles(...args));
+  ipcMain.handle('thirdparty:saveProfile', (_event, ...args) => thirdpartyAccountService().saveProfile(...args));
+  ipcMain.handle('thirdparty:deleteProfile', (_event, ...args) => thirdpartyAccountService().deleteProfile(...args));
+  ipcMain.handle('thirdparty:renameProfile', (_event, ...args) => thirdpartyAccountService().renameProfile(...args));
+  ipcMain.handle('thirdparty:setProfileEnabled', (_event, ...args) => thirdpartyAccountService().setProfileEnabled(...args));
   ipcMain.handle('codex:accounts', () => codexAccountsForRenderer());
   ipcMain.handle('codex:setAccountEnabled', (_event, id, enabled) => setCodexManagedAccountEnabled(id, enabled));
-  ipcMain.handle('codex:addAccount', async (event, request = {}) => {
-    const flowId = String(request?.flowId || '').trim();
-    if (codexLoginController) return { ok: false, error: 'A Codex sign-in is already in progress.', flowId };
-    const controller = new AbortController();
-    codexLoginController = controller;
-    codexLoginFlowId = flowId;
-    codexLoginCanCancel = true;
-    let streamed = '';
-    const sendStatus = (payload) => {
-      if (codexLoginController !== controller) return;
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('codex:loginStatus', {
-          ...payload,
-          flowId
-        });
-      }
-    };
-    try {
-      const result = await addCodexManagedAccount((text) => {
-        streamed = (streamed + String(text || '')).slice(-8000);
-        sendStatus({
-          phase: 'output',
-          text: String(text || ''),
-          loginUrl: codexLoginUrlFromOutput(streamed)
-        });
-      }, {
-        signal: controller.signal,
-        selectWorkspace: ({ email, currentWorkspaceId, workspaces }) => new Promise((resolve) => {
-          const finish = (workspaceId) => {
-            if (codexWorkspaceSelection?.controller === controller) codexWorkspaceSelection = null;
-            controller.signal.removeEventListener('abort', onAbort);
-            resolve(workspaceId);
-          };
-          const onAbort = () => finish('');
-          codexWorkspaceSelection = {
-            controller,
-            flowId,
-            webContentsId: event.sender.id,
-            workspaceIds: new Set(workspaces.map((workspace) => workspace.id)),
-            finish
-          };
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-          sendStatus({
-            phase: 'workspaceSelection',
-            email,
-            currentWorkspaceId,
-            workspaces: workspaces.map(({ id, label, workspaceKind }) => ({ id, label, workspaceKind }))
-          });
-        }),
-        onCommit: () => {
-          if (codexLoginController === controller) codexLoginCanCancel = false;
-        }
-      });
-      if (codexLoginController !== controller) {
-        return { ok: false, error: codexLoginErrorMessage({ outcome: 'cancelled' }), outcome: 'cancelled', flowId };
-      }
-      return { ...result, flowId };
-    } finally {
-      if (codexLoginController === controller) {
-        if (codexWorkspaceSelection?.controller === controller) codexWorkspaceSelection.finish('');
-        codexLoginController = null;
-        codexLoginFlowId = '';
-        codexLoginCanCancel = false;
-      }
+  ipcMain.handle('codex:addAccount', (event, request = {}) => codexAccountService().login(request, {
+    ownerId: event.sender.id,
+    onStatus: payload => {
+      if (!event.sender.isDestroyed()) event.sender.send('codex:loginStatus', payload);
     }
-  });
-  ipcMain.handle('codex:selectWorkspace', (event, request = {}) => {
-    const flowId = String(request?.flowId || '').trim();
-    const workspaceId = normalizeWorkspaceId(request?.workspaceId);
-    const pending = codexWorkspaceSelection;
-    if (!pending || pending.webContentsId !== event.sender.id) return { ok: false, stale: true };
-    if (flowId && pending.flowId && flowId !== pending.flowId) return { ok: false, stale: true };
-    if (!workspaceId || !pending.workspaceIds.has(workspaceId)) {
-      return { ok: false, error: 'Unknown Codex workspace.' };
-    }
-    pending.finish(workspaceId);
-    return { ok: true };
-  });
-  ipcMain.handle('codex:cancelLogin', (_event, request = {}) => {
-    const flowId = String(request?.flowId || '').trim();
-    if (flowId && codexLoginFlowId && flowId !== codexLoginFlowId) return { ok: true, cancelled: false };
-    const controller = codexLoginController;
-    if (!controller) return { ok: true, cancelled: false };
-    if (!codexLoginCanCancel) return { ok: false, cancelled: false, tooLate: true };
-    controller?.abort();
-    return { ok: true, cancelled: true };
-  });
+  }));
+  ipcMain.handle('codex:selectWorkspace', (event, request = {}) => codexAccountService().selectWorkspace(request, event.sender.id));
+  ipcMain.handle('codex:cancelLogin', (_event, request = {}) => codexAccountService().cancelLogin(request));
   ipcMain.handle('codex:removeAccount', async (_event, id) => removeCodexManagedAccount(id));
   ipcMain.handle('codex:switchSystemAccount', async (_event, id) => switchCodexSystemAccount(id));
   ipcMain.handle('codex:refreshAccountLimits', async (_event, id) => refreshCodexManagedAccountLimits(id));
+  const copilotAccounts = createCopilotAccounts({
+    getSettings: () => settings, service: accountSlotService,
+    probeDeps: () => electronProviderDeps({ env: {}, signal: AbortSignal.timeout(15_000) })
+  });
+  ipcMain.handle('copilot:getAccounts', () => copilotAccounts.getAccounts());
+  for (const method of ['addAccount', 'removeAccount', 'setEnabled']) {
+    ipcMain.handle(`copilot:${method}`, async (_event, ...args) => {
+      try { return await copilotAccounts[method](...args); }
+      catch (_) { return { ok: false, error: 'Could not update GitHub Copilot account. Please try again.' }; }
+    });
+  }
   ipcMain.handle('copilot:signIn', async (event, request = {}) => {
     if (copilotLoginController) return { ok: false, error: 'A GitHub Copilot sign-in is already in progress.', flowId: copilotLoginFlowId };
     const controller = new AbortController();
@@ -9445,8 +9459,10 @@ app.whenReady().then(() => {
       if (!event.sender.isDestroyed()) event.sender.send('copilot:loginStatus', { ...payload, flowId });
     };
     try {
+      const enterpriseHost = request.values?.copilotEnterpriseHost ?? request.enterpriseHost
+        ?? (settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '');
       const result = await runCopilotDeviceFlowLogin({
-        enterpriseHost: settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '',
+        enterpriseHost,
         signal: controller.signal,
         onStatus: sendStatus
       }, {
@@ -9457,10 +9473,8 @@ app.whenReady().then(() => {
       if (copilotLoginController !== controller) {
         return { ok: false, error: copilotLoginErrorMessage({ status: 'cancelled' }), flowId };
       }
-      settings.copilotApiToken = normalizeAccountField('copilotApiToken', result.accessToken);
-      saveSettings({ throwOnError: true });
-      pushSettingsToRenderer();
-      void queueLimitInvalidation({ provider: 'copilot' }, 'login', { clear: true });
+      const saved = await copilotAccounts.addAccount(result.accessToken, () => copilotLoginController === controller && !controller.signal.aborted, controller.signal, enterpriseHost, request.label);
+      if (!saved.ok) throw new Error('Could not save GitHub Copilot account.');
       return { ok: true, flowId };
     } catch (error) {
       const message = copilotLoginErrorMessage(error);
@@ -9489,7 +9503,7 @@ app.whenReady().then(() => {
       hidePopover();
       return;
     }
-    actionWindowForEvent(BrowserWindow, event, mainWindow)?.minimize();
+    pluginWindowActions.minimize(actionWindowForEvent(BrowserWindow, event, mainWindow));
   });
   ipcMain.on('window:close', (event) => {
     if (settings?.trayMode) {
@@ -9498,21 +9512,39 @@ app.whenReady().then(() => {
     }
     actionWindowForEvent(BrowserWindow, event, mainWindow)?.close();
   });
-  ipcMain.handle('dashboard:open', () => { createDashboardWindow(); return true; });
+  ipcMain.handle('dashboard:open', () => {
+    if (screenUiSuspended) return false;
+    createDashboardWindow();
+    return true;
+  });
   ipcMain.handle('dashboard:getHistory', (_event, options) => getDashboardHistory(options));
+  ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win !== dashboardWindow || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    // A shared renderer can retain an opaque canvas over the native material.
+    // Restore transparency after load, before revealing the prepared Dashboard.
+    if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
+    const bounds = dashboardWindowReady ? null : restoredDashboardBounds();
+    dashboardWindowReady = true;
+    showDashboardWindow(win, bounds);
+  });
+  ipcMain.on('dashboard:openAppSettings', (event) => {
+    if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();
   });
   ipcMain.on('dashboard:minimize', (event) => { BrowserWindow.fromWebContents(event.sender)?.minimize(); });
   ipcMain.on('dashboard:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close(); });
   app.on('activate', () => {
+    if (screenUiSuspended) return;
+    // A parked history window is not owned by the dock or notch, so the normal
+    // activation filter would return 'none' and never reach the wake path.
+    if (mainWindowHibernated) {
+      focusExistingWindow();
+      return;
+    }
     const action = activateWindowAction({
       mainWindow,
-      windows: BrowserWindow.getAllWindows(),
+      windows: BaseWindow.getAllWindows(),
       isDockOwned: (win) => Boolean(edgeDockController?.owns(win) || notchController?.owns(win))
     });
     if (action === 'focusWindow') focusExistingWindow();
@@ -9525,19 +9557,132 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+  startPluginRuntime();
+  function startPluginRuntime() {
+    try {
+      pluginRuntime = createPluginRuntime({
+        fetchImpl: electronLimitsFetch(),
+        onLimitsChanged: pluginQuotaChanged,
+        getAppSettings: settingsForRenderer,
+        electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, session, shell, dialog },
+        userDataDir: app.getPath('userData'),
+        getSettings: () => settings,
+        applySettingsPatch,
+        persistPluginStates: (states) => {
+          settings = { ...settings, pluginStates: normalizePluginStates(states) };
+          saveSettings({ throwOnError: true });
+          pushSettingsToRenderer();
+        },
+        persistManagementSettings: (patch) => {
+          // Main-owned transaction state only; never exposed as generic renderer settings.
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
+          settings.pluginStates = normalizePluginStates(settings.pluginStates);
+          saveSettings({ throwOnError: true });
+          if (Object.hasOwn(patch, 'trayContent') || Object.hasOwn(patch, 'trayCustomLayout')) updateTrayDisplay();
+          pushSettingsToRenderer();
+        },
+        getLocale: () => trayMenuLocale(),
+        getFontContext: windowsFontContext,
+        getContext: () => ({ mode, hubMode: settings.hubMode, hubUrl: settings.hubUrl, deviceId: settings.deviceId }),
+        // Business reads use captured host records, not renderer DTOs or provider
+        // credentials. These adapters never refresh the collector or limits.
+        businessAdapters: {
+          sourceId: () => `${hubModeGeneration}:${mode}:${settings.hubMode}`,
+          extras: stats => ({
+            liveRateContext: { hubMode: settings.hubMode, deviceId: settings.deviceId, clients: settings.clients },
+            historyRevision: JSON.stringify([settings.historyEnabled !== false, stats?.deviceHistoryRevision || statsHistoryRevision(stats)]),
+            subscriptions: effectiveSubscriptions(),
+            subscriptionContext: { date: subscriptionDisplay.todayString(), rates: { ...(effectiveRates || resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {})) } },
+            preferences: { currency: settings.currency, locale: trayMenuLocale(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, sessionTitlesEnabled: settings.sessionTitlesEnabled !== false, historyEnabled: settings.historyEnabled !== false, projectsEnabled: settings.projectsEnabled !== false }
+          }),
+          loadAllTime: ({ stats }) => {
+            const complete = completeLocalSyncStats(stats);
+            if (!complete?.periods?.allTime) return null;
+            const captured = snapshotLocalDevices.get(stats);
+            // Wire records omit lifetime detail by design. The native Month
+            // fallback is display-only and must not enter this accounting API.
+            return {
+              ...complete?.periods?.allTime,
+              sessionSources: (complete?.devices || []).map(device => ({
+                ...device,
+                sessionDetailAvailable: !captured || device.deviceId === captured.localDevice?.deviceId
+              }))
+            };
+          },
+          loadHistory: () => getCompleteHistory(),
+          loadSubscriptions: () => effectiveSubscriptions()
+        },
+        isMainSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents),
+        surfaceContext: (event, surface) => surface === 'edgeDock' ? edgeDockController?.webSurface(event.sender) : surface === 'notch' ? notchController?.webSurface(event.sender) : null,
+        isSurfaceSender: (event, surface) => {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          return Boolean(win && (surface === 'edgeDock' ? edgeDockController?.owns(win) : notchController?.owns(win)));
+        },
+        placementContext: () => {
+          const stats = latestStats ? electronPresentationStats(latestStats) : null;
+          return {
+            defaultEdgeDockProviders: edgeDockPresentationApi.connectedLimitProviders(stats, {
+              limitsEnabled: settings.limitsEnabled !== false,
+              limitProviders: settings.limitProviders,
+              limitProviderOrder: settings.limitProviderOrder
+            }),
+            trayPresetLayout: notchSummaryLayout({ ...settings, notchSummaryMode: 'tray' }, stats)
+          };
+        },
+      });
+      void pluginRuntime.start().catch(error => console.warn(`[plugins] startup: ${error.message}`));
+      pluginRuntime.manager.onChanged(() => { repaintDockSurfaces(); refreshTrayContextMenu(); });
+      if (latestStats) pluginRuntime.publishStats(electronPresentationStats(latestStats), latestStats);
+    } catch (error) {
+      pluginRuntime = null;
+      console.warn(`[plugins] runtime failed to start: ${error.message}`);
+    }
+  }
   scheduleStartupAppUpdateCheck();
   startAppUpdateBackgroundChecks();
 });
 
-app.on('second-instance', focusExistingWindow);
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('second-instance', () => {
+  // Windows can dispatch this inside the native window constructor, before
+  // createWindow assigns mainWindow. Wait for that construction to return.
+  setImmediate(focusExistingWindow);
+});
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' && !mainWindowHibernated) app.quit();
+});
+// Every window shares one renderer, so a crash blanks them all. Main is the
+// source of truth and republishes settings and stats on load, so reload each
+// crashed page rather than leaving the widget dead. A page that crashes again
+// within the cooldown is left alone: reloading a deterministic failure would
+// only loop.
+const rendererCrashReloadAt = new Map();
+app.on('render-process-gone', (_event, contents, details) => {
+  if (mainWindow && contents === mainWindow.webContents) lastRendererStatsFingerprint = null;
+  if (quitRequested || details.reason === 'clean-exit') return;
+  if (!contents || contents.isDestroyed()) return;
+  const reloadAt = rendererCrashReloadAt.get(contents.id) || 0;
+  if (Date.now() - reloadAt < 30_000) return;
+  rendererCrashReloadAt.set(contents.id, Date.now());
+  // Let the crashed host finish tearing down before recreating the page.
+  setTimeout(() => {
+    if (contents.isDestroyed()) return;
+    try { contents.reload(); } catch (_) {}
+  }, 250);
+});
 // Every quit route (Cmd+Q, last window closed, system shutdown) lands here.
-// performQuit is synchronous through to the exit, so there is nothing to wait
-// for and deliberately no preventDefault: taking the quit over would cancel an
-// OS-initiated logout or restart on macOS.
+// Drain queued quota-history writes with a bounded synchronous worker barrier,
+// then keep performQuit synchronous through to the exit. No preventDefault:
+// taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
   quitRequested = true;
-  antigravityOAuthLoginController?.abort();
+  cancelMainWindowHibernate();
+  idleHeapCollector?.stop();
+  limitsHistoryController?.dispose();
+  limitsHistoryStore?.closeSync();
+  // An updater can abort this quit; subsequent reads need an open store.
+  limitsHistoryStore = null;
+  cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   resetMacWidgetReloadThrottle();
   if (rateRefreshTimer) clearInterval(rateRefreshTimer);
@@ -9548,7 +9693,7 @@ app.on('before-quit', () => {
   notchController?.dispose();
   clearTimeout(notchRateTimer);
   electronWorkbuddyLocalAuth.dispose();
-  if (skipForcedQuit) return;
+  if (skipForcedQuit) { disposePluginRuntime(); return; }
   performQuit();
 });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

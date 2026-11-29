@@ -147,17 +147,25 @@ function translate(key, params) {
   return key;
 }
 
-function incumbentOptions(stats) {
+function incumbentOptions(stats, settings, formatDetailTokens = String) {
   const { CLIENT_LABELS } = require('../../src/shared/clientCatalog');
   const { clientColors } = require('../../src/electron/renderer/usageCharts');
   const { translate: localize } = require('../../src/electron/renderer/i18n');
   const source = app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function rawSessionRowsForPeriod('));
   return Function('clientLabels', 'clientColors', 'modelColor', 'stableColor', 'fallbackModelColors', 't',
-    'state', 'formatCompact', 'effectiveCompactTokenUnits', 'currentLocale', `${source}; return sessionPresentationOptions();`)(
+    'state', 'formatCompact', 'effectiveCompactTokenUnits', 'currentLocale', 'formatDetailTokens', 'detailTokenDisplaySignature', `${source}; return sessionPresentationOptions();`)(
     CLIENT_LABELS, clientColors, () => '', () => '', [], (key, params) => localize('zh-TW', key, params),
-    { stats, period: 'month' }, String, () => '', () => 'zh-TW'
+    { stats, settings, period: 'month' }, value => `${value / 1000}K`, () => '', () => 'zh-TW', formatDetailTokens, () => '0:0:western:zh-TW'
   );
 }
+
+test('Auto Review latest count follows exact mode only when compact details are enabled', () => {
+  const summary = { latestValue: 120_000 };
+  const formatExact = value => value.toLocaleString('en-US');
+  const label = settings => incumbentOptions({}, settings, formatExact).backgroundReviews.summaryLabel(summary);
+  assert.equal(label({ detailTokensUseCompactUnits: false }), '120K');
+  assert.equal(label({ detailTokensUseCompactUnits: true }), '120,000');
+});
 
 function renderStatusGroup(group, metric = 'used') {
   const document = { createElement: tag => new Node(tag), createTextNode: text => new Node('text', '', text) };
@@ -166,13 +174,14 @@ function renderStatusGroup(group, metric = 'used') {
   const contextSource = app.slice(app.indexOf('function homeSessionContext('), app.indexOf('function stopHomeSessionRepaint('));
   const homeSource = app.slice(app.indexOf('function renderHomeSessionModule('), app.indexOf('function renderHomeDeviceModule()'));
   const tooltip = { setDetailTooltip() {} };
-  const home = Function('document', 'window', 'state', 'els', 'sessionTooltipShouldHoldRender',
+  const home = Function('document', 'window', 'state', 'els', 'pluginContent', 'sessionTooltipShouldHoldRender',
     'renderBreakdownChange', 'VIEW_ICON_CLASSES', 't', 'applyHomeListMark', 'iconKindFor', 'clientColors', 'stableColor', 'fallbackModelColors',
-    'bindHoverMarquee', 'formatCompact', 'homeSessionAgo', 'sessionRowsApi', 'limitWindowsView',
+    'bindHoverMarquee', 'formatCompact', 'homeSessionAgo', 'sessionRowsApi', 'limitWindowsView', 'homeModulePreferencesApi',
     `${shellSource}; ${contextSource}; ${homeSource}; return renderHomeSessionModule;`)(
     document, { TokenMonitorEdgeDockPresentation: presentation, TokenMonitorSessionLive: sessionLive },
-    state, { homePanel: { querySelector: () => null } }, () => false,
-    () => {}, {}, translate, () => {}, () => '', {}, () => '', [], () => {}, String, () => '', rowApi, tooltip
+    state, { homePanel: { children: [], querySelector: () => null } }, null, () => false,
+    () => {}, {}, translate, () => {}, () => '', {}, () => '', [], () => {}, String, () => '', rowApi, tooltip,
+    require('../../src/electron/renderer/homeModulePreferences')
   )([group]);
   const dockContext = dock.slice(dock.indexOf('function contextNode('), dock.indexOf('// Last activity seen'));
   const dockSource = dock.slice(dock.indexOf('const expandedSessionGroups ='), dock.indexOf('function providerCard('));
@@ -212,17 +221,16 @@ test('Home and Dock retain the latest main gauge and cache snapshot without aggr
       assert.equal(meta.children.some(node => node.className.endsWith('-session-cache')), false);
     }
   }
-  // Child writes do not extend the main's context freshness. The same slot
-  // returns to the main's still-warm cache countdown as it did before grouping.
+  // Child writes do not extend the main's context freshness or revive a
+  // legacy Codex countdown through the child's supported Claude estimate.
   group.groupRows[0].lastUsedAt = new Date(now - sessionLive.RUNNING_WINDOW_MS - 1).toISOString();
   assert.equal(presentation.sessionActivityState(group), 'running');
-  const cache = sessionLive.sessionPromptCacheForRow(group.groupRows[0]);
+  assert.equal(sessionLive.sessionPromptCacheForRow(group.groupRows[0]), null);
   for (const [surface, row] of Object.entries(renderStatusGroup(group))) {
     const meta = row.children.find(node => node.className === `${surface === 'home' ? 'home' : 'edge-dock'}-session-meta`);
     assert.equal(meta.children.some(node => node.className.endsWith('-session-context')), false);
     const badge = meta.children.find(node => node.className.endsWith('-session-cache'));
-    assert.ok(badge, `${surface} shows the main's warm cache rather than the child's`);
-    assert.equal(badge.textContent, translate('session.cacheEstimate', { minutes: cache.minutes }));
+    assert.equal(badge, undefined, `${surface} hides the legacy Codex cache and does not borrow the child's`);
   }
   assert.equal(JSON.stringify(stats), original);
 });
@@ -275,7 +283,7 @@ test('recent groups resolve to Sessions detail with incumbent tool names, colors
   assert.notEqual(botDetail.detail, '2 activity records');
 });
 
-test('Home keeps family membership below the title and routes mouse and keyboard activation to the Sessions list', () => {
+test('Home omits family size and routes mouse and keyboard activation to the Sessions list', () => {
   const stats = fixture();
   const opts = incumbentOptions(stats);
   const group = presentation.recentSessionRows(stats, Infinity, opts)[0];
@@ -285,13 +293,13 @@ test('Home keeps family membership below the title and routes mouse and keyboard
     const state = { stats, period: 'today', breakdown: 'home', openSession: null, settings: { periodMonthMode: periodMode } };
     const routes = [];
     const readingTargets = [];
-    const renderHomeSessionModule = Function('document', 'window', 'state', 'els', 'sessionTooltipShouldHoldRender',
+    const renderHomeSessionModule = Function('document', 'window', 'state', 'els', 'pluginContent', 'sessionTooltipShouldHoldRender',
       'renderBreakdownChange', 'VIEW_ICON_CLASSES', 't', 'applyHomeListMark', 'iconKindFor', 'clientColors', 'stableColor', 'fallbackModelColors',
       'bindHoverMarquee', 'formatCompact', 'homeSessionAgo', 'sessionRowsApi', 'limitWindowsView', 'homeSessionContext',
       'sessionPresentationOptions', 'homeModulePreferencesApi', `${shellSource}; ${source}; return renderHomeSessionModule;`)(
       { createElement: tag => new Node(tag), createTextNode: text => new Node('text', '', text) },
       { TokenMonitorEdgeDockPresentation: presentation, TokenMonitorSessionLive: sessionLive },
-      state, { homePanel: { querySelector: () => null } }, () => false,
+      state, { homePanel: { children: [], querySelector: () => null } }, null, () => false,
       (view, options) => { routes.push([view, options]); state.breakdown = view; }, {}, translate,
       () => {}, () => '', {}, () => '', [], node => readingTargets.push(node), String, () => 'just now',
       rowApi, { setDetailTooltip() {} }, () => assert.fail('group context must be absent'), () => opts, require('../../src/electron/renderer/homeModulePreferences')
@@ -304,11 +312,9 @@ test('Home keeps family membership below the title and routes mouse and keyboard
     assert.equal(title.textContent, group.title);
     assert.equal(title.children.length, 0, 'membership never consumes title width');
     const description = meta.children[0];
-    const countIndex = description.children.findIndex(node => node.className === 'home-session-member-count');
-    const modelIndex = description.children.findIndex(node => node.textContent === rowApi.sessionModelLabel(group));
-    assert.ok(modelIndex >= 0 && countIndex > modelIndex, 'models precede membership like Sessions');
-    assert.equal(description.children[countIndex].textContent, '2 subagents');
-    assert.equal(description.children.at(-1).textContent, ' · just now');
+    assert.deepEqual(description.children.map(node => node.className), ['session-model-metadata']);
+    assert.equal(description.children[0].children[0].textContent, rowApi.sessionModelLabel(group));
+    assert.equal(meta.children.length, 1, 'a fresh live group shows model information without age or member count');
     assert.equal(row.attributes.role, undefined, 'rows do not create nested navigation buttons');
     assert.equal(row.handlers.click, undefined);
     assert.equal(row.dataset.key, group.key);
@@ -327,16 +333,19 @@ test('Home keeps family membership below the title and routes mouse and keyboard
 
 test('Dock family expansion keeps real member rows and requests the existing native bubble size handshake', () => {
   const group = presentation.recentSessionRows(fixture())[0];
+  group.remoteDevice = { deviceId: 'imac', name: 'imac-m1', deviceKind: 'desktop' };
   const source = dock.slice(dock.indexOf('const expandedSessionGroups ='), dock.indexOf('function providerCard('));
   const payload = { cell: { id: 'sessions' } };
   const resized = [];
   const build = Function('document', 'presentation', 'sessionKey', 'el', 't', 'stateMark', 'overflowText',
     'clientLabel', 'sessionRowsApi', 'relativeAgo', 'limitWindowsView', 'contextNode', 'sessionLive',
-    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode', 'appearance', `${source}; return sessionsContainer;`)(
+    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode', 'appearance', 'window', `${source}; return sessionsContainer;`)(
     { createTextNode: text => new Node('text', '', text), createElement: tag => new Node(tag) }, presentation, row => row.key,
     (tag, className, text) => new Node(tag, className, text), translate, () => new Node('span'), { bind() {} },
     value => value, rowApi, () => '', { setDetailTooltip() {} }, () => null, sessionLive, String,
-    { payload }, 'bubble', value => resized.push(value), () => new Node('span'), () => ({})
+    { payload }, 'bubble', value => resized.push(value), () => new Node('span'),
+    () => ({ deviceIconScope: 'hub', deviceIconOverrides: { hub: { imac: 'laptop' } } }),
+    { TokenMonitorDeviceIcons: require('../../src/electron/renderer/deviceIcons') }
   );
   const list = build([group]);
   const family = list.children.at(-1).children[0];
@@ -346,15 +355,14 @@ test('Dock family expansion keeps real member rows and requests the existing nat
   assert.equal(summary.attributes.role, 'button');
   assert.equal(summary.attributes['aria-expanded'], 'false');
   const titleLine = summary.children[0];
-  const description = summary.children[2].children[0];
+  const meta = summary.children[2];
+  assert.equal(meta.children[0].className, 'session-source-device');
+  assert.equal(meta.children[0].children[1].textContent, 'imac-m1');
+  assert.equal(meta.children[0].children[0].className, 'device-kind-icon device-kind-laptop');
   assert.equal(titleLine.children.some(node => node.className === 'edge-dock-session-disclosure'), false,
     'group titles retain the ordinary session row layout without an extra arrow column');
-  assert.equal(titleLine.children.some(node => node.className === 'edge-dock-session-member-count'), false);
-  assert.equal(description.className, 'edge-dock-session-description');
-  const countIndex = description.children.findIndex(node => node.className === 'edge-dock-session-member-count');
-  const modelIndex = description.children.findIndex(node => node.textContent === rowApi.sessionModelLabel(group));
-  assert.ok(modelIndex >= 0 && countIndex > modelIndex, 'models precede membership like Sessions');
-  assert.equal(description.children[countIndex].textContent, '2 subagents');
+  assert.ok(meta.children.some(node => node.children[0]?.textContent === rowApi.sessionModelLabel(group)));
+  assert.ok([...titleLine.children, ...meta.children].every(node => node.textContent !== '2 subagents'));
   assert.equal(family.children[1].children.at(-1).children.length, 3, 'members retain individual navigable expansion rows');
   family.open = true;
   family.handlers.toggle();
@@ -368,13 +376,18 @@ test('Dock family expansion keeps real member rows and requests the existing nat
 });
 
 test('native activity overlay retains archived accounting tokens, costs and models when a family resumes', () => {
-  const parent = session('codex', 'parent', { archived: true, totalTokens: 900, costUsd: 9, models: { prior: 900 } });
+  const parent = session('codex', 'parent', { archived: true, totalTokens: 900, costUsd: 9, models: { prior: 900 },
+    inputTokens: 20, cacheReadTokens: 80, cacheWriteTokens: 5, cacheReported: true });
   const stats = { periods: { month: { sessions: { 'codex:parent': parent,
     'claude:child': session('claude', 'child', { parentClient: 'codex', parentSessionId: 'parent' }) } } },
     nativeSessions: { today: { 'codex:parent': session('codex', 'parent', { totalTokens: 0, costUsd: 0, models: {} }) } } };
   const [group] = presentation.recentSessionRows(stats);
   assert.equal(group.totalTokens, 1000);
   assert.equal(group.costUsd, 10);
+  assert.equal(group.inputTokens, 20);
+  assert.equal(group.cacheReadTokens, 80);
+  assert.equal(group.cacheWriteTokens, 5);
+  assert.equal(group.cacheReported, true);
   assert.deepEqual(group.models, { prior: 900, shared: 100 });
   assert.equal(presentation.runningSessionSummary([group]).count, 1);
 });
@@ -411,8 +424,8 @@ test('resumed archived child preserves its accounting parent unless native metad
 test('Home session navigation uses the incumbent module action without a second heading or row action', () => {
   const source = app.slice(app.indexOf('function homeModuleShell('), app.indexOf('function homeLimitRows('));
   const routes = [];
-  const shell = Function('document', 'renderBreakdownChange', 'VIEW_ICON_CLASSES', `${source}; return homeModuleShell;`)(
-    { createElement: tag => new Node(tag) }, (...args) => routes.push(args), {}
+  const shell = Function('document', 'els', 'pluginContent', 'renderBreakdownChange', 'VIEW_ICON_CLASSES', `${source}; return homeModuleShell;`)(
+    { createElement: tag => new Node(tag) }, { homePanel: { children: [] } }, null, (...args) => routes.push(args), {}
   );
   const { module } = shell('session', 'Sessions', 'session');
   const head = module.children[0];
@@ -434,7 +447,7 @@ test('Dock projects once per update for Sessions and multiple provider cards and
   let projections = 0;
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-    module,
+    module, Date,
     require(id) {
       const api = load(id);
       if (id !== '../sessionRows') return api;
@@ -469,10 +482,10 @@ test('Dock retains child activity flare history and scopes expansion pruning to 
     }, translate, ''
   );
   const child = group.groupRows.find(row => row.client === 'claude');
-  assert.doesNotMatch(activityApi.stateMark(child, child.key, 'running').className, /pulse/);
+  assert.equal(activityApi.stateMark(child, child.key, 'running').dataset.activityPulse, undefined);
   activityApi.pruneActivity([group]);
   const updated = { ...child, lastUsedAt: new Date(Date.parse(child.lastUsedAt) + 1).toISOString() };
-  assert.match(activityApi.stateMark(updated, child.key, 'running').className, /pulse/);
+  assert.equal(activityApi.stateMark(updated, child.key, 'running').dataset.activityPulse, String(Date.parse(updated.lastUsedAt)));
 
   const expansion = dock.slice(dock.indexOf('const expandedSessionGroups ='), dock.indexOf('function sessionsContainer('));
   const state = { payload: { cell: { id: 'sessions' } } };
@@ -503,7 +516,7 @@ const NATIVE_MAIN = '01a128e7-84b0-7443-9d1d-af0368c81583';
 const NATIVE_CHILD = '01a1296b-e500-7b51-82c8-169dec45b59c';
 function continuations() {
   const rows = [
-    session('codex', 'rollout-1', { nativeSessionId: NATIVE_MAIN, turnEnded: true, lastUsedAt: '2026-01-01T00:00:00Z' }),
+    session('codex', 'rollout-1', { nativeSessionId: NATIVE_MAIN, turnEnded: true, lastUsedAt: new Date(Date.now() - 86_400_000).toISOString() }),
     session('codex', 'rollout-2', { nativeSessionId: NATIVE_MAIN, title: 'Current main', liveActivity: { state: 'running', source: 'test', observedAt: new Date().toISOString() } }),
     session('codex', 'child-1', { nativeSessionId: NATIVE_CHILD, parentSessionId: 'rollout-1', turnEnded: true }),
     session('codex', 'child-2', { nativeSessionId: NATIVE_CHILD, parentSessionId: 'rollout-2', turnEnded: true }),

@@ -57,6 +57,10 @@ const EDGE_DOCK_METRICS = Object.freeze({
   bubbleRadius: 18,
   bubbleGap: 4,
   triggerDepth: 2,
+  // How far past the display edge an open rail still counts as hovered. A
+  // display beside the dock's edge lets the pointer slide over instead of
+  // stopping at the edge, so a small overshoot must not retract the rail.
+  overshootDepth: 24,
   screenMargin: 8
 });
 
@@ -84,6 +88,10 @@ function normalizeEdgeDockMode(value) {
   return EDGE_DOCK_MODES.includes(value) ? value : 'autoHide';
 }
 
+function normalizeEdgeDockTriggerRange(value) {
+  return value === 'handle' ? 'handle' : 'rail';
+}
+
 function normalizeEdgeDockSide(value) {
   return EDGE_DOCK_SIDES.includes(value) ? value : 'right';
 }
@@ -94,6 +102,13 @@ function normalizeEdgeDockOffset(value) {
     return EDGE_DOCK_DEFAULT_OFFSET;
   }
   return Math.max(0, Math.min(1, number));
+}
+
+// Null keeps the legacy edge placement. A fraction of the available horizontal
+// travel survives resolution, scale and display changes without going offscreen.
+function normalizeEdgeDockFloatingX(value) {
+  if (value === null || value === undefined || value === '' || typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1, value));
 }
 
 // The dock's size: three presets, or a scale of the user's own kept separately
@@ -118,10 +133,22 @@ function edgeDockScale(settings = {}) {
   return size === 'custom' ? normalizeEdgeDockCustomScale(settings?.edgeDockCustomScale) : EDGE_DOCK_SIZES[size];
 }
 
+// Missing/older settings retain the rail's fitted scale.
+function normalizeEdgeDockBubbleSize(value) {
+  return value === 'inherit' || Object.hasOwn(EDGE_DOCK_SIZES, value) ? value : 'inherit';
+}
+
+function edgeDockBubbleScale(settings = {}, railScale = edgeDockScale(settings)) {
+  const size = normalizeEdgeDockBubbleSize(settings.edgeDockBubbleSize);
+  return size === 'inherit' ? railScale : edgeDockScale({
+    edgeDockSize: size, edgeDockCustomScale: settings.edgeDockBubbleCustomScale
+  });
+}
+
 // Measured from the pointer's side rather than the dock's, so they stay put
 // whatever size the dock is drawn at: a larger dock should not open from
 // further away, nor a smaller one become harder to reach.
-const UNSCALED_METRICS = new Set(['wakeDepth', 'approachDepth', 'approachSlack', 'triggerDepth', 'screenMargin', 'edgeInset']);
+const UNSCALED_METRICS = new Set(['wakeDepth', 'approachDepth', 'approachSlack', 'triggerDepth', 'overshootDepth', 'screenMargin', 'edgeInset']);
 
 // Whole pixels, so every window keeps integer bounds. The handle's window keeps
 // the width AppKit will not clamp, and the handle stays wide enough to find.
@@ -243,11 +270,13 @@ function railTop(workArea, length, offset, metrics = EDGE_DOCK_METRICS) {
   return Math.round(minY + travel * normalizeEdgeDockOffset(offset));
 }
 
-function edgeDockRailBounds({ workArea, side, offset, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
+function edgeDockRailBounds({ workArea, side, offset, floatingX = null, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea) return null;
   const cells = edgeDockCellLayout(workArea, cellKindsFrom(cellKinds, cellCount), metrics);
   const length = Math.min(cells.length, Math.max(0, workArea.height - metrics.screenMargin * 2));
-  const x = normalizeEdgeDockSide(side) === 'left'
+  const x = floatingX !== null
+    ? workArea.x + metrics.screenMargin + Math.max(0, workArea.width - metrics.railWidth - metrics.screenMargin * 2) * floatingX
+    : normalizeEdgeDockSide(side) === 'left'
     ? workArea.x + metrics.edgeInset
     : workArea.x + workArea.width - metrics.railWidth - metrics.edgeInset;
   return { x: Math.round(x), y: railTop(workArea, length, offset, metrics), width: metrics.railWidth, height: length, cells };
@@ -326,6 +355,15 @@ function edgeDockTriggerBounds({ workArea, displayBounds, side, railBounds, metr
   return { x, y: railBounds.y, width: Math.max(metrics.triggerDepth, right - x), height: railBounds.height };
 }
 
+// The trigger strip extended outward past the display edge. It only keeps an
+// open rail; reaching it from the neighbouring display never reveals the rail.
+function edgeDockOvershootBounds({ side, triggerBounds, metrics = EDGE_DOCK_METRICS }) {
+  if (!triggerBounds) return null;
+  const depth = metrics.overshootDepth;
+  const x = normalizeEdgeDockSide(side) === 'left' ? triggerBounds.x - depth : triggerBounds.x;
+  return { x, y: triggerBounds.y, width: triggerBounds.width + depth, height: triggerBounds.height };
+}
+
 function edgeDockCellAt(point, railBounds, cellCount, metrics = EDGE_DOCK_METRICS) {
   if (!rectContains(railBounds, point)) return null;
   // Only the column around the marks counts. The rail runs flush to the screen
@@ -362,10 +400,9 @@ function edgeDockBubbleBounds({ railBounds, cellIndex, height, workArea, side, m
   return { x: Math.round(x), y, width, height: bubbleHeight, tailY: Math.round(cellCenter - y) };
 }
 
-// Placement after a drag: vertical position becomes the normalized offset
-// within the work area, and the side follows whichever half the pointer was
-// released in, so a drag across the screen re-docks on the other edge.
-function edgeDockPlacementForDrop({ workArea, pointer, grabOffsetY, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
+// Snap only near an edge; elsewhere keep both axes free. The horizontal grab
+// point is in DIPs, like grabOffsetY, so dragging never recentres the rail.
+function edgeDockPlacementForDrop({ workArea, pointer, metrics = EDGE_DOCK_METRICS, grabOffsetX = metrics.railWidth / 2, grabOffsetY, cellCount, cellKinds }) {
   if (!workArea || !pointer) return null;
   const side = pointer.x < workArea.x + workArea.width / 2 ? 'left' : 'right';
   const length = Math.min(
@@ -376,7 +413,14 @@ function edgeDockPlacementForDrop({ workArea, pointer, grabOffsetY, cellCount, c
   const travel = Math.max(0, workArea.height - length - metrics.screenMargin * 2);
   const top = pointer.y - (Number(grabOffsetY) || 0);
   const offset = travel > 0 ? (top - minY) / travel : EDGE_DOCK_DEFAULT_OFFSET;
-  return { side, offset: Math.round(normalizeEdgeDockOffset(offset) * 1000) / 1000 };
+  const left = pointer.x - grabOffsetX;
+  const right = workArea.x + workArea.width - metrics.railWidth;
+  const snap = 24;
+  const snapped = left <= workArea.x + snap || left >= right - snap;
+  const horizontalTravel = Math.max(0, workArea.width - metrics.railWidth - metrics.screenMargin * 2);
+  const floatingX = snapped ? null : horizontalTravel > 0
+    ? Math.max(0, Math.min(1, (left - workArea.x - metrics.screenMargin) / horizontalTravel)) : 0;
+  return { side, offset: normalizeEdgeDockOffset(offset), floatingX };
 }
 
 // Pointer intent state machine. `tick` takes one cursor observation and returns
@@ -570,6 +614,7 @@ module.exports = {
   edgeDockFittingScale,
   edgeDockHandleBounds,
   edgeDockHandleZones,
+  edgeDockOvershootBounds,
   edgeDockPeekBounds,
   edgeDockPlacementForDrop,
   edgeDockPollDelay,
@@ -577,13 +622,17 @@ module.exports = {
   edgeDockRefreshBounds,
   edgeDockRefreshCorridor,
   edgeDockScale,
+  edgeDockBubbleScale,
+  normalizeEdgeDockBubbleSize,
   edgeDockTriggerBounds,
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
   normalizeEdgeDockSize,
+  normalizeEdgeDockTriggerRange,
   railLength,
   rectContains,
   scaledEdgeDockMetrics,

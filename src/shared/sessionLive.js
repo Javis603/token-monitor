@@ -41,6 +41,16 @@
   const RUNNING_WINDOW_MS = 10 * 60 * 1000;
   const LIVE_ACTIVITY_TTL_MS = 30_000;
 
+  function isSessionReasoningEffortClient(client) {
+    return client === 'codex' || client === 'claude';
+  }
+
+  function normalizeReasoningEffort(value) {
+    if (typeof value !== 'string') return null;
+    const effort = value.trim();
+    return /^[a-z][a-z0-9_-]{0,31}$/i.test(effort) && effort.toLowerCase() !== 'unknown' ? effort : null;
+  }
+
   function normalizeLiveActivity(value) {
     if (!value || !['running', 'waiting', 'idle', 'unknown'].includes(value.state)) return null;
     const observedAt = timestampMs(value.observedAt);
@@ -58,11 +68,12 @@
 
   // Local activity overlays leave the accounting session map untouched. Resolve
   // one row at the presentation/normalization boundary; wire rows stay ordinary.
-  function sessionWithActivity(period, key, session = period?.sessions?.[key]) {
+  // `now` is optional; canReplaceLiveActivity() reads the clock only when needed.
+  function sessionWithActivity(period, key, session = period?.sessions?.[key], now) {
     if (!session || isArchivedSession(session)) return session;
     const observation = normalizeLiveActivity(period?.sessionActivity?.[key]);
     if (!observation || !providers.isSessionActivityClient(session.client)
-      || !canReplaceLiveActivity(session.liveActivity, observation)) return session;
+      || !canReplaceLiveActivity(session.liveActivity, observation, now)) return session;
     return { ...session, liveActivity: observation };
   }
 
@@ -119,6 +130,8 @@
   function sessionActivityState(session, now = Date.now()) {
     if (isArchivedSession(session)) return 'idle';
     if (liveActivityExpiryAt(session, now)) return session.liveActivity.state;
+    // An ACP display row uses its live lease even when it carries archived counters.
+    if (session?.client === 'antigravity' && session.native === true) return 'idle';
     const last = timestampMs(session?.lastUsedAt);
     if (!last) return 'idle';
     const recent = nowMs(now) - last <= RUNNING_WINDOW_MS;
@@ -188,7 +201,8 @@
   }
 
   function sessionPromptCacheForRow(session, now = Date.now()) {
-    if (isArchivedSession(session) || !['claude', 'codex'].includes(session?.client)) return null;
+    // Ignore legacy Codex estimates received from older devices or archives.
+    if (isArchivedSession(session) || session?.client !== 'claude') return null;
     const observedAt = timestampMs(session?.promptCache?.observedAt);
     const ttlSeconds = session?.promptCache?.ttlSeconds;
     if (!observedAt || ![300, 1800, 3600].includes(ttlSeconds)) return null;
@@ -261,6 +275,8 @@
     RUNNING_WINDOW_MS,
     LIVE_ACTIVITY_TTL_MS,
     normalizeLiveActivity,
+    normalizeReasoningEffort,
+    isSessionReasoningEffortClient,
     canReplaceLiveActivity,
     sessionWithActivity,
     liveActivityExpiryAt,

@@ -8,6 +8,14 @@
   const DEFAULT_HOME_MODULE_ORDER = 'limits,tool,model,session,device,trends';
 
   const HOME_MODULE_COUNT_MAX = 50;
+  // Plugin views placed on Home (`plugin:<pluginId>/<viewId>`). They are kept
+  // in the stored order even when the plugin is missing, so disabling or
+  // reinstalling a plugin does not lose where the user put it.
+  const PLUGIN_MODULE_RE = /^plugin:[a-z0-9][a-z0-9-]{1,39}\/[a-z][a-z0-9-]{0,31}$/;
+
+  function isPluginModuleId(id) {
+    return PLUGIN_MODULE_RE.test(String(id || ''));
+  }
   const HOME_MODULE_COUNT_DEFAULTS = Object.freeze({ tool: 5, model: 5, session: 5, device: 4 });
 
   function normalizeHomeModuleCounts(value, previous) {
@@ -26,8 +34,37 @@
     return normalizeHomeModuleCounts(settings?.homeModuleCounts)[id];
   }
 
+  // `default` follows the app's recommended Home limits layout, so changing the
+  // recommendation reaches everyone who has not picked a layout themselves.
+  // `rows` is the current recommendation's own value: it is offered once a
+  // newer layout replaces it, so its users can keep it. `text` and `bars` are
+  // the earlier layouts.
+  const RECOMMENDED_HOME_LIMIT_DISPLAY_MODE = 'rows';
+  const HOME_LIMIT_DISPLAY_MODES = ['rows', 'text', 'bars'];
+
   function normalizeHomeLimitDisplayMode(value) {
-    return value === 'bars' ? 'bars' : 'text';
+    return HOME_LIMIT_DISPLAY_MODES.includes(value) ? value : 'default';
+  }
+
+  function resolveHomeLimitDisplayMode(value) {
+    const mode = normalizeHomeLimitDisplayMode(value);
+    return mode === 'default' ? RECOMMENDED_HOME_LIMIT_DISPLAY_MODE : mode;
+  }
+
+  // Before `default` existed every settings file stored the old `text`
+  // default, so a saved `text` cannot tell a choice from that default, and a
+  // saved `bars` predates the layout now recommended. Both reset to `default`
+  // once. `homeLimitDisplayModeDefaulted` is read from the saved file, never
+  // the merged defaults, and keeps any layout picked afterwards.
+  function migrateHomeLimitDisplayMode(mode, defaulted) {
+    if (defaulted === true) return { mode: normalizeHomeLimitDisplayMode(mode), changed: false };
+    return { mode: 'default', changed: mode !== undefined && mode !== 'default' };
+  }
+
+  // `compact` keeps details for live sessions and gives the rest one line each;
+  // `detailed` gives every session its details, in the order Home received them.
+  function normalizeHomeSessionDisplayMode(value) {
+    return value === 'detailed' ? 'detailed' : 'compact';
   }
 
   function optionIds(options) {
@@ -42,7 +79,7 @@
     const order = [];
     for (const item of raw) {
       const id = String(item || '').trim().toLowerCase();
-      if (!knownSet.has(id) || seen.has(id)) continue;
+      if ((!knownSet.has(id) && !isPluginModuleId(id)) || seen.has(id)) continue;
       seen.add(id);
       order.push(id);
     }
@@ -62,11 +99,14 @@
     const seen = new Set();
     for (const item of raw) {
       const id = String(item || '').trim().toLowerCase();
-      if (!knownSet.has(id) || seen.has(id)) continue;
+      if ((!knownSet.has(id) && !isPluginModuleId(id)) || seen.has(id)) continue;
       seen.add(id);
       hidden.push(id);
     }
-    return hidden.length >= known.length ? '' : hidden.join(',');
+    // Hiding every known module is not a layout; plugin entries the caller
+    // does not know about are carried through untouched.
+    const knownHidden = hidden.filter((id) => knownSet.has(id));
+    return knownHidden.length >= known.length ? hidden.filter((id) => !knownSet.has(id)).join(',') : hidden.join(',');
   }
 
   function orderedHomeModules(options, value) {
@@ -109,9 +149,13 @@
     homeModuleCount,
     normalizeHomeModuleCounts,
     defaultHomeModulePreferences,
+    isPluginModuleId,
     moveHomeModuleOrder,
     normalizeHiddenHomeModules,
+    migrateHomeLimitDisplayMode,
     normalizeHomeLimitDisplayMode,
+    normalizeHomeSessionDisplayMode,
+    resolveHomeLimitDisplayMode,
     normalizeHomeModuleOrder,
     orderedHomeModules,
     reorderHomeModuleOrder

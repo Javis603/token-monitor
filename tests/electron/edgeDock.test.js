@@ -67,6 +67,25 @@ test('rail money compacts through the shared helper so it follows the token unit
   assert.equal(western(72.697), 'HK$567'); // sub-10k keeps the fixed-digit path
 });
 
+test('rail cost respects whole-currency precision and preserves catalogue prefixes', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function formatRailCost('), dock.indexOf('function statShortLabel(')).trim();
+  const currency = require('../../src/shared/currency');
+  const compactMoney = require('../../src/shared/compactMoney');
+  currency.configureRates(null);
+  for (const [code, value, expected] of [
+    ['JPY', 0.1, 'JP¥16'], ['KRW', 0.01, '₩14'], ['CHF', 10, 'CHF 8.20'],
+    ['USD', 0.1, '$0.10'], ['HKD', 10, 'HK$78.0'],
+    ['CNY', 10, '¥68.0'], ['TWD', 10, 'NT$315']
+  ]) {
+    const format = Function('appearance', 'state', 'currencyApi', 'compactMoneyApi', 'return (' + source + ')')(
+      () => ({ currency: code }), { locale: 'en' }, currency, compactMoney
+    );
+    assert.equal(format(value), expected, code);
+    assert.equal(format(value, 1), '—', code);
+  }
+});
+
 test('the detail total follows the main app compact toggle and unit threshold', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
@@ -87,10 +106,13 @@ test('the detail total follows the main app compact toggle and unit threshold', 
   assert.match(dock, /if \(compact\) \{[\s\S]*?el\('span', 'edge-dock-total-compact', compact\)[\s\S]*?totalRow\.append\(compactNode\)/);
 });
 
+const cardLayoutApi = require('../../src/electron/renderer/cardLayout');
+const cardMotionApi = require('../../src/electron/renderer/cardMotion');
+
 test('a long detail total shrinks beside its compact reading instead of wrapping', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const css = readRendererFile(path.join('edgeDock', 'dock.css'));
-  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('function renderBubble(')).trim();
+  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('const bubbleLayout =')).trim();
   const fitCardTotal = Function('getComputedStyle', `return (${source})`)((node) => (
     node.columnGap === undefined ? { fontSize: '30px' } : { columnGap: '8px' }
   ));
@@ -113,15 +135,17 @@ test('a long detail total shrinks beside its compact reading instead of wrapping
   number.style = {};
   row.querySelector = (selector) => selector === 'strong' ? number : null;
   fitCardTotal({ querySelector: () => row });
-  assert.equal(number.style.fontSize, undefined);
+  assert.equal(number.style.fontSize, '');
   assert.match(css, /\.edge-dock-total-row \{[^}]*white-space: nowrap/);
   const bubble = dock.slice(dock.indexOf('function renderBubble('));
-  assert.ok(bubble.indexOf('fitCardTotal(card);') < bubble.indexOf('const height = '));
+  const freshCard = bubble.slice(bubble.indexOf('let card = cell.kind'));
+  assert.ok(freshCard.indexOf('fitCardTotal(card);') >= 0);
+  assert.ok(freshCard.indexOf('fitCardTotal(card);') < freshCard.indexOf('bubbleLayout.prepare('));
 });
 
 test('a card commits after its reported height is clamped to the work area', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('function renderBubble('), dock.indexOf('const notchRenderer ='));
+  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
   for (const kind of ['provider', 'stat']) {
     for (const { measured, maxCardHeight, expected } of [
       // Chromium at 175% scaling can measure a max-height: 851px card this way.
@@ -133,12 +157,18 @@ test('a card commits after its reported height is clamped to the work area', () 
       const reports = [];
       const card = { dataset: {}, style: {}, getBoundingClientRect: () => ({ height: measured }) };
       const renderBubble = Function('deps', `
-        const { root, stagingLayer, providerCard, statCard, fitCardTotal,
+        const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
+        const { root, contentLayer, stagingLayer, providerCard, statCard, fitCardTotal,
           clampBreakdownList, reserveAccountHeight, bridge, commitCard } = deps;
+        let observedPluginCard = null;
+        const bubbleSizeObserver = null, pluginContent = null;
+        const cardDom = { reconcile: (_previous, next) => next }, cardResetAnimator = { capture() {} }, pendingResetSnapshots = new WeakMap();
         ${source}
         return renderBubble;
       `)({
-        root: { dataset: {}, classList: { toggle() {} } },
+        cardLayoutApi,
+        root: { dataset: {}, style: { setProperty() {} }, classList: { toggle() {} } },
+        contentLayer: { querySelector: () => null },
         stagingLayer: { replaceChildren() {} },
         providerCard: () => card,
         statCard: () => card,
@@ -149,8 +179,9 @@ test('a card commits after its reported height is clamped to the work area', () 
         commitCard: (_card, cellId) => { visibleId = cellId; }
       });
       const cell = { id: `next-${kind}`, kind };
-      const payload = { side: 'right', cell, maxCardHeight };
+      const payload = { side: 'right', cell, maxCardHeight, zoom: 1.25, shape: { contentTarget: { y: 250, height: expected } } };
       renderBubble(payload);
+      assert.equal(card.style.transform, '', 'the reading follows its shared moving layer');
       assert.deepEqual(reports, [{ cellId: cell.id, height: expected }]);
       assert.equal(visibleId, 'previous-card', 'wait for the main process to place the new card');
       // Mirror the main process acknowledgement, including its height cap.
@@ -161,6 +192,106 @@ test('a card commits after its reported height is clamped to the work area', () 
       assert.equal(reports.length, 1, 'a placed card must not keep reporting its size');
     }
   }
+});
+
+test('reopening hides the previous reading before a delayed placement acknowledgement', () => {
+  const { Element } = require('../helpers/notchPanel');
+  const document = { createElement: tag => new Element(tag, document) };
+  const contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
+  const root = document.createElement('main'); root.append(contentLayer, stagingLayer);
+  const reports = [], switches = [];
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
+  const renderSource = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const renderBubble = Function('deps', `
+    const { document, root, contentLayer, stagingLayer, reports, switches } = deps;
+    const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
+    const CARD_SCROLL_SELECTOR = '.scroll';
+    const overflowText = { refresh() {}, preserveReading() {} };
+    const cardResetAnimator = { capture() {}, animate() {} };
+    const clearCardSwitch = () => {};
+    const captureCardSwitch = (_old, _same, opening) => { switches.push(opening); return null; };
+    const animateCardSwitch = () => {};
+    const animateSessionActivity = () => {};
+    const providerCard = cell => {
+      const node = document.createElement('section'); node.className = 'edge-dock-card';
+      node.getBoundingClientRect = () => ({ height: cell.height });
+      return node;
+    };
+    const statCard = providerCard;
+    const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
+    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
+    const pluginContent = null, bubbleSizeObserver = null;
+    const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
+    let observedPluginCard = null;
+    ${commitSource}
+    ${renderSource}
+    return renderBubble;
+  `)({ document, root, contentLayer, stagingLayer, reports, switches, cardLayoutApi });
+  const today = { id: 'today', kind: 'stat', height: 180 };
+  const month = { id: 'month', kind: 'stat', height: 240 };
+  const paint = (cell, reveal, placed) => renderBubble({ side: 'right', cell, reveal, placed });
+  const placed = cell => ({ cellId: cell.id, height: cell.height });
+  paint(today, 1, placed(today));
+  const old = contentLayer.children[0];
+  // Delay the ACK: the native window can already be opaque at this point,
+  // particularly with reduced motion, so the old DOM must not be paintable.
+  paint(month, 2, placed(today));
+  assert.deepEqual(reports, [placed(month)]);
+  assert.equal(contentLayer.children[0], old, 'retain DOM until the measured size is accepted');
+  assert.equal(old.style.visibility, 'hidden', 'old content cannot flash while waiting for placement');
+  paint(month, 2, placed(month));
+  const current = contentLayer.children[0];
+  assert.equal(current.dataset.cellId, 'month');
+  assert.notEqual(current.style.visibility, 'hidden', 'the committed reading is visible');
+  assert.equal(switches.at(-1), true, 'reopening does not crossfade the hidden old reading');
+  paint(today, 2, placed(month));
+  assert.notEqual(current.style.visibility, 'hidden', 'a continuous switch keeps the current reading visible while measuring');
+  paint(today, 2, placed(today));
+  assert.equal(switches.at(-1), false, 'continuous switches retain their animation');
+});
+
+test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {
+  const { Element } = require('../helpers/notchPanel');
+  const { createHost } = require('../../src/electron/renderer/pluginUi');
+  const document = { createElement: tag => new Element(tag, document) };
+  document.body = document.createElement('body'); document.head = document.createElement('head');
+  const root = document.createElement('main'), contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
+  document.body.append(root); root.append(contentLayer, stagingLayer);
+  let disposals = 0;
+  const pluginHost = createHost({ document, window: {}, bridge: {}, importModule: async () => ({ mount(_body, context) {
+    context.headerActions.append(document.createElement('button'));
+    return { dispose() { disposals++; } };
+  } }) });
+  const cards = [];
+  for (const layer of [contentLayer, stagingLayer]) {
+    const card = document.createElement('section'), actions = document.createElement('div'), body = document.createElement('div');
+    card.className = 'edge-dock-card edge-dock-card-plugin'; body.className = 'edge-dock-plugin-card';
+    card.append(actions, body); layer.append(card); cards.push({ card, actions, body });
+    await pluginHost.mount(body, { pluginId: 'fixture', ref: 'fixture/view', revision: 'one', entry: 'fixture' }, { headerActions: actions });
+    assert.equal(actions.children[0].children.length, 1);
+  }
+  const retained = [], unobserved = [];
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const { renderBubble, observed } = Function('deps', `
+    const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
+    const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
+    let observedPluginCard = deps.card;
+    const clearCardSwitch = () => {};
+    ${source}
+    return { renderBubble, observed: () => observedPluginCard };
+  `)({ cardLayoutApi, root, contentLayer, stagingLayer, pluginHost, card: cards[1].card,
+    pluginContent: { retain: targets => retained.push(targets) },
+    bubbleSizeObserver: { unobserve: card => unobserved.push(card) } });
+  renderBubble({ side: 'right', cell: null });
+  assert.equal(contentLayer.children.length, 0); assert.equal(stagingLayer.children.length, 0);
+  assert.ok(cards.every(({ actions }) => actions.children.length === 0), 'header ownership must be released, not just detached');
+  assert.deepEqual(retained, [[]]); assert.deepEqual(unobserved, [cards[1].card]); assert.equal(observed(), null);
+  await new Promise(setImmediate); assert.equal(disposals, 2);
+  renderBubble({ side: 'right', cell: null }); await new Promise(setImmediate);
+  assert.equal(disposals, 2, 'repeated empty payloads do not dispose an old mount twice');
+  await pluginHost.dispose();
 });
 
 const {
@@ -179,10 +310,13 @@ const {
   edgeDockRefreshBounds,
   edgeDockRefreshCorridor,
   edgeDockTriggerBounds,
+  edgeDockOvershootBounds,
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockOffset,
   edgeDockFittingScale,
   edgeDockScale,
+  edgeDockBubbleScale,
+  normalizeEdgeDockBubbleSize,
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockSide,
   normalizeEdgeDockSize,
@@ -199,7 +333,8 @@ const edgeDockPresentation = require('../../src/electron/renderer/edgeDock/prese
 // tests assert the same reading a surface would.
 const sessionLive = require('../../src/shared/sessionLive');
 const verticalDragSort = require('../../src/electron/renderer/verticalDragSort');
-const { matchProviderAccount } = require('../../src/shared/subscriptionDisplay');
+const { matchProviderAccount, needsRebinding } = require('../../src/shared/subscriptionDisplay');
+const { aggregateLimits } = require('../../src/shared/limits/core');
 const accountIdentity = require('../../src/electron/renderer/accountIdentity');
 const {
   buildEdgeDockCells,
@@ -493,8 +628,10 @@ test('a startedAt-only session keeps its display age without becoming running', 
   }
   assert.equal(edgeDockPresentation.runningSessionSummary([home]).count, 0);
   assert.equal(edgeDockPresentation.nextRunningExpiryAt([home]), 0);
-  assert.match(readRendererFile('app.js'), /homeSessionAgo\(Date\.parse\(row\.lastUsedAt \|\| row\.startedAt \|\| ''\)\)/);
-  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /relativeAgo\(session\.lastUsedAt \|\| session\.startedAt\)/);
+  assert.match(readRendererFile('app.js'), /const ageAt = Date\.parse\(row\.lastUsedAt \|\| row\.startedAt \|\| ''\);/);
+  assert.match(readRendererFile('app.js'), /sessionAgeShort\(ageAt, now\)/);
+  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /relativeAgo\(ageSource, now\)/);
+  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /sessionRowsApi\.sessionAgeShort\(ageSource, now\)/);
 });
 
 test('running sessions are never truncated by the recent cap, and the count matches the rows', () => {
@@ -1042,8 +1179,8 @@ test('provider detail reserves natural account height without exceeding half the
   const source = dock.slice(dock.indexOf('function reserveAccountHeight('), dock.indexOf('function fitCardTotal('));
   const reserve = Function(`${source}; return reserveAccountHeight;`)();
   for (const [natural, cap, expected] of [[75.15, 570, '76px'], [1200, 570, '285px'], [75.15, 228, '76px']]) {
-    const accounts = { style: { flexShrink: '' }, getBoundingClientRect: () => ({ height: accounts.style.flexShrink === '0' ? natural : 48 }) };
-    const card = { querySelector: selector => selector.endsWith('accounts') ? accounts : {} };
+    const accounts = { style: { flexShrink: '' }, scrollHeight: natural };
+    const card = { querySelector: selector => selector.endsWith('accounts') ? accounts : selector.endsWith('sessions') ? {} : null };
     reserve(card, cap);
     assert.equal(accounts.style.minHeight, expected);
     assert.equal(accounts.style.flexShrink, '', 'keep the original shared scrolling/flex rule');
@@ -1053,54 +1190,9 @@ test('provider detail reserves natural account height without exceeding half the
   assert.equal(accounts.style.minHeight, undefined);
 });
 
-test('shared card repaint preserves both account and session scroll positions independently', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
-  let previous;
-  const commit = Function('deps', `const {contentLayer, overflowText, document, cardResetAnimator, CARD_SCROLL_SELECTOR} = deps; ${source}; return commitCard;`)({
-    contentLayer: { querySelector: () => previous, replaceChildren() {} },
-    overflowText: { refresh() {}, preserveReading() {} },
-    cardResetAnimator: { capture() {}, animate() {} },
-    CARD_SCROLL_SELECTOR: '.edge-dock-accounts, .edge-dock-session-list', document: {}
-  });
-  const make = (id, positions) => {
-    const lists = Object.values(positions);
-    lists.forEach(list => { list.closest = () => null; });
-    return { dataset: { cellId: id }, querySelectorAll: () => lists };
-  };
-  previous = make('codex', { '.edge-dock-accounts': { scrollTop: 25 }, '.edge-dock-session-list': { scrollTop: 150 } });
-  const positions = { '.edge-dock-accounts': { scrollTop: 0 }, '.edge-dock-session-list': { scrollTop: 0 } };
-  commit(make('codex', positions), 'codex');
-  assert.equal(positions['.edge-dock-accounts'].scrollTop, 25);
-  assert.equal(positions['.edge-dock-session-list'].scrollTop, 150);
-  commit(make('claude', positions), 'claude');
-  assert.equal(positions['.edge-dock-accounts'].scrollTop, 0);
-  assert.equal(positions['.edge-dock-session-list'].scrollTop, 0);
-});
 
-test('a repainted card restores the scroll container it actually uses', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
-  const commit = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('function renderBubble('));
-  assert.match(commit, /querySelectorAll\(CARD_SCROLL_SELECTOR\)/);
-  assert.match(commit, /list\.scrollTop = scrollTops\[index\] \|\| 0;/);
-  // Both containers are named, read from the declaration so a third cannot be added to
-  // the card without this failing.
-  const declaration = dock.match(/const CARD_SCROLL_SELECTOR = '([^']+)';/);
-  assert.ok(declaration, 'the scroll containers are declared once');
-  const selectors = declaration[1].split(',').map((part) => part.trim());
-  assert.deepEqual(selectors, ['.edge-dock-accounts', '.edge-dock-session-list']);
-  // And each really scrolls, which is why it has to be restored.
-  for (const selector of selectors) {
-    // Plain string search: these selectors carry a leading dot and a hyphen, and
-    // escaping them into a RegExp literal inside this file is what broke the first
-    // version of this assertion.
-    const start = css.indexOf(`\n${selector} {`);
-    assert.ok(start >= 0, `${selector} should be styled`);
-    const body = css.slice(start, css.indexOf('}', start));
-    assert.match(body, /overflow-y: auto;/, `${selector} should be the scrolling element`);
-  }
-});
+
+
 
 // The self-repaint scheduler replaced the card's fixed 30s interval, and its first
 // shape changed behaviour it had no business touching: the card fell back to 60s (a
@@ -1303,6 +1395,23 @@ test('trigger strip reaches the physical display edge past a side Dock', () => {
   assert.equal(trigger.x + trigger.width, 1440);
   assert.equal(trigger.y, rail.y);
   assert.equal(trigger.height, rail.height);
+});
+
+test('overshoot band extends the trigger past the edge onto a neighbouring display', () => {
+  const { triggerDepth, overshootDepth } = EDGE_DOCK_METRICS;
+  const leftRail = edgeDockRailBounds({ workArea, side: 'left', offset: 0.5, cellCount: 2 });
+  const leftTrigger = edgeDockTriggerBounds({ workArea, displayBounds, side: 'left', railBounds: leftRail });
+  const left = edgeDockOvershootBounds({ side: 'left', triggerBounds: leftTrigger });
+  assert.equal(left.x, -overshootDepth);
+  assert.equal(left.x + left.width, triggerDepth);
+  assert.equal(left.y, leftRail.y);
+  assert.equal(left.height, leftRail.height);
+
+  const rightRail = edgeDockRailBounds({ workArea, side: 'right', offset: 0.5, cellCount: 2 });
+  const rightTrigger = edgeDockTriggerBounds({ workArea, displayBounds, side: 'right', railBounds: rightRail });
+  const right = edgeDockOvershootBounds({ side: 'right', triggerBounds: rightTrigger });
+  assert.equal(right.x, 1440 - triggerDepth);
+  assert.equal(right.x + right.width, 1440 + overshootDepth);
 });
 
 test('cursor resolves to the cell under it, including the gap below a cell', () => {
@@ -1574,6 +1683,43 @@ function provider(id, overrides = {}) {
   };
 }
 
+test('edge dock keeps anonymous Muse accounts from every synced device', () => {
+  const museRow = (remainingPercent, updatedAt, overrides = {}) => provider('muse', {
+    accountKey: '',
+    updatedAt,
+    windows: [{ kind: 'session', label: 'Session', remainingPercent, resetsAt: '2026-09-17T12:00:00.000Z' }],
+    ...overrides
+  });
+  // Local raw row (41%) differs from its aggregate copy (40%) so the surviving
+  // subscription account proves the local copy won without being duplicated.
+  const devices = [
+    { deviceId: 'device-a', limits: { providers: [museRow(41, '2026-08-31T10:00:00.000Z')] } },
+    { deviceId: 'device-b', limits: { providers: [museRow(70, '2026-08-31T10:02:00.000Z')] } }
+  ];
+  const aggregate = aggregateLimits([
+    { deviceId: 'device-a', limits: { providers: [museRow(40, '2026-08-31T10:00:00.000Z')] } },
+    devices[1]
+  ], 0, Date.parse('2026-08-31T10:03:00.000Z'));
+  const stats = { devices, limits: aggregate };
+  const [cell] = buildEdgeDockCells(stats, {
+    items: [{ type: 'limit', provider: 'muse' }],
+    localDeviceId: 'device-a'
+  });
+
+  // The drawn card reads the raw aggregate: both devices display.
+  assert.equal(cell.accountCount, 2);
+  assert.deepEqual(cell.accounts.map((account) => account.record.sourceDeviceId), ['device-a', 'device-b']);
+  // The subscription universe dedupes local + aggregate per device: exactly
+  // A and B, local first, no local duplicate.
+  assert.deepEqual(cell.subscriptionAccounts.map((account) => account.sourceDeviceId), ['device-a', 'device-b']);
+  assert.equal(cell.subscriptionAccounts[0].windows[0].remainingPercent, 41);
+  assert.equal(devices[0].limits.providers[0].sourceDeviceId, undefined, 'stats are not mutated');
+
+  const anonymous = { provider: 'muse', binding: { accountKey: '', accountEmail: '', profileName: '' } };
+  assert.equal(matchProviderAccount(anonymous, cell.subscriptionAccounts), null);
+  assert.equal(needsRebinding(anonymous, cell.subscriptionAccounts), true);
+});
+
 test('automatic items follow the limits order and enabled set, capped at the default count', () => {
   const stats = {
     periods: { today: { totalTokens: 1200, costUsd: 2.5, clients: { codex: 200, claude: 1000 }, clientCosts: { claude: 2 } } },
@@ -1725,6 +1871,134 @@ test('the rail headline reports the pool that gates the account, not just the se
   assert.equal(cells6[0].windowKind, 'session');
 });
 
+test('a money-only account prints its balance on the rail without inventing a percentage', () => {
+  // A Sub2API or custom third-party account reports a balance and no quota total,
+  // so its credits window ships showMeter: false and the compact selection finds
+  // no pool. That left the rail cell an error printing `--` while the card, the
+  // tray and the Limits page all showed the balance.
+  //
+  // The money is the answer, so the cell prints it. The percentage is not: the
+  // meters exclude this window precisely because there is no denominator, which
+  // is what Claude's own collector says where it emits the window. Inferring one
+  // here would give the rail a figure no other surface agrees with, so the
+  // headline carries the window and no remaining.
+  const sub2api = provider('thirdparty', {
+    planLabel: 'Account',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 12.5, showMeter: false }],
+    balance: { amount: 12.5, currency: 'USD', monthSpend: 2.5 }
+  });
+  const [cell] = buildEdgeDockCells({ limits: { providers: [sub2api] } }, { limitProviders: 'thirdparty' });
+  assert.equal(cell.status, 'ok');
+  assert.equal(cell.windowKind, 'billing');
+  assert.deepEqual(cell.credits, { amount: 12.5, currency: 'USD' });
+  assert.equal(cell.remainingPercent, null);
+  assert.equal(cell.severityPercent, null);
+
+  // Claude's prepaid credits are the same shape and the case that matters most:
+  // an independently expiring tranche must not read as a percentage that only
+  // this one surface derived.
+  const claude = provider('claude', {
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 30, currency: 'CREDITS', showMeter: false }],
+    balance: { amount: 30, currency: 'CREDITS' }
+  });
+  const [credits] = buildEdgeDockCells({ limits: { providers: [claude] } }, { limitProviders: 'claude' });
+  assert.equal(credits.status, 'ok');
+  assert.deepEqual(credits.credits, { amount: 30, currency: 'CREDITS' });
+  assert.equal(credits.remainingPercent, null);
+
+  // A metered credits window keeps the reading it already had: OpenRouter derives
+  // a real percentage from an explicit total, and that path is untouched.
+  const metered = provider('openrouter', {
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 12.5, limit: 25, usedPercent: 50, showMeter: true }],
+    balance: { amount: 12.5, currency: 'USD' }
+  });
+  const [pct] = buildEdgeDockCells({ limits: { providers: [metered] } }, { limitProviders: 'openrouter' });
+  assert.equal(pct.remainingPercent, 50);
+  assert.deepEqual(pct.credits, { amount: 12.5, currency: 'USD' });
+
+  // Unlimited is the other money answer, and it has no amount to print.
+  const unlimited = provider('thirdparty', {
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', detail: 'Unlimited', showMeter: false }],
+    balance: { amount: null, currency: 'USD' }
+  });
+  const [blank] = buildEdgeDockCells({ limits: { providers: [unlimited] } }, { limitProviders: 'thirdparty' });
+  assert.equal(blank.credits, null);
+  assert.equal(blank.remainingPercent, null);
+
+  // A real quota pool always wins, in one account or across two: a money-only
+  // row cannot take the headline from a metered one, because it has no figure to
+  // lose the race on.
+  const mixed = provider('thirdparty', {
+    windows: [
+      { kind: 'billing', metric: 'credits', label: 'Balance', remaining: 12.5, showMeter: false },
+      { kind: 'weekly', label: 'Weekly', remainingPercent: 40 }
+    ],
+    balance: { amount: 12.5, currency: 'USD' }
+  });
+  const [quota] = buildEdgeDockCells({ limits: { providers: [mixed] } }, { limitProviders: 'thirdparty' });
+  assert.equal(quota.windowKind, 'weekly');
+  assert.equal(quota.remainingPercent, 40);
+  assert.equal(quota.credits, null);
+
+  const twoAccounts = provider('thirdparty', {
+    accountKey: 'sha256:money',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 12.5, showMeter: false }],
+    balance: { amount: 12.5, currency: 'USD' }
+  });
+  const [paired] = buildEdgeDockCells(
+    { limits: { providers: [twoAccounts, provider('thirdparty', { accountKey: 'sha256:quota', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 65 }] })] } },
+    { limitProviders: 'thirdparty' }
+  );
+  assert.equal(paired.windowKind, 'weekly');
+  assert.equal(paired.remainingPercent, 65);
+
+  // An account that failed to answer keeps its error cell; the fallback reads the
+  // collector's status, not just the presence of a window.
+  const failed = provider('thirdparty', {
+    status: 'unauthorized',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 12.5, showMeter: false }],
+    balance: { amount: 12.5, currency: 'USD' }
+  });
+  const [error] = buildEdgeDockCells({ limits: { providers: [failed] } }, { limitProviders: 'thirdparty' });
+  assert.equal(error.status, 'error');
+  assert.equal(error.credits, null);
+  assert.equal(error.remainingPercent, null);
+});
+
+test('two balance-only accounts leave the one closest to empty on the rail', () => {
+  // One cell per provider, so a money-only pair still needs a single headline.
+  // The app's account rule is "the lowest"; for a balance the lowest reading is
+  // the least money left, so the account closest to empty wins and the order the
+  // collector returned them in does not decide it.
+  const money = (name, accountKey, amount, currency = 'USD') => provider('thirdparty', {
+    accountKey,
+    accountName: name,
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: amount, currency, showMeter: false }],
+    balance: { amount, currency }
+  });
+  const build = (records) => buildEdgeDockCells({ limits: { providers: records } }, { limitProviders: 'thirdparty' })[0];
+  assert.equal(build([money('rich', 'sha256:r', 21.53), money('poor', 'sha256:p', 0.18)]).credits.amount, 0.18);
+  assert.equal(build([money('poor', 'sha256:p', 0.18), money('rich', 'sha256:r', 21.53)]).credits.amount, 0.18);
+
+  // Balances in different units share no scale, and no exchange rate reaches this
+  // projection, so those keep the collector's order rather than comparing figures
+  // that mean different things.
+  assert.equal(build([
+    money('usd', 'sha256:u', 5),
+    money('points', 'sha256:c', 900, 'CREDITS')
+  ]).credits.amount, 5);
+
+  // Money still never outranks a metered pool.
+  const quota = provider('thirdparty', {
+    accountKey: 'sha256:q',
+    windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 80 }],
+    balance: { amount: 999, currency: 'USD' }
+  });
+  const [mixed] = buildEdgeDockCells({ limits: { providers: [money('poor', 'sha256:p', 0.18), quota] } }, { limitProviders: 'thirdparty' });
+  assert.equal(mixed.windowKind, 'weekly');
+  assert.equal(mixed.credits, null);
+});
+
 test('a pinned rail window ignores automatic exhaustion and keeps its identity across refreshes', () => {
   const session = { kind: 'session', label: 'Session', remainingPercent: 85 };
   const weekly = { kind: 'weekly', label: 'Weekly', remainingPercent: 0 };
@@ -1740,6 +2014,47 @@ test('a pinned rail window ignores automatic exhaustion and keeps its identity a
   assert.equal(build([scoped, weekly, { ...session, remainingPercent: 72 }]).remainingPercent, 72);
   assert.equal(build([scoped, weekly]).remainingPercent, null);
   assert.equal(build([scoped, weekly]).status, 'error');
+});
+
+test('an Antigravity group pin uses only that group across visible accounts', () => {
+  const geminiSession = { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 85 };
+  const geminiWeekly = { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 55 };
+  const claudeSession = { kind: 'session', label: 'Claude/GPT 5-hour', remainingPercent: 0 };
+  const main = provider('antigravity', { accountKey: 'main', windows: [geminiSession, geminiWeekly, claudeSession] });
+  const other = provider('antigravity', { accountKey: 'other', windows: [
+    { ...geminiSession, remainingPercent: 70 },
+    { ...geminiWeekly, remainingPercent: 60 }
+  ] });
+  const unrelated = provider('antigravity', { accountKey: 'unrelated', windows: [claudeSession] });
+  const stats = { limits: { providers: [main, other, unrelated] } };
+  const build = (options) => buildEdgeDockCells(stats, { items: normalizeEdgeDockItems([
+    { type: 'limit', provider: 'antigravity', ...options }
+  ]) })[0];
+  const windowKey = JSON.stringify(['group', 'Gemini']);
+
+  assert.equal(build({}).remainingPercent, 0);
+  assert.equal(build({ windowKey }).remainingPercent, 70);
+  const pinned = build({ windowKey, hiddenAccounts: ['other'] });
+  assert.equal(pinned.remainingPercent, 85);
+  assert.equal(pinned.severityPercent, 55);
+  assert.equal(pinned.windowKind, 'session');
+  assert.deepEqual(pinned.accounts[0].record, main);
+  assert.equal(build({ windowKey: limitWindowKey(geminiWeekly) }).remainingPercent, 55);
+
+  main.windows = [geminiSession, { ...geminiWeekly, remainingPercent: 5 }, claudeSession];
+  const lowWeekly = build({ windowKey });
+  assert.equal(lowWeekly.remainingPercent, 70);
+  assert.equal(lowWeekly.severityPercent, 5);
+
+  main.windows = [geminiSession, { ...geminiWeekly, remainingPercent: 0 }, claudeSession];
+  const exhausted = build({ windowKey });
+  assert.equal(exhausted.remainingPercent, 0);
+  assert.equal(exhausted.windowKind, 'weekly');
+
+  main.windows = [claudeSession];
+  other.stale = true;
+  assert.equal(build({ windowKey }).remainingPercent, null);
+  assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'claude', windowKey }])[0].windowKey, '');
 });
 
 test('backend identity separates same-label windows and survives label changes', () => {
@@ -1872,7 +2187,8 @@ test('period cards expose an accessible tools and models switch', () => {
   assert.match(bubble, /stagingLayer\.replaceChildren\(card\);\s+fitCardTotal\(card\);\s+clampBreakdownList\(card\);/);
 });
 
-test('provider cards list the newest sessions of their own clients this month', () => {
+test('provider cards list the newest sessions of their own clients this month', (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-09-17T12:00:00Z'));
   const session = (client, id, lastUsedAt, extra = {}) => ({ client, sessionId: id, lastUsedAt, totalTokens: 10, models: { 'gpt-5': 10 }, ...extra });
   const stats = {
     periods: {
@@ -2412,16 +2728,30 @@ test('a dragged usage item keeps its place in the saved order', () => {
 });
 
 test('derived periods read History totals and stay unknown until they arrive', () => {
-  const items = [{ type: 'stat', metric: 'last7' }, { type: 'stat', metric: 'allTime' }];
+  const { DERIVED_PERIODS, USAGE_PERIODS } = require('../../src/electron/renderer/edgeDock/items');
+  const { PERIOD_TAB_OPTIONS } = require('../../src/electron/renderer/fixedPeriodRanges');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.deepEqual([...USAGE_PERIODS].sort(), [...PERIOD_TAB_OPTIONS].sort());
+  assert.deepEqual(DERIVED_PERIODS, ['yesterday', 'week', 'last7', 'last30']);
+  for (const [locale, messages] of Object.entries(MESSAGES)) {
+    assert.ok(messages['edgeDock.period.yesterday']?.trim(), `${locale} missing edgeDock.period.yesterday`);
+    assert.ok(messages['edgeDock.periodShort.yesterday']?.trim(), `${locale} missing edgeDock.periodShort.yesterday`);
+  }
+  const items = [{ type: 'stat', metric: 'yesterday' }, { type: 'stat', metric: 'last7' }, { type: 'stat', metric: 'allTime' }];
   const stats = { periods: { allTime: { totalTokens: 5, costUsd: 1, clients: { codex: 5 } } } };
-  const [pending, total] = buildEdgeDockCells(stats, { items });
+  const [pendingYesterday, pending, total] = buildEdgeDockCells(stats, { items });
+  assert.equal(pendingYesterday.available, false);
   assert.equal(pending.available, false);
   assert.equal(pending.totalTokens, null);
   assert.equal(total.available, true);
-  const [ready] = buildEdgeDockCells(stats, {
+  const [readyYesterday, ready] = buildEdgeDockCells(stats, {
     items,
-    derivedPeriods: { last7: { totalTokens: 70, costUsd: 7, clients: { claude: 70 }, clientCosts: { claude: 7 } } }
+    derivedPeriods: {
+      yesterday: { totalTokens: 25, costUsd: 2.5, clients: { codex: 25 }, clientCosts: { codex: 2.5 } },
+      last7: { totalTokens: 70, costUsd: 7, clients: { claude: 70 }, clientCosts: { claude: 7 } }
+    }
   });
+  assert.equal(readyYesterday.totalTokens, 25);
   assert.equal(ready.totalTokens, 70);
   assert.deepEqual(ready.clients.map((client) => client.client), ['claude']);
 });
@@ -2571,37 +2901,12 @@ test('the running arc clears the mark and stays inside the quota ring', () => {
   assert.doesNotMatch(spinner, /edge-dock-ring-fill/);
 });
 
-// Stats pushes rebuild the rail. The rotation must retain its phase across those
-// swaps, including frequent pushes while an agent is working.
-test('the running arc resumes its phase rather than restarting on every repaint', () => {
-  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
+// Retained CSS animations keep their own clock across stats and hover pushes.
+test('activity rings do not retime retained CSS animations on repaint', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const period = Number(css.match(/animation: edge-dock-running-spin (\d+)ms/)[1]);
-  assert.equal(Number(dock.match(/const RUNNING_SPIN_MS = (\d+);/)[1]), period, 'the phase anchor must use the animation period');
-  assert.match(dock, /spinner\.style\.animationDelay = `-\$\{Date\.now\(\) % RUNNING_SPIN_MS\}ms`;/);
   const ring = dock.slice(dock.indexOf('function ringNode('), dock.indexOf('function providerCellNode('));
-  assert.match(ring, /spinner\.style\.animationDelay/);
+  assert.doesNotMatch(ring, /animationDelay/);
   assert.match(ring, /spinner\.setAttribute\('aria-hidden', 'true'\)/);
-});
-
-test('waiting ring keeps its phase across renewals and resets after waiting clears', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const body = dock.slice(dock.indexOf('function waitingRingStart('), dock.indexOf('function ringNode('));
-  const starts = new Map();
-  let clock = 100;
-  const start = Function('waitingRingStarts', 'performance', `return (${body})`)(
-    starts, { now: () => clock }
-  );
-  assert.equal(start('claude', true), 100);
-  clock = 1500;
-  assert.equal(start('claude', true), 100, 'a heartbeat must not replay the entry');
-  assert.equal(start('codex', true), 1500, 'providers enter waiting independently');
-  clock = 5000;
-  assert.equal(start('claude', true), 100, 'a long wait keeps the original phase anchor');
-  assert.equal(start('claude', false), null);
-  assert.equal(starts.has('claude'), false);
-  assert.equal(start('claude', true), 5000, 'a later wait gets its own entry');
-  assert.equal(start('codex', true), 1500, 'another provider remains undisturbed');
 });
 
 // The handle's exit is a move now rather than a blink. The window's fade is the main
@@ -2631,7 +2936,7 @@ test('live rate card renders device model rows with vendor marks and retains eve
   assert.deepEqual(cell.rateDevices, devices);
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const body = dock.slice(dock.indexOf('function appendLiveRateDetails('), dock.indexOf('function statCard('));
-  const node = (tag, className, text) => ({ tag, className, text, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
+  const node = (tag, className, text) => ({ tag, className, text, dataset: {}, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
   const createNode = (...args) => { const result = node(...args); result.classList.owner = result; return result; };
   const render = Function('window', 'el', 'formatRate', 'markNode', 'modelVendorFor', `return (${body})`)(
     { TokenMonitorTokenRate: require('../../src/electron/renderer/tokenRatePresentation') }, createNode, String,
@@ -2771,25 +3076,7 @@ test('Notch detail can retain aggregate failures without changing rail visibilit
   assert.ok(top.subscriptionAccounts.some((a) => a.accountKey === 'local-only'), 'identity-only records still cannot become display rows');
 });
 
-test('provider card repaint preserves both account and session scroll and ignores nested families', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const start = dock.indexOf('function commitCard(');
-  const body = dock.slice(start, dock.indexOf('\n}', start) + 2);
-  const list = (scrollTop, nested = false) => ({ scrollTop,
-    closest: () => nested ? {} : null });
-  const previous = { dataset: { cellId: 'codex' },
-    querySelectorAll: () => [list(17), list(140), list(4, true)] };
-  const accounts = list(0), sessions = list(0), nested = list(0, true);
-  const next = { dataset: { cellId: 'codex' }, querySelectorAll: () => [accounts, sessions, nested] };
-  const commit = Function('contentLayer', 'overflowText', 'document', 'cardResetAnimator', 'CARD_SCROLL_SELECTOR',
-    `${body}\nreturn commitCard;`)(
-    { querySelector: () => previous, replaceChildren() {} },
-    { refresh() {}, preserveReading() {} }, {}, { capture() {}, animate() {} }, '.scroll');
-  commit(next, 'codex');
-  assert.deepEqual([accounts.scrollTop, sessions.scrollTop, nested.scrollTop], [17, 140, 0]);
-  commit(next, 'claude');
-  assert.deepEqual([accounts.scrollTop, sessions.scrollTop], [0, 0], 'another card starts at the top');
-});
+
 
 test('recent cards project only selected display rows while aliases and cross-client children precede caps', (t) => {
   const now = Date.parse('2026-10-11T12:00:00Z');
@@ -2940,4 +3227,553 @@ test('expired idle leases restore transcript running and waiting before Home and
     const [provider] = buildEdgeDockCells(stats, { items: [{ type: 'limit', provider: 'codex' }] });
     assert.deepEqual(provider.sessions.map(row => row.sessionId), ['old', 'new']);
   }
+});
+
+test('full plugin cards expose header actions beside identity while compact rail mounts stay minimal', () => {
+  const source = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const { Element } = require('../helpers/notchPanel');
+  const document = {};
+  const el = (tag, className, value) => {
+    const node = new Element(tag, document); node.className = className || '';
+    if (value !== undefined) node.textContent = value;
+    return node;
+  };
+  const mounts = [];
+  const pluginHost = {
+    state: () => ({ title: 'Routes', pluginName: 'Author' }),
+    mount(...args) { mounts.push(args); }
+  };
+  const cardSource = source.slice(source.indexOf('function pluginCard('), source.indexOf('const codexAccountControl =')).trim();
+  const card = Function('el', 'pluginHost', `return (${cardSource})`)(el, pluginHost)({ ref: 'demo/routes' });
+  const header = card.querySelector('.edge-dock-card-head');
+  const slot = mounts[0][3].headerActions;
+  assert.equal(slot.parentNode, header);
+  assert.equal(header.querySelector('.edge-dock-stat-caption').textContent, 'Routes');
+  assert.equal(header.querySelector('.edge-dock-plugin-owner').textContent, 'Author');
+  assert.equal(mounts[0][0], card.querySelector('.edge-dock-plugin-card'));
+  assert.equal(mounts[0][3].variant, 'full');
+  const railSource = source.slice(source.indexOf('function pluginCellNode('), source.indexOf('function pluginCard(')).trim();
+  Function('el', 'pluginHost', 'pluginCellLabel', `return (${railSource})`)(el, pluginHost, () => 'Routes')({ ref: 'demo/routes' });
+  assert.deepEqual(mounts[1][3], { variant: 'compact' });
+});
+
+test('free drops retain the grab point on either axis and snap only near an edge', () => {
+  const area = { x: -1200, y: 40, width: 1200, height: 860 };
+  const drop = (x) => edgeDockPlacementForDrop({ workArea: area, pointer: { x, y: 400 }, grabOffsetX: 20, grabOffsetY: 30, cellCount: 3 });
+  const free = drop(-600);
+  const bounds = edgeDockRailBounds({ workArea: area, ...free, cellCount: 3 });
+  assert.equal(bounds.x, -620);
+  assert.equal(bounds.y, 370);
+  assert.equal(drop(-1180).floatingX, null);
+  assert.equal(drop(-20).floatingX, null);
+  const resized = edgeDockRailBounds({ workArea: { x: 100, y: 0, width: 700, height: 500 }, ...free, cellCount: 3 });
+  assert.ok(resized.x >= 108 && resized.x + resized.width <= 792);
+  assert.ok(resized.y >= 8 && resized.y + resized.height <= 492);
+});
+
+test('floating placement rejects malformed persisted coordinates and closes its complete outline', () => {
+  const { normalizeEdgeDockFloatingX } = require('../../src/electron/edgeDock/geometry');
+  for (const input of [undefined, null, '', '0.5', NaN, Infinity, {}, false]) assert.equal(normalizeEdgeDockFloatingX(input), null);
+  assert.equal(normalizeEdgeDockFloatingX(0), 0);
+  assert.equal(normalizeEdgeDockFloatingX(2), 1);
+  const options = { width: 64, height: 300, floating: true, shoulder: 28, radius: 20 };
+  const commands = railCommands(options);
+  assert.deepEqual(commands, railCommands({ ...options, open: true }));
+  assert.deepEqual(commands.at(-1), ['Z']);
+  assert.deepEqual(commands[0], ['M', 64, 60]);
+  const points = toPolygons(commands)[0];
+  assert.equal(Math.min(...points.map(point => point[1])), 28);
+  assert.equal(Math.max(...points.map(point => point[1])), 272);
+});
+
+for (const platform of ['win32', 'darwin']) {
+  test(`${platform} rail schedules drag frames only on Windows and stops after release or native completion`, () => {
+    const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+    const source = dock.slice(dock.indexOf('let gesture = null;'), dock.indexOf('function indexFromTarget('));
+    const handlers = new Map();
+    const rail = { addEventListener: (name, fn) => handlers.set(name, fn), setPointerCapture() {}, classList: { add() {}, remove() {} } };
+    const frames = [], starts = [], callbacks = [];
+    let acknowledge;
+    Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', 'requestAnimationFrame', `${source}; bindRailGestures(railNode);`)(
+      {
+        dragStart: (...args) => starts.push(args), dragFrame: id => frames.push(id), dragEnd() {},
+        dragCaptureLost() {}, onDragEnded: fn => { acknowledge = fn; }
+      }, rail, () => 0, 5, { payload: { platform } }, fn => callbacks.push(fn));
+    const event = { button: 0, buttons: 1, pointerId: 1, screenX: 10, screenY: 20, clientX: 25, clientY: 40 };
+    const start = () => {
+      handlers.get('pointerdown')(event);
+      assert.equal(callbacks.length, 0, 'a click does not start animation frames');
+      handlers.get('pointermove')({ ...event, screenX: 100 });
+    };
+    const paint = () => callbacks.shift()?.();
+    start();
+    paint();
+    assert.deepEqual(frames, platform === 'win32' ? [starts[0][2]] : []);
+    handlers.get('lostpointercapture')(event);
+    paint();
+    assert.equal(frames.length, platform === 'win32' ? 2 : 0, 'capture loss keeps frames running until main confirms release');
+    acknowledge({ gestureId: starts[0][2] });
+    paint();
+    assert.equal(callbacks.length, 0, 'native completion stops the loop');
+    start();
+    handlers.get('pointerup')({ ...event, type: 'pointerup' });
+    paint();
+    assert.equal(callbacks.length, 0, 'renderer release stops the loop');
+    assert.equal(frames.length, platform === 'win32' ? 2 : 0, 'no stale frame crosses into another gesture');
+  });
+}
+
+for (const platform of ['win32', 'darwin']) {
+  test(`${platform} card transitions request renderer frames only on Windows`, () => {
+    const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+    const source = dock.slice(dock.indexOf('const cardFrames ='), dock.indexOf('let gesture = null;'));
+    const frames = [], callbacks = [];
+    let motion;
+    Function('bridge', 'state', 'window', `${source};`)(
+      { cardFrame: id => frames.push(id), onCardMotion: fn => { motion = fn; } },
+      { payload: { platform } },
+      { TokenMonitorCardMotion: { createCardFrameLoop: options => cardMotionApi.createCardFrameLoop({ ...options, requestFrame: fn => callbacks.push(fn) }) } }
+    );
+    motion({ motionId: 42, active: true });
+    assert.equal(callbacks.length, platform === 'win32' ? 1 : 0, 'only Windows starts a paint loop');
+    callbacks.shift()?.();
+    assert.deepEqual(frames, platform === 'win32' ? [42] : []);
+    motion({ motionId: 42, active: false });
+    callbacks.shift()?.();
+    assert.deepEqual(frames, platform === 'win32' ? [42] : []);
+    assert.equal(callbacks.length, 0, 'the native completion frame stops the loop');
+
+    motion({ motionId: 42, active: true });
+    motion({ motionId: 42, active: false });
+    motion({ motionId: 43, active: true });
+    assert.equal(callbacks.length, platform === 'win32' ? 1 : 0, 'retargeting keeps the pending paint loop');
+    callbacks.shift()?.();
+    assert.deepEqual(frames, platform === 'win32' ? [42, 43] : []);
+    assert.equal(callbacks.length, platform === 'win32' ? 1 : 0, 'the pending callback uses the new motion');
+    motion({ motionId: 43, active: false });
+    callbacks.shift()?.();
+    assert.equal(callbacks.length, 0, 'the retargeted native completion frame stops the loop');
+  });
+}
+
+for (const eventType of ['lostpointercapture', 'pointercancel']) {
+  test(`${eventType} while moving the rail does not end the held native drag`, () => {
+    const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+    const source = dock.slice(dock.indexOf('let gesture = null;'), dock.indexOf('function indexFromTarget('));
+    const handlers = new Map();
+    const rail = { addEventListener: (name, fn) => handlers.set(name, fn), setPointerCapture() {}, classList: { add() {}, remove() {} } };
+    const starts = [], ends = [], captureLosses = [];
+    let acknowledge;
+    const bind = Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', `${source}; return bindRailGestures;`)(
+      { dragStart: (...args) => starts.push(args), dragEnd: () => ends.push(true), dragCaptureLost: id => captureLosses.push(id), onDragEnded: fn => { acknowledge = fn; } }, rail, () => 0, 5, { payload: { platform: 'darwin' } });
+    bind(rail);
+    const event = { button: 0, pointerId: 1, screenX: 10, screenY: 20, clientX: 25, clientY: 40 };
+    handlers.get('pointerdown')(event);
+    handlers.get(eventType)({ ...event, type: eventType });
+    handlers.get('pointermove')({ ...event, screenX: 100 });
+    assert.equal(starts.length, 0, 'an interrupted click cannot leave a pending drag');
+    handlers.get('pointerdown')(event);
+    handlers.get('pointermove')({ ...event, screenX: 100 });
+    assert.deepEqual(starts[0].slice(0, 2), [40, 25]);
+    handlers.get(eventType)({ ...event, type: eventType });
+    assert.equal(ends.length, 0, 'capture loss is not a release');
+    assert.deepEqual(captureLosses, [starts[0][2]], 'main receives the matching lost-capture gesture');
+    handlers.get('pointerdown')({ ...event, clientX: 8, clientY: 12 });
+    handlers.get('pointermove')({ ...event, buttons: 1, screenX: 200 });
+    assert.equal(starts.length, 1, 'a new press before native completion cannot replace the active drag');
+    handlers.get('pointerdown')({ ...event, pointerId: 2 });
+    handlers.get('pointermove')({ ...event, pointerId: 2, buttons: 1, screenX: 200 });
+    assert.equal(starts.length, 1, 'another pointer cannot replace the active drag either');
+    handlers.get(eventType)({ ...event, pointerId: 2, type: eventType });
+    assert.equal(captureLosses.length, 1, 'another pointer cannot report capture loss for this drag');
+    acknowledge({ gestureId: starts[0][2] + 1 });
+    handlers.get('pointerup')({ ...event, type: 'pointerup' });
+    assert.equal(ends.length, 1, 'a stale acknowledgement cannot clear this drag');
+    handlers.get('pointerdown')(event);
+    handlers.get('pointermove')({ ...event, screenX: 100 });
+    acknowledge({ gestureId: starts[1][2] });
+    handlers.get('pointerup')({ ...event, type: 'pointerup' });
+    assert.equal(ends.length, 1, 'native completion clears the renderer gesture');
+    handlers.get('pointerdown')(event);
+    handlers.get('pointermove')({ ...event, screenX: 100, buttons: 1 });
+    handlers.get(eventType)({ ...event, type: eventType });
+    handlers.get('pointermove')({ ...event, pointerId: 2, buttons: 0 });
+    assert.equal(ends.length, 1, 'another pointer cannot finish this drag');
+    handlers.get('pointermove')({ ...event, buttons: 0 });
+    assert.equal(ends.length, 2, 'an unpressed move finishes even without native button-state support');
+  });
+}
+
+test('macOS rail forwards pointer reports using the existing bridge without affecting Windows', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const start = dock.indexOf('// On macOS the handle');
+  const source = dock.slice(start, dock.indexOf('// The notch window', start));
+  for (const platform of ['darwin', 'win32']) {
+    const handlers = new Map();
+    const reports = [];
+    const document = { addEventListener: (name, fn) => handlers.set(name, fn), documentElement: { addEventListener: (name, fn) => handlers.set(name, fn) } };
+    Function('surface', 'state', 'document', 'bridge', source)('rail', { payload: { platform } }, document, { pointer: () => reports.push(true) });
+    handlers.get('mousemove')?.();
+    handlers.get('mouseleave')?.();
+    assert.equal(reports.length, platform === 'darwin' ? 2 : 0);
+  }
+});
+
+
+test('bubble silhouette moves content and clips it in the same local coordinates', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function updateShape('), dock.indexOf('// ---- Peek'));
+  const style = {}, nodes = [];
+  const shapeLayer = { dataset: {}, setAttribute() {}, replaceChildren() {}, append() {} };
+  const document = { createElementNS(_namespace, name) {
+    const node = { name, attributes: {}, setAttribute(key, value) { this.attributes[key] = value; }, append() {} };
+    nodes.push(node);
+    return node;
+  } };
+  const update = Function('surface', 'contentLayer', 'shapeLayer', 'document', 'SVG_NS', `${source}; return updateShape;`)(
+    'bubble', { style }, shapeLayer, document, 'svg');
+  update({ zoom: 1.25, shape: { key: 'frame-a', width: 365, height: 900, d: 'M 0 100 Z', contentBounds: { y: 100, height: 250 } } });
+  assert.equal(style.transform, 'translateY(80px)');
+  assert.equal(style.height, '');
+  assert.equal(style.clipPath, 'url(#edge-dock-card-clip)');
+  assert.equal(nodes.find(node => node.name === 'clipPath').attributes.clipPathUnits, 'userSpaceOnUse');
+  assert.equal(nodes.find(node => node.name === 'path').attributes.transform, 'translate(0 -80) scale(0.8)');
+  assert.equal(nodes.find(node => node.name === 'path').attributes.d, 'M 0 100 Z');
+  nodes.length = 0;
+  update({ zoom: 1.25, shape: { key: 'frame-b', width: 365, height: 900, d: 'M 0 150 Z', contentBounds: { y: 150, height: 300 } } });
+  assert.equal(style.transform, 'translateY(120px)', 'the complete reading follows the painted frame');
+  assert.equal(style.height, '');
+  assert.equal(nodes.find(node => node.name === 'path').attributes.d, 'M 0 150 Z');
+});
+
+test('shape-only frames preserve the reading destination until its full payload arrives', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const start = dock.indexOf('bridge.onShapeFrame?.(');
+  const source = dock.slice(start, dock.indexOf('// A repaint that no push triggers', start));
+  const first = { y: 120, height: 280 }, next = { y: 250, height: 164 };
+  const state = { payload: { cell: { id: 'claude' }, shape: { contentTarget: first } } };
+  let receive, painted;
+  Function('bridge', 'surface', 'state', 'root', 'updateShape', source)(
+    { onShapeFrame: callback => { receive = callback; } }, 'bubble', state, { dataset: {} }, payload => { painted = payload; });
+  receive({ side: 'left', shape: { key: 'moving', contentBounds: { y: 155, height: 249 }, contentTarget: next } });
+  assert.equal(painted.shape.key, 'moving');
+  assert.equal(state.payload.shape.contentTarget, first, 'an intervening self-repaint must keep the old reading at its own destination');
+  state.payload = { cell: { id: 'codex' }, shape: { contentTarget: next } };
+  receive({ side: 'left', shape: { key: 'later', contentBounds: { y: 187, height: 221 }, contentTarget: first } });
+  assert.equal(state.payload.shape.contentTarget, next);
+});
+
+test('whole-card transitions retain repaint progress and clean up interrupted outgoing content', async () => {
+  const { createCardSwitch } = require('../../src/electron/renderer/cardSwitch');
+  let reduced = false;
+  const document = { visibilityState: 'visible' };
+  const ghosts = new Set();
+  function node(opacity = '1', scroll = 0, top = 0, left = 0, marginLeft = 0) {
+    const list = { scrollTop: scroll };
+    const value = { style: {}, opacity, offsetLeft: left, offsetTop: top, attributes: {}, animations: [],
+      querySelectorAll: selector => selector === '.scroll' ? [list] : [],
+      cloneNode: () => node(opacity, 0, top, left, marginLeft),
+      getBoundingClientRect() {
+        return { top, bottom: top + 120, left: this.style.position === 'absolute'
+          ? parseFloat(this.style.left) + parseFloat(this.style.margin ?? marginLeft) : left };
+      },
+      setAttribute(name, text) { this.attributes[name] = text; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      remove() { ghosts.delete(this); this.removed = true; },
+      animate(frames, timing) {
+        let resolve, reject;
+        const finished = new Promise((yes, no) => { resolve = yes; reject = no; });
+        // Browsers create the finished promise lazily; observe this eager fake.
+        finished.catch(() => {});
+        const animation = { frames, timing, currentTime: 0, finished,
+          cancel() { this.cancelled = true; reject(new Error('cancelled')); },
+          finish() { resolve(); } };
+        this.animations.push(animation);
+        return animation;
+      }
+    };
+    return value;
+  }
+  const shared = createCardSwitch({ contentLayer: { append: ghost => ghosts.add(ghost) }, scrollSelector: '.scroll',
+    reducedMotion: () => reduced, isHidden: () => document.visibilityState === 'hidden', readOpacity: card => card.opacity });
+  const api = { captureCardSwitch: shared.capture, animateCardSwitch: shared.play, clearCardSwitch: shared.cancel };
+  // The left sidebar's offsetLeft already includes its CSS margin-left.
+  const leftCard = node('1', 0, 0, 12, 12);
+  const leftMotion = api.captureCardSwitch(leftCard, false);
+  api.animateCardSwitch(node('1', 0, 0, 12, 12), leftMotion);
+  assert.equal(leftMotion.ghost.getBoundingClientRect().left, leftCard.getBoundingClientRect().left,
+    'an outgoing left-sidebar card must retain its screen position without counting margin twice');
+  api.clearCardSwitch();
+  const first = node('1', 37), next = node();
+  const motion = api.captureCardSwitch(first, false);
+  api.animateCardSwitch(next, motion);
+  assert.equal(ghosts.size, 1);
+  assert.equal(motion.ghost.inert, true);
+  assert.equal(motion.ghost.attributes['aria-hidden'], 'true');
+  assert.equal(motion.ghost.style.pointerEvents, 'none');
+  assert.equal(motion.ghost.querySelectorAll('.scroll')[0].scrollTop, 37);
+  assert.deepEqual(next.animations[0].frames, [{ opacity: 0 }, { opacity: 1 }]);
+  assert.equal(next.animations[0].timing.duration, 160);
+  assert.equal(next.animations[0].timing.delay, undefined, 'both readings start together');
+  const originalIncoming = motion.incoming, outgoing = motion.outgoing;
+  originalIncoming.currentTime = 80;
+  const repaint = api.captureCardSwitch(next, true);
+  api.animateCardSwitch(node(), repaint);
+  assert.equal(repaint, motion);
+  assert.equal(repaint.incoming.currentTime, 80, 'a live repaint does not restart or snap the fade');
+  assert.equal(repaint.outgoing, outgoing, 'the outgoing content keeps its original deadline');
+  assert.equal(originalIncoming.cancelled, true);
+  outgoing.finish();
+  await Promise.resolve();
+  const rapid = api.captureCardSwitch(node('0.4'), false);
+  api.animateCardSwitch(node(), rapid);
+  await Promise.resolve();
+  assert.equal(ghosts.size, 1, 'an older completion cannot remove the latest transition');
+  assert.equal(rapid.ghost.removed, undefined);
+  assert.equal(rapid.outgoing.frames[0].opacity, '0.4', 'a rapid switch starts from the painted opacity');
+  rapid.outgoing.finish();
+  await Promise.resolve();
+  assert.equal(ghosts.size, 0);
+  assert.equal(rapid.incoming.cancelled, true, 'finishing releases the animation effect');
+  // Native opacity is zero between hovers, but the page stays visible.
+  // Reopening must discard the previous card instead of crossfading it back in.
+  assert.equal(document.visibilityState, 'visible');
+  assert.equal(api.captureCardSwitch(first, false, true), null, 'reopening never fades in the previous card');
+  const pendingReopen = api.captureCardSwitch(first, false);
+  api.animateCardSwitch(next, pendingReopen);
+  assert.equal(api.captureCardSwitch(next, false, true), null, 'a new opening has no outgoing card');
+  assert.equal(ghosts.size, 0);
+  assert.equal(pendingReopen.incoming.cancelled, true);
+  reduced = true;
+  assert.equal(api.captureCardSwitch(first, false), null);
+  reduced = false;
+  document.visibilityState = 'hidden';
+  assert.equal(api.captureCardSwitch(first, false), null, 'reopening starts without stale outgoing content');
+  document.visibilityState = 'visible';
+  for (const top of [504, -504, 120, -120]) {
+    const pending = api.captureCardSwitch(first, false);
+    api.animateCardSwitch(next, pending);
+    assert.equal(api.captureCardSwitch(node('1', 0, top), false), null, 'interrupted fades hand off directly regardless of reading distance');
+    assert.equal(ghosts.size, 0, 'a direct switch also clears any interrupted outgoing copy');
+    assert.equal(pending.incoming.cancelled, true);
+  }
+  for (const elapsed of [0, 16, 40]) {
+    const incoming = node();
+    const pending = api.captureCardSwitch(first, false);
+    api.animateCardSwitch(incoming, pending);
+    pending.incoming.currentTime = elapsed;
+    pending.outgoing.currentTime = elapsed;
+    incoming.opacity = elapsed === 0 ? '0' : elapsed === 16 ? '0.0197225' : '0.129162';
+    const latest = node();
+    const interrupted = api.captureCardSwitch(incoming, false);
+    assert.equal(interrupted, null, 'rapid selection displays the latest reading directly, without another fade from zero');
+    api.animateCardSwitch(latest, interrupted);
+    assert.equal(latest.animations.length, 0);
+    assert.equal(ghosts.size, 0, 'interruption leaves no outgoing copy');
+    assert.equal(pending.incoming.cancelled, true);
+    assert.equal(pending.outgoing.cancelled, true);
+    await Promise.resolve();
+  }
+});
+
+for (const kind of ['provider', 'stat']) {
+  for (const acknowledgeImmediately of [false, true]) {
+    test(`switching plugin → ${kind} → plugin during the fade commits the live card (${acknowledgeImmediately ? 'placed' : 'awaiting size'})`, async () => {
+      const { Element } = require('../helpers/notchPanel');
+      class CardElement extends Element {
+        querySelectorAll(selector) {
+          const exclude = selector.match(/^(.*):not\(\[([^=]+)="([^"]+)"\]\)$/);
+          if (exclude) return super.querySelectorAll(exclude[1]).filter(node => node.getAttribute(exclude[2]) !== exclude[3]);
+          return super.querySelectorAll(selector);
+        }
+        cloneNode(deep) {
+          const clone = new CardElement(this.tagName, this.ownerDocument);
+          clone.className = this.className;
+          Object.assign(clone.dataset, this.dataset);
+          Object.assign(clone.attributes, this.attributes);
+          Object.assign(clone.style, this.style);
+          clone.value = this.value;
+          if (deep) clone.append(...this.children.map(child => child.cloneNode(true)));
+          return clone;
+        }
+        getBoundingClientRect() { return { height: this.classList.contains('edge-dock-card-plugin') ? 180 : 240 }; }
+        animate() {
+          let finish, cancel;
+          const finished = new Promise((resolve, reject) => { finish = resolve; cancel = () => reject(new Error('cancelled')); });
+          finished.catch(() => {});
+          const animation = { finished, finish, cancel, currentTime: 0 };
+          (this.animations ||= []).push(animation);
+          return animation;
+        }
+      }
+      const document = { visibilityState: 'visible', createElement: tag => new CardElement(tag, document) };
+      const el = (tag, className, text) => {
+        const node = document.createElement(tag); node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      const root = el('main', ''), contentLayer = el('div', ''), stagingLayer = el('div', '');
+      root.append(contentLayer, stagingLayer);
+      const reports = [];
+      let mounts = 0;
+      const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+      const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
+      const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('const codexAccountControl ='));
+      const { renderBubble } = Function('deps', `
+        const window = { TokenMonitorDomReconcile: { create: () => ({ reconcile: (_previous, next) => next }) }, TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorCardSwitch: {
+          createCardSwitch: options => deps.cardSwitchApi.createCardSwitch({ ...options,
+            isHidden: () => false, readOpacity: () => '1' })
+        } };
+        const { document, el, root, contentLayer, stagingLayer, bridge, pluginHost } = deps;
+        const surface = 'bubble', CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list', BREAKDOWN_VISIBLE_ROWS = 6;
+        const prefersReducedMotion = () => false;
+        const animateSessionActivity = () => {};
+        const overflowText = { refresh() {}, preserveReading() {} };
+        const cardResetAnimator = { capture() {}, animate() {} };
+        const pluginContent = null, bubbleSizeObserver = null;
+        let observedPluginCard = null;
+        const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
+        ${pluginSource}
+        ${source}
+        return { renderBubble };
+      `)({ cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
+        bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }) },
+        pluginHost: { state: () => ({ title: 'Plugin reading' }), mount: body => { mounts++; body.textContent = 'Live plugin content'; } }
+      });
+      const plugin = { id: 'plugin', kind: 'plugin', ref: 'fixture/view' };
+      const other = { id: kind, kind };
+      const paint = (cell, placed) => renderBubble({ side: 'right', cell, placed });
+      paint(plugin, { cellId: plugin.id, height: 180 });
+      const original = contentLayer.children[0];
+      paint(other, { cellId: other.id, height: 240 });
+      const ghost = contentLayer.children[1];
+      assert.equal(ghost.dataset.cellId, plugin.id);
+      assert.equal(ghost.classList.contains('edge-dock-card-plugin'), true);
+      assert.equal(ghost.getAttribute('aria-hidden'), 'true');
+      assert.equal(ghost.inert, true);
+
+      paint(plugin, acknowledgeImmediately ? { cellId: plugin.id, height: 180 } : { cellId: other.id, height: 240 });
+      if (!acknowledgeImmediately) {
+        assert.equal(contentLayer.children[0].dataset.cellId, other.id, 'keep the placed card until size confirmation');
+        assert.equal(stagingLayer.children[0]?.dataset.cellId, plugin.id, 'build a real plugin card, not retain its fading clone');
+        assert.deepEqual(reports, [{ id: plugin.id, height: 180 }]);
+        paint(plugin, { cellId: plugin.id, height: 180 });
+      }
+      const active = contentLayer.children[0];
+      assert.equal(active.dataset.cellId, plugin.id, 'the selected plugin must replace the provider/stat card');
+      assert.notEqual(active, ghost);
+      assert.notEqual(active, original);
+      assert.equal(active.inert, undefined);
+      assert.ok(active.textContent.includes('Live plugin content'));
+      const mounted = mounts;
+      paint(plugin, { cellId: plugin.id, height: 180 });
+      assert.equal(contentLayer.children[0], active, 'normal live-plugin retention still preserves its mount');
+      assert.equal(mounts, mounted);
+      await Promise.resolve();
+      assert.deepEqual(contentLayer.children, [active], 'rapid selection cancels the outgoing copy without removing the live plugin');
+      renderBubble({ side: 'right', cell: plugin, reveal: 2, placed: { cellId: plugin.id, height: 180 } });
+      assert.equal(contentLayer.children[0], active, 'reopening retains the selected plugin mount');
+      assert.notEqual(active.style.visibility, 'hidden', 'retained plugin content is restored on reopening');
+      assert.equal(mounts, mounted);
+    });
+  }
+}
+
+test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
+  const source = fs.readFileSync(path.join(rendererDir, 'limits/windowsView.js'), 'utf8');
+  const body = source.slice(source.indexOf('function attachLimitDetailTooltip('), source.indexOf('// Entries are rows'));
+  for (const zoom of [1, 1.25]) {
+    for (const cardY of [0, 400]) {
+      for (const triggerY of [50, 150]) {
+        const events = {}, flips = [];
+        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
+          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {});
+        const wrap = { setAttribute() {}, style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
+          getBoundingClientRect: () => ({ top: (cardY + triggerY) / zoom }), addEventListener: (name, fn) => { events[name] = fn; } };
+        const tooltip = { style: { setProperty() {} }, setAttribute() {}, childElementCount: 1, offsetHeight: 120 / zoom,
+          showPopover() {}, classList: { toggle: (_name, below) => flips.push(below) } };
+        attach(wrap, tooltip); events.pointerenter();
+        assert.deepEqual(flips, [triggerY < 120 + 8 * zoom]);
+      }
+    }
+  }
+});
+
+
+test('a fixed third-party headline keeps sibling accounts in the card and never switches on failure', () => {
+  const money = (accountKey, amount, extra = {}) => provider('thirdparty', {
+    accountKey, windows: [{ kind: 'billing', metric: 'credits', remaining: amount, currency: 'USD', showMeter: false }], ...extra
+  });
+  const selected = money('chosen', 21.53);
+  const sibling = money('sibling', 0.18);
+  const item = { type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: 'chosen' };
+  const build = (records, patch = {}) => buildEdgeDockCells({ limits: { providers: records } }, { items: [{ ...item, ...patch }] })[0];
+  const fixed = build([sibling, selected]);
+  assert.equal(fixed.credits.amount, 21.53);
+  assert.equal(fixed.remainingPercent, null);
+  assert.equal(fixed.accounts.length, 2);
+  assert.equal(build([selected, sibling], { accountMode: 'lowest' }).credits.amount, 0.18);
+  for (const status of ['unauthorized', 'unavailable']) {
+    const failed = build([sibling, { ...selected, status, windows: [] }]);
+    assert.equal(failed.status, 'error');
+    assert.equal(failed.credits, null);
+    assert.equal(failed.remainingPercent, null);
+  }
+  const stale = build([sibling, { ...selected, stale: true }]);
+  assert.equal(stale.status, 'stale');
+  assert.equal(stale.credits, null);
+  for (const records of [[sibling], []]) {
+    const missing = build(records);
+    assert.equal(missing.status, 'error');
+    assert.equal(missing.credits, null);
+  }
+  const hidden = build([selected, sibling], { hiddenAccounts: ['chosen'] });
+  assert.equal(hidden.credits, null);
+  assert.equal(hidden.accounts.length, 1);
+  assert.equal(build([money('', 99), sibling], { accountKey: '' }).credits, null);
+  assert.equal(build([selected, sibling], { accountKey: 'sibling' }).credits.amount, 0.18);
+});
+
+test('a fixed third-party account owns quota selection as well as its balance', () => {
+  const chosen = provider('thirdparty', { accountKey: 'chosen', windows: [
+    { kind: 'weekly', label: 'Weekly', remainingPercent: 80 },
+    { kind: 'billing', metric: 'credits', remaining: 20, showMeter: false }
+  ] });
+  const sibling = provider('thirdparty', { accountKey: 'sibling', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 5 }] });
+  const [cell] = buildEdgeDockCells({ limits: { providers: [sibling, chosen] } }, {
+    items: [{ type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: 'chosen' }]
+  });
+  assert.equal(cell.remainingPercent, 80);
+  assert.equal(cell.credits, null);
+  assert.equal(cell.accounts.length, 2);
+});
+
+test('third-party headline account settings survive normalization without changing other providers', () => {
+  const [item] = normalizeEdgeDockItems([{ type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: '  sha256:chosen  ' }]);
+  assert.equal(item.accountMode, 'specific');
+  assert.equal(item.accountKey, 'sha256:chosen');
+  assert.deepEqual(normalizeEdgeDockItems([item]), [item]);
+  const [legacy] = normalizeEdgeDockItems([{ type: 'limit', provider: 'thirdparty' }]);
+  assert.equal(legacy.accountMode, 'lowest');
+  assert.equal(legacy.accountKey, '');
+  assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'thirdparty', accountKey: {} }])[0].accountKey, '');
+  assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'thirdparty', accountKey: 'x'.repeat(201) }])[0].accountKey.length, 200);
+  const [codex, claude] = normalizeEdgeDockItems([
+    { type: 'limit', provider: 'codex', accountMode: 'specific', accountKey: 'chosen' },
+    { type: 'limit', provider: 'claude', accountMode: 'specific', accountKey: 'chosen' }
+  ]);
+  assert.equal(codex.accountMode, 'active');
+  assert.equal(claude.accountMode, 'lowest');
+  assert.equal(Object.hasOwn(codex, 'accountKey'), false);
+});
+
+test('detail size defaults to the fitted rail and validates its independent custom scale', () => {
+  assert.equal(normalizeEdgeDockBubbleSize(undefined), 'inherit');
+  assert.equal(normalizeEdgeDockBubbleSize('invalid'), 'inherit');
+  assert.equal(normalizeEdgeDockBubbleSize('custom'), 'custom');
+  assert.equal(edgeDockBubbleScale({ edgeDockSize: 'small' }), 0.85);
+  assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'inherit' }, 0.9), 0.9);
+  assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'large' }, 0.9), 1.25);
+  assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 1.234 }), 1.25);
+  assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 9 }), 1.5);
 });

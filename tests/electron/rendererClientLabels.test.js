@@ -147,12 +147,11 @@ test('Reasonix icon keeps the official color in a mask-safe SVG path', () => {
   assert.doesNotMatch(icon, /stroke=/);
 });
 
-test('Reasonix native session keeps presentation identity for the brand icon path', () => {
-  const source = rendererSource();
+test('Reasonix stays an aggregate-only brand mark and emits no native session rows', () => {
+  assert.ok(clientLabelIds().has('reasonix'));
   assertUsageMarks('reasonix');
-  assert.match(source, /if \(breakdown === 'session'\) \{[\s\S]*rowData\.client && clientsWithIcon\.has\(rowData\.client\)[\s\S]*row-icon-\$\{rowData\.client\}/);
 
-  const [row] = sessionRowsForPeriod({ sessions: {} }, {
+  const rows = sessionRowsForPeriod({ sessions: {} }, {
     nativeSessions: {
       'reasonix:branch-id': {
         client: 'reasonix',
@@ -164,8 +163,7 @@ test('Reasonix native session keeps presentation identity for the brand icon pat
     clientLabels: { reasonix: 'Reasonix' },
     clientColors: { reasonix: '#4d6bfe' }
   });
-  assert.equal(row.client, 'reasonix');
-  assert.equal(row.name, 'Reasonix · deepseek/deepseek-v4-flash');
+  assert.deepEqual(rows, []);
 });
 
 test('LM Studio has a label and uses the standard mask-safe icon path', () => {
@@ -197,6 +195,13 @@ test('Devin has a label and uses the standard mask-safe icon path', () => {
   assert.doesNotMatch(styles, /\.row-icon-devin\s*\{[^}]*background-image:/s);
   assert.ok(fs.existsSync(path.join(__dirname, '..', '..', 'assets', 'icons', 'devin.svg')));
   assert.ok(fs.existsSync(path.join(__dirname, '..', '..', '.github', 'assets', 'tools-icon', 'devin.png')));
+});
+
+test('OmO Native has a label and a mask-safe app icon', () => {
+  assert.equal(CLIENT_LABELS.senpi, 'OmO Native');
+  assertUsageMarks('senpi');
+  assert.match(rendererStyles(), /\.row-icon-senpi\s*\{[^}]*mask-image:\s*url\(["']?[^)]*assets\/icons\/senpi\.svg["']?\)/s);
+  assert.ok(fs.existsSync(path.join(__dirname, '..', '..', 'assets', 'icons', 'senpi.svg')));
 });
 
 test('Cline carries the Cline brand purple', () => {

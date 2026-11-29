@@ -14,9 +14,10 @@
     ['monthly', 4]
   ]);
 
-  // Where a window sorts among an account's compact readings: the shortest
-  // cycle first. Antigravity keeps its model-group order. The Notch Panel's
-  // limit columns lead with the same pair Home shows.
+  // Where a window sorts among an account's readings: the shortest cycle
+  // first. Antigravity keeps its model-group order. Home lists every window in
+  // this order; the Notch Panel leads its limit columns with the compact pick
+  // sorted the same way.
   function compactWindowRank(providerId, window) {
     if (String(providerId || '').trim().toLowerCase() === 'antigravity') return 0;
     return windowPriority.get(String(window?.kind || '').trim().toLowerCase()) ?? 10;
@@ -91,11 +92,72 @@
     return windows;
   }
 
+  // The classic layouts' pick: at most two windows per account, the shortest
+  // cycles first, with Ollama's wallet and spend reshaped onto full-width rows.
+  function compactAccountWindows(providerId, windows) {
+    if (providerId !== 'ollama') return windows.slice(0, 2);
+    const wallet = windows.find((window) => window.metric === 'credits' && window.showMeter === false);
+    const spend = windows.find((window) => window.metric === 'spend' && window.showMeter === false);
+    if (!wallet) {
+      const selected = windows.filter((window) => window !== spend).slice(0, 2);
+      if (spend) selected.push(spend);
+      return selected.map((window) => ({ ...window, fullWidth: true }));
+    }
+    return [
+      ...windows.filter((window) => window !== wallet && window !== spend).slice(0, 2),
+      { ...wallet, resetDescription: '', detailEntries: [
+        ...(spend?.value ? [[spend.label, spend.value]] : []),
+        ...(wallet.resetDescription ? [{ full: wallet.resetDescription }] : [])
+      ] }
+    ].map((window) => ({ ...window, fullWidth: true }));
+  }
+
+  // Home lists every window an account reports. Ollama is the one reshaping:
+  // its monthly spend is a note on the wallet, so it folds into the wallet's
+  // tooltip instead of taking a row of its own, or closes the list without one.
+  function homeAccountWindows(providerId, windows) {
+    if (providerId !== 'ollama') return windows;
+    const wallet = windows.find((window) => window.metric === 'credits' && window.showMeter === false);
+    const spend = windows.find((window) => window.metric === 'spend' && window.showMeter === false);
+    if (!wallet) return spend ? [...windows.filter((window) => window !== spend), spend] : windows;
+    return windows
+      .filter((window) => window !== spend)
+      .map((window) => window === wallet
+        ? { ...wallet, resetDescription: '', detailEntries: [
+            ...(spend?.value ? [[spend.label, spend.value]] : []),
+            ...(wallet.resetDescription ? [{ full: wallet.resetDescription }] : [])
+          ] }
+        : window);
+  }
+
+  function limitWarning(remainingPercent) {
+    if (!Number.isFinite(remainingPercent)) return null;
+    if (remainingPercent <= 0) return 'exhausted';
+    if (remainingPercent < 20) return 'low';
+    return null;
+  }
+
+  // Where an even burn through the window would leave the remaining share now:
+  // the time left until the reset over the window's length. Only a rolling
+  // window with a known length and a reset (not an expiry) has such a pace.
+  function limitWindowPaceRemainingPercent(window, nowMs = Date.now()) {
+    if (!window || window.showMeter === false || window.metric === 'credits') return null;
+    if (window.boundaryKind && window.boundaryKind !== 'reset') return null;
+    const minutes = finiteNumber(window.windowMinutes);
+    const resetMs = window.resetsAt ? new Date(window.resetsAt).getTime() : NaN;
+    const now = Number(nowMs);
+    if (minutes == null || minutes <= 0 || !Number.isFinite(resetMs) || !Number.isFinite(now)) return null;
+    const leftMs = resetMs - now;
+    const durationMs = minutes * 60_000;
+    if (leftMs < 0 || leftMs > durationMs) return null;
+    return clampPercent((leftMs / durationMs) * 100);
+  }
+
   // `isWindowHidden(providerId, window)` drops the rows the user unchecked on
   // the provider's usage-item list. It runs after the MiMo plan is synthesized,
   // so hiding the plan hides the placeholder built from the balance as well.
-  function homeLimitAccounts(accounts, limit = 3, { sort = 'remaining', isWindowHidden = null } = {}) {
-    return (accounts || [])
+  function homeLimitAccounts(accounts, limit = 3, { sort = 'remaining', isWindowHidden = null, orderedAccountProviders = [], compact = false } = {}) {
+    const rows = (accounts || [])
       .map((account, index) => {
         const providerId = String(account?.providerId || '').trim().toLowerCase();
         const windows = accountWindows(account)
@@ -109,7 +171,7 @@
               // Credits windows carry money; their meter percentage is derived
               // here rather than read off the wire.
               remainingPercent: credits
-                ? balanceDisplay.creditsMeterPercent(account, window)
+                ? balanceDisplay.creditsMeterPercent(account, window, { inferBalance: providerId !== 'ollama' || window.showMeter !== false })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)
@@ -117,8 +179,11 @@
               currency: credits ? balanceDisplay.creditsCurrency(account, window) : '',
               resetsAt: window.resetsAt,
               ...(window.boundaryKind ? { boundaryKind: window.boundaryKind } : {}),
+              ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
+              ...(window.additional === true ? { additional: true } : {}),
               resetDescription: window.resetDescription || '',
-              value: window.value || '',
+              value: window.value || (window.metric === 'spend' && window.showMeter === false && finiteNumber(window.used) !== null
+                ? balanceDisplay.formatMoney(window.used, window.currency) : ''),
               planStatus: window.planStatus || '',
               showMeter: window.showMeter !== false,
               detail: window.detail || '',
@@ -126,13 +191,24 @@
             };
           })
           .filter((window) => window.remainingPercent != null
+            // Antigravity's disabled grouped lanes stay listed without a meter,
+            // as on the Limits page; its presentation already dropped the
+            // legacy pools that have no reading.
+            || (!compact && providerId === 'antigravity' && !window.showMeter)
             || window.planStatus === 'expired'
             || window.value
             || (window.metric === 'credits' && (window.remaining != null || window.detail)))
-          .sort((a, b) => compactWindowRank(providerId, a) - compactWindowRank(providerId, b) || a.index - b.index)
-          .slice(0, 2)
+          // A provider's own windows lead; named extras (Codex's additional
+          // model quotas) follow them in the same shortest-cycle-first order.
+          .sort((a, b) => (compact ? 0 : Number(Boolean(a.additional)) - Number(Boolean(b.additional)))
+            || compactWindowRank(providerId, a) - compactWindowRank(providerId, b)
+            || a.index - b.index);
+        const shownWindows = (compact ? compactAccountWindows(providerId, windows) : homeAccountWindows(providerId, windows))
           .map(({ index: _index, ...window }) => window);
-        if (windows.length === 0) return null;
+        if (shownWindows.length === 0) return null;
+        // Codex and Claude reset credits: how many full resets the account can
+        // still spend, the same count the Limits card's "N resets" line shows.
+        const resetCount = Math.max(0, Math.floor(finiteNumber(account.resetCredits?.availableCount) || 0));
         return {
           key: account.key || String(index),
           providerId: account.providerId || '',
@@ -140,16 +216,24 @@
           name: account.name || '',
           plan: account.plan || '',
           color: account.color || '',
-          lowestRemaining: Math.min(...windows.map((window) => window.remainingPercent ?? 100)),
-          windows,
+          lowestRemaining: Math.min(...shownWindows.map((window) => window.remainingPercent ?? 100)),
+          ...(resetCount > 0 ? { resetCount } : {}),
+          windows: shownWindows,
           index
         };
       })
       .filter(Boolean)
       .sort((a, b) => sort === 'configured'
         ? a.index - b.index
-        : a.lowestRemaining - b.lowestRemaining || a.index - b.index)
-      .slice(0, Math.max(0, Number(limit) || 0))
+        : a.lowestRemaining - b.lowestRemaining || a.index - b.index);
+    // Retain the quota sort's provider positions, but fill each slot provider's
+    // positions in input order before applying the card limit.
+    for (const id of orderedAccountProviders) {
+      const positions = rows.flatMap((row, index) => row.providerId === id ? [index] : []);
+      const ordered = positions.map(index => rows[index]).sort((a, b) => a.index - b.index);
+      positions.forEach((position, index) => { rows[position] = ordered[index]; });
+    }
+    return rows.slice(0, Math.max(0, Number(limit) || 0))
       .map(({ index: _index, ...account }) => account);
   }
 
@@ -236,11 +320,13 @@
     colors = {},
     limit = 3,
     sort = 'remaining',
+    orderedAccountProviders = [],
     accountName,
     accountPlan,
     accountColor,
     accountIcon,
-    isWindowHidden = null
+    isWindowHidden = null,
+    compact = false
   } = {}) {
     const enabled = new Set((enabledProviderIds || []).map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
     const hidden = new Set((hiddenProviderIds || []).map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
@@ -252,7 +338,7 @@
       const providerEntries = byId.get(id) || [];
       providerEntries.forEach((provider, index) => {
         accounts.push({
-          key: `${id}:${index}`,
+          key: `${id}:${provider.accountKey || provider.workspaceAccountId || provider.providerAccountId || index}`,
           providerId: id,
           name: typeof accountName === 'function' ? accountName(provider, index, providerEntries) : label,
           plan: typeof accountPlan === 'function' ? accountPlan(provider, index, providerEntries) : '',
@@ -261,11 +347,12 @@
             : (colors[id] || colors.default || ''),
           iconId: typeof accountIcon === 'function' ? accountIcon(provider, id) : id,
           windows: provider.windows || [],
-          balance: provider.balance || null
+          balance: provider.balance || null,
+          resetCredits: provider.resetCredits || null
         });
       });
     }
-    return homeLimitAccounts(accounts, limit, { sort, isWindowHidden });
+    return homeLimitAccounts(accounts, limit, { sort, isWindowHidden, orderedAccountProviders, compact });
   }
 
   // True when at least one enabled, unhidden limit provider has no entry yet in
@@ -310,6 +397,20 @@
     return Math.max(0, summaryPeak || 0, dailyPeak);
   }
 
+  function homeActiveDaysPresentation({ requestedWindow = 'all', summary = {}, cells = [], rollingComplete = true } = {}) {
+    const rollingCount = (Array.isArray(cells) ? cells : [])
+      .reduce((count, cell) => count + (Math.max(0, finiteNumber(cell?.tokens) || 0) > 0 ? 1 : 0), 0);
+    const allTimeCount = finiteNumber(summary?.activeDays);
+    if (
+      requestedWindow === 'all'
+      && summary?.activeDaysComplete === true
+      && allTimeCount != null
+    ) {
+      return { window: 'all', count: Math.max(0, Math.round(allTimeCount)) };
+    }
+    return { window: 'year', count: rollingComplete ? rollingCount : null };
+  }
+
   function homeActivityHeatmapLayout() {
     return { cell: 9, gap: 3, radius: 2 };
   }
@@ -328,24 +429,27 @@
 
   // The full-year homeHistory is fetched once per session and then frozen, so its today
   // bucket lags the live headline total as usage accrues within the day (the trends
-  // sparkline avoids this via patchTodayBar). Overwrite today's tokens AND cost with the
-  // live period totals so the home heatmap/trend agree with the number shown above them
+  // sparkline avoids this via patchTodayBar). Overwrite today's tokens, cost and unpriced
+  // coverage with the live period totals so the home heatmap/trend agree with the number shown above them
   // — cost matters because dailyWithHeatIntensity colours cells by cost when any exists,
   // so an appended today with cost 0 would render as an empty cell. Append a today row
   // when the frozen snapshot predates today (app opened before midnight). Returns a new
   // array; the input is never mutated.
-  function patchDailyToday(daily, todayDate, todayTotal, todayCost) {
+  function patchDailyToday(daily, todayDate, todayTotal, todayCost, todayUnpricedTokens = 0) {
     const rows = Array.isArray(daily) ? daily.slice() : [];
     const date = String(todayDate || '').slice(0, 10);
     if (!date) return rows;
     const tokens = finiteNumber(todayTotal) || 0;
     const cost = finiteNumber(todayCost) || 0;
+    const unpricedTokens = finiteNumber(todayUnpricedTokens) || 0;
     const idx = rows.findIndex((row) => String(row?.date).slice(0, 10) === date);
     if (idx === -1) {
-      rows.push({ date, tokens, cost });
+      rows.push({ date, tokens, cost, ...(unpricedTokens > 0 ? { unpricedTokens } : {}) });
       return rows;
     }
     rows[idx] = Object.assign({}, rows[idx], { tokens, cost });
+    if (unpricedTokens > 0) rows[idx].unpricedTokens = unpricedTokens;
+    else delete rows[idx].unpricedTokens;
     return rows;
   }
 
@@ -510,6 +614,9 @@
     homeActivityWheelRoute,
     homeActivityScrollTarget,
     homeActivityScrollRecord,
+    homeActiveDaysPresentation,
+    limitWarning,
+    limitWindowPaceRemainingPercent,
     remainingPercent,
     usedPercent
   };

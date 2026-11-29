@@ -25,19 +25,21 @@ test('host and iCloud activity snapshots retain the captured local history for T
       liveActivity: { state: 'waiting', observedAt: new Date().toISOString() } }],
       nativeSessions: { today: {}, month: {}, allTime: {} } };
     const context = {
-      settings: {}, latestStats: previous, localStats: previous, lastCollectedDevice: local, localDevice: local,
-      ownsUsageRuntime: () => true, ...syncDisplay, ...projection,
+      settings: {}, latestStats: previous, latestStatsSource: { generation: 1, identity: mode },
+      hubModeGeneration: 1, currentHubStatsIdentity: () => mode, localStats: previous, lastCollectedDevice: local, localDevice: local,
+      ownsUsageRuntime: () => true, ...syncDisplay, ...projection, ...require('../../src/electron/sessionDeviceSources'),
       snapshotLocalDevices: snapshots, rendererSnapshots: publisher.createRendererSnapshots({ source: () => mode }),
       presentationCache: publisher.createStatsPresentationCache(), allTimeSessionsCache: publisher.createStatsPresentationCache(),
       mergedLocalAllTimeSessions, projectModelAliasSessions: (_stats, sessions) => sessions,
       electronPresentationStats: stats => stats, updateEdgeDockCells: () => {}, sendPush: () => {},
-      withoutSessionTitles: titles.withoutSessionTitles
+      withoutSessionTitles: titles.withoutSessionTitles, pluginRuntime: null
     };
     vm.runInNewContext(source.slice(publishStart, publishEnd) + '\n' + source.slice(pullStart, pullEnd), context);
     context.publishLocalSessionActivity(patch);
     const pulled = context.rendererAllTimeSessions(context.latestStats);
     assert.equal(pulled['claude:past']?.totalTokens, 500, mode);
     assert.equal(pulled['claude:past']?.liveActivity?.state, 'waiting', mode);
+    assert.equal(pulled['claude:past']?.sourceDevice?.deviceId, 'local', mode);
     assert.equal(local.allTime.sessions['claude:past'].liveActivity, undefined, 'original accounting snapshot is immutable');
   }
 });
@@ -70,7 +72,8 @@ test('a late TOTAL load reapplies title policy after restoring a previously visi
   assert.equal(state.stats.periods.allTime.sessions.old.totalTokens, 500);
 });
 
-test('renderer activity survives late detail loads on the same accounting snapshot and respects title policy and source changes', () => {
+test('renderer activity survives late detail loads on the same accounting snapshot and respects title policy and source changes', (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-10-09T00:01:00Z'));
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const start = source.indexOf('let localSessionActivity = null;');
   const end = source.indexOf('\nfunction setRendererSettings(', start);
@@ -111,10 +114,13 @@ function mainActivityHarness(hubMode, externalAgent = false) {
   const pushes = [];
   let get;
   const context = {
-    console, Date, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
+    console, Date, AbortSignal, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
     lastCollectedDevice: local, localDevice: null, localStats: null, latestStats: null, statsPushSource: null,
     statsPushRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
     ...projection, ...syncDisplay, rendererStats: publisher.rendererStats,
+    buildStatsDelta: () => ({ delta: null, fingerprint: null }),
+    fingerprintStats: () => null,
+    lastRendererStatsFingerprint: null,
     rendererSnapshots: publisher.createRendererSnapshots({ source: () => context.currentHubStatsIdentity() }),
     snapshotLocalDevices: new WeakMap(), presentationCache: publisher.createStatsPresentationCache(),
     isExternalAgentActive: () => externalAgent,
@@ -122,13 +128,16 @@ function mainActivityHarness(hubMode, externalAgent = false) {
     embeddedHub: { hub: { getStats: aggregate } }, icloudRuntimeHandle: { getStats: aggregate },
     currentHubStatsCache: () => null, currentHubStatsIdentity: () => hubMode,
     effectiveHubConfig: () => ({ url: 'https://fixture.invalid' }),
-    fetch: async () => ({ ok: true, json: async () => aggregate() }),
+    fetchFromHub: async () => ({ ok: true, json: async () => aggregate() }),
     modeQueue: Promise.resolve(), setLatestHubStatsCache() {},
+    getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
     getSyncContentRuntime: () => ({ notifyStats() {} }), electronPresentationStats: stats => stats,
-    migrateCodexAdditionalLimits() {}, scheduleMacWidgetSnapshot() {}, updateEdgeDockCells() {},
+    getLimitsHistoryStore: () => ({ record() {} }), limitsHistoryController: null,
+    migrateCodexAdditionalLimits() {}, scheduleMacWidgetSnapshot() {}, updateEdgeDockCells() {}, pluginRuntime: null,
     syncCodexPresentationActiveAccount() {}, updateTrayDisplay() {}, statsHistoryRevision: () => '',
     maybeAdoptSharedSubscriptionRevision() {}, withoutSessionTitles: titles.withoutSessionTitles,
     mainWindow: { isDestroyed: () => false, webContents: { send: (_topic, payload) => pushes.push(payload) } },
+    mainWindowStatsPushWanted: () => true,
     dashboardWindow: null,
     ipcMain: { handle: (channel, handler) => { if (channel === 'stats:get') get = handler; } }
   };
@@ -180,7 +189,7 @@ test('full aggregates and reads preserve local waiting and unknown clears withou
 test('a full push arriving during a stats read supersedes the old response', async () => {
   const f = mainActivityHarness('client');
   let resolve;
-  f.context.fetch = () => new Promise(done => { resolve = done; });
+  f.context.fetchFromHub = () => new Promise(done => { resolve = done; });
   const pending = f.get(null, {});
   const newer = f.aggregate(); newer.periods.month.totalTokens = 200;
   f.context.sendPush({ event: 'stats', data: { stats: newer } });
@@ -207,7 +216,7 @@ test('a retried stats read adopts the new Hub even after the old Hub pushed', as
     const f = mainActivityHarness('client');
     let hub = 'A'; let resolve;
     f.context.currentHubStatsIdentity = () => hub;
-    f.context.fetch = () => hub === 'A' ? new Promise(done => { resolve = done; })
+    f.context.fetchFromHub = () => hub === 'A' ? new Promise(done => { resolve = done; })
       : Promise.resolve({ ok: true, json: async () => ({ ...f.aggregate(), hub: 'B' }) });
     const pending = f.get(null, {});
     f.context.sendPush({ event: 'stats', data: { stats: { ...f.aggregate(), hub: 'A' } } });
@@ -227,7 +236,7 @@ test('a push from the new Hub still supersedes its pending retried read', async 
   const f = mainActivityHarness('client');
   let hub = 'A'; let resolveA; let resolveB;
   f.context.currentHubStatsIdentity = () => hub;
-  f.context.fetch = () => new Promise(done => { if (hub === 'A') resolveA = done; else resolveB = done; });
+  f.context.fetchFromHub = () => new Promise(done => { if (hub === 'A') resolveA = done; else resolveB = done; });
   const pending = f.get(null, {});
   f.context.sendPush({ event: 'stats', data: { stats: { ...f.aggregate(), hub: 'A' } } });
   hub = 'B'; f.context.hubModeGeneration++;
@@ -247,7 +256,7 @@ test('a new Hub local collector batch cannot attribute the old Hub push revision
       latestHubStats: null,
       currentHubStatsIdentity: () => hub,
       setLatestHubStatsCache: stats => { f.context.latestHubStats = stats; },
-      fetch: () => new Promise(done => { if (hub === 'A') resolveA = done; else resolveB = done; }),
+      fetchFromHub: () => new Promise(done => { if (hub === 'A') resolveA = done; else resolveB = done; }),
       createStatsPublicationBatcher: options => {
         batch = publisher.createStatsPublicationBatcher({ ...options, setTimeout: () => 1, clearTimeout() {} });
         return batch;
@@ -287,4 +296,51 @@ test('a new Hub local collector batch cannot attribute the old Hub push revision
     assert.equal(result.snapshot.source, 'B');
     assert.equal(result.snapshot.id, f.pushes.at(-1).data.stats.snapshot.id);
   }
+});
+
+test('All Time summaries deny local ownership on incomplete Month pages or a paged owner collision', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const start = source.indexOf('function rendererAllTimeSessions(');
+  const end = source.indexOf('\nlet codexPresentationPendingSince', start);
+  const id = 'claude:shared';
+  const localSession = { client: 'claude', sessionId: 'shared', totalTokens: 500 };
+  const localDevice = { deviceId: 'local', allTime: { sessions: { [id]: localSession } } };
+  const owner = deviceId => ({ deviceId });
+  const context = {
+    settings: {}, hubModeGeneration: 1, snapshotLocalDevices: new WeakMap(),
+    mergedLocalAllTimeSessions, ...projection, completeLocalSyncStats: stats => stats,
+    allTimeSessionsCache: publisher.createStatsPresentationCache(),
+    projectModelAliasSessions: (_stats, sessions) => sessions,
+    ...require('../../src/electron/sessionDeviceSources')
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  for (const [detailsAvailable, pagedOwner, expectedLocal] of [
+    [false, 'local', false],
+    [true, 'remote', false],
+    [true, 'local', true]
+  ]) {
+    const stats = { periods: {}, sessionDetailsOmitted: { month: 1 }, fixedRangeRevisions: { remote: 'revision' } };
+    context.snapshotLocalDevices.set(stats, { localDevice });
+    context.resolveSyncedPeriodForStats = async () => ({
+      detailsAvailable,
+      period: { sessions: { [id]: { ...localSession, sourceDevice: owner(pagedOwner) } } }
+    });
+    const sessions = await context.rendererAllTimeSessions(stats);
+    assert.equal(sessions[id].totalTokens, 500);
+    assert.equal(sessions[id].sourceDevice.deviceId === 'local', expectedLocal);
+    assert.equal(sessions[id].sourceDevice.ambiguous === true, !expectedLocal);
+  }
+});
+
+
+test('local activity is kept for collection without re-stamping stats from a previous Hub', () => {
+  const f = mainActivityHarness('client');
+  f.context.sendPush({ event: 'stats', data: { stats: f.aggregate() } });
+  const previous = f.context.latestStats;
+  f.context.hubModeGeneration++;
+  f.context.publishLocalSessionActivity(f.patch('waiting'));
+  assert.equal(f.context.latestStats, previous);
+  assert.equal(f.pushes.length, 1);
+  const { sessionWithActivity } = require('../../src/shared/sessionLive');
+  assert.equal(sessionWithActivity(f.context.lastCollectedDevice.month, 'claude:live').liveActivity.state, 'waiting');
 });

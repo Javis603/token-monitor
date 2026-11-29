@@ -15,13 +15,13 @@ A machine that already runs the widget does not need the agent: the widget contr
 
 ## Requirements
 
-- Node.js 22.15.0 or newer, plus npm and git.
+- Node.js 22.22.0 or newer, plus npm and git.
 - A running hub the agent can reach: the in-widget hub, a Node hub, or a Cloudflare Worker (see [Multi-device sync](../README.md#multi-device-sync)), with its URL and shared secret.
 
 ## Install
 
 ```bash
-node --version   # must report v22.15.0 or newer
+node --version   # must report v22.22.0 or newer
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
@@ -45,6 +45,12 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 - Provider credentials for account limits, proxy settings, and every other option are documented in [`.env.example`](../.env.example) and [configuration.md](configuration.md#headless-agent--hub-env). A CLI flag overrides the env var, which overrides the built-in default.
 
 The agent reads `.env` from the checkout root, wherever it is started from.
+
+### Timezone
+
+Usage periods and daily graphs follow the agent process's system timezone. On a UTC server, set `TZ=Asia/Shanghai` (or another IANA timezone) in the agent service environment before starting it if you want that device to use a different calendar. The collector passes that timezone to its scanner even when Tokscale previously saved a different timezone. Each device retains its own day boundary; other devices are not rebucketed to the viewer's timezone.
+
+Restart the agent after changing `TZ` in its service environment. If `TZ` is unset, also restart it after changing the OS timezone: Node can cache the previous timezone and day boundary. Once the agent observes a new timezone, it performs a full rescan. Daily history is kept separately for each timezone. Previously saved daily history is preserved as recorded and is not automatically repaired.
 
 ### Title-sync state and migration
 

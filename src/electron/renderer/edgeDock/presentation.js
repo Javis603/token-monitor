@@ -16,11 +16,12 @@
     node ? require('../usageAttributionRows') : root?.TokenMonitorUsageAttributionRows,
     node ? require('../limits/resetMotion') : root?.TokenMonitorLimitResetMotion,
     node ? require('../../../shared/sessionActivityProviders') : root?.TokenMonitorSessionActivityProviders,
-    node ? require('../sessionRows') : root?.TokenMonitorSessionRows
+    node ? require('../sessionRows') : root?.TokenMonitorSessionRows,
+    node ? require('../fixedPeriodRanges') : root?.TokenMonitorFixedPeriodRanges
   );
   if (node) module.exports = api;
   if (root) root.TokenMonitorEdgeDockPresentation = api;
-})(typeof window !== 'undefined' ? window : null, function createEdgeDockPresentation(trayText, balanceDisplay, limitProviders, dockItems, accountIdentity, sessionLive, usageAttributionRows, limitResetMotion, activityProviders, sessionRowsApi) {
+})(typeof window !== 'undefined' ? window : null, function createEdgeDockPresentation(trayText, balanceDisplay, limitProviders, dockItems, accountIdentity, sessionLive, usageAttributionRows, limitResetMotion, activityProviders, sessionRowsApi, periodRanges) {
   // Every account is listed; the card scrolls when they outgrow the screen.
   const MAX_BUBBLE_ACCOUNTS = 50;
 
@@ -71,24 +72,72 @@
   // resets soonest is the number a glance wants — except that an exhausted
   // quota gates the account outright: a session bar at 100% beside a weekly or
   // monthly pool at 0% still means unusable, so the cell prints 0% then.
-  function headlinePick(selection) {
+  function headlinePick(selection, exhaustedWindow = selection?.exhaustedWindow) {
     if (!selection) return null;
-    if (selection.exhaustedWindow) return { window: selection.exhaustedWindow, remaining: 0 };
+    if (exhaustedWindow) return { window: exhaustedWindow, remaining: 0 };
     return selection.primaryWindow
       ? { window: selection.primaryWindow, remaining: selection.primaryPercent }
       : null;
   }
 
-  function accountSummary(provider, options = {}) {
-    const windowKey = options.windowKey || '';
-    const selection = trayText.compactLimitSelection(provider);
-    const chosenWindow = windowKey && provider?.status === 'ok' && !provider?.stale
-      ? dockItems.selectedLimitWindow(provider, windowKey, options)
+  // An account whose only figure is money — a Sub2API or custom third-party
+  // balance, Claude's prepaid credits, an Ollama cookie balance — ships it as a
+  // credits window with showMeter: false, because there is no quota denominator
+  // to divide by, and the collector says exactly that where it emits the window.
+  // The compact selection finds no pool, so the row used to reach the rail as an
+  // error cell printing `--` while the card, the tray and the Limits page all had
+  // the balance.
+  //
+  // The money is a legitimate glance figure, so the cell prints it. The
+  // percentage is not: the meters exclude this window precisely because such a
+  // figure would be invented, and the card already reads the same window as a
+  // wallet row rather than a meter. So this headline carries the window and no
+  // remaining, and the rail gets its number from the credits figure the renderer
+  // takes off the headline window.
+  function balanceOnlyHeadline(provider) {
+    if (!provider || provider.status !== 'ok' || provider.stale) return null;
+    for (const window of Array.isArray(provider.windows) ? provider.windows : []) {
+      if (!window || !balanceDisplay.isCreditsWindow(window)) continue;
+      if (window.showMeter !== false) continue;
+      if (balanceDisplay.creditsAmount(provider, window) === null) continue;
+      return { window, remaining: null };
+    }
+    return null;
+  }
+
+  // Two money-only accounts still leave one cell, so one of them has to win.
+  // The app's own account rule is "the lowest", and for a balance the lowest
+  // reading is the least money left, so the account closest to empty takes the
+  // rail. Balances in different units (a USD top-up beside a Credits pool) share
+  // no scale and no rate reaches this projection, so those keep the collector's
+  // order -- the same order the Limits view lists them in.
+  function closestToEmpty(pick, account) {
+    if (!pick) return account;
+    const left = balanceDisplay.creditsAmount(pick.record, pick.summary.headlineWindow);
+    const next = balanceDisplay.creditsAmount(account.record, account.summary.headlineWindow);
+    if (left === null || next === null) return pick;
+    if (balanceDisplay.creditsCurrency(pick.record, pick.summary.headlineWindow)
+      !== balanceDisplay.creditsCurrency(account.record, account.summary.headlineWindow)) return pick;
+    return next < left ? account : pick;
+  }
+
+  function accountSummary(provider, options, groupKey) {
+    const pinnedWindowKey = groupKey ? '' : options.windowKey || '';
+    const selection = trayText.compactLimitSelection(groupKey ? {
+      ...provider,
+      windows: (provider.windows || []).filter((window) => dockItems.antigravityGroupKey(window) === groupKey)
+    } : provider);
+    const chosenWindow = pinnedWindowKey && provider?.status === 'ok' && !provider?.stale
+      ? dockItems.selectedLimitWindow(provider, pinnedWindowKey, options)
       : null;
-    const headline = windowKey
+    // A weekly cap at zero blocks the selected group even if its 5-hour
+    // window still has room. The account-wide selection leaves groups independent.
+    const exhaustedGroupWindow = groupKey && selection?.secondaryPercent === 0 && selection.primaryPercent !== 0
+      ? selection.secondaryWindow : undefined;
+    const headline = pinnedWindowKey
       ? (chosenWindow && trayText.remainingPercent(chosenWindow, provider) !== null
         ? { window: chosenWindow, remaining: trayText.remainingPercent(chosenWindow, provider) } : null)
-      : headlinePick(selection);
+      : headlinePick(selection, exhaustedGroupWindow) || (groupKey ? null : balanceOnlyHeadline(provider));
     return {
       status: provider?.status === 'ok' && !provider?.stale ? 'ok' : (provider?.stale ? 'stale' : 'error'),
       planLabel: String(provider?.planLabel || provider?.accountLabel || ''),
@@ -101,7 +150,11 @@
       headlineWindow: headline ? headline.window : null,
       // Automatic mode warns for the tightest metered pool. A pinned window
       // keeps both the number and its colour tied to that chosen pool.
-      severityPercent: windowKey ? (headline?.remaining ?? null) : (selection ? selection.tightestPercent : null),
+      severityPercent: pinnedWindowKey ? (headline?.remaining ?? null) : (selection ? selection.tightestPercent : null),
+      // The automatic headline fell through to a money-only account: it has a
+      // figure to print and no percentage to warn with. The cell picks this to
+      // keep such an account selectable after the percentage comparison.
+      headlineIsMoney: Boolean(headline && headline.remaining === null && headline.window),
       // The card renders its quota rows from the shared Limits view, which
       // reads the collector record itself. Projecting the windows here is what
       // made the card a second, less-informed implementation of the same rows:
@@ -176,7 +229,10 @@
     for (const periodKey of ['month', 'today']) {
       for (const [key, session] of Object.entries(stats?.periods?.[periodKey]?.sessions || {})) {
         const previous = byKey.get(key);
-        if (previous && (!sessionLive.isArchivedSession(previous.session) || sessionLive.isArchivedSession(session))) continue;
+        const replacesZeroUsage = session?.client === 'antigravity'
+          && session.totalTokens > 0 && !(previous?.session.totalTokens > 0);
+        if (previous && (sessionLive.isArchivedSession(session)
+          || (!replacesZeroUsage && !sessionLive.isArchivedSession(previous.session)))) continue;
         if (session?.sessionKind === 'background-review') continue;
         const lastUsedMs = Date.parse(session?.lastUsedAt || session?.startedAt || '');
         if (!Number.isFinite(lastUsedMs)) continue;
@@ -193,13 +249,16 @@
     for (const periodKey of ['month', 'today']) for (const [key, session] of Object.entries(stats?.nativeSessions?.[periodKey] || {})) {
       if (native.has(key) || !activityProviders.isSessionActivityClient(session.client) || session.sessionKind === 'background-review') continue;
       const accounted = base.byKey.get(key);
-      if (accounted) {
-        if (!sessionLive.isArchivedSession(accounted.session) || !['running', 'waiting'].includes(sessionLive.sessionActivityState(session))) continue;
-      }
+      const zeroUsage = accounted && session.client === 'antigravity' && !(accounted.session.totalTokens > 0);
+      if (accounted && ((!zeroUsage && !sessionLive.isArchivedSession(accounted.session))
+        || !['running', 'waiting'].includes(sessionLive.sessionActivityState(session)))) continue;
       const lastUsedMs = Date.parse(session.lastUsedAt || session.startedAt || '');
       if (Number.isFinite(lastUsedMs)) native.set(key, { key, session: accounted
         ? { ...session, totalTokens: accounted.session.totalTokens, costUsd: accounted.session.costUsd,
           unpricedTokens: accounted.session.unpricedTokens, models: accounted.session.models,
+          inputTokens: accounted.session.inputTokens, cacheReadTokens: accounted.session.cacheReadTokens,
+          cacheWriteTokens: accounted.session.cacheWriteTokens, cacheReported: accounted.session.cacheReported,
+          tokenDataUnavailable: zeroUsage || accounted.session.tokenDataUnavailable === true,
           nativeSessionId: session.nativeSessionId || accounted.session.nativeSessionId,
           t3ThreadId: session.t3ThreadId || accounted.session.t3ThreadId,
           parentSessionId: session.parentSessionId || accounted.session.parentSessionId,
@@ -222,9 +281,11 @@
   // One row shape for both callers. `client` rides the row because the Sessions
   // item is a mixed list: it is what the row's mark is drawn from, and without
   // it the card could not say which tool a row belongs to.
-  function sessionRowsFor(entries, stateByKey) {
+  function sessionRowsFor(entries, stateByKey, localDeviceId) {
     return entries.map(({ key, session }) => {
+      const remoteDevice = sessionRowsApi.remoteSessionDevice(session.sourceDevice, localDeviceId);
       return {
+        ...(remoteDevice ? { remoteDevice } : {}),
         parentClient: normalizedId(session.parentClient || session.client),
         parentSessionId: String(session.parentSessionId || ''),
         grokBotSession: session.grokBotSession,
@@ -239,15 +300,19 @@
         t3ThreadId: String(session.t3ThreadId || ''),
         client: normalizedId(session.client),
         // The whole model map, not just the top one: the card composes its
-        // label with the Sessions list's own sessionModelLabel(), which reads
-        // "N models" for a multi-model session — a reading this projection
-        // could not reproduce from a flattened winner.
+        // label and usage breakdown with the Sessions list's shared helpers.
         models: session.models || (session.model ? { [session.model]: finite(session.totalTokens) || 0 } : {}),
         promptCache: session.promptCache || null,
+        latestModel: session.latestModel,
+        reasoningEffort: sessionLive.isSessionReasoningEffortClient(session.client) ? session.reasoningEffort || null : null,
         contextTokens: finite(session.contextTokens),
         contextWindow: finite(session.contextWindow),
         totalTokens: finite(session.totalTokens) || 0,
-        costUsd: finite(session.costUsd ?? session.reportedCostUsd) || 0,
+        inputTokens: finite(session.inputTokens) || 0,
+        cacheReadTokens: finite(session.cacheReadTokens) || 0,
+        cacheWriteTokens: finite(session.cacheWriteTokens) || 0,
+        cacheReported: session.cacheReported === true,
+        costUsd: finite(session.costUsd) || 0,
         ...(session.unpricedTokens > 0 ? { unpricedTokens: finite(session.unpricedTokens) || 0 } : {}),
         lastUsedAt: session.lastUsedAt || null,
         startedAt: session.startedAt || null,
@@ -266,6 +331,7 @@
         deleted: session.deleted === true,
         sourceDeleted: session.sourceDeleted === true,
         running: stateByKey.get(key) === 'running',
+        ...(session.native === true ? { native: true } : {}),
         tokenDataUnavailable: session.tokenDataUnavailable === true,
         // The same gate the Sessions list uses, so one surface cannot show a
         // gauge for a session the other has already dropped it from.
@@ -309,8 +375,9 @@
         nativeSessionId: normalizedId(session.nativeSessionId), t3ThreadId: String(session.t3ThreadId || ''),
         name: sessionRowsApi.sessionTitleForDisplay(session) || String(session.projectLabel || sessionId.slice(0, 12) || '—'),
         titled: Boolean(session.title || session.projectLabel),
+        latestModel: session.latestModel,
         modelTokens: models,
-        value: finite(session.totalTokens) || 0, cost: finite(session.costUsd ?? session.reportedCostUsd) || 0,
+        value: finite(session.totalTokens) || 0, cost: finite(session.costUsd) || 0,
         unpricedTokens: session.unpricedTokens > 0 ? finite(session.unpricedTokens) : undefined,
         tokenDataUnavailable: session.tokenDataUnavailable === true,
         parentKey: parentSessionId && (parentClient !== client || parentSessionId !== sessionId)
@@ -333,7 +400,7 @@
     };
     const projected = new Map();
     const projectMember = key => {
-      if (!projected.has(key)) projected.set(key, sessionRowsFor([entriesByKey.get(key)], states)[0]);
+      if (!projected.has(key)) projected.set(key, sessionRowsFor([entriesByKey.get(key)], states, options.localDeviceId)[0]);
       return projected.get(key);
     };
     const project = summary => {
@@ -350,16 +417,25 @@
           ? parent.title || parent.projectLabel || parent.sessionId.slice(0, 12) || '—' : summary.name,
         models,
         totalTokens: summary.value, costUsd: summary.cost,
+        inputTokens: members.reduce((sum, row) => sum + row.inputTokens, 0),
+        cacheReadTokens: members.reduce((sum, row) => sum + row.cacheReadTokens, 0),
+        cacheWriteTokens: members.reduce((sum, row) => sum + row.cacheWriteTokens, 0),
+        cacheReported: members.some(row => row.cacheReported),
         unpricedTokens: summary.unpricedTokens,
         tokenDataUnavailable: summary.tokenDataUnavailable === true,
         lastUsedAt: new Date(summary.sortTime).toISOString(),
-        // Context and cache are the latest main record’s own snapshots,
+        // Context and prompt-cache expiry are the latest main record’s snapshots,
         // inherited above; totals and activity cover the whole group.
         sessionGroup: summary.sessionGroup, subagentGroup: summary.subagentGroup, subagentCount: summary.subagentCount,
         running: sessionActivityState({ groupRows: members }) === 'running',
         activityState: sessionActivityState({ groupRows: members }),
         groupRows: members
       };
+      // A subagent group names its main conversation. A synthetic group has
+      // a source only when every member came from the same remote device.
+      if (!summary.subagentGroup && members.some(member => member.remoteDevice?.deviceId !== parent.remoteDevice?.deviceId)) {
+        delete result.remoteDevice;
+      }
       projected.set(summary.key, result);
       return result;
     };
@@ -478,9 +554,11 @@
 
   function providerCell(id, records, options = {}) {
     const hidden = new Set(options.hiddenAccounts || []);
+    const groupKey = id === 'antigravity' && dockItems.antigravityGroupLabel(options.windowKey) ? options.windowKey : '';
     const accounts = records
-      .filter((record) => !record?.accountKey || !hidden.has(record.accountKey))
-      .map((record) => ({ record, summary: accountSummary(record, options) }));
+      .filter((record) => !record?.accountKey || (!hidden.has(record.accountKey)
+        && (id !== 'alibaba' || !hidden.has(`${record.accountKey}:${record.region || 'cn'}`))))
+      .map((record) => ({ record, summary: accountSummary(record, options, groupKey) }));
     // Accounts keep the collector's order, as the Limits view lists them. The
     // live Codex account is taken from this device's records alone, so a synced
     // device's login is never marked as the one in use here.
@@ -527,14 +605,35 @@
     // If the active row is hidden or has no usable value, fall back to the
     // tightest visible account rather than leaving the rail blank.
     let tightest = null;
+    // A money-only account has no percentage to compare, so it cannot join the
+    // tightest race. It waits in its own lane and is used only when no account
+    // reported a metered pool, which keeps a real quota headline first.
+    let moneyOnly = null;
+    let groupSeverity = null;
     for (const account of projected) {
-      if (account.summary.headlineRemaining === null) continue;
+      const { severityPercent } = account.summary;
+      if (groupKey && severityPercent !== null && (groupSeverity === null || severityPercent < groupSeverity)) {
+        groupSeverity = severityPercent;
+      }
+      if (account.summary.headlineRemaining === null) {
+        if (account.summary.headlineIsMoney) moneyOnly = closestToEmpty(moneyOnly, account);
+        continue;
+      }
       if (!tightest || account.summary.headlineRemaining < tightest.summary.headlineRemaining) tightest = account;
     }
     const activeHeadline = id === 'codex' && options.accountMode !== 'lowest'
       ? projected.find((account) => account.summary.active && account.summary.headlineRemaining !== null) || null
       : null;
-    const headline = activeHeadline || tightest;
+    // A fixed third-party headline must not silently switch to a sibling when
+    // the selected account is hidden, missing, stale or unable to report.
+    const specificMode = id === 'thirdparty' && options.accountMode === 'specific';
+    const specificAccount = specificMode
+      ? projected.find((account) => options.accountKey && account.record.accountKey === options.accountKey) || null
+      : null;
+    const headline = specificMode
+      ? (specificAccount && (specificAccount.summary.headlineRemaining !== null
+        || specificAccount.summary.headlineIsMoney) ? specificAccount : null)
+      : activeHeadline || tightest || moneyOnly;
     const headlineWindow = headline?.summary.headlineWindow || null;
     const headlineCredits = headlineWindow && balanceDisplay.isCreditsWindow(headlineWindow)
       ? {
@@ -553,9 +652,12 @@
       id,
       kind: 'provider',
       provider: id,
-      status: headline ? 'ok' : (accounts.some((account) => account.summary.status === 'stale') ? 'stale' : 'error'),
+      ...(options.pluginQuota ? { pluginQuota: options.pluginQuota } : {}),
+      status: headline ? 'ok' : (specificMode
+        ? (specificAccount?.summary.status === 'stale' ? 'stale' : 'error')
+        : (accounts.some((account) => account.summary.status === 'stale') ? 'stale' : 'error')),
       remainingPercent: headline ? headline.summary.headlineRemaining : null,
-      severityPercent: headline ? headline.summary.severityPercent : null,
+      severityPercent: groupKey ? groupSeverity : headline?.summary.severityPercent ?? null,
       windowKind: headlineWindow ? String(headlineWindow.kind || '') : '',
       // The headline window's cycle boundary plus the identities the Limits
       // view keys its rows on. The rail's refill motion needs them to tell a
@@ -640,6 +742,26 @@
         || a.model.localeCompare(b.model));
   }
 
+  function cacheSessionRows(period) {
+    return Object.entries(period?.sessions || {})
+      .filter(([, session]) => session.sessionKind !== 'background-review')
+      .map(([key, session]) => {
+        const rate = sessionRowsApi.sessionCacheHitPercent(session);
+        if (rate === null) return null;
+        return {
+          key,
+          client: session.client,
+          title: sessionRowsApi.sessionTitleForDisplay(session)
+            || session.projectLabel || sessionRowsApi.sessionIdLabel(session.sessionId || key),
+          hit: finite(session.cacheReadTokens) || 0,
+          miss: (finite(session.inputTokens) || 0) + (finite(session.cacheWriteTokens) || 0),
+          rate
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (b.hit + b.miss) - (a.hit + a.miss) || a.key.localeCompare(b.key));
+  }
+
   function statCell(stats, metric, options = {}) {
     if (metric === 'liveRate') {
       const sample = options.liveRate || null;
@@ -648,6 +770,7 @@
         kind: 'stat',
         metric,
         rateDevices: sample?.devices || [],
+        rateHistory: options.liveRateHistory || [],
         rateMode: options.tokenRateMode === 'burn' ? 'burn' : 'speed',
         rate: sample ? (options.tokenRateMode === 'burn' ? sample.burn : sample.speed) : null,
         speed: sample ? finite(sample.speed) : null,
@@ -692,9 +815,25 @@
         sessions
       };
     }
-    // Native periods come straight from stats; week/last7/last30 are summed from
-    // History by the caller and arrive as `derivedPeriods`, or not at all while
-    // History is unavailable — which renders as unknown, never as zero.
+    if (metric === 'cacheHit') {
+      const period = stats?.periods?.today || null;
+      const { cacheRead: hit, cacheMiss: miss } = periodRanges.tokenComponentBreakdown(period || {});
+      const measured = hit + miss;
+      const rate = measured > 0 ? hit / measured * 100 : null;
+      return {
+        id: `stat:${metric}`,
+        kind: 'stat',
+        metric,
+        period: 'today',
+        available: rate !== null,
+        hit,
+        miss,
+        rate,
+        cacheSessions: rate === null ? [] : cacheSessionRows(period)
+      };
+    }
+    // The caller resolves fixed ranges against the current calendar before
+    // handing them to the dock. Missing ranges render as unknown.
     const derived = dockItems.DERIVED_PERIODS.includes(metric);
     const period = derived ? options.derivedPeriods?.[metric] || null : stats?.periods?.[metric] || null;
     const clients = period ? clientBreakdown(period, 'tokens') : [];
@@ -772,7 +911,8 @@
     // push/expiry; a stats-key cache would freeze time-dependent selection.
     const groupedSessions = items.some(item => item.metric === dockItems.SESSIONS_METRIC
       || (item.type === 'limit' && options.limitsEnabled !== false))
-      ? groupedSessionRows(stats) : { rows: [], project: row => row, stateFor: sessionActivityState };
+      ? groupedSessionRows(stats, { localDeviceId: options.localDeviceId }) : { rows: [], project: row => row, stateFor: sessionActivityState };
+    const pluginRefs = Array.isArray(options.availablePluginRefs) ? new Set(options.availablePluginRefs) : null;
     const cells = [];
     for (const item of items) {
       if (item.type === 'stat') {
@@ -780,12 +920,20 @@
         // item was configured with, and the projection is the only place that
         // knows how to apply them.
         cells.push(statCell(stats, item.metric, { ...options, ...item, groupedSessions }));
+      } else if (item.type === 'plugin') {
+        if (pluginRefs && !pluginRefs.has(item.ref)) continue;
+        // Plugin cells carry only their ref; the plugin's live content reaches
+        // the dock on its own channel and is drawn into the cell in place.
+        cells.push({ id: `plugin:${item.ref}`, kind: 'plugin', ref: item.ref });
       } else if (item.type === 'limit' && options.limitsEnabled !== false) {
+        const module = stats?.pluginLimitModules?.find(module => module.id === item.provider);
+        if (item.provider.startsWith('plugin:') && Array.isArray(stats?.pluginLimitModules) && !module) continue;
         // An explicitly chosen provider keeps its slot while it has nothing to
         // report (it renders as `--`), so the user's layout does not reshuffle
         // every time an account refreshes or signs out.
         cells.push(providerCell(item.provider, byId.get(item.provider) || [], {
           ...item,
+          pluginQuota: module ? { label: module.label, presentation: module.presentation, identityIcon: module.identityIcon } : null,
           showCodexAdditionalLimits: options.showCodexAdditionalLimits,
           subscriptionAccounts: allById.get(item.provider) || [],
           stats,

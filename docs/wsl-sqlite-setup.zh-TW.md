@@ -6,7 +6,7 @@
 
 ## 什麼時候需要這樣設定
 
-Windows 版 Token Monitor 預設會透過 `\\wsl$` 掃描所有正在執行的 WSL 發行版，並約每五分鐘合併一次用量。Codex JSONL session 這類檔案型資料通常可以直接讀取。
+Windows 版 Token Monitor 預設關閉 WSL 掃描。在 **設定 → 採集 → 掃描 WSL 裡的工具** 啟用後，才會透過 `\\wsl$` 掃描正在執行的 WSL 發行版，並約每五分鐘合併一次用量。掃描可能增加 WSL 記憶體用量；已儲存的開關選擇會保留。Codex JSONL session 這類檔案型資料通常可以直接讀取。
 
 OpenCode、Hermes、ZCode 和 Antigravity 等工具的目前用量儲存在 SQLite 資料庫中。Windows 程序可以透過 `\\wsl$` 找到資料庫，但 SQLite 無法可靠地跨 WSL 9P 邊界協調檔案鎖和正在使用的 WAL。因此，Token Monitor 可能會在 **設定 → 採集 → WSL 偵測** 裡顯示已找到工具，卻沒有用量。
 
@@ -28,7 +28,7 @@ Agent 在資料庫旁邊執行 Linux 版 tokscale，再把正規化後的用量�
 
 ## 2. 在 WSL 安裝 Headless Agent
 
-Token Monitor 需要 Node.js 22.15.0 或更新版本。安裝前請先在 WSL 內檢查 Node.js 與 npm；如果 Node.js 版本過舊，請先完成升級。
+Token Monitor 需要 Node.js 22.22.0 或更新版本。安裝前請先在 WSL 內檢查 Node.js 與 npm；如果 Node.js 版本過舊，請先完成升級。
 
 ```bash
 node --version

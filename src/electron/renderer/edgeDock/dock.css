@@ -34,7 +34,10 @@ html, body.edge-dock {
 .edge-dock-stat-label,
 .edge-dock-stat-headline strong,
 .edge-dock-usage-tokens,
-.edge-dock-rate-figure {
+.edge-dock-rate-figure,
+.edge-dock-plugin-cell .pv-compact-label,
+.edge-dock-plugin-cell .pv-compact-value,
+.edge-dock-plugin-cell .pv-compact-caption {
   font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
 }
 
@@ -161,11 +164,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   border-radius: 12px;
   transition: background-color 140ms ease;
 }
-/* Hover is carried by the mark itself rather than a selection box: the focused
-   ring thickens and glows in its own colour. */
-.edge-dock-cell.is-focused .edge-dock-ring-fill {
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--ring-color, var(--accent)) 55%, transparent));
-}
+/* The focused ring's hover glow is shared with the limit meters (styles.css). */
 
 .edge-dock-ring {
   position: relative;
@@ -267,6 +266,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   -webkit-mask: none;
   mask: none;
 }
+.edge-dock-mark.is-plugin { display: inline-flex; background: none; }
+.edge-dock-mark.is-plugin > span { width: 100% !important; height: 100% !important; }
 
 .edge-dock-value {
   font-size: 12px;
@@ -390,7 +391,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 
 .edge-dock-card {
   position: relative;
-  width: 280px;
+  width: var(--edge-dock-card-width, 280px);
   box-sizing: border-box;
   padding: 12px 14px 10px;
   display: flex;
@@ -409,6 +410,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   min-width: 0;
 }
 .edge-dock-card-head .edge-dock-mark { width: 15px; height: 15px; flex: 0 0 auto; }
+.edge-dock-stat-caption.limit-detail-tooltip-wrap { display: inline-block; width: auto; height: auto; flex: 0 1 auto; }
+.edge-dock-stat-caption .limit-detail-tooltip { right: auto; left: anchor(left); }
 .edge-dock-card-head.is-breakdown {
   flex-direction: row;
   align-items: center;
@@ -716,11 +719,16 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   color: inherit;
 }
 .edge-dock-session-context-meter {
+  flex: 0 0 16px;
   width: 16px;
   height: 3px;
   overflow: hidden;
   border-radius: 2px;
   background: rgba(var(--overlay-rgb), 0.18);
+}
+.edge-dock-session-context-value {
+  min-width: 3ch;
+  text-align: right;
 }
 .edge-dock-session-context-fill {
   display: block;
@@ -858,7 +866,24 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 }
 .edge-dock-stat-headline span { color: var(--muted); font-size: 12px; line-height: 1.2; }
 
+.edge-dock-cache-hit-bar {
+  height: 5px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(var(--overlay-rgb), 0.22);
+}
+.edge-dock-cache-hit-fill { height: 100%; background: var(--accent); }
+.edge-dock-cache-hit-totals { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.edge-dock-cache-hit-reading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.edge-dock-cache-hit-label { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); }
+.edge-dock-cache-hit-label::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.edge-dock-cache-hit-reading.is-miss .edge-dock-cache-hit-label::before { background: rgba(var(--overlay-rgb), 0.22); }
+.edge-dock-cache-hit-value { font-size: 12px; }
+.edge-dock-cache-hit-details { border-top: 1px solid var(--line); padding-top: 10px; }
+
 .edge-dock-rate-figure {
+  position: relative;
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -876,6 +901,9 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 }
 .edge-dock-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
 .edge-dock-rate-swap {
+  position: absolute;
+  right: -12px;
+  top: 0;
   color: var(--muted);
   font-size: 12px;
   opacity: 0;
@@ -894,18 +922,36 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
   gap: 5px;
   color: var(--muted);
   font-size: 10.5px;
+  min-width: 0;
+  max-width: 55%;
 }
+.edge-dock-rate-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edge-dock-rate-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
   border-radius: 50%;
-  background: rgba(var(--overlay-rgb), 0.3);
+  background: var(--muted);
+  opacity: 0.5;
 }
-.edge-dock-rate-status.is-live { color: var(--text); }
-.edge-dock-rate-status.is-live .edge-dock-rate-dot {
-  background: var(--success);
-  box-shadow: 0 0 0 3px rgba(var(--success-rgb), 0.18);
+.edge-dock-rate-status.is-live .edge-dock-rate-dot { background: var(--success); opacity: 1; }
+.edge-dock-rate-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42%;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0;
 }
+.edge-dock-rate-overview.is-idle .edge-dock-rate-headline { color: var(--muted); }
+.edge-dock-rate-overview.is-burn .edge-dock-rate-figure strong { font-size: 24px; }
+.edge-dock-rate-overview.is-burn .edge-dock-rate-unit { font-size: 11px; }
+.edge-dock-rate-chart { min-width: 0; color: color-mix(in srgb, var(--text) 65%, var(--accent)); }
+.edge-dock-rate-chart svg { display: block; width: 100%; height: 52px; overflow: visible; }
+.edge-dock-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.edge-dock-rate-overview.is-idle .edge-dock-rate-chart { opacity: 0.7; }
+.edge-dock-rate-chart .edge-dock-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
+.edge-dock-rate-chart circle { fill: currentColor; }
+.edge-dock-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* ---- Type scale ----------------------------------------------------------
    Only the card's own blocks are sized here. Its Limits rows are the view's,
@@ -995,9 +1041,6 @@ html.edge-dock-reduced-motion .edge-dock-session-dot[data-state="running"] .edge
 }
 
 .edge-dock-rate-details {
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(var(--line-rgb), 0.16);
   gap: 8px;
 }
 .edge-dock-rate-model {
@@ -1019,21 +1062,39 @@ html.edge-dock-reduced-motion .edge-dock-session-dot[data-state="running"] .edge
 .edge-dock-session-family > summary { cursor: pointer; list-style: none; }
 .edge-dock-session-family > summary::-webkit-details-marker { display: none; }
 .edge-dock-session-family > summary:focus-visible { outline: 1px solid var(--muted); outline-offset: 2px; }
-/* Membership is the quiet disclosure cue; the title keeps the same layout as
-   ordinary session rows, without another leading control column. */
-.edge-dock-session-member-count {
+/* A quiet disclosure cue for a group without adding a control column. */
+.edge-dock-session-family > summary .edge-dock-session-title {
   text-decoration: underline;
   text-decoration-color: rgba(var(--line-rgb), 0.3);
   text-underline-offset: 3px;
 }
-.edge-dock-session-family > summary:hover .edge-dock-session-member-count,
-.edge-dock-session-family > summary:focus-visible .edge-dock-session-member-count,
-.edge-dock-session-family[open] > summary .edge-dock-session-member-count {
+.edge-dock-session-family > summary:hover .edge-dock-session-title,
+.edge-dock-session-family > summary:focus-visible .edge-dock-session-title,
+.edge-dock-session-family[open] > summary .edge-dock-session-title {
   color: var(--text);
   text-decoration-color: currentColor;
 }
-.edge-dock-session-description { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A family participates in its outer list's scrolling. A second scroller
    inside details traps wheel gestures once the card hits the work-area cap. */
 .edge-dock-session-family > .edge-dock-sessions { padding: 8px 0 0 16px; }
 .edge-dock-session-family .edge-dock-session-list { overflow: visible; }
+
+/* Plugin cells read like the usage readouts: a caption over one value, both
+   supplied by the plugin's compact view and painted in place on each push. */
+.edge-dock-cell-plugin { gap: 3px; }
+.edge-dock-plugin-cell { max-width: 56px; min-width: 0; }
+.edge-dock-plugin-cell .pv-compact-label { max-width: 54px; overflow: hidden; text-overflow: ellipsis; font-size: 9px; font-weight: 600; letter-spacing: 0.02em; text-transform: none; }
+.edge-dock-plugin-cell .pv-compact-value { max-width: 56px; overflow: hidden; font-size: 12px; font-weight: 650; letter-spacing: -0.01em; }
+.edge-dock-plugin-cell .pv-placeholder { justify-content: center; min-height: 0; }
+.edge-dock-plugin-cell .pv-placeholder span { display: none; }
+.edge-dock-card-plugin .edge-dock-card-head { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.edge-dock-plugin-identity { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.edge-dock-plugin-identity > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edge-dock-plugin-header-actions, .edge-dock-plugin-header-actions > .plugin-header-actions-mount { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+.edge-dock-plugin-header-actions { flex: 0 1 auto; max-width: 70%; }
+.edge-dock-plugin-header-actions:not(:has(> .plugin-header-actions-mount:not(:empty))) { display: none; }
+.edge-dock-plugin-owner { font-size: 10px; color: var(--muted); }
+.edge-dock-plugin-card { margin-top: 10px; min-width: 0; }
+
+/* Like built-in readouts, rolling glyphs need room for their outgoing ink. */
+.edge-dock-plugin-cell .pv-compact-value[data-token-number-animation="roll"] { overflow: visible; }

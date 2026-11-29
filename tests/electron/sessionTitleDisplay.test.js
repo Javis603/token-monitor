@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const { withoutSessionTitles, withoutSessionTitleStats } = require('../../src/electron/sessionTitleDisplay');
 const { createStatsPresentationCache } = require('../../src/electron/statsPublisher');
 const modelAliases = require('../../src/electron/modelAliasPresentation');
+const deviceSources = require('../../src/electron/sessionDeviceSources');
 const { classifySettingsChange, usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
 const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
 
@@ -40,7 +41,7 @@ test('hiding titles copies display paths and leaves stored sessions and other me
 test('main presentation caches restore titles from the same snapshot when re-enabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const context = {
-    settings: {}, ...modelAliases, withoutSessionTitles, withoutSessionTitleStats,
+    settings: {}, ...modelAliases, ...deviceSources, withoutSessionTitles, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), allTimeSessionsCache: createStatsPresentationCache(),
     snapshotLocalDevices: new WeakMap(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: (value) => value, completeLocalSyncStats: (value) => value
@@ -68,6 +69,8 @@ test('saving the title preference immediately republishes Today and Home data fr
   const projectionEnd = source.indexOf('\nconst allTimeSessionsCache', projectionStart);
   const refreshStart = source.indexOf('function refreshLimitStatsPresentation(');
   const refreshEnd = source.indexOf('\nfunction sendMimoAccountsPush(', refreshStart);
+  const presentationPushStart = source.indexOf('function sendStatsPresentationToRenderer(');
+  const presentationPushEnd = source.indexOf('\nfunction refreshLimitStatsPresentation(', presentationPushStart);
   const updateStart = source.indexOf('    pushSettingsToRenderer();\n    if (settings.sessionTitlesEnabled');
   const updateEnd = source.indexOf('    return settingsForRenderer();', updateStart);
   assert.ok(projectionStart >= 0 && projectionEnd > projectionStart);
@@ -79,18 +82,24 @@ test('saving the title preference immediately republishes Today and Home data fr
   const original = { periods: { today: { sessions: { 'codex:s': session() } }, month: { sessions: {} } } };
   const context = {
     settings: { sessionTitlesEnabled: false }, previousSettingsState: { sessionTitlesEnabled: true },
-    latestStats: original, mode: 'local', ...modelAliases, withoutSessionTitleStats,
+    latestStats: original, latestStatsSource: { generation: 1, identity: 'local' },
+    hubModeGeneration: 1, currentHubStatsIdentity: () => 'local',
+    dashboardStatsPushWanted: () => false, mode: 'local', ...modelAliases, ...deviceSources, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: value => value,
-    migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop,
+    migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,
     repaintDockSurfaces: noop, updateTrayDisplay: noop,
     rendererSnapshots: { stamp: (_raw, value) => value }, rendererStats: value => value,
+    fingerprintStats: () => null,
+    lastRendererStatsFingerprint: null,
+    mainWindowStatsPushWanted: () => true,
     pushSettingsToRenderer() { events.push('settings'); },
     mainWindow: { isDestroyed: () => false, webContents: { send(_channel, payload) {
       events.push('stats'); adopted = payload.data.stats;
     } } }
   };
-  vm.runInNewContext(`${source.slice(projectionStart, projectionEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() {${source.slice(updateStart, updateEnd)}}`, context);
+  const sourceGuard = source.slice(source.indexOf('function latestStatsMatchCurrentSource('), source.indexOf('// Two options'));
+  vm.runInNewContext(`${sourceGuard}\n${source.slice(projectionStart, projectionEnd)}\n${source.slice(presentationPushStart, presentationPushEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() {${source.slice(updateStart, updateEnd)}}`, context);
   for (const enabled of [false, true]) {
     context.previousSettingsState = { sessionTitlesEnabled: !enabled };
     context.settings = { sessionTitlesEnabled: enabled };

@@ -21,6 +21,7 @@ const { SERVICE_STATUS_PROVIDERS } = require('../../src/electron/serviceStatus')
 const { limitProviderUrlAllowed } = require('../../src/shared/limits/accounts');
 const { LIMIT_PROVIDER_REGISTRY, LIMIT_PROVIDER_FETCHERS } = require('../../src/shared/limits/registry');
 const {
+  rendererOmittedAccountKeys,
   accountFieldProjection,
   accountStatusProjection,
   finalAccountSettings,
@@ -89,33 +90,107 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
   assert.deepEqual(CREDENTIAL_SETTING_PATHS, {
     hubHostSecret: ['hub', 'hostSecret'],
     secret: ['hub', 'clientSecret'],
+    hubProfiles: ['hub', 'profiles'],
+    claudeAccountSlots: ['providers', 'claude', 'accountSlots'],
+    claudeDefaultAccountIdentity: ['providers', 'claude', 'defaultAccountIdentity'],
+    antigravityAccountSlots: ['providers', 'antigravity', 'accountSlots'],
+    antigravityDefaultAccountIdentity: ['providers', 'antigravity', 'defaultAccountIdentity'],
+    minimaxAccountSlots: ['providers', 'minimax', 'accountSlots'],
+    minimaxDefaultAccountIdentity: ['providers', 'minimax', 'defaultAccountIdentity'],
+    workbuddyAccountSlots: ['providers', 'workbuddy', 'accountSlots'],
+    workbuddyDefaultAccountIdentity: ['providers', 'workbuddy', 'defaultAccountIdentity'],
     claudeWebCookie: ['providers', 'claude', 'webCookie'],
     opencodeCookie: ['providers', 'opencode', 'cookie'],
     opencodeProfiles: ['providers', 'opencode', 'profiles'],
+    clineAccountSlots: ['providers', 'cline', 'accountSlots'],
+    clineDefaultAccountIdentity: ['providers', 'cline', 'defaultAccountIdentity'],
+    clineAmbientAccounts: ['providers', 'cline', 'ambientAccounts'],
     clineApiKey: ['providers', 'cline', 'apiKey'],
+    factoryAccountSlots: ['providers', 'factory', 'accountSlots'],
+    factoryDefaultAccountIdentity: ['providers', 'factory', 'defaultAccountIdentity'],
+    factoryAmbientAccounts: ['providers', 'factory', 'ambientAccounts'],
     factoryApiKey: ['providers', 'factory', 'apiKey'],
+    kimiAccountSlots: ['providers', 'kimi', 'accountSlots'],
+    kimiDefaultAccountIdentity: ['providers', 'kimi', 'defaultAccountIdentity'],
+    mistralAccountSlots: ['providers', 'mistral', 'accountSlots'],
+    mistralDefaultAccountIdentity: ['providers', 'mistral', 'defaultAccountIdentity'],
+    stepfunAccountSlots: ['providers', 'stepfun', 'accountSlots'],
+    stepfunDefaultAccountIdentity: ['providers', 'stepfun', 'defaultAccountIdentity'],
+    museAccountSlots: ['providers', 'muse', 'accountSlots'],
+    museDefaultAccountIdentity: ['providers', 'muse', 'defaultAccountIdentity'],
+    alibabaAccountSlots: ['providers', 'alibaba', 'accountSlots'],
+    alibabaDefaultAccountIdentity: ['providers', 'alibaba', 'defaultAccountIdentity'],
+    volcengineAccountSlots: ['providers', 'volcengine', 'accountSlots'],
+    volcengineDefaultAccountIdentity: ['providers', 'volcengine', 'defaultAccountIdentity'],
     kimiApiKey: ['providers', 'kimi', 'apiKey'],
     kimiWebAccessToken: ['providers', 'kimi', 'webAccessToken'],
     copilotApiToken: ['providers', 'copilot', 'apiToken'],
+    copilotProfiles: ['providers', 'copilot', 'profiles'],
+    copilotAccountSlots: ['providers', 'copilot', 'accountSlots'],
+    copilotDefaultAccountIdentity: ['providers', 'copilot', 'defaultAccountIdentity'],
     zedCookie: ['providers', 'zed', 'cookie'],
+    zedAccountSlots: ['providers', 'zed', 'accountSlots'],
+    zedDefaultAccountIdentity: ['providers', 'zed', 'defaultAccountIdentity'],
+    mistralCookie: ['providers', 'mistral', 'cookie'],
     typesafeCookie: ['providers', 'typesafe', 'cookie'],
+    typesafeAccountSlots: ['providers', 'typesafe', 'accountSlots'],
+    typesafeDefaultAccountIdentity: ['providers', 'typesafe', 'defaultAccountIdentity'],
     stepfunToken: ['providers', 'stepfun', 'token'],
     notionCookie: ['providers', 'notion', 'cookie'],
+    notionAccountSlots: ['providers', 'notion', 'accountSlots'],
+    notionDefaultAccountIdentity: ['providers', 'notion', 'defaultAccountIdentity'],
+    opendesignCookie: ['providers', 'opendesign', 'cookie'],
+    opendesignAccountSlots: ['providers', 'opendesign', 'accountSlots'],
+    opendesignDefaultAccountIdentity: ['providers', 'opendesign', 'defaultAccountIdentity'],
+    manusAccountSlots: ['providers', 'manus', 'accountSlots'],
+    manusDefaultAccountIdentity: ['providers', 'manus', 'defaultAccountIdentity'],
+    manusAmbientAccounts: ['providers', 'manus', 'ambientAccounts'],
+    manusSessionToken: ['providers', 'manus', 'sessionToken'],
+    harkAccountSlots: ['providers', 'hark', 'accountSlots'],
+    harkDefaultAccountIdentity: ['providers', 'hark', 'defaultAccountIdentity'],
+    harkAmbientAccounts: ['providers', 'hark', 'ambientAccounts'],
+    harkCookie: ['providers', 'hark', 'cookie'],
+    museWebCookie: ['providers', 'muse', 'webCookie'],
     commandcodeCookie: ['providers', 'commandcode', 'cookie'],
+    commandcodeAccountSlots: ['providers', 'commandcode', 'accountSlots'],
+    commandcodeDefaultAccountIdentity: ['providers', 'commandcode', 'defaultAccountIdentity'],
+    zaiAccountSlots: ['providers', 'zai', 'accountSlots'],
+    zaiDefaultAccountIdentity: ['providers', 'zai', 'defaultAccountIdentity'],
+    zaiAmbientAccounts: ['providers', 'zai', 'ambientAccounts'],
     zaiApiKey: ['providers', 'zai', 'apiKey'],
     zaiTeamApiKey: ['providers', 'zaiTeam', 'apiKey'],
     zaiTeamOrganizationId: ['providers', 'zaiTeam', 'organizationId'],
     zaiTeamProjectId: ['providers', 'zaiTeam', 'projectId'],
+    zaiteamAccountSlots: ['providers', 'zaiteam', 'accountSlots'],
+    zaiteamDefaultAccountIdentity: ['providers', 'zaiteam', 'defaultAccountIdentity'],
     qoderCookie: ['providers', 'qoder', 'cookie'],
+    qoderAccountSlots: ['providers', 'qoder', 'accountSlots'],
+    qoderDefaultAccountIdentity: ['providers', 'qoder', 'defaultAccountIdentity'],
     devinBearerToken: ['providers', 'devin', 'bearerToken'],
+    devinAccountSlots: ['providers', 'devin', 'accountSlots'],
+    devinDefaultAccountIdentity: ['providers', 'devin', 'defaultAccountIdentity'],
     deepseekApiKey: ['providers', 'deepseek', 'apiKey'],
+    deepseekWebToken: ['providers', 'deepseek', 'webToken'],
+    deepseekAccountSlots: ['providers', 'deepseek', 'accountSlots'],
+    deepseekDefaultAccountIdentity: ['providers', 'deepseek', 'defaultAccountIdentity'],
     openrouterProfiles: ['providers', 'openrouter', 'profiles'],
+    openrouterApiKey: ['providers', 'openrouter', 'apiKey'],
+    openrouterAccountSlots: ['providers', 'openrouter', 'accountSlots'],
+    openrouterDefaultAccountIdentity: ['providers', 'openrouter', 'defaultAccountIdentity'],
+    minimaxApiProfiles: ['providers', 'minimax', 'profiles'],
     minimaxApiKey: ['providers', 'minimax', 'apiKey'],
+    volcengineApiKey: ['providers', 'volcengine', 'apiKey'],
     volcengineAccessKeyId: ['providers', 'volcengine', 'accessKeyId'],
     volcengineSecretAccessKey: ['providers', 'volcengine', 'secretAccessKey'],
     volcengineAgentAccessKeyId: ['providers', 'volcengine', 'agentAccessKeyId'],
     volcengineAgentSecretAccessKey: ['providers', 'volcengine', 'agentSecretAccessKey'],
+    ollamaApiKey: ['providers', 'ollama', 'apiKey'],
     ollamaCookie: ['providers', 'ollama', 'cookie'],
+    ollamaAccountSlots: ['providers', 'ollama', 'accountSlots'],
+    ollamaDefaultAccountIdentity: ['providers', 'ollama', 'defaultAccountIdentity'],
+    traeCookie: ['providers', 'trae', 'cookie'],
+    traeAccountSlots: ['providers', 'trae', 'accountSlots'],
+    traeDefaultAccountIdentity: ['providers', 'trae', 'defaultAccountIdentity'],
     traeAccessToken: ['providers', 'trae', 'accessToken'],
     traeDeviceId: ['providers', 'trae', 'deviceId'],
     alibabaCookie: ['providers', 'alibaba', 'cookie'],
@@ -125,7 +200,7 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
 
 test('every provider credential path lives under providers/<id>', () => {
   for (const [key, segments] of Object.entries(CREDENTIAL_SETTING_PATHS)) {
-    if (key === 'hubHostSecret' || key === 'secret') continue;
+    if (key === 'hubHostSecret' || key === 'secret' || key === 'hubProfiles') continue;
     assert.equal(segments[0], 'providers', key);
     assert.equal(segments.length, 3, key);
   }
@@ -136,6 +211,7 @@ test('the renderer receives no credential values except the two hub secrets', ()
   const redacted = credentialSettingsForRenderer(settings, { expose: ['hubHostSecret', 'secret'] });
   for (const key of Object.keys(CREDENTIAL_SETTING_PATHS)) {
     if (key === 'hubHostSecret' || key === 'secret') assert.deepEqual(redacted[key], { secret: 'x' });
+    else if (rendererOmittedAccountKeys().includes(key)) assert.equal(Object.hasOwn(redacted, key), false, key);
     else assert.equal(redacted[key], '', key);
   }
   // main.js is the only caller; pin that it exposes exactly those two keys.
@@ -144,35 +220,41 @@ test('the renderer receives no credential values except the two hub secrets', ()
 
 test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refresh scopes)', () => {
   assert.deepEqual(LIMIT_PROVIDER_SETTING_KEYS, {
-    claude: ['claudeWebCookie', 'claudeWebOrganizationId'],
+    claude: ['claudeWebCookie', 'claudeWebOrganizationId', 'claudeAccountSlots', 'claudeCliFallbackEnabled'],
     codex: ['codexManagedAccounts'],
     opencode: ['opencodeCookie', 'opencodeProfiles', 'opencodeLocalLimitsEnabled'],
     cursor: ['cursorDisabledAccountIds'],
-    cline: ['clineApiKey'],
-    factory: ['factoryApiKey'],
-    kimi: ['kimiApiKey', 'kimiWebAccessToken'],
-    copilot: ['copilotApiToken', 'copilotEnterpriseHost'],
-    zed: ['zedCookie'],
-    commandcode: ['commandcodeCookie'],
+    antigravity: ['antigravityAccountSlots', 'antigravityLocalLimitsEnabled'],
+    cline: ['clineApiKey', 'clineAccountSlots'],
+    factory: ['factoryApiKey', 'factoryAccountSlots'],
+    kimi: ['kimiApiKey', 'kimiWebAccessToken', 'kimiAccountSlots'],
+    copilot: ['copilotApiToken', 'copilotEnterpriseHost', 'copilotAccountSlots'],
+    zed: ['zedCookie', 'zedAccountSlots'],
+    commandcode: ['commandcodeCookie', 'commandcodeAccountSlots'],
     mimo: ['mimoManagedAccounts'],
-    zai: ['zaiApiKey', 'zaiApiRegion'],
-    zaiteam: ['zaiTeamApiKey', 'zaiTeamOrganizationId', 'zaiTeamProjectId'],
-    workbuddy: ['workbuddyAccessToken', 'workbuddyUserId', 'workbuddyEnterpriseId', 'workbuddyLocale', 'workbuddyDomain', 'workbuddyDepartmentInfo'],
-    qoder: ['qoderCookie', 'qoderSite'],
-    deepseek: ['deepseekApiKey'],
-    devin: ['devinBearerToken', 'devinOrganization'],
-    typesafe: ['typesafeCookie'],
-    stepfun: ['stepfunToken'],
-    notion: ['notionCookie', 'notionWorkspaceId'],
-    openrouter: ['openrouterProfiles'],
-    minimax: ['minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode'],
+    zai: ['zaiApiKey', 'zaiApiRegion', 'zaiAccountSlots'],
+    zaiteam: ['zaiTeamApiKey', 'zaiTeamOrganizationId', 'zaiTeamProjectId', 'zaiteamAccountSlots'],
+    workbuddy: ['workbuddyAccessToken', 'workbuddyUserId', 'workbuddyEnterpriseId', 'workbuddyLocale', 'workbuddyDomain', 'workbuddyDepartmentInfo', 'workbuddyAccountSlots'],
+    qoder: ['qoderCookie', 'qoderSite', 'qoderAccountSlots'],
+    deepseek: ['deepseekApiKey', 'deepseekWebToken', 'deepseekAccountSlots'],
+    devin: ['devinBearerToken', 'devinOrganization', 'devinAccountSlots'],
+    mistral: ['mistralCookie', 'mistralAccountSlots'],
+    typesafe: ['typesafeCookie', 'typesafeAccountSlots'],
+    stepfun: ['stepfunToken', 'stepfunAccountSlots'],
+    notion: ['notionCookie', 'notionWorkspaceId', 'notionAccountSlots'],
+    opendesign: ['opendesignCookie', 'opendesignAccountSlots'],
+    manus: ['manusSessionToken', 'manusAccountSlots'],
+    hark: ['harkCookie', 'harkAccountSlots'],
+    muse: ['museWebCookie', 'museAccountSlots'],
+    openrouter: ['openrouterApiKey', 'openrouterAccountSlots'],
+    minimax: ['minimaxApiProfiles', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'minimaxAccountSlots'],
     volcengine: [
-      'volcengineAccessKeyId', 'volcengineSecretAccessKey', 'volcengineRegion',
-      'volcengineAgentAccessKeyId', 'volcengineAgentSecretAccessKey', 'volcengineAgentRegion'
+      'volcengineApiKey', 'volcengineAccessKeyId', 'volcengineSecretAccessKey', 'volcengineRegion',
+      'volcengineAgentAccessKeyId', 'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'volcengineAccountSlots'
     ],
-    ollama: ['ollamaCookie'],
-    trae: ['traeAccessToken', 'traeDeviceId'],
-    alibaba: ['alibabaCookie', 'alibabaVariant'],
+    ollama: ['ollamaApiKey', 'ollamaCookie', 'ollamaAccountSlots'],
+    trae: ['traeCookie', 'traeAccessToken', 'traeDeviceId', 'traeAccountSlots'],
+    alibaba: ['alibabaCookie', 'alibabaVariant', 'alibabaAccountSlots'],
     thirdparty: ['thirdPartyProfiles']
   });
   for (const provider of Object.keys(LIMIT_PROVIDER_SETTING_KEYS)) {
@@ -191,7 +273,8 @@ test('limitsConfigFromSettings env fallbacks and precedence', () => {
     TOKEN_MONITOR_TYPESAFE_COOKIE: 'env-typesafe-tm',
     TOKEN_MONITOR_WORKBUDDY_ACCESS_TOKEN: 'env-wb-tok',
     WORKBUDDY_ACCESS_TOKEN: 'env-wb-legacy',
-    TOKEN_MONITOR_WORKBUDDY_DOMAIN: 'env-wb-domain'
+    TOKEN_MONITOR_WORKBUDDY_DOMAIN: 'env-wb-domain',
+    TOKEN_MONITOR_OLLAMA_API_KEY: 'env-ollama-key'
   };
   const config = limitsConfigFromSettings({}, { env });
   assert.equal(config.claudeWebCookie, 'env-claude');
@@ -202,14 +285,16 @@ test('limitsConfigFromSettings env fallbacks and precedence', () => {
   assert.equal(config.typesafeCookie, 'env-typesafe-tm');
   assert.equal(config.workbuddyAccessToken, 'env-wb-tok');
   assert.equal(config.workbuddyDomain, 'env-wb-domain');
+  assert.equal(config.ollamaApiKey, 'env-ollama-key');
   // Legacy bare env names fill in when the prefixed one is absent.
   const legacyOnly = limitsConfigFromSettings({}, {
-    env: { TRAE_ACCESS_TOKEN: 'legacy-trae', ZED_COOKIE: 'legacy-zed', TYPESAFE_COOKIE: 'legacy-typesafe', WORKBUDDY_ACCESS_TOKEN: 'legacy-wb' }
+    env: { TRAE_ACCESS_TOKEN: 'legacy-trae', ZED_COOKIE: 'legacy-zed', TYPESAFE_COOKIE: 'legacy-typesafe', WORKBUDDY_ACCESS_TOKEN: 'legacy-wb', OLLAMA_API_KEY: 'legacy-ollama' }
   });
   assert.equal(legacyOnly.traeAccessToken, 'legacy-trae');
   assert.equal(legacyOnly.zedCookie, 'legacy-zed');
   assert.equal(legacyOnly.typesafeCookie, 'legacy-typesafe');
   assert.equal(legacyOnly.workbuddyAccessToken, 'legacy-wb');
+  assert.equal(legacyOnly.ollamaApiKey, 'legacy-ollama');
   // The Minimax region reaches the probe through the config layer, so the env
   // names must be declared on the field — minimaxRegion's own env lane is
   // shadowed by the configDefault this resolves to.
@@ -269,14 +354,14 @@ test('settings:update normalizes provider fields and strips separately managed a
   const fields = LIMIT_PROVIDER_REGISTRY.flatMap(({ fields }) => fields);
   const normalizedKeys = fields.filter(({ normalize, persist }) => normalize && persist !== 'never').map(({ key }) => key);
   assert.deepEqual(normalizedKeys.sort(), [
-    'claudeWebCookie', 'claudeWebOrganizationId', 'deepseekApiKey', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'copilotApiToken', 'copilotEnterpriseHost',
+    'openrouterApiKey', 'claudeWebCookie', 'claudeWebOrganizationId', 'deepseekApiKey', 'deepseekWebToken', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'copilotApiToken', 'copilotEnterpriseHost',
     'factoryApiKey', 'clineApiKey', 'zaiApiKey', 'zaiApiRegion', 'zaiTeamApiKey',
-    'zaiTeamOrganizationId', 'zaiTeamProjectId', 'volcengineAccessKeyId',
+    'zaiTeamOrganizationId', 'zaiTeamProjectId', 'volcengineApiKey', 'volcengineAccessKeyId',
     'volcengineSecretAccessKey', 'volcengineRegion', 'volcengineAgentAccessKeyId',
     'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'qoderCookie', 'qoderSite',
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
-    'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
-    'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId'
+    'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
+    'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'
@@ -284,9 +369,9 @@ test('settings:update normalizes provider fields and strips separately managed a
     const patch = { [key]: value };
     const normalized = { ...patch };
     normalizeAccountPatch(patch, normalized);
-    assert.equal(normalized[key], normalizeAccountField(key, value), key);
+    assert.deepEqual(normalized[key], normalizeAccountField(key, value), key);
     if (fields.find((field) => field.key === key).persist !== 'spread') {
-      assert.equal(finalAccountSettings(patch, {})[key], normalized[key], key);
+      assert.deepEqual(finalAccountSettings(patch, {})[key], normalized[key], key);
     }
   }
   assert.equal(finalAccountSettings({}, {}).zaiApiRegion, 'global');
@@ -299,7 +384,7 @@ test('settings:update normalizes provider fields and strips separately managed a
   assert.equal(Object.hasOwn(finalAccountSettings({ kimiApiKey: 'x' }, {}), 'kimiApiKey'), false);
 
   const managedKeys = [
-    'codexManagedAccounts', 'antigravityManagedAccounts', 'mimoManagedAccounts',
+    'claudeManagedAccounts', 'codexManagedAccounts', 'antigravityManagedAccounts', 'mimoManagedAccounts',
     'workbuddyAccessToken', 'workbuddyUserId', 'workbuddyEnterpriseId',
     'workbuddyLocale', 'workbuddyDomain', 'workbuddyDepartmentInfo',
     'openrouterProfiles', 'thirdPartyProfiles'
@@ -314,6 +399,20 @@ test('settings:update normalizes provider fields and strips separately managed a
   }
 });
 
+test('generic settings updates cannot reclassify discovered Cursor accounts as manual', () => {
+  const start = mainSource.indexOf('    const normalizedPatch = { ...patch, currency: normalizedCurrency };');
+  const end = mainSource.indexOf('    normalizeAccountPatch(patch, normalizedPatch);', start);
+  const stored = { cursorManualAccountIds: ['user_MANUAL'] };
+  const patch = { cursorManualAccountIds: ['user_STALE'], cursorDisabledAccountIds: ['user_DISABLED'] };
+  const normalized = vm.runInNewContext(`${mainSource.slice(start, end)}; normalizedPatch`, {
+    patch, normalizedCurrency: 'USD'
+  });
+  const saved = { ...stored, ...normalized };
+  assert.deepEqual(saved.cursorManualAccountIds, ['user_MANUAL']);
+  assert.deepEqual(saved.cursorDisabledAccountIds, ['user_DISABLED']);
+  assert.deepEqual(patch.cursorManualAccountIds, ['user_STALE']);
+});
+
 test('the external URL allowlist admits exactly the provider consoles it should', () => {
   const isAllowedExternalUrl = evalTopLevel(
     mainSource,
@@ -326,7 +425,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
       isAllowedVerificationUrl,
       isAllowedCodexLoginUrl,
       limitProviderUrlAllowed,
-      STATUS_PAGE_HOSTS: new Set(SERVICE_STATUS_PROVIDERS.map((provider) => new URL(provider.pageUrl).hostname))
+      STATUS_PAGE_HOSTS: evalTopLevel(mainSource, 'const STATUS_PAGE_HOSTS = ', '\nconst diagnosticJournal', { URL, SERVICE_STATUS_PROVIDERS })
     }
   );
   const allowed = [
@@ -334,6 +433,10 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://claude.ai/settings/billing',
     'https://cursor.com/settings',
     'https://www.cursor.com/settings',
+    'https://cursor.com/',
+    'https://www.cursor.com/',
+    'https://cursor.com/dashboard',
+    'https://www.cursor.com/dashboard',
     'https://opencode.ai/',
     'https://www.opencode.ai/auth',
     'https://openrouter.ai/settings/keys',
@@ -367,6 +470,14 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://status.openai.com/',
     'https://status.cursor.com/',
     'https://status.deepseek.com/',
+    'https://www.githubstatus.com/',
+    'https://status.moonshot.cn/',
+    'https://status.minimaxi.com/',
+    'https://status.minimax.io/',
+    'https://status.opencode.ai/',
+    'https://status.zed.dev/',
+    'https://www.devinstatus.com/',
+    'https://status.factory.ai/',
     'https://github.com/junhoyeo/tokscale',
     'https://github.com/Javis603/token-monitor/releases',
     'https://www.npmjs.com/package/@tokscale/cli',
@@ -374,10 +485,31 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://www.javis-ai.com/token-monitor/'
   ];
   for (const url of allowed) assert.equal(isAllowedExternalUrl(url), true, url);
+
+  const cursorOwnerSource = fs.readFileSync(path.join(ROOT, 'src/electron/renderer/limits/providerOwners/cursor.js'), 'utf8');
+  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  assert.notEqual(cursorLoginStart, -1, 'Cursor owner binds its login button');
+  const cursorLoginEnd = cursorOwnerSource.indexOf('\n  });', cursorLoginStart) + '\n  });'.length;
+  let cursorLogin;
+  const cursorUrls = [];
+  vm.runInNewContext(cursorOwnerSource.slice(cursorLoginStart, cursorLoginEnd), {
+    document: { getElementById: () => ({ addEventListener: (_event, handler) => { cursorLogin = handler; } }) },
+    window: { tokenMonitor: { openExternal: (url) => {
+      assert.equal(isAllowedExternalUrl(url), true, 'the Cursor login button must pass the main-process URL policy');
+      cursorUrls.push(url);
+    } } }
+  });
+  cursorLogin();
+  assert.deepEqual(cursorUrls, ['https://cursor.com']);
+
   const denied = [
     'https://claude.ai/',
     'https://claude.ai/login',
-    'https://cursor.com/',
+    'https://cursor.com/other',
+    'https://cursor.com/dashboard-other',
+    'https://cursor.com/dashboard/other',
+    'https://cursor.com.evil.com/dashboard',
+    'http://cursor.com/dashboard',
     'https://openrouter.ai/',
     'https://openrouter.ai/settings',
     'https://platform.deepseek.com/',
@@ -392,6 +524,8 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://bailian.console.aliyun.com/',
     'https://bailian.console.aliyun.com/us-west-1',
     'https://status.claude.com/incidents',
+    'https://www.google.com/appsstatus/dashboard',
+    'https://www.google.com/appsstatus/dashboard/other',
     'https://codex-resets.com/path',
     'https://github.com/junhoyeo',
     'https://github.com/Javis603/other-repo',
@@ -416,11 +550,22 @@ test('account projections redact secrets while preserving profile metadata and s
   assert.equal(projected.claudeWebCookie, 'set');
   assert.equal(projected.zaiTeamOrganizationId, 'set');
   assert.deepEqual({ ...projected.opencodeProfiles.default }, { enabled: false, cookie: 'set', apiKey: 'set' });
-  assert.deepEqual({ ...projected.openrouterProfiles.default }, { enabled: true, apiKey: 'set' });
+  assert.equal(projected.openrouterProfiles, undefined);
   assert.equal(JSON.stringify(projected).includes('private'), false);
   const status = accountStatusProjection({ clineApiKey: 'stored' }, { CLINE_API_KEY: 'environment' });
   assert.equal(status.clineCredentialConfigured, true);
   assert.equal(status.clineCredentialSource, 'settings');
+});
+
+test('MiniMax profiles keep the legacy configured flag truthful', () => {
+  const profiles = accountStatusProjection({ minimaxApiProfiles: { work: { apiKey: 'saved-secret', billingMode: 'api' } } }, {});
+  assert.equal(profiles.minimaxApiKeyConfigured, true);
+  assert.equal(profiles.minimaxApiKeySource, 'settings');
+  for (const env of [{}, { MINIMAX_CODING_API_KEY: 'env-secret' }]) {
+    const disabled = accountStatusProjection({ minimaxApiProfiles: { work: { apiKey: 'saved-secret', enabled: false } } }, env);
+    assert.equal(disabled.minimaxApiKeyConfigured, false);
+    assert.equal(disabled.minimaxApiKeySource, '');
+  }
 });
 
 test('the renderer receives serializable account forms but no credential declarations', () => {
@@ -434,10 +579,13 @@ test('the renderer receives serializable account forms but no credential declara
     }
     assert.equal(candidate.kind, 'credential');
   }
-  // Hand-built panels borrow only the save path; the renderer never gets a form.
-  for (const custom of ['kimi', 'volcengine']) {
-    assert.equal(forms.some(({ id }) => id === custom), false, custom);
-    assert.equal(require('../../src/shared/limits/registry').limitProviderEntry(custom).form.kind, 'custom');
+  for (const id of ['kimi', 'volcengine', 'muse', 'mistral', 'stepfun', 'alibaba']) {
+    const form = forms.find(form => form.id === id);
+    assert.equal(form?.accountSlots, true, id);
+    assert.equal(form.kind, 'credential', id);
+    for (const key of ['accountCredentialReady', 'accountCredentialKeys']) {
+      assert.equal(JSON.stringify(form).includes(key), false, `${id} ${key}`);
+    }
   }
   const form = forms.find(({ id }) => id === 'typesafe');
   assert.deepEqual(form.fields, [{
@@ -481,34 +629,20 @@ test('every account form display key exists in each supported locale', () => {
   }
 });
 
-test('the renderer account config names the settings keys main must project', () => {
-  const config = evalTopLevel(appSource, 'const externalLimitAccountConfig = {', '\nfunction clearDisabledLimitProviderPendingChecks(');
-  // Only the hand-built panels: generated ones read the same keys from their form.
-  assert.deepEqual(Object.keys(config).sort(), ['kimi', 'volcengine']);
+test('declarative account status keys are projected and refreshed from forms', () => {
+  assert.doesNotMatch(appSource, /externalLimitAccountConfig/);
   assert.match(mainSource, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
   const projected = accountStatusProjection({}, {});
-  for (const [provider, entry] of Object.entries(config)) {
-    assert.deepEqual(Object.keys(entry).sort(), ['configuredKey', 'pendingKey', 'sourceKey'], provider);
-    for (const key of [entry.configuredKey, entry.sourceKey]) {
-      assert.ok(Object.hasOwn(projected, key), `${provider}.${key} projected`);
+  for (const form of limitAccountFormsForRenderer()) {
+    for (const key of [form.status.configuredKey, form.status.sourceKey].filter(Boolean)) {
+      assert.ok(Object.hasOwn(projected, key), `${form.id}.${key} projected`);
     }
-  }
-});
-
-test('static account statuses refresh in both paths while descriptor panels use the form loop', () => {
-  const config = evalTopLevel(appSource, 'const externalLimitAccountConfig = {', '\nfunction clearDisabledLimitProviderPendingChecks(');
-  const expected = Object.keys(config).sort();
-  const calls = [...appSource.matchAll(/renderExternalProviderStatus\('([a-z]+)'\)/g)].map((match) => match[1]);
-  assert.deepEqual(calls.slice(0, expected.length).sort(), expected);
-  assert.deepEqual(calls.slice(expected.length, expected.length * 2).sort(), expected);
-  for (const provider of expected) {
-    assert.ok(calls.slice(expected.length * 2).includes(provider), `${provider} is re-rendered by its own wiring`);
   }
   assert.match(appSource, /for \(const form of state\.settings\?\.limitAccountForms \|\| \[\]\)[\s\S]*?renderExternalProviderStatus\(form\.id\)/);
 });
 
 test('every provider with an account panel has its group and status markup in index.html', () => {
-  const nodes = evalTopLevel(appSource, 'const LIMIT_PROVIDER_ACCOUNT_NODES = {', '\nconst LIMIT_PROVIDER_CONNECTION_DETAIL_KEYS');
+  const nodes = evalTopLevel(appSource, 'const LIMIT_PROVIDER_ACCOUNT_NODES = {', '\nconst TRAY_ICON_VARIANTS');
   const groupIds = Object.fromEntries(Object.entries(nodes).map(([provider, node]) => [provider, node.group]));
   // Not every catalog provider has a hand-written panel: grok and kiro
   // take their credentials from the tool itself, and the account-form providers
@@ -545,10 +679,10 @@ test('MiniMax implicit region remains env-driven after unrelated saves and reloa
   assert.deepEqual(change.limitScopes, [{ provider: 'minimax' }]);
   assert.equal(change.usageStructural, false);
   const { settingsLimitInvalidationPlan } = require('../../src/electron/deviceRuntimeCoordinator');
-  assert.deepEqual(settingsLimitInvalidationPlan(change), [{ scope: { provider: 'minimax' }, reason: 'settings-change', options: { clear: true } }]);
+  assert.deepEqual(settingsLimitInvalidationPlan(change), [{ scope: { provider: 'minimax', source: 'api' }, reason: 'settings-change', options: { clear: true } }]);
 });
 
-test('MiniMax billing choice survives reload and clears only its provider quota', () => {
+test('MiniMax key billing choice survives reload and invalidates only its API source', () => {
   const { initialAccountSettings } = require('../../src/electron/limits/accountSettings');
   assert.equal(initialAccountSettings({}).minimaxBillingMode, 'token-plan');
   assert.equal(limitsConfigFromSettings({}, { env: {} }).minimaxBillingMode, 'token-plan');
@@ -565,5 +699,19 @@ test('MiniMax billing choice survives reload and clears only its provider quota'
   assert.deepEqual(change.limitScopes, [{ provider: 'minimax' }]);
   assert.equal(change.usageStructural, false);
   const { settingsLimitInvalidationPlan } = require('../../src/electron/deviceRuntimeCoordinator');
-  assert.deepEqual(settingsLimitInvalidationPlan(change), [{ scope: { provider: 'minimax' }, reason: 'settings-change', options: { clear: true } }]);
+  assert.deepEqual(settingsLimitInvalidationPlan(change), [{ scope: { provider: 'minimax', source: 'api' }, reason: 'settings-change', options: { clear: true } }]);
+});
+
+test('Trae credential source follows the usable credential after a malformed stored value', () => {
+  for (const [key, envKey] of [['traeCookie', 'TRAE_COOKIE'], ['traeAccessToken', 'TRAE_ACCESS_TOKEN']]) {
+    const settings = { [key]: 'invalid\r\ncredential' };
+    const fallback = accountStatusProjection(settings, { [envKey]: 'usable-env-credential' });
+    assert.equal(fallback.traeAccessTokenConfigured, true);
+    assert.equal(fallback.traeAccessTokenSource, 'env');
+    const missing = accountStatusProjection(settings, {});
+    assert.equal(missing.traeAccessTokenConfigured, false);
+    assert.equal(missing.traeAccessTokenSource, '');
+    const saved = accountStatusProjection({ [key]: 'usable-stored-credential' }, { [envKey]: 'usable-env-credential' });
+    assert.equal(saved.traeAccessTokenSource, 'settings');
+  }
 });

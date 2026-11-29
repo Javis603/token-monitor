@@ -97,6 +97,21 @@ async function readDevice(client) {
 }
 
 for (const runtime of ['Node', 'Worker']) {
+  test(`${runtime}: account presentation uses authenticated CAS and stays out of public stats`, async (t) => {
+    const client = await fixture(t, runtime);
+    const endpoint = '/api/sync/settings/limitAccountPresentation';
+    const value = { deepseek: { labels: { key: 'My account' }, order: ['key'] } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value }, false)).status, 401);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 200);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 409);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: { deepseek: { ...value.deepseek, secret: 'no' } } })).status, 400);
+    assert.equal((await (await client.send('/api/stats')).json()).syncSettingsRevisions.limitAccountPresentation, 1);
+    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /limitAccountPresentation|My account|syncSettingsRevisions/);
+    await client.restart(false);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
+  });
+
   test(`${runtime}: capability, settings and policy share authentication and default off`, async (t) => {
     const client = await fixture(t, runtime);
     assert.deepEqual(await (await client.send('/api/sync/content')).json(), {
@@ -116,7 +131,7 @@ for (const runtime of ['Node', 'Worker']) {
       });
     }
     const privateStats = await (await client.send('/api/stats')).json();
-    assert.deepEqual(privateStats.syncSettingsRevisions, { modelAliases: 0, customPricing: 0 });
+    assert.deepEqual(privateStats.syncSettingsRevisions, { modelAliases: 0, customPricing: 0, limitAccountPresentation: 0 });
     if (runtime === 'Node') assert.equal((await client.send('/api/public/stats', 'GET', undefined, false)).status, 401);
   });
 
@@ -247,7 +262,7 @@ for (const runtime of ['Node', 'Worker']) {
     assert.equal((await client.send('/api/sync/settings/credentials', 'PUT', { baseRevision: 0, value: {} })).status, 404);
     await client.restart(false);
     assert.deepEqual(await (await client.send(pathPrices)).json(), empty);
-    assert.deepEqual((await (await client.send('/api/stats')).json()).syncSettingsRevisions, { modelAliases: 1, customPricing: 2 });
+    assert.deepEqual((await (await client.send('/api/stats')).json()).syncSettingsRevisions, { modelAliases: 1, customPricing: 2, limitAccountPresentation: 0 });
     if (runtime === 'Worker') {
       assert.ok(client.state.gates > 5, 'compound operations use the DO gate');
       assert.equal(client.state.resets, 0, 'normal validation and CAS conflicts must not reset the DO');
@@ -279,7 +294,7 @@ for (const runtime of ['Node', 'Worker']) {
             const frame = buffer.slice(0, boundary);
             buffer = buffer.slice(boundary + 2);
             const data = frame.match(/^data: (.+)$/m)?.[1];
-            if (data) { const value = JSON.parse(data); if (value.reason === reason) return value; }
+            if (data) { const value = JSON.parse(data); if (reason === null || value.reason === reason) return value; }
           }
           const chunk = await reader.read();
           assert.equal(chunk.done, false, `SSE ended before ${reason}: ${String(abort.signal.reason || '')}`);
@@ -288,8 +303,12 @@ for (const runtime of ['Node', 'Worker']) {
       } finally { clearTimeout(deadline); }
     }
     assert.equal((await event('snapshot')).stats.periods.today.sessions['codex:a'].title, 'private title');
+    // Revalidating an already enabled policy stores nothing, so it must not resend full stats.
+    await client.send('/api/sync/titles/a', 'PUT', { enabled: true });
     await client.send('/api/sync/settings/customPricing', 'PUT', { baseRevision: 0, value: [] });
-    assert.equal((await event('sync-settings')).stats.syncSettingsRevisions.customPricing, 1);
+    const settings = await event(null);
+    assert.equal(settings.reason, 'sync-settings');
+    assert.equal(settings.stats.syncSettingsRevisions.customPricing, 1);
     await client.send('/api/sync/titles/a', 'PUT', { enabled: false });
     const purged = await event('sync-titles');
     assert.doesNotMatch(JSON.stringify(purged), /private title/);
@@ -401,11 +420,13 @@ test('Node CLI: camel/kebab flags override server environment with explicit fals
         });
         break;
       } catch (error) {
-        // The child CLI reports its requested port, so port=0 cannot reveal its
-        // actual listener here. Retry only the bind race, with a bounded budget.
+        // Retry only the race between releasing the probe port and binding
+        // the child CLI, with a bounded budget.
         if (error.code !== 'EADDRINUSE' || attempt === 2) throw error;
       }
     }
+    const health = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) });
+    assert.equal((await health.json()).deployment, 'standalone');
     const response = await fetch(`http://127.0.0.1:${port}/api/sync/content`, {
       headers: { authorization: 'Bearer secret' }, signal: AbortSignal.timeout(5000)
     });

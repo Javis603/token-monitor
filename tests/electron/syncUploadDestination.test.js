@@ -31,7 +31,7 @@ function harness() {
       posts.push({ url, options });
       return { response: { ok: true, json: async () => ({ ok: true }) } };
     },
-    fetch: async () => {}, saveSettings: () => {},
+    fetchFromHub: async () => {}, saveSettings: () => {},
     HUB_RESPONSE_HEADER: 'x-token-monitor-response', HUB_RESPONSE_MINIMAL: 'minimal'
   });
   vm.runInContext(source.slice(start, end), sandbox);
@@ -72,7 +72,7 @@ test('a consented upload at the unchanged destination keeps the negotiated gener
 
 test('the actual settings IPC handler rejects a destination change while publication waits', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const start = source.indexOf("  ipcMain.handle('settings:update', async (_event, patch) => {");
+  const start = source.indexOf("  ipcMain.handle('settings:update', async (event, patch) => {");
   const end = source.indexOf('  // The settings:update body', start);
   assert.ok(start >= 0 && end > start);
   let handler;
@@ -80,12 +80,16 @@ test('the actual settings IPC handler rejects a destination change while publica
   let release;
   const held = new Promise(resolve => { release = resolve; });
   let applied = false;
-  const sandbox = vm.createContext({ syncContentContext: () => context,
+  const sandbox = vm.createContext({ pluginRuntime: null, syncContentContext: () => context,
     ipcMain: { handle: (_channel, callback) => { handler = callback; } },
     getSyncContentRuntime: () => ({ publishPatch: () => held, status: () => ({ identity: context.url }) }),
     applySettingsPatch: () => { applied = true; }, latestUsageHost: null });
-  vm.runInContext(source.slice(start, end), sandbox);
+  const guardStart = source.indexOf('function assertPluginSkinRequest(');
+  const guardEnd = source.indexOf('\nfunction settingsForRenderer(', guardStart);
+  assert.ok(guardStart >= 0 && guardEnd > guardStart);
+  vm.runInContext(source.slice(guardStart, guardEnd) + source.slice(start, end), sandbox);
   const edit = handler(null, { customModelPricing: [] });
+  await Promise.resolve();
   context = { ...context, url: 'https://second.example' };
   release();
   await assert.rejects(edit, /hub_changed/);
@@ -110,7 +114,7 @@ test('the main-process persistence adapter rolls back failed sync state writes',
     stripCredentialSettings: value => value, cloneSettingsSnapshot: value => structuredClone(value),
     writePrivateJsonAtomic: () => { if (failure) throw new Error('disk full'); }
   });
-  vm.runInContext(source.slice(start, end), sandbox);
+  vm.runInContext(source.slice(source.indexOf('async function requestSyncContent('), source.indexOf("const { createAccountPresentationSync }")) + source.slice(start, end), sandbox);
   sandbox.getSyncContentRuntime();
   const next = { enabled: { sessionTitles: false }, pendingTitleCleanup: [] };
   assert.throws(() => dependencies.saveState(next), /disk full/);
@@ -175,9 +179,9 @@ test('embedded Host cleanup targets the shared local store after port/secret rot
     embeddedHub: { port: 20000, secret: 'new-private', hub: {
       setSyncTitlePolicy: (device, enabled) => { calls.push([device, enabled]); return { enabled, generation: 2 }; }
     } },
-    fetch: async () => ({ status: 401, json: async () => ({}) }), AbortSignal
+    fetchFromHub: async () => ({ status: 401, json: async () => ({}) }), AbortSignal
   });
-  vm.runInContext(source.slice(start, end), sandbox);
+  vm.runInContext(source.slice(source.indexOf('async function requestSyncContent('), source.indexOf("const { createAccountPresentationSync }")) + source.slice(start, end), sandbox);
   sandbox.getSyncContentRuntime();
   const old = { mode: 'host', url: 'http://127.0.0.1:17321', secret: 'old-private', deviceId: 'old-device' };
   assert.equal((await dependencies.request(old, '/api/sync/titles/old-device', 'PUT', { enabled: false })).status, 200);
@@ -238,6 +242,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
     getHubInfo: () => ({ error: sandbox.embeddedHubError, listening: Boolean(sandbox.embeddedHub), secret: sandbox.settings.hubHostSecret }),
     sendHubPush: payload => events.push(payload),
     advanceMacWidgetProducerAndSourceEpoch: () => {}, clearLatestHubStatsCache: () => {},
+    fixedRangeReads: { clear() {} },
     stopIcloudRuntime: async () => {}, stopLocalCollector: () => events.push('stopLocal'),
     stopStatsStream: () => {}, stopHostStats: () => {}, stopSyncCollector: () => {},
     syncStatsPublication: { cancel: () => {} },

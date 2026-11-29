@@ -5,10 +5,12 @@
 // extend with +) but is laid out for the dock: a vertical miniature rail on the
 // left, the selected item's options on the right.
 (function exposeEdgeDockComposer(root, factory) {
-  const api = factory();
+  const scope = typeof module === 'object' && module.exports ? require('../../../shared/limits/accountScope') : root.TokenMonitorLimitAccountScope;
+  const api = factory(scope);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorEdgeDockComposer = api;
-})(typeof window !== 'undefined' ? window : null, function createEdgeDockComposerApi() {
+})(typeof window !== 'undefined' ? window : null, function createEdgeDockComposerApi(scope) {
+  const selectionKey = record => scope.accountSelectionKey(record.provider, record.accountKey, record.region);
   function createEdgeDockComposer(deps) {
     const {
       root,
@@ -20,11 +22,14 @@
       getStats,
       save,
       providerLabel,
+      pluginLabel = (ref) => ref,
+      pluginView, pluginMark, moduleView, moduleMark,
       providerColor,
       windowLabel,
       hasProviderMark,
       maskEmail,
       mimoProductLabel,
+      limitAccountTitle,
       createRowDrag,
       enabledLimitProviders,
       isWindowHidden = () => false
@@ -93,10 +98,21 @@
       return providers
         .filter((record) => String(record?.provider || '').toLowerCase() === provider && record.accountKey)
         .filter((record) => {
-          if (seen.has(record.accountKey)) return false;
-          seen.add(record.accountKey);
+          const key = selectionKey(record);
+          if (seen.has(key)) return false;
+          seen.add(key);
           return true;
         });
+    }
+
+    function itemStatus(item) {
+      if (item.type === 'plugin' && pluginView) return pluginView(item.ref)?.status || 'missing';
+      if (item.type === 'limit' && item.provider.startsWith('plugin:') && moduleView) return moduleView(item.provider)?.status || 'missing';
+      return 'active';
+    }
+
+    function itemAvailable(item) {
+      return itemStatus(item) === 'active';
     }
 
     function itemLabel(item) {
@@ -106,11 +122,13 @@
         if (item.metric === itemsApi.SESSIONS_METRIC) return t('edgeDock.sessions');
         return t(`edgeDock.period.${item.metric}`);
       }
+      if (item.type === 'plugin') return pluginLabel(item.ref) || item.ref;
       return providerLabel(item.provider);
     }
 
-    function markFor(item, className = 'edge-dock-composer-mark') {
-      const mark = el('span', className);
+    function markFor(item, { small = false } = {}) {
+      const mark = el('span', 'edge-dock-composer-mark' + (small ? ' is-small' : ''));
+      const size = small ? 13 : 16;
       if (item.type === 'action') {
         mark.classList.add('is-refresh');
         return mark;
@@ -124,6 +142,13 @@
             : t(`edgeDock.periodShort.${item.metric}`);
         return mark;
       }
+      if (item.type === 'plugin') {
+        const view = pluginView?.(item.ref), icon = view && pluginMark?.(view, size);
+        if (icon) { mark.classList.add('is-plugin'); mark.append(icon); } else mark.classList.add('is-fallback');
+        return mark;
+      }
+      const moduleIcon = moduleMark?.(item.provider, size);
+      if (moduleIcon) { mark.classList.add('is-plugin'); mark.append(moduleIcon); return mark; }
       if (hasProviderMark(item.provider)) mark.classList.add(`row-icon-${item.provider}`);
       else mark.classList.add('is-fallback');
       mark.style.setProperty('--composer-color', providerColor(item.provider));
@@ -142,7 +167,7 @@
       button.setAttribute('aria-pressed', String(ui.selected === id));
       button.append(markFor(item));
       button.addEventListener('click', () => {
-        ui.selected = ui.selected === id ? '' : id;
+        ui.selected = !limitsOnly ? id : (ui.selected === id ? '' : id);
         ui.menuOpen = false;
         render();
       });
@@ -161,13 +186,13 @@
           const option = el('button', 'edge-dock-composer-menu-option');
           option.type = 'button';
           // Usage entries are named in full here, so their rail glyph would only repeat it.
-          if (item.type === 'limit') option.append(markFor(item, 'edge-dock-composer-mark is-small'));
+          if (item.type === 'limit') option.append(markFor(item, { small: true }));
           option.append(el('span', '', itemLabel(item)));
           option.addEventListener('click', () => {
             ui.menuOpen = false;
             ui.selected = idFor(item);
             if (item.type === 'action') void save({ [refreshKey]: true });
-            else void persist([...items.filter((entry) => entry.type !== 'action'), item]);
+            else void persist([...effectiveItems(), item]);
           });
           group.append(option);
         }
@@ -229,20 +254,71 @@
       return row;
     }
 
+    function headlineAccountChoices(item) {
+      const hidden = new Set(item.hiddenAccounts || []);
+      return accountsFor(item.provider).filter((account) => !hidden.has(selectionKey(account)) && !hidden.has(account.accountKey));
+    }
+
+    function refreshAccountPicker(select, item) {
+      const accounts = headlineAccountChoices(item);
+      const options = accounts.map((account) => {
+        const option = document.createElement('option');
+        option.value = account.accountKey;
+        option.textContent = account.accountDisplayName || account.accountName || maskEmail(account.accountEmail)
+          || account.planLabel || providerLabel(item.provider);
+        return option;
+      });
+      if (!accounts.some((account) => account.accountKey === item.accountKey)) {
+        const missing = document.createElement('option');
+        missing.value = item.accountKey || '';
+        missing.textContent = t('trayComposer.account.none');
+        missing.disabled = true;
+        options.unshift(missing);
+      }
+      select.replaceChildren(...options);
+      select.value = item.accountKey || '';
+    }
+
+    function accountRow(item, id) {
+      const row = el('label', 'settings-item edge-dock-composer-window');
+      row.append(el('span', 'settings-item-title', t('trayComposer.account.specificLabel')));
+      const select = document.createElement('select');
+      refreshAccountPicker(select, item);
+      select.addEventListener('change', () => { void updateItem(id, { accountKey: select.value }); });
+      select.addEventListener('blur', () => {
+        const currentItem = effectiveItems().find((entry) => itemsApi.itemId(entry) === id);
+        if (currentItem && root.contains(select)) refreshAccountPicker(select, currentItem);
+      });
+      row.append(select);
+      return row;
+    }
+
     function windowChoices(item) {
       const hidden = new Set(item.hiddenAccounts || []);
+      const groups = new Map();
       const choices = new Map();
       for (const record of getStats()?.limits?.providers || []) {
         if (String(record?.provider || '').toLowerCase() !== item.provider
-          || (record.accountKey && hidden.has(record.accountKey))) continue;
+          || (record.accountKey && (hidden.has(selectionKey(record)) || hidden.has(record.accountKey)))) continue;
         for (const window of itemsApi.selectableLimitWindows(record, getSettings())) {
+          const hiddenWindow = isWindowHidden(item.provider, window);
+          if (!limitsOnly && item.provider === 'antigravity') {
+            const groupKey = itemsApi.antigravityGroupKey(window);
+            if (groupKey && (!hiddenWindow || groupKey === item.windowKey) && !groups.has(groupKey)) {
+              groups.set(groupKey, {
+                value: groupKey,
+                keys: [groupKey],
+                label: t('settings.edgeDock.window.group', { group: itemsApi.antigravityGroupLabel(groupKey) })
+              });
+            }
+          }
           const key = itemsApi.limitWindowKey(window);
           if (!key || choices.has(key)) continue;
           // A row hidden from the provider's card is not offered as a new pin;
           // a pin made before it was hidden keeps its name rather than turning
           // into "unavailable".
           const keys = itemsApi.limitWindowKeys(window);
-          if (isWindowHidden(item.provider, window) && !keys.includes(item.windowKey)) continue;
+          if (hiddenWindow && !keys.includes(item.windowKey)) continue;
           choices.set(key, {
             value: key,
             keys,
@@ -250,7 +326,7 @@
           });
         }
       }
-      return [...choices.values()];
+      return [...groups.values(), ...choices.values()];
     }
 
     function refreshWindowPicker(select, item) {
@@ -258,7 +334,11 @@
       const matchingChoices = item.windowKey ? choices.filter((choice) => choice.keys?.includes(item.windowKey)) : [];
       const selectedValue = matchingChoices.length === 1 ? matchingChoices[0].value : item.windowKey || '';
       if (item.windowKey && matchingChoices.length !== 1) {
-        choices.push({ value: item.windowKey, label: t('settings.edgeDock.window.unavailable') });
+        const group = itemsApi.antigravityGroupLabel(item.windowKey);
+        choices.push({
+          value: item.windowKey,
+          label: group ? t('settings.edgeDock.window.groupUnavailable', { group }) : t('settings.edgeDock.window.unavailable')
+        });
       }
       const options = choices.map((choice) => {
         const option = document.createElement('option');
@@ -272,7 +352,8 @@
 
     function windowRow(item, id) {
       const row = el('label', 'settings-item edge-dock-composer-window');
-      row.append(el('span', 'settings-item-title', t('settings.edgeDock.window')));
+      row.append(el('span', 'settings-item-title', t(item.provider === 'antigravity'
+        ? 'settings.edgeDock.limitValue' : 'settings.edgeDock.window')));
       const select = document.createElement('select');
       refreshWindowPicker(select, item);
       select.addEventListener('change', () => { void updateItem(id, { windowKey: select.value }); });
@@ -301,17 +382,21 @@
       }
       const id = idFor(item);
       const head = el('div', 'edge-dock-composer-detail-head');
-      head.append(markFor(item, 'edge-dock-composer-mark is-small'), el('span', 'edge-dock-composer-detail-title', itemLabel(item)));
+      head.append(markFor(item, { small: true }), el('span', 'edge-dock-composer-detail-title', itemLabel(item)));
       const remove = el('button', 'edge-dock-composer-remove', t('settings.edgeDock.remove'));
       remove.type = 'button';
       remove.addEventListener('click', () => {
         ui.selected = '';
         if (item.type === 'action') void save({ [refreshKey]: false });
-        else void persist(items.filter((entry) => entry.type !== 'action' && idFor(entry) !== id));
+        else void persist(effectiveItems().filter((entry) => idFor(entry) !== id));
       });
       head.append(remove);
       pane.append(head);
 
+      if (item.type === 'plugin') {
+        pane.append(el('p', 'edge-dock-composer-hint', item.ref));
+        return pane;
+      }
       if (item.type === 'action') {
         pane.append(el('p', 'edge-dock-composer-hint', t(itemsKey === 'notchItems' ? 'settings.notch.refreshNote' : 'settings.edgeDock.refreshNote')));
         return pane;
@@ -341,9 +426,7 @@
         }
         const noteKey = item.metric === 'liveRate'
           ? 'settings.edgeDock.statNote.liveRate'
-          : itemsApi.DERIVED_PERIODS.includes(item.metric)
-            ? 'settings.edgeDock.statNote.derived'
-            : 'settings.edgeDock.statNote.usage';
+          : 'settings.edgeDock.statNote.usage';
         pane.append(el('p', 'edge-dock-composer-hint', t(noteKey)));
         return pane;
       }
@@ -362,6 +445,20 @@
           void updateItem(id, { accountMode });
         }));
       }
+      if (!limitsOnly && item.provider === 'thirdparty') {
+        pane.append(choiceRow('settings.edgeDock.limitValue', item.accountMode, [
+          { value: 'lowest', labelKey: 'trayComposer.account.lowest' },
+          { value: 'specific', labelKey: 'trayComposer.account.specific' }
+        ], (accountMode) => {
+          const change = { accountMode };
+          if (accountMode === 'specific') {
+            const currentItem = effectiveItems().find((entry) => itemsApi.itemId(entry) === id);
+            change.accountKey = currentItem.accountKey || headlineAccountChoices(currentItem)[0]?.accountKey || '';
+          }
+          void updateItem(id, change);
+        }));
+        if (item.accountMode === 'specific') pane.append(accountRow(item, id));
+      }
       const accounts = accountsFor(item.provider);
       if (accounts.length > 1) {
         const hidden = new Set(item.hiddenAccounts || []);
@@ -371,21 +468,30 @@
           const label = el('label', 'edge-dock-composer-account');
           const input = document.createElement('input');
           input.type = 'checkbox';
-          input.checked = !hidden.has(account.accountKey);
+          input.checked = !hidden.has(selectionKey(account)) && !hidden.has(account.accountKey);
           input.addEventListener('change', () => {
             const next = new Set(item.hiddenAccounts || []);
-            if (input.checked) next.delete(account.accountKey);
-            else next.add(account.accountKey);
+            if (input.checked) {
+              if (next.delete(account.accountKey) && account.provider === 'alibaba') {
+                for (const other of accountsFor(item.provider)) {
+                  if (other.accountKey === account.accountKey && selectionKey(other) !== selectionKey(account)) next.add(selectionKey(other));
+                }
+              }
+              next.delete(selectionKey(account));
+            } else next.add(selectionKey(account));
             void updateItem(id, { hiddenAccounts: [...next] });
           });
-          const identity = account.accountName || maskEmail(account.accountEmail);
+          const identity = account.accountDisplayName || account.accountName || maskEmail(account.accountEmail);
           const product = item.provider === 'mimo' ? mimoProductLabel(account) : '';
-          const name = product
-            ? [identity, product].filter(Boolean).join(' · ')
+          const name = product || item.provider === 'alibaba'
+            ? limitAccountTitle(item.provider, account, accounts.indexOf(account), accounts)
             : identity || account.planLabel || providerLabel(item.provider);
           const text = el('span', 'edge-dock-composer-account-name', name);
           text.setAttribute('aria-label', name);
-          const plan = account.planLabel && name !== account.planLabel ? el('span', 'edge-dock-composer-account-plan', account.planLabel) : null;
+          const planText = item.provider === 'alibaba'
+            ? t(`settings.alibaba.${{ cn: 'planCn', intl: 'planIntl', 'cn-personal': 'planCnPersonal', 'intl-personal': 'planIntlPersonal' }[account.region] || 'planCn'}`)
+            : account.planLabel;
+          const plan = planText && name !== planText ? el('span', 'edge-dock-composer-account-plan', planText) : null;
           label.append(input, text);
           if (plan) label.append(plan);
           group.append(label);
@@ -399,27 +505,36 @@
       if (!root) return;
       if (drag?.deferRender()) return;
       // Refresh is a fixed footer action; it does not freeze the automatic provider list.
-      const items = [...effectiveItems(), ...(refreshEnabled() ? [refreshItem] : [])];
+      const allItems = [...effectiveItems(), ...(refreshEnabled() ? [refreshItem] : [])];
+      const items = allItems.filter(itemAvailable);
       if (ui.selected && !items.some((item) => idFor(item) === ui.selected)) ui.selected = '';
+      if (!limitsOnly && !ui.menuOpen && !ui.selected && items.length) ui.selected = idFor(items[0]);
       const selectedItem = items.find((item) => idFor(item) === ui.selected);
       // A stats tick can change token totals without changing any control here.
-      // Replacing the native select on every tick closes its open menu.
+      // Replacing a focused picker on every tick interrupts its selection.
       const signature = JSON.stringify({
         items,
         labels: items.map(itemLabel),
+        pluginMetadata: items.map(item => item.type === 'plugin' ? pluginView?.(item.ref) : moduleView?.(item.provider)),
         selected: ui.selected,
         menuOpen: ui.menuOpen,
         automatic: isAutomatic(),
         connected: isAutomatic() ? connectedProviders() : null,
         addable: ui.menuOpen ? enabledLimitProviders?.() : null,
         windows: selectedItem?.type === 'limit' ? windowChoices(selectedItem) : null,
-        accounts: selectedItem?.type === 'limit' ? accountsFor(selectedItem.provider).map((account) => [
-          account.accountKey, account.accountName, maskEmail(account.accountEmail), account.planLabel, account.accountLabel
-        ]) : null,
+        accounts: selectedItem?.type === 'limit' ? accountsFor(selectedItem.provider).map((account, index, accounts) => {
+          const identity = [selectionKey(account), account.accountDisplayName, account.accountName, maskEmail(account.accountEmail), account.planLabel, account.accountLabel];
+          if (selectedItem.provider === 'mimo' && mimoProductLabel(account)) {
+            identity.push(limitAccountTitle('mimo', account, index, accounts));
+          }
+          return identity;
+        }) : null,
         wording: [t('settings.edgeDock.window'), t('settings.edgeDock.window.auto'), t('settings.edgeDock.window.unavailable')]
       });
       if (signature === renderedSignature && root.firstChild) return;
-      if (root.contains(document.activeElement) && document.activeElement?.tagName === 'SELECT') return;
+      if (root.contains(document.activeElement) && (document.activeElement?.tagName === 'SELECT'
+        || document.activeElement?.classList.contains('select-control-trigger'))) return;
+      if (root.querySelector('.select-control-trigger[aria-expanded="true"]')) return;
 
       const heading = el('div', 'edge-dock-composer-heading');
       heading.append(el('span', '', t(limitsOnly ? 'notch.tab.limits' : 'settings.edgeDock.items')));
@@ -479,7 +594,10 @@
         }
       },
       persistOrder: (order) => {
-        void persist(itemsApi.reorderEdgeDockItems(effectiveItems(), order));
+        const items = effectiveItems();
+        const visible = itemsApi.reorderEdgeDockItems(items.filter(itemAvailable), order);
+        let index = 0;
+        void persist(items.map(item => itemAvailable(item) ? visible[index++] : item));
       },
       requestRender: () => render()
     });

@@ -60,6 +60,37 @@ test('random identity survives CredentialStore reload, compares private credenti
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a failed destination identity write cannot become cached or discard pending cleanup', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-content-identity-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new CredentialStore(dir);
+  const queue = createSyncContentCredentialQueue(() => store);
+  const previous = { mode: 'client', url: 'https://old.example', secret: 'old-secret', deviceId: 'one' };
+  previous.identity = queue.resolveIdentity(previous);
+  queue.save(previous);
+  const document = store.readDocument();
+  const replacement = { ...previous, url: 'https://new.example', secret: 'new-secret' };
+  const failure = Object.assign(new Error('identity write denied'), { code: 'EACCES' });
+  const writeDocument = store.writeDocument.bind(store);
+  let writes = 0;
+  t.mock.method(store, 'writeDocument', (next) => {
+    writes += 1;
+    if (writes === 1) throw failure;
+    return writeDocument(next);
+  });
+
+  assert.throws(() => queue.resolveIdentity(replacement), (error) => error === failure);
+  assert.deepEqual(new CredentialStore(dir).readDocument(), document);
+  assert.deepEqual(queue.read(), [[previous.identity, previous]]);
+
+  const identity = queue.resolveIdentity(replacement);
+  assert.equal(writes, 2, 'retry must persist an identity rather than return an uncommitted cached ID');
+  assert.notEqual(identity, previous.identity);
+  const reloaded = createSyncContentCredentialQueue(() => new CredentialStore(dir));
+  assert.equal(reloaded.resolveIdentity(replacement), identity);
+  assert.deepEqual(reloaded.read(), [[previous.identity, previous]]);
+});
+
 test('legacy cleanup journal migrates to random IDs privately and survives immediate restart', () => {
   let document = { version: 1, credentials: { hub: { syncTitleCleanup: { ['a'.repeat(64)]: {
     mode: 'client', url: 'https://old.example', secret: 'private', deviceId: 'one'
@@ -356,4 +387,43 @@ test('actual private-store local OFF defeats a delayed response after the server
     if (release) release();
     fs.rmSync(f.dir, { recursive: true, force: true });
   }
+});
+
+
+test('presentation identities persist privately without reviving optional-sync consent identities', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'presentation-binding-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new CredentialStore(dir);
+  const queue = () => createSyncContentCredentialQueue(() => new CredentialStore(dir));
+  const context = { mode: 'client', url: 'https://hub.example', secret: 'private-original', deviceId: 'one' };
+  const original = queue().resolveIdentity(context);
+  assert.equal(queue().resolvePresentationIdentity(context), original, 'existing journals retain their opaque binding');
+  for (const patch of [{ url: 'https://other.example' }, { secret: 'private-replacement' }, { deviceId: 'two' }, { mode: 'host' }]) {
+    const other = { ...context, ...patch };
+    assert.notEqual(queue().resolvePresentationIdentity(other), original);
+    assert.equal(queue().resolvePresentationIdentity(context), original);
+    queue().resolveIdentity(other);
+    assert.notEqual(queue().resolveIdentity(context), original, 'presentation reuse cannot restore the former consent identity');
+    assert.equal(queue().resolvePresentationIdentity(context), original);
+  }
+  assert.equal(queue().resolvePresentationIdentity({ ...context, mode: 'local' }), '');
+  assert.equal(store.settingsCredentials().accountPresentationIdentities, undefined, 'private bindings never enter settings');
+  assert.match(original, /^[a-f0-9-]{36}$/);
+});
+
+test('failed presentation binding persistence is retried without exposing an uncommitted identity', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'presentation-binding-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new CredentialStore(dir);
+  const queue = createSyncContentCredentialQueue(() => store);
+  const context = { mode: 'client', url: 'https://hub.example', secret: 'private', deviceId: 'one' };
+  const before = store.readDocument();
+  const write = store.writeDocument.bind(store);
+  t.mock.method(store, 'writeDocument', () => { throw new Error('write denied'); });
+  assert.throws(() => queue.resolvePresentationIdentity(context), /write denied/);
+  assert.deepEqual(new CredentialStore(dir).readDocument(), before);
+  t.mock.method(store, 'writeDocument', write);
+  const committed = queue.resolvePresentationIdentity(context);
+  const reloaded = createSyncContentCredentialQueue(() => new CredentialStore(dir));
+  assert.equal(reloaded.resolvePresentationIdentity(context), committed);
 });
