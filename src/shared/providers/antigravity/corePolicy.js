@@ -36,10 +36,15 @@ function aggregateKey(row, key, configured) {
 }
 /** @param {any} row @param {string} key */
 function collapseKey(row, key) { return key; }
+// A plan or default key from anonymous RPC does not identify an account.
+/** @param {any} row */
+function canLinkAccount(row) { return row.source !== 'rpc' || Boolean(row.accountEmail); }
+
 module.exports = {
   windowRank,
   aggregateKey,
   collapseKey,
+  canLinkAccount,
   quotaGroupRank,
   quotaGroupFromLabel
 };

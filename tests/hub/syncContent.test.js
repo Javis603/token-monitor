@@ -212,6 +212,40 @@ for (const runtime of ['Node', 'Worker']) {
     assert.deepEqual(split.limitAccountLinks, []);
   });
 
+  test(`${runtime}: anonymous Antigravity RPC readings stay separate even with a saved link`, async (t) => {
+    const client = await fixture(t, runtime);
+    const { hashKey } = require('../../src/shared/hashKey');
+    const provider = 'antigravity';
+    const keys = ['default', 'Pro'].map(seed => hashKey(provider, seed)).sort();
+    const labels = Object.fromEntries(keys.map(key => [key, 'Work']));
+    const scope = JSON.stringify(['', 'rpc', '', '', [], '', '']);
+    const devices = ['macbook', 'imac', 'desktop'];
+    for (const [index, deviceId] of devices.entries()) {
+      const response = await client.send('/api/ingest', 'POST', {
+        deviceId,
+        limits: { providers: [{
+          provider, accountKey: keys[index % keys.length], source: 'rpc', status: 'ok',
+          updatedAt: new Date(Date.now() - (2 - index) * 1000).toISOString(),
+          windows: [{ kind: 'weekly', metric: 'requests', remaining: 50 + index }]
+        }] }
+      });
+      assert.equal(response.status, 200);
+    }
+    assert.equal((await client.send('/api/sync/settings/limitAccountPresentation', 'PUT', {
+      baseRevision: 0, value: { [provider]: { labels, order: [] } }
+    })).status, 200);
+    // An older Hub could have accepted this pair while the fallback keys
+    // were offered as candidates. The new projection must ignore it.
+    assert.equal((await client.send('/api/sync/settings/limitAccountLinks', 'PUT', {
+      baseRevision: 0, value: [{ provider, scope, keys }]
+    })).status, 200);
+    const stats = await (await client.send('/api/stats')).json();
+    assert.equal(stats.limitAccountLinks.length, 1);
+    assert.equal(stats.limitAccountLinkCandidates.filter(row => row.provider === provider).length, 0);
+    const visible = stats.limits.providers.filter(row => row.provider === provider).map(row => row.sourceDeviceId);
+    assert.deepEqual(visible.sort(), [...devices].sort());
+  });
+
   test(`${runtime}: manual pairing respects account proof, organization and shared slots`, async (t) => {
     const client = await fixture(t, runtime);
     const { changeLimitAccountLink } = require('../../src/electron/limits/limitAccountLinks');
