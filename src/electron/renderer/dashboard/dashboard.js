@@ -760,7 +760,9 @@ function populateRangeSelect() {
 }
 
 function displayColor(hex) {
-  const m = /^#([0-9a-fA-F]{6})$/.exec(String(hex || ''));
+  // Expand shorthand (Pi ships `#000`) so it gets the same dark-colour lift as `#000000`.
+  const short = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(String(hex || ''));
+  const m = /^#([0-9a-fA-F]{6})$/.exec(short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : String(hex || ''));
   if (!m) return hex || '#6ab4f0';
   const r = parseInt(m[1].slice(0, 2), 16), g = parseInt(m[1].slice(2, 4), 16), b = parseInt(m[1].slice(4, 6), 16);
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -2502,11 +2504,15 @@ function layoutTopologyLinks(graph) {
     let stroke = escapeHtml(color);
     if (active) {
       classes.push('is-active');
-      // Device ports are neutral, so the first hop warms into the tool colour.
+      // Device ports are neutral, so the first hop warms into the tool colour. A
+      // multi-tool link traces its pulse's bands, tail to head, so it lands on the
+      // first tool colour like the workspace border gradient starts.
       if (hop === 1) {
         const id = `dashTopoRail${railDefs.length}`;
+        const tools = (edge.toolColors || []).length > 1 ? edge.toolColors.map((c) => escapeHtml(displayColor(c))).reverse() : [stroke, stroke];
+        const toolStops = tools.map((c, i) => `<stop offset="${(0.28 + 0.72 * (i / (tools.length - 1))).toFixed(3)}" stop-color="${c}"></stop>`).join('');
         railDefs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}">`
-          + `<stop offset="0" class="topo-rail-neutral"></stop><stop offset="0.28" stop-color="${stroke}"></stop><stop offset="1" stop-color="${stroke}"></stop></linearGradient>`);
+          + `<stop offset="0" class="topo-rail-neutral"></stop>${toolStops}</linearGradient>`);
         stroke = `url(#${id})`;
       }
     }
@@ -2574,6 +2580,8 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
       p1: spec.p1,
       p2: spec.p2,
       color: spec.color,
+      // A link carrying several tools sweeps one pulse banded with each tool's colour.
+      colors: (spec.edge.toolColors || []).map(displayColor),
       width: spec.swNum,
       rate: Number(spec.edge.liveRate || 0),
       delay: (stagger ? Number(spec.edge.flowPhase || 0) : 0) + TOPOLOGY_HOP_DELAY[spec.hop],
@@ -2653,7 +2661,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   const hubsHtml = graph.hubs.map((h) => {
     const active = h.activeSessionCount > 0;
     const titleText = h.isGeneral ? t('dashboard.topology.generalWorkspace') : h.name;
-    const accent = displayColor(activeHubColorMap.get(h.id) || h.color || '#73bdf5');
+    const accent = displayColor((active && h.activeToolColors?.[0]) || activeHubColorMap.get(h.id) || h.color || '#73bdf5');
     const colors = h.activeToolColors || [];
     const border = active && colors.length > 1
       ? `linear-gradient(115deg, ${colors.map(color => `color-mix(in srgb, ${displayColor(color)} 54%, transparent)`).join(', ')})`

@@ -2272,6 +2272,26 @@ test('Flow accents use active tools in each device and workspace even when endpo
   assert.deepEqual(hubs['ws:other'], [cursor]);
 });
 
+test('Flow device-to-workspace links carry every active tool in a stable order', () => {
+  const session = (key, client, isActive = true) => ({
+    key, client, isActive, sourceDevice: { deviceId: 'mac' }, projectLabel: 'Repo'
+  });
+  const build = (sessions) => model.buildTopologyGraph({
+    isSynced: true,
+    fleet: { machines: [{ deviceId: 'mac' }] },
+    sessions
+  }, { maxEndpoints: 1 }).devToHub.find(edge => edge.from === 'mac' && edge.to === 'ws:repo');
+  const { claude, codex } = usageCharts.clientColors;
+  const rows = [session('codex', 'codex'), session('claude', 'claude'), session('old', 'gemini', false)];
+  const edge = build(rows);
+  assert.deepEqual(edge.toolColors, [claude, codex].sort());
+  assert.equal(edge.color, edge.toolColors[0]);
+  // Endpoint order (and hidden endpoints) must not change the link's colour.
+  const reversed = build([rows[1], rows[0], rows[2]]);
+  assert.deepEqual(reversed.toolColors, edge.toolColors);
+  assert.equal(reversed.color, edge.color);
+});
+
 test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per-component flowPhase offsets in stagger mode', () => {
   const mkSession = (key, client, deviceId, projectLabel, totalTokens) => ({
     key,
