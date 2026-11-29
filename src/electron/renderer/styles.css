@@ -5715,6 +5715,32 @@ html.is-windows .settings-panel select option {
   align-items: center;
   justify-content: center;
 }
+.session-tool-subtotal {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding: 5px 0 6px;
+  border-bottom: 1px solid rgba(var(--line-rgb), 0.22);
+  color: var(--readable-muted);
+  font-size: 0.75rem;
+}
+.session-tool-subtotal-metrics {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.4em;
+  margin-inline-start: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.session-tool-subtotal-metrics .cost {
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
 .session-search-host {
   position: relative;
   z-index: 1;

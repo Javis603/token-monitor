@@ -364,6 +364,7 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     sessionRowsApi: { filterSessionRows },
     sessionToolClients: row => [row.client, ...(row.groupRows || []).map(member => member.client)],
     renderSessionToolFilter: data => { calls.tools++; return data; },
+    renderSessionToolSubtotal: noop,
     renderSessionPager: noop,
     setSessionSearchStatus: (query, count) => statuses.push({ query, count }),
     currentCurrency: () => 'USD',
