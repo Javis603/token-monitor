@@ -224,6 +224,7 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     let observedPluginCard = null;
+    const detachedSpendTooltip = null;
     ${commitSource}
     ${renderSource}
     return renderBubble;
@@ -277,6 +278,7 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
+    const detachedSpendTooltip = null;
     let observedPluginCard = deps.card;
     const clearCardSwitch = () => {};
     ${source}
@@ -3644,6 +3646,7 @@ for (const kind of ['provider', 'stat']) {
         const pluginContent = null, bubbleSizeObserver = null;
         let observedPluginCard = null;
         const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
+        const detachedSpendTooltip = null;
         ${pluginSource}
         ${source}
         return { renderBubble };
@@ -3691,14 +3694,16 @@ for (const kind of ['provider', 'stat']) {
 }
 
 test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
+  const { detailTooltipOpensBelow } = require('../../src/electron/renderer/limits/windowsView');
   const source = fs.readFileSync(path.join(rendererDir, 'limits/windowsView.js'), 'utf8');
   const body = source.slice(source.indexOf('function attachLimitDetailTooltip('), source.indexOf('// Entries are rows'));
   for (const zoom of [1, 1.25]) {
     for (const cardY of [0, 400]) {
       for (const triggerY of [50, 150]) {
         const events = {}, flips = [];
-        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
-          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {});
+        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', 'detailTooltipOpensBelow',
+          `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
+          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {}, detailTooltipOpensBelow);
         const wrap = { setAttribute() {}, style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
           getBoundingClientRect: () => ({ top: (cardY + triggerY) / zoom }), addEventListener: (name, fn) => { events[name] = fn; } };
         const tooltip = { style: { setProperty() {} }, setAttribute() {}, childElementCount: 1, offsetHeight: 120 / zoom,

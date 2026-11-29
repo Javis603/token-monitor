@@ -122,6 +122,7 @@
       label: summary ? 'Spend' : 'Details',
       summary,
       detailEntries: detailEntries.length > 0 ? detailEntries : null,
+      detachedTooltip: true,
       ariaParts: [
         ...entries.map(/** @param {any} entry @returns {any} */ ([entryLabel, value]) => `${entryLabel} ${value}`),
         ...spendRows.map(/** @param {any} entry @returns {any} */ ([entryLabel, value]) => `${entryLabel} ${value}`)
