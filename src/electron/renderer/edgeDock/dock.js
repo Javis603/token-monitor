@@ -454,7 +454,7 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
     if (rect.top >= top && rect.bottom <= bottom && rect.left >= 0
       && rect.right <= document.documentElement.clientWidth) {
       this.close();
-      detachedSpendReading = { anchor, remeasure, key: JSON.stringify(entries) };
+      detachedSpendReading = { anchor, remeasure };
       return false;
     }
     const { x, y, width, height } = anchor.getBoundingClientRect();
@@ -485,13 +485,13 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
       this.close();
       return;
     }
-    const key = JSON.stringify(entries);
-    if (key === detachedSpendReading.key) return;
-    detachedSpendReading.key = key;
     if (remeasure) {
       remeasure();
       return;
     }
+    const key = JSON.stringify(entries);
+    if (key === detachedSpendReading.key) return;
+    detachedSpendReading.key = key;
     bridge.showSpendTooltip({ ...payload, entries, update: true });
   }
 } : null;
