@@ -439,6 +439,8 @@ Object.assign(els, {
   sessionSearchToggle: document.getElementById('sessionSearchToggle'),
   sessionSearchHost: document.getElementById('sessionSearchHost'),
   sessionSearchInput: document.getElementById('sessionSearchInput'),
+  modelSearchHost: document.getElementById('modelSearchHost'),
+  modelSearchInput: document.getElementById('modelSearchInput'),
   sessionSearchClear: document.getElementById('sessionSearchClear'),
   sessionSearchStatus: document.getElementById('sessionSearchStatus'),
   glassInputNote: document.getElementById('glassInputNote'),
@@ -3584,6 +3586,8 @@ function renderPeriodLoadingRows(reason) {
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
   const searchQuery = state.breakdown === 'session' ? sessionSearchQuery() : '';
+  const modelQuery = state.breakdown === 'model' ? (els.modelSearchInput?.value || '').trim().toLowerCase() : '';
+  if (modelQuery) rows = rows.filter(row => row.name.toLowerCase().includes(modelQuery));
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
       ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
@@ -3591,7 +3595,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
     if (!reuseToolFilter) renderSessionToolSubtotal(rows, Boolean(incompleteHint));
     rows = sessionRowsApi.filterSessionRows(rows, searchQuery);
   }
-  const searchEmpty = Boolean(searchQuery && rows.length === 0);
+  const searchEmpty = Boolean((searchQuery || modelQuery) && rows.length === 0);
   const reasonixReadFailed = state.breakdown === 'session' && reasonixSessionList?.failed
     && !fixedPeriodRangesApi.isDerived(state.period);
   const hintText = [
@@ -3617,7 +3621,13 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
         hint.textContent = !searchEmpty && pending ? `${t('home.usageCollecting')} ${hintText}` : hintText;
         els.breakdown.append(hint);
       }
-      if (searchEmpty) els.breakdown.append(sessionSearchEmptyNode(searchQuery));
+      if (searchEmpty && modelQuery) {
+        const empty = document.createElement('p');
+        empty.className = 'breakdown-incomplete-hint';
+        empty.setAttribute('role', 'status');
+        empty.textContent = t('models.noMatches');
+        els.breakdown.append(empty);
+      } else if (searchEmpty) els.breakdown.append(sessionSearchEmptyNode(searchQuery));
       else {
         const [reason, ghosts] = breakdownGhostNodes(pending);
         els.breakdown.append(...(hintText ? [ghosts] : [reason, ghosts]));
@@ -9417,6 +9427,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   ensureBreakdownVisible();
   loadReasonixSessionList();
   syncSessionSearchChrome();
+  els.modelSearchHost?.classList.toggle('hidden', state.breakdown !== 'model');
   if (state.breakdown !== 'session' || state.openSession) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
@@ -17181,6 +17192,9 @@ els.sessionSearchToggle?.addEventListener('click', () => {
   render({ fromSearch: true });
 });
 let sessionSearchComposing = false;
+els.modelSearchInput?.addEventListener('input', event => {
+  if (!event.isComposing) render({ fromSearch: true });
+});
 els.sessionSearchInput?.addEventListener('compositionstart', () => {
   sessionSearchComposing = true;
 });
