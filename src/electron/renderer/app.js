@@ -2299,10 +2299,16 @@ function prefersReducedMotion() {
 
 function settleMotionAnimations() {
   cancelTokenRateBoost(undefined, { suppressClick: false });
+  // A visible headline at rest already reads its final value, which can be "—"
+  // for a total not known yet; only one mid-animation needs settling onto its
+  // number. A built-in view repaints its headline before it is shown again.
+  const headlineMoving = Boolean(numberAnimHandle || settleNumberRoll);
   cancelNumberAnimation();
-  numberAnimValue = state.currentTotal;
-  els.totalTokens.textContent = formatNumber(state.currentTotal);
-  updateTotalCompact(state.currentTotal);
+  if (headlineMoving) {
+    numberAnimValue = state.currentTotal;
+    els.totalTokens.textContent = formatNumber(state.currentTotal);
+    updateTotalCompact(state.currentTotal);
+  }
   settleRowNumberAnimations();
   limitResetAnimator.settle(els.limitsPanel);
   homeLimitMotion.settle();
@@ -9194,12 +9200,15 @@ function renderHomePluginModule(id) {
 
 // Home modules that read the selected range; the others stay live while it loads.
 const HOME_PERIOD_MODULE_TITLES = { tool: 'home.tools', model: 'home.models', device: 'home.devices' };
+// Before the first snapshot every usage module waits on it; limits and plugins stay live.
+const HOME_USAGE_MODULE_TITLES = { ...HOME_PERIOD_MODULE_TITLES, session: 'home.sessions', trends: 'home.activity' };
 
 function renderHome() {
   if (!els.homePanel) return;
-  const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
+  const period = state.stats?.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
+  const heldTitles = state.stats ? HOME_PERIOD_MODULE_TITLES : HOME_USAGE_MODULE_TITLES;
   const moduleIds = homeModuleIds();
-  if (moduleIds.includes('trends')) void loadHomeHistory();
+  if (state.stats && moduleIds.includes('trends')) void loadHomeHistory();
   if (moduleIds.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'home-empty';
@@ -9225,8 +9234,8 @@ function renderHome() {
   const limitMotion = homeLimitMotion.capture(els.homePanel);
   const nodes = moduleIds.map((id) => {
     if (id === 'limits') return renderHomeLimitModule();
-    if (state.periodLoadingReason && HOME_PERIOD_MODULE_TITLES[id]) {
-      return homeGhostModule(id, t(HOME_PERIOD_MODULE_TITLES[id]), id, {
+    if (state.periodLoadingReason && heldTitles[id]) {
+      return homeGhostModule(id, t(heldTitles[id]), id, {
         reason: state.periodLoadingReason,
         pending: true,
         count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, id))
@@ -9267,7 +9276,7 @@ function renderHome() {
   // Attached now, so meters and readings can measure and animate. Page entry
   // grows the meters from zero like the other breakdowns' bars.
   homeLimitMotion.animate(els.homePanel, limitMotion, { entry: state.animateBarsFromZero });
-  if (moduleIds.includes('session')) scheduleHomeSessionRepaint(sessionRows);
+  if (state.stats && moduleIds.includes('session')) scheduleHomeSessionRepaint(sessionRows);
   updateHomeActivity();
 }
 
@@ -9378,6 +9387,31 @@ function render({ fromSearch = false } = {}) {
   }
 
 }
+// Startup shows the window before the first snapshot lands. Until it does, each
+// view keeps its shape with pending ghosts instead of the page's static zeros.
+function renderStatsPending() {
+  state.periodLoadingReason = t('home.usageCollecting');
+  cancelNumberAnimation();
+  els.totalTokens.textContent = '—';
+  updateTotalCompact(0);
+  setTotalCost(0, 0, false);
+  els.fixedPeriodMessage.classList.add('hidden');
+  els.sessionToolFilter.classList.add('hidden');
+  els.sessionToolSubtotal?.classList.add('hidden');
+  els.shell.classList.toggle('session-mode', state.breakdown === 'session');
+  els.shell.classList.toggle('home-mode', state.breakdown === 'home');
+  renderViewSwitcher();
+  els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
+  const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, status: els.serviceStatusPanel };
+  for (const [id, panel] of Object.entries(panels)) panel?.classList.toggle('hidden', id !== state.breakdown);
+  els.breakdown.classList.toggle('hidden', Boolean(panels[state.breakdown]));
+  if (state.breakdown === 'home') renderHome();
+  else if (state.breakdown === 'limits') renderLimits();
+  else if (state.breakdown === 'trends') renderTrends();
+  else if (state.breakdown === 'status') { ensureServiceStatusTicker(); renderServiceStatus(); }
+  else renderPeriodLoadingRows(state.periodLoadingReason);
+}
+
 function renderAppContent({ fromSearch = false } = {}) {
   const surface = visibleStatsSurface();
   if (surface !== 'main') {
@@ -9403,7 +9437,10 @@ function renderAppContent({ fromSearch = false } = {}) {
     renderViewSwitcher(); signalContentReady();
     return;
   }
-  if (!state.stats) return;
+  if (!state.stats) {
+    renderStatsPending();
+    return;
+  }
   allTimeSessions.ensure();
   stopHomeSessionRepaint();
   stopSessionStatusRepaint();
@@ -9440,14 +9477,20 @@ function renderAppContent({ fromSearch = false } = {}) {
     ? fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '') : '';
   // An open session detail has no ghost of its own, so it keeps the message.
   state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !state.openSession ? t(messageKey) : '';
+  // A cold start's first scan may not have reached this window yet, with no
+  // earlier reading to stand in for it: its zero is not known to be no usage.
+  const totalUnknown = fixedUnavailable || state.stats.pendingPeriods?.includes(state.period) === true;
+  const headlineHeld = periodHeld || totalUnknown;
   if (periodHeld) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
+  }
+  if (headlineHeld) {
     cancelNumberAnimation();
-    els.totalTokens.textContent = fixedUnavailable ? '—' : formatNumber(Number(period.totalTokens || 0));
-    updateTotalCompact(fixedUnavailable ? 0 : Number(period.totalTokens || 0));
-    setTotalCost(period.costUsd || 0, period.unpricedTokens, !fixedUnavailable);
-    state.currentTotal = fixedUnavailable ? 0 : Number(period.totalTokens || 0);
+    els.totalTokens.textContent = totalUnknown ? '—' : formatNumber(Number(period.totalTokens || 0));
+    updateTotalCompact(totalUnknown ? 0 : Number(period.totalTokens || 0));
+    setTotalCost(period.costUsd || 0, period.unpricedTokens, !totalUnknown);
+    state.currentTotal = totalUnknown ? 0 : Number(period.totalTokens || 0);
   }
   if (messageKey && !state.periodLoadingReason) {
     els.sessionSortToggle.classList.add('hidden');
@@ -9461,7 +9504,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   els.fixedPeriodMessage.classList.add('hidden');
   const nextTotal = Number(period.totalTokens || 0);
   const totalChanged = nextTotal !== state.currentTotal;
-  if (periodHeld) {
+  if (headlineHeld) {
     // The headline was settled above; a held range has no total to count toward.
   } else if (state.suppressInitialNumberAnimation) {
     cancelNumberAnimation();
@@ -9488,7 +9531,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.totalTokens.textContent = formatNumber(nextTotal);
     updateTotalCompact(nextTotal);
   }
-  if (!periodHeld) {
+  if (!headlineHeld) {
     state.currentTotal = nextTotal;
     setTotalCost(period.costUsd || 0, period.unpricedTokens);
   }
@@ -16014,7 +16057,7 @@ function applyPersistedSettings(next, settingsPushRevision) {
 }
 
 function renderHomeIfVisible() {
-  if (state.breakdown === 'home' && state.stats) render();
+  if (state.breakdown === 'home') render();
 }
 
 function updateTitleFit() {
@@ -16395,6 +16438,9 @@ async function init() {
   // finishes. Replay it now, before the window can announce appearance, so the
   // first painted frame is the requested view or settings section.
   flushPendingTrayOpen();
+  // The first snapshot can still be scanning when the window shows; paint each
+  // view's loading shape now rather than the page's static zeros.
+  if (!state.stats) renderAppContent();
   const hibernateReveal = new URLSearchParams(window.location.search).get('hibernateReveal') === '1';
   if (hibernateReveal) {
     // Do not reveal the recreated popover on the static zero defaults. Wait for

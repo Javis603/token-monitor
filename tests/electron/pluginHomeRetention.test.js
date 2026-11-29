@@ -103,7 +103,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     } }, homeSessionRenderPending: false,
     sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
     rendererDom: require('../../src/electron/renderer/domReconcile').create({ nodesFor: node => composition.nodesFor(node) }),
-    homeModuleIds: () => modules, loadHomeHistory() {},
+    homeModuleIds: () => modules, loadHomeHistory() {}, HOME_PERIOD_MODULE_TITLES: {}, HOME_USAGE_MODULE_TITLES: {},
     homeModulePreferencesApi: { homeModuleCount: () => 5, isPluginModuleId: placements.isHomeToken },
     pluginPlacementsApi: placements,
     homeModuleOptions: () => standaloneRefs.map(ref => ({ id: placements.homeToken(ref), label: ref, pluginName: ref.split('/')[0] })),

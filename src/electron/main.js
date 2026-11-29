@@ -291,7 +291,7 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory, normalizePeriod } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, isPeriodExpired, normalizePeriod } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
@@ -5170,9 +5170,15 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
   }, { skipExport: true, deferToRenderer: true, widgetProducerOwner });
 }
 
+const LOCAL_USAGE_WINDOWS = ['today', 'month', 'allTime'];
+
 function coldLocalStats(device) {
-  const stats = withHistoryPreview(aggregateDevices([device], 0), [device]);
+  const now = Date.now();
+  const stats = withHistoryPreview(aggregateDevices([device], 0, now), [device]);
   stats.nativeRangesPending = true;
+  // A window neither the scan nor a still-current seed has filled aggregates to
+  // zero; the widget shows it as not yet known instead of as no usage.
+  stats.pendingPeriods = LOCAL_USAGE_WINDOWS.filter((period) => device[period] == null || isPeriodExpired(device, period, now));
   return attachLocalNativeRanges(stats, device);
 }
 
@@ -7080,7 +7086,9 @@ async function fetchStats(options = {}) {
   }
   if (mode === 'local') {
     if (localStats) return localStats;
-    return withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    const stats = withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    // Nothing collected or seeded yet, so no window is known.
+    return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     return injectLocalDeviceStatus(embeddedHub.hub.getStats());
