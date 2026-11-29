@@ -439,18 +439,26 @@ test('both surfaces decide the context readout with one shared gate', () => {
   assert.match(rows, /context: sessionContextForRow\(session, now\)/);
   assert.match(presentation, /context: sessionLive\.sessionContextForRow\(session\)/);
 });
-test('the dock state mark uses the repo loader asset and a stroked check', () => {
+test('the dock state mark is one stroked ring shared by running and ended', () => {
   const markup = require('../../src/shared/sessionLive').sessionStateMarkup({
     spin: 'edge-dock-session-spin',
+    arc: 'edge-dock-session-spin-arc',
     check: 'edge-dock-session-check',
     idle: 'edge-dock-session-idle'
   });
-  // The spin element is an empty hook for the CSS mask; drawing spokes inline
-  // again would be a second loader that can drift from icons/actions/spinner.svg.
-  assert.match(markup, /<span class="edge-dock-session-spin"><\/span>/);
-  assert.doesNotMatch(markup, /<line /);
-  // The check is stroked, not filled: a filled ring scaled down to 10px leaves
-  // its edges about half a pixel apart, which reads as roughness.
+  // Two copies of the open ring, each in a <span> that CSS rotates: Chromium
+  // composites a transform animation on an HTML box but restyles the page every
+  // frame when the same animation sits on the <svg> itself. The tick lives in
+  // the same element, so finishing a turn closes this ring rather than swapping
+  // in a second picture.
+  const ring = markup.match(/^<span class="edge-dock-session-spin">([\s\S]*?<\/svg>)<\/span><span class="edge-dock-session-idle">/);
+  assert.ok(ring, 'the ring wraps its arcs and tick');
+  assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 2);
+  assert.doesNotMatch(ring[1], /<svg class="edge-dock-session-spin-arc"/);
+  assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 2);
+  assert.match(ring[1], /<svg class="edge-dock-session-check"[^>]*><path d="m8\.7 12\.2 2\.1 2\.1 4\.5-4\.6" pathLength="1"\/><\/svg>/);
+  // Strokes, not fills: a filled ring scaled down to 10px leaves its edges about
+  // half a pixel apart, which reads as roughness.
   assert.match(markup, /<svg class="edge-dock-session-check"[^>]*fill="none"[^>]*stroke="currentColor"/);
   assert.doesNotMatch(markup, /fill="currentColor"/);
   assert.match(markup, /<span class="edge-dock-session-idle"><\/span>/);
@@ -479,27 +487,29 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.match(sessions, /overflowText\.bind\(title\)/);
   assert.match(sessions, /nameNode\.append\(title\)/);
   assert.doesNotMatch(css, /\.edge-dock-session\.is-running \.edge-dock-session-name\s*\{[^}]*color/);
-  // Three states: a spinner while working, a check once the transcript said the
-  // turn finished, and a faint dot for a session that has gone quiet. The
-  // running glyph is monochrome like the other two — its spokes animate, so the
-  // state is already being said — but it wears the card's primary ink rather
-  // than `--muted`, so the live row is not weighed the same as the finished one.
-  assert.match(css, /\.edge-dock-session-spin \{\n {2}background: currentColor;\n {2}color: var\(--text\);/);
+  // Three states: a turning ring while working, the same ring closed with a
+  // tick once the transcript said the turn finished, and a faint dot for a
+  // session that has gone quiet. The running ring is monochrome like the other
+  // two — its motion already says the state — but it wears the card's primary
+  // ink rather than `--muted`, so the live row is not weighed the same as the
+  // finished one.
+  assert.match(css, /\.edge-dock-session-spin \{\n {2}color: var\(--text\);/);
   assert.doesNotMatch(css, /\.edge-dock-session-spin \{[^}]*--success/);
-  assert.match(css, /\.edge-dock-session-check\s*\{[\s\S]*?color: var\(--muted\)/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ color: var\(--muted\); \}/);
   assert.match(css, /\.edge-dock-session-idle::before/);
   assert.match(css, /edge-dock-session-dot\[data-state="running"\] \.edge-dock-session-spin/);
-  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-check/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ opacity: 1; transform: none; \}/);
   assert.match(css, /edge-dock-session-dot\[data-state="idle"\] \.edge-dock-session-idle/);
-  // The spinner is the repo's own loader asset applied as a mask, not a second
-  // loader drawn by hand. It carries NO CSS rotation: that file animates its own
-  // spokes, and rotating the masked copy as well would spin it twice, with the
-  // glyph's 45-degree symmetry aliasing a rigid rotation to ~8x the rate.
-  assert.match(css, /\.edge-dock-session-spin\s*\{[\s\S]*?mask: url\("\.\.\/icons\/actions\/spinner\.svg"\)/);
-  assert.doesNotMatch(css, /animation:\s*edge-dock-session-spin/);
-  assert.doesNotMatch(css, /@keyframes edge-dock-session-spin/);
-  // The asset itself has to keep the SMIL that mask relies on.
-  assert.match(readRendererFile(path.join('icons', 'actions', 'spinner.svg')), /<animate attributeName="opacity"/);
+  // The ring is drawn by hand rather than masked from icons/actions/spinner.svg,
+  // whose SMIL kept the main thread busy every frame. Only the arcs' transform
+  // animates; the gap closes and the tick draws as one-shot transitions.
+  assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
+  const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
+  assert.match(arcRule, /stroke-dasharray: 80 20;/);
+  assert.match(arcRule, /animation: edge-dock-session-ring-turn /);
+  assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-spin-arc \{ stroke-dasharray: 100 0; \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-check \{\s*stroke-dashoffset: 0;/);
   // The slot is reserved on EVERY row and only painted while running, so the
   // titles of running and idle rows start at the same x.
   assert.match(sessions, /const activityState = stateByKey\.get\(key\) \|\| 'idle'/);
@@ -511,10 +521,9 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // card whose running state no longer uses green at all.
   assert.match(css, /@keyframes edge-dock-session-pulse \{[\s\S]*?rgba\(var\(--overlay-rgb\), 0\.62\)/);
   assert.doesNotMatch(css, /@keyframes edge-dock-session-pulse \{[^}]*--success-rgb/);
-  // Reduced motion swaps the spinner for a still dot, and it is the card's ink
-  // rather than a hue too: a solid dot beside the quiet rows' faint one is the
-  // reading, so the dock spends no colour on the running state anywhere.
-  assert.match(css, /data-state="running"\] \.edge-dock-session-idle::before,\n[\s\S]*?background: var\(--text\)/);
+  // Reduced motion needs no swap: the blanket rule stops the ring where it
+  // stands, and an open ring still reads apart from the closed one with a tick.
+  assert.doesNotMatch(css, /reduce[^{]*data-state="running"\] \.edge-dock-session-idle/);
   assert.doesNotMatch(css, /edge-dock-session-(spin|idle)[^;]*--success/);
   // The context reading carries a bar plus the number, and the tone rule is
   // keyed on headroom so a healthy reading stays neutral.

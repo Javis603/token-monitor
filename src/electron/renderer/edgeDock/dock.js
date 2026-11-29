@@ -46,6 +46,7 @@ const overflowText = window.TokenMonitorOverflowText.create({
 });
 const SESSION_STATE_GLYPHS = sessionLive.sessionStateMarkup({
   spin: 'edge-dock-session-spin',
+  arc: 'edge-dock-session-spin-arc',
   check: 'edge-dock-session-check',
   idle: 'edge-dock-session-idle',
   waiting: 'edge-dock-session-waiting'

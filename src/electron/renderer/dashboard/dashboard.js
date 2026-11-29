@@ -1928,6 +1928,7 @@ function sessionStateIconHtml(activityState) {
   return `<span class="home-session-state" data-state="${escapeHtml(activityState)}">`
     + sessionLiveApi.sessionStateMarkup({
       spin: 'home-session-spin',
+      arc: 'home-session-spin-arc',
       check: 'home-session-check',
       idle: 'home-session-idle',
       waiting: 'home-session-waiting'
@@ -2255,11 +2256,9 @@ function renderWorkPanel(overview) {
       row.className = `dash-session-row state-${s.activityState}`;
       const lead = row.querySelector('.dash-session-lead');
       const stateNode = lead?.querySelector('.home-session-state');
-      if (stateNode && stateNode.dataset.state !== s.activityState) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = sessionStateIconHtml(s.activityState);
-        if (tmp.firstElementChild) stateNode.replaceWith(tmp.firstElementChild);
-      }
+      // Every state shares one markup, so only the attribute changes: keeping the
+      // node lets the ring close, fold or unfold instead of popping to the new state.
+      if (stateNode && stateNode.dataset.state !== s.activityState) stateNode.dataset.state = s.activityState;
       const titleEl = row.querySelector('.dash-session-title-text');
       if (titleEl) titleEl.textContent = s.title;
       const subEl = row.querySelector('.dash-session-sub');
