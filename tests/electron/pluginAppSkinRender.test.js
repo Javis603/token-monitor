@@ -185,11 +185,13 @@ test('built-in themes and reset clear author tokens atomically; individual color
   vm.runInContext(extract('selectThemePreset') + '\n' + extract('commitThemeColors'), h.context);
   h.context.state.settings.pluginAuthorSkin = { ref: 'removed/skin', appearance: { font: 'mono' } };
   await h.context.selectThemePreset(themePresetsApi.THEME_PRESETS[0].id);
-  assert.equal(h.saved[0].pluginSkinRef, null);
+  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({}, true);
   assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({ accent: '#123456' });
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
+  await h.context.selectThemePreset('system');
+  assert.deepEqual(h.saved[3], { macGlassFollowSystem: true });
 });
 test('a queued glass color edit targets its original scheme after macOS switches', async () => {
   const h = skinHarness();
@@ -247,12 +249,19 @@ test('theme selection uses author identity and has no separate clear button', ()
   Object.defineProperty(container, 'innerHTML', { set() { container.replaceChildren(); } });
   const h = skinHarness();
   Object.assign(h.context, { document, els: { themePresetChips: container }, selectThemePreset() {} });
+  h.context.state.settings.macGlassFollowSystem = false;
   h.context.state.settings.pluginAuthorSkin = { ref: 'author/mono' };
   h.context.state.pluginCatalog = { plugins: [{ status: 'active', name: 'Author', skins: [{ ref: 'author/mono', name: 'Mono', colors: {} }, { ref: 'other/mono', name: 'Other', colors: {} }] }] };
   vm.runInContext(extract('matchingThemePresetId') + '\n' + extract('renderThemePresetChips'), h.context);
   h.context.renderThemePresetChips();
   const buttons = container.querySelectorAll('button');
-  assert.equal(buttons.length, themePresetsApi.THEME_PRESETS.length + 2);
+  assert.equal(buttons.length, themePresetsApi.THEME_PRESETS.length + 3);
+  assert.equal(buttons[0].dataset.presetId, 'system');
   assert.equal(buttons.filter(b => b.classList.contains('active')).length, 1);
   assert.equal(JSON.parse(buttons.find(b => b.classList.contains('active')).dataset.pluginSkin).ref, 'author/mono');
+  h.context.state.settings.macGlassFollowSystem = true;
+  h.context.renderThemePresetChips();
+  assert.deepEqual(container.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') === 'true')
+    .map(b => b.dataset.presetId), ['system']);
+
 });

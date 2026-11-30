@@ -46,6 +46,7 @@ test('protected snapshot cannot be forged; command is standalone and main-frame-
   const h = helpers({ mainWindow }); const event = { sender, senderFrame: sender.mainFrame };
   h.assertPluginSkinRequest(event, { pluginSkinRef: 'author/mono' });
   h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {} });
+  h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {}, macGlassFollowSystem: false });
   assert.throws(() => h.assertPluginSkinRequest(event, { pluginSkinRef: null, vendorColors: {} }), /standalone/);
   assert.throws(() => h.assertPluginSkinRequest({ sender: {}, senderFrame: {} }, { pluginSkinRef: null, themeColors: {} }), /main window/);
   for (const patch of [{ pluginAuthorSkin: null }, { pluginAuthorSkin: { ref: 'author/mono', appearance: tokens } }, { pluginSkinRef: 'author/mono', themeColors: {} }]) {
