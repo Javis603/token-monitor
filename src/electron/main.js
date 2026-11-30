@@ -5955,8 +5955,10 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
       if (snapshot) native[selection] = snapshot.period;
     }
   }
-  const missing = selections.filter(selection => !native[selection]);
   const historyEnabled = settings?.historyEnabled !== false;
+  // A billing cycle has no published fixed range. Without History, only a
+  // matching native range can supply its total; otherwise leave it unknown.
+  const missing = selections.filter(selection => !native[selection] && (selection !== 'cycle' || historyEnabled));
   // Use the captured stats, which owns the local scan reference used by the
   // sync resolver. Quota and presentation projections can copy that object.
   const source = edgeDockStats() || visibleStats;

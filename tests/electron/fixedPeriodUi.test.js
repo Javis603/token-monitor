@@ -670,3 +670,30 @@ test('billing cycle settings patches distinguish omitted and explicitly null sta
     assert.equal(vm.runInNewContext('({' + patchLine + '}).billingCycleStartDay', context), expected);
   }
 });
+
+test('edge dock billing cycle alone has no synced read without History', () => {
+  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
+  const start = main.indexOf('function refreshEdgeDockDerivedPeriods(');
+  const end = main.indexOf('\n// The Codex reset forecast', start);
+  assert.ok(start >= 0 && end > start);
+  const stats = { devices: [], fixedRangeRevisions: { remote: 'revision' } };
+  let reads = 0;
+  const context = {
+    edgeDockDerivedSelections: () => ['cycle'],
+    edgeDockHasCurrentManualStats: () => false,
+    latestStatsMatchCurrentSource: () => true,
+    scheduleEdgeDockPeriodRollover() {},
+    mode: 'sync',
+    settings: { historyEnabled: false, billingCycleStartDay: 15 },
+    fixedPeriodRangesApi: { localDayKey: () => '2026-11-30' },
+    collectorCalendarLocale: () => 'en',
+    repaintDockSurfaces() {},
+    edgeDockStats: () => { reads++; return stats; },
+    hubModeGeneration: 1,
+    edgeDockPeriodRead: { periods: { cycle: { totalTokens: 123 } } },
+  };
+  vm.runInNewContext(main.slice(start, end), context);
+  assert.deepEqual(Object.keys(context.refreshEdgeDockDerivedPeriods(stats)), []);
+  assert.equal(context.edgeDockPeriodRead, null);
+  assert.equal(reads, 1);
+});
