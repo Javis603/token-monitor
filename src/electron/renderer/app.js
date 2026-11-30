@@ -9048,6 +9048,17 @@ const rendererDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => p
 let homeActivityScroller = null;
 function updateHomeActivity() {
   const scroller = els.homePanel.querySelector('.home-activity-scroll');
+  if (scroller) {
+    const canvas = scroller.querySelector('.home-activity-canvas');
+    const dom = window.TokenMonitorDomReconcile;
+    const heatmap = dom.data(canvas);
+    if (dom.data(canvas.firstElementChild) !== heatmap) {
+      const next = document.createElement('template');
+      next.innerHTML = heatmap.markup;
+      dom.data(next.content.firstElementChild, heatmap);
+      rendererDom.reconcileChildren(canvas, [...next.content.children]);
+    }
+  }
   const reveal = () => animateHomeHistoryVisuals(scroller,
     scroller.querySelector('.home-activity-canvas'), scroller.closest('.home-module').querySelector('.home-area-chart'));
   if (scroller !== homeActivityScroller) {
@@ -9112,20 +9123,39 @@ function renderHomeTrendsModule() {
   );
   const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
   const heatMetric = state.settings?.heatmapMetric || 'cost';
-  const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
-    ...p,
-    intensity: Number(p[intensityField] ?? p.intensity ?? 0)
-  }));
-  const activity = charts.rollingYearHeatmap(intensityPoints, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap
-  });
+  // Stats pushes can carry fresh copies of the same history. Key the heatmap
+  // by what it draws so unrelated changes skip both SVG creation and DOM diffing.
+  const signature = JSON.stringify([
+    today, heatMetric, currentLocale(), points.map(({ date, tokens, cost }) => [date, tokens, cost])
+  ]);
+  let heatmap = state.homeActivityHeatmap;
+  if (heatmap?.signature !== signature) {
+    const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
+    const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
+      ...p,
+      intensity: Number(p[intensityField] ?? p.intensity ?? 0)
+    }));
+    const activity = charts.rollingYearHeatmap(intensityPoints, {
+      endDate: today,
+      cell: activityLayout.cell,
+      gap: activityLayout.gap
+    });
+    heatmap = state.homeActivityHeatmap = {
+      signature,
+      cells: activity.cells,
+      markup: charts.heatmapSvg(activity, {
+        monthLabel: (month) => compactMonthLabel(month.label),
+        radius: activityLayout.radius,
+        glowFilterId: 'homeActivityHeatGlow',
+        spotlightId: 'homeActivitySpotlight',
+        spotlightRadius: 82
+      })
+    };
+  }
   const activeDaysPresentation = homeOverviewApi.homeActiveDaysPresentation({
     requestedWindow: state.settings?.homeActiveDaysWindow || 'all',
     summary,
-    cells: activity.cells,
+    cells: heatmap.cells,
     rollingComplete: state.homeHistory != null
       && state.homeHistoryLoadedSignature === homeOverviewApi.homeHistorySignature(state.stats)
   });
@@ -9142,13 +9172,9 @@ function renderHomeTrendsModule() {
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
   const activityCanvas = document.createElement('div');
   activityCanvas.className = 'home-activity-canvas';
-  activityCanvas.innerHTML = charts.heatmapSvg(activity, {
-    monthLabel: (month) => compactMonthLabel(month.label),
-    radius: activityLayout.radius,
-    glowFilterId: 'homeActivityHeatGlow',
-    spotlightId: 'homeActivitySpotlight',
-    spotlightRadius: 82
-  });
+  // The mounted canvas owns its children so hover and motion survive stats pushes.
+  activityCanvas.dataset.domIsland = 'home-activity';
+  window.TokenMonitorDomReconcile.data(activityCanvas, heatmap);
   activityScroll.append(activityCanvas);
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
