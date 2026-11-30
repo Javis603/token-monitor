@@ -463,7 +463,7 @@ test('forecast completion and session expiry re-project the manually refreshed d
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true\s+\? refreshManualStats\(\{ fullHistory: options\.forceHistory === true \}\)\s+: fetchStats\(options\)/);
+  assert.match(main, /options\?\.force === true && \(options\.feedback === true \|\| options\.forceHistory === true\)\s+\? refreshManualStats\(\{ fullHistory: options\.forceHistory === true \}\)\s+: fetchStats\(options\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -729,40 +729,28 @@ for (const historyEnabled of [true, false]) test(`manual refresh reconciles olde
   }
 });
 
-test('Tray-menu reconciliation is available with History off and requests full usage and self-sync', async () => {
+test('Settings full scan works with the tray and History disabled', async () => {
   const { context, usage, limits, calls } = fixture();
-  let pluginCalls = 0;
-  Object.assign(context, {
-    pluginRuntime: { refreshLimits: async () => { pluginCalls++; } },
-    settings: { ...context.settings, historyEnabled: false },
-    trayRefreshInFlight: false,
-    captureMacWidgetProducerOwner: () => null,
-    runTrayMenuAction: ({ action }) => action(),
-    refreshTrayContextMenu() {},
-    repaintDockSurfaces() {},
-    latestStats: context.localStats,
-    showTrayRefreshError: (error) => { throw new Error(error); }
-  });
-  const trayRefresh = main.slice(main.indexOf('async function refreshFromTray'), main.indexOf('function setTrayContentFromMenu'));
-  const menuState = main.slice(main.indexOf('getMenuState: () => {', main.indexOf('function ensureTray()')), main.indexOf('    onToggle: handleTrayToggle,'));
-  vm.runInNewContext(`${trayRefresh}\nconst trayOptions = {${menuState}};`, context);
-  Object.assign(context, {
-    trayCodexMenuState: () => ({}), appVersion: () => '', edgeDockSupported: () => true, process
-  });
-  context.pluginRuntime.trayMenu = () => [];
-  const state = vm.runInNewContext('trayOptions.getMenuState()', context);
-  assert.equal(state.viewEnabled.trends, false);
-  assert.equal(state.canReconcileHistory, true);
-  context.ownsUsageRuntime = () => false;
-  assert.equal(vm.runInNewContext('trayOptions.getMenuState().canReconcileHistory', context), false);
-  context.ownsUsageRuntime = () => true;
-  const request = context.refreshFromTray(true);
-  assert.equal(pluginCalls, 1, 'the Tray menu also refreshes desktop-local plugin quotas');
+  Object.assign(context.settings, { showTrayIcon: false, historyEnabled: false });
+  const request = context.refreshManualStats({ fullHistory: true });
   assert.equal(JSON.stringify(calls), JSON.stringify([
     ['limits', { all: true }, 'manual'],
     ['usage', 'manual', { forceHistory: true, forceSelfSync: true }]
   ]));
-  usage.resolve();
+  usage.resolve(true);
   limits.resolve();
   await request;
+});
+
+test('full scan reports unavailable collection and a rejected tick', async () => {
+  const { context, usage, limits, calls } = fixture();
+  context.ownsUsageRuntime = () => false;
+  await assert.rejects(context.refreshManualStats({ fullHistory: true }), /Local usage collection is unavailable/);
+  assert.equal(calls.length, 0);
+
+  context.ownsUsageRuntime = () => true;
+  const request = context.refreshManualStats({ fullHistory: true });
+  usage.resolve(false);
+  limits.resolve();
+  await assert.rejects(request, /Full usage scan failed/);
 });

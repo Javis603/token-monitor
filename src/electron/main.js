@@ -6444,7 +6444,7 @@ function sendMainWindowEvent(channel, payload, isStillCurrent) {
   sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent);
 }
 
-async function refreshFromTray(fullHistory = false) {
+async function refreshFromTray() {
   if (trayRefreshInFlight) return;
   const widgetProducerOwner = captureMacWidgetProducerOwner();
   return runTrayMenuAction({
@@ -6452,7 +6452,7 @@ async function refreshFromTray(fullHistory = false) {
     refreshContextMenu: refreshTrayContextMenu,
     action: async () => {
       try {
-        const stats = await refreshManualStats({ fullHistory });
+        const stats = await refreshManualStats();
         // Collector ticks normally publish their own final snapshot. Only bridge the
         // result when fetchStats returned a different object (for example, a remote hub
         // fetch while an external headless agent owns collection).
@@ -6658,7 +6658,6 @@ function ensureTray() {
         pluginMenu: pluginRuntime?.trayMenu() || [],
         locale: trayMenuLocale(),
         refreshing: trayRefreshInFlight,
-        canReconcileHistory: ownsUsageRuntime(),
         trayContent: settings?.trayContent || 'tokens',
         trayMode: Boolean(settings?.trayMode),
         windowBehavior: settings?.windowBehavior || 'floating',
@@ -6695,7 +6694,6 @@ function ensureTray() {
     onCancelMouseDown: () => { recentPopoverBlur = null; },
     onOpenView: openViewFromTray,
     onRefresh: () => { void refreshFromTray(); },
-    onReconcileHistory: () => { void refreshFromTray(true); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,
     onSetEdgeDock: setEdgeDockFromMenu,
@@ -7065,6 +7063,9 @@ let manualStatsRefreshInFlight = null;
 
 function refreshManualStats({ fullHistory = false } = {}) {
   const runtime = deviceRuntimeHandle;
+  if (fullHistory && (!runtime || !ownsUsageRuntime())) {
+    return Promise.reject(new Error('Local usage collection is unavailable'));
+  }
   const generation = hubModeGeneration;
   if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation
     && (!fullHistory || manualStatsRefreshInFlight.fullHistory)) {
@@ -7074,7 +7075,7 @@ function refreshManualStats({ fullHistory = false } = {}) {
   const revision = statsPushRevision;
   const request = { runtime, generation, fullHistory, promise: null };
   request.promise = fetchStats(fullHistory
-    ? { force: true, forceHistory: true, forceSelfSync: true }
+    ? { force: true, forceHistory: true, forceSelfSync: true, requireUsage: true }
     : { force: true, todayOnly: true }).then((stats) => {
     // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
@@ -7101,13 +7102,14 @@ async function fetchStats(options = {}) {
     const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
     const forceSelfSync = options?.forceSelfSync === true;
     const todayOnly = options?.todayOnly === true;
-    await runManualDeviceRefresh(deviceRuntimeHandle, {
+    const collected = await runManualDeviceRefresh(deviceRuntimeHandle, {
       refreshUsage: todayOnly || forceHistory || forceSelfSync,
       todayOnly,
       forceHistory,
       forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
     });
+    if (options.requireUsage && collected === false) throw new Error('Full usage scan failed');
   }
   if (mode === 'local') {
     if (localStats) return localStats;
@@ -9154,7 +9156,7 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
-    const fetched = await (options?.force === true && options?.feedback === true
+    const fetched = await (options?.force === true && (options.feedback === true || options.forceHistory === true)
       ? refreshManualStats({ fullHistory: options.forceHistory === true })
       : fetchStats(options));
     // A push from the same source/generation supersedes its pending read. A

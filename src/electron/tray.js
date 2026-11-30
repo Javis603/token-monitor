@@ -387,11 +387,6 @@ function buildTrayMenuTemplate(options = {}) {
       enabled: !state.refreshing,
       click: callback('onRefresh')
     },
-    ...(state.canReconcileHistory ? [{
-      label: t('trayMenu.reconcileHistory'),
-      enabled: !state.refreshing,
-      click: callback('onReconcileHistory')
-    }] : []),
     {
       label: t('trayMenu.openView'),
       submenu: OPEN_VIEW_MENU_ITEMS.map(([value, labelKey]) => ({
@@ -468,7 +463,6 @@ function createTray({
   onOpenView,
   onQuit,
   onRefresh,
-  onReconcileHistory,
   onSetTrayContent,
   onSetWindowPresentation,
   onSetEdgeDock,
@@ -495,7 +489,6 @@ function createTray({
     onOpenView,
     onQuit,
     onRefresh,
-    onReconcileHistory,
     onSetTrayContent,
     // Non-tray presentation changes can keep an existing Linux tray alive,
     // so re-export the D-Bus menu after the callback mutates settings.

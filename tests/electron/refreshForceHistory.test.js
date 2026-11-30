@@ -141,5 +141,6 @@ test('fetchStats forces History for explicit usage refreshes and keeps plain for
   const head = fetchStats[1];
   assert.match(head, /const forceHistory = options\?\.forceHistory === true \|\| options\?\.forceUsage === true/);
   assert.match(head, /refreshUsage: todayOnly \|\| forceHistory \|\| forceSelfSync,\s+todayOnly,\s+forceHistory,/);
-  assert.match(mainSource, /onReconcileHistory: \(\) => \{ void refreshFromTray\(true\); \}/);
+  assert.match(rendererSource, /const ok = await refreshStats\(\{ force: true, forceHistory: true \}\)/);
+  assert.match(mainSource, /\? refreshManualStats\(\{ fullHistory: options.forceHistory === true \}\)/);
 });

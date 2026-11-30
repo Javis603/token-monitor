@@ -44,7 +44,7 @@ async function runManualDeviceRefresh(runtime, options = {}) {
     await limitsTask.catch(() => {});
     return;
   }
-  await runtime.tick('manual', {
+  return runtime.tick('manual', {
     ...(options.todayOnly === true && options.forceHistory !== true
       ? { todayOnly: true, refreshTodayHistory: true, refreshWsl: true }
       : {}),

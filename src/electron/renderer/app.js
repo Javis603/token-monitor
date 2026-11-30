@@ -9809,6 +9809,7 @@ async function refreshStats(options = {}) {
     }
     maybeUpdateBarsIcon();
     if (feedback) settleRefreshButtonState('refreshed');
+    return true;
   } catch (error) {
     // The dot colour shows the offline state and the reason lives in the
     // live-dot tooltip + sync settings line, so keep the header status pill
@@ -9818,6 +9819,7 @@ async function refreshStats(options = {}) {
       setStatus(statusTextFor(state.mode, state.streamConnected));
     }
     if (feedback) settleRefreshButtonState('error');
+    return false;
   } finally {
     if (feedback) state.refreshBusy = false;
   }
@@ -17049,6 +17051,20 @@ els.collectionCadenceInput?.addEventListener('change', async () => {
         ? Number(state.settings.collectionIntervalMs || 300000)
         : Number(value)
   });
+});
+document.getElementById('fullUsageScanButton')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const status = document.getElementById('fullUsageScanStatus');
+  button.disabled = true;
+  button.textContent = t('settings.fullScan.running');
+  status.textContent = '';
+  try {
+    const ok = await refreshStats({ force: true, forceHistory: true });
+    status.textContent = t(ok ? 'settings.fullScan.done' : 'settings.fullScan.failed');
+  } finally {
+    button.disabled = false;
+    button.textContent = t('settings.fullScan.start');
+  }
 });
 els.sessionUsageArchiveInput?.addEventListener('change', async () => {
   await saveSettings({ sessionUsageArchiveEnabled: els.sessionUsageArchiveInput.checked });
