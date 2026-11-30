@@ -5602,6 +5602,101 @@ html.is-windows .settings-panel select option {
 .home-activity-tooltip-date {
   font-size: 0.5625rem;
 }
+.home-activity-tooltip.is-contrib {
+  gap: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #24292f;
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(27, 31, 35, 0.4);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+.home-activity-tooltip.is-contrib .home-activity-tooltip-count {
+  color: #fff;
+}
+.gh-contrib {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  --gh-0: light-dark(#ebedf0, #161b22);
+  --gh-1: light-dark(#9be9a8, #0e4429);
+  --gh-2: light-dark(#40c463, #006d32);
+  --gh-3: light-dark(#30a14e, #26a641);
+  --gh-4: light-dark(#216e39, #39d353);
+}
+.gh-contrib-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.gh-contrib-frame {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.gh-dow-rail {
+  position: relative;
+  flex: 0 0 28px;
+}
+.gh-dow-rail .gh-dow {
+  position: absolute;
+  right: 4px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1;
+  transform: translateY(-50%);
+}
+.gh-contrib-legend {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.6875rem;
+  line-height: 1;
+}
+.gh-legend-label {
+  margin-inline: 2px;
+}
+.gh-swatch {
+  display: inline-block;
+  width: var(--gh-cell, 9px);
+  height: var(--gh-cell, 9px);
+  border-radius: var(--gh-radius, 2px);
+  background: var(--gh-0);
+}
+.gh-swatch[data-level="0"] {
+  box-shadow: inset 0 0 0 1px light-dark(rgba(27, 31, 35, 0.06), rgba(240, 246, 252, 0.1));
+}
+.gh-swatch[data-level="1"] { background: var(--gh-1); }
+.gh-swatch[data-level="2"] { background: var(--gh-2); }
+.gh-swatch[data-level="3"] { background: var(--gh-3); }
+.gh-swatch[data-level="4"] { background: var(--gh-4); }
+.gh-contrib-svg .gh-month,
+.gh-contrib-svg .gh-dow {
+  fill: var(--muted);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 9px;
+}
+.gh-contrib-svg .gh-day {
+  stroke: transparent;
+  stroke-width: 1px;
+}
+.gh-contrib-svg .gh-day[data-level="0"] { fill: var(--gh-0); stroke: light-dark(rgba(27, 31, 35, 0.06), rgba(240, 246, 252, 0.1)); }
+.gh-contrib-svg .gh-day[data-level="1"] { fill: var(--gh-1); }
+.gh-contrib-svg .gh-day[data-level="2"] { fill: var(--gh-2); }
+.gh-contrib-svg .gh-day[data-level="3"] { fill: var(--gh-3); }
+.gh-contrib-svg .gh-day[data-level="4"] { fill: var(--gh-4); }
+.gh-contrib-svg .gh-day:hover,
+.gh-contrib-svg .gh-day[data-active="true"] {
+  stroke: light-dark(#1f2328, #e6edf3);
+}
 .home-trend-tooltip-cost {
   color: var(--muted);
   font-variant-numeric: tabular-nums;

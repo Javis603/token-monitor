@@ -1453,12 +1453,6 @@ function trendShortLabel(label, labelKey) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   return m ? `${Number(m[2])}/${Number(m[3])}` : value;
 }
-function compactMonthLabel(label) {
-  const match = /^(\d{4})-(\d{2})/.exec(String(label || ''));
-  if (!match) return String(label || '');
-  return new Intl.DateTimeFormat(currentLocale(), { month: 'short', timeZone: 'UTC' })
-    .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1)));
-}
 function currentCurrency() { return currencyApi.normalizeCurrency(state.settings?.currency); }
 function formatCost(value, unpricedTokens) {
   return usageAttributionRowsApi.usageCostLabel(value, unpricedTokens,
@@ -7380,7 +7374,7 @@ function homeModuleShell(kind, title, viewId, meta = '') {
     module.tabIndex = 0;
     module.setAttribute('role', 'button');
     module.addEventListener('click', (event) => {
-      if (event.target.closest('.home-activity-scroll')) return;
+      if (event.target.closest('.home-activity-scroll, .gh-contrib')) return;
       renderBreakdownChange(viewId, { fromHome: true });
     });
     module.addEventListener('keydown', (event) => {
@@ -8370,6 +8364,7 @@ function setupHomeActivityHover(scroller) {
   };
 
   const hide = () => {
+    tooltip.classList.remove('is-contrib');
     tooltip.dataset.visible = 'false';
     tooltip.setAttribute('aria-hidden', 'true');
     tooltip.style.transform = 'translate(-9999px, -9999px)';
@@ -8396,7 +8391,7 @@ function setupHomeActivityHover(scroller) {
     const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
     moveSpotlight(x, y);
 
-    const targetCell = target instanceof Element ? target.closest('.heat[data-d]') : null;
+    const targetCell = target instanceof Element ? target.closest('.gh-day[data-d], .heat[data-d]') : null;
     const cell = targetCell && canvas.contains(targetCell) ? targetCell : null;
     if (!cell) {
       hide();
@@ -8406,9 +8401,23 @@ function setupHomeActivityHover(scroller) {
       activeCell?.removeAttribute('data-active');
       activeCell = cell;
       activeCell.setAttribute('data-active', 'true');
-      tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(cell.dataset.t || 0));
-      tooltip.querySelector('[data-home-activity-tooltip-label]').textContent = 'tokens';
-      tooltip.querySelector('[data-home-activity-tooltip-date]').textContent = cell.dataset.d || '';
+      const label = tooltip.querySelector('[data-home-activity-tooltip-label]');
+      const date = tooltip.querySelector('[data-home-activity-tooltip-date]');
+      if (cell.dataset.tip) {
+        tooltip.classList.add('is-contrib');
+        tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = cell.dataset.tip;
+        label.textContent = '';
+        date.textContent = '';
+        label.hidden = true;
+        date.hidden = true;
+      } else {
+        tooltip.classList.remove('is-contrib');
+        label.hidden = false;
+        date.hidden = false;
+        tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(cell.dataset.t || 0));
+        tooltip.querySelector('[data-home-activity-tooltip-label]').textContent = 'tokens';
+        tooltip.querySelector('[data-home-activity-tooltip-date]').textContent = cell.dataset.d || '';
+      }
     }
     tooltip.dataset.visible = 'true';
     tooltip.setAttribute('aria-hidden', 'false');
@@ -8432,7 +8441,7 @@ function setupHomeActivityHover(scroller) {
   state.homeActivityTooltipUpdate = () => {
     if (!activeCell) return;
     if (!activeCell.isConnected) { hide(); return; }
-    tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(activeCell.dataset.t || 0));
+    tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = activeCell.dataset.tip || formatCompact(Number(activeCell.dataset.t || 0));
     moveHomeActivityTooltip(tooltip, activeCell);
   };
 }
@@ -8687,14 +8696,32 @@ function renderHomeTrendsModule() {
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
   const activityCanvas = document.createElement('div');
   activityCanvas.className = 'home-activity-canvas';
-  activityCanvas.innerHTML = charts.heatmapSvg(activity, {
-    monthLabel: (month) => compactMonthLabel(month.label),
-    radius: activityLayout.radius,
-    glowFilterId: 'homeActivityHeatGlow',
-    spotlightId: 'homeActivitySpotlight',
-    spotlightRadius: 82
+  const contribution = window.TokenMonitorContributionGraph.contributionGraph(points, {
+    endDate: today,
+    cell: activityLayout.cell,
+    gap: activityLayout.gap,
+    radius: activityLayout.radius
   });
+  activityCanvas.innerHTML = contribution.svg;
   activityScroll.append(activityCanvas);
+  const contributionBlock = document.createElement('div');
+  contributionBlock.className = 'gh-contrib';
+  contributionBlock.style.setProperty('--gh-cell', `${contribution.cell}px`);
+  contributionBlock.style.setProperty('--gh-radius', `${contribution.radius}px`);
+  const contributionSummary = document.createElement('p');
+  contributionSummary.className = 'gh-contrib-summary';
+  contributionSummary.textContent = contribution.summary;
+  const contributionFrame = document.createElement('div');
+  contributionFrame.className = 'gh-contrib-frame';
+  const contributionDays = document.createElement('div');
+  contributionDays.className = 'gh-dow-rail';
+  contributionDays.style.height = `${contribution.height}px`;
+  contributionDays.innerHTML = contribution.weekdayHtml;
+  contributionFrame.append(contributionDays, activityScroll);
+  const contributionLegend = document.createElement('div');
+  contributionLegend.className = 'gh-contrib-legend';
+  contributionLegend.innerHTML = contribution.legendHtml;
+  contributionBlock.append(contributionSummary, contributionFrame, contributionLegend);
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({
@@ -8730,7 +8757,7 @@ function renderHomeTrendsModule() {
     label.textContent = trendShortLabel(date, 'date');
     dates.append(label);
   }
-  body.append(activityScroll, trendHead, plot, dates);
+  body.append(contributionBlock, trendHead, plot, dates);
   return module;
 }
 

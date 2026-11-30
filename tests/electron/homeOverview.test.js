@@ -145,15 +145,15 @@ test('Home module selection is independent from main view preferences', () => {
   assert.match(rendererSource, /function renderHomeDeviceModule/);
 });
 
-test('Home activity uses a custom spotlight hover instead of native SVG titles', () => {
+test('Home activity uses a custom contribution tooltip instead of native SVG titles', () => {
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const match = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
   assert.ok(match, 'renderHomeTrendsModule exists');
   assert.match(rendererSource, /setupHomeActivityHover\(scroller\)/);
-  assert.match(match[1], /spotlightId:\s*'homeActivitySpotlight'/);
+  assert.match(match[1], /TokenMonitorContributionGraph\.contributionGraph\(/);
+  assert.match(rendererSource, /cell\.dataset\.tip/);
   assert.doesNotMatch(match[1], /titleOf:/);
-  assert.match(match[1], /tokenIntensity/);
-  assert.match(rendererSource, /computeHeatmapIntensities\(daily\)/);
+  assert.doesNotMatch(match[1], /<title>/);
 });
 
 test('leaving Home dismisses the body-owned heatmap tooltip', () => {
