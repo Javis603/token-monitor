@@ -4219,6 +4219,17 @@ html.is-windows .settings-panel select option {
   -webkit-mask: url("icons/actions/spinner.svg") center / contain no-repeat;
   mask: url("icons/actions/spinner.svg") center / contain no-repeat;
 }
+/* Rotate the host so Chromium can composite the static SVG mask. Eight steps
+   carry the opacity trail around the eight spokes. */
+.refresh-button.is-refreshing .refresh-button-spinner::before,
+.limit-refresh-button.is-refreshing .limit-refresh-icon,
+.slot-status.slot-checking::before,
+.slot-inline-action.is-pending::before {
+  animation: action-spinner-spin 900ms steps(8) infinite;
+}
+@keyframes action-spinner-spin {
+  to { transform: rotate(360deg); }
+}
 .refresh-button:active:not(:disabled) .refresh-button-icon { transform: scale(0.9); }
 .refresh-button:disabled { cursor: default; }
 .refresh-button.is-refreshing {
