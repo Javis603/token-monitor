@@ -56,7 +56,9 @@ test('the liveRate resource and the Activity card share one active-agent reading
   const liveRate = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'plugins', 'liveRate.js'), 'utf8');
   assert.match(liveRate, /activeAgentSummary\(entries, now/);
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
-  assert.match(app, /TokenMonitorActiveAgents\.activeAgentSummary\(selection\.entries/);
+  assert.match(app, /TokenMonitorActiveAgents\.activeAgentSummary\(entries, now/);
+  // Renderer device records have no sessions; the card reads today's aggregate.
+  assert.match(app, /state\.stats\?\.periods\?\.today;\n  const entries = today/);
   assert.match(app, /renderActivityAgents\(contributionSummary\)/);
   // The year total is no longer the visible headline.
   assert.doesNotMatch(app, /contributionSummary\.textContent = contribution\.summary/);
