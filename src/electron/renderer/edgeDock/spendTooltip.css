@@ -1,0 +1,54 @@
+html, body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+#spendTooltip {
+  width: max-content;
+  padding: 7px;
+}
+
+#spendTooltip .limit-detail-tooltip {
+  position: relative;
+  inset: auto;
+  display: grid;
+  max-width: min(248px, var(--tooltip-max-width));
+  max-height: var(--tooltip-max-height);
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  overflow: auto;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  background: rgb(var(--glass-rgb));
+  box-shadow: 0 2px 6px #0005;
+}
+
+#spendTooltip .limit-detail-tooltip-row > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#spendTooltip .limit-detail-tooltip::after {
+  content: none;
+}
+
+#spendTooltip::after {
+  position: absolute;
+  left: var(--tooltip-arrow);
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-bottom: 1px solid rgba(var(--line-rgb), 0.22);
+  border-right: 1px solid rgba(var(--line-rgb), 0.22);
+  background: rgb(var(--glass-rgb));
+  content: "";
+  pointer-events: none;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+#spendTooltip.is-below::after {
+  top: 3px;
+  bottom: auto;
+  transform: translateX(-50%) rotate(225deg);
+}

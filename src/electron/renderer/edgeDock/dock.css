@@ -199,6 +199,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 /* Running work has its own inner arc, independent of the quota ring. Only
    transform animates; reduced motion leaves the same short arc still. */
 .edge-dock-ring-spinner {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
   opacity: 0;
 }
@@ -212,11 +214,15 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   opacity: 1;
   animation: edge-dock-running-spin 1400ms linear infinite;
 }
+/* The inner <svg> keeps the ring's static -90deg turn, so the wrapper's 0 to
+   360 sweep draws the same -90 to 270 path as before. */
 @keyframes edge-dock-running-spin {
-  from { transform: rotate(-90deg); }
-  to { transform: rotate(270deg); }
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 .edge-dock-ring-waiting {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
   opacity: 0;
 }
@@ -613,49 +619,67 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-session-dot > * {
   position: absolute;
   inset: 0;
-  display: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
 }
-.edge-dock-session-dot[data-state="running"] .edge-dock-session-spin,
-.edge-dock-session-dot[data-state="ended"] .edge-dock-session-check,
-.edge-dock-session-dot[data-state="waiting"] .edge-dock-session-waiting,
-.edge-dock-session-dot[data-state="idle"] .edge-dock-session-idle { display: block; }
-.edge-dock-session-waiting { color: var(--orange); }
 
-/* Running: the only perpetual animation in the dock, and it is bounded by real
-   work rather than by the card being open. The shape is the repo's own
-   actions/spinner.svg applied as a mask, the same asset the refresh button
-   masks. Its rotation comes from that file's own SMIL; adding a CSS rotation
-   here would spin it twice, and the 45-degree symmetry of the glyph makes a
-   rigid rotation alias to roughly eight times the intended rate.
+/* Running and ended are one ring, drawn the same way as the Sessions list (see
+   sessionStateMarkup). Running is the only perpetual animation in the dock, and
+   it is bounded by real work rather than by the card being open: the open ring
+   turns at a constant 1.4s per turn, the same pace as the rail's spinner. Only
+   transform animates, which keeps it on the compositor.
+   Ending a turn closes the ring and then draws the tick, so the check is the
+   spinner coming to rest rather than a second picture. The other glyphs are
+   hidden with opacity rather than display, so the ring can also fold into the
+   waiting bars or the idle dot and unfold out of them.
 
-   Painted in the card's own ink rather than `--success`. The spokes fade in
-   sequence, so the glyph is never a still picture of a wheel and the motion
-   carries "working" by itself; a hue over the top of that says nothing the
-   motion has not already said, and the refresh button makes the same call — it
-   masks this asset in its own text colour too. Everything else in the column is
-   monochrome (the context gauge only leaves neutral for yellow or orange), so a
-   green wheel read as a different kind of thing set down among the text.
-
-   `--text` and not `--muted`: running is the state this column exists to report,
-   so it should not weigh the same as the ended check it replaces — bright and
-   moving, muted and still, faint and quiet, in that order.
-
-   The Sessions list keeps its green, which is not the same disagreement: there
-   the mark is a still 5px dot, where colour is all the "alive" it has. What the
-   two surfaces have to agree on is which state a session reads as. */
+   Painted in the card's own ink rather than `--success`: the motion already
+   says "working", and everything else in the column is monochrome (the context
+   gauge only leaves neutral for yellow or orange). `--text` while running and
+   `--muted` once ended — bright and moving, muted and still, faint and quiet,
+   in that order. */
 .edge-dock-session-spin {
-  background: currentColor;
   color: var(--text);
-  -webkit-mask: url("../icons/actions/spinner.svg") center / contain no-repeat;
-  mask: url("../icons/actions/spinner.svg") center / contain no-repeat;
+  opacity: 0;
+  transform: scale(0.3);
+  transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.2, 1), opacity 0.3s, color 0.4s;
 }
-
-/* Ended: a receipt, not a status light, so it stays muted rather than green.
-   Stroked rather than filled, matching the Sessions list. */
- .edge-dock-session-check { color: var(--muted); }
+.edge-dock-session-dot[data-state="running"] .edge-dock-session-spin,
+.edge-dock-session-dot[data-state="ended"] .edge-dock-session-spin { opacity: 1; transform: none; }
+.edge-dock-session-spin > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.edge-dock-session-spin svg { display: block; width: 100%; height: 100%; overflow: visible; }
+/* The arc turns only while running; in every other state it holds still,
+   including while hidden. Paused rather than removed: removing the animation
+   would snap the gap back to its starting angle in the moment before it closes. */
+.edge-dock-session-spin-arc {
+  stroke-dasharray: 80 20;
+  transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
+  animation: edge-dock-session-ring-turn 1.4s linear infinite paused;
+}
+.edge-dock-session-dot[data-state="running"] .edge-dock-session-spin-arc { animation-play-state: running; }
+.edge-dock-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.edge-dock-session-dot[data-state="ended"] .edge-dock-session-spin { color: var(--muted); }
+.edge-dock-session-dot[data-state="ended"] .edge-dock-session-spin-arc { stroke-dasharray: 100 0; }
+.edge-dock-session-dot[data-state="ended"] .edge-dock-session-check {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.42s 0.34s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* Waiting: the bars draw in as the ring folds away, and undraw on the way out. */
+.edge-dock-session-waiting { color: var(--orange); }
+.edge-dock-session-waiting path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 0.18s; }
+.edge-dock-session-dot[data-state="waiting"] .edge-dock-session-waiting path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.38s 0.16s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* Idle: the dot settles out of the folding ring. */
+.edge-dock-session-idle { opacity: 0; transform: scale(2.2); transition: opacity 0.25s, transform 0.4s cubic-bezier(0.3, 0.7, 0.2, 1); }
+.edge-dock-session-dot[data-state="idle"] .edge-dock-session-idle {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.3s 0.12s, transform 0.45s 0.08s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+@keyframes edge-dock-session-ring-turn { to { transform: rotate(360deg); } }
 
 /* Idle: present so the column reads as a status, faint enough to disappear in
    a scan. */
@@ -673,7 +697,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 /* One-shot flare when the transcript actually grew, matching the Sessions list:
    no `infinite` of its own, so the flare always means a write. The glow is the
    overlay colour rather than `--success-rgb`, so it stays the spinner's own
-   neutral — a green halo around a grey wheel would be the one thing in the card
+   neutral — a green halo around a grey ring would be the one thing in the card
    louder than the state it is announcing. */
 .edge-dock-session-dot.pulse .edge-dock-session-spin {
   animation: edge-dock-session-pulse 1.2s ease-out;
@@ -759,6 +783,13 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 .edge-dock-accounts .limit-detail-tooltip,
 .edge-dock-sessions .limit-detail-tooltip {
   max-width: 248px;
+}
+.edge-dock-accounts .limit-spend-info-wrap .limit-detail-tooltip {
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+}
+.edge-dock-accounts .limit-spend-info-wrap .limit-detail-tooltip-row > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .edge-dock-note { font-size: 11px; color: var(--muted); }
@@ -1008,20 +1039,9 @@ html.edge-dock-reduced-motion .edge-dock-root * {
   animation: none !important;
   transition: none !important;
 }
-/* The blanket rule above stops CSS animations but not the spinner's own SMIL, so
-   reduced motion swaps the spinner for a still dot. Solid in the card's own ink
-   rather than `--success`: the weight is what carries the state here, a solid dot
-   against the idle dot's 22% one, which is the same trade the spinner makes with
-   motion and needs no hue to make. The Sessions list paints its still dot green
-   because there it is the only mark a session ever gets — every other state
-   draws nothing — so the hue is what stops it reading as a stray dot. Here the
-   quiet rows keep their faint one, and the contrast is the reading. */
-html[data-reduce-motion="on"] .edge-dock-session-dot[data-state="running"] .edge-dock-session-spin,
-html.edge-dock-reduced-motion .edge-dock-session-dot[data-state="running"] .edge-dock-session-spin { display: none; }
-html[data-reduce-motion="on"] .edge-dock-session-dot[data-state="running"] .edge-dock-session-idle,
-html.edge-dock-reduced-motion .edge-dock-session-dot[data-state="running"] .edge-dock-session-idle { display: block; }
-html[data-reduce-motion="on"] .edge-dock-session-dot[data-state="running"] .edge-dock-session-idle::before,
-html.edge-dock-reduced-motion .edge-dock-session-dot[data-state="running"] .edge-dock-session-idle::before { background: var(--text); }
+/* Under reduced motion the blanket rule above stops the running ring where it
+   stands: an open ring in the card's ink, which still reads apart from the
+   closed, muted ring with a tick that marks an ended turn. */
 
 /* Text for assistive technology only. The session glyphs are decorative and
    their `title` reaches pointer users alone, so the translated state is

@@ -4928,25 +4928,63 @@ html.is-windows .settings-panel select option {
 }
 .home-session-row .home-list-name { font-size: 0.6875rem; }
 .home-session-state { position: relative; width: 10px; height: 10px; margin-top: 1px; }
+/* The four glyphs stay stacked and are hidden with opacity rather than
+   display, so a row changing state can animate between them: the ring folds
+   into the waiting bars or the idle dot, and unfolds out of them again. */
 .home-session-state > * {
   position: absolute;
   inset: 0;
-  display: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
 }
-.home-session-state[data-state="running"] .home-session-spin,
-.home-session-state[data-state="ended"] .home-session-check,
-.home-session-state[data-state="waiting"] .home-session-waiting,
-.home-session-state[data-state="idle"] .home-session-idle { display: block; }
-.home-session-waiting { color: var(--orange); }
+/* Running and ended are one ring (see sessionStateMarkup). While running, the
+   open ring turns at a constant 1.4s per turn, the pace of the app's other
+   spinners and the Edge Dock rail; only transform animates, which keeps it on
+   the compositor. Ending a turn closes the ring and then draws the tick, so the
+   check is the spinner coming to rest rather than a second picture. */
 .home-session-spin {
-  background: var(--text);
-  -webkit-mask: url("icons/actions/spinner.svg") center / contain no-repeat;
-  mask: url("icons/actions/spinner.svg") center / contain no-repeat;
+  color: var(--text);
+  opacity: 0;
+  transform: scale(0.3);
+  transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.2, 1), opacity 0.3s, color 0.4s;
 }
-.home-session-check { color: var(--muted); }
+.home-session-state[data-state="running"] .home-session-spin,
+.home-session-state[data-state="ended"] .home-session-spin { opacity: 1; transform: none; }
+.home-session-spin > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.home-session-spin svg { display: block; width: 100%; height: 100%; overflow: visible; }
+/* The arc turns only while running; in every other state it holds still,
+   including while hidden, so no state but running keeps an animation alive.
+   Paused rather than removed: removing the animation would snap the gap back
+   to its starting angle in the moment before it closes. */
+.home-session-spin-arc {
+  stroke-dasharray: 80 20;
+  transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
+  animation: session-ring-turn 1.4s linear infinite paused;
+}
+.home-session-state[data-state="running"] .home-session-spin-arc { animation-play-state: running; }
+.home-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.home-session-state[data-state="ended"] .home-session-spin { color: var(--muted); }
+.home-session-state[data-state="ended"] .home-session-spin-arc { stroke-dasharray: 100 0; }
+.home-session-state[data-state="ended"] .home-session-check {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.42s 0.34s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* Waiting: the bars draw in as the ring folds away, and undraw on the way out. */
+.home-session-waiting { color: var(--orange); }
+.home-session-waiting path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 0.18s; }
+.home-session-state[data-state="waiting"] .home-session-waiting path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.38s 0.16s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* Idle: the dot settles out of the folding ring. */
+.home-session-idle { opacity: 0; transform: scale(2.2); transition: opacity 0.25s, transform 0.4s cubic-bezier(0.3, 0.7, 0.2, 1); }
+.home-session-state[data-state="idle"] .home-session-idle {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.3s 0.12s, transform 0.45s 0.08s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+@keyframes session-ring-turn { to { transform: rotate(360deg); } }
 .home-session-idle::before {
   content: '';
   position: absolute;
