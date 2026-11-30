@@ -111,6 +111,30 @@ test('ordinary refresh does not re-read an in-flight Home History revision when 
   assert.deepEqual(requests, ['home', { force: true, feedback: true }]);
 });
 
+test('ordinary refresh recovers an exhausted fixed-period device mismatch at the same revision', async () => {
+  const { context, state, stats, history, requests } = historyRefreshFixture();
+  stats.devices = [{ deviceId: 'local' }, { deviceId: 'remote' }];
+  history.deviceHistories = stats.devices;
+  state.homeHistoryLoadedSignature = stats.historyRevision;
+  state.fixedPeriodHistory = { ...history, deviceHistories: [stats.devices[0]] };
+  state.fixedPeriodHistoryFailed = false;
+  state.fixedPeriodHistorySignature = context.fixedPeriodHistorySignature();
+  state.fixedPeriodHistoryRetrySignature = state.fixedPeriodHistorySignature;
+
+  await context.refreshStats({});
+  assert.deepEqual(requests.splice(0), [{}]);
+  assert.equal(state.fixedPeriodHistoryRetries, 3);
+
+  const refresh = { force: true, feedback: true };
+  await context.refreshStats(refresh);
+  assert.deepEqual(requests.splice(0), [refresh, 'fixed']);
+  assert.equal(state.fixedPeriodHistory, history);
+  assert.equal(state.fixedPeriodHistoryRetries, 0);
+
+  await context.refreshStats(refresh);
+  assert.deepEqual(requests, [refresh]);
+});
+
 test('fetchStats forces History for explicit usage refreshes and keeps plain force limits-only', () => {
   const fetchStats = mainSource.match(/async function fetchStats\(options = \{\}\) \{([\s\S]*?)\n {2}if \(mode === 'local'\)/);
   assert.ok(fetchStats, 'fetchStats exists');
