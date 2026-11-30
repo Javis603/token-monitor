@@ -8194,10 +8194,6 @@ function renderHomeDeviceModule() {
   return module;
 }
 
-function dailyWithHeatIntensity(daily) {
-  return window.TokenMonitorUsageCharts.computeHeatmapIntensities(daily);
-}
-
 const homeActivityProgrammaticScrollers = new WeakSet();
 
 function applyHomeActivityScroll(scroller) {
@@ -8381,15 +8377,17 @@ function setupHomeActivityHover(scroller) {
   };
 
   const showAtPoint = (clientX, clientY, target) => {
-    if (!svg || scroller.classList.contains('is-dragging')) {
+    if (scroller.classList.contains('is-dragging')) {
       hide();
       return;
     }
-    const rect = svg.getBoundingClientRect();
-    const view = svg.viewBox.baseVal;
-    const x = view.x + (clientX - rect.left) * view.width / Math.max(1, rect.width);
-    const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
-    moveSpotlight(x, y);
+    if (svg?.viewBox?.baseVal) {
+      const rect = svg.getBoundingClientRect();
+      const view = svg.viewBox.baseVal;
+      const x = view.x + (clientX - rect.left) * view.width / Math.max(1, rect.width);
+      const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
+      moveSpotlight(x, y);
+    }
 
     const targetCell = target instanceof Element ? target.closest('.gh-day[data-d], .heat[data-d]') : null;
     const cell = targetCell && canvas.contains(targetCell) ? targetCell : null;
@@ -8424,10 +8422,22 @@ function setupHomeActivityHover(scroller) {
     moveHomeActivityTooltip(tooltip, cell);
   };
 
-  scroller.addEventListener('pointermove', (event) => {
+  // GitHub's tool-tip fades in over 0.1s. Wait that long before showing so a
+  // fast pass across the squares does not flash a tip.
+  let hoverTimer = 0;
+  const scheduleTip = (event) => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => showAtPoint(event.clientX, event.clientY, event.target), 100);
+  };
+  scroller.addEventListener('pointermove', scheduleTip);
+  scroller.addEventListener('pointerleave', () => {
+    clearTimeout(hoverTimer);
+    hide();
+  });
+  scroller.addEventListener('focusin', (event) => {
+    clearTimeout(hoverTimer);
     showAtPoint(event.clientX, event.clientY, event.target);
   });
-  scroller.addEventListener('pointerleave', () => hide());
   scroller.addEventListener('scroll', () => {
     // Restoring the saved/right-edge position emits a delayed scroll event. It is not
     // user intent and must not dismiss the active tooltip.
@@ -8664,31 +8674,7 @@ function renderHomeTrendsModule() {
     Number(todayPeriod?.costUsd || 0),
     Number(todayPeriod?.unpricedTokens || 0)
   );
-  const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
-  const heatMetric = state.settings?.heatmapMetric || 'cost';
-  const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
-    ...p,
-    intensity: Number(p[intensityField] ?? p.intensity ?? 0)
-  }));
-  const activity = charts.rollingYearHeatmap(intensityPoints, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap
-  });
-  const activeDaysPresentation = homeOverviewApi.homeActiveDaysPresentation({
-    requestedWindow: state.settings?.homeActiveDaysWindow || 'all',
-    summary,
-    cells: activity.cells,
-    rollingComplete: state.homeHistory != null
-      && state.homeHistoryLoadedSignature === homeOverviewApi.homeHistorySignature(state.stats)
-  });
-  const activeDaysWindow = activeDaysPresentation.window;
-  const displayActiveDays = activeDaysPresentation.count;
-  const activeDaysLabel = displayActiveDays == null ? '' : activeDaysWindow === 'year'
-    ? t('home.activeDaysYear', { count: displayActiveDays })
-    : t('home.activeDays', { count: displayActiveDays });
-  const { module, body } = homeModuleShell('trends', t('home.activity'), 'trends', activeDaysLabel);
+  const { module, body } = homeModuleShell('trends', t('home.activity'), 'trends');
   const activityScroll = document.createElement('div');
   activityScroll.className = 'home-activity-scroll';
   activityScroll.tabIndex = 0;
@@ -8696,32 +8682,18 @@ function renderHomeTrendsModule() {
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
   const activityCanvas = document.createElement('div');
   activityCanvas.className = 'home-activity-canvas';
-  const contribution = window.TokenMonitorContributionGraph.contributionGraph(points, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap,
-    radius: activityLayout.radius
-  });
-  activityCanvas.innerHTML = contribution.svg;
+  const contribution = window.TokenMonitorContributionGraph.contributionGraph(points, { endDate: today });
+  activityCanvas.innerHTML = contribution.tableHtml;
   activityScroll.append(activityCanvas);
   const contributionBlock = document.createElement('div');
   contributionBlock.className = 'gh-contrib';
-  contributionBlock.style.setProperty('--gh-cell', `${contribution.cell}px`);
-  contributionBlock.style.setProperty('--gh-radius', `${contribution.radius}px`);
   const contributionSummary = document.createElement('p');
   contributionSummary.className = 'gh-contrib-summary';
   contributionSummary.textContent = contribution.summary;
-  const contributionFrame = document.createElement('div');
-  contributionFrame.className = 'gh-contrib-frame';
-  const contributionDays = document.createElement('div');
-  contributionDays.className = 'gh-dow-rail';
-  contributionDays.style.height = `${contribution.height}px`;
-  contributionDays.innerHTML = contribution.weekdayHtml;
-  contributionFrame.append(contributionDays, activityScroll);
   const contributionLegend = document.createElement('div');
   contributionLegend.className = 'gh-contrib-legend';
   contributionLegend.innerHTML = contribution.legendHtml;
-  contributionBlock.append(contributionSummary, contributionFrame, contributionLegend);
+  contributionBlock.append(contributionSummary, activityScroll, contributionLegend);
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({

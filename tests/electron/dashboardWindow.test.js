@@ -295,7 +295,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /window\.tokenMonitor\.getDashboardHistory\(\)/);
   assert.match(js, /charts\.barsChartSvg/);
   assert.match(js, /charts\.candleChartSvg/);
-  assert.match(js, /charts\.heatmapSvg/);
+  assert.match(js, /TokenMonitorContributionGraph\.contributionGraph\(/);
   assert.match(js, /updateSettings\(\{ dashboardFlat: state\.flat \}\)/);
   assert.match(js, /dashboard\.minimize\(\)/);
   assert.match(js, /dashboard\.ready\(\)/);
@@ -487,7 +487,7 @@ test('heatmap metric preserves the legacy cost default and normalizes settings',
   assert.match(main, /heatmapMetric:\s*'cost'/);
   assert.match(main, /merged\.heatmapMetric = normalizeHeatmapMetric\(merged\.heatmapMetric\)/);
   assert.match(main, /normalizedPatch\.heatmapMetric = normalizeHeatmapMetric\(patch\.heatmapMetric, settings\.heatmapMetric\)/);
-  assert.match(js, /computeHeatmapIntensities\(state\.history\?\.daily \|\| \[\]\)/);
+  assert.match(js, /TokenMonitorContributionGraph\.contributionGraph\(state\.history\?\.daily \|\| \[\]/);
   assert.match(js, /heatmapMetric:\s*'cost'/);
   assert.match(html, /class="seg-btn active" data-val="cost" aria-pressed="true"/);
 });

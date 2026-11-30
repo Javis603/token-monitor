@@ -284,11 +284,6 @@ function todayKey() { return charts.localDayKey(); }
 function daysBetween(a, b) {
   return Math.round((Date.parse(`${String(b).slice(0, 10)}T00:00:00Z`) - Date.parse(`${String(a).slice(0, 10)}T00:00:00Z`)) / 86400000);
 }
-function monthLabel(ym) {
-  const mo = Number(String(ym).slice(5));
-  if (state.locale.startsWith('zh')) return `${mo}月`;
-  return new Date(Date.UTC(2000, mo - 1, 1)).toLocaleString('en-US', { month: 'short' });
-}
 function longDate(key) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(key));
   if (!m) return String(key);
@@ -494,26 +489,21 @@ function balanceStatCards() {
 }
 
 function renderActivity() {
-  const daily = charts.computeHeatmapIntensities(state.history?.daily || []);
   const end = todayKey();
-  // Start at the 1st of the month 11 months back → exactly 12 distinct months (Jul→Jun),
-  // like GitHub/codex, so there's no duplicate leading month label.
-  const now = new Date(`${end}T00:00:00Z`);
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1)).toISOString().slice(0, 10);
-  const intensityKey = state.heatmapMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const gap = 4;
-  let heat = charts.contribHeatmap(daily, { cell: 14, gap, startDate: start, endDate: end, intensityKey });
-  const avail = els.heatmap.clientWidth || 0;
-  if (heat.weeks > 0 && avail > 0) {
-    // Size cells to the available width, capped so a wide window doesn't stretch them edge-to-edge.
-    const cell = Math.max(9, Math.min(22, (avail - heat.weeks * gap) / heat.weeks)); // fractional → fills exactly
-    heat = charts.contribHeatmap(daily, { cell, gap, startDate: start, endDate: end, intensityKey });
-  }
-  const hideHeatmapForEntry = !prefersReducedMotion()
-    && (state.motion === 'entry' || els.heatmap.classList.contains('is-motion-pending'));
-  els.heatmap.innerHTML = heat.cells.length
-    ? charts.heatmapSvg(heat, { monthLabel: (m) => monthLabel(m.label), initialHidden: hideHeatmapForEntry })
-    : '';
+  const contribution = window.TokenMonitorContributionGraph.contributionGraph(state.history?.daily || [], { endDate: end });
+  const block = document.createElement('div');
+  block.className = 'gh-contrib';
+  const summary = document.createElement('p');
+  summary.className = 'gh-contrib-summary';
+  summary.textContent = contribution.summary;
+  const table = document.createElement('div');
+  table.innerHTML = contribution.tableHtml;
+  const legend = document.createElement('div');
+  legend.className = 'gh-contrib-legend';
+  legend.innerHTML = contribution.legendHtml;
+  block.append(summary, table, legend);
+  els.heatmap.replaceChildren(block);
+  els.heatmap.scrollLeft = els.heatmap.scrollWidth;
   animateHeatmapEntry();
   state.dayMap = new Map((state.history?.daily || []).map((d) => [String(d.date).slice(0, 10), { tokens: Number(d.tokens || 0), cost: Number(d.cost || 0), unpricedTokens: Number(d.unpricedTokens || 0) }]));
   const cards = charts.statsCards(state.history?.summary || {});
@@ -820,11 +810,27 @@ els.chart.addEventListener('mousemove', (ev) => {
 });
 els.chart.addEventListener('mouseleave', hideTooltip);
 
+let heatmapTipTimer = 0;
 els.heatmap.addEventListener('mousemove', (ev) => {
-  const hit = ev.target.closest('.heat');
+  const hit = ev.target.closest('.gh-day[data-tip], .heat');
+  clearTimeout(heatmapTipTimer);
   if (!hit) { hideTooltip(); return; }
-  const date = hit.getAttribute('data-d');
-  showHeatTooltip(date, state.dayMap && state.dayMap.get(date), ev);
+  heatmapTipTimer = setTimeout(() => {
+    if (hit.dataset.tip) {
+      els.tooltip.classList.add('is-contrib');
+      els.tooltip.textContent = hit.dataset.tip;
+      const cell = hit.getBoundingClientRect();
+      const width = els.tooltip.offsetWidth || 180;
+      const height = els.tooltip.offsetHeight || 28;
+      els.tooltip.classList.remove('hidden');
+      els.tooltip.style.left = `${Math.max(8, cell.left + cell.width / 2 - width / 2)}px`;
+      els.tooltip.style.top = `${Math.max(8, cell.top - height - 9)}px`;
+      return;
+    }
+    els.tooltip.classList.remove('is-contrib');
+    const date = hit.getAttribute('data-d');
+    showHeatTooltip(date, state.dayMap && state.dayMap.get(date), ev);
+  }, 100);
 });
 els.heatmap.addEventListener('mouseleave', hideTooltip);
 

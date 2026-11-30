@@ -79,7 +79,7 @@ test('Tools, Models and Devices render more than their old hardcoded caps with u
   for (const [name, next, count] of [
     ['renderHomeToolModule', 'homeSessionAgo', 9],
     ['renderHomeModelModule', 'homeToolSourceRows', 8],
-    ['renderHomeDeviceModule', 'dailyWithHeatIntensity', 7]
+    ['renderHomeDeviceModule', 'applyHomeActivityScroll', 7]
   ]) {
     vm.runInNewContext(`${source('homeNearBlackColor', 'renderHomeModelModule')}; ${source(name, next)}; ${name}(period);`, { ...context, period, homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }) });
     const [first] = context.body.children;
