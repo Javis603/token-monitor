@@ -175,6 +175,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
   const clickEnd = app.indexOf("els.breakdown.addEventListener('keydown'", clickStart);
 
   const saves = [];
+  const pendingSettingsPatches = new Set();
   let renders = 0;
   let openedDetail = 0;
   const state = {
@@ -197,6 +198,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
     {
       state,
       els,
+      pendingSettingsPatches,
       rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
       settleOffscreenBreakdownNumbers() {},
       render: () => { renders += 1; },
@@ -221,13 +223,24 @@ test('row pin button toggles pin settings without triggering row detail or accor
   assert.equal(openedDetail, 0);
   assert.equal(state.sessionPage, 3);
 
+  // Pending settings patches are merged so concurrent pins are not overwritten by an older snapshot.
+  state.settings.pinnedProjects = [];
+  pendingSettingsPatches.add({ pinnedProjects: ['alpha'] });
+  const betaRow = { dataset: { key: 'beta' } };
+  const betaPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? betaRow : null) };
+  breakdownClick({ target: betaPinButton });
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedProjects)), ['alpha', 'beta']);
+  assert.deepEqual(JSON.parse(JSON.stringify(saves[1])), { pinnedProjects: ['alpha', 'beta'] });
+  pendingSettingsPatches.clear();
+
   state.breakdown = 'session';
   const sessionRow = { dataset: { key: 'session:codex:s1', client: 'codex' } };
   const sessionPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? sessionRow : null) };
   breakdownClick({ target: sessionPinButton });
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:s1']);
-  assert.deepEqual(JSON.parse(JSON.stringify(saves[1])), { pinnedSessions: ['session:codex:s1'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(saves[2])), { pinnedSessions: ['session:codex:s1'] });
   assert.equal(state.sessionPage, 0);
   assert.equal(openedDetail, 0);
 
@@ -353,6 +366,15 @@ test('updateRow toggles pin button visibility and aria state for project and ses
   assert.equal(sessionPin.classList.contains('is-pinned'), false);
   assert.equal(sessionPin.getAttribute('aria-pressed'), 'false');
   assert.equal(sessionPin.getAttribute('aria-label'), 'Pin Other Session to top');
+
+  // Inside an open session-group detail view, member rows hide the pin button.
+  state.openSession = { kind: 'session-group' };
+  const memberRow = context.rowTemplate({ key: 'session:codex:s1', name: 'Member', kind: 'session' });
+  context.updateRow(memberRow, { name: 'Member', kind: 'session', client: 'codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
+  const memberPin = memberRow.querySelector('.row-pin-button');
+  assert.equal(memberPin.classList.contains('hidden'), true);
+  assert.equal(memberRow.classList.contains('is-pinned'), false);
+  state.openSession = null;
 
   state.breakdown = 'tool';
   const toolRow = context.rowTemplate({ key: 'codex', name: 'Codex' });

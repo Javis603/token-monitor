@@ -3265,7 +3265,7 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   const hasAccordion = row.classList.contains('has-accordion');
   accordionInner.inert = !row.classList.contains('expanded');
   const pinnable = state.breakdown === 'project'
-    || (state.breakdown === 'session' && (kind === 'session' || kind === 'summary'));
+    || (state.breakdown === 'session' && !state.openSession && (kind === 'session' || kind === 'summary'));
   const pinnedList = state.breakdown === 'project'
     ? state.settings?.pinnedProjects
     : state.breakdown === 'session'
@@ -16667,7 +16667,8 @@ async function togglePinnedBreakdownRow(key) {
       ? 'pinnedSessions'
       : '';
   if (!field) return;
-  const next = rowPinPreferencesApi.togglePinnedRowKey(state.settings?.[field], key);
+  const current = Object.assign({}, state.settings, ...pendingSettingsPatches)[field];
+  const next = rowPinPreferencesApi.togglePinnedRowKey(current, key);
   if (state.settings) state.settings = { ...state.settings, [field]: next };
   if (state.breakdown === 'session') state.sessionPage = 0;
   render();
