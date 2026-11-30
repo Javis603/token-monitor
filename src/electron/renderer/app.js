@@ -439,8 +439,6 @@ Object.assign(els, {
   sessionSearchToggle: document.getElementById('sessionSearchToggle'),
   sessionSearchHost: document.getElementById('sessionSearchHost'),
   sessionSearchInput: document.getElementById('sessionSearchInput'),
-  modelSearchHost: document.getElementById('modelSearchHost'),
-  modelSearchInput: document.getElementById('modelSearchInput'),
   sessionSearchClear: document.getElementById('sessionSearchClear'),
   sessionSearchStatus: document.getElementById('sessionSearchStatus'),
   glassInputNote: document.getElementById('glassInputNote'),
@@ -3379,14 +3377,22 @@ function setSessionSearchStatus(query, count) {
 }
 
 function syncSessionSearchChrome() {
-  const visible = state.breakdown === 'session' && !state.openSession;
+  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
+  const modelsVisible = state.breakdown === 'model';
+  const visible = sessionsVisible || modelsVisible;
   const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !visible);
+  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
   const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
   if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
   els.sessionSearchToggle?.classList.toggle('hidden', !visible);
   els.sessionSearchToggle?.classList.toggle('is-active', open);
   els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
+  if (visible) {
+    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
+    els.sessionSearchToggle?.setAttribute('aria-label', label);
+    els.sessionSearchInput?.setAttribute('aria-label', label);
+    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
+  }
   els.sessionSearchHost?.classList.toggle('hidden', !visible);
   els.sessionSearchHost?.classList.toggle('is-open', open);
   if (els.sessionSearchHost) {
@@ -3435,7 +3441,9 @@ function sessionSearchEmptyNode(query) {
   empty.className = 'session-search-empty';
   const text = document.createElement('p');
   text.className = 'session-search-empty-text';
-  text.textContent = t('sessions.searchNoResults', { query });
+  text.textContent = state.breakdown === 'model'
+    ? t('models.noMatches')
+    : t('sessions.searchNoResults', { query });
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'session-search-empty-clear';
@@ -3585,9 +3593,11 @@ function renderPeriodLoadingRows(reason) {
 }
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
-  const searchQuery = state.breakdown === 'session' ? sessionSearchQuery() : '';
-  const modelQuery = state.breakdown === 'model' ? (els.modelSearchInput?.value || '').trim().toLowerCase() : '';
-  if (modelQuery) rows = rows.filter(row => row.name.toLowerCase().includes(modelQuery));
+  const searchQuery = state.breakdown === 'session' || state.breakdown === 'model' ? sessionSearchQuery() : '';
+  if (state.breakdown === 'model' && searchQuery) {
+    const query = searchQuery.toLowerCase();
+    rows = rows.filter(row => row.name.toLowerCase().includes(query));
+  }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
       ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
@@ -3595,7 +3605,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
     if (!reuseToolFilter) renderSessionToolSubtotal(rows, Boolean(incompleteHint));
     rows = sessionRowsApi.filterSessionRows(rows, searchQuery);
   }
-  const searchEmpty = Boolean((searchQuery || modelQuery) && rows.length === 0);
+  const searchEmpty = Boolean(searchQuery && rows.length === 0);
   const reasonixReadFailed = state.breakdown === 'session' && reasonixSessionList?.failed
     && !fixedPeriodRangesApi.isDerived(state.period);
   const hintText = [
@@ -3621,13 +3631,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
         hint.textContent = !searchEmpty && pending ? `${t('home.usageCollecting')} ${hintText}` : hintText;
         els.breakdown.append(hint);
       }
-      if (searchEmpty && modelQuery) {
-        const empty = document.createElement('p');
-        empty.className = 'breakdown-incomplete-hint';
-        empty.setAttribute('role', 'status');
-        empty.textContent = t('models.noMatches');
-        els.breakdown.append(empty);
-      } else if (searchEmpty) els.breakdown.append(sessionSearchEmptyNode(searchQuery));
+      if (searchEmpty) els.breakdown.append(sessionSearchEmptyNode(searchQuery));
       else {
         const [reason, ghosts] = breakdownGhostNodes(pending);
         els.breakdown.append(...(hintText ? [ghosts] : [reason, ghosts]));
@@ -9427,7 +9431,6 @@ function renderAppContent({ fromSearch = false } = {}) {
   ensureBreakdownVisible();
   loadReasonixSessionList();
   syncSessionSearchChrome();
-  els.modelSearchHost?.classList.toggle('hidden', state.breakdown !== 'model');
   if (state.breakdown !== 'session' || state.openSession) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
@@ -9870,10 +9873,9 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  if (next !== 'session') {
-    state.sessionSearchOpen = false;
-    state.sessionSearchQuery = '';
-  }
+  state.sessionSearchOpen = false;
+  state.sessionSearchQuery = '';
+  sessionSearchComposing = false;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -17192,23 +17194,19 @@ els.sessionSearchToggle?.addEventListener('click', () => {
   render({ fromSearch: true });
 });
 let sessionSearchComposing = false;
-els.modelSearchInput?.addEventListener('input', event => {
-  if (!event.isComposing) render({ fromSearch: true });
-});
-els.modelSearchInput?.addEventListener('compositionend', () => render({ fromSearch: true }));
 els.sessionSearchInput?.addEventListener('compositionstart', () => {
   sessionSearchComposing = true;
 });
 els.sessionSearchInput?.addEventListener('compositionend', () => {
   sessionSearchComposing = false;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (sessionSearchComposing || event.isComposing) return;
+  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
   updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('search', () => {
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchClear?.addEventListener('click', () => {
   updateSessionSearchQuery('');
