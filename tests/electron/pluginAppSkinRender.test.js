@@ -307,6 +307,14 @@ test('a saved custom palette keeps a chip under Follow system, and a rebuild kee
   assert.notEqual(document.activeElement, system);
   await h.context.selectThemePreset('custom');
   assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false });
+  h.context.state.settings.pluginAuthorSkin = { ref: 'author/tokens' };
+  h.context.renderThemePresetChips();
+  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default']);
+  h.context.state.settings.macGlassFollowSystem = true;
+  h.context.renderThemePresetChips();
+  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default', 'custom']);
+  await h.context.selectThemePreset('custom');
+  assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false });
   h.context.state.settings.themeColors = {};
   h.context.renderThemePresetChips();
   assert.deepEqual(ids(), ['system', 'light', 'dark', 'default']);

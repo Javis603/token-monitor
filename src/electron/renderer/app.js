@@ -10231,7 +10231,8 @@ function renderThemePresetChips() {
   const savedPresetId = matchingThemePresetId(state.settings?.themeColors);
   const activeId = automatic ? 'system' : authorSkin ? null : savedPresetId || 'custom';
   // A saved custom palette keeps a chip, so Follow system never strands it.
-  const custom = authorSkin || savedPresetId ? [] : [{ id: 'custom', swatch: themePresetsApi.mergeThemeColors(state.settings?.themeColors).bg, colors: {} }];
+  // A manual author skin already shows as its own plugin chip.
+  const custom = savedPresetId || (authorSkin && !automatic) ? [] : [{ id: 'custom', swatch: themePresetsApi.mergeThemeColors(state.settings?.themeColors).bg, colors: {} }];
   // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
   const focused = document.activeElement;
   const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
