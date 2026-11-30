@@ -1151,6 +1151,7 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
     fs.rmSync(home, { recursive: true, force: true });
   });
   const updates = [];
+  let windowsScans = 0;
   let todayEntries = [];
   const windowsReport = (name) => name === 'today' ? { entries: [] } : { entries: [
     { client: 'antigravity', sessionId: 'idle-conv', model: 'm', input: 30 }
@@ -1173,11 +1174,15 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
     allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => ({ entries: todayEntries }),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, windowsReport(name)])),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, windowsReport(name)]));
+    },
     onUpdate: value => updates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
+  const windowsScansBaseline = windowsScans;
   assert.equal(updates[0].today.sessions['antigravity:idle-conv'], undefined,
     'the idle session has no Today row');
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
@@ -1192,6 +1197,8 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
   const future = new Date(Date.now() + 5000);
   fs.utimesSync(acpPath, future, future);
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  assert.equal(windowsScans, windowsScansBaseline,
+    'the anchored tick must reuse the anchor instead of running a full-window scan');
   const resumed = updates.at(-1);
   assert.equal(resumed.today.sessions['antigravity:idle-conv'].sessionEntry, 't3');
   const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
