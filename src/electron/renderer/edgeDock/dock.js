@@ -240,7 +240,8 @@ function applyAppearance(payload) {
   docEl.classList.toggle('edge-dock-liquid-glass', payload?.glass === true && payload?.liquidGlass === true);
   docEl.classList.toggle('is-windows', payload?.platform === 'win32');
   docEl.classList.toggle('is-mac-legacy', isMacLegacy(payload));
-  const reduceMotion = motionPreferenceApi.shouldReduceMotion(appearance.reduceMotion, reducedMotionMedia?.matches);
+  docEl.dataset.reduceMotion = motionPreferenceApi.normalize(appearance.reduceMotion);
+  const reduceMotion = motionPreferenceApi.shouldReduceMotion(docEl.dataset.reduceMotion, reducedMotionMedia?.matches);
   docEl.classList.toggle('edge-dock-reduced-motion', reduceMotion);
   if (reduceMotion) settleDockMotions();
   pluginHost?.refreshMotion();
