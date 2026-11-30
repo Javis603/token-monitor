@@ -1151,7 +1151,6 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
     fs.rmSync(home, { recursive: true, force: true });
   });
   const updates = [];
-  let windowsScans = 0;
   let todayEntries = [];
   const windowsReport = (name) => name === 'today' ? { entries: [] } : { entries: [
     { client: 'antigravity', sessionId: 'idle-conv', model: 'm', input: 30 }
@@ -1174,10 +1173,7 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
     allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => ({ entries: todayEntries }),
-    runTokscaleWindows: async ({ windows }) => {
-      windowsScans += 1;
-      return Object.fromEntries(windows.map(({ name }) => [name, windowsReport(name)]));
-    },
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, windowsReport(name)])),
     onUpdate: value => updates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
