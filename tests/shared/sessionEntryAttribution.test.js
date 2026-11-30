@@ -656,6 +656,9 @@ test('a validated ACP row proves t3 even when the retained native source went un
 test('anchored Antigravity ticks preserve CLI and ACP entries while revoking entry-only conflicts across ranges', async t => {
   const fixture = antigravityFixture(t);
   const stateDbPath = path.join(fixture.t3Home, 'userdata', 'statev2.sqlite');
+  // One fixed date for the full scan, the anchor key and both watch scans, so a
+  // midnight rollover cannot put the scans on a day the anchor does not cover.
+  const pinnedNow = new Date(2026, 10, 25, 12, 0, 0);
   let captured;
   const report = () => ({ entries: [
     { client: 'antigravity', sessionId: 'acp-conv', model: 'm', input: 10 },
@@ -666,6 +669,7 @@ test('anchored Antigravity ticks preserve CLI and ACP entries while revoking ent
     homeDir: fixture.home,
     env: fixture.env,
     osInfo: {},
+    now: pinnedNow,
     historyEnabled: false,
     limitsEnabled: false,
     wslScanEnabled: false,
@@ -689,7 +693,7 @@ test('anchored Antigravity ticks preserve CLI and ACP entries while revoking ent
 
   // Watch tick without conflicts keeps both the ACP-attributed t3 entry and the CLI entry.
   const makeAnchor = () => ({
-    dateKey: localTodayKey(),
+    dateKey: localTodayKey(pinnedNow),
     today: full.today,
     month: full.month,
     allTime: full.allTime,
@@ -779,6 +783,7 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   const report = () => ({ entries: [
     { client: 'antigravity', sessionId: 'acp-conv', model: 'm', input: 10 }
   ] });
+  let windowsScans = 0;
   handle = startCollector({
     clients: 'antigravity',
     homeDir: home,
@@ -799,12 +804,16 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
     allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => updates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
   assert.equal(updates[0].today.sessions['antigravity:acp-conv'].sessionEntry, 'antigravity-cli');
+  const windowsScansBaseline = windowsScans;
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   const savedEntries = Object.values(savedAnchor.nativePastRanges?.periods || {})
     .map(period => period.sessions?.['antigravity:acp-conv']?.sessionEntry).filter(Boolean);
@@ -826,6 +835,8 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   const future = new Date(Date.now() + 5000);
   fs.utimesSync(acpPath, future, future);
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  assert.equal(windowsScans, windowsScansBaseline,
+    'the upgrade tick must reuse the anchor instead of running a full-window scan');
   const upgraded = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(upgraded[period].sessions['antigravity:acp-conv'].sessionEntry, 't3');
@@ -854,6 +865,8 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   fs.utimesSync(acpPath, later, later);
   fs.utimesSync(nativePath, later, later);
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  assert.equal(windowsScans, windowsScansBaseline,
+    'the unavailable tick must stay anchored too');
   const unavailable = updates.at(-1);
   assert.equal(unavailable.today.sessions['antigravity:acp-conv'].sessionEntry, 't3',
     'the held attribution survives the unavailable read on Today too');
@@ -930,6 +943,7 @@ test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is c
     homeDir: home,
     env: { T3CODE_HOME: t3Home },
     osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
     projectsEnabled: false,
     historyEnabled: false,
     dailyHistoryArchiveEnabled: false,
@@ -1137,6 +1151,7 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
     { client: 'antigravity', sessionId: 'acp-conv', model: 'm', input: 10 },
     { client: 'antigravity', sessionId: 'nat-conv', model: 'm', input: 20 }
   ] });
+  let windowsScans = 0;
   handle = startCollector({
     clients: 'antigravity',
     homeDir: home,
@@ -1157,12 +1172,16 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
     allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => updates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
   assert.equal(updates[0].today.sessions['antigravity:acp-conv'].sessionEntry, 't3');
+  const windowsScansBaseline = windowsScans;
   assert.equal(updates[0].today.sessions['antigravity:nat-conv'].sessionEntry, 'antigravity-cli');
 
   // One tick carries both a verified conflict (two T3 threads claim
@@ -1186,6 +1205,8 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
   fs.utimesSync(acpPath, future, future);
   fs.utimesSync(statePath, future, future);
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  assert.equal(windowsScans, windowsScansBaseline,
+    'the revocation tick must stay anchored instead of running a full-window scan');
   const mixed = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(mixed[period].sessions['antigravity:acp-conv'].sessionEntry, undefined,
