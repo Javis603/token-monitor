@@ -8633,14 +8633,15 @@ function updateHomeActivity() {
 
 let activityAgentsTimer = null;
 
-// Active agents in the periods the live rate reads, with the Sessions list's
-// running state (src/shared/sessionLive.js activeAgentSummary, the same
-// reading the speedometer's liveRate resource exposes).
+// Active agents with the Sessions list's running state (src/shared/
+// activeAgents.js, the reading the speedometer's liveRate resource exposes).
+// The renderer's device records carry no sessions (statsPublisher cuts them at
+// the IPC boundary), so this reads today's aggregate, which already merges
+// every device's sessions, the same source the Sessions list reads.
 function activityAgentsReading(now = Date.now()) {
-  const selection = tokenRateApi.selectLiveTokenRatePeriods(
-    state.stats, state.settings?.deviceId, state.settings?.hubMode, 'all'
-  );
-  const summary = window.TokenMonitorActiveAgents.activeAgentSummary(selection.entries, now, { max: 64 });
+  const today = state.stats?.periods?.today;
+  const entries = today && typeof today === 'object' ? [{ id: 'today', period: today }] : [];
+  const summary = window.TokenMonitorActiveAgents.activeAgentSummary(entries, now, { max: 64 });
   const marks = window.TokenMonitorActiveAgents.activeAgentMarks(
     summary.agents, modelVendorFor, (id) => clientsWithIcon.has(id)
   );
@@ -8684,7 +8685,9 @@ function renderActivityAgents(node) {
   if (reading.changeAt) {
     activityAgentsTimer = setTimeout(() => {
       activityAgentsTimer = null;
-      if (node.isConnected) renderActivityAgents(node);
+      // Home reconciles fresh nodes into the live ones, so find the live line.
+      const live = node.isConnected ? node : els.homePanel?.querySelector('.gh-contrib-agents');
+      if (live) renderActivityAgents(live);
     }, Math.min(60_000, Math.max(1_000, reading.changeAt - now + 50)));
   }
 }
