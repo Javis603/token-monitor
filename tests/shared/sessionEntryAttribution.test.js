@@ -1104,6 +1104,105 @@ test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is c
   }
 });
 
+test('a first t3 on a broader-only frozen row persists without a Today row', async t => {
+  // A session idle at the full scan has Month/All Time rows but no Today row;
+  // when it resumes with ACP-only t3 evidence, the save must reach the
+  // broader frozen rows even though neither the index nor anchor.today knows
+  // the key — an unavailable read would otherwise erase the confirmation.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-broader-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(acpRoot, 'conversation_summaries.db');
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  const nativeDb = new sqlite.DatabaseSync(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
+  for (const db of [acpDb, nativeDb]) {
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+      workspace_uris TEXT, last_modified_time TEXT,
+      parent_conversation_id TEXT, agent_name TEXT
+    )`);
+  }
+  // Only the native store knows the conversation, so the windows freeze it
+  // with no entry; the today scan omits it entirely (idle today).
+  nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('idle-conv', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  nativeDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    try { acpDb.close(); } catch (_) {}
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  let windowsScans = 0;
+  let todayEntries = [];
+  const windowsReport = (name) => name === 'today' ? { entries: [] } : { entries: [
+    { client: 'antigravity', sessionId: 'idle-conv', model: 'm', input: 30 }
+  ] };
+  handle = startCollector({
+    clients: 'antigravity',
+    homeDir: home,
+    env: { T3CODE_HOME: t3Home },
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => ({ entries: todayEntries }),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, windowsReport(name)]));
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].today.sessions['antigravity:idle-conv'], undefined,
+    'the idle session has no Today row');
+  const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(preAnchor.month.sessions['antigravity:idle-conv'].sessionEntry, 'antigravity-cli');
+
+  // The session resumes today with T3-owned ACP evidence; the windows confirm
+  // t3 and the broader frozen rows must join the save.
+  todayEntries = [{ client: 'antigravity', sessionId: 'idle-conv', model: 'm', input: 10 }];
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('idle-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
+  acpDb.close();
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(acpPath, future, future);
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const resumed = updates.at(-1);
+  assert.equal(resumed.today.sessions['antigravity:idle-conv'].sessionEntry, 't3');
+  const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(upgradedAnchor.month.sessions['antigravity:idle-conv'].sessionEntry, 't3',
+    'the first confirmation reaches the broader frozen row without a Today row');
+});
+
 test('a failed anchor write is retried by a later unchanged anchored tick', async t => {
   // Same skeleton as the anchor-upgrade test: readable empty T3 catalog with
   // the T3-owned ACP store beside the native store.
