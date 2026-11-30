@@ -444,6 +444,10 @@ function cardTooltipTop() {
   return surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0;
 }
 
+function spendReadingKey(entries) {
+  return JSON.stringify([entries, state.payload?.appearance?.themeColors]);
+}
+
 let detachedSpendReading = null;
 const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
   openIfClipped(anchor, tooltip, entries, keyboard, remeasure) {
@@ -468,7 +472,7 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
       keyboard,
       font: style.fontFamily
     };
-    detachedSpendReading = { anchor, payload, key: JSON.stringify(entries) };
+    detachedSpendReading = { anchor, payload, key: spendReadingKey(entries) };
     bridge.showSpendTooltip(payload);
     return true;
   },
@@ -490,7 +494,7 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
       remeasure();
       return;
     }
-    const key = JSON.stringify(entries);
+    const key = spendReadingKey(entries);
     if (key === detachedSpendReading.key) return;
     detachedSpendReading.key = key;
     bridge.showSpendTooltip({ ...payload, entries, update: true });
