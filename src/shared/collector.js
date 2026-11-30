@@ -1758,6 +1758,11 @@ async function collectUsageOnce(options) {
     // by walking every historical row of the served periods.
     const trustedPriorState = sessionMetadataFallback || anchor;
     if (trustedPriorState) {
+      // The caller's attributed-key index (see rebuildSessionEntryIndex) rides
+      // the same anchor object; a bare collectUsageOnce rebuilds it locally.
+      const priorIndex = trustedPriorState === anchor
+        ? (options.sessionEntryIndex || rebuildSessionEntryIndex(trustedPriorState))
+        : rebuildSessionEntryIndex(trustedPriorState);
       const restoreHeldEntry = (row, key, held) => {
         if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
         if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
@@ -1767,21 +1772,14 @@ async function collectUsageOnce(options) {
         // because only a verified revocation removes a held entry.
         if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
       };
-      const heldKeys = new Set(Object.keys(trustedPriorState.sessionEntries || {}));
-      for (const saved of [trustedPriorState.today, trustedPriorState.month, trustedPriorState.allTime]) {
-        for (const [key, savedRow] of Object.entries(saved?.sessions || {})) {
-          if (savedRow?.sessionEntry) heldKeys.add(key);
-        }
-      }
-      if (heldKeys.size > 0) {
-        for (const period of [today, month, allTime]) {
-          for (const key of heldKeys) {
-            const held = trustedPriorState.today?.sessions?.[key]?.sessionEntry
-              ?? trustedPriorState.month?.sessions?.[key]?.sessionEntry
-              ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
-              ?? trustedPriorState.sessionEntries?.[key];
-            if (held) restoreHeldEntry(period.sessions?.[key], key, held);
-          }
+      const heldKeys = priorIndex;
+      for (const period of [today, month, allTime]) {
+        for (const key of heldKeys) {
+          const held = trustedPriorState.today?.sessions?.[key]?.sessionEntry
+            ?? trustedPriorState.month?.sessions?.[key]?.sessionEntry
+            ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
+            ?? trustedPriorState.sessionEntries?.[key];
+          if (held) restoreHeldEntry(period.sessions?.[key], key, held);
         }
       }
     }
@@ -2400,6 +2398,20 @@ function periodHasUsage(period) {
     || Object.keys(period.sessions || {}).length > 0;
 }
 
+// Accounting keys the saved state holds an attribution for: the frozen
+// windows' rows and the watch-first entry map combined. Attributed rows are
+// a small minority of the anchor, so both held-entry consumers iterate this
+// index instead of enumerating every historical session on each tick.
+function rebuildSessionEntryIndex(saved) {
+  const index = new Set(Object.keys(saved?.sessionEntries || {}));
+  for (const period of [saved?.today, saved?.month, saved?.allTime]) {
+    for (const [key, row] of Object.entries(period?.sessions || {})) {
+      if (row?.sessionEntry) index.add(key);
+    }
+  }
+  return index;
+}
+
 function canTargetTodayPartitions(anchor, targetClients) {
   if (!targetClients?.length) return true;
   return Boolean(
@@ -2624,6 +2636,10 @@ function startCollector(options) {
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
   let anchor = null;
+  // Attributed accounting keys of the current anchor (see
+  // rebuildSessionEntryIndex). Rebuilt whenever the anchor's rows or entry map
+  // change, so per-tick consumers iterate attributed keys only.
+  let sessionEntryIndex = new Set();
   let wslAnchor = null;
   let wslStatusAnchor = null;
   // The last-activity days a history refresh produced, carried across the ticks
@@ -2901,6 +2917,7 @@ function startCollector(options) {
         // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
         // a full scan on the first interval tick (see loop()).
         if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
+        sessionEntryIndex = rebuildSessionEntryIndex(anchor);
       }
     } catch (_) {}
   }
@@ -3189,6 +3206,7 @@ function startCollector(options) {
         onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
         targetClients,
         sessionMetadataFallback,
+        sessionEntryIndex,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
@@ -3330,6 +3348,7 @@ function startCollector(options) {
         wslStatusAnchor = captured.wslStatus || null;
         lastFullScanAt = Date.now();
         anchorChanged = true;
+        sessionEntryIndex = rebuildSessionEntryIndex(anchor);
       } else if (anchored && captured) {
         const identitiesUpgraded = anchor.sessionIdentityVersion !== captured.sessionIdentityVersion;
         if (identitiesUpgraded) {
@@ -3352,9 +3371,10 @@ function startCollector(options) {
           [captured.windowsPeriods.month, anchor.month],
           [captured.windowsPeriods.allTime, anchor.allTime]
         ]) {
-          for (const [key, capturedRow] of Object.entries(capturedPeriod?.sessions || {})) {
+          for (const key of sessionEntryIndex) {
+            const capturedRow = capturedPeriod?.sessions?.[key];
             const anchorRow = anchorPeriod?.sessions?.[key];
-            if (anchorRow && capturedRow.sessionEntry && anchorRow.sessionEntry !== capturedRow.sessionEntry
+            if (anchorRow && capturedRow?.sessionEntry && anchorRow.sessionEntry !== capturedRow.sessionEntry
               && (!anchorRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
               anchorRow.sessionEntry = capturedRow.sessionEntry;
               entriesFilled = true;
@@ -3383,6 +3403,7 @@ function startCollector(options) {
             }
           }
         }
+        if (entriesFilled || entriesMapped) sessionEntryIndex = rebuildSessionEntryIndex(anchor);
         const revokedLinks = captured.revokedT3ThreadKeys || [];
         const changedLinks = captured.changedT3ThreadKeys || [];
         if (revokedLinks.length || changedLinks.length) {
