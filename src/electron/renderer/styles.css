@@ -5656,6 +5656,30 @@ html.is-windows .settings-panel select option {
   font-weight: 400;
   line-height: 1.25;
 }
+.gh-contrib-agents {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gh-contrib-agent-live {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.gh-contrib-agent-live[data-active="true"] { background: var(--accent); }
+.gh-contrib-agent-count { white-space: nowrap; }
+.gh-contrib-agent-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.gh-contrib-agent-mark { flex: none; width: 12px; height: 12px; }
+.gh-contrib-agent-mark.is-dot { width: 7px; height: 7px; border-radius: 50%; }
 .gh-sr {
   position: absolute;
   width: 1px;
