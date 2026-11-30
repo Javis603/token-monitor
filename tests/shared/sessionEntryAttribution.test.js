@@ -848,11 +848,9 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   assert.equal(upgradedAnchor.nativePastRanges?.periods?.yesterday?.sessions?.['antigravity:acp-conv']?.sessionEntry, 't3',
     'the confirmed upgrade joins the saved Yesterday row itself, not only the live windows');
 
-  // The next read goes unavailable: the ACP and native rows are confirmed
-  // misses and the catalog is unreadable. Nothing fresh is established this
-  // pass, and the held attribution survives on every served range — Today
-  // restores it from the saved anchor row, Yesterday from the saved range.
-  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
+  // The next read goes unavailable: the ACP row becomes a confirmed miss
+  // (the catalog stays unreadable). Nothing fresh is established this pass,
+  // and the held attribution survives on the served rows.
   const acpWrite = new sqlite.DatabaseSync(acpPath);
   acpWrite.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('acp-conv');
   acpWrite.close();
@@ -905,9 +903,10 @@ CREATE TABLE conversation_summaries (
   )
   `);
   }
-  // Only the native store knows the conversation at full-scan time: the row
-  // freezes with the CLI client entry absent from the T3-owned store, so the
-  // anchor row holds no entry at all.
+  // Only the native store knows the conversation at full-scan time, and the
+  // T3 catalog is unreadable, so the binding check is inconclusive: the row
+  // freezes without any entry at all (the true first-attribution case).
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
   nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run('first-conv', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
   nativeDb.close();
@@ -957,7 +956,8 @@ CREATE TABLE conversation_summaries (
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(preAnchor.today.sessions['antigravity:first-conv'].sessionEntry, 'antigravity-cli');
+  assert.equal(preAnchor.today.sessions['antigravity:first-conv']?.sessionEntry, undefined,
+    'the frozen row starts unattributed — the true first-attribution case');
 
   // The T3-owned ACP store gains the conversation; the anchored tick confirms
   // t3 and the frozen row must join the save even though the key was not in
