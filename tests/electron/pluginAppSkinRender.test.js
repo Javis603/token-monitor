@@ -288,39 +288,20 @@ test('theme selection uses author identity and has no separate clear button', ()
     .map(b => b.dataset.presetId), ['system']);
 
 });
-test('a saved custom palette keeps a chip under Follow system, and a rebuild keeps chip focus', async () => {
+test('rebuilding the theme picker keeps focus on the pressed chip', () => {
   const { Element } = require('../helpers/notchPanel');
   const document = { activeElement: null, createElement: tag => new Element(tag, document) };
   const container = document.createElement('div'); container.appendChild = node => container.append(node);
   Object.defineProperty(container, 'innerHTML', { set() { container.replaceChildren(); } });
   const h = skinHarness();
   Object.assign(h.context, { document, els: { themePresetChips: container }, queueAppearanceColorChange: write => write() });
-  vm.runInContext(['matchingThemePresetId', 'renderThemePresetChips', 'selectThemePreset'].map(extract).join('\n'), h.context);
-  const ids = () => container.querySelectorAll('button').map(b => b.dataset.presetId);
+  vm.runInContext(['matchingThemePresetId', 'renderThemePresetChips'].map(extract).join('\n'), h.context);
   Object.assign(h.context.state.settings, { macGlassFollowSystem: true, themeColors: { bg: '#304050' } });
   h.context.renderThemePresetChips();
-  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default', 'custom']);
+  assert.deepEqual(container.querySelectorAll('button').map(b => b.dataset.presetId), ['system', 'light', 'dark', 'default']);
   const system = container.querySelectorAll('button')[0];
   system.focus();
   h.context.renderThemePresetChips();
   assert.equal(document.activeElement.dataset.presetId, 'system');
   assert.notEqual(document.activeElement, system);
-  await h.context.selectThemePreset('custom');
-  assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false });
-  h.context.state.settings.pluginAuthorSkin = { ref: 'author/tokens' };
-  h.context.state.pluginCatalog = { plugins: [{ status: 'active', name: 'Author', skins: [{ ref: 'author/tokens', name: 'Tokens', colors: {} }] }] };
-  h.context.renderThemePresetChips();
-  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default', undefined]);
-  h.context.state.settings.macGlassFollowSystem = true;
-  h.context.renderThemePresetChips();
-  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default', 'custom', undefined]);
-  container.querySelectorAll('button')[4].focus();
-  await h.context.selectThemePreset('custom');
-  assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false });
-  h.context.renderThemePresetChips();
-  assert.equal(JSON.parse(document.activeElement.dataset.pluginSkin).ref, 'author/tokens');
-  h.context.state.settings.themeColors = {};
-  h.context.state.pluginCatalog = null;
-  h.context.renderThemePresetChips();
-  assert.deepEqual(ids(), ['system', 'light', 'dark', 'default']);
 });

@@ -10227,17 +10227,12 @@ function buildAppearanceColorControls(paletteChanged = false) {
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
   const automatic = state.settings?.macGlassFollowSystem !== false;
-  const authorSkin = Boolean(state.settings?.pluginAuthorSkin);
-  const savedPresetId = matchingThemePresetId(state.settings?.themeColors);
-  const activeId = automatic ? 'system' : authorSkin ? null : savedPresetId || 'custom';
-  // A saved custom palette keeps a chip, so Follow system never strands it.
-  // A manual author skin already shows as its own plugin chip.
-  const custom = savedPresetId || (authorSkin && !automatic) ? [] : [{ id: 'custom', swatch: themePresetsApi.mergeThemeColors(state.settings?.themeColors).bg, colors: {} }];
+  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
   // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
   const focused = document.activeElement;
   const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
   els.themePresetChips.innerHTML = '';
-  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS, ...custom]) {
+  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'theme-preset-chip';
@@ -10248,7 +10243,7 @@ function renderThemePresetChips() {
     dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
     if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
-    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : preset.id === 'custom' ? 'settings.appearance.custom' : `settings.appearance.preset.${preset.id}`);
+    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
     chip.addEventListener('click', () => queueAppearanceColorChange(() => selectThemePreset(preset.id)));
     els.themePresetChips.appendChild(chip);
@@ -10277,11 +10272,6 @@ function renderThemePresetChips() {
       chip.addEventListener('click', () => void applyAppearancePluginSkin(skin, chip));
       els.themePresetChips.appendChild(chip);
     }
-  }
-  // Custom leaves once an author skin takes over; follow the selection instead.
-  if (focusedId && !els.themePresetChips.contains(document.activeElement)) {
-    const chips = Array.from(els.themePresetChips.children);
-    (chips.find(chip => chip.getAttribute('aria-pressed') === 'true') || chips[0])?.focus();
   }
 }
 
@@ -10404,8 +10394,8 @@ async function resetThemeColor(slot, key) {
 }
 
 async function selectThemePreset(presetId) {
-  if (presetId === 'system' || presetId === 'custom') {
-    await saveSettings({ macGlassFollowSystem: presetId === 'system' });
+  if (presetId === 'system') {
+    await saveSettings({ macGlassFollowSystem: true });
     return;
   }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
