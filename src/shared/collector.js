@@ -1171,7 +1171,9 @@ async function collectHistoryOnce(options) {
   const rawGraphs = [];
   const runGraph = options.runGraph || runTokscaleGraph;
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
-  const todayKey = options.todayKey || localTodayKey();
+  // The injected clock owns the day key: a pinned test clock must not have
+  // its scans and anchors filed under the wall clock's date.
+  const todayKey = options.todayKey || localTodayKey(collectionDate(options.now));
   const baseline = options.historyBaseline;
   const scopeGraph = graph => baseline && graph
     ? { ...graph, contributions: graph.contributions.filter(row => row.date === todayKey) }
@@ -1780,6 +1782,23 @@ async function collectUsageOnce(options) {
             ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
             ?? trustedPriorState.sessionEntries?.[key];
           if (held) restoreHeldEntry(period.sessions?.[key], key, held);
+        }
+      }
+    } else if (options.entryAttributionFallback) {
+      // The trusted prior state was lost (a failed repricing scan cleared the
+      // anchor). The display-only copy from the last trusted tick still holds
+      // every confirmed attribution, so the served rows keep them instead of
+      // publishing Unknown; verified revocations still exclude their keys.
+      const heldKeys = Object.keys(options.entryAttributionFallback);
+      const restoreHeldEntry = (row, key, held) => {
+        if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
+        if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
+          || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
+        if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
+      };
+      for (const period of [today, month, allTime]) {
+        for (const key of heldKeys) {
+          restoreHeldEntry(period.sessions?.[key], key, options.entryAttributionFallback[key]);
         }
       }
     }
@@ -2412,6 +2431,20 @@ function rebuildSessionEntryIndex(saved) {
   return index;
 }
 
+// Accounting-key → confirmed entry from a trusted prior state, in the lookup
+// order the restore pass uses (Today, Month, All Time, then the watch-first map).
+function sessionEntriesFromState(saved, keys = rebuildSessionEntryIndex(saved)) {
+  const entries = {};
+  for (const key of keys) {
+    const held = saved.today?.sessions?.[key]?.sessionEntry
+      ?? saved.month?.sessions?.[key]?.sessionEntry
+      ?? saved.allTime?.sessions?.[key]?.sessionEntry
+      ?? saved.sessionEntries?.[key];
+    if (held) entries[key] = held;
+  }
+  return entries;
+}
+
 function canTargetTodayPartitions(anchor, targetClients) {
   if (!targetClients?.length) return true;
   return Boolean(
@@ -2636,6 +2669,13 @@ function startCollector(options) {
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
   let anchor = null;
+  // Display-only copy of the attributed entries the last trusted prior state
+  // held (see the held-entry restore). A pricing change clears the anchor
+  // before scanning, so a failed repricing scan would otherwise leave the next
+  // successful tick with nothing to restore and publish Unknown over a
+  // confirmed entry that no verified revocation removed. Refreshed wholesale
+  // on every tick that has a trusted prior state; never a usage baseline.
+  let entryAttributionFallback = null;
   // Attributed accounting keys of the current anchor (see
   // rebuildSessionEntryIndex). Rebuilt whenever the anchor's rows or entry map
   // change, so per-tick consumers iterate attributed keys only.
@@ -2918,6 +2958,7 @@ function startCollector(options) {
         // a full scan on the first interval tick (see loop()).
         if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
         sessionEntryIndex = rebuildSessionEntryIndex(anchor);
+        entryAttributionFallback = sessionEntriesFromState(anchor, sessionEntryIndex);
       }
     } catch (_) {}
   }
@@ -3051,6 +3092,7 @@ function startCollector(options) {
     const timezoneChanged = Boolean(anchor && anchor.calendarKey !== tickCalendarKey);
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
+    if (anchor) entryAttributionFallback = sessionEntriesFromState(anchor);
     const pricingChanged = tickPricingRevision !== pricingRevision;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
@@ -3207,6 +3249,7 @@ function startCollector(options) {
         targetClients,
         sessionMetadataFallback,
         sessionEntryIndex,
+        entryAttributionFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
@@ -3366,6 +3409,7 @@ function startCollector(options) {
         // from the captured rows above. A fill or upgrade counts as an anchor
         // change, so a restart cannot lose the confirmed value.
         let entriesFilled = false;
+        // Attributed keys the index already knows about...
         for (const [capturedPeriod, anchorPeriod] of [
           [captured.windowsPeriods.today, anchor.today],
           [captured.windowsPeriods.month, anchor.month],
@@ -3379,6 +3423,18 @@ function startCollector(options) {
               anchorRow.sessionEntry = capturedRow.sessionEntry;
               entriesFilled = true;
             }
+          }
+        }
+        // ...and newly attributed Today rows for keys the index does not know:
+        // a session with frozen rows can gain its first attribution on this
+        // tick (Unknown -> t3), so the save below must cover it too.
+        for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today?.sessions || {})) {
+          if (!capturedRow?.sessionEntry || sessionEntryIndex.has(key)) continue;
+          const anchorRow = anchor.today?.sessions?.[key];
+          if (anchorRow && (!anchorRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
+            anchorRow.sessionEntry = capturedRow.sessionEntry;
+            entriesFilled = true;
+            sessionEntryIndex.add(key);
           }
         }
         // Sessions first seen on a watch tick have no row in the frozen anchor
@@ -3437,6 +3493,15 @@ function startCollector(options) {
             if (anchor.sessionEntries?.[key] !== undefined) {
               delete anchor.sessionEntries[key];
               entriesMapped = true;
+            }
+          }
+          // A link refresh can hand a saved row its first confirmed entry
+          // (the binding is entry evidence too), so the index must learn the
+          // key or a targeted tick would skip the row when restoring.
+          for (const key of changedLinks) {
+            if (sessionEntryIndex.has(key)) continue;
+            if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key]?.sessionEntry)) {
+              sessionEntryIndex.add(key);
             }
           }
         }
@@ -4163,7 +4228,7 @@ function startCollector(options) {
     // does not drift from reality over a long-running session.
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
-    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
+    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey(collectionDate(options.now)));
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync
