@@ -10218,8 +10218,8 @@ function buildAppearanceColorControls(paletteChanged = false) {
   const automatic = activeThemeKey !== 'themeColors';
   if (els.themeEditingNote) {
     els.themeEditingNote.classList.toggle('hidden', !automatic);
-    const preset = activeThemeKey === 'macGlassDarkColors' ? 'obsidian' : 'porcelain';
-    els.themeEditingNote.textContent = automatic ? t('settings.appearance.editingTheme', { theme: t(`settings.appearance.preset.${preset}`) }) : '';
+    const noteKey = activeThemeKey === 'macGlassDarkColors' ? 'editingDarkColors' : 'editingLightColors';
+    els.themeEditingNote.textContent = automatic ? t(`settings.appearance.${noteKey}`) : '';
   }
   renderThemePresetChips();
   renderThemeColorGrid();

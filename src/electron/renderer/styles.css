@@ -3822,12 +3822,12 @@ p.settings-list-group-label { padding: 2px 0 0; }
   margin: 0;
   line-height: 1.45;
 }
-.theme-preset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.theme-preset-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .theme-preset-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
+  padding: 4px 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: rgba(var(--overlay-rgb), var(--control-alpha));
@@ -3837,7 +3837,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
 }
 .theme-preset-chip:hover { border-color: var(--line-strong); color: var(--text); }
 .theme-preset-chip.active { border-color: rgba(var(--accent-rgb), 0.58); color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
-.theme-preset-system-icon { width: 14px; height: 14px; flex: 0 0 auto; background: currentColor; mask: url("./icons/settings/sun-moon.svg") center / contain no-repeat; }
+.theme-preset-system-icon { width: 14px; height: 14px; flex: 0 0 auto; background: url("./icons/settings/contrast.svg") center / contain no-repeat; }
 .theme-preset-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
 .notch-page-settings { display: grid; gap: 8px; min-width: 0; padding: 8px 0 4px; }
 .notch-page-settings > .settings-note { margin: 0; }
