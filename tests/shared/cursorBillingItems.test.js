@@ -57,9 +57,18 @@ function tmp(t) {
 }
 
 // Answers like the v2 endpoint: items inside [startTime, endTime), paginated.
-function fakeEndpoint(items, { pageSize = 2, status = 200 } = {}) {
+// The legacy endpoint answers with pre-merge events and their conversations.
+function fakeEndpoint(items, { pageSize = 2, status = 200, legacy = [], legacyStatus = 200 } = {}) {
   const calls = [];
-  const fetch = async (url) => {
+  const legacyCalls = [];
+  const fetch = async (url, init = {}) => {
+    if (url.endsWith('/api/dashboard/get-filtered-usage-events')) {
+      const body = JSON.parse(init.body);
+      legacyCalls.push(body);
+      if (legacyStatus !== 200) return { status: legacyStatus, ok: false, json: async () => ({}) };
+      const rows = legacy.slice((body.page - 1) * body.pageSize, body.page * body.pageSize);
+      return { status: 200, ok: true, json: async () => ({ totalUsageEventsCount: legacy.length, usageEventsDisplay: rows }) };
+    }
     const parsed = new URL(url);
     calls.push(Object.fromEntries(parsed.searchParams));
     if (status !== 200) return { status, ok: false, json: async () => ({}) };
@@ -73,7 +82,7 @@ function fakeEndpoint(items, { pageSize = 2, status = 200 } = {}) {
     const more = offset + pageSize < inRange.length;
     return { status: 200, ok: true, json: async () => ({ data, pagination: { hasMore: more, nextCursor: more ? String(offset + pageSize) : null } }) };
   };
-  return { fetch, calls };
+  return { fetch, calls, legacyCalls };
 }
 
 test('billing item maps to the legacy row tokscale parses, with the real event time', () => {
@@ -128,6 +137,46 @@ test('incremental sync only re-reads from the last covered time', async (t) => {
   assert.equal(result.rows, 2);
   assert.equal(second.calls.length, 1);
   assert.equal(Date.parse(second.calls[0].startTime), NOW - 60 * 60 * 1000);
+});
+
+test('pre-merge rows keep their legacy conversation so recorded sessions are not counted twice', async (t) => {
+  const dir = tmp(t);
+  const file = legacyCache(dir);
+  const preMerge = '2026-02-01T02:00:46.036Z';
+  const items = [item(preMerge), item('2026-11-23T10:00:00.000Z')];
+  const legacy = [
+    { usageEventId: 'legacy-1', timestamp: String(Date.parse(preMerge)), conversationId: 'conv-pre-merge' },
+    { usageEventId: 'legacy-2', timestamp: String(Date.parse('2026-01-27T09:00:00.000Z')), conversationId: 'conv-unmatched' }
+  ];
+  const first = fakeEndpoint(items, { legacy });
+  await syncCursorBillingItems({ cacheDir: dir, fetch: first.fetch, now: () => NOW, readActiveAccount: () => ACCOUNT });
+  const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const byDay = Object.fromEntries(cache.usageEventsDisplay.map((row) => [new Date(Number(row.timestamp)).toISOString().slice(0, 10), row]));
+  assert.equal(byDay['2026-02-01'].conversationId, 'conv-pre-merge');
+  assert.equal(byDay['2026-11-23'].conversationId, undefined, 'post-merge usage has no conversation');
+  assert.equal(cache._tokenMonitorBillingV2.legacyLinked, true);
+  assert.deepEqual(first.legacyCalls.map((call) => call.startDate), ['0']);
+
+  const second = fakeEndpoint(items, { legacy });
+  await syncCursorBillingItems({ cacheDir: dir, fetch: second.fetch, now: () => NOW + 60000, readActiveAccount: () => ACCOUNT });
+  assert.equal(second.legacyCalls.length, 0, 'conversations are linked once');
+  const again = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(again.usageEventsDisplay.find((row) => row.timestamp === String(Date.parse(preMerge))).conversationId, 'conv-pre-merge');
+});
+
+test('a failed legacy lookup still syncs and retries linking later', async (t) => {
+  const dir = tmp(t);
+  const file = legacyCache(dir);
+  const preMerge = '2026-02-01T02:00:46.036Z';
+  const failing = fakeEndpoint([item(preMerge)], { legacyStatus: 500 });
+  const result = await syncCursorBillingItems({ cacheDir: dir, fetch: failing.fetch, now: () => NOW, readActiveAccount: () => ACCOUNT });
+  assert.equal(result.synced, true);
+  const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(cache._tokenMonitorBillingV2.legacyLinked, false);
+  const retry = fakeEndpoint([item(preMerge)], { legacy: [{ timestamp: String(Date.parse(preMerge)), conversationId: 'conv-pre-merge' }] });
+  await syncCursorBillingItems({ cacheDir: dir, fetch: retry.fetch, now: () => NOW + 60000, readActiveAccount: () => ACCOUNT });
+  assert.equal(retry.legacyCalls.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).usageEventsDisplay[0].conversationId, 'conv-pre-merge');
 });
 
 test('missing cache asks the caller to let tokscale create it', async (t) => {
