@@ -225,6 +225,15 @@ function sessionEntryForEvidence(evidence, client) {
 
 const conflictingSessionEntries = new WeakSet();
 function applySessionEntry(target, source) {
+  // A T3 attribution stands on the identity that proved it. When that identity
+  // conflicted across device sources, the entry goes with it — even when the
+  // sources agree on the entry value, since two agreeing claims cannot
+  // re-establish an identity that lost its own resolution.
+  if (conflictingT3Identities.has(target)) {
+    delete target.sessionEntry;
+    conflictingSessionEntries.add(target);
+    return;
+  }
   const entry = normalizeSessionEntry(source.sessionEntry);
   if (!entry || conflictingSessionEntries.has(target)) return;
   if (target.sessionEntry && target.sessionEntry !== entry) {

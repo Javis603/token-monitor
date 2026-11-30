@@ -3281,6 +3281,30 @@ function startCollector(options) {
             }
           }
         }
+        if (entriesFilled && (anchor.nativePastRanges?.periods || anchor.dailySessionPastDays)) {
+          // Yesterday's saved rows are over, so this tick's windows say nothing
+          // fresh about them — but an upgrade the anchored windows confirmed
+          // still names the same conversation in yesterday's saved range.
+          // Syncing it keeps Yesterday from resurfacing the pre-upgrade label
+          // after the next evidence read goes unavailable; a later read that
+          // re-establishes the entry replaces it, and a revocation clears it
+          // like any other saved row. The saved daily past days ride the same
+          // revocation rules, so they join the same sync.
+          const savedPastPeriods = [
+            ...Object.values(anchor.nativePastRanges?.periods || {}),
+            ...Object.values(anchor.dailySessionPastDays || {})
+          ];
+          for (const rangePeriod of savedPastPeriods) {
+            for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today?.sessions || {})) {
+              const savedRow = rangePeriod?.sessions?.[key];
+              if (savedRow && capturedRow.sessionEntry
+                && savedRow.sessionEntry !== capturedRow.sessionEntry
+                && (!savedRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
+                savedRow.sessionEntry = capturedRow.sessionEntry;
+              }
+            }
+          }
+        }
         const revokedLinks = captured.revokedT3ThreadKeys || [];
         const changedLinks = captured.changedT3ThreadKeys || [];
         if (revokedLinks.length || changedLinks.length) {
