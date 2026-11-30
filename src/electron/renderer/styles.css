@@ -3837,6 +3837,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
 }
 .theme-preset-chip:hover { border-color: var(--line-strong); color: var(--text); }
 .theme-preset-chip.active { border-color: rgba(var(--accent-rgb), 0.58); color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
+.theme-preset-chip:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .theme-preset-system-icon { width: 14px; height: 14px; flex: 0 0 auto; background: url("./icons/settings/contrast.svg") center / contain no-repeat; }
 .theme-preset-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
 .notch-page-settings { display: grid; gap: 8px; min-width: 0; padding: 8px 0 4px; }
