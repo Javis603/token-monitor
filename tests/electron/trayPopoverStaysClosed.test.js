@@ -18,7 +18,7 @@ test('app activation and relaunch never open the tray popover', () => {
   const activate = main.slice(main.indexOf("app.on('activate'"), main.indexOf("app.on('activate'") + 400);
   assert.match(activate, /appActivationAction\(settings\) === 'ignore'\) return;/);
   const relaunch = main.slice(main.indexOf("app.on('second-instance'"), main.indexOf("app.on('second-instance'") + 300);
-  assert.match(relaunch, /appActivationAction\(settings\) === 'ignore'\) return;/);
+  assert.match(relaunch, /secondInstanceAction\(settings, argv\);\n\s+if \(action === 'ignore'\) return;/);
 });
 
 test('a show outside the open popover is hidden again in tray mode', () => {

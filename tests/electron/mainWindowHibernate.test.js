@@ -5,7 +5,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { appActivationAction, strayShowAction } = require('../../src/electron/trayModeSettings');
+const { appActivationAction, secondInstanceAction, strayShowAction } = require('../../src/electron/trayModeSettings');
 const vm = require('node:vm');
 const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
@@ -73,7 +73,7 @@ function fixture(platform = 'linux') {
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
-    popoverOpen: false, strayShowAction, appActivationAction,
+    popoverOpen: false, strayShowAction, appActivationAction, secondInstanceAction,
     app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
@@ -376,7 +376,7 @@ test('activate never wakes a hibernated tray popover; only the tray icon opens i
 test('theme changes invalidate cached provider tray icons while hibernated', () => {
   const updates = [];
   const context = vm.createContext({
-    popoverOpen: false, strayShowAction, appActivationAction,
+    popoverOpen: false, strayShowAction, appActivationAction, secondInstanceAction,
     mainWindow: null,
     mainWindowHibernated: true,
     currentSystemDarkUi: null,

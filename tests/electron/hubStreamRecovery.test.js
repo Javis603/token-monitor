@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { appActivationAction, strayShowAction } = require('../../src/electron/trayModeSettings');
+const { appActivationAction, secondInstanceAction, strayShowAction } = require('../../src/electron/trayModeSettings');
 const vm = require('node:vm');
 const { createSseBlockReader, parseSseBlock } = require('../../src/electron/sseEventReader');
 const { classifyStreamFailure } = require('../../src/electron/syncConnection');
@@ -54,7 +54,7 @@ function streamFixture(t, { pendingHeaders = false, ignoreAbort = false } = {}) 
   const snapshots = [];
   let cached;
   const context = vm.createContext({
-    popoverOpen: false, strayShowAction, appActivationAction,
+    popoverOpen: false, strayShowAction, appActivationAction, secondInstanceAction,
     sseAbortController: null, sseRetryTimer: null, hubModeGeneration: 1,
     settings: { hubMode: 'client' }, mode: 'sync',
     AbortController, TextDecoder, HUB_STREAM_HEADER: 'x-token-monitor-stream', HUB_STREAM_VERSION: '4',
@@ -206,7 +206,7 @@ test('background reads change frequency on disconnect, reconnect and refresh set
   let nextId = 1;
   const state = { streamConnected: true, settings: { refreshMs: 15000 } };
   const context = vm.createContext({
-    popoverOpen: false, strayShowAction, appActivationAction,
+    popoverOpen: false, strayShowAction, appActivationAction, secondInstanceAction,
     state, refreshStats() {}, clearInterval: id => intervals.delete(id),
     setInterval(_fn, ms) { const id = nextId++; intervals.set(id, ms); return id; }
   });
@@ -232,7 +232,7 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
   let downloads = 0;
   const cached = { devices: [{ deviceId: 'remote' }], marker: 'stream' };
   const context = vm.createContext({
-    popoverOpen: false, strayShowAction, appActivationAction,
+    popoverOpen: false, strayShowAction, appActivationAction, secondInstanceAction,
     hubModeGeneration: 1, settings: { hubMode: 'client' }, mode: 'sync', streamConnected: true,
     latestHubStatsReceivedAt: new Date().toISOString(), lastCollectedDevice: null, HUB_STREAM_CACHE_FRESH_MS: 5 * 60 * 1000,
     Date, Boolean, currentHubStatsIdentity: () => 'client|hub', ownsUsageRuntime: () => false,

@@ -348,6 +348,7 @@ const {
 } = require('./tray');
 const {
   appActivationAction,
+  secondInstanceAction,
   macActivationPolicyMode,
   mainWindowCloseAction,
   normalizeTrayModeSettings,
@@ -9303,9 +9304,21 @@ app.whenReady().then(() => {
   startAppUpdateBackgroundChecks();
 });
 
-app.on('second-instance', () => {
-  // A relaunch is not a tray click; tray mode keeps the popover where it is.
-  if (appActivationAction(settings) === 'ignore') return;
+app.on('second-instance', (_event, argv = []) => {
+  // A relaunch is not a tray click; tray mode keeps the popover where it is,
+  // unless the launch asked for it with --show-popover (Screddy's SR logo).
+  const action = secondInstanceAction(settings, argv);
+  if (action === 'ignore') return;
+  if (action === 'showPopover') {
+    setImmediate(() => {
+      if (quitRequested || screenUiSuspended) return;
+      // The relaunched process takes activation with it when it exits; take it
+      // back so the popover's blur-to-close works like a tray click's.
+      if (process.platform === 'darwin') app.focus({ steal: true });
+      showPopover();
+    });
+    return;
+  }
   // Windows can dispatch this inside the native window constructor, before
   // createWindow assigns mainWindow. Wait for that construction to return.
   setImmediate(focusExistingWindow);

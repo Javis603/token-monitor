@@ -79,6 +79,16 @@ function appActivationAction(settings = {}) {
   return normalizeTrayModeSettings(settings).trayMode ? 'ignore' : 'focusWindow';
 }
 
+// The one launch that is meant as "open the popover": another app's menu-bar
+// item (Screddy's SR logo) relaunching Token Monitor with this flag. A plain
+// relaunch still follows appActivationAction().
+const SHOW_POPOVER_FLAG = '--show-popover';
+function secondInstanceAction(settings = {}, argv = []) {
+  const action = appActivationAction(settings);
+  if (action !== 'ignore') return action;
+  return Array.isArray(argv) && argv.includes(SHOW_POPOVER_FLAG) ? 'showPopover' : 'ignore';
+}
+
 // The invariant that keeps a closed popover closed: in tray mode the main
 // window may only become visible while the popover is open (showPopover set
 // it, hidePopover cleared it). Any other show() or focus(), from a timer, an
@@ -96,12 +106,14 @@ function mainWindowCloseAction(settings = {}, _state = {}) {
 }
 
 module.exports = {
+  SHOW_POPOVER_FLAG,
   appActivationAction,
   macActivationPolicyMode,
   mainWindowCloseAction,
   normalizeTrayModeSettings,
   popoverBlurMatchesPress,
   popoverToggleAction,
+  secondInstanceAction,
   shouldCreateTray,
   skipTaskbarForSettings,
   strayShowAction,
