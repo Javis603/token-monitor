@@ -10278,6 +10278,11 @@ function renderThemePresetChips() {
       els.themePresetChips.appendChild(chip);
     }
   }
+  // Custom leaves once an author skin takes over; follow the selection instead.
+  if (focusedId && !els.themePresetChips.contains(document.activeElement)) {
+    const chips = Array.from(els.themePresetChips.children);
+    (chips.find(chip => chip.getAttribute('aria-pressed') === 'true') || chips[0])?.focus();
+  }
 }
 
 function renderAppearanceColorRows(container, keys, { rowClass, nameClass, resetLabel, nameFor, colorFor, hasOverride, preview, save, reset }) {
