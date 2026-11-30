@@ -67,16 +67,40 @@ function renderCodexAccounts() {
       editor: { retryAvailable: () => Boolean(state.codexAccountError) && !state.codexWorkspaceChoices.length, isOpen: () => state.codexSignInBusy || state.codexWorkspaceChoices.length > 0 || Boolean(state.codexAccountError), allowBusyCancel: true, nodes: ['codexAccountDescription', 'codexLoginStatus', 'codexWorkspaceSelection', 'codexLoginUrlActions', 'codexLoginDetails', 'codexAccountErrorMessage'], cancel: () => { if (state.codexSignInBusy) document.getElementById('codexCancelLoginButton')?.click(); else { state.codexAccountError = ''; state.codexLoginStatus = ''; renderCodexLoginStatus(); renderCodexAccounts(); } } },
     document, provider: 'codex', label: host.providerLabel || 'Codex', add: startCodexLogin, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
+    inlineAction: (account, name) => {
+      if (isActiveAccount(account)) return { current: true, label: t('settings.codex.currentAccount') };
+      if (account.source === 'remote' || !account.enabled || !window.tokenMonitor.codex.switchSystemAccount) return null;
+      const pending = host.accountControl.stateSignature()[0] === account.id;
+      const label = t(pending ? 'limits.codex.switching' : 'limits.codex.switchAccount');
+      return { label, ariaLabel: `${label} · ${name}`, pending, run: () => host.accountControl.switchTo(account.id) };
+    },
+    setTooltip: host.setDetailTooltip && ((element, entries) => host.setDetailTooltip(element, entries, { centered: true })),
+    detailText: account => {
+      const workspace = account.workspaceLabel || (account.workspaceKind === 'personal' ? t('settings.codex.personalWorkspace') : '');
+      return state.settings?.maskLimitAccountEmails ? host.accountIdentityApi.maskEmailAddress(workspace) : workspace;
+    },
     enabled: (account, value) => window.tokenMonitor.codex.setAccountEnabled(account.id, value),
     remove: account => window.tokenMonitor.codex.removeAccount(account.id),
-    changed: result => { if (result.accounts) state.settings.codexManagedAccounts = result.accounts; }, refresh: refreshCodexAccounts, busy: () => state.codexSignInBusy,
+    changed: result => { if (result.accounts) state.settings.codexManagedAccounts = result.accounts; }, refresh: refreshCodexAccounts,
+    busy: () => state.codexSignInBusy || Boolean(host.accountControl.stateSignature()[0]),
     readings: () => host.localProviderStatuses('codex'),
     status: { element: () => document.getElementById('codexAccountStatus'), empty: () => t('settings.codex.notConfigured') }
   });
   // Codex accountLabel is a plan type, not a user-chosen account name.
   accountList.update(accounts.map(({ accountLabel, ...account }) => ({ ...account, planLabel: accountLabel })), host.localProviderStatuses('codex'));
   accountShellApi.render({ error: errorEl, errorText: state.codexAccountError });
+  accountShellApi.render({
+    error: document.getElementById('codexAccountSwitchError'),
+    errorText: host.accountControl.stateSignature()[2]
+  });
   renderSettingsSummaries();
+}
+
+function isActiveAccount(account) {
+  const active = host.getActiveAccount();
+  if (!active || account.source === 'remote') return false;
+  return active.id ? account.id === active.id
+    : host.accountIdentityApi.codexAccountMatchesProvider(account, { ...active, provider: 'codex' });
 }
 
 async function refreshCodexAccounts() {

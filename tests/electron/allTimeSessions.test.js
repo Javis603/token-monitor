@@ -191,7 +191,7 @@ test('the renderer attaches the pulled list to every stats it adopts and pulls f
   assert.equal((app.match(/allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(/g) || []).length, 2, 'push and refresh');
   assert.doesNotMatch(app, /state\.stats = (payload\.data\.stats|nextStats);/);
   assert.match(app, /function render\([^)]*\) \{\s*renderAppContent\(/);
-  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) return;\s*allTimeSessions\.ensure\(\);/);
+  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) \{\s*renderStatsPending\(\);\s*return;\s*\}\s*allTimeSessions\.ensure\(\);/);
   const neededBody = app.slice(app.indexOf('function allTimeSessionsNeeded()'), app.indexOf('const allTimeSessions ='));
   assert.doesNotMatch(neededBody, /isSettingsPanelOpen|isSettingsSurfaceVisible/, 'an open Settings panel does not pull the list');
   assert.doesNotMatch(app, /allTimeSessions\.ensure\(\);\s*renderSessionUsageArchiveStatus\(\);/);
@@ -340,4 +340,26 @@ test('main answers the archived count from the local record, not a composed snap
   assert.match(main, /ipcMain\.handle\('stats:archivedSessionCount', \(\) => \(\s*settings\?\.hubMode !== 'icloud' && !canRefreshUsageRuntime\(mode, isExternalAgentActive\)\s*\? null\s*: localArchivedSessionCount\(\)\s*\)\)/);
   assert.match(fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8'), /clearSessionUsageArchive\(\);[\s\S]{0,300}archivedSessionCountCleared\(\);\s*await refreshStats\(\);/);
   assert.match(main, /sessionUsageArchiveStore\.clear\(\);[\s\S]{0,120}localArchivedSessionCount\.archiveCleared\(\);\s*return \{ ok: true \};/);
+});
+
+test('a later explicit ensure retries a failed snapshot without an immediate loop', async () => {
+  let calls = 0;
+  const current = { id: 1, source: 1 };
+  const loader = createAllTimeSessionsLoader({
+    currentSnapshot: () => current,
+    needed: () => true,
+    onLoaded() {},
+    fetchSessions: async () => {
+      if (++calls === 1) throw new Error('temporary failure');
+      return {};
+    }
+  });
+  loader.ensure();
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.equal(loader.current(), false);
+  loader.ensure();
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  assert.equal(loader.current(), true);
 });

@@ -116,7 +116,7 @@ for (const phase of ['settings-written', 'reloaded']) {
     const f = fixture(t, step => {
       if (step === phase) { changed = structuredClone(f.settings); throw new Error('setup interrupted'); }
     });
-    Object.assign(f.settings, { themeColors: { accent: '#123456' }, vendorColors: { codex: '#654321' }, pluginAuthorSkin: null });
+    Object.assign(f.settings, { macGlassFollowSystem: true, themeColors: { accent: '#123456' }, vendorColors: { codex: '#654321' }, pluginAuthorSkin: null });
     f.args.manager.list = () => ({ enabled: true, plugins: [] });
     const pkg = parsePackage(bytes('1.0.0', { background: true,
       views: [{ id: 'page', title: 'Page', surfaces: ['page'], defaultSurfaces: ['page'] },
@@ -129,6 +129,7 @@ for (const phase of ['settings-written', 'reloaded']) {
     assert.equal(changed.pluginContentSelections['main.model.content'], 'test-plugin/content');
     assert.equal(changed.pluginStates['test-plugin'].background, true);
     assert.equal(changed.themeColors.accent, '#abcdef');
+    assert.equal(changed.macGlassFollowSystem, false);
     assert.equal(changed.vendorColors.codex, '#fedcba');
     assert.equal(changed.pluginAuthorSkin.ref, 'test-plugin/blue');
     assert.ok(changed.pluginInitialSetup['test-plugin'].applied.includes('skin'));

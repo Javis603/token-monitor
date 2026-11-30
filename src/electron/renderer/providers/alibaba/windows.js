@@ -36,7 +36,9 @@
 
   const rowPolicy = /** @param {any} provider @param {any} _color @param {any} context */ (provider, _color, { grouped }) => {
     const key = variantLabelKeys[provider?.region];
-    return { options: grouped && key ? { planText: t(`settings.alibaba.${key}`) } : {} };
+    // A failing account keeps the shared failure label, which is its only status.
+    const failing = provider?.status && provider.status !== 'ok' && !provider.stale;
+    return { options: grouped && key && !failing ? { planText: t(`settings.alibaba.${key}`) } : {} };
   };
 
   return { renderWindows, rowPolicy };

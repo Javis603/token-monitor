@@ -1,10 +1,11 @@
 'use strict';
 const path = require('node:path');
+const { themePaletteKey, themePalette } = require('../renderer/themePresets');
 const { parseRef } = require('../../shared/plugins/placements');
 
 // Visible application windows hosting trusted author modules through the same
 // renderer adapter as the main window. Native window ownership stays here.
-function createPluginPages({ BrowserWindow, ipcMain, manager, getSettings, getLocale, getFontContext,
+function createPluginPages({ BrowserWindow, ipcMain, nativeTheme, manager, getSettings, getLocale, getFontContext,
   onDemand = refs => manager.setSurfaceDemand('page', refs) }) {
   const windows = new Map();
   let disposed = false;
@@ -17,10 +18,12 @@ function createPluginPages({ BrowserWindow, ipcMain, manager, getSettings, getLo
   function metadata(record) {
     const plugin = catalog(record.id);
     const locale = getLocale();
+    const settings = getSettings();
+    const key = themePaletteKey(settings, nativeTheme?.shouldUseDarkColors ? 'dark' : 'light');
     return { id: record.id, ref: record.ref, name: plugin?.name || record.id, status: plugin?.status || 'missing',
       description: plugin?.description || '', views: (plugin?.views || []).filter(view => view.surfaces.includes('page')),
-      locale, fontContext: getFontContext?.(locale), themeColors: getSettings()?.themeColors || {},
-      appearance: Object.fromEntries(['interfaceFontFamily', 'displayFontFamily', 'textSize', 'reduceMotion', 'tokenNumberAnimation'].map(key => [key, getSettings()?.[key]])) };
+      locale, fontContext: getFontContext?.(locale), themeColors: themePalette(settings, key) || {},
+      appearance: Object.fromEntries(['interfaceFontFamily', 'displayFontFamily', 'textSize', 'reduceMotion', 'tokenNumberAnimation'].map(key => [key, settings?.[key]])) };
   }
   function visible(record) { return !record.win.isDestroyed() && record.win.isVisible() && !record.win.isMinimized(); }
   function syncDemand() {
@@ -42,7 +45,9 @@ function createPluginPages({ BrowserWindow, ipcMain, manager, getSettings, getLo
       sendViews(record, payload);
     }
   });
-  const offChanged = manager.onChanged(() => { for (const record of windows.values()) sendMeta(record); syncDemand(); });
+  function refresh() { for (const record of windows.values()) sendMeta(record); }
+  nativeTheme?.on('updated', refresh);
+  const offChanged = manager.onChanged(() => { refresh(); syncDemand(); });
   ipcMain.handle('pluginPage:metadata', event => metadata(recordFor(event)));
   ipcMain.handle('pluginPage:select', (event, ref) => {
     const record = recordFor(event);
@@ -80,10 +85,11 @@ function createPluginPages({ BrowserWindow, ipcMain, manager, getSettings, getLo
     },
     reloadHosts() { for (const record of windows.values()) if (!record.win.isDestroyed()) record.win.webContents.reload(); },
     refreshVisibility: syncDemand,
-    refresh() { for (const record of windows.values()) sendMeta(record); },
+    refresh,
     dispose() {
       if (disposed) return;
       disposed = true; offViews(); offChanged();
+      nativeTheme?.off('updated', refresh);
       for (const record of windows.values()) if (!record.win.isDestroyed()) record.win.destroy();
       windows.clear(); onDemand([]);
       ipcMain.removeHandler('pluginPage:metadata'); ipcMain.removeHandler('pluginPage:select');

@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     return () => ipcRenderer.removeListener('edgeDock:cardMotion', listener);
   },
   reportBubbleSize: (cellId, height) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height }),
+  showSpendTooltip: (payload) => ipcRenderer.send('edgeDock:showSpendTooltip', payload),
+  hideSpendTooltip: () => ipcRenderer.send('edgeDock:hideSpendTooltip'),
   dismiss: () => ipcRenderer.send('edgeDock:dismiss'),
   toggleRateMode: () => ipcRenderer.send('edgeDock:toggleRateMode'),
   refreshLimits: () => ipcRenderer.invoke('edgeDock:refreshLimits'),
