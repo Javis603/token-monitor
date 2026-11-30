@@ -45,6 +45,22 @@ test('Cursor cache events resolve to the session tokscale files them under', (t)
   assert.deepEqual(index.sessionsAt(Date.parse('2026-08-14T01:00:00.000Z'), 300), ['cursor-team-a-2026-08-14']);
 });
 
+test('Cursor cache events group by account and UTC day', (t) => {
+  const { dir, write } = cacheDir(t);
+  write('usage.json', [
+    event('2026-01-27T09:00:00.000Z', 100, { conversationId: 'conv-1' }),
+    event('2026-01-27T23:59:00.000Z', 200, { conversationId: 'conv-1' }),
+    event('2026-01-28T00:01:00.000Z', 300)
+  ]);
+  write('archive/usage.team-b-2026-09-01T10-00-00.json', [event('2026-01-27T10:00:00.000Z', 400, { conversationId: 'conv-2' })]);
+  const index = createCursorUsageEventIndex({ cacheDir: dir })();
+
+  assert.deepEqual(index.eventsOnDay('active', '2026-01-27'), { sessionIds: ['conv-1'], totalTokens: 300 });
+  assert.deepEqual(index.eventsOnDay('active', '2026-01-28'), { sessionIds: ['cursor-active-2026-01-28'], totalTokens: 300 });
+  assert.equal(index.eventsOnDay('active', '2026-01-29'), null);
+  assert.equal(index.eventsOnDay('team-b', '2026-01-27'), null, 'archived caches have no account to file a day under');
+});
+
 test('archived Cursor caches answer only for events that name their conversation', (t) => {
   const { dir, write } = cacheDir(t);
   write('archive/usage.team-b-2026-09-01T10-00-00.json', [

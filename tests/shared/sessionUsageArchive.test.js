@@ -848,6 +848,57 @@ test('a legacy Cursor row captured later is linked from the cache already read',
   assert.equal(late.archive.sessions[`cursor:${lateId}`].supersededBy, `cursor:${CURSOR_UUID}`);
 });
 
+// A cache index whose live events for each day are `[day, sessionId, tokens]`.
+function cursorDayEvents(events) {
+  return () => ({
+    signature: 'cache-days',
+    sessionsAt: () => [],
+    eventsOnDay(accountId, day) {
+      if (accountId !== 'active') return null;
+      const matches = events.filter(([at]) => at === day);
+      if (matches.length === 0) return null;
+      return {
+        sessionIds: [...new Set(matches.map(([, sessionId]) => sessionId))],
+        totalTokens: matches.reduce((sum, [, , tokens]) => sum + tokens, 0)
+      };
+    }
+  });
+}
+
+test('an archived Cursor day row is superseded once its events file under a conversation', () => {
+  const dayId = 'cursor-active-2026-01-27';
+  const archive = normalizeSessionUsageArchive(legacyEventArchive([[dayId, 1000]]));
+  const live = cursorSummary([cursorSession(CURSOR_UUID, 1000)]);
+  const { archive: linked, changedKeys } = updateSessionUsageArchive(archive, live, NOW, {
+    cursorUsageEvents: cursorDayEvents([['2026-01-27', CURSOR_UUID, 400], ['2026-01-27', CURSOR_UUID, 600]])
+  });
+
+  assert.equal(linked.sessions[`cursor:${dayId}`].supersededBy, `cursor:${CURSOR_UUID}`);
+  assert.equal(changedKeys.has(`cursor:${dayId}`), true);
+  const visible = applySessionUsageArchive(live, linked, { now: NOW });
+  assert.equal(visible.allTime.totalTokens, 1000, 'the day is counted once, under its conversation');
+  const reread = normalizeSessionUsageArchive(JSON.parse(JSON.stringify(linked)));
+  assert.equal(reread.sessions[`cursor:${dayId}`].supersededBy, `cursor:${CURSOR_UUID}`);
+});
+
+for (const [name, events] of [
+  ['the day still has conversation-less events', [['2026-01-27', CURSOR_UUID, 400], ['2026-01-27', 'cursor-active-2026-01-27', 600]]],
+  ['its events span two conversations', [['2026-01-27', CURSOR_UUID, 400], ['2026-01-27', 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee', 600]]],
+  ['the day holds different tokens', [['2026-01-27', CURSOR_UUID, 999]]],
+  ['the cache has no events that day', []]
+]) {
+  test(`an archived Cursor day row keeps replaying when ${name}`, () => {
+    const dayId = 'cursor-active-2026-01-27';
+    const archive = normalizeSessionUsageArchive(legacyEventArchive([[dayId, 1000]]));
+    const { archive: linked } = updateSessionUsageArchive(archive, cursorSummary([]), NOW, {
+      cursorUsageEvents: cursorDayEvents(events)
+    });
+    assert.equal(linked.sessions[`cursor:${dayId}`].supersededBy, undefined);
+    const visible = applySessionUsageArchive(cursorSummary([]), linked, { now: NOW });
+    assert.equal(visible.allTime.sessions[`cursor:${dayId}`].archived, true);
+  });
+}
+
 test('a pending legacy Cursor row grown by a later capture is looked up again', () => {
   const [legacyId, tokens] = LEGACY_EVENTS[1];
   const archive = normalizeSessionUsageArchive(legacyEventArchive([[legacyId, tokens - 1]]));

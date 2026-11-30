@@ -22,8 +22,11 @@ const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
 const {
+  cursorDayFallbackLookup,
+  isCursorDayFallbackEntry,
   isLegacyCursorEntry,
   legacyCursorLookup,
+  supersedingCursorDaySessionId,
   supersedingCursorSessionId
 } = require('../providers/cursor/sessionGuard');
 
@@ -155,7 +158,9 @@ function normalizeSessionUsageArchive(value) {
 
     if (!entry.client || !entry.sessionId || Object.keys(entry.periods).length === 0 && !entry.days) continue;
     const supersededBy = sessionKey('cursor', String(rawEntry.supersededBy || '').replace(/^cursor:/, ''));
-    if (rawEntry.supersededBy && supersededBy && isLegacyCursorEntry(entry)) entry.supersededBy = supersededBy;
+    if (rawEntry.supersededBy && supersededBy && (isLegacyCursorEntry(entry) || isCursorDayFallbackEntry(entry))) {
+      entry.supersededBy = supersededBy;
+    }
     if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
       && rawEntry.supersededBy.startsWith('omp:')) {
       const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
@@ -449,16 +454,23 @@ function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sour
 function linkLegacyCursorEvents(archive, changedKeys, readCursorUsageEvents) {
   const pending = [];
   for (const [key, entry] of Object.entries(archive.sessions)) {
-    if (entry.supersededBy || !isLegacyCursorEntry(entry)) continue;
-    const lookup = legacyCursorLookup(entry);
-    if (lookup) pending.push([key, entry, lookup]);
+    if (entry.supersededBy) continue;
+    if (isLegacyCursorEntry(entry)) {
+      const lookup = legacyCursorLookup(entry);
+      if (lookup) pending.push([key, entry, lookup, supersedingCursorSessionId]);
+    } else if (isCursorDayFallbackEntry(entry)) {
+      // A day row is only superseded once it is no longer produced; while the
+      // live scan still has it, replay never reaches the archived copy anyway.
+      const lookup = cursorDayFallbackLookup(entry);
+      if (lookup) pending.push([key, entry, lookup, supersedingCursorDaySessionId]);
+    }
   }
   if (pending.length === 0) return;
 
   const usageEvents = readCursorUsageEvents();
   if (!usageEvents) return;
-  for (const [key, entry, lookup] of pending) {
-    const sessionId = supersedingCursorSessionId(lookup, usageEvents);
+  for (const [key, entry, lookup, superseding] of pending) {
+    const sessionId = superseding(lookup, usageEvents);
     if (!sessionId) continue;
     entry.supersededBy = sessionKey('cursor', sessionId);
     changedKeys.add(key);

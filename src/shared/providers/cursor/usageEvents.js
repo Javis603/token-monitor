@@ -89,6 +89,7 @@ function createCursorUsageEventIndex(options = {}) {
     if (cached?.signature === signature) return cached;
 
     const byTime = new Map();
+    const byDay = new Map();
     for (const file of files) {
       let rows;
       try {
@@ -108,6 +109,11 @@ function createCursorUsageEventIndex(options = {}) {
           + tokenCount(usage.cacheReadTokens) + tokenCount(usage.cacheWriteTokens);
         if (!byTime.has(time)) byTime.set(time, []);
         byTime.get(time).push({ sessionId, totalTokens });
+        if (accountId) {
+          const dayKey = `${accountId}\u0000${new Date(time).toISOString().slice(0, 10)}`;
+          if (!byDay.has(dayKey)) byDay.set(dayKey, []);
+          byDay.get(dayKey).push({ sessionId, totalTokens });
+        }
       }
     }
 
@@ -117,6 +123,16 @@ function createCursorUsageEventIndex(options = {}) {
         return [...new Set((byTime.get(time) || [])
           .filter((event) => event.totalTokens === totalTokens)
           .map((event) => event.sessionId))];
+      },
+      // The live cache's events for one account on one UTC day: the sessions
+      // they file under and their summed tokens, or null when there are none.
+      eventsOnDay(accountId, day) {
+        const events = byDay.get(`${accountId}\u0000${day}`);
+        if (!events) return null;
+        return {
+          sessionIds: [...new Set(events.map((event) => event.sessionId))],
+          totalTokens: events.reduce((sum, event) => sum + event.totalTokens, 0)
+        };
       }
     };
     return cached;
