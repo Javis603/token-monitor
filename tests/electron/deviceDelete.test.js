@@ -134,7 +134,7 @@ function createHarness() {
   const context = {
     document,
     state: { mode: 'sync', settings: { showToolIcons: false, hubMode: 'client' } },
-    els: { syncPanelCount: {}, syncPanelOpenDevices: {} },
+    els: { syncPanelCount: {} },
     syncDevicePanelApi: require('../../src/electron/renderer/syncDevicePanel'),
     deviceIconsApi: require('../../src/electron/renderer/deviceIcons'),
     currentLocale: () => 'en',
@@ -147,6 +147,10 @@ function createHarness() {
     clientsWithIcon: new Set(),
     formatNumber: (value) => String(value),
     formatCompact: (value) => String(value),
+    formatDetailTokens: (value) => String(value),
+    isDetailCompactEnabled: () => false,
+    detailTokenDisplaySignature: () => '0:0:western:en',
+    decorateDetailTokenElement() {},
     t: (key) => ({
       'devices.remove': 'Delete',
       'devices.removeConfirm': 'Confirm removal'

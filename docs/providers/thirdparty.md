@@ -10,6 +10,12 @@ read_when:
 
 `src/shared/providers/thirdparty/limits.js` owns account, token, Sub2API and custom balance adapters. All requests use the injected outbound transport. Credentials remain in the main-process credential store; standalone collection uses its configured environment/profile inputs.
 
+## New API access tokens
+
+Account mode authenticates with a named New API access token (`nap_` followed by 43 base62 characters) created under Security & Access; named tokens expire after 30 days by default, with a selectable expiry. Upstream `v1.0.0-rc.41` removed the single dashboard token and the `/api/user/token*` endpoints; the legacy `users.access_token` stays valid for 30 days after an instance first boots that version, then answers 401 `ACCESS_TOKEN_LEGACY_RETIRED`. Existing profiles must be updated with a new token before that deadline. The separate model API key used by token mode is unaffected.
+
+The token needs `profile:read` for `/api/user/self` (balance, group, request count) and `usage:read` for `/api/data/self` (Today/Week/Month spend). The add-account check requires `profile:read`; a token without `usage:read` still saves, warns that period spend will be missing, and keeps the balance available. New API `v1.0.0-rc.41` and later ignore `New-Api-User` during authentication, so the User ID field is optional there; older New API versions still require it.
+
 ## New API dashboard spend
 
 Account mode optionally reads `/api/data/self` for Today, the rolling week (today plus six previous local dates), and the local calendar month. These use the same `quota_per_unit` as the account balance. Token mode does not query this dashboard.
@@ -22,4 +28,4 @@ When `/api/status` explicitly reports `enable_data_export: false`, ignore all da
 
 Each New API dashboard request has a three-second deadline covering both fetch and JSON decoding, independently of the provider deadline. The deadline also settles transports that ignore cancellation. Completed periods survive another period's timeout; successful balance and all-time spend remain available. Parent cancellation still cancels the refresh. This deadline is specific to the New API account adapter and does not change Sub2API enrichment/renewal.
 
-For New API accounts, the shared Limits/Edge Dock view summarizes available Today and Month values. Its upward-opening tooltip preserves total quota, request count, group and other available account details above the period breakdown, so spend stays nearest the trigger. Show the full available breakdown only when it adds periods beyond the summary, with a divider when both blocks exist. Unknown periods are omitted; when only all-time spend is known, that is the summary and the tooltip retains account details without repeating all-time spend. Other third-party adapters, including Sub2API, keep their existing Month/All time summary and account or usage tooltip.
+For New API accounts, the shared Limits/Edge Dock view summarizes available Today and Month values. The tooltip preserves total quota, request count, group and other available account details above the period breakdown. If the Edge Dock card would clip the tooltip, it opens outside the card at its existing size. Show the full available breakdown only when it adds periods beyond the summary, with a divider when both blocks exist. Unknown periods are omitted; when only all-time spend is known, that is the summary and the tooltip retains account details without repeating all-time spend. Other third-party adapters, including Sub2API, keep their existing Month/All time summary and account or usage tooltip.

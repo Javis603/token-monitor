@@ -105,20 +105,12 @@ test('statusProvider drag kind is wired into the preference helpers', () => {
   assert.match(html, /<script src="serviceStatusProviderPreferences\.js"><\/script>/);
 });
 
-test('the 狀態 view row is expandable and renders a nested provider sub-list', () => {
+test('the 狀態 view settings render the provider sub-list', () => {
   const app = readRendererFile('app.js');
-  const css = readRendererFile('styles.css');
-  assert.match(app, /serviceProvidersExpanded/);
+  assert.match(app, /status: renderServiceProviderList/);
   assert.match(app, /id = 'serviceProviderList'|id: 'serviceProviderList'|'serviceProviderList'/);
   assert.match(app, /status-provider-row/);
   assert.match(app, /function renderServiceProviderList/);
-  // The chevron adds a third trailing control, so the status row needs an
-  // extra grid column or its drag handle wraps to a new line.
-  assert.match(app, /has-subgroup/);
-  assert.match(css, /\.view-preference-row\.has-subgroup/);
-  // The "show all" header uses the same CSS outline eye as the other lists,
-  // not the filled visibilityIcon SVG (which renders as a solid blob here).
-  assert.match(app, /tool-header-eye/);
 });
 
 test('view drag query does not select the nested status-provider rows', () => {
@@ -211,17 +203,21 @@ test('Home module jump icons align optically with their titles', () => {
   assert.match(cssRule(css, '.home-module-jump'), /transform:\s*translateY\(-1px\)/);
 });
 
-test('Home limit percentages use the compact Limits view typography', () => {
+test('Home limit rows share one column grid across accounts', () => {
   const css = readRendererFile('styles.css');
-  assert.match(cssRule(css, '.home-limit-window .home-list-value'), /font-size:\s*0\.625rem/);
-  assert.match(cssRule(css, '.home-limit-window .home-list-value'), /line-height:\s*1\.1/);
-});
-
-test('Home billing-only and explicit wide limit rows span the full summary width', () => {
-  const css = readRendererFile('styles.css');
-  const rule = cssRule(css, '.home-limit-window:only-child,\n.home-limit-window-wide');
-  assert.match(rule, /grid-column:\s*1 \/ -1/);
-  assert.match(rule, /max-width:\s*none/);
+  assert.match(cssRule(css, '.home-module-limits .home-module-body'), /grid-template-columns:\s*10px fit-content\(40%\) fit-content\(26%\) minmax\(28px, 1fr\) auto/);
+  assert.match(cssRule(css, '.home-limit-account'), /grid-template-columns:\s*subgrid/);
+  const rows = cssRule(css, '.home-limit-windows,\n.home-limit-window');
+  assert.match(rows, /grid-column:\s*1 \/ -1/);
+  assert.match(rows, /grid-template-columns:\s*subgrid/);
+  assert.match(cssRule(css, '.home-limit-window > .home-limit-reading-wide'), /grid-column:\s*4 \/ 6/);
+  assert.match(cssRule(css, '.home-limit-reset'), /grid-column:\s*3;[^}]*justify-self:\s*end/s);
+  // Hover reveal: a monochrome account shows its vendor colour.
+  assert.match(css, /\.home-limit-account:hover \.home-limit-window:not\(\.is-low, \.is-exhausted\) \.home-limit-track\s*\{[^}]*--home-limit-bar:\s*var\(--home-vendor-color\)/s);
+  // Accounts share the Limits page's feathered hairline.
+  const divider = cssRule(css, '.home-module-limits:not(.home-module-limits-classic) .home-limit-account + .home-limit-account::before,\n.home-session-row.starts-recent::after');
+  assert.match(divider, /left:\s*0/);
+  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*var\(--row-divider\) 22%/);
 });
 
 test('Home limit provider settings stay compact and list only enabled providers', () => {
@@ -229,7 +225,7 @@ test('Home limit provider settings stay compact and list only enabled providers'
   const i18n = readRendererFile('i18n.js');
   const homeLimitRows = functionBody(app, 'homeLimitRows', 'homeLimitWindowLabel');
   const renderHomeLimitProviderList = functionBody(app, 'renderHomeLimitProviderList', 'renderHomeSettingsList');
-  const resetHomeLimitProviderOrder = functionBody(app, 'resetHomeLimitProviderOrder', 'showAllHomeLimitProviders');
+  const resetHomeLimitProviderOrder = functionBody(app, 'resetHomeLimitProviderOrder', 'resetServiceProviderOrder');
   assert.match(homeLimitRows, /const hasConfiguredOrder = Boolean\(state\.settings\?\.homeLimitProviderOrder\)/);
   assert.doesNotMatch(homeLimitRows, /normalizeLimitProviderOrder\(state\.settings\?\.limitProviderOrder, LIMIT_PROVIDERS\)\.join\(','\) !== DEFAULT_LIMIT_PROVIDER_ORDER/);
   assert.match(homeLimitRows, /sort: hasConfiguredOrder \? 'configured' : 'remaining'/);
@@ -257,7 +253,9 @@ test('Home limit provider settings expand with the shared accordion transition',
   assert.match(renderHomeSettingsList, /accordion-animation-inner/);
   assert.match(renderHomeSettingsList, /togglePreferenceSubgroup\(HOME_MODULE_SUBGROUPS, '\.home-module-preference-row', id\)/);
   const sharedExpansion = functionBody(app, 'setPreferenceSubgroupsExpanded', 'togglePreferenceSubgroup');
-  assert.match(sharedExpansion, /document\.getElementById\(containerId\)\?\.classList\.toggle\('hidden', !open\)/);
+  assert.match(sharedExpansion, /container\.classList\.toggle\('hidden', !open\)/);
+  assert.match(sharedExpansion, /container\.inert = !open/);
+  assert.match(renderHomeSettingsList, /listContainer\.inert = !state\[subgroup\[0\]\]/);
   assert.doesNotMatch(renderHomeSettingsList, /if \(id === 'limits' && state\.homeLimitSettingsExpanded\) wrap\.append\(renderHomeLimitProviderList\(\)\)/);
   assert.match(css, /\.tool-preference-list,\s*\.settings-nested-list,\s*\.cursor-settings-details-inner/);
   assert.match(css, /\.tool-preference-list > \* \+ \*,\s*\.settings-nested-list > \* \+ \*/);
@@ -302,7 +300,7 @@ test('view switcher preserves click-to-cycle and direct selection without crowdi
   assert.match(cssRule(css, '.view-switcher-menu'), /transition:[\s\S]*opacity 190ms/);
   assert.match(cssRule(css, '.view-switcher-menu'), /visibility 0s linear 0s/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu'), /width:\s*154px/);
-  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.settings-help-popover,\n.app-update-popover');
+  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.appearance-color-picker,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.settings-help-popover,\n.app-update-popover');
   assert.match(menuSurface, /background:[\s\S]*var\(--glass-rgb\)/);
   assert.doesNotMatch(menuSurface, /var\(--panel-rgb\)/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu.hidden'), /display:\s*none/);
@@ -358,9 +356,8 @@ test('Home-launched secondary views expose an accessible return action', () => {
 
 test('Projects view separates visibility from metadata collection', () => {
   const app = readRendererFile('app.js');
-  assert.match(app, /state\.projectSettingsExpanded = false/);
   assert.match(app, /projectsEnabled === false\) ids\.push\('project'\)/);
-  assert.match(app, /projectSettingsContainer/);
+  assert.match(app, /project: renderProjectSettingsList/);
   assert.match(app, /function renderProjectSettingsList/);
   assert.match(app, /settings\.views\.enableProjects/);
   assert.match(app, /function setProjectsEnabled/);
@@ -381,7 +378,7 @@ test('project identity helpers load before the Projects row renderer', () => {
 test('Projects TOTAL view explains an incomplete cross-device breakdown', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  assert.match(app, /projectRowsApi\.projectBreakdownIncomplete\(state\.stats, state\.period\)/);
+  assert.match(app, /projectRowsApi\.projectBreakdownIncomplete\(projectStats, state\.period\)/);
   assert.match(app, /hint\.className = 'breakdown-incomplete-hint'/);
   assert.doesNotMatch(app, /hint\.dataset\.key/);
   assert.match(app, /\.filter\(\(child\) => child !== existingHint\)/);
@@ -407,7 +404,8 @@ test('row accordions expose keyboard and aria interactions', () => {
   assert.match(app, /hasAccordion,/);
   assert.match(app, /expanded: row\.classList\.contains\('expanded'\)/);
   assert.match(app, /\$\{name\}, \$\{t\('dashboard\.stat\.totalTokens'\)\}/);
-  assert.match(app, /\$\{t\('dashboard\.stat\.totalCost'\)\}: \$\{formatCost\(cost \|\| 0, unpricedTokens\)\}/);
+  assert.match(app, /const costLabelText = formatCost\(cost \|\| 0, unpricedTokens\)/);
+  assert.match(app, /\$\{t\('dashboard\.stat\.totalCost'\)\}: \$\{costLabelText\}/);
 });
 
 test('project accordions retain unchanged DOM between live refreshes', () => {

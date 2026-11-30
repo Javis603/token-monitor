@@ -61,12 +61,14 @@ test('before-quit hands over without taking the quit away from the OS', () => {
 });
 
 
-test('tray and signal quit flush plugin and quota history state before immediate exit', () => {
+test('tray and signal quit flush Dashboard bounds, plugins and quota history before immediate exit', () => {
   const vm = require('node:vm');
   const events = [];
   const context = { console, quitRequested: false, quitInProgress: false,
+    dashboardWindow: {},
+    persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
-    stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
+    cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
     stopSyncCollector() {}, stopIcloudRuntime() {}, terminateUsageHostSubprocesses() {},
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
     stopEmbeddedHub() {}, stopDiscordRpc() {}, sessionUsageArchiveStore: { close() {} }, tray: null,
@@ -75,7 +77,7 @@ test('tray and signal quit flush plugin and quota history state before immediate
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['flush', 'quota-close', 'exit']);
+  assert.deepEqual(events, ['flush', 'bounds', 'quota-close', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -104,8 +106,8 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     path, createLimitsHistoryStore: (file, options) => { historyOptions = options; return createLimitsHistoryStore(file, { ...options, now: () => clock }); }, limitsHistoryStore: null,
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
-    console, quitRequested: false, skipForcedQuit: false,
-    antigravityOAuthLoginController: null, workbuddyManagedAccountService: null,
+    console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
+    cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
     edgeDockController: null, notchController: null, clearTimeout() {}, notchRateTimer: null,

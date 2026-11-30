@@ -24,6 +24,7 @@ const {
   edgeDockScale,
   edgeDockBubbleScale,
   edgeDockTriggerBounds,
+  edgeDockOvershootBounds,
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
@@ -34,6 +35,7 @@ const {
   scaledEdgeDockMetrics
 } = require('./geometry');
 const { shapeRectsFromPolygons } = require('./mask');
+const { createSpendTooltip } = require('./spendTooltip');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
@@ -94,6 +96,11 @@ function createEdgeDockController(deps) {
     onSwitchCodexAccount,
     canRefreshLimits = () => false,
     onRefreshLimits,
+    // A quota row's own refresh button on the card: (providerId, account).
+    onRefreshLimitAccount,
+    // The limits probes in flight, so the card's rows can spin for a refresh
+    // they did not start; re-sent to a card window when it (re)loads.
+    limitProbes = () => [],
     onOpenResetForecastSource,
     performHaptic = () => false,
     // (display) => whether another app is full screen on that display.
@@ -102,6 +109,7 @@ function createEdgeDockController(deps) {
   } = deps;
 
   const windows = { peek: null, rail: null, bubble: null };
+  const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, logger });
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
   // Before macOS 26 (Darwin 25), park hidden rails and cards off every display
@@ -322,12 +330,13 @@ function createEdgeDockController(deps) {
     const handle = edgeDockHandleBounds({ side, peekBounds: peek, handle: handleSize(), metrics: m });
     const restingHandle = edgeDockHandleBounds({ side, peekBounds: peek, metrics: m });
     const trigger = edgeDockTriggerBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
+    const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, metrics: m });
     const zones = edgeDockHandleZones({ side, peekBounds: peek, metrics: m });
     const bubble = bubbleCell !== null
       ? edgeDockBubbleBounds({ railBounds: rail, cellIndex: bubbleCell, height: Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale()), workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
     const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, railBounds: rail, metrics: m });
-    return { side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
+    return { side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
   }
 
   function alive(win) {
@@ -677,6 +686,7 @@ function createEdgeDockController(deps) {
       backdrops.delete(win);
       if (windows[surface] === win) disposeGlass(surface, { windowClosed: true });
       if (windows[surface] === win) {
+        if (surface === 'bubble') spendTooltip.close();
         windows[surface] = null;
         ready[surface] = false;
         if (Object.hasOwn(parked, surface)) parked[surface] = false;
@@ -734,6 +744,7 @@ function createEdgeDockController(deps) {
   }
 
   function destroyWindows() {
+    spendTooltip.close();
     cancelBubbleMotion();
     bubbleFrame = null;
     bubblePointer.reset();
@@ -1096,6 +1107,7 @@ function createEdgeDockController(deps) {
   }
 
   function showBubble(cellIndex) {
+    if (bubbleCell !== cellIndex) spendTooltip.close();
     if (!bubbleVisible) bubbleReveal += 1;
     bubbleCell = cellIndex;
     // Reopening the card that was last shown produces the same payload as the
@@ -1126,6 +1138,7 @@ function createEdgeDockController(deps) {
   }
 
   function hideBubble() {
+    spendTooltip.close();
     cancelBubbleMotion();
     const bubble = windows.bubble;
     const hadCell = bubbleCell !== null;
@@ -1220,6 +1233,7 @@ function createEdgeDockController(deps) {
       syncRailPointer();
       syncBubblePointer();
       if (drag) {
+        spendTooltip.close();
         tickDrag(point, current);
       } else if (current) {
         if (refreshFullScreen(Date.now())) {
@@ -1227,8 +1241,10 @@ function createEdgeDockController(deps) {
           showPeek();
           render('rail');
         }
-        const revealed = intent.snapshot().revealed;
+        const { revealed, always, pinned } = intent.snapshot();
+        const trigger = revealed ? current.overshoot : current.trigger;
         const bubbleRect = bubbleVisible ? bubbleFrame : null;
+        const inSpendTooltip = spendTooltip.track(point);
         const inRefresh = refreshVisible && rectContains(current.refresh, point);
         const inRefreshCorridor = refreshVisible && rectContains(edgeDockRefreshCorridor(current.rail, current.refresh), point);
         // On a full-height rail the button can share the bottom card's bounds.
@@ -1239,14 +1255,18 @@ function createEdgeDockController(deps) {
           hideBubble();
         }
         const input = {
-          inTrigger: rectContains(current.trigger, point),
+          // A fixed rail stays open on its own. Its card can dismiss even
+          // when the pointer leaves through the system-reserved edge strip.
+          inTrigger: !always && !pinned
+            && (revealed || settings().edgeDockTriggerRange !== 'handle')
+            && rectContains(trigger, point),
           inPeek: !revealed && rectContains(current.restingHandle, point),
           // Only with the button known to be up: a held one is a scrollbar or a
           // selection being dragged past the handle, not a reach for it, and an
           // unreadable state is treated as held.
           inWake: !revealed && rectContains(current.wake, point) && primaryButtonDown() === false,
           inRail: revealed && (rectContains(current.rail, point) || inRefresh || inRefreshCorridor),
-          inBubble: Boolean(bubbleRect && rectContains(bubbleRect, point)),
+          inBubble: inSpendTooltip || Boolean(bubbleRect && rectContains(bubbleRect, point)),
           inCorridor: Boolean(bubbleRect && rectContains(edgeDockCorridorBounds(current.rail, bubbleRect), point)),
           cellIndex: revealed ? edgeDockCellAt(point, current.rail, cells.length, metrics()) : null
         };
@@ -1354,6 +1374,7 @@ function createEdgeDockController(deps) {
       if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
       render(surface);
+      if (surface === 'bubble') send('bubble', 'edgeDock:limitProbes', limitProbes());
     });
     // Clicks no longer pin the rail: that state had no clear meaning next to
     // the always-visible mode, and its only trace was an unexplained bar. A
@@ -1462,6 +1483,16 @@ function createEdgeDockController(deps) {
       placeBubble({ animate: switched });
       render('bubble');
     });
+    ipcMain.on('edgeDock:showSpendTooltip', (event, payload) => {
+      if (!bubbleVisible || surfaceFor(event.sender) !== 'bubble') return;
+      const cell = cells[bubbleCell];
+      if (cell?.provider !== 'thirdparty' || payload?.cellId !== cell.id) return;
+      const workArea = display()?.workArea;
+      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), appearance.themeColors);
+    });
+    ipcMain.on('edgeDock:hideSpendTooltip', event => {
+      if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
+    });
     ipcMain.on('edgeDock:toggleRateMode', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
       try { onToggleRateMode?.(); } catch (error) { logger(`[edge-dock] rate mode toggle failed: ${error.message}`); }
@@ -1485,6 +1516,18 @@ function createEdgeDockController(deps) {
       } catch (error) {
         logger(`[edge-dock] codex account switch failed: ${error.message}`);
         return { ok: false, error: error?.message || 'Switch failed' };
+      }
+    });
+    // A quota row's refresh button. The renderer names the row's provider and
+    // account; the main process decides what that may narrow the probe to.
+    ipcMain.removeHandler('edgeDock:refreshLimitAccount');
+    ipcMain.handle('edgeDock:refreshLimitAccount', async (event, payload) => {
+      if (surfaceFor(event.sender) !== 'bubble' || !onRefreshLimitAccount) return { ok: false, error: 'Unknown surface' };
+      try {
+        return await onRefreshLimitAccount(payload?.provider, payload?.account);
+      } catch (error) {
+        logger(`[edge-dock] limits account refresh failed: ${error.message}`);
+        return { ok: false, error: error?.message || 'Refresh failed' };
       }
     });
     // The forecast row on the card is the Limits page's row, link and all. The
@@ -1594,6 +1637,9 @@ function createEdgeDockController(deps) {
   }
 
   return {
+    setLimitProbes(probes) {
+      if (running) send('bubble', 'edgeDock:limitProbes', probes);
+    },
     // Shows a custom size while its slider is dragged; the save that follows
     // the release goes through sync(), which drops the preview.
     previewScale(scale, surface = 'rail') {
@@ -1691,7 +1737,7 @@ function createEdgeDockController(deps) {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
     },
-    owns: (win) => Boolean(win) && SURFACES.some((surface) => windows[surface] === win),
+    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
     stop
   };
 }

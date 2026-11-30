@@ -27,8 +27,7 @@
   // and the README table (tests/shared/clientTracking.test.js enforces that).
   //
   // `defaultTracked: false` keeps a client wired and selectable but off on a
-  // fresh install. qodercn is opt-in per the upstream tool-support boundary — a
-  // fork-only parser that may break when Qoder changes its storage format.
+  // fresh install. Saved selections remain authoritative when defaults change.
   //
   // mimo (MiMo) ships default-tracked even though mimocode.db auto-imports
   // Claude Code sessions (its claude-import service): tokscale parses the store
@@ -45,8 +44,7 @@
   // unknown to upstream tokscale: the collector requests it with --client like
   // any other id, but it is absent from tokscale's --help client list and does
   // not honour TOKSCALE_EXTRA_DIRS. This is an axis of its own, not a
-  // collection "mode": self-synced clients (cursor, antigravity) are tracked
-  // separately in collector.js.
+  // collection "mode": self-synced clients are tracked in selfSyncThrottle.js.
   const CLIENT_CATALOG = Object.freeze([
     { id: 'claude', label: 'Claude Code' },
     { id: 'codex', label: 'Codex' },
@@ -84,7 +82,8 @@
     { id: 'workbuddy', label: 'WorkBuddy' },
     { id: 'proma', label: 'Proma' },
     { id: 'catpaw', label: 'CatPaw', defaultTracked: false, forkOnly: true },
-    { id: 'qodercn', label: 'Qoder CN', defaultTracked: false, forkOnly: true },
+    { id: 'qoder', label: 'Qoder' },
+    { id: 'qodercn', label: 'Qoder CN', forkOnly: true },
     { id: 'reasonix', label: 'Reasonix' },
     { id: 'dsh', label: 'DeepSeek Harness' },
     { id: 'cherrystudio', label: 'Cherry Studio' },
@@ -95,7 +94,9 @@
     { id: 'mcode', label: 'MiniMax Code' },
     { id: 'mistral', label: 'Mistral Vibe' },
     { id: 'prime-agent', label: 'Prime Agent' },
-    { id: 'jcode', label: 'Jcode' }
+    { id: 'jcode', label: 'Jcode' },
+    { id: 'junie', label: 'Junie' },
+    { id: 'opencodereview', label: 'OpenCodeReview' }
   ].map((client) => Object.freeze({
     defaultTracked: true,
     forkOnly: false,

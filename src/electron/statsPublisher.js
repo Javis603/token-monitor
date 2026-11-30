@@ -77,12 +77,12 @@ function createStatsPublicationBatcher(options = {}) {
   return { request, flush, cancel };
 }
 
-function withoutSessionDetail(period) {
+function withoutSessionDetail(period, keepProjects = false) {
   if (!period || typeof period !== 'object') return period;
   if (!('sessions' in period) && !('projects' in period)) return period;
   const summary = { ...period };
   delete summary.sessions;
-  delete summary.projects;
+  if (!keepProjects) delete summary.projects;
   return summary;
 }
 
@@ -90,13 +90,12 @@ function withoutSessionDetail(period) {
 // clone copies every byte on the main thread. Main keeps the full snapshot: the
 // exporter, tray, edge dock and Widget read it there.
 //
-// - Device records keep their period totals and breakdowns but not their
-//   sessions and projects. The renderer only reads those aggregated, from
-//   `periods`, and the local device's copy alone repeats all of them.
+// - Device records omit sessions. Only Dashboard needs per-device project
+//   rollups for its device filter.
 // - The all-time session list is pulled, not pushed (`stats:allTimeSessions`).
 //   It is most of the payload and only one view shows it, so shipping it on
 //   every publish would clone it for nothing nearly every time.
-function rendererStats(stats) {
+function rendererStats(stats, { dashboard = false } = {}) {
   if (!stats || typeof stats !== 'object') return stats;
   const result = { ...stats };
   const allTime = stats.periods?.allTime;
@@ -108,7 +107,7 @@ function rendererStats(stats) {
     result.devices = stats.devices.map((device) => {
       if (!device?.periods || typeof device.periods !== 'object') return device;
       const periods = {};
-      for (const [name, period] of Object.entries(device.periods)) periods[name] = withoutSessionDetail(period);
+      for (const [name, period] of Object.entries(device.periods)) periods[name] = withoutSessionDetail(period, dashboard);
       return { ...device, periods };
     });
   }
@@ -122,8 +121,8 @@ function rendererStats(stats) {
 // most recently stamped snapshots stay addressable: the renderer only ever
 // pulls for the one it holds, and a newer push brings a newer id. Stamping an
 // older snapshot again (a presentation refresh re-sends `latestStats`) makes it
-// recent again under its original id and source, so the id handed out always
-// resolves.
+// recent again under its original source. A replacement presentation gets a
+// new id so a missed presentation push cannot be mistaken for a delta base.
 function createRendererSnapshots(options = {}) {
   const source = options.source;
   if (typeof source !== 'function') throw new TypeError('source must be a function');
@@ -133,16 +132,18 @@ function createRendererSnapshots(options = {}) {
   // still resolve while newer pushes arrive, without retaining eight trees.
   const limit = Math.max(1, Number(options.limit) || 3);
   const tags = new WeakMap();
+  const projections = new WeakMap();
   const byId = new Map();
   let nextId = 1;
 
-  function register(stats) {
+  function register(stats, projection) {
     let tag = tags.get(stats);
-    if (!tag) {
-      tag = { id: nextId, source: source() };
+    if (!tag || (projection && projections.has(tag) && projections.get(tag) !== projection)) {
+      tag = { id: nextId, source: tag?.source ?? source() };
       nextId += 1;
       tags.set(stats, tag);
     }
+    if (projection) projections.set(tag, projection);
     byId.delete(tag.id);
     byId.set(tag.id, stats);
     if (byId.size > limit) byId.delete(byId.keys().next().value);
@@ -156,12 +157,14 @@ function createRendererSnapshots(options = {}) {
       byId.set(tag.id, next);
       return { ...tag };
     },
-    stamp(stats, copy) {
+    stamp(stats, copy, projection) {
       if (!stats || typeof stats !== 'object' || !copy || typeof copy !== 'object') return copy;
-      return { ...copy, snapshot: { ...register(stats) } };
+      return { ...copy, snapshot: { ...register(stats, projection) } };
     },
-    get(id) {
-      return byId.get(id) || null;
+    get(id, expectedSource) {
+      const stats = byId.get(id);
+      if (!stats || (expectedSource !== undefined && tags.get(stats)?.source !== expectedSource)) return null;
+      return stats;
     }
   };
 }
