@@ -3092,7 +3092,9 @@ function startCollector(options) {
     const timezoneChanged = Boolean(anchor && anchor.calendarKey !== tickCalendarKey);
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
-    if (anchor) entryAttributionFallback = sessionEntriesFromState(anchor);
+    // The attributed-key index rides the same anchor, so the snapshot stays
+    // proportional to attributed keys instead of re-enumerating every row.
+    if (anchor) entryAttributionFallback = sessionEntriesFromState(anchor, sessionEntryIndex);
     const pricingChanged = tickPricingRevision !== pricingRevision;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
@@ -3427,14 +3429,18 @@ function startCollector(options) {
         }
         // ...and newly attributed Today rows for keys the index does not know:
         // a session with frozen rows can gain its first attribution on this
-        // tick (Unknown -> t3), so the save below must cover it too.
+        // tick (Unknown -> t3), so the save below must cover it too. The frozen
+        // row may live in any window — a session idle at the full scan has
+        // Month/All Time rows but no Today row — so every frozen period joins.
         for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today?.sessions || {})) {
           if (!capturedRow?.sessionEntry || sessionEntryIndex.has(key)) continue;
-          const anchorRow = anchor.today?.sessions?.[key];
-          if (anchorRow && (!anchorRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
-            anchorRow.sessionEntry = capturedRow.sessionEntry;
-            entriesFilled = true;
-            sessionEntryIndex.add(key);
+          for (const anchorPeriod of [anchor.today, anchor.month, anchor.allTime]) {
+            const anchorRow = anchorPeriod?.sessions?.[key];
+            if (anchorRow && (!anchorRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
+              anchorRow.sessionEntry = capturedRow.sessionEntry;
+              entriesFilled = true;
+              sessionEntryIndex.add(key);
+            }
           }
         }
         // Sessions first seen on a watch tick have no row in the frozen anchor
