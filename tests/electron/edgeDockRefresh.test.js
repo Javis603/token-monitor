@@ -723,7 +723,7 @@ test('manual refresh reconciles older-only usage in Month, All Time and History'
   }
 });
 
-test('Tray-menu refresh retains its existing full usage request', async () => {
+test('Tray-menu refresh requests full usage and History without forcing self-sync', async () => {
   const { context, usage, limits, calls } = fixture();
   let pluginCalls = 0;
   Object.assign(context, {
@@ -741,7 +741,7 @@ test('Tray-menu refresh retains its existing full usage request', async () => {
   assert.equal(pluginCalls, 1, 'the Tray menu also refreshes desktop-local plugin quotas');
   assert.equal(JSON.stringify(calls), JSON.stringify([
     ['limits', { all: true }, 'manual'],
-    ['usage', 'manual', { forceHistory: false, forceSelfSync: false }]
+    ['usage', 'manual', { forceHistory: true, forceSelfSync: false }]
   ]));
   usage.resolve();
   limits.resolve();

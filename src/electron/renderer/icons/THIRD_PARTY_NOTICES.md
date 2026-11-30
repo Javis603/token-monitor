@@ -44,6 +44,7 @@ Sources:
   - settings/collection.svg: database
   - settings/sync.svg: cloud-sync
   - settings/appearance.svg: palette
+  - settings/contrast.svg: contrast (Lucide 0.534.0, adjusted to fill each half of the circle)
   - settings/plugins.svg: puzzle
   - views/home.svg: house
   - views/session.svg: messages-square

@@ -411,7 +411,8 @@ state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
-const defaultAppearance = { glassOpacity: 68, glassBlur: 32, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+// Mirrors defaultSettings(): Linux keeps denser glass because it has no system blur.
+const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -3377,14 +3378,22 @@ function setSessionSearchStatus(query, count) {
 }
 
 function syncSessionSearchChrome() {
-  const visible = state.breakdown === 'session' && !state.openSession;
+  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
+  const modelsVisible = state.breakdown === 'model';
+  const visible = sessionsVisible || modelsVisible;
   const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !visible);
+  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
   const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
   if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
   els.sessionSearchToggle?.classList.toggle('hidden', !visible);
   els.sessionSearchToggle?.classList.toggle('is-active', open);
   els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
+  if (visible) {
+    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
+    els.sessionSearchToggle?.setAttribute('aria-label', label);
+    els.sessionSearchInput?.setAttribute('aria-label', label);
+    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
+  }
   els.sessionSearchHost?.classList.toggle('hidden', !visible);
   els.sessionSearchHost?.classList.toggle('is-open', open);
   if (els.sessionSearchHost) {
@@ -3433,7 +3442,9 @@ function sessionSearchEmptyNode(query) {
   empty.className = 'session-search-empty';
   const text = document.createElement('p');
   text.className = 'session-search-empty-text';
-  text.textContent = t('sessions.searchNoResults', { query });
+  text.textContent = state.breakdown === 'model'
+    ? t('models.noMatches')
+    : t('sessions.searchNoResults', { query });
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'session-search-empty-clear';
@@ -3583,7 +3594,11 @@ function renderPeriodLoadingRows(reason) {
 }
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
-  const searchQuery = state.breakdown === 'session' ? sessionSearchQuery() : '';
+  const searchQuery = state.breakdown === 'session' || state.breakdown === 'model' ? sessionSearchQuery() : '';
+  if (state.breakdown === 'model' && searchQuery) {
+    const query = searchQuery.toLowerCase();
+    rows = rows.filter(row => row.name.toLowerCase().includes(query));
+  }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
       ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
@@ -8496,6 +8511,7 @@ function renderHomeSessionModule(rows) {
     }
     stateMark.innerHTML = window.TokenMonitorSessionLive.sessionStateMarkup({
       spin: 'home-session-spin',
+      arc: 'home-session-spin-arc',
       check: 'home-session-check',
       idle: 'home-session-idle',
       waiting: 'home-session-waiting'
@@ -9859,10 +9875,9 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  if (next !== 'session') {
-    state.sessionSearchOpen = false;
-    state.sessionSearchQuery = '';
-  }
+  state.sessionSearchOpen = false;
+  state.sessionSearchQuery = '';
+  sessionSearchComposing = false;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -9962,7 +9977,7 @@ function applyAppearanceSettings(settings) {
     platform: state.appInfo?.platform,
     userAgent: navigator.userAgent
   });
-  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 32, 0, 100)) / 100;
+  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 0, 0, 100)) / 100;
   const systemGlassDisabled = settings?.systemGlass === false;
   const isWindows = navigator.userAgent.toLowerCase().includes('windows');
   const isMac = navigator.userAgent.includes('Macintosh');
@@ -10020,7 +10035,22 @@ function applyAppearanceSettings(settings) {
   applyFontSettings(settings);
   // Only full settings objects carry themeColors; glass/zoom preview patches
   // omit it, so we must not wipe theme overrides mid-slider-drag.
-  if (settings && 'themeColors' in settings) applyThemeColors(settings.themeColors);
+  if (settings && 'themeColors' in settings) {
+    const key = themePresetsApi.themePaletteKey(settings, nativeMaterialState.colorScheme);
+    const changed = key !== activeThemeKey;
+    if (changed) {
+      appearanceColorPicker.close();
+      // A picker write may still be queued for the previous palette.
+      els.themeColorGrid?.replaceChildren();
+      activeThemeKey = key;
+    }
+    applyThemeColors(themePresetsApi.themePalette(settings, key));
+    if (changed) {
+      invalidateThemeCodeFeedback();
+      buildAppearanceColorControls(true);
+      renderSettingsSummaries();
+    }
+  }
   els.liveDot.style.display = (settings?.showLiveDot !== false) ? '' : 'none';
   renderLiveTokenRate();
   els.shell.classList.toggle('desktop-mode', settings?.windowBehavior === 'desktop');
@@ -10135,13 +10165,14 @@ async function changeBackgroundImage(clear = false) {
 const themePresetsApi = window.TokenMonitorThemePresets;
 let themeCodeFeedbackGeneration = 0;
 let appliedThemeOverrides = {};
+let activeThemeKey = 'themeColors';
 // Snapshot of the canonical brand colours, taken before any override is
 // applied. clientColors is mutated in place (other modules hold the same
 // reference), so this is the source of truth for "reset to brand".
 const BRAND_VENDOR_COLORS = vendorPresentationApi.vendorColors();
 
 function appearanceSummary() {
-  const theme = themePresetsApi.normalizeOverrides(state.settings?.themeColors, themePresetsApi.INTERFACE_COLOR_KEYS);
+  const theme = themePresetsApi.themePalette(state.settings, activeThemeKey);
   const vendor = themePresetsApi.normalizeOverrides(state.settings?.vendorColors, Object.keys(BRAND_VENDOR_COLORS));
   const presetId = matchingThemePresetId(theme);
   const presetLabel = presetId ? t(`settings.appearance.preset.${presetId}`) : t('settings.appearance.custom');
@@ -10152,8 +10183,7 @@ function appearanceSummary() {
   return presetLabel;
 }
 
-// Returns the preset id whose colours exactly match the resolved palette, or
-// null when the palette is a custom mix.
+// Recognize shipped palettes.
 function matchingThemePresetId(overrides) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
@@ -10182,12 +10212,12 @@ function resolvedThemeColor(key) {
   return appliedThemeOverrides[key] || themePresetsApi.DEFAULT_THEME[key];
 }
 
-function buildAppearanceColorControls() {
+function buildAppearanceColorControls(paletteChanged = false) {
   renderThemePresetChips();
   renderThemeColorGrid();
   renderVendorColorList();
-  if (els.themeCodeInput && document.activeElement !== els.themeCodeInput) {
-    const code = themePresetsApi.encodeThemeCode(state.settings?.themeColors);
+  if (els.themeCodeInput && (paletteChanged || document.activeElement !== els.themeCodeInput)) {
+    const code = themePresetsApi.encodeThemeCode(themePresetsApi.themePalette(state.settings, activeThemeKey));
     if (els.themeCodeInput.value !== code) {
       els.themeCodeInput.value = code;
       invalidateThemeCodeFeedback();
@@ -10197,22 +10227,28 @@ function buildAppearanceColorControls() {
 
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
-  const activeId = matchingThemePresetId(state.settings?.themeColors);
+  const automatic = state.settings?.macGlassFollowSystem !== false;
+  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
+  // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
+  const focused = document.activeElement;
+  const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
   els.themePresetChips.innerHTML = '';
-  for (const preset of themePresetsApi.THEME_PRESETS) {
+  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'theme-preset-chip';
-    chip.classList.toggle('active', !state.settings?.pluginAuthorSkin && preset.id === activeId);
+    chip.classList.toggle('active', preset.id === activeId);
+    chip.setAttribute('aria-pressed', String(preset.id === activeId));
     chip.dataset.presetId = preset.id;
     const dot = document.createElement('span');
-    dot.className = 'theme-preset-dot';
-    dot.style.background = preset.colors.accent;
+    dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
+    if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
-    label.textContent = t(`settings.appearance.preset.${preset.id}`);
+    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
     chip.addEventListener('click', () => queueAppearanceColorChange(() => selectThemePreset(preset.id)));
     els.themePresetChips.appendChild(chip);
+    if (preset.id === focusedId) chip.focus();
   }
   // Skins from active plugins sit beside the built-in presets; applying one
   // writes ordinary theme colours, so it survives the plugin being removed.
@@ -10224,7 +10260,10 @@ function renderThemePresetChips() {
       chip.type = 'button';
       chip.className = 'theme-preset-chip theme-preset-chip-plugin';
       chip.dataset.pluginSkin = JSON.stringify(skin);
-      chip.classList.toggle('active', state.settings?.pluginAuthorSkin?.ref === skin.ref);
+      // A skin without interface colours leaves Follow system on; both stay selected.
+      const active = state.settings?.pluginAuthorSkin?.ref === skin.ref && (!automatic || !Object.keys(skin.colors || {}).length);
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
       chip.setAttribute('aria-description', t('settings.plugins.skinFrom', { name: plugin.name }));
       const dot = document.createElement('span');
       dot.className = 'theme-preset-dot';
@@ -10279,13 +10318,34 @@ function renderAppearanceColorRows(container, keys, { rowClass, nameClass, reset
   }
 }
 
+// Colours a reset restores: the scheme's preset when following the system,
+// otherwise the built-in theme the manual palette started from.
+function themeBaseColors(slot) {
+  const id = slot === 'themeColors' ? themePresetsApi.normalizeThemeBase(state.settings?.themeBase) : slot === 'macGlassDarkColors' ? 'dark' : 'light';
+  return themePresetsApi.THEME_PRESETS.find(preset => preset.id === id).colors;
+}
+
+// Stored manual palettes keep only the keys that differ from Classic, so the
+// palette tracks default changes for untouched colours.
+function storedThemeColors(colors) {
+  const next = {};
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
+    if (colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = colors[key];
+  }
+  return next;
+}
+
 function renderThemeColorGrid() {
-  const overrides = currentThemeOverrides();
+  const slot = activeThemeKey;
+  const saved = themePresetsApi.mergeThemeColors(themePresetsApi.themePalette(state.settings, slot));
+  const base = themeBaseColors(slot);
   renderAppearanceColorRows(els.themeColorGrid, ['bg', 'text', 'muted', 'accent', 'chart'], {
     rowClass: 'color-picker-row', nameClass: 'color-picker-name', resetLabel: 'settings.appearance.resetColor',
-    nameFor: key => t(`settings.appearance.color.${key}`), colorFor: resolvedThemeColor,
-    hasOverride: key => Object.hasOwn(overrides, key),
-    preview: previewThemeColor, save: saveThemeColor, reset: resetThemeColor
+    nameFor: key => t(`settings.appearance.color.${key}`), colorFor: key => saved[key],
+    hasOverride: key => saved[key] !== base[key],
+    preview: (key, value) => previewThemeColor(slot, key, value),
+    save: (key, value) => saveThemeColor(slot, key, value),
+    reset: key => resetThemeColor(slot, key)
   });
 }
 
@@ -10305,52 +10365,56 @@ function queueAppearanceColorChange(write) {
   return appearanceColorPicker.enqueue(write);
 }
 
-function currentThemeOverrides() {
-  return themePresetsApi.normalizeOverrides(state.settings?.themeColors, themePresetsApi.INTERFACE_COLOR_KEYS);
+function currentThemeOverrides(slot) {
+  return themePresetsApi.normalizeOverrides(state.settings?.[slot], themePresetsApi.INTERFACE_COLOR_KEYS);
 }
 
 function currentVendorOverrides() {
   return themePresetsApi.normalizeOverrides(state.settings?.vendorColors, Object.keys(BRAND_VENDOR_COLORS));
 }
 
-function previewThemeColor(key, value) {
+function previewThemeColor(slot, key, value) {
   if (!themePresetsApi.isValidHex(value)) return;
-  const next = { ...currentThemeOverrides(), [key]: themePresetsApi.normalizeHex(value) };
-  appearancePreview = { ...appearancePreview, themeColors: next };
-  applyThemeColors(next);
+  const next = { ...currentThemeOverrides(slot), [key]: themePresetsApi.normalizeHex(value) };
+  appearancePreview = { ...appearancePreview, [slot]: next };
+  applyThemeColors(themePresetsApi.themePalette({ ...state.settings, [slot]: next }, slot));
   window.tokenMonitor.previewAppearance?.(appearancePreview).catch?.(() => {});
 }
 
-async function saveThemeColor(key, value) {
+async function saveThemeColor(slot, key, value) {
   if (!themePresetsApi.isValidHex(value)) return;
-  const next = { ...currentThemeOverrides(), [key]: themePresetsApi.normalizeHex(value) };
-  await commitThemeColors(next);
+  const next = { ...currentThemeOverrides(slot), [key]: themePresetsApi.normalizeHex(value) };
+  await commitThemeColors(next, false, slot);
 }
 
-async function resetThemeColor(key) {
-  const next = { ...currentThemeOverrides() };
-  delete next[key];
-  await commitThemeColors(next);
+async function resetThemeColor(slot, key) {
+  const { [key]: _reset, ...rest } = currentThemeOverrides(slot);
+  const next = slot === 'themeColors'
+    ? storedThemeColors({ ...themePresetsApi.mergeThemeColors(rest), [key]: themeBaseColors(slot)[key] })
+    : rest;
+  await commitThemeColors(next, false, slot);
 }
 
 async function selectThemePreset(presetId) {
+  if (presetId === 'system') {
+    await saveSettings({ macGlassFollowSystem: true });
+    return;
+  }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
-  // Store only the keys that differ from the built-in default, so the palette
-  // tracks default changes for untouched colours.
-  const next = {};
-  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
-    if (preset.colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = preset.colors[key];
-  }
-  await commitThemeColors(next, true);
+  await saveSettings({ macGlassFollowSystem: false, themeBase: preset.id, themeColors: storedThemeColors(preset.colors), pluginSkinRef: null });
 }
 
-async function commitThemeColors(overrides, resetPluginStyle = false) {
-  state.settings.themeColors = overrides;
-  applyThemeColors(overrides);
+async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
+  state.settings[slot] = overrides;
+  // A manual palette equal to a built-in theme becomes that theme, so the
+  // highlighted chip and the reset target never disagree.
+  const presetId = slot === 'themeColors' ? matchingThemePresetId(overrides) : null;
+  if (presetId) state.settings.themeBase = presetId;
+  applyThemeColors(themePresetsApi.themePalette(state.settings, activeThemeKey));
   buildAppearanceColorControls();
   renderSettingsSummaries();
-  await saveSettings({ themeColors: overrides, ...(resetPluginStyle ? { pluginSkinRef: null } : {}) });
+  await saveSettings({ [slot]: overrides, ...(presetId ? { themeBase: presetId } : {}), ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
 }
 
 function showThemeCodeStatus(key, type = '') {
@@ -10387,7 +10451,8 @@ async function applyThemeCodeFromInput() {
     return;
   }
   els.themeCodeInput.value = parsed.code;
-  await queueAppearanceColorChange(() => commitThemeColors(parsed.colors));
+  const slot = activeThemeKey;
+  await queueAppearanceColorChange(() => commitThemeColors(parsed.colors, false, slot));
   if (themeCodeFeedbackIsCurrent(generation, parsed.code)) {
     showThemeCodeStatus('settings.appearance.themeCodeApplied', 'success');
   }
@@ -10412,7 +10477,7 @@ async function pasteAndApplyThemeCode() {
 
 async function copyCurrentThemeCode() {
   const generation = invalidateThemeCodeFeedback();
-  const code = themePresetsApi.encodeThemeCode(state.settings?.themeColors);
+  const code = themePresetsApi.encodeThemeCode(themePresetsApi.themePalette(state.settings, activeThemeKey));
   els.themeCodeInput.value = code;
   const copied = await copyToClipboard(code);
   if (!themeCodeFeedbackIsCurrent(generation, code)) return;
@@ -12137,10 +12202,6 @@ function syncSettingsForm() {
     // while hidden so the first tray/reopen frame cannot paint old fonts/title.
     applyAppearanceSettings(Object.assign({}, state.settings, ...pendingSettingsPatches, appearancePreview));
     applyVendorColorOverrides(state.settings.vendorColors);
-    appliedThemeOverrides = themePresetsApi.normalizeOverrides(
-      state.settings.themeColors,
-      themePresetsApi.INTERFACE_COLOR_KEYS
-    );
     settingsDomSyncPending = true;
     return;
   }
@@ -12266,11 +12327,11 @@ function syncSettingsForm() {
       ? 'settings.startup.launchAtSignIn'
       : 'settings.startup.available');
   }
-  els.glassInput.value = String(state.settings.glassOpacity ?? 68);
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
   for (const [key, mode] of nativeGlassTintSettings) {
     if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
   }
-  els.blurInput.value = String(state.settings.glassBlur ?? 32);
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
   if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
   els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
   syncSliderRows();
@@ -17105,7 +17166,10 @@ els.zoomInput.addEventListener('input', applyAppearanceFromControls);
 els.chooseBackgroundImageButton?.addEventListener('click', () => { void changeBackgroundImage(); });
 els.clearBackgroundImageButton?.addEventListener('click', () => { void changeBackgroundImage(true); });
 void loadBackgroundImage();
-els.resetThemeColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitThemeColors({}, true)));
+els.resetThemeColorsButton?.addEventListener('click', () => {
+  const slot = activeThemeKey;
+  return queueAppearanceColorChange(() => commitThemeColors(slot === 'themeColors' ? storedThemeColors(themeBaseColors(slot)) : {}, true, slot));
+});
 els.resetVendorColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitVendorColors({})));
 els.textSizeInput?.addEventListener('change', async () => {
   await saveSettings({ textSize: fontSettingsApi.normalizeTextSize(els.textSizeInput.value) });
@@ -17186,14 +17250,14 @@ els.sessionSearchInput?.addEventListener('compositionstart', () => {
 });
 els.sessionSearchInput?.addEventListener('compositionend', () => {
   sessionSearchComposing = false;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (sessionSearchComposing || event.isComposing) return;
+  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
   updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('search', () => {
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchClear?.addEventListener('click', () => {
   updateSessionSearchQuery('');

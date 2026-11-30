@@ -510,14 +510,15 @@ function applyTranslations() {
 
 function applyAppearance(settings) {
   glassRenderingApi?.applyNativeMaterialClasses?.(nativeMaterialState);
-  const opacity = Math.min(100, Math.max(0, settings?.glassOpacity ?? 68)) / 100;
-  const depth = (glassRenderingApi?.usesNativeMaterial?.(nativeMaterialState) ? 32 : Math.min(100, Math.max(0, settings?.glassBlur ?? 32))) / 100;
+  const opacity = Math.min(100, Math.max(0, settings?.glassOpacity ?? 35)) / 100;
+  const depth = (glassRenderingApi?.usesNativeMaterial?.(nativeMaterialState) ? 32 : Math.min(100, Math.max(0, settings?.glassBlur ?? 0))) / 100;
   const root = document.documentElement.style;
   root.setProperty('--glass-alpha', opacity.toFixed(2));
   root.setProperty('--line-alpha', (0.1 + depth * 0.09).toFixed(3));
   applyReduceMotionPreference(settings?.reduceMotion);
   applyFontSettings(settings);
-  applyThemeColors(settings?.themeColors);
+  const paletteKey = themePresetsApi.themePaletteKey(settings, nativeMaterialState.colorScheme);
+  applyThemeColors(themePresetsApi.themePalette(settings, paletteKey));
   applyVendorColorOverrides(settings?.vendorColors);
   els.body.classList.toggle('flat', settings?.dashboardBackdrop === 'solid');
   els.body.classList.toggle('desktop-mode', settings?.dashboardWindowBehavior === 'desktop');
@@ -1928,11 +1929,29 @@ function sessionStateIconHtml(activityState) {
   return `<span class="home-session-state" data-state="${escapeHtml(activityState)}">`
     + sessionLiveApi.sessionStateMarkup({
       spin: 'home-session-spin',
+      arc: 'home-session-spin-arc',
       check: 'home-session-check',
       idle: 'home-session-idle',
       waiting: 'home-session-waiting'
     })
     + `</span>`;
+}
+
+// A rebuilt panel inserts fresh state marks, which would show their new state
+// with no transition. Like the context bars after a reorder, the marks that
+// changed start from their previous state, so the ring still closes, folds or
+// unfolds when the change also moved the row.
+function replaySessionStateChanges(container, previousStates) {
+  const changed = [];
+  container.querySelectorAll('.dash-session-row[data-session-key] .home-session-state').forEach((node) => {
+    const before = previousStates.get(node.closest('.dash-session-row').dataset.sessionKey);
+    if (!before || before === node.dataset.state) return;
+    changed.push([node, node.dataset.state]);
+    node.dataset.state = before;
+  });
+  if (!changed.length) return;
+  void container.offsetWidth; // commit the previous state so the change below transitions
+  for (const [node, activityState] of changed) node.dataset.state = activityState;
 }
 
 function sessionRowParts(s, overview) {
@@ -2255,11 +2274,9 @@ function renderWorkPanel(overview) {
       row.className = `dash-session-row state-${s.activityState}`;
       const lead = row.querySelector('.dash-session-lead');
       const stateNode = lead?.querySelector('.home-session-state');
-      if (stateNode && stateNode.dataset.state !== s.activityState) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = sessionStateIconHtml(s.activityState);
-        if (tmp.firstElementChild) stateNode.replaceWith(tmp.firstElementChild);
-      }
+      // Every state shares one markup, so only the attribute changes: keeping the
+      // node lets the ring close, fold or unfold instead of popping to the new state.
+      if (stateNode && stateNode.dataset.state !== s.activityState) stateNode.dataset.state = s.activityState;
       const titleEl = row.querySelector('.dash-session-title-text');
       if (titleEl) titleEl.textContent = s.title;
       const subEl = row.querySelector('.dash-session-sub');
@@ -2295,11 +2312,17 @@ function renderWorkPanel(overview) {
 
   const rowKey = (r) => r.dataset.deviceId || r.dataset.wsKey || r.dataset.sessionKey || '';
   const snapshot = captureListSnapshot(els.workPanel, '.dash-device-row, .dash-project-row, .dash-session-row', rowKey, '.home-session-context-fill');
+  const previousStates = new Map();
+  els.workPanel.querySelectorAll('.dash-session-row[data-session-key] .home-session-state').forEach((node) => {
+    previousStates.set(node.closest('.dash-session-row').dataset.sessionKey, node.dataset.state);
+  });
   lastWorkStructureSig = nextSig;
 
   withPreservedFocus(els.workPanel, '.dash-session-row[data-session-key]', (r) => r.dataset.sessionKey || '', () => {
     els.workPanel.innerHTML = renderSessionRowsHtml(list, overview) + incompleteFooter;
     applySwatchColors(els.workPanel);
+    // Before focus is restored: focusing a row commits its new state first.
+    replaySessionStateChanges(els.workPanel, previousStates);
   });
   animateListSnapshot(els.workPanel, '.dash-session-row', (r) => r.dataset.sessionKey, '.home-session-context-fill', snapshot);
 }

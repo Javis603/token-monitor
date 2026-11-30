@@ -46,6 +46,7 @@ const overflowText = window.TokenMonitorOverflowText.create({
 });
 const SESSION_STATE_GLYPHS = sessionLive.sessionStateMarkup({
   spin: 'edge-dock-session-spin',
+  arc: 'edge-dock-session-spin-arc',
   check: 'edge-dock-session-check',
   idle: 'edge-dock-session-idle',
   waiting: 'edge-dock-session-waiting'
@@ -220,7 +221,7 @@ function applyAppearance(payload) {
   const docEl = document.documentElement;
   const style = docEl.style;
   const opacity = glassRenderingApi.renderedGlassOpacity(appearance, { platform: payload?.platform });
-  const depth = Math.max(0, Math.min(100, Number(appearance.glassBlur ?? 32))) / 100;
+  const depth = Math.max(0, Math.min(100, Number(appearance.glassBlur ?? 0))) / 100;
   style.setProperty('--glass-alpha', opacity.toFixed(2));
   style.setProperty('--line-alpha', (0.1 + depth * 0.09).toFixed(3));
   style.setProperty('--line-strong-alpha', (0.18 + depth * 0.14).toFixed(3));
@@ -443,6 +444,10 @@ function cardTooltipTop() {
   return surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0;
 }
 
+function spendReadingKey(entries) {
+  return JSON.stringify([entries, state.payload?.appearance?.themeColors]);
+}
+
 let detachedSpendReading = null;
 const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
   openIfClipped(anchor, tooltip, entries, keyboard, remeasure) {
@@ -467,7 +472,7 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
       keyboard,
       font: style.fontFamily
     };
-    detachedSpendReading = { anchor, payload, key: JSON.stringify(entries) };
+    detachedSpendReading = { anchor, payload, key: spendReadingKey(entries) };
     bridge.showSpendTooltip(payload);
     return true;
   },
@@ -489,7 +494,7 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
       remeasure();
       return;
     }
-    const key = JSON.stringify(entries);
+    const key = spendReadingKey(entries);
     if (key === detachedSpendReading.key) return;
     detachedSpendReading.key = key;
     bridge.showSpendTooltip({ ...payload, entries, update: true });
@@ -809,31 +814,36 @@ function ringNode(remainingPercent, color, mark) {
   fill.setAttribute('stroke-dashoffset', String(RING_CIRCUMFERENCE * (1 - remaining / 100)));
   if (remainingPercent === null) fill.style.opacity = '0';
   svg.append(track, fill);
-  const waiting = document.createElementNS(SVG_NS, 'svg');
-  waiting.setAttribute('class', 'edge-dock-ring-waiting');
-  waiting.setAttribute('viewBox', '0 0 42 42');
+  // The two activity indicators animate an HTML <span> around their <svg>:
+  // Chromium runs that on the compositor, but the same animation on the <svg>
+  // itself restyles the page on the main thread every frame.
+  const waiting = el('span', 'edge-dock-ring-waiting');
   waiting.setAttribute('aria-hidden', 'true');
+  const waitingSvg = document.createElementNS(SVG_NS, 'svg');
+  waitingSvg.setAttribute('viewBox', '0 0 42 42');
   const waitingCircle = document.createElementNS(SVG_NS, 'circle');
   waitingCircle.setAttribute('cx', '21');
   waitingCircle.setAttribute('cy', '21');
   waitingCircle.setAttribute('r', '14');
-  waiting.append(waitingCircle);
+  waitingSvg.append(waitingCircle);
+  waiting.append(waitingSvg);
   if (appearance().edgeDockRunningIndicatorEnabled === false) {
     ring.append(svg, mark, waiting);
     return ring;
   }
   // A separate inner arc reports work without moving the quota reading. The DOM
   // is retained across pushes; let CSS keep its timeline without retiming it.
-  const spinner = document.createElementNS(SVG_NS, 'svg');
-  spinner.setAttribute('class', 'edge-dock-ring-spinner');
-  spinner.setAttribute('viewBox', '0 0 42 42');
+  const spinner = el('span', 'edge-dock-ring-spinner');
   spinner.setAttribute('aria-hidden', 'true');
+  const spinnerSvg = document.createElementNS(SVG_NS, 'svg');
+  spinnerSvg.setAttribute('viewBox', '0 0 42 42');
   const arc = document.createElementNS(SVG_NS, 'circle');
   arc.setAttribute('cx', '21');
   arc.setAttribute('cy', '21');
   arc.setAttribute('r', '14');
   arc.setAttribute('stroke-dasharray', `${7 * Math.PI} ${21 * Math.PI}`);
-  spinner.append(arc);
+  spinnerSvg.append(arc);
+  spinner.append(spinnerSvg);
   ring.append(svg, spinner, mark, waiting);
   return ring;
 }

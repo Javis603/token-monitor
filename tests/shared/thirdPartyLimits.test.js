@@ -512,7 +512,7 @@ for (const zone of ['UTC', 'Asia/Kathmandu', 'Asia/Kolkata', 'America/New_York',
   });
 }
 
-test('New API enrichment deadline preserves balance and completed periods when a transport ignores abort', async (t) => {
+test('New API enrichment keeps a five-second response and drops hung reads at ten seconds', async (t) => {
   fixtureTimezone(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const signals = [];
@@ -526,11 +526,17 @@ test('New API enrichment deadline preserves balance and completed periods when a
       // Keep one response body pending too: the deadline must cover JSON reads.
       if (signals.length === 1) return { ok: true, json: () => new Promise(() => {}) };
       if (signals.length === 2) return new Promise(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 5000));
       return response(200, { data: [{ quota: 500_000 }] });
     }
   });
   await new Promise(setImmediate);
-  t.mock.timers.tick(3000);
+  t.mock.timers.tick(5000);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(4999);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  t.mock.timers.tick(1);
   const [provider] = await pending;
   assert.equal(provider.status, 'ok');
   assert.equal(provider.balance.amount, 10);
