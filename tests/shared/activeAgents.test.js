@@ -60,6 +60,8 @@ test('the liveRate resource and the Activity card share one active-agent reading
   // Renderer device records have no sessions; the card reads today's aggregate.
   assert.match(app, /state\.stats\?\.periods\?\.today;\n  const entries = today/);
   assert.match(app, /renderActivityAgents\(contributionSummary\)/);
+  // Repainted in place, so the reconciler must treat it as an island.
+  assert.match(app, /contributionSummary\.dataset\.domIsland = 'activity-agents';/);
   // The year total is no longer the visible headline.
   assert.doesNotMatch(app, /contributionSummary\.textContent = contribution\.summary/);
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'index.html'), 'utf8');

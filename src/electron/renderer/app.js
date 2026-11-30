@@ -8753,7 +8753,13 @@ function renderHomeTrendsModule() {
   // calendar table's own accessible label.
   const contributionSummary = document.createElement('p');
   contributionSummary.className = 'gh-contrib-summary gh-contrib-agents';
+  // An island: Home's reconciler keeps the live line's own children, and this
+  // line is repainted in place instead (here and by its status timer). Letting
+  // the reconciler diff it after an in-place repaint duplicated its contents.
+  contributionSummary.dataset.domIsland = 'activity-agents';
   renderActivityAgents(contributionSummary);
+  const liveAgents = els.homePanel?.querySelector('.gh-contrib-agents');
+  if (liveAgents) renderActivityAgents(liveAgents);
   const contributionLegend = document.createElement('div');
   contributionLegend.className = 'gh-contrib-legend';
   contributionLegend.innerHTML = contribution.legendHtml;
