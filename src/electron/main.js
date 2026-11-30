@@ -7061,22 +7061,41 @@ async function writeExportTo(dir, periods, options = {}) {
 
 let manualStatsRefreshInFlight = null;
 
-function refreshManualStats({ fullHistory = false } = {}) {
+let fullUsageScanInFlight = null;
+let fullUsageScanRevision = 0;
+
+function scanFullUsage() {
   const runtime = deviceRuntimeHandle;
-  if (fullHistory && (!runtime || !ownsUsageRuntime())) {
-    return Promise.reject(new Error('Local usage collection is unavailable'));
-  }
+  if (!ownsUsageRuntime()) return Promise.resolve('unavailable');
+  if (fullUsageScanInFlight?.runtime === runtime) return fullUsageScanInFlight.promise;
+  const reconcileHistory = settings?.historyEnabled !== false;
+  const request = { runtime, promise: null };
+  fullUsageScanRevision += 1;
+  request.promise = runManualDeviceRefresh(runtime, {
+    forceHistory: true,
+    forceSelfSync: true,
+    reportHistoryOutcome: true,
+    onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
+  }).then((outcome) => {
+    if (!outcome?.ok) return 'failed';
+    return reconcileHistory && outcome.historyFailed ? 'historyFailed' : 'done';
+  }).finally(() => {
+    if (fullUsageScanInFlight === request) fullUsageScanInFlight = null;
+  });
+  fullUsageScanInFlight = request;
+  return request.promise;
+}
+
+function refreshManualStats() {
+  const runtime = deviceRuntimeHandle;
   const generation = hubModeGeneration;
-  if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation
-    && (!fullHistory || manualStatsRefreshInFlight.fullHistory)) {
+  if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation) {
     return manualStatsRefreshInFlight.promise;
   }
   void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
-  const request = { runtime, generation, fullHistory, promise: null };
-  request.promise = fetchStats(fullHistory
-    ? { force: true, forceHistory: true, forceSelfSync: true, requireUsage: true }
-    : { force: true, todayOnly: true }).then((stats) => {
+  const request = { runtime, generation, promise: null };
+  request.promise = fetchStats({ force: true, todayOnly: true }).then((stats) => {
     // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
@@ -7102,14 +7121,22 @@ async function fetchStats(options = {}) {
     const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
     const forceSelfSync = options?.forceSelfSync === true;
     const todayOnly = options?.todayOnly === true;
-    const collected = await runManualDeviceRefresh(deviceRuntimeHandle, {
+    const runtime = deviceRuntimeHandle;
+    const scanRevision = fullUsageScanRevision;
+    const fullScanInProgress = fullUsageScanInFlight?.runtime === runtime;
+    const manualOptions = {
       refreshUsage: todayOnly || forceHistory || forceSelfSync,
       todayOnly,
       forceHistory,
       forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
-    });
-    if (options.requireUsage && collected === false) throw new Error('Full usage scan failed');
+    };
+    const collected = await runManualDeviceRefresh(runtime, manualOptions);
+    // The collector may have coalesced this Today refresh with the full scan.
+    if (collected === false && todayOnly && (fullScanInProgress || scanRevision !== fullUsageScanRevision)
+      && runtime === deviceRuntimeHandle && ownsUsageRuntime()) {
+      await runManualDeviceRefresh(runtime, manualOptions);
+    }
   }
   if (mode === 'local') {
     if (localStats) return localStats;
@@ -9146,6 +9173,10 @@ app.whenReady().then(() => {
     updateTrayDisplay();
     return true;
   });
+  ipcMain.handle('usage:fullScan', (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return 'unavailable';
+    return scanFullUsage();
+  });
   ipcMain.handle('stats:get', async (event, options) => {
     if (options?.deltaResync === true) {
       if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return null;
@@ -9156,8 +9187,8 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
-    const fetched = await (options?.force === true && (options.feedback === true || options.forceHistory === true)
-      ? refreshManualStats({ fullHistory: options.forceHistory === true })
+    const fetched = await (options?.force === true && options?.feedback === true && options.forceHistory !== true
+      ? refreshManualStats()
       : fetchStats(options));
     // A push from the same source/generation supersedes its pending read. A
     // retried read after a Hub switch must adopt the new source instead.

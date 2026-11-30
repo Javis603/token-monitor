@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('appearance:nativeMaterial', listener);
     return () => ipcRenderer.removeListener('appearance:nativeMaterial', listener);
   },
+  scanFullUsage: () => ipcRenderer.invoke('usage:fullScan'),
   getStats: (options) => ipcRenderer.invoke('stats:get', options),
   deleteDevice: (deviceId) => ipcRenderer.invoke('devices:delete', deviceId),
   getAllTimeSessions: (snapshotId) => ipcRenderer.invoke('stats:allTimeSessions', snapshotId),

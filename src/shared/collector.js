@@ -3391,6 +3391,10 @@ function startCollector(options) {
       ? tickOptions.activityRevision
       : activityRevision;
     const effectiveTickOptions = { ...tickOptions, activityRevision: tickActivityRevision };
+    // Capture the per-pass History result before draining any later ticks.
+    const response = (result) => tickOptions.reportHistoryOutcome && result
+      ? { ok: true, historyFailed: result.historyFailed }
+      : Boolean(result);
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
@@ -3408,7 +3412,7 @@ function startCollector(options) {
       pendingActivityRevision = pendingActivityRevision === null
         ? tickActivityRevision
         : Math.max(pendingActivityRevision, tickActivityRevision);
-      return new Promise((resolve) => pendingWaiters.push(resolve));
+      return new Promise((resolve) => pendingWaiters.push(result => resolve(response(result))));
     }
     tickInFlight = true;
     let inputReplayUsed = false;
@@ -3435,6 +3439,7 @@ function startCollector(options) {
         acknowledgedSourceSync: mergeSelfSyncSelection(effectiveTickOptions.acknowledgedSourceSync,
           sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(effectiveTickOptions.forceSelfSync) : effectiveTickOptions.forceSelfSync))
       });
+      const initialOutcome = initialResult === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false;
       while (tickPending && !stopped) {
         const forceHistory = pendingForceHistory;
         const refreshTodayHistory = pendingRefreshTodayHistory;
@@ -3475,9 +3480,9 @@ function startCollector(options) {
           targetClients,
           ...(activityRevision === null ? {} : { activityRevision })
         });
-        resolveWaiters(waiters, result === true);
+        resolveWaiters(waiters, result === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false);
       }
-      return initialResult === true;
+      return response(initialOutcome);
     } finally {
       tickInFlight = false;
       if (idleWaiters.length > 0) {

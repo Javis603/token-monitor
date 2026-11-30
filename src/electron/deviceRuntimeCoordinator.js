@@ -49,6 +49,7 @@ async function runManualDeviceRefresh(runtime, options = {}) {
       ? { todayOnly: true, refreshTodayHistory: true, refreshWsl: true }
       : {}),
     forceHistory: options.forceHistory === true,
+    ...(options.reportHistoryOutcome ? { reportHistoryOutcome: true } : {}),
     // The separate full-history action can bypass source sync throttling.
     forceSelfSync: options.forceSelfSync === true
   });
