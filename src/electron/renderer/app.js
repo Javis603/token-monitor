@@ -1453,12 +1453,6 @@ function trendShortLabel(label, labelKey) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   return m ? `${Number(m[2])}/${Number(m[3])}` : value;
 }
-function compactMonthLabel(label) {
-  const match = /^(\d{4})-(\d{2})/.exec(String(label || ''));
-  if (!match) return String(label || '');
-  return new Intl.DateTimeFormat(currentLocale(), { month: 'short', timeZone: 'UTC' })
-    .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1)));
-}
 function currentCurrency() { return currencyApi.normalizeCurrency(state.settings?.currency); }
 function formatCost(value, unpricedTokens) {
   return usageAttributionRowsApi.usageCostLabel(value, unpricedTokens,
@@ -7380,7 +7374,7 @@ function homeModuleShell(kind, title, viewId, meta = '') {
     module.tabIndex = 0;
     module.setAttribute('role', 'button');
     module.addEventListener('click', (event) => {
-      if (event.target.closest('.home-activity-scroll')) return;
+      if (event.target.closest('.home-activity-scroll, .gh-contrib')) return;
       renderBreakdownChange(viewId, { fromHome: true });
     });
     module.addEventListener('keydown', (event) => {
@@ -8200,10 +8194,6 @@ function renderHomeDeviceModule() {
   return module;
 }
 
-function dailyWithHeatIntensity(daily) {
-  return window.TokenMonitorUsageCharts.computeHeatmapIntensities(daily);
-}
-
 const homeActivityProgrammaticScrollers = new WeakSet();
 
 function applyHomeActivityScroll(scroller) {
@@ -8370,6 +8360,7 @@ function setupHomeActivityHover(scroller) {
   };
 
   const hide = () => {
+    tooltip.classList.remove('is-contrib');
     tooltip.dataset.visible = 'false';
     tooltip.setAttribute('aria-hidden', 'true');
     tooltip.style.transform = 'translate(-9999px, -9999px)';
@@ -8386,17 +8377,19 @@ function setupHomeActivityHover(scroller) {
   };
 
   const showAtPoint = (clientX, clientY, target) => {
-    if (!svg || scroller.classList.contains('is-dragging')) {
+    if (scroller.classList.contains('is-dragging')) {
       hide();
       return;
     }
-    const rect = svg.getBoundingClientRect();
-    const view = svg.viewBox.baseVal;
-    const x = view.x + (clientX - rect.left) * view.width / Math.max(1, rect.width);
-    const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
-    moveSpotlight(x, y);
+    if (svg?.viewBox?.baseVal) {
+      const rect = svg.getBoundingClientRect();
+      const view = svg.viewBox.baseVal;
+      const x = view.x + (clientX - rect.left) * view.width / Math.max(1, rect.width);
+      const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
+      moveSpotlight(x, y);
+    }
 
-    const targetCell = target instanceof Element ? target.closest('.heat[data-d]') : null;
+    const targetCell = target instanceof Element ? target.closest('.gh-day[data-d], .heat[data-d]') : null;
     const cell = targetCell && canvas.contains(targetCell) ? targetCell : null;
     if (!cell) {
       hide();
@@ -8406,19 +8399,45 @@ function setupHomeActivityHover(scroller) {
       activeCell?.removeAttribute('data-active');
       activeCell = cell;
       activeCell.setAttribute('data-active', 'true');
-      tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(cell.dataset.t || 0));
-      tooltip.querySelector('[data-home-activity-tooltip-label]').textContent = 'tokens';
-      tooltip.querySelector('[data-home-activity-tooltip-date]').textContent = cell.dataset.d || '';
+      const label = tooltip.querySelector('[data-home-activity-tooltip-label]');
+      const date = tooltip.querySelector('[data-home-activity-tooltip-date]');
+      if (cell.dataset.tip) {
+        tooltip.classList.add('is-contrib');
+        tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = cell.dataset.tip;
+        label.textContent = '';
+        date.textContent = '';
+        label.hidden = true;
+        date.hidden = true;
+      } else {
+        tooltip.classList.remove('is-contrib');
+        label.hidden = false;
+        date.hidden = false;
+        tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(cell.dataset.t || 0));
+        tooltip.querySelector('[data-home-activity-tooltip-label]').textContent = 'tokens';
+        tooltip.querySelector('[data-home-activity-tooltip-date]').textContent = cell.dataset.d || '';
+      }
     }
     tooltip.dataset.visible = 'true';
     tooltip.setAttribute('aria-hidden', 'false');
     moveHomeActivityTooltip(tooltip, cell);
   };
 
-  scroller.addEventListener('pointermove', (event) => {
+  // GitHub's tool-tip fades in over 0.1s. Wait that long before showing so a
+  // fast pass across the squares does not flash a tip.
+  let hoverTimer = 0;
+  const scheduleTip = (event) => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => showAtPoint(event.clientX, event.clientY, event.target), 100);
+  };
+  scroller.addEventListener('pointermove', scheduleTip);
+  scroller.addEventListener('pointerleave', () => {
+    clearTimeout(hoverTimer);
+    hide();
+  });
+  scroller.addEventListener('focusin', (event) => {
+    clearTimeout(hoverTimer);
     showAtPoint(event.clientX, event.clientY, event.target);
   });
-  scroller.addEventListener('pointerleave', () => hide());
   scroller.addEventListener('scroll', () => {
     // Restoring the saved/right-edge position emits a delayed scroll event. It is not
     // user intent and must not dismiss the active tooltip.
@@ -8432,7 +8451,7 @@ function setupHomeActivityHover(scroller) {
   state.homeActivityTooltipUpdate = () => {
     if (!activeCell) return;
     if (!activeCell.isConnected) { hide(); return; }
-    tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(activeCell.dataset.t || 0));
+    tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = activeCell.dataset.tip || formatCompact(Number(activeCell.dataset.t || 0));
     moveHomeActivityTooltip(tooltip, activeCell);
   };
 }
@@ -8655,31 +8674,7 @@ function renderHomeTrendsModule() {
     Number(todayPeriod?.costUsd || 0),
     Number(todayPeriod?.unpricedTokens || 0)
   );
-  const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
-  const heatMetric = state.settings?.heatmapMetric || 'cost';
-  const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
-    ...p,
-    intensity: Number(p[intensityField] ?? p.intensity ?? 0)
-  }));
-  const activity = charts.rollingYearHeatmap(intensityPoints, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap
-  });
-  const activeDaysPresentation = homeOverviewApi.homeActiveDaysPresentation({
-    requestedWindow: state.settings?.homeActiveDaysWindow || 'all',
-    summary,
-    cells: activity.cells,
-    rollingComplete: state.homeHistory != null
-      && state.homeHistoryLoadedSignature === homeOverviewApi.homeHistorySignature(state.stats)
-  });
-  const activeDaysWindow = activeDaysPresentation.window;
-  const displayActiveDays = activeDaysPresentation.count;
-  const activeDaysLabel = displayActiveDays == null ? '' : activeDaysWindow === 'year'
-    ? t('home.activeDaysYear', { count: displayActiveDays })
-    : t('home.activeDays', { count: displayActiveDays });
-  const { module, body } = homeModuleShell('trends', t('home.activity'), 'trends', activeDaysLabel);
+  const { module, body } = homeModuleShell('trends', t('home.activity'), 'trends');
   const activityScroll = document.createElement('div');
   activityScroll.className = 'home-activity-scroll';
   activityScroll.tabIndex = 0;
@@ -8687,14 +8682,18 @@ function renderHomeTrendsModule() {
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
   const activityCanvas = document.createElement('div');
   activityCanvas.className = 'home-activity-canvas';
-  activityCanvas.innerHTML = charts.heatmapSvg(activity, {
-    monthLabel: (month) => compactMonthLabel(month.label),
-    radius: activityLayout.radius,
-    glowFilterId: 'homeActivityHeatGlow',
-    spotlightId: 'homeActivitySpotlight',
-    spotlightRadius: 82
-  });
+  const contribution = window.TokenMonitorContributionGraph.contributionGraph(points, { endDate: today });
+  activityCanvas.innerHTML = contribution.tableHtml;
   activityScroll.append(activityCanvas);
+  const contributionBlock = document.createElement('div');
+  contributionBlock.className = 'gh-contrib';
+  const contributionSummary = document.createElement('p');
+  contributionSummary.className = 'gh-contrib-summary';
+  contributionSummary.textContent = contribution.summary;
+  const contributionLegend = document.createElement('div');
+  contributionLegend.className = 'gh-contrib-legend';
+  contributionLegend.innerHTML = contribution.legendHtml;
+  contributionBlock.append(contributionSummary, activityScroll, contributionLegend);
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({
@@ -8730,7 +8729,7 @@ function renderHomeTrendsModule() {
     label.textContent = trendShortLabel(date, 'date');
     dates.append(label);
   }
-  body.append(activityScroll, trendHead, plot, dates);
+  body.append(contributionBlock, trendHead, plot, dates);
   return module;
 }
 

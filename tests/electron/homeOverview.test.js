@@ -145,15 +145,15 @@ test('Home module selection is independent from main view preferences', () => {
   assert.match(rendererSource, /function renderHomeDeviceModule/);
 });
 
-test('Home activity uses a custom spotlight hover instead of native SVG titles', () => {
+test('Home activity uses a custom contribution tooltip instead of native SVG titles', () => {
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const match = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
   assert.ok(match, 'renderHomeTrendsModule exists');
   assert.match(rendererSource, /setupHomeActivityHover\(scroller\)/);
-  assert.match(match[1], /spotlightId:\s*'homeActivitySpotlight'/);
+  assert.match(match[1], /TokenMonitorContributionGraph\.contributionGraph\(/);
+  assert.match(rendererSource, /cell\.dataset\.tip/);
   assert.doesNotMatch(match[1], /titleOf:/);
-  assert.match(match[1], /tokenIntensity/);
-  assert.match(rendererSource, /computeHeatmapIntensities\(daily\)/);
+  assert.doesNotMatch(match[1], /<title>/);
 });
 
 test('leaving Home dismisses the body-owned heatmap tooltip', () => {
@@ -165,7 +165,7 @@ test('leaving Home dismisses the body-owned heatmap tooltip', () => {
 
 test('Home device rows keep only the local badge and mute stale devices without status text', () => {
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const match = rendererSource.match(/function renderHomeDeviceModule\(\) \{([\s\S]*?)\n\}\n\nfunction dailyWithHeatIntensity/);
+  const match = rendererSource.match(/function renderHomeDeviceModule\(\) \{([\s\S]*?)\n\}\n\nconst homeActivityProgrammaticScrollers/);
   assert.ok(match, 'renderHomeDeviceModule exists');
   assert.match(match[1], /home-device-badge/);
   assert.match(match[1], /badge\.textContent = 'you'/);
@@ -853,7 +853,7 @@ test('renderHomeTrendsModule preserves long-range Activity and peak', () => {
   const match = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
   assert.ok(match, 'renderHomeTrendsModule exists');
   assert.match(match[1], /patchDailyToday\(/);
-  assert.match(match[1], /rollingYearHeatmap\(/);
+  assert.match(match[1], /TokenMonitorContributionGraph\.contributionGraph\(/);
   assert.match(match[1], /clampDaily\(points, 45\)/);
   assert.match(match[1], /longRangePeakDayTokens\(/);
   assert.doesNotMatch(match[1], /activityStatsForPeriod\(/);
@@ -1262,18 +1262,18 @@ test('Home renders lifetime-only activity and never labels the preview as a full
   vm.createContext(context);
   vm.runInContext(renderHeader, context);
   const render = () => vm.runInContext('renderHomeTrendsModule()', context).label;
-  assert.equal(render(), 'home.activeDays:42');
+  assert.equal(render(), '', 'the active-day total lives on the graph, not the module header');
   state.stats.historyPreview = {
     daily: [{ date: charts.localDayKey(), tokens: 10 }],
     summary: { activeDays: 42, activeDaysComplete: false }
   };
-  assert.equal(render(), '', 'preview alone cannot prove the annual count');
+  assert.equal(render(), '');
   state.homeHistory = { daily: state.stats.historyPreview.daily };
   state.homeHistoryLoadedSignature = 'old';
-  assert.equal(render(), '', 'an older full-history response is not current evidence');
+  assert.equal(render(), '');
   state.homeHistoryLoadedSignature = 'current';
   state.stats.periods = { today: { totalTokens: 10 } };
-  assert.equal(render(), 'home.activeDaysYear:1');
+  assert.equal(render(), '');
 });
 
 test('Home limit account keys follow account identity across provider reorder', () => {
