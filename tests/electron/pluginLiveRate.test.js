@@ -91,6 +91,59 @@ test('shared-source rate sums independently active devices and clears on source 
   resource.dispose();
 });
 
+// Sessions on the clock() timeline: `ago` ms before the clock's start.
+const at = ago => new Date(100000 - ago).toISOString();
+const withSessions = (p, sessions) => ({ ...p, sessions });
+
+test('active agents count overlapping running sessions with their client and model', () => {
+  const time = clock();
+  const resource = createLiveRateResource({ ...time, onChange() {} });
+  const sessions = {
+    'claude:a': { client: 'claude', sessionId: 'a', lastUsedAt: at(5000), latestModel: 'claude-opus-5-5' },
+    'claude:b': { client: 'claude', sessionId: 'b', lastUsedAt: at(20000), models: { 'claude-fable-5-2': 9, 'claude-opus-5-5': 3 } },
+    'codex:c': { client: 'codex', sessionId: 'c', lastUsedAt: at(1000), turnEnded: false, models: { 'gpt-6': 4 } },
+    'codex:ended': { client: 'codex', sessionId: 'ended', lastUsedAt: at(1000), turnEnded: true },
+    'codex:waiting': { client: 'codex', sessionId: 'waiting', lastUsedAt: at(1000), waitingForInput: true },
+    'cursor:old': { client: 'cursor', sessionId: 'old', lastUsedAt: at(11 * 60 * 1000) },
+    'cursor:archived': { client: 'cursor', sessionId: 'archived', lastUsedAt: at(1000), archived: true },
+    'cursor:sand-subagent-1': { client: 'cursor', sessionId: 'sand-subagent-1', lastUsedAt: at(1000), turnEnded: false, models: { 'grok-bot-4': 7 } },
+    'cursor:sand-subagent-2': { client: 'cursor', sessionId: 'sand-subagent-2', lastUsedAt: at(1000), models: { 'grok-bot-4': 7 } }
+  };
+  resource.publish(stats(withSessions(period(), sessions)), {});
+  resource.setScopes(new Set([null]));
+  const reading = resource.read(null);
+  assert.equal(reading.activeAgents, 4, 'running sessions only: not ended, waiting, quiet, archived or a finished bot run');
+  assert.deepEqual(reading.agents, [
+    { client: 'claude', model: 'claude-fable-5-2', grokBot: false },
+    { client: 'claude', model: 'claude-opus-5-5', grokBot: false },
+    { client: 'codex', model: 'gpt-6', grokBot: false },
+    { client: 'cursor', model: 'grok-bot-4', grokBot: true }
+  ]);
+  assert.equal(reading.state, 'unavailable', 'agents are reported even before the first rate sample');
+
+  // The oldest running session leaves the running window without another publication.
+  time.advance(10 * 60 * 1000 - 20000 + 2);
+  assert.equal(resource.read(null).activeAgents, 3);
+  resource.dispose();
+});
+
+test('active agents add up across shared-mode devices like their rates do', () => {
+  const time = clock();
+  const resource = createLiveRateResource({ ...time, onChange() {} });
+  const context = { sourceId: 'a', liveRateContext: { hubMode: 'client' } };
+  const running = (client, id) => ({ [`${client}:${id}`]: { client, sessionId: id, lastUsedAt: at(1000), latestModel: `${client}-model` } });
+  resource.publish({ devices: [
+    { deviceId: 'mac', hostname: 'mac', periods: { today: withSessions(period(), { ...running('claude', 's1'), ...running('codex', 's2') }) } },
+    { deviceId: 'vm', hostname: 'vm', periods: { today: withSessions(period(), running('claude', 's1')) } },
+    { deviceId: 'gone', hostname: 'gone', stale: true, periods: { today: withSessions(period(), running('cursor', 's3')) } }
+  ] }, context);
+  resource.setScopes(new Set([null]));
+  const reading = resource.read(null);
+  assert.equal(reading.activeAgents, 3, 'the same session id on two devices is two agents; stale devices are skipped');
+  assert.deepEqual(reading.agents.map(agent => agent.client), ['claude', 'claude', 'codex']);
+  resource.dispose();
+});
+
 test('the rate reader only retains subscribed scopes and releases their timer', () => {
   const time = clock();
   const resource = createLiveRateResource({ ...time, onChange() {} });
