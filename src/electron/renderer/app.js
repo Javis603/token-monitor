@@ -814,11 +814,7 @@ const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
     renderCodexAccounts();
     renderSettingsSummaries();
   },
-  onSwitchFailure: (message) => {
-    state.codexAccountError = message;
-  },
-  onSwitchSuccess: (result, _accountId) => {
-    state.codexAccountError = '';
+  onSwitchSuccess: (result) => {
     state.settings.codexManagedAccounts = result.accounts || state.settings.codexManagedAccounts || [];
     applyCodexOptimisticActiveAccount(result.activeAccount);
   },
@@ -3383,14 +3379,22 @@ function setSessionSearchStatus(query, count) {
 }
 
 function syncSessionSearchChrome() {
-  const visible = state.breakdown === 'session' && !state.openSession;
+  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
+  const modelsVisible = state.breakdown === 'model';
+  const visible = sessionsVisible || modelsVisible;
   const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !visible);
+  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
   const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
   if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
   els.sessionSearchToggle?.classList.toggle('hidden', !visible);
   els.sessionSearchToggle?.classList.toggle('is-active', open);
   els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
+  if (visible) {
+    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
+    els.sessionSearchToggle?.setAttribute('aria-label', label);
+    els.sessionSearchInput?.setAttribute('aria-label', label);
+    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
+  }
   els.sessionSearchHost?.classList.toggle('hidden', !visible);
   els.sessionSearchHost?.classList.toggle('is-open', open);
   if (els.sessionSearchHost) {
@@ -3439,7 +3443,9 @@ function sessionSearchEmptyNode(query) {
   empty.className = 'session-search-empty';
   const text = document.createElement('p');
   text.className = 'session-search-empty-text';
-  text.textContent = t('sessions.searchNoResults', { query });
+  text.textContent = state.breakdown === 'model'
+    ? t('models.noMatches')
+    : t('sessions.searchNoResults', { query });
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'session-search-empty-clear';
@@ -3589,7 +3595,11 @@ function renderPeriodLoadingRows(reason) {
 }
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
-  const searchQuery = state.breakdown === 'session' ? sessionSearchQuery() : '';
+  const searchQuery = state.breakdown === 'session' || state.breakdown === 'model' ? sessionSearchQuery() : '';
+  if (state.breakdown === 'model' && searchQuery) {
+    const query = searchQuery.toLowerCase();
+    rows = rows.filter(row => row.name.toLowerCase().includes(query));
+  }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
       ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
@@ -8502,6 +8512,7 @@ function renderHomeSessionModule(rows) {
     }
     stateMark.innerHTML = window.TokenMonitorSessionLive.sessionStateMarkup({
       spin: 'home-session-spin',
+      arc: 'home-session-spin-arc',
       check: 'home-session-check',
       idle: 'home-session-idle',
       waiting: 'home-session-waiting'
@@ -9865,10 +9876,9 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  if (next !== 'session') {
-    state.sessionSearchOpen = false;
-    state.sessionSearchQuery = '';
-  }
+  state.sessionSearchOpen = false;
+  state.sessionSearchQuery = '';
+  sessionSearchComposing = false;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -15374,6 +15384,7 @@ function setupLimitAccountPanels() {
         document, t, ipc: window.tokenMonitor.limits.accountSlots, forms: limitAccountPanelsApi,
         maskEmail: email => state.settings?.maskLimitAccountEmails === true ? accountIdentityApi.maskEmailAddress(email) : email,
         preserveScroll: preserveSettingsPanelScroll, openExternal: url => window.tokenMonitor.openExternal(url),
+        copyToClipboard: text => copyToClipboard(text),
         onChanged: slots => { accountSlotLists[form.id] = slots; render(); renderExternalProviderStatus(form.id); void refreshStats(); }
       });
       accountSlotPanels.set(form.id, slotsPanel);
@@ -17223,14 +17234,14 @@ els.sessionSearchInput?.addEventListener('compositionstart', () => {
 });
 els.sessionSearchInput?.addEventListener('compositionend', () => {
   sessionSearchComposing = false;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (sessionSearchComposing || event.isComposing) return;
+  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
   updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('search', () => {
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchClear?.addEventListener('click', () => {
   updateSessionSearchQuery('');
@@ -20209,7 +20220,7 @@ displaySettings = window.TokenMonitorDisplaySettings.create({
 let legacyAccountOwners;
 function createLegacyAccountOwners() {
  const owners = {};
- owners.codex = window.TokenMonitorCodexAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'codex').label, initial: {codexSignInBusy: state.codexSignInBusy, codexLoginStatus: state.codexLoginStatus, codexWorkspaceChoices: state.codexWorkspaceChoices, codexWorkspaceId: state.codexWorkspaceId, codexLoginUrl: state.codexLoginUrl, codexLoginOutput: state.codexLoginOutput, codexAccountError: state.codexAccountError, codexSignInFlowId: state.codexSignInFlowId, codexAccountExpanded: state.codexAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('codex'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), accountShellApi, t: (...args) => t(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, accountIdentityApi, refreshStats: (...args) => refreshStats(...args), copyToClipboard: (...args) => copyToClipboard(...args) });
+ owners.codex = window.TokenMonitorCodexAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'codex').label, initial: {codexSignInBusy: state.codexSignInBusy, codexLoginStatus: state.codexLoginStatus, codexWorkspaceChoices: state.codexWorkspaceChoices, codexWorkspaceId: state.codexWorkspaceId, codexLoginUrl: state.codexLoginUrl, codexLoginOutput: state.codexLoginOutput, codexAccountError: state.codexAccountError, codexSignInFlowId: state.codexSignInFlowId, codexAccountExpanded: state.codexAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('codex'), accountControl: codexAccountControl, getActiveAccount: () => state.codexActiveAccount, setDetailTooltip: (...args) => limitWindowsView.setDetailTooltip(...args), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), accountShellApi, t: (...args) => t(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, accountIdentityApi, refreshStats: (...args) => refreshStats(...args), copyToClipboard: (...args) => copyToClipboard(...args) });
  Object.defineProperty(state, 'codexSignInBusy', { configurable: true, get: () => owners.codex.state.codexSignInBusy, set: value => { owners.codex.state.codexSignInBusy = value; } });
  Object.defineProperty(state, 'codexLoginStatus', { configurable: true, get: () => owners.codex.state.codexLoginStatus, set: value => { owners.codex.state.codexLoginStatus = value; } });
  Object.defineProperty(state, 'codexWorkspaceChoices', { configurable: true, get: () => owners.codex.state.codexWorkspaceChoices, set: value => { owners.codex.state.codexWorkspaceChoices = value; } });

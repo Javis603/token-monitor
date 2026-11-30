@@ -36,6 +36,7 @@ const {
   scaledEdgeDockMetrics
 } = require('./geometry');
 const { shapeRectsFromPolygons } = require('./mask');
+const { createSpendTooltip } = require('./spendTooltip');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
@@ -110,6 +111,7 @@ function createEdgeDockController(deps) {
   } = deps;
 
   const windows = { peek: null, rail: null, bubble: null };
+  const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, logger });
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
   // Before macOS 26 (Darwin 25), park hidden rails and cards off every display
@@ -700,6 +702,7 @@ function createEdgeDockController(deps) {
       backdrops.delete(win);
       if (windows[surface] === win) disposeGlass(surface, { windowClosed: true });
       if (windows[surface] === win) {
+        if (surface === 'bubble') spendTooltip.close();
         windows[surface] = null;
         ready[surface] = false;
         if (Object.hasOwn(parked, surface)) parked[surface] = false;
@@ -757,6 +760,7 @@ function createEdgeDockController(deps) {
   }
 
   function destroyWindows() {
+    spendTooltip.close();
     cancelBubbleMotion();
     bubbleFrame = null;
     bubblePointer.reset();
@@ -1119,6 +1123,7 @@ function createEdgeDockController(deps) {
   }
 
   function showBubble(cellIndex) {
+    if (bubbleCell !== cellIndex) spendTooltip.close();
     if (!bubbleVisible) bubbleReveal += 1;
     bubbleCell = cellIndex;
     // Reopening the card that was last shown produces the same payload as the
@@ -1149,6 +1154,7 @@ function createEdgeDockController(deps) {
   }
 
   function hideBubble() {
+    spendTooltip.close();
     cancelBubbleMotion();
     const bubble = windows.bubble;
     const hadCell = bubbleCell !== null;
@@ -1243,6 +1249,7 @@ function createEdgeDockController(deps) {
       syncRailPointer();
       syncBubblePointer();
       if (drag) {
+        spendTooltip.close();
         tickDrag(point, current);
       } else if (current) {
         if (refreshFullScreen(Date.now())) {
@@ -1253,6 +1260,7 @@ function createEdgeDockController(deps) {
         const { revealed, always, pinned } = intent.snapshot();
         const trigger = revealed ? current.overshoot : current.trigger;
         const bubbleRect = bubbleVisible ? bubbleFrame : null;
+        const inSpendTooltip = spendTooltip.track(point);
         const inRefresh = refreshVisible && rectContains(current.refresh, point);
         const inRefreshCorridor = refreshVisible && rectContains(edgeDockRefreshCorridor(current.rail, current.refresh), point);
         // On a full-height rail the button can share the bottom card's bounds.
@@ -1274,7 +1282,7 @@ function createEdgeDockController(deps) {
           // unreadable state is treated as held.
           inWake: !revealed && rectContains(current.wake, point) && primaryButtonDown() === false,
           inRail: revealed && (rectContains(current.rail, point) || inRefresh || inRefreshCorridor),
-          inBubble: Boolean(bubbleRect && rectContains(bubbleRect, point)),
+          inBubble: inSpendTooltip || Boolean(bubbleRect && rectContains(bubbleRect, point)),
           inCorridor: Boolean(bubbleRect && rectContains(edgeDockCorridorBounds(current.rail, bubbleRect), point)),
           cellIndex: revealed ? edgeDockCellAt(point, current.rail, cells.length, metrics()) : null
         };
@@ -1490,6 +1498,16 @@ function createEdgeDockController(deps) {
       bubblePlaced = { cellId, height: bubbleHeight };
       placeBubble({ animate: switched });
       render('bubble');
+    });
+    ipcMain.on('edgeDock:showSpendTooltip', (event, payload) => {
+      if (!bubbleVisible || surfaceFor(event.sender) !== 'bubble') return;
+      const cell = cells[bubbleCell];
+      if (cell?.provider !== 'thirdparty' || payload?.cellId !== cell.id) return;
+      const workArea = display()?.workArea;
+      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), appearance.themeColors);
+    });
+    ipcMain.on('edgeDock:hideSpendTooltip', event => {
+      if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
     });
     ipcMain.on('edgeDock:toggleRateMode', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
@@ -1729,7 +1747,7 @@ function createEdgeDockController(deps) {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
     },
-    owns: (win) => Boolean(win) && SURFACES.some((surface) => windows[surface] === win),
+    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
     stop
   };
 }

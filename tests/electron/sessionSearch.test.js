@@ -49,7 +49,7 @@ test('session search reaches folded subagent titles and returns no matches clean
   assert.deepEqual(filterSessionRows(null, 'review'), []);
 });
 
-test('the search affordance is scoped to the session list and closing it clears the query', () => {
+test('Sessions and Models share the collapsed search affordance', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const start = app.indexOf('function sessionSearchQuery(');
   const end = app.indexOf('function sessionSearchEmptyNode(', start);
@@ -126,6 +126,19 @@ test('the search affordance is scoped to the session list and closing it clears 
   api.setSessionSearchOpen(true);
   assert.equal(els.breakdown.scrollTop, 0);
   assert.equal(state.sessionPage, 0);
+
+  state.breakdown = 'model';
+  api.setSessionSearchOpen(false);
+  assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
+  assert.equal(els.sessionSearchToggle.classes.has('hidden'), false);
+  assert.equal(els.sessionSearchToggle.attributes['aria-label'], 'models.filter');
+  assert.equal(els.sessionSearchInput.placeholder, 'models.filter');
+  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
+  assert.equal(els.sessionSearchHost.inert, true);
+
+  state.breakdown = 'tool';
+  api.syncSessionSearchChrome();
+  assert.equal(els.sessionSearchToggle.classes.has('hidden'), true);
 });
 
 test('background renders preserve IME composition until the completed query is committed', () => {
@@ -137,9 +150,10 @@ test('background renders preserve IME composition until the completed query is c
   const handlers = {};
   const input = {
     value: '',
-    addEventListener: (type, handler) => { handlers[type] = handler; }
+    addEventListener: (type, handler) => { handlers[type] = handler; },
+    setAttribute() {}
   };
-  const state = { breakdown: 'session', stats: {}, period: 'today',
+  const state = { breakdown: 'model', stats: {}, period: 'today',
     sessionSearchOpen: true, sessionSearchQuery: '' };
   let renders = 0;
   const sync = Function('state', 'els', 't', 'render',

@@ -20,7 +20,8 @@ const {
 const { rowIconMaskRules } = require('../../src/electron/renderer/rowIconMasks');
 
 const iconsDir = path.join(__dirname, '..', '..', 'assets', 'icons');
-const HEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+// Six digits only: renderers such as displayColor and the Live Flow beams parse no shorthand.
+const HEX = /^#[0-9a-fA-F]{6}$/;
 
 test('each mark id appears once and names only safe characters', () => {
   // rowIconMasks.js writes ids and file stems into CSS unquoted.

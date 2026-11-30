@@ -7091,13 +7091,12 @@ async function fetchStats(options = {}) {
   // keeps its full usage/History rescan and self-sync so imported or corrected
   // older usage updates Month/All Time as well as the History graph.
   if (force && ownsUsageRuntime()) {
-    const refreshUsage = options?.forceUsage === true
-      || options?.forceHistory === true
-      || options?.forceSelfSync === true;
+    const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
+    const forceSelfSync = options?.forceSelfSync === true;
     await runManualDeviceRefresh(deviceRuntimeHandle, {
-      refreshUsage,
-      forceHistory: Boolean(options?.forceHistory),
-      forceSelfSync: Boolean(options?.forceSelfSync),
+      refreshUsage: forceHistory || forceSelfSync,
+      forceHistory,
+      forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
     });
   }

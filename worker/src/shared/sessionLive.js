@@ -245,32 +245,33 @@
   }
 
   // State glyphs, as markup, so both renderers draw the same shapes
-  // and only name their CSS classes differently. Six spokes with one leading at
-  // full opacity read as rotation even in a still frame, which is why the
-  // spinner needs no image asset.
-  // The check is drawn here as a stroked circle plus a stroked tick, replacing a
-  // filled check-circle artwork: a filled ring scaled from a 16px viewBox down to
-  // 10px leaves its inner and outer edges about half a pixel apart, which is the
-  // roughness that prompted this. Strokes stay crisp at this size and match the
-  // repo's other action icons, which are all stroke-based. Nothing here is copied
-  // from an icon set, so there is no third-party notice to add.
-  const CHECK_PATHS = ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18', 'm8.7 12.2 2.1 2.1 4.5-4.6'];
+  // and only name their CSS classes differently. All strokes: a filled ring
+  // scaled down to 10px leaves its edges about half a pixel apart, which reads as
+  // roughness, and the repo's other action icons are stroke-based too. Nothing
+  // here is copied from an icon set, so there is no third-party notice to add.
+  //
+  // Running and ended share one ring, so finishing a turn closes the ring the
+  // spinner was turning instead of swapping in a second picture. The ring is
+  // an open circle wrapped in a <span> that CSS rotates: Chromium runs a
+  // transform animation on an HTML box on the compositor, but
+  // the same animation on the <svg> element itself restyles the page on the
+  // main thread every frame. pathLength makes the dash values percentages.
+  const RING_PATH = '<circle cx="12" cy="12" r="9" pathLength="100"/>';
+  const TICK_PATH = '<path d="m8.7 12.2 2.1 2.1 4.5-4.6" pathLength="1"/>';
 
   function sessionStateMarkup(classes = {}) {
     const turn = String(classes.spin || 'spin');
+    const arcClass = String(classes.arc || 'arc');
     const check = String(classes.check || 'check');
     const idle = String(classes.idle || 'idle');
     const waiting = String(classes.waiting || 'waiting');
-    const tick = CHECK_PATHS.map((d) => `<path d="${d}"/>`).join('');
-    // The spinner is an empty hook: its shape comes from the repo's own
-    // `icons/actions/spinner.svg` applied as a CSS mask, exactly as the
-    // refresh button already does, so the one loader asset is not redrawn here.
-    return `<span class="${turn}"></span>`
-      + `<svg class="${check}" viewBox="0 0 24 24" fill="none" stroke="currentColor"`
-      + ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${tick}</svg>`
+    const stroke = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
+      + ' stroke-linecap="round" stroke-linejoin="round"';
+    const arc = `<span class="${arcClass}"><svg ${stroke}>${RING_PATH}</svg></span>`;
+    return `<span class="${turn}">${arc}<svg class="${check}" ${stroke}>${TICK_PATH}</svg></span>`
       + `<span class="${idle}"></span>`
       + `<svg class="${waiting}" viewBox="0 0 24 24" fill="none" stroke="currentColor"`
-      + ' stroke-width="3" stroke-linecap="round"><path d="M8 5v14M16 5v14"/></svg>';
+      + ' stroke-width="3" stroke-linecap="round"><path d="M8 5v14M16 5v14" pathLength="1"/></svg>';
   }
 
   return {

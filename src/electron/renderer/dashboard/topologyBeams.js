@@ -115,6 +115,20 @@
     return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * t));
   }
 
+  /**
+   * Colour across a multi-tool pulse: the first tool leads at the front (u = 1) and the
+   * rest follow in order towards the tail, each holding its own band rather than
+   * averaging into one muddy hue. The outer 20% at either end stays pure.
+   * @param {number[][]} palette @param {number} u
+   */
+  function paletteAt(palette, u) {
+    if (palette.length === 1) return palette[0];
+    const t = Math.max(0, Math.min(1, (u - 0.2) / 0.6));
+    const pos = (1 - t) * (palette.length - 1);
+    const i = Math.min(palette.length - 2, Math.floor(pos));
+    return mix(palette[i], palette[i + 1], pos - i);
+  }
+
   /** @param {number[]} c @param {number} alpha */
   function rgba(c, alpha) {
     return `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
@@ -194,6 +208,7 @@
    *   p1: { x: number, y: number },
    *   p2: { x: number, y: number },
    *   color: string,
+   *   colors?: string[],
    *   width: number,
    *   rate: number,
    *   delay: number,
@@ -255,10 +270,11 @@
       dark = view.dark;
       edges = nextEdges.map((edge) => {
         const rgb = parseColor(edge.color);
+        const palette = Array.isArray(edge.colors) && edge.colors.length > 1 ? edge.colors.map(parseColor) : [rgb];
         const rate = Math.max(0, Number(edge.rate) || 0);
         return {
           ...edge,
-          rgb,
+          palette,
           lut: buildPathLut(edge.p1, edge.p2),
           lengthScale: waveLength(rate),
           energy: waveEnergy(rate),
@@ -359,7 +375,7 @@
      */
     function drawEdge(edge, cycle) {
       if (!ctx) return;
-      const { lut, rgb } = edge;
+      const { lut, palette } = edge;
       const L = lut.length;
       const span = Math.max(54, L * 0.86) * edge.lengthScale;
       const wave = waveState(mod1(cycle), L, span);
@@ -370,16 +386,19 @@
       if (d1 < d0 + 0.8) return;
       const env = wave.envelope * edge.energy;
       const rail = edge.width > 0 ? edge.width : 1.4;
-      /** @type {number[]} */
-      const profile = [];
-      for (let i = 0; i <= 10; i++) profile.push(waveProfile((d0 + (d1 - d0) * (i / 10) - start) / span));
-      /** @param {(w: number) => string} color @returns {Array<[number, string]>} */
-      const stops = (color) => profile.map((w, i) => [i / 10, color(w)]);
-      strokeSlice(ctx, lut, d0, d1, rail + 7, stops((w) => rgba(rgb, w * (dark ? 0.06 : 0.04) * env)));
-      strokeSlice(ctx, lut, d0, d1, rail + 3.6, stops((w) => rgba(rgb, w * (dark ? 0.13 : 0.08) * env)));
-      strokeSlice(ctx, lut, d0, d1, rail + 1, stops((w) => rgba(rgb, w * (dark ? 0.5 : 0.36) * env)));
+      /** @type {Array<[number, number[]]>} */
+      const samples = [];
+      for (let i = 0; i <= 10; i++) {
+        const u = (d0 + (d1 - d0) * (i / 10) - start) / span;
+        samples.push([waveProfile(u), paletteAt(palette, u)]);
+      }
+      /** @param {(w: number, rgb: number[]) => string} color @returns {Array<[number, string]>} */
+      const stops = (color) => samples.map(([w, rgb], i) => [i / 10, color(w, rgb)]);
+      strokeSlice(ctx, lut, d0, d1, rail + 7, stops((w, rgb) => rgba(rgb, w * (dark ? 0.06 : 0.04) * env)));
+      strokeSlice(ctx, lut, d0, d1, rail + 3.6, stops((w, rgb) => rgba(rgb, w * (dark ? 0.13 : 0.08) * env)));
+      strokeSlice(ctx, lut, d0, d1, rail + 1, stops((w, rgb) => rgba(rgb, w * (dark ? 0.5 : 0.36) * env)));
       strokeSlice(ctx, lut, d0, d1, Math.max(1.25, rail * 0.75),
-        stops((w) => rgba(mix(rgb, edge.crest, w * (dark ? 0.55 : 0.3)), w * (dark ? 0.95 : 0.88) * env)));
+        stops((w, rgb) => rgba(mix(rgb, edge.crest, w * (dark ? 0.55 : 0.3)), w * (dark ? 0.95 : 0.88) * env)));
     }
 
     function destroy() {
@@ -398,6 +417,7 @@
     waveState,
     waveProfile,
     parseColor,
+    paletteAt,
     buildPathLut,
     pointAt,
     createTopologyBeamRenderer

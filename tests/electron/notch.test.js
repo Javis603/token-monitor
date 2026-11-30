@@ -744,8 +744,10 @@ test('top and side reuse projection with independent ordered selections', () => 
   assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
   const failure = { limits: { providers: [{ provider: 'codex', status: 'unauthorized', accountKey: 'failed', windows: [] }] } };
   const items = [{ type: 'limit', provider: 'codex' }];
-  assert.equal(context.edgeDockCellsFor(failure, items)[0].accounts.length, 0);
-  assert.equal(context.edgeDockCellsFor(failure, items, { includeUnavailableAccounts: true })[0].accounts.length, 1);
+  assert.equal(context.edgeDockCellsFor(failure, items)[0].accounts.length, 1, 'a side card with nothing else still names the failure');
+  const mixed = { limits: { providers: [{ provider: 'codex', status: 'ok', accountKey: 'ok', windows: [{ kind: 'session', remainingPercent: 50 }] }, ...failure.limits.providers] } };
+  assert.equal(context.edgeDockCellsFor(mixed, items)[0].accounts.length, 1);
+  assert.equal(context.edgeDockCellsFor(mixed, items, { includeUnavailableAccounts: true })[0].accounts.length, 2);
 });
 
 
