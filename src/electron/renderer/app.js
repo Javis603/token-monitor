@@ -411,7 +411,7 @@ state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
-const defaultAppearance = { glassOpacity: 68, glassBlur: 32, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+const defaultAppearance = { glassOpacity: 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -9977,7 +9977,7 @@ function applyAppearanceSettings(settings) {
     platform: state.appInfo?.platform,
     userAgent: navigator.userAgent
   });
-  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 32, 0, 100)) / 100;
+  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 0, 0, 100)) / 100;
   const systemGlassDisabled = settings?.systemGlass === false;
   const isWindows = navigator.userAgent.toLowerCase().includes('windows');
   const isMac = navigator.userAgent.includes('Macintosh');
@@ -10183,14 +10183,12 @@ function appearanceSummary() {
   return presetLabel;
 }
 
-// Recognize shipped palettes, including the original Obsidian secondary text.
+// Recognize shipped palettes.
 function matchingThemePresetId(overrides) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
     if (themePresetsApi.INTERFACE_COLOR_KEYS.every((k) => resolved[k] === preset.colors[k])) return preset.id;
   }
-  const obsidian = themePresetsApi.THEME_PRESETS.find(preset => preset.id === 'obsidian');
-  if (themePresetsApi.INTERFACE_COLOR_KEYS.every(key => resolved[key] === (key === 'muted' ? '#8f949c' : obsidian.colors[key]))) return obsidian.id;
   return null;
 }
 
@@ -10321,14 +10319,31 @@ function renderAppearanceColorRows(container, keys, { rowClass, nameClass, reset
   }
 }
 
+// Colours a reset restores: the scheme's preset when following the system,
+// otherwise the built-in theme the manual palette started from.
+function themeBaseColors(slot) {
+  const id = slot === 'themeColors' ? themePresetsApi.normalizeThemeBase(state.settings?.themeBase) : slot === 'macGlassDarkColors' ? 'dark' : 'light';
+  return themePresetsApi.THEME_PRESETS.find(preset => preset.id === id).colors;
+}
+
+// Stored manual palettes keep only the keys that differ from Classic, so the
+// palette tracks default changes for untouched colours.
+function storedThemeColors(colors) {
+  const next = {};
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
+    if (colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = colors[key];
+  }
+  return next;
+}
+
 function renderThemeColorGrid() {
   const slot = activeThemeKey;
-  const overrides = currentThemeOverrides(slot);
   const saved = themePresetsApi.mergeThemeColors(themePresetsApi.themePalette(state.settings, slot));
+  const base = themeBaseColors(slot);
   renderAppearanceColorRows(els.themeColorGrid, ['bg', 'text', 'muted', 'accent', 'chart'], {
     rowClass: 'color-picker-row', nameClass: 'color-picker-name', resetLabel: 'settings.appearance.resetColor',
     nameFor: key => t(`settings.appearance.color.${key}`), colorFor: key => saved[key],
-    hasOverride: key => Object.hasOwn(overrides, key),
+    hasOverride: key => saved[key] !== base[key],
     preview: (key, value) => previewThemeColor(slot, key, value),
     save: (key, value) => saveThemeColor(slot, key, value),
     reset: key => resetThemeColor(slot, key)
@@ -10374,8 +10389,10 @@ async function saveThemeColor(slot, key, value) {
 }
 
 async function resetThemeColor(slot, key) {
-  const next = { ...currentThemeOverrides(slot) };
-  delete next[key];
+  const { [key]: _reset, ...rest } = currentThemeOverrides(slot);
+  const next = slot === 'themeColors'
+    ? storedThemeColors({ ...themePresetsApi.mergeThemeColors(rest), [key]: themeBaseColors(slot)[key] })
+    : rest;
   await commitThemeColors(next, false, slot);
 }
 
@@ -10386,13 +10403,7 @@ async function selectThemePreset(presetId) {
   }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
-  // Store only the keys that differ from the built-in default, so the palette
-  // tracks default changes for untouched colours.
-  const next = {};
-  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
-    if (preset.colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = preset.colors[key];
-  }
-  await saveSettings({ macGlassFollowSystem: false, themeColors: next, pluginSkinRef: null });
+  await saveSettings({ macGlassFollowSystem: false, themeBase: preset.id, themeColors: storedThemeColors(preset.colors), pluginSkinRef: null });
 }
 
 async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
@@ -12313,11 +12324,11 @@ function syncSettingsForm() {
       ? 'settings.startup.launchAtSignIn'
       : 'settings.startup.available');
   }
-  els.glassInput.value = String(state.settings.glassOpacity ?? 68);
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
   for (const [key, mode] of nativeGlassTintSettings) {
     if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
   }
-  els.blurInput.value = String(state.settings.glassBlur ?? 32);
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
   if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
   els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
   syncSliderRows();
@@ -17154,7 +17165,7 @@ els.clearBackgroundImageButton?.addEventListener('click', () => { void changeBac
 void loadBackgroundImage();
 els.resetThemeColorsButton?.addEventListener('click', () => {
   const slot = activeThemeKey;
-  return queueAppearanceColorChange(() => commitThemeColors({}, true, slot));
+  return queueAppearanceColorChange(() => commitThemeColors(slot === 'themeColors' ? storedThemeColors(themeBaseColors(slot)) : {}, true, slot));
 });
 els.resetVendorColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitVendorColors({})));
 els.textSizeInput?.addEventListener('change', async () => {

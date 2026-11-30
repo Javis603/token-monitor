@@ -182,20 +182,20 @@ for (const scenario of ['rollback rebuild', 'removed skin', 'changed skin', 'new
 
 test('built-in themes and reset clear author tokens atomically; individual colors retain them', async () => {
   const h = skinHarness();
-  vm.runInContext(extract('selectThemePreset') + '\n' + extract('commitThemeColors'), h.context);
+  vm.runInContext(['storedThemeColors', 'selectThemePreset', 'commitThemeColors'].map(extract).join('\n'), h.context);
   h.context.state.settings.pluginAuthorSkin = { ref: 'removed/skin', appearance: { font: 'mono' } };
-  await h.context.selectThemePreset(themePresetsApi.THEME_PRESETS[0].id);
-  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeColors: {}, pluginSkinRef: null });
+  await h.context.selectThemePreset('default');
+  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeBase: 'default', themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({}, true);
   assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({ accent: '#123456' });
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
   await h.context.selectThemePreset('system');
   assert.deepEqual(h.saved[3], { macGlassFollowSystem: true });
-  for (const [preset, bg] of [['pureBlack', '#000000'], ['pureWhite', '#ffffff']]) {
+  for (const [preset, bg] of [['dark', '#121212'], ['light', '#ffffff']]) {
     await h.context.selectThemePreset(preset);
     assert.equal(h.saved.at(-1).macGlassFollowSystem, false);
-    assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false, themeColors: h.saved.at(-1).themeColors, pluginSkinRef: null });
+    assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false, themeBase: preset, themeColors: h.saved.at(-1).themeColors, pluginSkinRef: null });
     assert.equal(h.saved.at(-1).themeColors.bg, bg);
   }
 
@@ -205,10 +205,10 @@ test('a queued glass color edit targets its original scheme after macOS switches
   h.context.activeThemeKey = 'macGlassLightColors';
   const applied = [];
   h.context.applyThemeColors = colors => applied.push(colors);
-  vm.runInContext(['commitThemeColors', 'saveThemeColor', 'resetThemeColor'].map(extract).join('\n'), h.context);
+  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'commitThemeColors', 'saveThemeColor', 'resetThemeColor'].map(extract).join('\n'), h.context);
   await h.context.saveThemeColor('macGlassDarkColors', 'muted', '#ABBCCD');
   assert.deepEqual(h.saved[0], { macGlassDarkColors: { muted: '#abbccd' } });
-  assert.equal(applied[0].bg, themePresetsApi.THEME_PRESETS.find(p => p.id === 'porcelain').colors.bg);
+  assert.equal(applied[0].bg, themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors.bg);
   await h.context.resetThemeColor('macGlassDarkColors', 'muted');
   assert.deepEqual(h.saved[1], { macGlassDarkColors: {} });
   await h.context.commitThemeColors({}, true, 'macGlassLightColors');
@@ -226,7 +226,7 @@ test('theme color rows expose resets only for overrides in the current palette',
     els: {},
     renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; }
   });
-  vm.runInContext(['renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
 
   context.activeThemeKey = 'macGlassDarkColors';
   context.renderThemeColorGrid();
@@ -248,6 +248,22 @@ test('theme color rows expose resets only for overrides in the current palette',
   context.renderThemeColorGrid();
   assert.equal(colorRows.hasOverride('chart'), true);
   assert.equal(colorRows.hasOverride('text'), false);
+});
+test('a manual built-in theme shows resets only for edited colors and restores that theme', async () => {
+  const h = skinHarness();
+  const { context } = h;
+  const { state, themePresetsApi } = context;
+  const light = themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors;
+  let colorRows;
+  Object.assign(context, { els: {}, activeThemeKey: 'themeColors', renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; } });
+  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+  Object.assign(state.settings, { macGlassFollowSystem: false, themeBase: 'light', themeColors: { ...light, accent: '#123456' } });
+  context.renderThemeColorGrid();
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) assert.equal(colorRows.hasOverride(key), key === 'accent', key);
+  await colorRows.reset('accent');
+  assert.deepEqual(themePresetsApi.mergeThemeColors(h.saved.at(-1).themeColors), light);
+  context.renderThemeColorGrid();
+  assert.equal(themePresetsApi.INTERFACE_COLOR_KEYS.some(key => colorRows.hasOverride(key)), false);
 });
 test('theme selection uses author identity and has no separate clear button', () => {
   const { Element } = require('../helpers/notchPanel');

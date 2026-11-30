@@ -1144,7 +1144,7 @@ test('Regular and Clear update the retained dock glass without rebuilding window
   for (const [style, tintOpacity] of [['clear', 0.35], ['clear', 0.7], ['regular', 0.12]]) {
     wanted = { dark: !wanted.dark, style, tintOpacity };
     fixture.controller.sync();
-    const preset = THEME_PRESETS.find(p => p.id === (wanted.dark ? 'obsidian' : 'porcelain'));
+    const preset = THEME_PRESETS.find(p => p.id === (wanted.dark ? 'dark' : 'light'));
     assert.deepEqual(sentPayload(rail, 'rail').appearance.themeColors, preset.colors);
     assert.equal(fixture.windowFor('rail'), rail);
     for (const glass of factory.glasses) {
@@ -1165,7 +1165,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
     const original = { language: 'zh-TW', currency: 'HKD', currencyRatesEffective: { HKD: 7.8 },
       subscriptions: [{ id: 'subscription', amount: 20 }], themeColors: { bg: '#123456' },
       glassOpacity: 68, glassBlur: 32 };
-    const themeColors = THEME_PRESETS.find(p => p.id === 'obsidian').colors;
+    const themeColors = THEME_PRESETS.find(p => p.id === 'dark').colors;
     fixture.controller.setAppearance(original);
     const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
     const windowCount = FakeBrowserWindow.instances.length;

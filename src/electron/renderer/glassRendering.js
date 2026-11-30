@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
   function clampOpacity(value) {
     const parsed = value == null ? NaN : Number(value);
-    const opacity = Number.isFinite(parsed) ? parsed : 68;
+    const opacity = Number.isFinite(parsed) ? parsed : 35;
     return Math.max(0, Math.min(100, opacity)) / 100;
   }
 

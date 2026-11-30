@@ -6254,7 +6254,7 @@ html.is-windows .settings-panel select option {
    draws nothing.
 
    Painted with --success, never --accent: "this is alive" is a semantic state,
-   and --accent is the user's own colour (the obsidian preset sets it to a near
+   and --accent is the user's own colour (the Dark preset sets it to a near
    white, which would leave the dot indistinguishable from the mark it sits on).
    --success is the variable this codebase keeps independent of the custom
    accent for exactly this reason, and it darkens on light themes. */
