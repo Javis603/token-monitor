@@ -214,20 +214,22 @@ test('Bailian environment omits unrelated credentials and ignores ambient gatewa
     SSH_AUTH_SOCK: '/socket', DASHSCOPE_BASE_URL: 'https://wrong', BAILIAN_BASE_URL: 'https://wrong' };
   assert.deepEqual(cliEnvironment(env, alibabaVariantConfig('intl')), {
     PATH: '/bin', HOME: '/home/test', HTTP_PROXY: 'http://proxy',
-    NO_UPDATE_NOTIFIER: '1', DO_NOT_TRACK: '1',
+    NO_UPDATE_NOTIFIER: '1',
     DASHSCOPE_BASE_URL: 'https://dashscope-intl.aliyuncs.com', BAILIAN_BASE_URL: 'https://dashscope-intl.aliyuncs.com'
   });
   assert.equal(cliEnvironment(env, alibabaVariantConfig('cn-personal')).DASHSCOPE_BASE_URL, undefined);
+  assert.equal(cliEnvironment({ do_not_track: '1' }, alibabaVariantConfig('cn-personal'), 'linux').DO_NOT_TRACK, undefined);
 });
 
-test('Bailian quota environment disables updates and telemetry regardless of parent settings', () => {
+test('Bailian quota environment disables updates and preserves the parent telemetry setting', () => {
   for (const variant of ['cn', 'intl', 'cn-personal', 'intl-personal']) {
     for (const inherited of [{}, { NO_UPDATE_NOTIFIER: '0', DO_NOT_TRACK: '0' },
       { NO_UPDATE_NOTIFIER: '1', DO_NOT_TRACK: '1' }]) {
       const before = { ...inherited };
       const env = cliEnvironment(inherited, alibabaVariantConfig(variant));
       assert.equal(env.NO_UPDATE_NOTIFIER, '1');
-      assert.equal(env.DO_NOT_TRACK, '1');
+      assert.equal(Object.hasOwn(env, 'DO_NOT_TRACK'), Object.hasOwn(inherited, 'DO_NOT_TRACK'));
+      assert.equal(env.DO_NOT_TRACK, inherited.DO_NOT_TRACK);
       assert.deepEqual(inherited, before);
     }
   }
@@ -445,7 +447,7 @@ test('Alibaba CLI authentication errors stay distinct from unavailable quota', a
 test('Bailian Windows npm discovery runs the fixed package entry with Node, without a shell', async () => {
   const deps = cliDeps(() => ({ per1MonthPercentage: 0.2 }));
   deps.platform = 'win32';
-  deps.env = { PATH: 'C:\\npm;C:\\node', BAILIAN_CONFIG_DIR: 'C:\\profiles\\bailian' };
+  deps.env = { PATH: 'C:\\npm;C:\\node', BAILIAN_CONFIG_DIR: 'C:\\profiles\\bailian', Do_Not_Track: '1' };
   const entry = 'C:\\npm\\node_modules\\bailian-cli\\dist\\bailian.mjs';
   deps.existsSync = file => ['C:\\npm\\bl.cmd', entry, 'C:\\node\\node.exe'].includes(file);
   const [row] = await fetchAlibabaLimits({ alibabaVariant: 'cn-personal' }, deps);
@@ -455,6 +457,7 @@ test('Bailian Windows npm discovery runs the fixed package entry with Node, with
   assert.equal(deps.calls[0].args[0], entry);
   assert.equal(deps.calls[0].options.shell, undefined);
   assert.equal(deps.calls[0].options.env.BAILIAN_CONFIG_DIR, 'C:\\profiles\\bailian');
+  assert.equal(deps.calls[0].options.env.DO_NOT_TRACK, '1');
 });
 
 test('Bailian config directory survives credential isolation', () => {
@@ -477,7 +480,7 @@ test('Bailian relative config directory keeps the saved login when the child cha
       const fs = require('node:fs');
       const path = require('node:path');
       assert.equal(process.env.NO_UPDATE_NOTIFIER, '1');
-      assert.equal(process.env.DO_NOT_TRACK, '1');
+      assert.equal(process.env.DO_NOT_TRACK, '0');
       assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(require('node:os').tmpdir()));
       assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.BAILIAN_CONFIG_DIR, 'config.json'))).profile, 'fixture');
       assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.BAILIAN_CONFIG_DIR, 'credentials.json'))).login, 'synthetic');
@@ -555,12 +558,14 @@ test('Windows npm Bailian entry executes natively with a custom config directory
       import assert from 'node:assert/strict';
       assert.equal(process.env.BAILIAN_CONFIG_DIR, ${JSON.stringify(path.join(dir, 'custom config'))});
       assert.equal(process.env.DASHSCOPE_API_KEY, undefined);
+      assert.equal(process.env.DO_NOT_TRACK, '1');
       assert.ok(process.argv.includes('international'));
       console.log(JSON.stringify({per1MonthPercentage:0.35}));
     `);
     const [row] = await fetchAlibabaLimits({ alibabaVariant: 'intl-personal' }, { env: {
       PATH: [dir, path.dirname(process.execPath)].join(path.delimiter),
       BAILIAN_CONFIG_DIR: path.join(dir, 'custom config'), DASHSCOPE_API_KEY: 'must-not-pass',
+      Do_Not_Track: '1',
       SystemRoot: process.env.SystemRoot
     } });
     assert.equal(row.status, 'ok');
