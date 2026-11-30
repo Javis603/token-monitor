@@ -699,6 +699,16 @@
                   <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
                 </select>
               </div>
+              <div class="settings-item">
+                <span class="settings-item-text">
+                  <span class="settings-item-title" data-i18n="settings.fullScan.title">Full scan</span>
+                </span>
+                <span class="settings-actions">
+                  <button id="fullUsageScanButton" type="button" aria-describedby="fullUsageScanDesc" data-i18n="settings.fullScan.start">Start scan</button>
+                </span>
+                <span id="fullUsageScanDesc" class="settings-note settings-item-desc" data-i18n="settings.fullScan.desc">Rescan all usage on this device after importing or correcting older records.</span>
+                <span id="fullUsageScanStatus" class="settings-note settings-item-desc" role="status"></span>
+              </div>
               <div id="wslScanRow" class="settings-wsl-block hidden">
                 <div class="checkbox-label wsl-scan-toggle settings-item">
                   <span class="settings-item-text">

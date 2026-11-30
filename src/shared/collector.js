@@ -1519,9 +1519,9 @@ async function collectUsageOnce(options) {
     throwIfAborted(options.signal);
     throwIfAborted(options.signal);
     if (anchorUsed) {
-      // Anchored tick (watch-triggered): every tokscale period scan costs the
-      // same full load + filter, so scan only --today and update the broader
-      // windows exactly via applyPeriodDelta — one spawn instead of three.
+      // Anchored ticks ask for Today only and update broader windows exactly
+      // via applyPeriodDelta. A full tick can also use one spawn with --window,
+      // but it processes the older usage again to rebuild the anchor.
       const scanClients = targetRequested ? targetClientsCsv : normalizedClients;
       let freshPartitions = Object.create(null);
       let useTargetedPartitions = targetRequested;
@@ -1769,8 +1769,8 @@ async function collectUsageOnce(options) {
   // that only exists inside WSL still reports as active.
   //
   // Three WSL refresh modes:
-  // 1. refreshWsl (interval anchored tick): scan WSL fresh — the 5-minute interval
-  //    is too long to let WSL go stale, but re-scanning tokscale is avoided.
+  // 1. refreshWsl (interval or manual anchored tick): scan WSL fresh without
+  //    rescanning the broader Windows usage periods.
   // 2. wslAnchor (watch anchored tick): reuse the frozen snapshot — WSL is heavy
   //    and watch ticks fire every few seconds.
   // 3. !anchorUsed (full scan): scan WSL as part of the complete rescan.
@@ -2488,6 +2488,9 @@ function startCollector(options) {
   let idleWaiters = [];
   let tickPending = false;
   let pendingForceHistory = false;
+  let pendingRefreshTodayHistory = false;
+  let pendingAllowHistoryReconciliation = false;
+  let pendingRefreshWsl = false;
   let pendingRolloverHistoryRetry = false;
   let pendingForceSelfSync = null;
   let pendingSourceSelfSync = null;
@@ -2895,7 +2898,10 @@ function startCollector(options) {
       || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
     const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
       || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
-    let includeHistory = (forceHistory || historyNeedsReconciliation) && shouldIncludeHistory(
+    // Leave scheduled reconciliation due when a manual refresh has a usable baseline.
+    const explicitTodayHistory = tickOptions.todayOnly && tickOptions.refreshTodayHistory
+      && !tickOptions.allowHistoryReconciliation && historyBaseline;
+    let includeHistory = (forceHistory || (historyNeedsReconciliation && !explicitTodayHistory)) && shouldIncludeHistory(
       collectedAt.getTime(),
       lastHistoryAt,
       historyIntervalMs,
@@ -2933,7 +2939,7 @@ function startCollector(options) {
       }
       const baseline = historyBaseline;
       const refreshTodayHistory = !includeHistory && baseline
-        && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, false, historyEnabled);
+        && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, tickOptions.refreshTodayHistory === true, historyEnabled);
       if (refreshTodayHistory) lastTodayHistoryAt = collectedAt.getTime();
       let captured = null;
       let nextHistoryBaseline = null;
@@ -3385,9 +3391,16 @@ function startCollector(options) {
       ? tickOptions.activityRevision
       : activityRevision;
     const effectiveTickOptions = { ...tickOptions, activityRevision: tickActivityRevision };
+    // Capture the per-pass History result before draining any later ticks.
+    const response = (result) => tickOptions.reportHistoryOutcome && result
+      ? { ok: true, historyFailed: result.historyFailed }
+      : Boolean(result);
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
+      pendingRefreshTodayHistory ||= tickOptions.refreshTodayHistory === true;
+      pendingAllowHistoryReconciliation ||= tickOptions.refreshTodayHistory !== true;
+      pendingRefreshWsl ||= tickOptions.refreshWsl === true;
       pendingRolloverHistoryRetry = pendingRolloverHistoryRetry
         || Boolean(tickOptions.rolloverHistoryRetry);
       pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, tickOptions.forceSelfSync);
@@ -3399,7 +3412,7 @@ function startCollector(options) {
       pendingActivityRevision = pendingActivityRevision === null
         ? tickActivityRevision
         : Math.max(pendingActivityRevision, tickActivityRevision);
-      return new Promise((resolve) => pendingWaiters.push(resolve));
+      return new Promise((resolve) => pendingWaiters.push(result => resolve(response(result))));
     }
     tickInFlight = true;
     let inputReplayUsed = false;
@@ -3426,8 +3439,12 @@ function startCollector(options) {
         acknowledgedSourceSync: mergeSelfSyncSelection(effectiveTickOptions.acknowledgedSourceSync,
           sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(effectiveTickOptions.forceSelfSync) : effectiveTickOptions.forceSelfSync))
       });
+      const initialOutcome = initialResult === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false;
       while (tickPending && !stopped) {
         const forceHistory = pendingForceHistory;
+        const refreshTodayHistory = pendingRefreshTodayHistory;
+        const allowHistoryReconciliation = pendingAllowHistoryReconciliation;
+        const refreshWsl = pendingRefreshWsl;
         const rolloverHistoryRetry = pendingRolloverHistoryRetry;
         const forceSelfSync = pendingForceSelfSync;
         const sourceSelfSync = pendingSourceSelfSync;
@@ -3440,6 +3457,9 @@ function startCollector(options) {
         pendingWaiters = [];
         tickPending = false;
         pendingForceHistory = false;
+        pendingRefreshTodayHistory = false;
+        pendingAllowHistoryReconciliation = false;
+        pendingRefreshWsl = false;
         pendingRolloverHistoryRetry = false;
         pendingForceSelfSync = null;
         pendingSourceSelfSync = null;
@@ -3449,6 +3469,9 @@ function startCollector(options) {
         const acknowledgedSourceSync = sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(forceSelfSync) : forceSelfSync);
         const result = await performWithInputReplay('coalesced', {
           forceHistory,
+          refreshTodayHistory,
+          allowHistoryReconciliation,
+          refreshWsl,
           rolloverHistoryRetry,
           forceSelfSync,
           sourceSelfSync,
@@ -3457,9 +3480,9 @@ function startCollector(options) {
           targetClients,
           ...(activityRevision === null ? {} : { activityRevision })
         });
-        resolveWaiters(waiters, result === true);
+        resolveWaiters(waiters, result === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false);
       }
-      return initialResult === true;
+      return response(initialOutcome);
     } finally {
       tickInFlight = false;
       if (idleWaiters.length > 0) {

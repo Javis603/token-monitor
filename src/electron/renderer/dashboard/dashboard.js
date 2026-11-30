@@ -4739,7 +4739,7 @@ async function pullDashboardData({ manual = false } = {}) {
     try {
       if (typeof window.tokenMonitor.getStats !== 'function') return;
       stats = await window.tokenMonitor.getStats(manual
-        ? { force: true, forceHistory: true, forceSelfSync: true, feedback: true }
+        ? { force: true, feedback: true }
         : undefined);
       if (!stats) return;
       if (typeof applyIncomingStats === 'function') {
