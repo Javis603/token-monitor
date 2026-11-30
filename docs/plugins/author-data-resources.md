@@ -84,6 +84,9 @@ The usual result envelope contains one row when the source exists. `availability
 | `expiresAt` | Unix milliseconds of the next sample expiry; expiry can change the rate or move it to idle/unavailable |
 | `sampleRevision` | Accepted-sample revision within the current tracker lifetime. Idle transitions do not create a new observed sample. |
 | `deviceCount` | Number of contributing devices in this reading. An idle retained reading describes its last contribution set, not currently active devices. |
+| `activeAgents` | Number of sessions working right now in the same source: the Sessions list's running state (transcript written within its running window with no turn-end after it, or a live client observation saying running). Overlapping sessions each count, and in shared modes every device's sessions add up, the same way their rates do. Ended, waiting and idle sessions do not count. Reported in every state, including before the first rate sample. |
+| `agents` | Up to 64 of those sessions as `{client, model, grokBot}`, sorted by client then model. `model` is the session's latest model (or its largest by tokens, or `null`); `grokBot` marks a Grok Bot run filed under `cursor`. |
+| `agentsChangeAt` | Unix milliseconds when a session's running state can next change without a new snapshot, or `null` |
 | `id`, `deviceId`, `period` | Opaque row identity, `null` aggregate or selected opaque device ID, and `today` |
 
 For `unavailable`, the numeric rate/timestamp/revision fields are `null` and `deviceCount` is zero. A supported measured zero can instead be `state: 'live', speed: 0`: do not replace it with a missing marker using `value || '—'`.
