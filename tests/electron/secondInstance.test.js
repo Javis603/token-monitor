@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { appActivationAction, strayShowAction } = require('../../src/electron/trayModeSettings');
 const vm = require('node:vm');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
@@ -15,6 +16,7 @@ function fixture() {
   const app = new EventEmitter();
   const windows = [];
   const context = vm.createContext({
+    popoverOpen: false, strayShowAction, appActivationAction,
     app, setImmediate, mainWindow: null, quitRequested: false, screenUiSuspended: false,
     settings: { trayMode: false }, mainWindowPopoverReveal: null,
     floatingBubbleState: { collapsed: false },

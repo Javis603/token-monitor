@@ -17183,6 +17183,17 @@ els.minButton.addEventListener('click', (event) => {
   if (event.detail > 0) els.minButton.blur();
   window.tokenMonitor.minimize();
 });
+// In tray mode Escape closes the menu-bar popover, the same as its close
+// button, when nothing inside it (a menu, search, detail or settings) used the
+// key first. Window-level, so every document and element handler runs first.
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  if (state.settings?.trayMode !== true) return;
+  if (isSettingsPanelOpen() || state.openSession || state.periodMenuOpen) return;
+  if (document.querySelector(':popover-open, dialog[open]')) return;
+  event.preventDefault();
+  window.tokenMonitor.close();
+});
 els.closeButton.addEventListener('click', (event) => {
   if (event.detail > 0) els.closeButton.blur();
   window.tokenMonitor.close();

@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { appActivationAction, strayShowAction } = require('../../src/electron/trayModeSettings');
 const vm = require('node:vm');
 const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
@@ -72,6 +73,7 @@ function fixture(platform = 'linux') {
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
+    popoverOpen: false, strayShowAction, appActivationAction,
     app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
@@ -223,6 +225,9 @@ test('a dependent window preserves the UI and keeps the existing Notch lock beha
 test('tray updates, settings sync and show entry points do not recreate pages while suspended', () => {
   const run = fixture('darwin');
   const { context } = run;
+  // The popover is open, as showPopover() leaves it; a bare show() would be
+  // hidden again as a stray show.
+  context.popoverOpen = true;
   run.original.show();
   run.powerMonitor.emit('lock-screen');
   assert.equal(run.original.isVisible(), false);
@@ -234,8 +239,8 @@ test('tray updates, settings sync and show entry points do not recreate pages wh
   context.handleTrayToggle();
   context.handleWindowToggleShortcut();
   run.app.emit('activate');
+  // Tray mode ignores a relaunch outright, so it schedules nothing.
   run.app.emit('second-instance');
-  run.fire(0);
   assert.equal(run.mainWindowsCreated(), 1);
   assert.equal(run.windows.size, 0);
   assert.equal(context.mainWindow, null);
@@ -252,6 +257,7 @@ test('screen lock skips Windows and Linux tray mode and macOS non-tray mode', ()
   for (const [platform, trayMode] of [['win32', true], ['linux', true], ['darwin', false]]) {
     const run = fixture(platform);
     run.context.settings.trayMode = trayMode;
+    run.context.popoverOpen = true;
     run.original.show();
     run.powerMonitor.emit('lock-screen');
     run.powerMonitor.emit('unlock-screen');
@@ -358,19 +364,19 @@ test('switching an already-hidden window to tray mode arms hibernation', () => {
   assert.equal(run.timer(HIBERNATE_MS)?.unrefed, true);
 });
 
-test('activate wakes a hibernated window before the remaining-window filter', () => {
+test('activate never wakes a hibernated tray popover; only the tray icon opens it', () => {
   const run = fixture();
   run.original.hide();
   run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
   run.context.app.emit('activate');
-  assert.ok(run.context.mainWindow && !run.context.mainWindow.isDestroyed());
-  assert.equal(run.context.mainWindow.query.hibernateReveal, '1');
+  assert.equal(run.context.mainWindow, null);
 });
 
 test('theme changes invalidate cached provider tray icons while hibernated', () => {
   const updates = [];
   const context = vm.createContext({
+    popoverOpen: false, strayShowAction, appActivationAction,
     mainWindow: null,
     mainWindowHibernated: true,
     currentSystemDarkUi: null,

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { appActivationAction, strayShowAction } = require('../../src/electron/trayModeSettings');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '../..');
@@ -50,6 +51,7 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
   }
   const screen = { getCursorScreenPoint: () => point };
   const context = vm.createContext({
+    popoverOpen: false, strayShowAction, appActivationAction,
     mainWindow: win, mainWindowPopoverReveal: null, win, tray: null, recentPopoverBlur: null,
     limitsHistoryController: historyPreview ? { hide() { historyHides += 1; } } : null,
     sendMainWindowEvent: channel => { if (channel === 'window:summonCancelled') cancellations.push(channel); else summons.push(channel); },
