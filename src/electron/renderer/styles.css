@@ -4938,10 +4938,10 @@ html.is-windows .settings-panel select option {
   height: 10px;
   border-radius: 50%;
 }
-/* Running and ended are one ring (see sessionStateMarkup). While running, two
-   open copies turn on different easings, so the gap they leave between them
-   widens and narrows; only transform animates, which keeps it on the
-   compositor. Ending a turn closes the ring and then draws the tick, so the
+/* Running and ended are one ring (see sessionStateMarkup). While running, the
+   open ring turns at a constant 1.4s per turn, the pace of the app's other
+   spinners and the Edge Dock rail; only transform animates, which keeps it on
+   the compositor. Ending a turn closes the ring and then draws the tick, so the
    check is the spinner coming to rest rather than a second picture. */
 .home-session-spin {
   color: var(--text);
@@ -4953,16 +4953,15 @@ html.is-windows .settings-panel select option {
 .home-session-state[data-state="ended"] .home-session-spin { opacity: 1; transform: none; }
 .home-session-spin > * { position: absolute; inset: 0; width: 100%; height: 100%; }
 .home-session-spin svg { display: block; width: 100%; height: 100%; overflow: visible; }
-/* The arcs turn only while running; in every other state they hold still,
+/* The arc turns only while running; in every other state they hold still,
    including while hidden, so no state but running keeps an animation alive.
    Paused rather than removed: removing the animation would snap the gap back
    to its starting angle in the moment before it closes. */
 .home-session-spin-arc {
   stroke-dasharray: 80 20;
   transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
-  animation: session-ring-turn 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite paused;
+  animation: session-ring-turn 1.4s linear infinite paused;
 }
-.home-session-spin-arc + .home-session-spin-arc { animation-timing-function: cubic-bezier(0.75, 0, 0.25, 1); }
 .home-session-state[data-state="running"] .home-session-spin-arc { animation-play-state: running; }
 .home-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .home-session-state[data-state="ended"] .home-session-spin { color: var(--muted); }

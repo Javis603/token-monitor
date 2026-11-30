@@ -446,16 +446,16 @@ test('the dock state mark is one stroked ring shared by running and ended', () =
     check: 'edge-dock-session-check',
     idle: 'edge-dock-session-idle'
   });
-  // Two copies of the open ring, each in a <span> that CSS rotates: Chromium
+  // The open ring sits in a <span> that CSS rotates: Chromium
   // composites a transform animation on an HTML box but restyles the page every
   // frame when the same animation sits on the <svg> itself. The tick lives in
   // the same element, so finishing a turn closes this ring rather than swapping
   // in a second picture.
   const ring = markup.match(/^<span class="edge-dock-session-spin">([\s\S]*?<\/svg>)<\/span><span class="edge-dock-session-idle">/);
   assert.ok(ring, 'the ring wraps its arcs and tick');
-  assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 2);
+  assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 1);
   assert.doesNotMatch(ring[1], /<svg class="edge-dock-session-spin-arc"/);
-  assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 2);
+  assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 1);
   assert.match(ring[1], /<svg class="edge-dock-session-check"[^>]*><path d="m8\.7 12\.2 2\.1 2\.1 4\.5-4\.6" pathLength="1"\/><\/svg>/);
   // Strokes, not fills: a filled ring scaled down to 10px leaves its edges about
   // half a pixel apart, which reads as roughness.
@@ -501,12 +501,14 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ opacity: 1; transform: none; \}/);
   assert.match(css, /edge-dock-session-dot\[data-state="idle"\] \.edge-dock-session-idle/);
   // The ring is drawn by hand rather than masked from icons/actions/spinner.svg,
-  // whose SMIL kept the main thread busy every frame. Only the arcs' transform
+  // whose SMIL kept the main thread busy every frame. Only the arc's transform
   // animates; the gap closes and the tick draws as one-shot transitions.
   assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
   const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
   assert.match(arcRule, /stroke-dasharray: 80 20;/);
-  assert.match(arcRule, /animation: edge-dock-session-ring-turn /);
+  // Same constant pace as the rail's spinner, so the two never turn out of step.
+  assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s linear infinite paused;/);
+  assert.match(css, /animation: edge-dock-running-spin 1400ms linear infinite;/);
   assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
   assert.match(css, /data-state="ended"\] \.edge-dock-session-spin-arc \{ stroke-dasharray: 100 0; \}/);
   assert.match(css, /data-state="ended"\] \.edge-dock-session-check \{\s*stroke-dashoffset: 0;/);

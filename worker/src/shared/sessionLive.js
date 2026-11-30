@@ -252,8 +252,8 @@
   //
   // Running and ended share one ring, so finishing a turn closes the ring the
   // spinner was turning instead of swapping in a second picture. The ring is
-  // two copies of an open circle, each wrapped in a <span> that CSS rotates:
-  // Chromium runs a transform animation on an HTML box on the compositor, but
+  // an open circle wrapped in a <span> that CSS rotates: Chromium runs a
+  // transform animation on an HTML box on the compositor, but
   // the same animation on the <svg> element itself restyles the page on the
   // main thread every frame. pathLength makes the dash values percentages.
   const RING_PATH = '<circle cx="12" cy="12" r="9" pathLength="100"/>';
@@ -268,7 +268,7 @@
     const stroke = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
       + ' stroke-linecap="round" stroke-linejoin="round"';
     const arc = `<span class="${arcClass}"><svg ${stroke}>${RING_PATH}</svg></span>`;
-    return `<span class="${turn}">${arc}${arc}<svg class="${check}" ${stroke}>${TICK_PATH}</svg></span>`
+    return `<span class="${turn}">${arc}<svg class="${check}" ${stroke}>${TICK_PATH}</svg></span>`
       + `<span class="${idle}"></span>`
       + `<svg class="${waiting}" viewBox="0 0 24 24" fill="none" stroke="currentColor"`
       + ' stroke-width="3" stroke-linecap="round"><path d="M8 5v14M16 5v14" pathLength="1"/></svg>';

@@ -27,13 +27,12 @@ for (const { file, prefix, container, keyframes } of SURFACES) {
   test(`${file}: the running ring animates transform only and closes into the ended check`, () => {
     // No SMIL asset behind a mask: that kept the main thread restyling every frame.
     assert.doesNotMatch(css, new RegExp(`\\.${prefix}-spin[^{]*\\{[^}]*spinner\\.svg`));
-    // Two arcs on different easings make the gap breathe; transform is the only
-    // animated property, so the compositor can run it. They are paused unless
-    // running, so a hidden or finished ring keeps no animation alive.
+    // One arc at a constant pace, matching the rail's 1.4s spinner; transform is
+    // the only animated property, so the compositor can run it. It is paused
+    // unless running, so a hidden or finished ring keeps no animation alive.
     const arc = rule(`.${prefix}-spin-arc`);
     assert.match(arc, /stroke-dasharray: 80 20;/);
-    assert.match(arc, new RegExp(`animation: ${keyframes} 2\\.6s [^;]* infinite paused;`));
-    assert.match(rule(`.${prefix}-spin-arc + .${prefix}-spin-arc`), /animation-timing-function:/);
+    assert.match(arc, new RegExp(`animation: ${keyframes} 1\\.4s linear infinite paused;`));
     assert.match(rule(state('running', 'spin-arc')), /animation-play-state: running;/);
     assert.match(css, new RegExp(`@keyframes ${keyframes} \\{ to \\{ transform: rotate\\(360deg\\); \\} \\}`));
     // Ending a turn closes the gap in place and only then draws the tick.
@@ -70,7 +69,7 @@ test('every surface builds its state mark from the shared markup', () => {
   const markup = sessionStateMarkup({ spin: 'home-session-spin', arc: 'home-session-spin-arc', check: 'home-session-check', idle: 'home-session-idle', waiting: 'home-session-waiting' });
   // Each arc is an HTML <span> around its <svg>: the span is what rotates, because
   // Chromium only runs the transform animation on the compositor for an HTML box.
-  assert.match(markup, /^<span class="home-session-spin">(<span class="home-session-spin-arc"><svg [^>]*><circle [^>]*\/><\/svg><\/span>){2}<svg class="home-session-check"[^>]*><path [^>]*\/><\/svg><\/span>/);
+  assert.match(markup, /^<span class="home-session-spin">(<span class="home-session-spin-arc"><svg [^>]*><circle [^>]*\/><\/svg><\/span>){1}<svg class="home-session-check"[^>]*><path [^>]*\/><\/svg><\/span>/);
   // The original waiting bars, measured as one path so they can draw in.
   assert.match(markup, /<svg class="home-session-waiting"[^>]*stroke-width="3"[^>]*><path d="M8 5v14M16 5v14" pathLength="1"\/><\/svg>$/);
   for (const file of ['app.js', path.join('dashboard', 'dashboard.js'), path.join('edgeDock', 'dock.js')]) {
