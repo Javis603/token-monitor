@@ -31,6 +31,42 @@ function isLegacyCursorEntry(entry) {
   return legacyCursorEventTime({ client: entry?.client, sessionId: entry?.sessionId }) !== null;
 }
 
+// Tokscale files conversation-less events under `cursor-<account>-<UTC day>`.
+// When the cache later gives those events their conversation (billing items
+// matched back to the legacy endpoint's conversation ids), the day row stops
+// being produced and its archived copy would replay beside the conversation
+// that now holds the same events.
+const DAY_FALLBACK_ID = /^cursor-(.+)-(\d{4}-\d{2}-\d{2})$/i;
+
+function cursorDayFallback(session) {
+  if (String(session?.client || '').trim().toLowerCase() !== 'cursor') return null;
+  const match = DAY_FALLBACK_ID.exec(String(session?.sessionId || '').trim());
+  return match ? { accountId: match[1], day: match[2] } : null;
+}
+
+function isCursorDayFallbackEntry(entry) {
+  return cursorDayFallback({ client: entry?.client, sessionId: entry?.sessionId }) !== null;
+}
+
+function cursorDayFallbackLookup(entry) {
+  const fallback = cursorDayFallback(entry);
+  if (!fallback) return null;
+  const sessions = Object.values(entry?.periods || {});
+  if (sessions.length === 0) return null;
+  const totalTokens = Math.max(...sessions.map((session) => Math.round(numberValue(session?.totalTokens))));
+  return totalTokens > 0 ? { ...fallback, totalTokens } : null;
+}
+
+// The one conversation the cache now files every event of that day under, when
+// those events add up to exactly the archived day row; otherwise null.
+function supersedingCursorDaySessionId(lookup, usageEvents) {
+  const day = typeof usageEvents?.eventsOnDay === 'function'
+    ? usageEvents.eventsOnDay(lookup.accountId, lookup.day) : null;
+  if (!day || day.sessionIds.length !== 1 || day.totalTokens !== lookup.totalTokens) return null;
+  const [sessionId] = day.sessionIds;
+  return cursorDayFallback({ client: 'cursor', sessionId }) ? null : sessionId;
+}
+
 // What a lookup is keyed on: the row's event time and its tokens. Every period
 // of a legacy row holds the same single event, so they agree except while a
 // progressive snapshot has refreshed one of them; the largest is the one the
@@ -52,8 +88,11 @@ function supersedingCursorSessionId(lookup, usageEvents) {
 }
 
 module.exports = {
+  cursorDayFallbackLookup,
+  isCursorDayFallbackEntry,
   isLegacyCursorEntry,
   legacyCursorEventTime,
   legacyCursorLookup,
+  supersedingCursorDaySessionId,
   supersedingCursorSessionId
 };
