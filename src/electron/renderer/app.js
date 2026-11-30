@@ -10408,10 +10408,14 @@ async function selectThemePreset(presetId) {
 
 async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
   state.settings[slot] = overrides;
+  // A manual palette equal to a built-in theme becomes that theme, so the
+  // highlighted chip and the reset target never disagree.
+  const presetId = slot === 'themeColors' ? matchingThemePresetId(overrides) : null;
+  if (presetId) state.settings.themeBase = presetId;
   applyThemeColors(themePresetsApi.themePalette(state.settings, activeThemeKey));
   buildAppearanceColorControls();
   renderSettingsSummaries();
-  await saveSettings({ [slot]: overrides, ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
+  await saveSettings({ [slot]: overrides, ...(presetId ? { themeBase: presetId } : {}), ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
 }
 
 function showThemeCodeStatus(key, type = '') {

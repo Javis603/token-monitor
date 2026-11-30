@@ -182,12 +182,12 @@ for (const scenario of ['rollback rebuild', 'removed skin', 'changed skin', 'new
 
 test('built-in themes and reset clear author tokens atomically; individual colors retain them', async () => {
   const h = skinHarness();
-  vm.runInContext(['storedThemeColors', 'selectThemePreset', 'commitThemeColors'].map(extract).join('\n'), h.context);
+  vm.runInContext(['matchingThemePresetId', 'storedThemeColors', 'selectThemePreset', 'commitThemeColors'].map(extract).join('\n'), h.context);
   h.context.state.settings.pluginAuthorSkin = { ref: 'removed/skin', appearance: { font: 'mono' } };
   await h.context.selectThemePreset('default');
   assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeBase: 'default', themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({}, true);
-  assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null });
+  assert.deepEqual(h.saved[1], { themeColors: {}, themeBase: 'default', pluginSkinRef: null });
   await h.context.commitThemeColors({ accent: '#123456' });
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
   await h.context.selectThemePreset('system');
@@ -205,7 +205,7 @@ test('a queued glass color edit targets its original scheme after macOS switches
   h.context.activeThemeKey = 'macGlassLightColors';
   const applied = [];
   h.context.applyThemeColors = colors => applied.push(colors);
-  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'commitThemeColors', 'saveThemeColor', 'resetThemeColor'].map(extract).join('\n'), h.context);
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'commitThemeColors', 'saveThemeColor', 'resetThemeColor'].map(extract).join('\n'), h.context);
   await h.context.saveThemeColor('macGlassDarkColors', 'muted', '#ABBCCD');
   assert.deepEqual(h.saved[0], { macGlassDarkColors: { muted: '#abbccd' } });
   assert.equal(applied[0].bg, themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors.bg);
@@ -226,7 +226,7 @@ test('theme color rows expose resets only for overrides in the current palette',
     els: {},
     renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; }
   });
-  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
 
   context.activeThemeKey = 'macGlassDarkColors';
   context.renderThemeColorGrid();
@@ -256,12 +256,18 @@ test('a manual built-in theme shows resets only for edited colors and restores t
   const light = themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors;
   let colorRows;
   Object.assign(context, { els: {}, activeThemeKey: 'themeColors', renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; } });
-  vm.runInContext(['themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
   Object.assign(state.settings, { macGlassFollowSystem: false, themeBase: 'light', themeColors: { ...light, accent: '#123456' } });
   context.renderThemeColorGrid();
   for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) assert.equal(colorRows.hasOverride(key), key === 'accent', key);
   await colorRows.reset('accent');
   assert.deepEqual(themePresetsApi.mergeThemeColors(h.saved.at(-1).themeColors), light);
+  context.renderThemeColorGrid();
+  assert.equal(themePresetsApi.INTERFACE_COLOR_KEYS.some(key => colorRows.hasOverride(key)), false);
+  // Importing Light's exact colours while Dark is the base makes Light the base.
+  state.settings.themeBase = 'dark';
+  await context.commitThemeColors(context.storedThemeColors(light));
+  assert.equal(h.saved.at(-1).themeBase, 'light');
   context.renderThemeColorGrid();
   assert.equal(themePresetsApi.INTERFACE_COLOR_KEYS.some(key => colorRows.hasOverride(key)), false);
 });
