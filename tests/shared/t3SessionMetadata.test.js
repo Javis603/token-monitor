@@ -490,6 +490,7 @@ for (const removal of ['tombstone', 'placeholder']) {
           assert.equal(current.totalTokens, initial[period].totalTokens);
           assert.equal(current.costUsd, initial[period].costUsd);
         }
+        await handle.whenIdle();
         const saved = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
         for (const id of ids) assert.equal(saved.t3Titles[`claude:${id}`], null);
       }
