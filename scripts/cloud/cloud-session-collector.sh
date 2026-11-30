@@ -36,6 +36,7 @@ input="$(head -c 65536)"
 sid="$(printf '%s' "$input" | python3 -c 'import json,sys
 try: print(str(json.load(sys.stdin).get("session_id") or "")[:12])
 except Exception: pass' 2>/dev/null)"
+[ -n "$sid" ] || sid="$(printf '%s' "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" | sed 's/^[a-z]*_//' | cut -c1-12)"
 [ -n "$sid" ] || sid="$(hostname | tr -cd 'a-zA-Z0-9-' | cut -c1-12)"
 prefix="${TOKEN_HUB_DEVICE_PREFIX:-${1:-claude}-cloud}"
 (
@@ -55,24 +56,34 @@ exit 0
 REPORT_EOF
 chmod 755 "$REPORT"
 
-SETTINGS="${HOME}/.claude/settings.json"
-mkdir -p "$(dirname "$SETTINGS")"
-python3 - "$SETTINGS" "$REPORT" <<'PY' || log "could not register the Claude Code hook"
+# Register the hook in the user settings file, and (as root) in the machine's managed
+# settings file too. Hosted cloud sessions document hooks from server-managed settings
+# and the repository; which local files they also load is not documented, so both are
+# written and the first post on the hub confirms which one fired.
+register() {
+python3 - "$1" "$REPORT" <<'PY' || log "could not register the Claude Code hook in $1"
 import json, os, sys
 path, report = sys.argv[1], sys.argv[2]
 try:
     data = json.load(open(path)) if os.path.exists(path) else {}
 except Exception:
-    sys.exit("settings.json is not valid JSON; left unchanged")
+    sys.exit(f"{path} is not valid JSON; left unchanged")
 hooks = data.setdefault("hooks", {})
 command = f"{report} claude"
 for event in ("Stop", "SessionEnd"):
     groups = [g for g in hooks.get(event, []) if report not in json.dumps(g)]
     groups.append({"hooks": [{"type": "command", "command": command, "timeout": 10}]})
     hooks[event] = groups
+os.makedirs(os.path.dirname(path), exist_ok=True)
 tmp = path + ".tmp"
 json.dump(data, open(tmp, "w"), indent=2)
+os.chmod(tmp, 0o644)
 os.replace(tmp, path)
 PY
+}
+register "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+if [ "$(id -u)" = 0 ] && [ "${TOKEN_HUB_MANAGED_SETTINGS:-1}" != 0 ]; then
+  register /etc/claude-code/managed-settings.json
+fi
 log "installed at $REF"
 exit 0
