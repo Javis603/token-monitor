@@ -5797,7 +5797,6 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     compactTokenUnits: source.compactTokenUnits,
     showCompactTotalTokens: source.showCompactTotalTokens,
     themeColors: source.themeColors,
-    themeBase: source.themeBase,
     macGlassFollowSystem: source.macGlassFollowSystem,
     macGlassLightColors: source.macGlassLightColors,
     macGlassDarkColors: source.macGlassDarkColors,

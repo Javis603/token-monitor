@@ -648,7 +648,6 @@ Object.assign(els, {
   chooseBackgroundImageButton: document.getElementById('chooseBackgroundImageButton'),
   clearBackgroundImageButton: document.getElementById('clearBackgroundImageButton'),
   subscriptionsSettingsSummary: document.getElementById('subscriptionsSettingsSummary'),
-  themeEditingNote: document.getElementById('themeEditingNote'),
   themePresetChips: document.getElementById('themePresetChips'),
   themeColorGrid: document.getElementById('themeColorGrid'),
   themeCodeInput: document.getElementById('themeCodeInput'),
@@ -10213,12 +10212,6 @@ function resolvedThemeColor(key) {
 }
 
 function buildAppearanceColorControls(paletteChanged = false) {
-  const automatic = activeThemeKey !== 'themeColors';
-  if (els.themeEditingNote) {
-    els.themeEditingNote.classList.toggle('hidden', !automatic);
-    const noteKey = activeThemeKey === 'macGlassDarkColors' ? 'editingDarkColors' : 'editingLightColors';
-    els.themeEditingNote.textContent = automatic ? t(`settings.appearance.${noteKey}`) : '';
-  }
   renderThemePresetChips();
   renderThemeColorGrid();
   renderVendorColorList();
@@ -10234,9 +10227,16 @@ function buildAppearanceColorControls(paletteChanged = false) {
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
   const automatic = state.settings?.macGlassFollowSystem !== false;
-  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
+  const authorSkin = Boolean(state.settings?.pluginAuthorSkin);
+  const savedPresetId = matchingThemePresetId(state.settings?.themeColors);
+  const activeId = automatic ? 'system' : authorSkin ? null : savedPresetId || 'custom';
+  // A saved custom palette keeps a chip, so Follow system never strands it.
+  const custom = authorSkin || savedPresetId ? [] : [{ id: 'custom', swatch: themePresetsApi.mergeThemeColors(state.settings?.themeColors).bg, colors: {} }];
+  // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
+  const focused = document.activeElement;
+  const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
   els.themePresetChips.innerHTML = '';
-  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
+  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS, ...custom]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'theme-preset-chip';
@@ -10247,10 +10247,11 @@ function renderThemePresetChips() {
     dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
     if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
-    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
+    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : preset.id === 'custom' ? 'settings.appearance.custom' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
     chip.addEventListener('click', () => queueAppearanceColorChange(() => selectThemePreset(preset.id)));
     els.themePresetChips.appendChild(chip);
+    if (preset.id === focusedId) chip.focus();
   }
   // Skins from active plugins sit beside the built-in presets; applying one
   // writes ordinary theme colours, so it survives the plugin being removed.
@@ -10397,8 +10398,8 @@ async function resetThemeColor(slot, key) {
 }
 
 async function selectThemePreset(presetId) {
-  if (presetId === 'system') {
-    await saveSettings({ macGlassFollowSystem: true });
+  if (presetId === 'system' || presetId === 'custom') {
+    await saveSettings({ macGlassFollowSystem: presetId === 'system' });
     return;
   }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
