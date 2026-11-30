@@ -12,11 +12,11 @@ const read = (name) => fs.readFileSync(path.join(rendererDir, name), 'utf8');
 // The Sessions list (home and dashboard) and the Edge Dock draw the same state
 // glyphs from sessionStateMarkup, each under its own class prefix.
 const SURFACES = [
-  { file: 'styles.css', prefix: 'home-session', container: 'home-session-state', keyframes: 'session-ring-turn' },
-  { file: path.join('edgeDock', 'dock.css'), prefix: 'edge-dock-session', container: 'edge-dock-session-dot', keyframes: 'edge-dock-session-ring-turn' },
+  { file: 'styles.css', prefix: 'home-session', container: 'home-session-state', keyframes: 'session-ring-turn', timing: 'steps(42)' },
+  { file: path.join('edgeDock', 'dock.css'), prefix: 'edge-dock-session', container: 'edge-dock-session-dot', keyframes: 'edge-dock-session-ring-turn', timing: 'linear' },
 ];
 
-for (const { file, prefix, container, keyframes } of SURFACES) {
+for (const { file, prefix, container, keyframes, timing } of SURFACES) {
   const css = read(file);
   const rule = (selector) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -27,12 +27,11 @@ for (const { file, prefix, container, keyframes } of SURFACES) {
   test(`${file}: the running ring animates transform only and closes into the ended check`, () => {
     // No SMIL asset behind a mask: that kept the main thread restyling every frame.
     assert.doesNotMatch(css, new RegExp(`\\.${prefix}-spin[^{]*\\{[^}]*spinner\\.svg`));
-    // One arc at a constant pace, matching the rail's 1.4s spinner; transform is
-    // the only animated property, so the compositor can run it. It is paused
-    // unless running, so a hidden or finished ring keeps no animation alive.
+    // One 1.4s revolution on both surfaces. Home and dashboard use 42 angle
+    // steps per turn, and hidden or finished rings hold their angle.
     const arc = rule(`.${prefix}-spin-arc`);
     assert.match(arc, /stroke-dasharray: 80 20;/);
-    assert.match(arc, new RegExp(`animation: ${keyframes} 1\\.4s linear infinite paused;`));
+    assert.ok(arc.includes(`animation: ${keyframes} 1.4s ${timing} infinite paused;`));
     assert.match(rule(state('running', 'spin-arc')), /animation-play-state: running;/);
     assert.match(css, new RegExp(`@keyframes ${keyframes} \\{ to \\{ transform: rotate\\(360deg\\); \\} \\}`));
     // Ending a turn closes the gap in place and only then draws the tick.
