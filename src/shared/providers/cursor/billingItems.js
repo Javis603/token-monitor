@@ -16,6 +16,8 @@ const { withCursorLifecycle } = require('./lifecycle');
 const { cursorCacheDir } = require('./usageEvents');
 
 const BILLING_ITEMS_URL = 'https://cursor.com/api/dashboard/v2/query-billing-items';
+const LEGACY_EVENTS_URL = 'https://cursor.com/api/dashboard/get-filtered-usage-events';
+const LEGACY_PAGE_LIMIT = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The endpoint rejects ranges over 31 days.
 const WINDOW_MS = 30 * DAY_MS;
@@ -77,6 +79,48 @@ function defaultFetch(...args) {
   return globalThis.fetch(...args);
 }
 
+function cursorHeaders(sessionToken, extra = {}) {
+  return {
+    Accept: 'application/json',
+    ...extra,
+    Origin: 'https://cursor.com',
+    Referer: 'https://cursor.com/dashboard',
+    Cookie: `WorkosCursorSessionToken=${sessionToken}`
+  };
+}
+
+// Pre-merge events keep their conversation ids on the legacy endpoint, and
+// sessions already recorded under those ids must keep them: a session that
+// vanishes is archived and then counted again beside its replacement. Billing
+// items carry no conversation, so ids are matched back by event time.
+async function fetchLegacyConversations({ sessionToken, endMs, fetchImpl, signal }) {
+  const byTime = new Map();
+  for (let page = 1; page <= LEGACY_PAGE_LIMIT; page += 1) {
+    throwIfAborted(signal);
+    const response = await fetchImpl(LEGACY_EVENTS_URL, {
+      method: 'POST',
+      headers: cursorHeaders(sessionToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ startDate: '0', endDate: String(endMs), page, pageSize: PAGE_SIZE }),
+      signal
+    });
+    if (!response.ok) throw new Error(`Cursor legacy events returned HTTP ${response.status}`);
+    const body = await response.json();
+    const rows = Array.isArray(body?.usageEventsDisplay) ? body.usageEventsDisplay : [];
+    addConversations(byTime, rows);
+    const total = Number(body?.totalUsageEventsCount);
+    if (rows.length < PAGE_SIZE || (Number.isFinite(total) && page * PAGE_SIZE >= total)) break;
+  }
+  return byTime;
+}
+
+function addConversations(byTime, rows) {
+  for (const row of rows) {
+    const conversationId = String(row?.conversationId ?? '').trim();
+    const time = String(row?.timestamp ?? '').trim();
+    if (conversationId && /^\d+$/.test(time) && !byTime.has(time)) byTime.set(time, conversationId);
+  }
+}
+
 async function fetchWindow({ sessionToken, startMs, endMs, fetchImpl, signal }) {
   const items = [];
   let cursor;
@@ -92,12 +136,7 @@ async function fetchWindow({ sessionToken, startMs, endMs, fetchImpl, signal }) 
     if (cursor) query.set('cursor', cursor);
     const response = await fetchImpl(`${BILLING_ITEMS_URL}?${query}`, {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Origin: 'https://cursor.com',
-        Referer: 'https://cursor.com/dashboard',
-        Cookie: `WorkosCursorSessionToken=${sessionToken}`
-      },
+      headers: cursorHeaders(sessionToken),
       signal
     });
     if (response.status === 404) throw new BillingItemsUnsupportedError('Cursor billing items are unavailable for this account');
@@ -188,6 +227,15 @@ async function syncCursorBillingItems(options = {}) {
   for (const [startMs, endMs] of ranges) {
     fetched.push(...await fetchWindow({ sessionToken: account.sessionToken, startMs, endMs, fetchImpl, signal }));
   }
+  // Linking legacy conversations is best effort; a failure retries next sync.
+  let legacyConversations = null;
+  if (meta?.legacyLinked !== true) {
+    try {
+      legacyConversations = await fetchLegacyConversations({ sessionToken: account.sessionToken, endMs: now, fetchImpl, signal });
+    } catch (_) {
+      throwIfAborted(signal);
+    }
+  }
   const backfilled = [];
   while (backfillFrom > floor && Number(clock()) < deadline) {
     throwIfAborted(signal);
@@ -201,9 +249,12 @@ async function syncCursorBillingItems(options = {}) {
     const cache = readCache(file, fsImpl);
     if (!cache) return { synced: false, reason: 'no-cache' };
     const byId = new Map();
+    const existing = Array.isArray(cache.usageEventsDisplay) ? cache.usageEventsDisplay : [];
+    const conversations = new Map(legacyConversations || []);
+    addConversations(conversations, existing);
     // Once billing items own the cache, legacy rows (no billingItemId) are
     // superseded: the v2 history includes the same pre-merge events.
-    for (const row of Array.isArray(cache.usageEventsDisplay) ? cache.usageEventsDisplay : []) {
+    for (const row of existing) {
       if (row && typeof row.billingItemId === 'string') byId.set(row.billingItemId, row);
     }
     const before = byId.size;
@@ -211,13 +262,18 @@ async function syncCursorBillingItems(options = {}) {
       const row = billingItemToUsageEvent(item);
       if (row) byId.set(row.billingItemId, row);
     }
+    for (const row of byId.values()) {
+      const conversationId = conversations.get(row.timestamp);
+      if (conversationId && !row.conversationId) row.conversationId = conversationId;
+    }
     const rows = [...byId.values()].sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
     const nextMeta = {
       version: META_VERSION,
       accountId: account.id,
       coveredFromMs: Math.max(floor, Math.min(backfillFrom, meta?.coveredFromMs ?? backfillFrom)),
       coveredToMs: now,
-      backfillComplete: backfillFrom <= floor
+      backfillComplete: backfillFrom <= floor,
+      legacyLinked: meta?.legacyLinked === true || legacyConversations !== null
     };
     writeCache(file, cache, rows, nextMeta, fsImpl);
     return { synced: true, rows: rows.length, added: rows.length - before };
