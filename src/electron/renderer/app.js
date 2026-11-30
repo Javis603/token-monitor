@@ -10246,7 +10246,7 @@ function renderThemePresetChips() {
     chip.setAttribute('aria-pressed', String(preset.id === activeId));
     chip.dataset.presetId = preset.id;
     const dot = document.createElement('span');
-    dot.className = 'theme-preset-dot';
+    dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
     if (preset.colors) dot.style.background = preset.colors.accent;
     const label = document.createElement('span');
     label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);

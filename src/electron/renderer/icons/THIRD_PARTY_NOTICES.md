@@ -44,6 +44,7 @@ Sources:
   - settings/collection.svg: database
   - settings/sync.svg: cloud-sync
   - settings/appearance.svg: palette
+  - settings/sun-moon.svg: sun-moon (Lucide 0.534.0)
   - settings/plugins.svg: puzzle
   - views/home.svg: house
   - views/session.svg: messages-square
