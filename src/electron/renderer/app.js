@@ -10184,13 +10184,14 @@ function appearanceSummary() {
   return presetLabel;
 }
 
-// Returns the preset id whose colours exactly match the resolved palette, or
-// null when the palette is a custom mix.
+// Recognize shipped palettes, including the original Obsidian secondary text.
 function matchingThemePresetId(overrides) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
     if (themePresetsApi.INTERFACE_COLOR_KEYS.every((k) => resolved[k] === preset.colors[k])) return preset.id;
   }
+  const obsidian = themePresetsApi.THEME_PRESETS.find(preset => preset.id === 'obsidian');
+  if (themePresetsApi.INTERFACE_COLOR_KEYS.every(key => resolved[key] === (key === 'muted' ? '#8f949c' : obsidian.colors[key]))) return obsidian.id;
   return null;
 }
 

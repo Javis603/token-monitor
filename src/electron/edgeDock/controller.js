@@ -572,13 +572,16 @@ function createEdgeDockController(deps) {
     }
   }
 
+  function resolvedThemeColors() {
+    return themePalette(appearance, themePaletteKey(appearance, getSystemColorScheme()));
+  }
+
   function renderPayload(surface) {
     const side = layout()?.side || placement().side;
     const shapedGlass = nativeMaterial[surface] === true && glasses[surface] !== null
       && (surface !== 'peek' || peekMode === 'refresh');
-    const key = themePaletteKey(appearance, getSystemColorScheme());
     const base = { surface, side, platform, osRelease: os.release(),
-      appearance: { ...appearance, themeColors: themePalette(appearance, key) },
+      appearance: { ...appearance, themeColors: resolvedThemeColors() },
       glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
     if (surface === 'rail') {
       return {
@@ -1504,7 +1507,7 @@ function createEdgeDockController(deps) {
       const cell = cells[bubbleCell];
       if (cell?.provider !== 'thirdparty' || payload?.cellId !== cell.id) return;
       const workArea = display()?.workArea;
-      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), appearance.themeColors);
+      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), resolvedThemeColors());
     });
     ipcMain.on('edgeDock:hideSpendTooltip', event => {
       if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
