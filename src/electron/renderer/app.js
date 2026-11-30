@@ -8631,6 +8631,64 @@ function updateHomeActivity() {
   bindHomeTrendTooltip(trendChart, trendData?.model, trendData?.points);
 }
 
+let activityAgentsTimer = null;
+
+// Active agents in the periods the live rate reads, with the Sessions list's
+// running state (src/shared/sessionLive.js activeAgentSummary, the same
+// reading the speedometer's liveRate resource exposes).
+function activityAgentsReading(now = Date.now()) {
+  const selection = tokenRateApi.selectLiveTokenRatePeriods(
+    state.stats, state.settings?.deviceId, state.settings?.hubMode, 'all'
+  );
+  const summary = window.TokenMonitorActiveAgents.activeAgentSummary(selection.entries, now, { max: 64 });
+  const marks = window.TokenMonitorActiveAgents.activeAgentMarks(
+    summary.agents, modelVendorFor, (id) => clientsWithIcon.has(id)
+  );
+  return { ...summary, marks };
+}
+
+function activityAgentsLabel(count) {
+  if (count === 0) return t('home.noActiveAgents');
+  return count === 1 ? t('home.activeAgentsOne') : t('home.activeAgents', { count });
+}
+
+// Repaints the line in place and again when a session's running state next
+// changes, so the count drops when an agent finishes without waiting for a push.
+function renderActivityAgents(node) {
+  const now = Date.now();
+  const reading = activityAgentsReading(now);
+  const icons = toolIconsEnabled(state.settings?.showToolIcons);
+  node.replaceChildren();
+  node.dataset.activeAgents = String(reading.count);
+  const marks = document.createElement('span');
+  marks.className = 'gh-contrib-agent-marks';
+  marks.setAttribute('aria-hidden', 'true');
+  for (const group of reading.marks.slice(0, 6)) {
+    const mark = document.createElement('span');
+    mark.className = icons ? `gh-contrib-agent-mark row-icon row-icon-${group.id}` : 'gh-contrib-agent-mark is-dot';
+    if (!icons) mark.style.background = clientColors[group.id] || modelColor(group.models[0] || group.id);
+    mark.dataset.vendor = group.id;
+    marks.append(mark);
+  }
+  const live = document.createElement('span');
+  live.className = 'gh-contrib-agent-live';
+  live.dataset.active = reading.count > 0 ? 'true' : 'false';
+  live.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'gh-contrib-agent-count';
+  label.textContent = activityAgentsLabel(reading.count);
+  node.append(live, label, marks);
+  node.setAttribute('aria-label', `${t('home.activeAgentsLabel')}: ${label.textContent}`);
+  if (activityAgentsTimer) clearTimeout(activityAgentsTimer);
+  activityAgentsTimer = null;
+  if (reading.changeAt) {
+    activityAgentsTimer = setTimeout(() => {
+      activityAgentsTimer = null;
+      if (node.isConnected) renderActivityAgents(node);
+    }, Math.min(60_000, Math.max(1_000, reading.changeAt - now + 50)));
+  }
+}
+
 function renderHomeTrendsModule() {
   const charts = window.TokenMonitorUsageCharts;
   const historyEnabled = state.settings?.historyEnabled !== false;
@@ -8687,9 +8745,12 @@ function renderHomeTrendsModule() {
   activityScroll.append(activityCanvas);
   const contributionBlock = document.createElement('div');
   contributionBlock.className = 'gh-contrib';
+  // The card's headline is who is working now, not the year's total: the live
+  // active-agent count and a mark per model vendor. The year total stays in the
+  // calendar table's own accessible label.
   const contributionSummary = document.createElement('p');
-  contributionSummary.className = 'gh-contrib-summary';
-  contributionSummary.textContent = contribution.summary;
+  contributionSummary.className = 'gh-contrib-summary gh-contrib-agents';
+  renderActivityAgents(contributionSummary);
   const contributionLegend = document.createElement('div');
   contributionLegend.className = 'gh-contrib-legend';
   contributionLegend.innerHTML = contribution.legendHtml;

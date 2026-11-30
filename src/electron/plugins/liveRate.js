@@ -1,42 +1,12 @@
 'use strict';
 
 const { createLiveTokenRateGroupTracker, selectLiveTokenRatePeriods } = require('../renderer/tokenRatePresentation');
-const { isGrokBotSession, nextSessionStatusChangeAt, sessionActivityState, sessionWithActivity } = require('../../shared/sessionLive');
+const { activeAgentSummary } = require('../../shared/activeAgents');
 
 const MAX_AGENTS = 64;
 
-function sessionModel(session) {
-  const latest = typeof session?.latestModel === 'string' ? session.latestModel.trim() : '';
-  if (latest) return latest;
-  let best = null, bestTokens = -1;
-  for (const [model, tokens] of Object.entries(session?.models || {})) {
-    const value = Number(tokens);
-    if (Number.isFinite(value) && value > bestTokens) { best = model; bestTokens = value; }
-  }
-  return best;
-}
-
-// Agents working right now in the same periods the rate reads. Sessions that
-// overlap run in parallel (the reason their rates add), so each one counts.
-// "Working" is the Sessions list's own running state: its transcript moved
-// within the running window with no turn-end after it, or its client's live
-// observation says running. Ended, waiting and idle sessions do not count.
 function activeAgents(entries, now) {
-  const agents = [];
-  const sessions = [];
-  for (const { id, period } of entries) {
-    for (const key of Object.keys(period?.sessions || {})) {
-      const session = sessionWithActivity(period, key, undefined, now);
-      if (!session || typeof session !== 'object') continue;
-      sessions.push(session);
-      if (sessionActivityState(session, now) !== 'running') continue;
-      agents.push({ key: `${id}|${key}`, client: String(session.client || 'unknown'), model: sessionModel(session),
-        grokBot: isGrokBotSession(session, key) });
-    }
-  }
-  agents.sort((a, b) => a.client.localeCompare(b.client) || String(a.model).localeCompare(String(b.model)) || a.key.localeCompare(b.key));
-  const changeAt = nextSessionStatusChangeAt(sessions, now) || null;
-  return { count: agents.length, agents: agents.slice(0, MAX_AGENTS).map(({ key, ...agent }) => agent), changeAt };
+  return activeAgentSummary(entries, now, { max: MAX_AGENTS });
 }
 
 // A host-owned, demand-driven reader of captured snapshots. It uses the native
