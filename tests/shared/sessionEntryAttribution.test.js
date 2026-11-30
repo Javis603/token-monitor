@@ -1189,9 +1189,13 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
   assert.equal(updates[0].today.sessions['antigravity:idle-conv'], undefined,
     'the idle session has no Today row');
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(preAnchor.month.sessions['antigravity:idle-conv']?.sessionEntry, undefined,
+  // Presence first, then the entry: optional chaining would let a missing row
+  // masquerade as an unattributed one and hollow out the regression.
+  assert.ok(preAnchor.month.sessions['antigravity:idle-conv'], 'Month holds the frozen row');
+  assert.ok(preAnchor.allTime.sessions['antigravity:idle-conv'], 'All Time holds the frozen row');
+  assert.equal(preAnchor.month.sessions['antigravity:idle-conv'].sessionEntry, undefined,
     'Month starts unattributed — only the new unindexed path can fill it');
-  assert.equal(preAnchor.allTime.sessions['antigravity:idle-conv']?.sessionEntry, undefined,
+  assert.equal(preAnchor.allTime.sessions['antigravity:idle-conv'].sessionEntry, undefined,
     'All Time starts unattributed too');
   assert.equal(preAnchor.sessionEntries?.['antigravity:idle-conv'], undefined,
     'the entry map does not hold the key — the frozen rows are the only copy');
