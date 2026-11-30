@@ -65,6 +65,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  cloud-collector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cloud session collector script
+        run: bash tests/cloud/cloud-session-collector.test.sh
+
   timezones:
     # Every GitHub-hosted runner sets its clock to UTC on every OS, so the
     # os × node matrix above varies two axes and still samples a single UTC
