@@ -823,6 +823,7 @@ for (const update of ['renamed', 'cleared', 'deleted-while-stopped']) {
     };
     handle = startCollector(options);
     await waitForUpdate(1);
+    await handle.whenIdle();
     const file = path.join(shared, 'collector-anchor.json');
     const original = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(original.catalogTitleSources[key], store.dbPath);
@@ -833,6 +834,7 @@ for (const update of ['renamed', 'cleared', 'deleted-while-stopped']) {
       const beforeRestart = scans;
       handle = startCollector({ ...options, sessionMetadataDeps: { ...store.deps, antigravityTitleCache: new Map() } });
       await waitForUpdate(2);
+      await handle.whenIdle();
       assert.equal(scans - beforeRestart, 1);
       for (const period of ['today', 'month', 'allTime']) {
         assert.equal(updates.at(-1)[period].sessions[key].title || '', '');
@@ -860,6 +862,7 @@ for (const update of ['renamed', 'cleared', 'deleted-while-stopped']) {
       }
     };
     check(updates.at(-1));
+    await handle.whenIdle();
     const savedText = fs.readFileSync(file, 'utf8');
     const saved = JSON.parse(savedText);
     assert.equal(saved.todayT3Titles[key], expected || null);
@@ -875,6 +878,7 @@ for (const update of ['renamed', 'cleared', 'deleted-while-stopped']) {
     const beforeRestart = scans;
     handle = startCollector({ ...options, sessionMetadataDeps: { ...store.deps, sqlite: null, antigravityTitleCache: new Map() } });
     await waitForUpdate(3);
+    await handle.whenIdle();
     assert.equal(scans - beforeRestart, 1, 'restart reuses the baseline and scans only today');
     check(updates.at(-1));
     assert.equal(fs.readFileSync(file, 'utf8'), savedText, 'reader failures do not rewrite unchanged title state');
@@ -998,10 +1002,12 @@ test('Antigravity workspace provenance persists across restart without moving us
   };
   handle = startCollector(options);
   await wait(1);
+  await handle.whenIdle();
   const file = path.join(shared, 'collector-anchor.json');
   const original = JSON.parse(fs.readFileSync(file, 'utf8'));
   store.db.prepare('UPDATE conversation_summaries SET workspace_uris = ?').run(JSON.stringify([pathToFileURL(projectB).href]));
   await handle.refreshClient('antigravity');
+  await handle.whenIdle();
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(saved.fullScanAt, original.fullScanAt);
   assert.equal(saved.catalogProjects.today['antigravity:moving'], projectIdentity(projectB).projectId);
@@ -1196,6 +1202,7 @@ for (const nativeHistory of [false, true]) {
     handle = startCollector(options);
     for (let attempt = 0; attempt < 200 && updates.length < 1; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(updates.length, 1);
+    await handle.whenIdle();
     const file = path.join(shared, 'collector-anchor.json');
     const original = JSON.parse(fs.readFileSync(file, 'utf8'));
     store.db.prepare('UPDATE conversation_summaries SET title = ?, workspace_uris = ?').run('Renamed', JSON.stringify([pathToFileURL(projectB).href]));
@@ -1214,6 +1221,7 @@ for (const nativeHistory of [false, true]) {
       }
     };
     check(updates.at(-1));
+    await handle.whenIdle();
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.fullScanAt, original.fullScanAt);
     for (const period of ['today', 'month', 'allTime']) {
@@ -1345,11 +1353,13 @@ test('Antigravity post-anchor sessions retain project labels and rollups through
   };
   handle = startCollector(options);
   await wait(1);
+  await handle.whenIdle();
   const file = path.join(shared, 'collector-anchor.json');
   const original = JSON.parse(fs.readFileSync(file, 'utf8'));
   includeNew = true;
   store.put.run('new-session', 'New title', '', JSON.stringify([pathToFileURL(project).href]), null);
   await handle.refreshClient('antigravity');
+  await handle.whenIdle();
   const learned = updates.at(-1);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(saved.fullScanAt, original.fullScanAt);
@@ -1416,6 +1426,7 @@ for (const refreshMode of ['targeted', 'full-warm', 'full-cold']) {
       other.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('source-order', 'Fallback title', '', JSON.stringify([pathToFileURL(projectB).href]));
       handle = startCollector(options);
       await wait(1);
+      await handle.whenIdle();
       const anchorFile = path.join(shared, 'collector-anchor.json');
       const initialAnchor = JSON.parse(fs.readFileSync(anchorFile, 'utf8'));
       check('Primary title', projectA);
@@ -1423,6 +1434,7 @@ for (const refreshMode of ['targeted', 'full-warm', 'full-cold']) {
       store.db.prepare('UPDATE conversation_summaries SET title = ?').run('Recovered primary');
       store.db.exec('COMMIT');
       await handle.refreshClient('antigravity');
+      await handle.whenIdle();
       check('Fallback title', projectB);
       const selected = JSON.parse(fs.readFileSync(anchorFile, 'utf8'));
       assert.equal(selected.catalogTitleSources[key], file);
@@ -1430,6 +1442,7 @@ for (const refreshMode of ['targeted', 'full-warm', 'full-cold']) {
       fs.renameSync(store.dbPath, `${store.dbPath}.moved`);
       fs.renameSync(file, `${file}.moved`);
       await handle.refreshClient('antigravity');
+      await handle.whenIdle();
       check('Fallback title', projectB);
       const unavailable = JSON.parse(fs.readFileSync(anchorFile, 'utf8'));
       assert.equal(unavailable.fullScanAt, initialAnchor.fullScanAt);
@@ -1438,6 +1451,7 @@ for (const refreshMode of ['targeted', 'full-warm', 'full-cold']) {
         tokenCount = 24;
         scans.length = 0;
         await handle.tick();
+        await handle.whenIdle();
         assert.deepEqual(scans, [['--today'], ['--month'], ['--since', '2024-01-01']]);
         check('Fallback title', projectB);
         assert.equal(JSON.parse(fs.readFileSync(anchorFile, 'utf8')).catalogTitleSources[key], file);
@@ -1460,6 +1474,7 @@ for (const refreshMode of ['targeted', 'full-warm', 'full-cold']) {
       fs.renameSync(`${store.dbPath}.moved`, store.dbPath);
       fs.renameSync(`${file}.moved`, file);
       await handle.tick();
+      await handle.whenIdle();
       check('Recovered primary', projectA);
       const recovered = JSON.parse(fs.readFileSync(anchorFile, 'utf8'));
       assert.equal(recovered.catalogTitleSources[key], store.dbPath);
@@ -1517,6 +1532,7 @@ for (const removal of ['deletion', 'blanking']) {
           assert.equal(current.totalTokens, initial[period].totalTokens);
           assert.equal(current.costUsd, initial[period].costUsd);
         }
+        await handle.whenIdle();
         const saved = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
         for (const id of ids) assert.equal(saved.t3Titles[`antigravity:${id}`], null);
       }
