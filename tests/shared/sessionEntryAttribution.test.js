@@ -8,6 +8,7 @@ const test = require('node:test');
 const sqlite = require('node:sqlite');
 const {
   applyPeriodDelta,
+  mergePeriods,
   normalizePeriod,
   SESSION_ENTRY_EVIDENCE,
   sessionEntryForEvidence
@@ -34,6 +35,28 @@ test('entry mapping keeps verified T3 universal and native entries client-scoped
   assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.native, 'toString'), '');
   assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.unavailable, 'codex'), '');
   assert.equal(sessionEntryForEvidence('nonsense', 'codex'), '');
+});
+
+test('conflicting T3 identities revoke the t3 entry even when both sources agree on it', () => {
+  const first = normalizePeriod({ sessions: {
+    s: { client: 'codex', sessionId: 'x', totalTokens: 5, t3ThreadId: 'app-thread-a', sessionEntry: 't3' }
+  } });
+  const second = normalizePeriod({ sessions: {
+    s: { client: 'codex', sessionId: 'x', totalTokens: 7, t3ThreadId: 'app-thread-b', sessionEntry: 't3' }
+  } });
+  const merged = mergePeriods(first, second);
+  const row = merged.sessions['codex:x'];
+  assert.equal(row.t3ThreadId, undefined, 'the conflicting identity is dropped');
+  assert.equal(row.sessionEntry, undefined,
+    'the t3 entry loses the identity that proved it and must not stay in the T3 filter');
+
+  // Agreeing identities keep their attribution: only a conflict revokes it.
+  const agree = mergePeriods(first, normalizePeriod({ sessions: {
+    s: { client: 'codex', sessionId: 'x', totalTokens: 9, t3ThreadId: 'app-thread-a', sessionEntry: 't3' }
+  } }));
+  const kept = agree.sessions['codex:x'];
+  assert.equal(kept.t3ThreadId, 'app-thread-a');
+  assert.equal(kept.sessionEntry, 't3');
 });
 
 function t3Store(t) {
@@ -698,6 +721,135 @@ test('anchored Antigravity ticks preserve CLI and ACP entries while revoking ent
   }
   assert.equal(watchConflict.nativeRanges.yesterday.sessions['antigravity:acp-conv'].sessionEntry, undefined);
   assert.equal(watchConflict.dailySessionPeriods[closedDay].sessions['antigravity:acp-conv'].sessionEntry, undefined);
+});
+
+test('an entry-only upgrade syncs the saved Yesterday range and survives an unavailable next tick', async t => {
+  // The saved anchor carries the pre-upgrade CLI label in yesterday's range;
+  // the fresh today window proves t3. The upgrade must join the saved range,
+  // or an unavailable read on the next tick resurfaces the old label. The
+  // fill loop lives in the collector's anchored-tick path, so this drives a
+  // real handle.tick instead of a bare collectUsageOnce.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-yd-upgrade-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  const nativeRoot = path.join(home, '.gemini', 'antigravity');
+  fs.mkdirSync(nativeRoot, { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(acpRoot, 'conversation_summaries.db');
+  const nativePath = path.join(nativeRoot, 'conversation_summaries.db');
+  const nativeDb = new sqlite.DatabaseSync(nativePath);
+  nativeDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, agent_name TEXT
+  )`);
+  // The conversation is first known only to the native CLI store, so the full
+  // scan attributes the CLI entry — including yesterday's saved range.
+  nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('acp-conv', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  nativeDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  const report = () => ({ entries: [
+    { client: 'antigravity', sessionId: 'acp-conv', model: 'm', input: 10 }
+  ] });
+  handle = startCollector({
+    clients: 'antigravity',
+    homeDir: home,
+    env: { T3CODE_HOME: t3Home },
+    osInfo: {},
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: true,
+    dailySessionSyncEnabled: true,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].today.sessions['antigravity:acp-conv'].sessionEntry, 'antigravity-cli');
+  const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  const savedEntries = Object.values(savedAnchor.nativePastRanges?.periods || {})
+    .map(period => period.sessions?.['antigravity:acp-conv']?.sessionEntry).filter(Boolean);
+  assert.ok(savedEntries.length > 0, 'the fixture saved past-range rows for the session');
+  assert.ok(savedEntries.every(entry => entry === 'antigravity-cli'),
+    'the pre-upgrade label is what the saved ranges hold');
+
+  // The T3-owned ACP store gains the conversation; the anchored tick proves
+  // t3 and must upgrade today plus every saved range, not only the windows.
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, agent_name TEXT
+  )`);
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('acp-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
+  acpDb.close();
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(acpPath, future, future);
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const upgraded = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(upgraded[period].sessions['antigravity:acp-conv'].sessionEntry, 't3');
+  }
+  const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  const upgradedEntries = Object.values(upgradedAnchor.nativePastRanges?.periods || {})
+    .map(period => period.sessions?.['antigravity:acp-conv']?.sessionEntry).filter(Boolean);
+  assert.ok(upgradedEntries.length > 0, 'the saved ranges survived the write');
+  assert.ok(upgradedEntries.every(entry => entry === 't3'),
+    'the confirmed upgrade joins the saved Yesterday rows, not only the live windows');
+
+  // The next read goes unavailable: the ACP and native rows are confirmed
+  // misses and the catalog is unreadable. Fresh today loses its entry, and
+  // Yesterday must show the upgraded label, not the old CLI one.
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
+  const acpWrite = new sqlite.DatabaseSync(acpPath);
+  acpWrite.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('acp-conv');
+  acpWrite.close();
+  const nativeWrite = new sqlite.DatabaseSync(nativePath);
+  nativeWrite.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('acp-conv');
+  nativeWrite.close();
+  // A different stamp from the upgrade tick's, or the retained validation
+  // cache would keep treating the deleted rows as current evidence.
+  const later = new Date(Date.now() + 15000);
+  fs.utimesSync(acpPath, later, later);
+  fs.utimesSync(nativePath, later, later);
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const unavailable = updates.at(-1);
+  assert.equal(unavailable.today.sessions['antigravity:acp-conv'].sessionEntry, undefined,
+    'the unavailable read does not hold a fresh attribution');
+  assert.equal(unavailable.nativeRanges?.yesterday?.sessions['antigravity:acp-conv']?.sessionEntry, 't3',
+    'yesterday keeps the upgraded label instead of resurfacing the CLI one');
 });
 
 test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is confirmed without a link change', async t => {

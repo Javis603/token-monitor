@@ -957,16 +957,28 @@
     const sortTime = finiteNumber(latest?.sortTime);
     const countLabel = typeof options.countLabel === 'function'
       ? options.countLabel(rows.length) : `${rows.length} sessions`;
+    // While an entry filter is active, each surviving session row names the
+    // entry that kept it; the summary row that groups them owes the same
+    // explanation. All members from one entry name it; members spanning
+    // several get a label that does not single one out. An unfiltered list
+    // renders exactly as before.
+    const entryLabels = options?.entryLabels;
+    const memberEntries = new Set(ordered.map(row => textValue(row?.sessionEntry)));
+    const entryLabel = !entryLabels || memberEntries.size === 0 ? ''
+      : memberEntries.size === 1
+        ? (entryLabels[[...memberEntries][0]] || entryLabels.unknown || '')
+        : (entryLabels.mixed || '');
+    const summarySubtitle = typeof options.summaryLabel === 'function'
+      ? options.summaryLabel({
+        count: rows.length, countLabel,
+        latestTime: compactSessionTime(sortTime, options.now || new Date()),
+        latestValue: finiteNumber(latest?.value)
+      }) : '';
     return {
       key: `session-group:${options.id}`,
       kind: 'summary',
       name: options.label,
-      subtitle: typeof options.summaryLabel === 'function'
-        ? options.summaryLabel({
-          count: rows.length, countLabel,
-          latestTime: compactSessionTime(sortTime, options.now || new Date()),
-          latestValue: finiteNumber(latest?.value)
-        }) : '',
+      subtitle: [summarySubtitle, entryLabel].filter(Boolean).join(' · '),
       detail: countLabel,
       value,
       cost,
