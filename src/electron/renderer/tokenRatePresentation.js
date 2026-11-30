@@ -76,6 +76,21 @@
     return Object.values(counters).every((value) => value !== null) ? counters : null;
   }
 
+  // Per-session timing counters from period.sessions. Only output tokens and model
+  // time are recorded per session; burn is apportioned from the device step.
+  function sessionCounters(period) {
+    const sessions = period?.sessions;
+    if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions)) return null;
+    const result = new Map();
+    for (const [key, session] of Object.entries(sessions)) {
+      const output = Number(session?.timedOutputTokens);
+      const duration = Number(session?.timedDurationMs);
+      if (!Number.isFinite(output) || !Number.isFinite(duration) || output < 0 || duration < 0) return null;
+      result.set(key, { timedOutputTokens: output, timedDurationMs: duration });
+    }
+    return result;
+  }
+
   function modelCounters(period) {
     return Object.fromEntries(Object.entries(period.modelThroughput || {})
       .map(([model, counters]) => [model, usageCounters(counters)])
@@ -96,13 +111,45 @@
     let modelBaseline = null;
     let modelSamples = new Map();
     let unattributedSample = null;
+    let sessionBaseline = null;
+    let sessionSamples = new Map();
     let sample = null;
     let revision = 0;
 
     function clearSamples() {
       modelSamples = new Map();
       unattributedSample = null;
+      sessionSamples = new Map();
       sample = null;
+    }
+
+    // Sessions that overlap on one machine run in parallel, so their rates add, the
+    // same way device rates add on a hub. Each session's rate is its own matched
+    // output/time delta. Only used when the session deltas account for the whole step.
+    function observeSessions(sessions, previous, stepDelta, sampledAt) {
+      if (!sessions || !previous) return false;
+      const changes = [];
+      let output = 0;
+      let duration = 0;
+      for (const [key, counters] of sessions) {
+        const before = previous.get(key) || { timedOutputTokens: 0, timedDurationMs: 0 };
+        const change = {
+          timedOutputTokens: counters.timedOutputTokens - before.timedOutputTokens,
+          timedDurationMs: counters.timedDurationMs - before.timedDurationMs
+        };
+        if (change.timedOutputTokens < 0 || change.timedDurationMs < 0) return false;
+        output += change.timedOutputTokens;
+        duration += change.timedDurationMs;
+        if (change.timedDurationMs > 0) changes.push([key, change]);
+      }
+      for (const key of previous.keys()) if (!sessions.has(key)) return false;
+      if (output !== stepDelta.timedOutputTokens || duration !== stepDelta.timedDurationMs) return false;
+      const burnPerOutput = stepDelta.timedOutputTokens > 0 ? stepDelta.timedTokens / stepDelta.timedOutputTokens : 0;
+      for (const [key, change] of changes) {
+        const speed = tokenRatePerSecond(change);
+        sessionSamples.set(key, { speed, burn: cappedTokenRate(speed * 60 * burnPerOutput), sampledAt });
+      }
+      return changes.length > 0;
     }
 
     function sampleAt(timestamp) {
@@ -112,6 +159,7 @@
         ? unattributedSample
         : null;
       const activeParts = [...activeModels, ...(activeUnattributed ? [activeUnattributed] : [])];
+      const activeSessions = [...sessionSamples.values()].filter((entry) => timestamp < entry.sampledAt + lifetime);
       if (!activeParts.length) return null;
       const delta = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
       for (const part of activeParts) {
@@ -119,11 +167,18 @@
         delta.timedOutputTokens += part.timedOutputTokens;
         delta.timedDurationMs += part.timedDurationMs;
       }
-      return {
+      const timedParts = [...activeParts, ...activeSessions];
+      const rates = activeSessions.length ? {
+        speed: cappedTokenRate(activeSessions.reduce((sum, entry) => sum + entry.speed, 0)),
+        burn: cappedTokenRate(activeSessions.reduce((sum, entry) => sum + entry.burn, 0))
+      } : {
         speed: tokenRatePerSecond(delta),
-        burn: tokenBurnPerMinute(delta),
-        sampledAt: Math.max(...activeParts.map((part) => part.sampledAt)),
-        expiresAt: Math.min(...activeParts.map((part) => part.sampledAt + lifetime)),
+        burn: tokenBurnPerMinute(delta)
+      };
+      return {
+        ...rates,
+        sampledAt: Math.max(...timedParts.map((part) => part.sampledAt)),
+        expiresAt: Math.min(...timedParts.map((part) => part.sampledAt + lifetime)),
         revision,
         models: activeModels.map(({ model, speed, burn }) => ({ model, speed, burn })),
         ...delta
@@ -133,6 +188,7 @@
     function reset(period) {
       baseline = period ? usageCounters(period) : null;
       modelBaseline = period?.modelThroughput ? modelCounters(period) : null;
+      sessionBaseline = period ? sessionCounters(period) : null;
       clearSamples();
     }
 
@@ -141,6 +197,9 @@
       const models = period?.modelThroughput ? modelCounters(period) : null;
       const previousModels = modelBaseline;
       modelBaseline = models;
+      const sessions = sessionCounters(period);
+      const previousSessions = sessionBaseline;
+      sessionBaseline = sessions;
       if (!current) {
         baseline = null;
         clearSamples();
@@ -218,6 +277,7 @@
         modelSamples = new Map();
         unattributedSample = { ...stepDelta, sampledAt };
       }
+      if (!observeSessions(sessions, previousSessions, stepDelta, sampledAt)) sessionSamples = new Map();
       revision += 1;
       sample = sampleAt(sampledAt);
       return sample;
