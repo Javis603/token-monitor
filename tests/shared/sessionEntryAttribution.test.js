@@ -842,11 +842,11 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
     assert.equal(upgraded[period].sessions['antigravity:acp-conv'].sessionEntry, 't3');
   }
   const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  const upgradedEntries = Object.values(upgradedAnchor.nativePastRanges?.periods || {})
-    .map(period => period.sessions?.['antigravity:acp-conv']?.sessionEntry).filter(Boolean);
-  assert.ok(upgradedEntries.length > 0, 'the saved ranges survived the write');
-  assert.ok(upgradedEntries.every(entry => entry === 't3'),
-    'the confirmed upgrade joins the saved Yesterday rows, not only the live windows');
+  // Yesterday's own disk row, asserted directly: an aggregate over all saved
+  // ranges (or a later range composition from Today) could mask a missing
+  // saved value here.
+  assert.equal(upgradedAnchor.nativePastRanges?.periods?.yesterday?.sessions?.['antigravity:acp-conv']?.sessionEntry, 't3',
+    'the confirmed upgrade joins the saved Yesterday row itself, not only the live windows');
 
   // The next read goes unavailable: the ACP and native rows are confirmed
   // misses and the catalog is unreadable. Nothing fresh is established this
@@ -1218,7 +1218,12 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
   const yesterday = savedAnchor.nativePastRanges?.periods?.yesterday?.sessions || {};
   assert.equal(yesterday['antigravity:nat-conv']?.sessionEntry, 't3',
     'the upgrade lands in the saved range even when a revocation replaced it');
-  assert.equal(yesterday['antigravity:acp-conv']?.sessionEntry, undefined,
+  // Revocation is attribution-only: the accounting row itself must survive
+  // with its original tokens, then lose its sessionEntry.
+  assert.ok(yesterday['antigravity:acp-conv'], 'the revoked session keeps its usage row');
+  assert.equal(yesterday['antigravity:acp-conv'].totalTokens, 10,
+    'the revoked session keeps its original token count');
+  assert.equal(yesterday['antigravity:acp-conv'].sessionEntry, undefined,
     'the revocation clears the saved range too');
 });
 
@@ -1267,6 +1272,7 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     fs.rmSync(home, { recursive: true, force: true });
   });
   const updates = [];
+  let windowsScans = 0;
   const sessions = ['conv-a'];
   const report = () => ({ entries: sessions.map(id => ({ client: 'antigravity', sessionId: id, model: 'm', input: 10 })) });
   const collectorOptions = (updateSink = updates) => ({
@@ -1289,7 +1295,10 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => updateSink.push(value)
   });
   handle = startCollector(collectorOptions());
@@ -1317,17 +1326,27 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   const later = new Date(Date.now() + 15000);
   fs.utimesSync(acpPath, later, later);
   handle.stop();
+  // Pin the restart to the full-scan path: fullScanAt after the pinned now
+  // makes the trust check reject the anchor deterministically, so the restart
+  // always runs the full-scan startup and restores attribution from the map.
+  const pinnedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  pinnedAnchor.fullScanAt = new Date(2026, 10, 25, 12, 30, 0).toISOString();
+  fs.writeFileSync(anchorPath, JSON.stringify(pinnedAnchor));
   const restartUpdates = [];
+  const restartScansBaseline = windowsScans;
   handle = startCollector(collectorOptions(restartUpdates));
   for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(windowsScans, restartScansBaseline + 1,
+    'the full-scan restart must run the one expected full-window scan');
   const restarted = restartUpdates.at(-1);
   assert.equal(restarted.today.sessions['antigravity:conv-b'].sessionEntry, 't3',
     'the restarted collector restores the held entry from the persisted map');
   const carriedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  // The restored entry now rides the today/month rows the full scan saved,
-  // so the map no longer needs a separate copy for this key.
+  // The full-scan restart restores the served rows from the map and saves the
+  // restored entry on the fresh windows; the map keeps the value for any
+  // later tick whose windows do not cover it.
   assert.equal(carriedAnchor.today?.sessions?.['antigravity:conv-b']?.sessionEntry, 't3',
-    'the restored entry is carried by the saved windows after the restart');
+    'the restored entry rides the saved windows after the full-scan restart');
 
   // A further anchored tick keeps the restored attribution serving.
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
