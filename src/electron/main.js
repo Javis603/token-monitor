@@ -6444,7 +6444,7 @@ function sendMainWindowEvent(channel, payload, isStillCurrent) {
   sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent);
 }
 
-async function refreshFromTray() {
+async function refreshFromTray(fullHistory = false) {
   if (trayRefreshInFlight) return;
   const widgetProducerOwner = captureMacWidgetProducerOwner();
   return runTrayMenuAction({
@@ -6452,8 +6452,7 @@ async function refreshFromTray() {
     refreshContextMenu: refreshTrayContextMenu,
     action: async () => {
       try {
-        void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
-        const stats = await fetchStats({ force: true, forceUsage: true });
+        const stats = await refreshManualStats({ fullHistory });
         // Collector ticks normally publish their own final snapshot. Only bridge the
         // result when fetchStats returned a different object (for example, a remote hub
         // fetch while an external headless agent owns collection).
@@ -6659,6 +6658,7 @@ function ensureTray() {
         pluginMenu: pluginRuntime?.trayMenu() || [],
         locale: trayMenuLocale(),
         refreshing: trayRefreshInFlight,
+        canReconcileHistory: ownsUsageRuntime(),
         trayContent: settings?.trayContent || 'tokens',
         trayMode: Boolean(settings?.trayMode),
         windowBehavior: settings?.windowBehavior || 'floating',
@@ -6695,6 +6695,7 @@ function ensureTray() {
     onCancelMouseDown: () => { recentPopoverBlur = null; },
     onOpenView: openViewFromTray,
     onRefresh: () => { void refreshFromTray(); },
+    onReconcileHistory: () => { void refreshFromTray(true); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,
     onSetEdgeDock: setEdgeDockFromMenu,
@@ -7062,17 +7063,20 @@ async function writeExportTo(dir, periods, options = {}) {
 
 let manualStatsRefreshInFlight = null;
 
-function refreshManualStats() {
+function refreshManualStats({ fullHistory = false } = {}) {
   const runtime = deviceRuntimeHandle;
   const generation = hubModeGeneration;
-  if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation) {
+  if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation
+    && (!fullHistory || manualStatsRefreshInFlight.fullHistory)) {
     return manualStatsRefreshInFlight.promise;
   }
   void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
-  const request = { runtime, generation, promise: null };
-  request.promise = fetchStats({ force: true, forceHistory: true, forceSelfSync: true }).then((stats) => {
-    // Both buttons update the dock once. A push received while this read was
+  const request = { runtime, generation, fullHistory, promise: null };
+  request.promise = fetchStats(fullHistory
+    ? { force: true, forceHistory: true, forceSelfSync: true }
+    : { force: true, todayOnly: true }).then((stats) => {
+    // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
       edgeDockManualStats = { stats, generation, runtime };
@@ -7092,14 +7096,14 @@ async function fetchStats(options = {}) {
   const force = Boolean(options?.force);
   // Generic `{ force: true }` calls from settings and account forms only need
   // fresh limits. A full usage tick reads every tracked source and can take
-  // seconds, so only an explicit usage request may start it. The refresh button
-  // keeps its full usage/History rescan and self-sync so imported or corrected
-  // older usage updates Month/All Time as well as the History graph.
+  // seconds, so only an explicit usage request may start it.
   if (force && ownsUsageRuntime()) {
     const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
     const forceSelfSync = options?.forceSelfSync === true;
+    const todayOnly = options?.todayOnly === true;
     await runManualDeviceRefresh(deviceRuntimeHandle, {
-      refreshUsage: forceHistory || forceSelfSync,
+      refreshUsage: todayOnly || forceHistory || forceSelfSync,
+      todayOnly,
       forceHistory,
       forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
@@ -9150,7 +9154,9 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
-    const fetched = await (options?.force === true && options?.feedback === true ? refreshManualStats() : fetchStats(options));
+    const fetched = await (options?.force === true && options?.feedback === true
+      ? refreshManualStats({ fullHistory: options.forceHistory === true })
+      : fetchStats(options));
     // A push from the same source/generation supersedes its pending read. A
     // retried read after a Hub switch must adopt the new source instead.
     // Compare the source of the revision, not the latest local composition:

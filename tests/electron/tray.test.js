@@ -804,6 +804,19 @@ test('Codex tray account selection waits for a post-switch local provider snapsh
   }), { activeAccountId: 'other', pendingAccountId: '' });
 });
 
+test('tray exposes separate ordinary refresh and full recount actions for a local usage owner', () => {
+  const clicks = [];
+  const options = {
+    onRefresh: () => clicks.push('today'),
+    onReconcileHistory: () => clicks.push('full')
+  };
+  const menu = buildTrayMenuTemplate({ ...options, state: { canReconcileHistory: true } });
+  menu.find(item => item.label === 'Refresh Now').click();
+  menu.find(item => item.label === 'Recount All Usage').click();
+  assert.deepEqual(clicks, ['today', 'full']);
+  assert.equal(buildTrayMenuTemplate(options).some(item => item.label === 'Recount All Usage'), false);
+});
+
 test('tray main-process actions surface refresh errors and expand a collapsed bubble before tray mode', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const refreshAction = source.slice(

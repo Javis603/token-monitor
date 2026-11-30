@@ -9780,37 +9780,33 @@ async function refreshStats(options = {}) {
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(nextStats));
     observeDisplayLiveTokenRates(nextStats);
     if (typeof signalHibernateRevealIfReady === 'function') signalHibernateRevealIfReady();
-    if (options.forceHistory === true) {
-      // A manual history rescan is an explicit retry boundary. Let Home request the
-      // corresponding full payload even when its revision is unchanged, and restore
-      // a retry budget that an earlier outage may have exhausted.
+    const forceFixedPeriodHistory = options.forceHistory === true;
+    const retryHomeHistory = feedback && state.homeHistoryRequested && !state.homeHistoryBusy
+      && state.homeHistoryLoadedSignature !== state.homeHistorySignature;
+    if (forceFixedPeriodHistory || retryHomeHistory) {
+      // A manual refresh may recover a failed read even if its revision is unchanged.
       clearTimeout(state.homeHistoryRetryTimer);
       state.homeHistoryRetryTimer = null;
-      state.homeHistoryLoadedSignature = '';
+      if (forceFixedPeriodHistory) state.homeHistoryLoadedSignature = '';
       state.homeHistoryRetrySignature = '';
       state.homeHistoryRetries = 0;
       state.homeHistorySignature = '';
+    }
+    if (forceFixedPeriodHistory || (feedback && state.syncedFixedPeriod
+      && !state.syncedFixedPeriod.pending && !state.syncedFixedPeriod.snapshot?.detailsAvailable)) {
       clearTimeout(state.syncedFixedPeriod?.retryTimer);
       state.syncedFixedPeriod = null;
-      state.syncedFixedPeriodCache.clear();
+      if (forceFixedPeriodHistory) state.syncedFixedPeriodCache.clear();
     }
     applyCodexActiveAccountFromStats();
-    const forceFixedPeriodHistory = options.forceHistory === true;
+    const fixedPeriodRefresh = { force: forceFixedPeriodHistory, retryFailed: feedback || forceFixedPeriodHistory };
     if (fixedPeriodRangesApi.isDerived(state.period)) {
       if (syncedFixedPeriodKey() || canRenderNativeDevices()) statsRenderScheduler.request();
-      await warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      await warmFixedPeriodHistory(fixedPeriodRefresh);
       statsRenderScheduler.request();
     } else {
       statsRenderScheduler.request();
-      void warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      void warmFixedPeriodHistory(fixedPeriodRefresh);
     }
     maybeUpdateBarsIcon();
     if (feedback) settleRefreshButtonState('refreshed');
@@ -17708,16 +17704,12 @@ els.openWebsiteButton?.addEventListener('click', () => window.tokenMonitor.openE
 els.reportIssueButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_ISSUES_URL));
 els.refreshButton.addEventListener('click', () => {
   if (state.breakdown === 'status') refreshStatusViewManually().catch(() => {});
-  // Only this button asks for a history rescan and a self-sync: `{ force: true }` is
-  // used all over the settings/account flows, and folding those into it would re-run
-  // the expensive `tokscale graph`, plus the Cursor and Antigravity sync subprocesses,
-  // on every one of them.
   else {
     if (state.breakdown === 'session' && !state.openSession) {
       reasonixSessionList = null;
       loadReasonixSessionList();
     }
-    refreshStats({ force: true, forceHistory: true, forceSelfSync: true, feedback: true });
+    refreshStats({ force: true, feedback: true });
   }
 });
 els.minButton.addEventListener('click', (event) => {

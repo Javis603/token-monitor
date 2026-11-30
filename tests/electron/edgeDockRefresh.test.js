@@ -89,7 +89,7 @@ function fixture() {
     mainWindowStatsPushWanted: () => true,
     dashboardWindow: null,
     maybeAdoptSharedSubscriptionRevision() {},
-    console: { log() {} }
+    console: { log() {}, warn() {} }
   };
   vm.runInNewContext(`${refreshSource}\n${dockSource}\n${pushSource}`, context);
   return { context, usage, limits, history, calls };
@@ -105,7 +105,7 @@ for (const first of ['App', 'Edge Dock']) {
     const both = Promise.all(requests).then((values) => { completed = true; return values; });
     assert.equal(JSON.stringify(calls), JSON.stringify([
       ['limits', { all: true }, 'manual'],
-      ['usage', 'manual', { forceHistory: true, forceSelfSync: true }]
+      ['usage', 'manual', { todayOnly: true, refreshTodayHistory: true, refreshWsl: true, forceHistory: false, forceSelfSync: false }]
     ]));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(completed, false);
@@ -463,7 +463,7 @@ test('forecast completion and session expiry re-project the manually refreshed d
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true \? refreshManualStats\(\) : fetchStats\(options\)/);
+  assert.match(main, /options\?\.force === true && options\?\.feedback === true\s+\? refreshManualStats\(\{ fullHistory: options\.forceHistory === true \}\)\s+: fetchStats\(options\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -678,16 +678,16 @@ test('generic settings/account refresh waits for new limits without dispatching 
   assert.equal(await request, context.localStats);
 });
 
-test('manual refresh reconciles older-only usage in Month, All Time and History', async () => {
+for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async () => {
   const { startCollector, localTodayKey } = require('../../src/shared/collector');
   const { context } = fixture();
   const calls = [];
   let imported = false;
-  let graphs = 0;
+  const graphs = [];
   const runtime = startCollector({
     clients: 'claude', allTimeSince: '2024-01-01', deviceId: 'manual-history-test',
     intervalMs: 3600000, watchEnabled: false, wslScanEnabled: false,
-    historyEnabled: true, historyIntervalMs: 3600000,
+    historyEnabled, historyIntervalMs: 3600000,
     dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
     sessionUsageArchiveEnabled: false, sessionActivityPolling: false,
     codexLocalUsageEnabled: false, projectsEnabled: false, limitsEnabled: false,
@@ -696,8 +696,8 @@ test('manual refresh reconciles older-only usage in Month, All Time and History'
       const input = flags.includes('--today') ? 10 : imported ? 150 : 100;
       return { entries: [{ client: 'claude', sessionId: 's1', model: 'test', input, output: 0, cost: 0 }] };
     },
-    runGraph: async () => {
-      graphs += 1;
+    runGraph: async ({ day }) => {
+      graphs.push(day || 'full');
       return { contributions: [{ date: localTodayKey(new Date(Date.now() - 86400000)), clients: [
         { client: 'claude', modelId: 'test', tokens: { input: imported ? 140 : 90 }, cost: 0 }
       ] }] };
@@ -710,38 +710,57 @@ test('manual refresh reconciles older-only usage in Month, All Time and History'
     imported = true;
     context.deviceRuntimeHandle = { refreshLimits: async () => {}, tick: (...args) => runtime.tick(...args) };
     calls.length = 0;
-    const beforeGraphs = graphs;
-    const stats = await context.refreshManualStats();
+    const recent = await context.refreshManualStats();
+    assert.equal(recent.month.totalTokens, 100);
+    assert.equal(recent.allTime.totalTokens, 100);
+    assert.equal(recent.history?.daily[0].tokens, historyEnabled ? 90 : undefined);
+    assert.deepEqual(calls, [['--today']]);
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey()] : []);
+    calls.length = 0;
+    const stats = await context.refreshManualStats({ fullHistory: true });
     assert.equal(stats.today.totalTokens, 10);
     assert.equal(stats.month.totalTokens, 150);
     assert.equal(stats.allTime.totalTokens, 150);
-    assert.equal(stats.history.daily[0].tokens, 140);
+    assert.equal(stats.history?.daily[0].tokens, historyEnabled ? 140 : undefined);
     assert.equal(JSON.stringify(calls), JSON.stringify([['--today'], ['--month'], ['--since', '2024-01-01']]));
-    assert.equal(graphs, beforeGraphs + 1, 'manual refresh bypasses the History interval');
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey(), 'full'] : []);
   } finally {
     await runtime.stop();
   }
 });
 
-test('Tray-menu refresh requests full usage and History without forcing self-sync', async () => {
+test('Tray-menu reconciliation is available with History off and requests full usage and self-sync', async () => {
   const { context, usage, limits, calls } = fixture();
   let pluginCalls = 0;
   Object.assign(context, {
     pluginRuntime: { refreshLimits: async () => { pluginCalls++; } },
+    settings: { ...context.settings, historyEnabled: false },
     trayRefreshInFlight: false,
     captureMacWidgetProducerOwner: () => null,
     runTrayMenuAction: ({ action }) => action(),
     refreshTrayContextMenu() {},
+    repaintDockSurfaces() {},
     latestStats: context.localStats,
     showTrayRefreshError: (error) => { throw new Error(error); }
   });
   const trayRefresh = main.slice(main.indexOf('async function refreshFromTray'), main.indexOf('function setTrayContentFromMenu'));
-  vm.runInNewContext(trayRefresh, context);
-  const request = context.refreshFromTray();
+  const menuState = main.slice(main.indexOf('getMenuState: () => {', main.indexOf('function ensureTray()')), main.indexOf('    onToggle: handleTrayToggle,'));
+  vm.runInNewContext(`${trayRefresh}\nconst trayOptions = {${menuState}};`, context);
+  Object.assign(context, {
+    trayCodexMenuState: () => ({}), appVersion: () => '', edgeDockSupported: () => true, process
+  });
+  context.pluginRuntime.trayMenu = () => [];
+  const state = vm.runInNewContext('trayOptions.getMenuState()', context);
+  assert.equal(state.viewEnabled.trends, false);
+  assert.equal(state.canReconcileHistory, true);
+  context.ownsUsageRuntime = () => false;
+  assert.equal(vm.runInNewContext('trayOptions.getMenuState().canReconcileHistory', context), false);
+  context.ownsUsageRuntime = () => true;
+  const request = context.refreshFromTray(true);
   assert.equal(pluginCalls, 1, 'the Tray menu also refreshes desktop-local plugin quotas');
   assert.equal(JSON.stringify(calls), JSON.stringify([
     ['limits', { all: true }, 'manual'],
-    ['usage', 'manual', { forceHistory: true, forceSelfSync: false }]
+    ['usage', 'manual', { forceHistory: true, forceSelfSync: true }]
   ]));
   usage.resolve();
   limits.resolve();

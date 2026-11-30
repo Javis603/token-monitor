@@ -309,14 +309,16 @@ test('resident History replaces Today every 15 minutes and reconciles older days
   failDayGraph = false;
 
   now = initial + 6 * 60 * 60_000;
+  await runtime.tick('manual', { todayOnly: true, refreshTodayHistory: true });
+  assert.equal(graphCalls.at(-1), today, 'ordinary manual refresh stays bounded even when reconciliation is due');
   await runtime.tick('interval', { todayOnly: true });
-  assert.deepEqual(graphCalls, ['full', today, today, today, 'full']);
+  assert.deepEqual(graphCalls, ['full', today, today, today, today, 'full']);
   assert.equal(updates.at(-1).history.summary.totalTokens, 190);
 
   emptyGraph = true;
   now = initial + 12 * 60 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
-  assert.equal(graphCalls.length, 6);
+  assert.equal(graphCalls.length, 7);
   assert.equal(updates.at(-1).history, undefined, 'retain the published History on an empty graph');
   now += 15 * 60_000;
   await runtime.tick('interval', { todayOnly: true });
@@ -599,6 +601,51 @@ test('startCollector retries a failed rollover History scan once', async () => {
   } finally {
     runtime.stop();
   }
+});
+
+for (const first of ['manual', 'interval']) test(`a queued ${first} refresh keeps a coalesced reconciliation due`, async (t) => {
+  const initial = new Date(2026, 7, 11, 8).getTime();
+  let now = initial;
+  let releaseScan;
+  let scanStarted;
+  const scanBlocked = new Promise((resolve) => { scanStarted = resolve; });
+  const blocked = new Promise((resolve) => { releaseScan = resolve; });
+  let blockNext = false;
+  const graphCalls = [];
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2026-01-01', intervalMs: 3600000,
+    watchEnabled: false, wslScanEnabled: false, historyEnabled: true,
+    dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
+    sessionActivityPolling: false, now: () => now,
+    runTokscale: async () => {
+      if (blockNext) {
+        blockNext = false;
+        scanStarted();
+        await blocked;
+      }
+      return usageSnapshot(100);
+    },
+    runGraph: async ({ day }) => {
+      graphCalls.push(day || 'full');
+      return { contributions: [{ date: '2026-08-11', clients: [
+        { client: 'claude', modelId: 'opus', tokens: { input: 100 }, cost: 0 }
+      ] }] };
+    }
+  });
+  t.after(async () => { releaseScan(); await runtime.stop(); });
+  await runtime.whenIdle();
+  assert.deepEqual(graphCalls, ['full']);
+
+  blockNext = true;
+  const inFlight = runtime.tick('watch', { todayOnly: true });
+  await scanBlocked;
+  now = initial + 6 * 3600000;
+  const tick = (reason) => runtime.tick(reason, { todayOnly: true, refreshTodayHistory: reason === 'manual' });
+  const firstRequest = tick(first);
+  const secondRequest = tick(first === 'manual' ? 'interval' : 'manual');
+  releaseScan();
+  assert.deepEqual(await Promise.all([inFlight, firstRequest, secondRequest]), [true, true, true]);
+  assert.deepEqual(graphCalls, ['full', 'full']);
 });
 
 test('a coalesced rollover retry keeps its one-attempt marker', async () => {
