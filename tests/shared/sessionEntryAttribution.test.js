@@ -1133,8 +1133,11 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
       parent_conversation_id TEXT, agent_name TEXT
     )`);
   }
-  // Only the native store knows the conversation, so the windows freeze it
-  // with no entry; the today scan omits it entirely (idle today).
+  // Only the native store knows the conversation, and the T3 catalog is
+  // unreadable, so the binding check is inconclusive: the windows freeze it
+  // without any entry — the true unindexed first-attribution case. The today
+  // scan omits it entirely (idle today).
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
   nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run('idle-conv', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
   nativeDb.close();
@@ -1186,7 +1189,12 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
   assert.equal(updates[0].today.sessions['antigravity:idle-conv'], undefined,
     'the idle session has no Today row');
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(preAnchor.month.sessions['antigravity:idle-conv'].sessionEntry, 'antigravity-cli');
+  assert.equal(preAnchor.month.sessions['antigravity:idle-conv']?.sessionEntry, undefined,
+    'Month starts unattributed — only the new unindexed path can fill it');
+  assert.equal(preAnchor.allTime.sessions['antigravity:idle-conv']?.sessionEntry, undefined,
+    'All Time starts unattributed too');
+  assert.equal(preAnchor.sessionEntries?.['antigravity:idle-conv'], undefined,
+    'the entry map does not hold the key — the frozen rows are the only copy');
 
   // The session resumes today with T3-owned ACP evidence; the windows confirm
   // t3 and the broader frozen rows must join the save.
