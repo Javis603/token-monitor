@@ -35,6 +35,7 @@ const {
   mergePeriods,
   normalizeClientName,
   normalizePeriod,
+  normalizeSessionEntry,
   SESSION_ENTRY_T3,
   UNATTRIBUTED_USAGE_CLIENT
 } = require('./usage');
@@ -896,9 +897,13 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // deleted, say) yields to the fresh link when that one resolves.
       if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
       if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
-      // Fresh entry evidence fills the anchor like the link above; an
-      // unavailable read leaves the anchor's attribution in place.
-      if (session.sessionEntry) target.sessionEntry = session.sessionEntry;
+      // Fresh entry evidence fills the anchor like the link above, and a
+      // confirmed `t3` upgrades a saved native label. A fresh non-T3 value
+      // never overwrites a held one: only a verified revocation removes an
+      // entry, and the revocation path clears the rows directly.
+      if (session.sessionEntry && (!target.sessionEntry || session.sessionEntry === SESSION_ENTRY_T3)) {
+        target.sessionEntry = session.sessionEntry;
+      }
       const parentClient = session.parentClient || session.client;
       const targetParentClient = target.parentClient || target.client;
       if (session.parentSessionId && ((target.t3ParentLink && !session.t3ParentLink
@@ -1006,8 +1011,13 @@ function propagateIdentity(source, periods, titleMetadata) {
 function copySessionLinks(source, target, { preserveRangeParents = false } = {}) {
   for (const [key, session] of Object.entries(target?.sessions || {})) {
     const resolved = source?.sessions?.[key];
-    for (const field of ['nativeSessionId', 't3ThreadId', 'sessionEntry']) {
+    for (const field of ['nativeSessionId', 't3ThreadId']) {
       if (resolved?.[field]) session[field] = resolved[field];
+    }
+    // Entries follow the fill-or-upgrade rule: a held value survives a fresh
+    // non-T3 reading, because only a verified revocation removes an entry.
+    if (resolved?.sessionEntry && (!session.sessionEntry || resolved.sessionEntry === SESSION_ENTRY_T3)) {
+      session.sessionEntry = resolved.sessionEntry;
     }
     if (resolved?.parentSessionId) {
       if (preserveRangeParents
@@ -1737,6 +1747,27 @@ async function collectUsageOnce(options) {
     } else {
       sessionIdentitiesComplete = decorateLocalPeriods({ today, month, allTime }, { retryMisses: true });
     }
+    // Held launch-entry attribution survives an inconclusive read: fill the
+    // served rows from the saved anchor so an unavailable catalog cannot
+    // erase a confirmed value that no verified revocation removed. The fresh
+    // scan rebuilds every row, so "no evidence this pass" would otherwise
+    // read as "never attributed". Sessions first seen on a watch tick have no
+    // saved row yet; their confirmed entries ride the separate entry map.
+    if (anchorUsed) {
+      const restoreHeldEntry = (row, key) => {
+        if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
+        if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
+          || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
+        const held = anchor.today?.sessions?.[key]?.sessionEntry ?? anchor.sessionEntries?.[key];
+        // Fill-or-upgrade, mirroring the anchor fill loop: a held `t3`
+        // outranks a fresh native label the binding check derived on its own,
+        // because only a verified revocation removes a held entry.
+        if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
+      };
+      for (const period of [today, month, allTime]) {
+        for (const [key, row] of Object.entries(period.sessions || {})) restoreHeldEntry(row, key);
+      }
+    }
     todayPartitions = completeTodayPartitions(todayPartitions, normalizedClients);
     // Partition metadata is internal but must remain as complete as the public
     // period: a later targeted tick re-merges these sessions into `today`.
@@ -2434,6 +2465,15 @@ function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, cus
 // for the collector it rightly forces a rescan. The seed only needs the same
 // clients, sources and windows: the tokens it shows are last-known values, and
 // so are costs at the previous prices, until the first scan reprices them.
+function validatedSessionEntries(saved) {
+  const entries = {};
+  for (const [key, value] of Object.entries(saved)) {
+    const entry = normalizeSessionEntry(value);
+    if (typeof key === 'string' && key.includes(':') && entry) entries[key] = entry;
+  }
+  return entries;
+}
+
 function collectorAnchorTrust(saved, options = {}) {
   const { clients = '', allTimeSince = '', projectsEnabled = true, customScanPaths = null, now = new Date() } = options;
   if (!saved || typeof saved.dateKey !== 'string') return null;
@@ -2823,6 +2863,10 @@ function startCollector(options) {
           ...(options.dailySessionSyncEnabled === true && saved.dailySessionPastDays
             && typeof saved.dailySessionPastDays === 'object' && !Array.isArray(saved.dailySessionPastDays)
             ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
+          // The anchor file is external input: only bounded entry values for
+          // well-formed accounting keys are restored from the display map.
+          ...(saved.sessionEntries && typeof saved.sessionEntries === 'object'
+            ? { sessionEntries: validatedSessionEntries(saved.sessionEntries) } : {}),
           // Per-client partitions are deliberately rebuilt by the first
           // anchored all-client tick after restart. Persisted partitions
           // could be stale for clients that changed while the app was down.
@@ -2899,6 +2943,8 @@ function startCollector(options) {
         // the native ranges would wait for the next full scan.
         ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
+        ...(anchor.sessionEntries && Object.keys(anchor.sessionEntries).length
+          ? { sessionEntries: anchor.sessionEntries } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
       });
@@ -3244,8 +3290,20 @@ function startCollector(options) {
           ...(captured.nativeProjects ? { nativeProjects: captured.nativeProjects } : {}),
           ...(captured.nativePastRanges ? { nativePastRanges: captured.nativePastRanges } : {}),
           ...(captured.dailySessionPastDays ? { dailySessionPastDays: captured.dailySessionPastDays } : {}),
+          // Confirmed entries for sessions the frozen windows do not cover
+          // survive a full scan: the map is display-only and never becomes a
+          // warm usage row in the delta baseline.
+          ...(anchor?.sessionEntries ? { sessionEntries: { ...anchor.sessionEntries } } : {}),
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
+        // Entries the fresh windows now carry on their own rows leave the map.
+        if (anchor.sessionEntries) {
+          for (const key of Object.keys(anchor.sessionEntries)) {
+            if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key]?.sessionEntry)) {
+              delete anchor.sessionEntries[key];
+            }
+          }
+        }
         wslAnchor = captured.wslBundle;
         wslStatusAnchor = captured.wslStatus || null;
         lastFullScanAt = Date.now();
@@ -3281,27 +3339,25 @@ function startCollector(options) {
             }
           }
         }
-        if (entriesFilled && (anchor.nativePastRanges?.periods || anchor.dailySessionPastDays)) {
-          // Yesterday's saved rows are over, so this tick's windows say nothing
-          // fresh about them — but an upgrade the anchored windows confirmed
-          // still names the same conversation in yesterday's saved range.
-          // Syncing it keeps Yesterday from resurfacing the pre-upgrade label
-          // after the next evidence read goes unavailable; a later read that
-          // re-establishes the entry replaces it, and a revocation clears it
-          // like any other saved row. The saved daily past days ride the same
-          // revocation rules, so they join the same sync.
-          const savedPastPeriods = [
-            ...Object.values(anchor.nativePastRanges?.periods || {}),
-            ...Object.values(anchor.dailySessionPastDays || {})
-          ];
-          for (const rangePeriod of savedPastPeriods) {
-            for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today?.sessions || {})) {
-              const savedRow = rangePeriod?.sessions?.[key];
-              if (savedRow && capturedRow.sessionEntry
-                && savedRow.sessionEntry !== capturedRow.sessionEntry
-                && (!savedRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
-                savedRow.sessionEntry = capturedRow.sessionEntry;
+        // Sessions first seen on a watch tick have no row in the frozen anchor
+        // windows, so the fill loop above cannot save their confirmed entries.
+        // Record them in a separate display-only map — never as usage rows, so
+        // the delta baseline stays untouched — and let a same-day restart
+        // restore the attribution after the anchor validates. Keys the windows
+        // cover are pruned: their own rows carry the entry now.
+        let entriesMapped = false;
+        if (captured.windowsPeriods.today?.sessions) {
+          const entryMap = anchor.sessionEntries || (anchor.sessionEntries = {});
+          for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today.sessions)) {
+            if (!capturedRow.sessionEntry) continue;
+            if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key])) {
+              if (key in entryMap) {
+                delete entryMap[key];
+                entriesMapped = true;
               }
+            } else if (entryMap[key] !== capturedRow.sessionEntry) {
+              entryMap[key] = capturedRow.sessionEntry;
+              entriesMapped = true;
             }
           }
         }
@@ -3332,6 +3388,40 @@ function startCollector(options) {
             }
           }
           if (captured.nativePastRanges) anchor.nativePastRanges = captured.nativePastRanges;
+          // A revocation invalidates the identity the entry came from, so it
+          // clears the separately persisted entries too.
+          for (const key of revokedLinks) {
+            if (anchor.sessionEntries?.[key] !== undefined) {
+              delete anchor.sessionEntries[key];
+              entriesMapped = true;
+            }
+          }
+        }
+        if (entriesFilled && (anchor.nativePastRanges?.periods || anchor.dailySessionPastDays)) {
+          // Yesterday's saved rows are over, so this tick's windows say nothing
+          // fresh about them — but an upgrade the anchored windows confirmed
+          // still names the same conversation in yesterday's saved range.
+          // Syncing it keeps Yesterday from resurfacing the pre-upgrade label
+          // after the next evidence read goes unavailable; a later read that
+          // re-establishes the entry replaces it, and a revocation clears it
+          // like any other saved row. The saved daily past days ride the same
+          // revocation rules, so they join the same sync. This runs after the
+          // block above so a captured-range replacement is already installed
+          // when the confirmed entries land.
+          const savedPastPeriods = [
+            ...Object.values(anchor.nativePastRanges?.periods || {}),
+            ...Object.values(anchor.dailySessionPastDays || {})
+          ];
+          for (const rangePeriod of savedPastPeriods) {
+            for (const [key, capturedRow] of Object.entries(captured.windowsPeriods.today?.sessions || {})) {
+              const savedRow = rangePeriod?.sessions?.[key];
+              if (savedRow && capturedRow.sessionEntry
+                && savedRow.sessionEntry !== capturedRow.sessionEntry
+                && (!savedRow.sessionEntry || capturedRow.sessionEntry === SESSION_ENTRY_T3)) {
+                savedRow.sessionEntry = capturedRow.sessionEntry;
+              }
+            }
+          }
         }
         // Keep the rolling per-client today partitions fresh for targeted
         // watch ticks. WSL stays independently frozen between interval ticks.
@@ -3385,7 +3475,7 @@ function startCollector(options) {
         // it when this condition runs again — an unchanged anchored tick is
         // exactly the tick that would otherwise never rewrite the anchor.
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled;
+          || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled || entriesMapped;
       }
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.
