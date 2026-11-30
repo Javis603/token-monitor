@@ -1761,24 +1761,41 @@ async function collectUsageOnce(options) {
       sessionIdentitiesComplete = decorateLocalPeriods({ today, month, allTime }, { retryMisses: true });
     }
     // Held launch-entry attribution survives an inconclusive read: fill the
-    // served rows from the saved anchor so an unavailable catalog cannot
-    // erase a confirmed value that no verified revocation removed. The fresh
-    // scan rebuilds every row, so "no evidence this pass" would otherwise
-    // read as "never attributed". Sessions first seen on a watch tick have no
-    // saved row yet; their confirmed entries ride the separate entry map.
-    if (anchorUsed) {
-      const restoreHeldEntry = (row, key) => {
+    // served rows from the trusted prior state so an unavailable catalog
+    // cannot erase a confirmed value that no verified revocation removed.
+    // The fresh scan rebuilds every row, so "no evidence this pass" would
+    // otherwise read as "never attributed" — and that is exactly what a
+    // periodic full scan does to rows the frozen anchor previously served.
+    // Sources: the frozen windows, the saved broader periods (a session can
+    // be past-only), and the watch-first map. Driven by the held keys, not
+    // by walking every historical row of the served periods.
+    const trustedPriorState = sessionMetadataFallback || anchor;
+    if (trustedPriorState) {
+      const restoreHeldEntry = (row, key, held) => {
         if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
         if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
           || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
-        const held = anchor.today?.sessions?.[key]?.sessionEntry ?? anchor.sessionEntries?.[key];
         // Fill-or-upgrade, mirroring the anchor fill loop: a held `t3`
         // outranks a fresh native label the binding check derived on its own,
         // because only a verified revocation removes a held entry.
         if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
       };
-      for (const period of [today, month, allTime]) {
-        for (const [key, row] of Object.entries(period.sessions || {})) restoreHeldEntry(row, key);
+      const heldKeys = new Set(Object.keys(trustedPriorState.sessionEntries || {}));
+      for (const saved of [trustedPriorState.today, trustedPriorState.month, trustedPriorState.allTime]) {
+        for (const [key, savedRow] of Object.entries(saved?.sessions || {})) {
+          if (savedRow?.sessionEntry) heldKeys.add(key);
+        }
+      }
+      if (heldKeys.size > 0) {
+        for (const period of [today, month, allTime]) {
+          for (const key of heldKeys) {
+            const held = trustedPriorState.today?.sessions?.[key]?.sessionEntry
+              ?? trustedPriorState.month?.sessions?.[key]?.sessionEntry
+              ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
+              ?? trustedPriorState.sessionEntries?.[key];
+            if (held) restoreHeldEntry(period.sessions?.[key], key, held);
+          }
+        }
       }
     }
     todayPartitions = completeTodayPartitions(todayPartitions, normalizedClients);
@@ -2881,6 +2898,7 @@ function startCollector(options) {
         projectsEnabled: options.projectsEnabled,
         customScanPaths: options.customScanPaths,
         pricingRevision,
+        now: options.now,
         ...sourceOptions
       });
       if (trust) {
@@ -3350,10 +3368,12 @@ function startCollector(options) {
           ...(anchor?.sessionEntries ? { sessionEntries: { ...anchor.sessionEntries } } : {}),
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
-        // Entries the fresh windows now carry on their own rows leave the map.
+        // Entries the fresh windows now carry on their own rows leave the map,
+        // and a verified revocation clears it like any other saved copy.
         if (anchor.sessionEntries) {
           for (const key of Object.keys(anchor.sessionEntries)) {
-            if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key]?.sessionEntry)) {
+            if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key]?.sessionEntry)
+              || captured.revokedT3ThreadKeys.includes(key)) {
               delete anchor.sessionEntries[key];
             }
           }
