@@ -649,7 +649,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-session-dot[data-state="ended"] .edge-dock-session-spin { opacity: 1; transform: none; }
 .edge-dock-session-spin > * { position: absolute; inset: 0; width: 100%; height: 100%; }
 .edge-dock-session-spin svg { display: block; width: 100%; height: 100%; overflow: visible; }
-/* The arc turns only while running; in every other state they hold still,
+/* The arc turns only while running; in every other state it holds still,
    including while hidden. Paused rather than removed: removing the animation
    would snap the gap back to its starting angle in the moment before it closes. */
 .edge-dock-session-spin-arc {

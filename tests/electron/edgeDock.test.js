@@ -452,7 +452,7 @@ test('the dock state mark is one stroked ring shared by running and ended', () =
   // the same element, so finishing a turn closes this ring rather than swapping
   // in a second picture.
   const ring = markup.match(/^<span class="edge-dock-session-spin">([\s\S]*?<\/svg>)<\/span><span class="edge-dock-session-idle">/);
-  assert.ok(ring, 'the ring wraps its arcs and tick');
+  assert.ok(ring, 'the ring wraps its arc and tick');
   assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 1);
   assert.doesNotMatch(ring[1], /<svg class="edge-dock-session-spin-arc"/);
   assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 1);
@@ -506,7 +506,7 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
   const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
   assert.match(arcRule, /stroke-dasharray: 80 20;/);
-  // Same constant pace as the rail's spinner, so the two never turn out of step.
+  // Same pace as the rail's spinner: both complete a turn every 1.4 seconds.
   assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s linear infinite paused;/);
   assert.match(css, /animation: edge-dock-running-spin 1400ms linear infinite;/);
   assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
