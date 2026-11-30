@@ -406,6 +406,24 @@ function parseCursorSyncResult(stdout) {
 }
 
 async function runCursorSync(options = {}) {
+  // Billing items run first for merged accounts (see billingItems.js). An
+  // injected subprocess is a harness exercising tokscale alone, so it gets
+  // billing items only when it injects them too.
+  const injectedSubprocess = Boolean(options.runSubcommand || options.spawn || options.tokscaleCommand);
+  const { billingSync = injectedSubprocess ? null : defaultBillingSync, ...rest } = options;
+  if (!billingSync) return runTokscaleCursorSync(rest);
+  return billingSync({
+    signal: rest.signal,
+    timeoutMs: rest.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
+    runLegacy: () => runTokscaleCursorSync(rest)
+  });
+}
+
+function defaultBillingSync(options) {
+  return require('./billingItems').syncCursorUsageWithBillingItems(options);
+}
+
+async function runTokscaleCursorSync(options = {}) {
   const { runSubcommand = runTokscaleSubcommand, ...subprocessOptions } = options;
   return withCursorLifecycle(async () => {
     const stdout = await runSubcommand(
