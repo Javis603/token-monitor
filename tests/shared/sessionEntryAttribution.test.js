@@ -331,7 +331,9 @@ test('session archives round-trip the entry and leave old entries unknown', () =
   assert.equal(archive.sessions['codex:rt'].periods.today.sessionEntry, 't3');
   assert.equal('sessionEntry' in archive.sessions['codex:old'].periods.today, false);
   const summary = { periods: { today: { totalTokens: 0, costUsd: 0, sessions: {} } } };
-  const next = applySessionUsageArchive(summary, archive, { now: new Date() });
+  // Capture and replay share one instant so a local midnight between the two
+  // cannot turn the replay's Today into a different day than the archive's.
+  const next = applySessionUsageArchive(summary, archive, { now: new Date(now) });
   assert.equal(next.periods.today.sessions['codex:rt']?.sessionEntry, 't3');
   assert.equal('sessionEntry' in (next.periods.today.sessions['codex:old'] || {}), false);
   assert.equal(next.periods.today.totalTokens, 15);
@@ -518,7 +520,7 @@ test('a title the T3 catalog joined this pass is positive object-source evidence
   stateDb.prepare('INSERT INTO orchestration_v2_projection_threads (thread_id, title, deleted_at, payload_json) VALUES (?, ?, NULL, ?)')
     .run('app-thread', 'T3 Task', JSON.stringify({ lineage: {} }));
   stateDb.prepare('INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, driver, payload_json) VALUES (?, ?, ?, ?)')
-    .run('p1', 'app-thread', 'antigravity', JSON.stringify({ nativeThreadRef: { nativeId: 'acp-conv', driver: 'antigravity', strength: 'strong' } }));
+    .run('p1', 'app-thread', 'antigravity', JSON.stringify({ nativeThreadRef: { nativeId: 'title-conv', driver: 'antigravity', strength: 'strong' } }));
   // Close before the fixture's cleanup removes the directory.
   stateDb.close();
   const deps = {
@@ -533,12 +535,17 @@ test('a title the T3 catalog joined this pass is positive object-source evidence
     ])
   };
   const periods = { today: normalizePeriod({ sessions: {
-    acp: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 10 }
+    // No ACP directory row exists for this id, so a passing assertion can
+    // only come from the catalog title join, not from directory evidence.
+    titled: { client: 'antigravity', sessionId: 'title-conv', totalTokens: 10 }
   } }) };
   sessionMetadataMap(periods, fixture.home, deps);
-  assert.equal(deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, 'verified-t3');
+  const meta = deps.metadataCache.get('antigravity:title-conv');
+  assert.equal(meta?.catalogTitle, 'T3 Task',
+    'the title join resolved the catalog row this pass');
+  assert.equal(meta?.sessionEntryEvidence, 'verified-t3');
   applyT3SessionParents(periods, fixture.home, deps);
-  assert.equal(periods.today.sessions['antigravity:acp-conv'].sessionEntry, 't3');
+  assert.equal(periods.today.sessions['antigravity:title-conv'].sessionEntry, 't3');
 });
 
 test('retained T3 title still recognizes current validated ACP evidence when the catalog is unavailable', t => {
@@ -777,6 +784,7 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
     homeDir: home,
     env: { T3CODE_HOME: t3Home },
     osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
     projectsEnabled: false,
     historyEnabled: false,
     dailyHistoryArchiveEnabled: false,
@@ -1134,6 +1142,7 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
     homeDir: home,
     env: { T3CODE_HOME: t3Home },
     osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
     projectsEnabled: false,
     historyEnabled: false,
     dailyHistoryArchiveEnabled: false,
@@ -1239,11 +1248,12 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   const updates = [];
   const sessions = ['conv-a'];
   const report = () => ({ entries: sessions.map(id => ({ client: 'antigravity', sessionId: id, model: 'm', input: 10 })) });
-  const collectorOptions = () => ({
+  const collectorOptions = (updateSink = updates) => ({
     clients: 'antigravity',
     homeDir: home,
     env: { T3CODE_HOME: t3Home },
     osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
     projectsEnabled: false,
     historyEnabled: false,
     dailyHistoryArchiveEnabled: false,
@@ -1259,7 +1269,7 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
     runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
-    onUpdate: value => updates.push(value)
+    onUpdate: value => updateSink.push(value)
   });
   handle = startCollector(collectorOptions());
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
@@ -1286,18 +1296,21 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   const later = new Date(Date.now() + 15000);
   fs.utimesSync(acpPath, later, later);
   handle.stop();
-  handle = startCollector(collectorOptions());
-  for (let attempt = 0; attempt < 200 && updates.length < 2; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
-  const restarted = updates.at(-1);
+  const restartUpdates = [];
+  handle = startCollector(collectorOptions(restartUpdates));
+  for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  const restarted = restartUpdates.at(-1);
   assert.equal(restarted.today.sessions['antigravity:conv-b'].sessionEntry, 't3',
     'the restarted collector restores the held entry from the persisted map');
   const carriedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(carriedAnchor.sessionEntries?.['antigravity:conv-b'], 't3',
-    'the map persists across the restart while no window row covers the entry');
+  // The restored entry now rides the today/month rows the full scan saved,
+  // so the map no longer needs a separate copy for this key.
+  assert.equal(carriedAnchor.today?.sessions?.['antigravity:conv-b']?.sessionEntry, 't3',
+    'the restored entry is carried by the saved windows after the restart');
 
   // A further anchored tick keeps the restored attribution serving.
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
-  const restored = updates.at(-1);
+  const restored = restartUpdates.at(-1);
   assert.equal(restored.today.sessions['antigravity:conv-b'].sessionEntry, 't3',
     'the map keeps restoring the held entry after the anchor validates');
   assert.equal(restored.month.sessions['antigravity:conv-b'].sessionEntry, 't3',
