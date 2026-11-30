@@ -222,6 +222,7 @@ const {
   normalizeHiddenClients,
   normalizePinnedClients
 } = require('./renderer/clientDisplayPreferences');
+const { normalizePinnedRowKeys } = require('./renderer/rowPinPreferences');
 const { normalizeRankingMetric } = require('./renderer/usageAttributionRows');
 const { LANGUAGE_OPTIONS, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
 const {
@@ -759,6 +760,8 @@ function defaultSettings() {
     showHomeLimitProviderNames: false,
     projectsEnabled: parseBoolean(process.env.TOKEN_MONITOR_PROJECTS_ENABLED, true),
     projectBreakdownMode: 'tool',
+    pinnedProjects: [],
+    pinnedSessions: [],
     historyEnabled: true,
     historyIntervalMs: normalizeHistoryIntervalMs(process.env.TOKEN_MONITOR_HISTORY_INTERVAL_MS),
     sessionUsageArchiveEnabled: parseBoolean(process.env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED, true),
@@ -2221,6 +2224,8 @@ function readSettings() {
       merged.projectsEnabled = parseBoolean(saved.projectsEnabled, true);
     }
     merged.projectBreakdownMode = normalizeProjectBreakdownMode(merged.projectBreakdownMode);
+    merged.pinnedProjects = normalizePinnedRowKeys(merged.pinnedProjects);
+    merged.pinnedSessions = normalizePinnedRowKeys(merged.pinnedSessions);
     if (saved.sessionUsageArchiveEnabled !== undefined) {
       merged.sessionUsageArchiveEnabled = parseBoolean(saved.sessionUsageArchiveEnabled, true);
     }
@@ -8770,6 +8775,8 @@ app.whenReady().then(() => {
       historyEnabled: parseBoolean(patch.historyEnabled ?? settings.historyEnabled, false),
       projectsEnabled: parseBoolean(patch.projectsEnabled ?? settings.projectsEnabled, true),
       projectBreakdownMode: normalizeProjectBreakdownMode(patch.projectBreakdownMode ?? settings.projectBreakdownMode),
+      pinnedProjects: normalizePinnedRowKeys('pinnedProjects' in normalizedPatch ? normalizedPatch.pinnedProjects : settings.pinnedProjects),
+      pinnedSessions: normalizePinnedRowKeys('pinnedSessions' in normalizedPatch ? normalizedPatch.pinnedSessions : settings.pinnedSessions),
       historyIntervalMs: normalizeHistoryIntervalMs(patch.historyIntervalMs ?? settings.historyIntervalMs),
       sessionUsageArchiveEnabled,
       wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),

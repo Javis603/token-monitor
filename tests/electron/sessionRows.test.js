@@ -1323,3 +1323,51 @@ test('on-demand Reasonix keeps zero-token rows when the transcript is readable',
   assert.deepEqual(rows.map(row => [row.key, row.value, row.sessionDetailAvailable]),
     [['session:reasonix:readable', 0, true]]);
 });
+
+test('pinned sessions stay at the top across sort toggles while unpinned order matches existing sorting', () => {
+  const rows = [
+    { key: 'session:codex:small-new', kind: 'session', name: 'Small New', value: 100, cost: 1, sortTime: 30 },
+    { key: 'session:claude:big-old', kind: 'session', name: 'Big Old', value: 500, cost: 2, sortTime: 10 },
+    { key: 'session:codex:mid-mid', kind: 'session', name: 'Mid', value: 300, cost: 1.5, sortTime: 20 }
+  ];
+
+  // Unpinned matches existing Newest and Most tokens orders.
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'recent' }).map(row => row.key), [
+    'session:codex:small-new', 'session:codex:mid-mid', 'session:claude:big-old'
+  ]);
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'tokens' }).map(row => row.key), [
+    'session:claude:big-old', 'session:codex:mid-mid', 'session:codex:small-new'
+  ]);
+
+  // Pinned rows stay ahead under both sort modes.
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'recent', pinnedKeys: ['session:claude:big-old'] }).map(row => row.key), [
+    'session:claude:big-old', 'session:codex:small-new', 'session:codex:mid-mid'
+  ]);
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'tokens', pinnedKeys: ['session:codex:small-new'] }).map(row => row.key), [
+    'session:codex:small-new', 'session:claude:big-old', 'session:codex:mid-mid'
+  ]);
+});
+
+test('handleBreakdownRowKeydown ignores Enter/Space inside nested pin button', () => {
+  let clicked = 0;
+  let prevented = false;
+  const { handleBreakdownRowKeydown } = require('../../src/electron/renderer/sessionRows');
+  const pinButton = {
+    dataset: { rowPin: 'true' },
+    closest(selector) {
+      if (selector.includes('.row[role="button"]')) return row;
+      return null;
+    }
+  };
+  const row = {
+    click() { clicked += 1; }
+  };
+  const result = handleBreakdownRowKeydown({
+    key: 'Enter',
+    target: pinButton,
+    preventDefault() { prevented = true; }
+  });
+  assert.equal(result, false);
+  assert.equal(prevented, false);
+  assert.equal(clicked, 0);
+});

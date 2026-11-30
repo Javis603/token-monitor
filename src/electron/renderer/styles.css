@@ -6070,6 +6070,20 @@ html.is-windows .settings-panel select option {
 }
 .session-page-next .session-page-icon { transform: rotate(180deg); }
 .row-head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.75rem; }
+.row-pin-button {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  -webkit-app-region: no-drag;
+}
+.row-pin-button:not(.is-pinned) {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.row:is(:hover, :has(:focus-visible)) .row-pin-button,
+.row-pin-button.is-pinned {
+  opacity: 1;
+}
 .row-name { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 8px; color: var(--text); }
 .dot {
   width: 8px;
@@ -6380,6 +6394,12 @@ html.is-windows .settings-panel select option {
   grid-template-columns: minmax(0, 1fr) minmax(66px, max-content);
   align-items: start;
   gap: 8px;
+}
+.shell.session-mode .row-head:has(> .row-pin-button:not(.hidden)) {
+  grid-template-columns: minmax(0, 1fr) auto minmax(66px, max-content);
+}
+.shell.session-mode .row-pin-button {
+  margin-top: -2px;
 }
 .shell.session-mode .row-name {
   align-items: start;

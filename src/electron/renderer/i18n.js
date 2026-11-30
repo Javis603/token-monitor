@@ -2741,6 +2741,8 @@
       'detailTokenDataUnavailable': 'Per-turn token data is unavailable for this session.',
       'detailTokenUnavailable': 'Unavailable',
       'roleYou': 'You',
+      'rows.pin': 'Pin {name} to top',
+      'rows.unpin': 'Unpin {name}',
       'sortNewest': '↕ Newest',
       'sortMostTokens': '↕ Most tokens'
     },
@@ -5468,6 +5470,8 @@
       'detailTokenDataUnavailable': '這個會話沒有可用的逐回合 Token 資料。',
       'detailTokenUnavailable': '不可用',
       'roleYou': '你',
+      'rows.pin': '置頂 {name}',
+      'rows.unpin': '取消置頂 {name}',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
     },
@@ -8195,6 +8199,8 @@
       'detailTokenDataUnavailable': '这个会话没有可用的逐回合 Token 数据。',
       'detailTokenUnavailable': '不可用',
       'roleYou': '你',
+      'rows.pin': '置顶 {name}',
+      'rows.unpin': '取消置顶 {name}',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
     },
@@ -10886,6 +10892,8 @@
       'settings.windowBehavior.desktop': '데스크톱 고정',
       'settings.windowBehavior.floating': '앱 위에 플로팅',
       'settings.windowBehavior.normal': '일반 창',
+      'rows.pin': '{name} 상단 고정',
+      'rows.unpin': '{name} 고정 해제',
       'sortMostTokens': '↕ 토큰 많은 순',
       'sortNewest': '↕ 최신',
       'status.hubStreamLive': 'Hub 스트림 연결됨',
@@ -13613,6 +13621,8 @@
       'settings.windowBehavior.desktop': 'デスクトップに固定',
       'settings.windowBehavior.floating': 'アプリの上にフローティング',
       'settings.windowBehavior.normal': '通常ウィンドウ',
+      'rows.pin': '{name}を先頭に固定',
+      'rows.unpin': '{name}の固定を解除',
       'sortMostTokens': '↕ トークン数順',
       'sortNewest': '↕ 最新',
       'status.hubStreamLive': 'Hubストリーム接続中',
@@ -16371,6 +16381,8 @@
       "detailTokenDataUnavailable": "Los datos de tokens por turno no están disponibles para esta sesión.",
       "detailTokenUnavailable": "No disponible",
       "roleYou": "Tú",
+      "rows.pin": "Fijar {name} arriba",
+      "rows.unpin": "Desfijar {name}",
       "sortNewest": "↕ Más recientes",
       "sortMostTokens": "↕ Más tokens"
     },
@@ -19098,6 +19110,8 @@
       'detailTokenDataUnavailable': 'Os dados de tokens por turno não estão disponíveis para esta sessão.',
       'detailTokenUnavailable': 'Indisponível',
       'roleYou': 'Você',
+      'rows.pin': 'Fixar {name} no topo',
+      'rows.unpin': 'Desafixar {name}',
       'sortNewest': '↕ Mais recentes',
       'sortMostTokens': '↕ Mais tokens'
     }
