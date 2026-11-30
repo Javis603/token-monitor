@@ -61,8 +61,8 @@ test('System appearance keeps independent per-scheme overrides and restores manu
   };
   const palette = scheme => themePalette(settings, themePaletteKey(settings, scheme));
   const preset = id => THEME_PRESETS.find(p => p.id === id).colors;
-  assert.deepEqual(palette('light'), { ...preset('porcelain'), muted: '#123456' });
-  assert.deepEqual(palette('dark'), { ...preset('obsidian'), chart: '#907080' });
+  assert.deepEqual(palette('light'), { ...preset('light'), muted: '#123456' });
+  assert.deepEqual(palette('dark'), { ...preset('dark'), chart: '#907080' });
   assert.deepEqual(palette(undefined), settings.themeColors);
   settings.macGlassFollowSystem = false;
   for (const scheme of ['dark', 'light']) assert.deepEqual(palette(scheme), settings.themeColors);
@@ -175,6 +175,18 @@ test('themeCssVarEntries flips the overlay/border system for light backgrounds',
   assert.equal(byName(themeCssVarEntries({})) ['color-scheme'], null);
 });
 
+test('Light and Dark keep their own surfaces only while their background is kept', () => {
+  const byName = (entries) => Object.fromEntries(entries.map((e) => [e.name, e.value]));
+  const surfaceNames = { overlay: '--overlay-rgb', line: '--line-rgb', panel: '--panel-rgb', sunken: '--sunken-rgb' };
+  for (const id of ['light', 'dark']) {
+    const preset = THEME_PRESETS.find(p => p.id === id);
+    const vars = byName(themeCssVarEntries({ ...preset.colors, accent: '#123456' }));
+    for (const [key, name] of Object.entries(surfaceNames)) assert.equal(vars[name], preset.surfaces[key], `${id} ${name}`);
+  }
+  const editedDark = byName(themeCssVarEntries({ ...THEME_PRESETS.find(p => p.id === 'dark').colors, bg: '#101112' }));
+  for (const name of Object.values(surfaceNames)) assert.equal(editedDark[name], null, name);
+});
+
 test('every preset is a full palette of valid hex for every interface key', () => {
   for (const preset of THEME_PRESETS) {
     assert.ok(preset.id, 'preset missing id');
@@ -185,9 +197,9 @@ test('every preset is a full palette of valid hex for every interface key', () =
   }
 });
 
-test('the default preset is first and equals the documented defaults', () => {
-  assert.equal(THEME_PRESETS[0].id, 'default');
-  assert.deepEqual(THEME_PRESETS[0].colors, DEFAULT_THEME);
+test('presets list Light, Dark, then Classic with the documented defaults', () => {
+  assert.deepEqual(THEME_PRESETS.map(p => p.id), ['light', 'dark', 'default']);
+  assert.deepEqual(THEME_PRESETS.find(p => p.id === 'default').colors, DEFAULT_THEME);
 });
 
 test('isValidHex / normalizeHex', () => {
