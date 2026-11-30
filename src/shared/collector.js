@@ -2898,7 +2898,9 @@ function startCollector(options) {
         projectsEnabled: options.projectsEnabled,
         customScanPaths: options.customScanPaths,
         pricingRevision,
-        now: options.now,
+        // Evaluate the injected clock: collectionDate supports function-valued
+        // clocks, and collectorAnchorTrust needs the Date itself.
+        now: collectionDate(options.now),
         ...sourceOptions
       });
       if (trust) {
