@@ -185,17 +185,17 @@ test('built-in themes and reset clear author tokens atomically; individual color
   vm.runInContext(extract('selectThemePreset') + '\n' + extract('commitThemeColors'), h.context);
   h.context.state.settings.pluginAuthorSkin = { ref: 'removed/skin', appearance: { font: 'mono' } };
   await h.context.selectThemePreset(themePresetsApi.THEME_PRESETS[0].id);
-  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeSolid: false, themeColors: {}, pluginSkinRef: null });
+  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({}, true);
-  assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null, themeSolid: false });
+  assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({ accent: '#123456' });
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
   await h.context.selectThemePreset('system');
   assert.deepEqual(h.saved[3], { macGlassFollowSystem: true });
   for (const [preset, bg] of [['pureBlack', '#000000'], ['pureWhite', '#ffffff']]) {
     await h.context.selectThemePreset(preset);
-    assert.equal(h.saved.at(-1).themeSolid, true);
     assert.equal(h.saved.at(-1).macGlassFollowSystem, false);
+    assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false, themeColors: h.saved.at(-1).themeColors, pluginSkinRef: null });
     assert.equal(h.saved.at(-1).themeColors.bg, bg);
   }
 

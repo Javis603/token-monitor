@@ -834,8 +834,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // `inherit` follows only the widget, never the Edge Dock's own style.
     const backdrop = backdropMode();
     // An explicit style overrides System Glass either way; inherit follows it.
-    const solid = settings().themeSolid === true && settings().macGlassFollowSystem === false;
-    const material = !solid && (style === 'inherit' ? nativeGlass() : style !== 'black');
+    const material = style === 'inherit' ? nativeGlass() : style !== 'black';
     const key = !material ? 'none' : isLiquidGlassBackdrop(backdrop) && liquidGlass() ? 'liquid' : 'vibrancy';
     if (materialKey !== key || !surfaces.every((s) => alive(windows[s]))) {
       destroyWindows(); materialKey = key; expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;

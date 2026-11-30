@@ -49,7 +49,7 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   } = typeof options === 'boolean' ? { enabled: options } : (options || {});
   const resolvedScheme = colorScheme ?? (dark ? 'dark' : 'light');
   if (platform !== 'darwin') {
-    publishState(win, entry, { type: opaque ? 'opaque' : 'transparent', colorScheme: resolvedScheme, reducedTransparency: false, highContrast: false,
+    publishState(win, entry, { type: 'transparent', colorScheme: resolvedScheme, reducedTransparency: false, highContrast: false,
       fallbackReason: null, liquidGlassSupported: false });
     return;
   }

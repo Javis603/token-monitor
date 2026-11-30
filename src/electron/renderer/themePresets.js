@@ -43,8 +43,8 @@
     { id: 'default', colors: { ...DEFAULT_THEME } },
     { id: 'obsidian', colors: { accent: '#e6e8ec', chart: DEFAULT_THEME.chart, bg: '#0b0c0e', text: '#eceef2', muted: '#c1c5ca' } },
     { id: 'porcelain', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#f6f7f9', text: '#1c1f26', muted: '#5b626d' } },
-    { id: 'pureBlack', solid: true, swatch: '#000000', colors: { ...DEFAULT_THEME, bg: '#000000', text: '#ffffff' } },
-    { id: 'pureWhite', solid: true, swatch: '#ffffff', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#ffffff', text: '#000000', muted: '#5b626d' } }
+    { id: 'pureBlack', swatch: '#000000', colors: { ...DEFAULT_THEME, bg: '#000000', text: '#ffffff' } },
+    { id: 'pureWhite', swatch: '#ffffff', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#ffffff', text: '#000000', muted: '#5b626d' } }
   ];
 
   function defaultFollowSystemAppearance(saved) {

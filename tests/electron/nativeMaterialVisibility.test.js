@@ -307,10 +307,11 @@ test('the system palette stays selected when its background requires the opposit
     assert.equal(getNativeMaterialState(win).colorScheme, scheme);
   }
   assert.deepEqual(appearances, [true, false]);
-  const opaque = options({ macGlassFollowSystem: false, themeSolid: true, themeColors: { bg: '#ffffff' } });
-  for (const platform of ['darwin', 'win32', 'linux']) {
-    syncNativeMaterialVisibility(win, opaque, platform, deps);
-    assert.equal(getNativeMaterialState(win).type, 'opaque');
+  for (const bg of ['#000000', '#ffffff']) {
+    const material = options({ macGlassFollowSystem: false, themeColors: { bg } });
+    syncNativeMaterialVisibility(win, material, 'darwin', deps);
+    assert.equal(getNativeMaterialState(win).type, 'liquid-glass');
+    assert.equal(material.tintBackground, bg);
   }
 
 });

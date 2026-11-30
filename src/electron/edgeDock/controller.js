@@ -959,8 +959,7 @@ function createEdgeDockController(deps) {
     const ownStyle = platform === 'win32' ? normalizeWindowsDockBackdropMode(settings().edgeDockWindowsBackdrop)
       : platform === 'darwin' ? normalizeEdgeDockBackdropMode(settings().edgeDockMacBackdrop) : 'inherit';
     // An explicit dock style overrides System Glass either way; inherit follows it.
-    const solid = settings().themeSolid === true && settings().macGlassFollowSystem === false;
-    const glass = !solid && (ownStyle === 'inherit' ? Boolean(nativeGlass()) : ownStyle !== 'transparent');
+    const glass = ownStyle === 'inherit' ? Boolean(nativeGlass()) : ownStyle !== 'transparent';
     const materialKey = !glass ? 'none'
       : platform === 'win32' ? (windowsBackdrop ? 'win-host' : 'none')
         : platform === 'darwin' ? (liquidGlass() && createGlass ? 'mac-glass' : 'mac') : 'none';
