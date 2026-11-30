@@ -869,7 +869,7 @@ function resettableSettingsDefaults() {
   const defaults = defaultSettings();
   const keys = [
     'language', 'startAtLogin', 'automaticAppUpdates', 'discordRpcEnabled',
-    'periodMonthMode', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
+    'periodMonthMode', 'billingCycleStartDay', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
     'homeModuleCounts', 'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount',
     'homeVendorColors', 'homeSessionDisplayMode',
     'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
@@ -8771,7 +8771,7 @@ app.whenReady().then(() => {
       limitProviderHiddenItems: normalizeLimitProviderHiddenItems(patch.limitProviderHiddenItems ?? settings.limitProviderHiddenItems),
       homeLimitAccountCount: normalizeHomeLimitAccountCount(patch.homeLimitAccountCount ?? settings.homeLimitAccountCount),
       periodMonthMode: normalizePeriodMonthMode(patch.periodMonthMode ?? settings.periodMonthMode),
-      billingCycleStartDay: normalizeBillingCycleStartDay(patch.billingCycleStartDay ?? settings.billingCycleStartDay),
+      billingCycleStartDay: normalizeBillingCycleStartDay(patch.billingCycleStartDay === undefined ? settings.billingCycleStartDay : patch.billingCycleStartDay),
       periodTabOrder: patch.periodTabOrder === undefined ? settings.periodTabOrder
         : fixedPeriodRangesApi.normalizePeriodTabOrder(patch.periodTabOrder),
       modelRankingMetric: normalizeRankingMetric(patch.modelRankingMetric ?? settings.modelRankingMetric),

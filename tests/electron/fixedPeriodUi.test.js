@@ -644,3 +644,29 @@ test('synced range reads stop after the retry budget until the key changes', asy
   context.requestSyncedFixedPeriod();
   assert.equal(reads, 5);
 });
+
+test('billing cycle start day is registered for the existing settings reset control', () => {
+  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
+  const start = main.indexOf('function resettableSettingsDefaults()');
+  const end = main.indexOf('\nfunction normalizeCollectionMode(', start);
+  assert.ok(start >= 0 && end > start);
+  const context = { defaultSettings: () => ({ billingCycleStartDay: 1 }) };
+  vm.runInNewContext(main.slice(start, end), context);
+  assert.equal(context.resettableSettingsDefaults().billingCycleStartDay, 1);
+  assert.match(read('index.html'), /<span[^>]*data-reset-setting="billingCycleStartDay"[^>]*>\s*<label for="billingCycleStartDayInput"/);
+});
+
+test('billing cycle settings patches distinguish omitted and explicitly null start days', () => {
+  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
+  const start = main.indexOf('function normalizeBillingCycleStartDay(');
+  const end = main.indexOf('\nfunction normalizeHomeLimitAccountCount(', start);
+  const patchLine = main.split('\n').find(line => line.includes('billingCycleStartDay: normalizeBillingCycleStartDay(patch.'));
+  assert.ok(start >= 0 && end > start && patchLine);
+  const context = { settings: { billingCycleStartDay: 15 } };
+  vm.runInNewContext(main.slice(start, end), context);
+  for (const [patch, expected] of [[{}, 15], [{ billingCycleStartDay: null }, 1],
+    [{ billingCycleStartDay: 20 }, 20], [{ billingCycleStartDay: 0 }, 1]]) {
+    context.patch = patch;
+    assert.equal(vm.runInNewContext('({' + patchLine + '}).billingCycleStartDay', context), expected);
+  }
+});
