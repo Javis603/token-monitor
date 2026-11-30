@@ -86,8 +86,12 @@ async function check() {
   scroller.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   cell.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   els.homePanel.scrollTop = 140;
+  homeActivityProgrammaticScrollers.delete(scroller);
   scroller.scrollLeft = 100;
-  await new Promise(resolve => setTimeout(resolve, 20));
+  for (let i = 0; state.homeActivityScrollLeft !== 100 && i < 60; i++) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+  assert.equal(state.homeActivityScrollLeft, 100, 'the renderer recorded the user scroll');
   // A user scroll dismisses the heatmap tooltip; open it again before pushes.
   cell.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   const scrollLeft = scroller.scrollLeft, scrollTop = els.homePanel.scrollTop;
@@ -202,6 +206,24 @@ async function check() {
     assert.equal(document.activeElement, empty.querySelector('button'), 'empty Home action retains focus');
     ids.push('limits', 'tool', 'model', 'session', 'device', 'trends'); renderHome();
     assert.ok(els.homePanel.querySelector('.home-activity-canvas .dash-heatmap'), 'showing Activity again mounts its heatmap');
+    const history = state.stats.historyPreview.daily;
+    state.stats.historyPreview.daily = [null, ...history];
+    renderHome();
+    assert.ok(els.homePanel.querySelector('.home-activity-scroll .heat[data-d]'), 'nullable history rows do not break Home');
+    state.stats.historyPreview.daily = history;
+    state.settings.historyEnabled = false;
+    renderHome();
+    const ghost = els.homePanel.querySelector('.home-ghost-activity .dash-heatmap');
+    assert.ok(ghost, 'disabled history shows an empty heatmap');
+    const buildsBeforeGhostPush = heatmapBuilds;
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforeGhostPush, 'unrelated refreshes skip the placeholder SVG');
+    assert.ok(ghost.isConnected);
+    locale = 'en';
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforeGhostPush + 1, 'placeholder labels follow locale changes');
+    state.settings.historyEnabled = true;
+    renderHome();
     const snapshot = html => { const element = document.createElement('div'); element.innerHTML = html; return element; };
     const controls = rendererDom.reconcile(null, snapshot('<input data-key="draft" class="draft" aria-invalid="true" style="opacity:.5"><button data-key="action">Old</button>'));
     document.body.append(controls);

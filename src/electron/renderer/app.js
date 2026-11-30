@@ -8316,16 +8316,22 @@ function homeGhostRow(kind) {
 // an empty trend plot, so the card is already its populated height.
 function homeTrendGhostParts() {
   const charts = window.TokenMonitorUsageCharts;
-  const layout = homeOverviewApi.homeActivityHeatmapLayout();
+  const today = charts.localDayKey();
+  const signature = JSON.stringify([today, currentLocale()]);
+  let heatmap = state.homeActivityGhostHeatmap;
+  if (heatmap?.signature !== signature) {
+    const { cell, gap, radius } = homeOverviewApi.homeActivityHeatmapLayout();
+    heatmap = state.homeActivityGhostHeatmap = {
+      signature,
+      markup: charts.heatmapSvg(
+        charts.rollingYearHeatmap([], { endDate: today, cell, gap }),
+        { monthLabel: (month) => compactMonthLabel(month.label), radius }
+      )
+    };
+  }
   const activity = document.createElement('div');
   activity.className = 'home-ghost-activity';
-  const canvas = document.createElement('div');
-  canvas.className = 'home-activity-canvas';
-  activity.append(canvas);
-  canvas.innerHTML = charts.heatmapSvg(
-    charts.rollingYearHeatmap([], { endDate: charts.localDayKey(), cell: layout.cell, gap: layout.gap }),
-    { monthLabel: (month) => compactMonthLabel(month.label), radius: layout.radius }
-  );
+  activity.append(homeHeatmapCanvas(heatmap));
   const head = document.createElement('div');
   head.className = 'home-trend-head';
   head.textContent = t('home.trend');
@@ -9046,10 +9052,19 @@ function hideHomeTrendTooltip() {
 
 const rendererDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
 let homeActivityScroller = null;
+function homeHeatmapCanvas(heatmap) {
+  const canvas = document.createElement('div');
+  canvas.className = 'home-activity-canvas';
+  // The mounted canvas updates its SVG only when its drawing inputs change.
+  canvas.dataset.domIsland = 'home-activity';
+  window.TokenMonitorDomReconcile.data(canvas, heatmap);
+  return canvas;
+}
+
 function updateHomeActivity() {
   const scroller = els.homePanel.querySelector('.home-activity-scroll');
-  if (scroller) {
-    const canvas = scroller.querySelector('.home-activity-canvas');
+  const canvas = els.homePanel.querySelector('.home-module-trends .home-activity-canvas');
+  if (canvas) {
     const dom = window.TokenMonitorDomReconcile;
     const heatmap = dom.data(canvas);
     if (dom.data(canvas.firstElementChild) !== heatmap) {
@@ -9126,7 +9141,7 @@ function renderHomeTrendsModule() {
   // Stats pushes can carry fresh copies of the same history. Key the heatmap
   // by what it draws so unrelated changes skip both SVG creation and DOM diffing.
   const signature = JSON.stringify([
-    today, heatMetric, currentLocale(), points.map(({ date, tokens, cost }) => [date, tokens, cost])
+    today, heatMetric, currentLocale(), points.map(row => [row?.date, row?.tokens, row?.cost])
   ]);
   let heatmap = state.homeActivityHeatmap;
   if (heatmap?.signature !== signature) {
@@ -9170,12 +9185,7 @@ function renderHomeTrendsModule() {
   activityScroll.tabIndex = 0;
   activityScroll.setAttribute('role', 'region');
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
-  const activityCanvas = document.createElement('div');
-  activityCanvas.className = 'home-activity-canvas';
-  // The mounted canvas owns its children so hover and motion survive stats pushes.
-  activityCanvas.dataset.domIsland = 'home-activity';
-  window.TokenMonitorDomReconcile.data(activityCanvas, heatmap);
-  activityScroll.append(activityCanvas);
+  activityScroll.append(homeHeatmapCanvas(heatmap));
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({
