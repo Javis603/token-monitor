@@ -291,7 +291,7 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory, normalizePeriod } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, isPeriodExpired, normalizePeriod } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
@@ -501,13 +501,13 @@ const {
   normalizeEdgeDockBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
+const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS, themePalette, themePaletteKey } = require('./renderer/themePresets');
 const {
   attachNativeMaterialVisibility,
   syncNativeMaterialVisibility,
   getNativeMaterialState
 } = require('./nativeMaterialVisibility');
 const { createMacLiquidGlass } = require('./macLiquidGlass');
-const { isLightHex } = require('./renderer/themePresets');
 
 if (!app.isPackaged) loadDotEnv();
 
@@ -676,6 +676,9 @@ function defaultSettings() {
     periodMonthMode: 'month',
     periodTabOrder: [],
     themeColors: {},
+    macGlassFollowSystem: true,
+    macGlassLightColors: {},
+    macGlassDarkColors: {},
     vendorColors: {},
     textSize: 'standard',
     interfaceFontFamily: '',
@@ -2259,6 +2262,9 @@ function readSettings() {
     merged.sessionTitlesEnabled = parseBoolean(merged.sessionTitlesEnabled, true);
     merged.sessionContextMetric = normalizeSessionContextMetric(merged.sessionContextMetric);
     merged.reduceMotion = motionPreferenceApi.normalize(merged.reduceMotion);
+    for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
+      merged[key] = normalizeOverrides(merged[key], INTERFACE_COLOR_KEYS);
+    }
     merged.macGlassTint = normalizeLiquidGlassTint(merged.macGlassTint, 'liquid-glass');
     merged.macClearGlassTint = normalizeLiquidGlassTint(merged.macClearGlassTint, 'liquid-glass-clear');
     merged.tokenNumberAnimation = tokenNumberAnimationApi.normalize(merged.tokenNumberAnimation);
@@ -2357,6 +2363,7 @@ function readSettings() {
     merged.pluginContentSelections = pluginPlacements.normalizeContentSelections(merged.pluginContentSelections);
     merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
     delete merged.pluginSkinRef;
+    merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
     merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
     merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
@@ -2700,7 +2707,10 @@ function syncDashboardWindowsBackdrop(win, source = settings) {
 
 function nativeMaterialOptions(source = settings, dashboard = false) {
   if (dashboard) source = dashboardMaterialSettings(source);
+  const colorScheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  const palette = themePalette(source, themePaletteKey(source, colorScheme));
   return {
+    colorScheme,
     enabled: nativeBlurEnabled(source),
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
@@ -2708,7 +2718,7 @@ function nativeMaterialOptions(source = settings, dashboard = false) {
     opaque: dashboard && source.dashboardBackdrop === 'solid',
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
-    dark: !isLightHex(source.themeColors?.bg),
+    dark: !isLightHex(palette?.bg),
     radius: !dashboard && floatingBubbleState.collapsed ? 17 : 14
   };
 }
@@ -2827,10 +2837,12 @@ async function limitsHistoryPayload(key) {
     label: historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
     account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
     updatedAt: provider.updatedAt,
-    locale, colors: settings?.themeColors, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
+    locale, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
     color: palette[colorId] || palette.default,
     interfaceFont: fontSettingsApi.resolveEffectiveFontSettings(settings, windowsFontContext(locale)).interfaceFont,
     appearance: {
+      themeColors: settings.themeColors, macGlassFollowSystem: settings.macGlassFollowSystem,
+      macGlassLightColors: settings.macGlassLightColors, macGlassDarkColors: settings.macGlassDarkColors,
       glassOpacity: settings.glassOpacity, glassBlur: settings.glassBlur, systemGlass: settings.systemGlass, reduceMotion: settings.reduceMotion,
       systemReducedMotion: systemPreferences.getAnimationSettings?.().prefersReducedMotion === true,
     }
@@ -4425,15 +4437,13 @@ function startHostCollector() {
         let projects;
         const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
         const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
-        if (payload.allTimeProjectsOmitted === true) {
-          console.log('[host-ingest] all-time project breakdown omitted to reduce the sync snapshot size');
-        }
         const accepted = embeddedHub.hub.ingest(payload);
         if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
           try {
             for (const page of projectUploadPages(projects)) {
               const result = handle.hub.acceptProjectPage(payload.deviceId, page);
-              if (result.status !== 200 || result.complete) break;
+              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
+              if (result.complete) break;
             }
           } catch (error) {
             console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
@@ -5181,9 +5191,15 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
   }, { skipExport: true, deferToRenderer: true, widgetProducerOwner });
 }
 
+const LOCAL_USAGE_WINDOWS = ['today', 'month', 'allTime'];
+
 function coldLocalStats(device) {
-  const stats = withHistoryPreview(aggregateDevices([device], 0), [device]);
+  const now = Date.now();
+  const stats = withHistoryPreview(aggregateDevices([device], 0, now), [device]);
   stats.nativeRangesPending = true;
+  // A window neither the scan nor a still-current seed has filled aggregates to
+  // zero; the widget shows it as not yet known instead of as no usage.
+  stats.pendingPeriods = LOCAL_USAGE_WINDOWS.filter((period) => device[period] == null || isPeriodExpired(device, period, now));
   return attachLocalNativeRanges(stats, device);
 }
 
@@ -5714,6 +5730,7 @@ function ensureNotchController() {
     getSettings: () => dockAppearanceSettings(),
     onCapabilitiesChanged: (value) => sendMainWindowEvent('topNotch:capabilities', value, () => notchController?.getCapabilities() === value),
     nativeGlass: () => nativeBlurEnabled(),
+    getSystemColorScheme: () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
     liquidGlass: () => {
       const options = nativeMaterialOptions();
       return !options.reducedTransparency && Number.parseInt(os.release(), 10) >= 25
@@ -5786,6 +5803,9 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     compactTokenUnits: source.compactTokenUnits,
     showCompactTotalTokens: source.showCompactTotalTokens,
     themeColors: source.themeColors,
+    macGlassFollowSystem: source.macGlassFollowSystem,
+    macGlassLightColors: source.macGlassLightColors,
+    macGlassDarkColors: source.macGlassDarkColors,
     vendorColors: source.vendorColors,
     glassOpacity: source.glassOpacity,
     glassBlur: source.glassBlur,
@@ -6229,6 +6249,7 @@ function ensureEdgeDockController() {
     preloadPath: path.join(__dirname, 'edgeDock', 'preload.js'),
     getSettings: () => settings,
     nativeGlass: () => nativeBlurEnabled(),
+    getSystemColorScheme: () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
     // The dock follows the widget's glass style unless it has its own; the
     // controller decides whether there is material at all. Reduce Transparency
     // still hands the surface back to the HUD material.
@@ -7079,19 +7100,20 @@ async function fetchStats(options = {}) {
   // keeps its full usage/History rescan and self-sync so imported or corrected
   // older usage updates Month/All Time as well as the History graph.
   if (force && ownsUsageRuntime()) {
-    const refreshUsage = options?.forceUsage === true
-      || options?.forceHistory === true
-      || options?.forceSelfSync === true;
+    const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
+    const forceSelfSync = options?.forceSelfSync === true;
     await runManualDeviceRefresh(deviceRuntimeHandle, {
-      refreshUsage,
-      forceHistory: Boolean(options?.forceHistory),
-      forceSelfSync: Boolean(options?.forceSelfSync),
+      refreshUsage: forceHistory || forceSelfSync,
+      forceHistory,
+      forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
     });
   }
   if (mode === 'local') {
     if (localStats) return localStats;
-    return withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    const stats = withHistoryPreview(aggregateDevices(localDevice ? [localDevice] : [], 0), localDevice ? [localDevice] : []);
+    // Nothing collected or seeded yet, so no window is known.
+    return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     return injectLocalDeviceStatus(embeddedHub.hub.getStats());
@@ -8606,6 +8628,10 @@ app.whenReady().then(() => {
       const bypassError = noProxyError(patch.noProxy);
       if (bypassError) throw new Error(bypassError);
     }
+    if (patch.macGlassFollowSystem !== undefined) normalizedPatch.macGlassFollowSystem = parseBoolean(patch.macGlassFollowSystem, true);
+    for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
+      if (patch[key] !== undefined) normalizedPatch[key] = normalizeOverrides(patch[key], INTERFACE_COLOR_KEYS);
+    }
     if (patch.vendorColors !== undefined) normalizedPatch.vendorColors = migrateVendorColors(patch.vendorColors);
     if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
     if (patch.collectionMode !== undefined) normalizedPatch.collectionMode = normalizeCollectionMode(patch.collectionMode, settings.collectionMode);
@@ -9236,7 +9262,7 @@ app.whenReady().then(() => {
     return getHubInfo();
   });
   ipcMain.handle('appearance:getNativeMaterial', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
+    const win = mainWindow?.webContents === event.sender ? mainWindow : BrowserWindow.fromWebContents(event.sender);
     return getNativeMaterialState(win);
   });
   let repositoryStars = null;
@@ -9574,7 +9600,7 @@ app.whenReady().then(() => {
         fetchImpl: electronLimitsFetch(),
         onLimitsChanged: pluginQuotaChanged,
         getAppSettings: settingsForRenderer,
-        electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, session, shell, dialog },
+        electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, nativeTheme, session, shell, dialog },
         userDataDir: app.getPath('userData'),
         getSettings: () => settings,
         applySettingsPatch,
@@ -9585,10 +9611,11 @@ app.whenReady().then(() => {
         },
         persistManagementSettings: (patch) => {
           // Main-owned transaction state only; never exposed as generic renderer settings.
-          const allowed = ['pluginStates', 'pluginInitialSetup', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
           settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });
+          if (Object.hasOwn(patch, 'macGlassFollowSystem') || Object.hasOwn(patch, 'themeColors')) applyNativeMaterial();
           if (Object.hasOwn(patch, 'trayContent') || Object.hasOwn(patch, 'trayCustomLayout')) updateTrayDisplay();
           pushSettingsToRenderer();
         },

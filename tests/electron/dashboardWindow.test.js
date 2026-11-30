@@ -86,7 +86,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,
     liquidGlassStyle: require('../../src/electron/macBackdropMode').liquidGlassStyle,
     liquidGlassTint: require('../../src/electron/macBackdropMode').liquidGlassTint,
-    nativeTheme: {}, floatingBubbleState: {}, isLightHex: () => false,
+    nativeTheme: {}, floatingBubbleState: {},
+    ...require('../../src/electron/renderer/themePresets'),
     limitsHistoryController: null, settings,
     isAllowedExternalUrl: () => false, console: { log() {} },
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }
@@ -513,8 +514,11 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(css, /\.dash-topo-beams/);
   assert.doesNotMatch(css, /topo-edge-aura|topoBeamTravel/);
   assert.match(css, /mask-composite:\s*exclude/);
-  assert.match(css, /topoBorderPass/);
-  assert.match(css, /topoSheenPass/);
+  assert.match(js, /topo-sweep-border/);
+  assert.match(js, /topo-sweep-sheen/);
+  const sweepPass = css.match(/@keyframes topoSweepPass\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/)?.[1] ?? '';
+  assert.match(sweepPass, /transform:\s*translateX\(/);
+  assert.doesNotMatch(sweepPass, /background-position\s*:/);
   assert.match(css, /topoPortEmit/);
   assert.match(css, /topoPortHubIn/);
   assert.match(css, /topoPortHubOut/);
@@ -5152,4 +5156,49 @@ test('re-enabling motion while Live Flow stays mounted resyncs card sweeps even 
   context.layoutTopologyLinks(graph);
   assert.equal(syncCalls, 1);
   assert.deepEqual(beamUpdates, [0, 1, 1]);
+});
+
+test('a multi-tool Live Flow link passes every tool to its beam and traces them on the rail', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  let markup = '';
+  let beams = [];
+  const port = (key, x, y) => ({
+    getAttribute: (name) => name === 'data-port' ? key : null,
+    getBoundingClientRect: () => ({ left: x, top: y, width: 8, height: 8 }),
+    closest: () => null
+  });
+  const svg = { getAttribute: () => null, setAttribute: () => {}, querySelectorAll: () => [] };
+  const canvas = {
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 180 }),
+    querySelector: (sel) => sel === '.dash-topo-beams' ? {} : null,
+    querySelectorAll: (sel) => sel === '[data-port]' ? [port('dev:mac', 40, 60), port('hub-in:repo', 200, 60)] : []
+  };
+  const context = {
+    state: { flowMode: 'sync' },
+    els: { topology: { querySelector: (sel) => sel === '.dash-topo-canvas' ? canvas : sel === '.dash-topo-links' ? svg : null } },
+    activeHover: null,
+    topologyBeams: null,
+    topologyBeamsWereReduced: false,
+    topologyBeamEdgeEls: new Map(),
+    topologyBeamsApi: { createTopologyBeamRenderer: (el) => ({ canvas: el, update(next) { beams = next; }, destroy() {} }) },
+    window: { devicePixelRatio: 2 },
+    document: { hidden: false, documentElement: {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '2.9s', colorScheme: 'dark' }),
+    prefersReducedMotion: () => false,
+    displayColor: (c) => c,
+    escapeHtml: String,
+    patchDashboardMarkup: (_el, html) => { markup = html; return true; },
+    syncTopologyAnimationClock: () => {}
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function layoutTopologyLinks('), js.indexOf('\nfunction renderTopology(')), context);
+  context.layoutTopologyLinks({
+    devices: [{ id: 'mac' }],
+    hubs: [{ id: 'repo' }],
+    devToHub: [{ id: 'mac->repo', from: 'mac', to: 'repo', active: true, color: '#aa0000', toolColors: ['#aa0000', '#00aa00', '#0000aa'], share: 1 }],
+    hubToEnd: []
+  });
+  assert.deepEqual(Array.from(beams[0].colors), ['#aa0000', '#00aa00', '#0000aa']);
+  const stops = [...markup.matchAll(/<stop offset="([\d.]+)"(?: class="topo-rail-neutral")?(?: stop-color="([^"]+)")?/g)].map((m) => [Number(m[1]), m[2] || 'neutral']);
+  assert.deepEqual(stops, [[0, 'neutral'], [0.28, '#0000aa'], [0.64, '#00aa00'], [1, '#aa0000']]);
 });

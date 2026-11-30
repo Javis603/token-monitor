@@ -2329,6 +2329,10 @@
       // Rank workspace hubs across all sessions/workspaces in scope by live activity then volume.
       /** @type {Map<string, any>} */
       const candidateHubs = new Map();
+      // Active tool colours per device->workspace link, from every session in scope
+      // (not only the visible endpoints) so a link names all the tools running on it.
+      /** @type {Map<string, Set<string>>} */
+      const linkToolColors = new Map();
       for (const s of sessions) {
         const activeHubs = new Set();
         for (const member of s.groupRows?.length ? s.groupRows : [s]) {
@@ -2363,6 +2367,13 @@
             if (client) {
               const color = clientColor(client);
               if (!hub.activeToolColors.includes(color)) hub.activeToolColors.push(color);
+              const devId = resolveSessionDeviceId(member);
+              if (devId) {
+                const linkKey = `${devId}->${hubId}`;
+                const colors = linkToolColors.get(linkKey) || new Set();
+                colors.add(color);
+                linkToolColors.set(linkKey, colors);
+              }
             }
             if (!activeHubs.has(hubId)) {
               activeHubs.add(hubId);
@@ -2578,7 +2589,13 @@
 
       const devToHub = Array.from(devToHubMap.values());
       const maxD2H = devToHub.reduce((mx, e) => Math.max(mx, e.tokens), 0) || 1;
-      for (const edge of devToHub) edge.share = edge.tokens / maxD2H;
+      for (const edge of devToHub) {
+        edge.share = edge.tokens / maxD2H;
+        // Same order as the workspace border gradient, so the primary colour is stable
+        // instead of whichever active session the endpoint loop happened to visit last.
+        edge.toolColors = edge.active ? [...(linkToolColors.get(`${edge.from}->${edge.to}`) || [])].sort() : [];
+        if (edge.toolColors.length) edge.color = edge.toolColors[0];
+      }
 
       const activeEdges = devToHub.filter((e) => e.active).length + hubToEnd.filter((e) => e.active).length;
       const graph = {

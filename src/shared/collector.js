@@ -25,7 +25,9 @@ const {
   deriveClientOverall
 } = require('./clientHealth');
 const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
-const { createTokscaleCapabilityResolver, filterSupportedClients, parseSupportedClients } = require('./tokscaleCapabilities');
+const {
+  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
+} = require('./tokscaleCapabilities');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
@@ -447,8 +449,15 @@ async function forkOnlyClientsAccepted(command, options = {}, clients = FORK_ONL
   }
 }
 
-async function probeTokscaleCapabilities(command, options = {}) {
-  const supported = await spawnTokscaleHelp(command, options);
+async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
+  let supported;
+  try {
+    supported = await spawnTokscaleHelp(command, options);
+  } catch (error) {
+    if (error.code === 'termination-unconfirmed') throw error;
+    supported = parseRejectedClientCapabilities(rejectedScanStderr);
+    if (!supported) throw error;
+  }
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
@@ -604,25 +613,17 @@ function waitForSharedCapabilityProbe(probe, signal) {
   });
 }
 
-// Reactive, not proactive: a binary that recognizes every requested client
-// never pays for a capability probe. Only once tokscale has actually
-// rejected the CSV (exit 2) do we spend one `--help` probe (plus one empty
-// fork-only scan, see forkOnlyClientsAccepted) to learn what the resolved
-// binary really supports, then retry with just those ids. A probe
-// success is cached per binary identity so a later tick on the same binary
-// filters proactively instead of failing first; a probe failure is cached
-// too (and warned once) so we don't re-probe on every subsequent failure —
-// the original tokscale error surfaces instead, same as before this filter
-// existed.
+// Discover capabilities only after a client rejection. The client's enum
+// values can come from help or the rejection itself. Both sources need the
+// same empty-home checks for fork-only ids before filtering the scan.
 function retryWithKnownCapabilities(error, requested, command, emptyResult, retry, signal, options = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (!isUnknownTokscaleClientError(error)) return Promise.reject(error);
-  // The resolver caches failed probes as well as successful ones. Do not bind
-  // this process-wide capability lookup to one collector's lifetime: aborting a
-  // superseded collector must not poison the cache for every later runtime.
+  // Do not bind this process-wide lookup to one collector's lifetime. A
+  // superseded collector can give up its wait without aborting the probe.
   const sharedProbe = tokscaleCapabilityResolver.probe(
     command.identity,
-    () => probeTokscaleCapabilities(command, options)
+    () => probeTokscaleCapabilities(command, options, error.tokscaleStderr)
   );
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
@@ -848,14 +849,14 @@ async function runTokscaleWindows({ windows, ...input }) {
   return json.windows;
 }
 
-function runTokscaleGraph({ clients, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   throwIfAborted(signal);
   const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
   if (!clientFilter) return Promise.resolve({ contributions: [] });
-  const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
+  const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', ...(day ? ['--since', day, '--until', day] : []), '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
   const subprocessOptions = {
     operation: 'tokscale graph',
     terminationOptions,
@@ -1151,6 +1152,7 @@ const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle, t
 const HISTORY_CAP_DAYS = 370;
 const HISTORY_TIMEOUT_MS = 60000;
 const DEFAULT_HISTORY_INTERVAL_MS = 15 * 60 * 1000;
+const FULL_HISTORY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const HISTORY_INTERVAL_VALUES = new Set([5, 10, 15, 30, 60].map((minutes) => minutes * 60 * 1000));
 
 function normalizeHistoryIntervalMs(value) {
@@ -1194,53 +1196,90 @@ async function collectHistoryOnce(options) {
   };
   const clients = normalizeClientsCsv(options.clients);
   if (options.historyEnabled === false) return null;
+  if (options.codexLocalHistoryReadFailed) {
+    failureCode = 'codex-local-usage-read-failed';
+    reportStatus(false);
+    return null;
+  }
   if (options.cursorGraphFailed) {
     failureCode = 'history-graph-failed';
     reportStatus(false);
     return null;
   }
   let liveHistory = null;
+  let liveGraph = null;
   const rawGraphs = [];
   const runGraph = options.runGraph || runTokscaleGraph;
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
   const todayKey = options.todayKey || localTodayKey();
+  const baseline = options.historyBaseline;
+  const scopeGraph = graph => baseline && graph
+    ? { ...graph, contributions: graph.contributions.filter(row => row.date === todayKey) }
+    : graph;
   if (clients) {
     try {
       const graphJson = await runGraph({
         clients,
+        ...(baseline ? { day: todayKey } : {}),
         timeZone: options.timeZone,
         commandTimeoutMs: options.commandTimeoutMs || HISTORY_TIMEOUT_MS,
         signal: options.signal
       });
       throwIfAborted(options.signal);
-      rawGraphs.push(graphJson);
-      liveHistory = normalizeHistory(parseGraphResult(graphJson), { capDays, todayKey });
+      if (baseline && !Array.isArray(graphJson?.contributions)) throw new Error('Tokscale graph is missing contributions');
+      const scopedGraph = scopeGraph(graphJson);
+      rawGraphs.push(scopedGraph);
+      liveGraph = parseGraphResult(scopedGraph);
+      liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
       failureCode = 'history-graph-failed';
       if (typeof options.logger === 'function') options.logger(`tokscale graph failed: ${error.message}`);
     }
   }
+  if (baseline && failureCode) {
+    reportStatus(false);
+    return null;
+  }
   if (options.cursorGraph && !failureCode) {
-    rawGraphs.push(options.cursorGraph);
+    rawGraphs.push(scopeGraph(options.cursorGraph));
     const graphs = rawGraphs.map(parseGraphResult);
     // Merge uncapped parsed days, then derive lifetime statistics once. Each
     // graph's component summary remains scoped to its own client rows. Cursor
     // events have no activity spans; preserve the native graph's time metrics.
-    liveHistory = normalizeHistory({
+    liveGraph = {
       contributions: mergeDailyMaps(graphs.map(graph => ({ daily: graph.contributions }))),
       ...(graphs[0]?.timeMetrics ? { timeMetrics: graphs[0].timeMetrics } : {})
-    }, { capDays, todayKey });
+    };
+    liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
   }
   // Keep the supplemental ledger out of generic history retention too: a
   // retained maximum would survive when a native rollout replaces this thread.
-  const withLocalHistory = (history) => {
+  const withLocalHistory = (history, graph) => {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    return options.codexLocalGraph
-      ? mergeHistories([history, normalizeHistory(parseGraphResult(options.codexLocalGraph), { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
+    const localGraph = options.codexLocalGraph && parseGraphResult(scopeGraph(options.codexLocalGraph));
+    if (baseline) {
+      if (failureCode) return null;
+      const today = mergeDailyMaps([graph, localGraph].filter(Boolean).map(item => ({ daily: item.contributions })));
+      return normalizeHistory({
+        contributions: [...baseline.contributions.filter(day => day.date !== todayKey), ...today],
+        timeMetrics: baseline.timeMetrics
+      }, { capDays, todayKey });
+    }
+    const result = localGraph
+      ? mergeHistories([history, normalizeHistory(localGraph, { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
       : history;
+    if (!failureCode && result && graph && options.onHistoryBaseline) {
+      options.onHistoryBaseline({
+        contributions: localGraph
+          ? mergeDailyMaps([graph, localGraph].map(item => ({ daily: item.contributions })))
+          : graph.contributions,
+        timeMetrics: result.summary.timeMetrics
+      });
+    }
+    return result;
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
@@ -1255,11 +1294,12 @@ async function collectHistoryOnce(options) {
         capDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
-      const result = historyFromArchiveGraph(retainedGraph, {
-        capDays, todayKey, complete: failureCode !== 'history-graph-failed'
-      });
+      const parsed = parseGraphResult(scopeGraph(retainedGraph));
+      const history = normalizeHistory(parsed, { capDays, todayKey });
+      if (failureCode) history.summary.activeDaysComplete = false;
+      const result = history.daily.length || history.monthly.length ? history : null;
       reportStatus(failureCode === null);
-      return withLocalHistory(result);
+      return withLocalHistory(result, parsed);
     } catch (error) {
       failureCode = failureCode || 'daily-history-archive-failed';
       if (liveHistory) liveHistory.summary.activeDaysComplete = false;
@@ -1272,7 +1312,7 @@ async function collectHistoryOnce(options) {
   }
   const result = liveHistory.daily.length || liveHistory.monthly.length ? liveHistory : null;
   reportStatus(failureCode === null);
-  return withLocalHistory(result);
+  return withLocalHistory(result, liveGraph);
 }
 
 function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, enabled = true) {
@@ -1907,6 +1947,7 @@ async function collectUsageOnce(options) {
   // This contribution is durable but has no rollout file. Keep it outside
   // windowsPeriods/todayPartitions so exact native watch deltas stay native.
   let codexLocalView = null;
+  let codexLocalHistoryReadFailed = false;
   if (trackedClientSet.has('codex') && options.codexLocalUsageEnabled !== false
     && options.codexDotsVisible !== false) {
     try {
@@ -1927,6 +1968,7 @@ async function collectUsageOnce(options) {
       options.onCodexLocalUsageComputed?.(codexLocalView);
     } catch (_error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
+      codexLocalHistoryReadFailed = !codexLocalView;
       try {
         options.onDiagnosticEvent?.({ subsystem: 'collector', code: 'codex-local-usage-read-failed' });
       } catch (_) {
@@ -2059,7 +2101,7 @@ async function collectUsageOnce(options) {
   assertCollectionCalendar();
   if (options.historyEnabled === false) {
     summary.history = null;
-  } else if (options.includeHistory) {
+  } else if (options.includeHistory || options.historyBaseline) {
     throwIfAborted(options.signal);
     const history = await collectHistoryOnce({
       clients: cursorSnapshot ? withoutCursor(normalizedClients) : normalizedClients,
@@ -2068,6 +2110,8 @@ async function collectUsageOnce(options) {
       // cross-client History until the initial offline snapshot is ready.
       cursorGraphFailed: cursorSnapshot?.revision === 0 || cursorSnapshot?.graphFailed,
       codexLocalGraph: codexLocalView?.graph || null,
+      codexLocalHistoryReadFailed,
+      historyBaseline: options.historyBaseline,
       historyEnabled: options.historyEnabled,
       commandTimeoutMs: options.historyTimeoutMs,
       capDays: options.historyCapDays,
@@ -2083,6 +2127,7 @@ async function collectUsageOnce(options) {
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
+      onHistoryBaseline: options.onHistoryBaseline,
       logger: options.logger
     });
     throwIfAborted(options.signal);
@@ -2539,6 +2584,8 @@ function startCollector(options) {
   let pendingTargetClients = null;
   let pendingActivityRevision = null;
   let lastHistoryAt = 0;
+  let lastTodayHistoryAt = 0;
+  let historyBaseline = null;
   let lastHistoryAttemptAt = 0;
   let lastHistorySuccessAt = 0;
   let lastHistoryFailureCode = null;
@@ -2889,7 +2936,9 @@ function startCollector(options) {
     const ampImportInProgress = Boolean(ampImport);
     const tickAmpCacheRevision = ampCacheRevision;
     const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
-    if (!ampImportInProgress && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker)) {
+    const ampHistoryChanged = !ampImportInProgress
+      && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
+    if (ampHistoryChanged) {
       // An export can update older threads. Keep demanding a full scan until
       // the import has been published, even if the first scan fails.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
@@ -2919,13 +2968,20 @@ function startCollector(options) {
     // The previous live DAY becomes durable history at local midnight. Finalize
     // it before publishing the new day, even when the normal History interval
     // is not due yet, so fixed ranges never wait for the next scheduled graph.
-    const localDayRolledOver = Boolean(anchor?.dateKey && anchor.dateKey !== todayKey);
+    const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
+    const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    let includeHistory = shouldIncludeHistory(
+    const forceHistory = Boolean(tickOptions.forceHistory) || localDayRolledOver
+      || pricingChanged || sourcesChanged || timezoneChanged;
+    if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
+      || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+    const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
+      || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
+    let includeHistory = (forceHistory || historyNeedsReconciliation) && shouldIncludeHistory(
       collectedAt.getTime(),
       lastHistoryAt,
       historyIntervalMs,
-      Boolean(tickOptions.forceHistory) || localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged,
+      forceHistory,
       historyEnabled
     );
     if (includeHistory) {
@@ -2949,6 +3005,7 @@ function startCollector(options) {
       const tickCursorSnapshot = cursorSource?.getSnapshot();
       if (tickCursorSnapshot && tickCursorSnapshot.revision !== publishedCursorRevision) {
         anchored = false;
+        historyBaseline = null;
         includeHistory = historyEnabled;
         historyScanSucceeded = !includeHistory;
         if (includeHistory) {
@@ -2956,7 +3013,12 @@ function startCollector(options) {
           lastHistoryAttemptAt = tickStartedAt;
         }
       }
+      const baseline = historyBaseline;
+      const refreshTodayHistory = !includeHistory && baseline
+        && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, false, historyEnabled);
+      if (refreshTodayHistory) lastTodayHistoryAt = collectedAt.getTime();
       let captured = null;
+      let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
       const summary = await collectUsageOnce({
@@ -2977,6 +3039,8 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        historyBaseline: refreshTodayHistory ? baseline : null,
+        onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
         customPricingActive: Object.keys(readJson(options.pricingPath || customPricingPath({ env: tokscaleEnvWithBlanksDropped(process.env) }), {})?.models || {}).length > 0,
         // Capture after the runtime's transformUsage hook so the archive uses
@@ -3085,7 +3149,7 @@ function startCollector(options) {
       // A visibility change queues a fresh projection, but must neither stop
       // the observer nor publish an in-flight result under the old selection.
       if (visibilityRevision !== codexVisibilityRevision) return false;
-      if (includeHistory && !summary.history
+      if (includeHistory && !summary.history && lastHistoryFailureCode !== 'codex-local-usage-read-failed'
         && (!codexDotsVisible || visibilityRevision !== publishedCodexVisibilityRevision)) {
         // An empty successful graph normally omits history so DeviceState can
         // keep its last snapshot. A visibility change must replace that old
@@ -3093,6 +3157,7 @@ function startCollector(options) {
         // created hidden collector must do the same after replacement/fallback:
         // its local revision starts at zero, but DeviceState keeps old history.
         summary.history = historyScanSucceeded ? normalizeHistory([], { todayKey }) : null;
+        if (summary.history) nextHistoryBaseline = { contributions: [] };
       }
       if (sourceChangeObserved || scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) {
         return sourcesChangedDuringScan;
@@ -3217,7 +3282,18 @@ function startCollector(options) {
           persistAnchor(tickPricingRevision, tickSourceRevision);
         }
       }
+      // A publication failure must leave reconciliation due at the normal
+      // History interval, even when the graph itself succeeded.
+      if (includeHistory) historyBaseline = null;
       const transformedSummary = await onUpdate?.(summary, reason);
+      if (includeHistory) {
+        // Only restore the old baseline when publication kept the old History.
+        const reconciled = nextHistoryBaseline || (summary.history ? null : baseline);
+        historyBaseline = historyScanSucceeded && reconciled
+          ? { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() }
+          : reconciled;
+      }
+      if (nextHistoryBaseline) lastTodayHistoryAt = collectedAt.getTime();
       if (tickCursorSnapshot) publishedCursorRevision = tickCursorSnapshot.revision;
       if (historyScanSucceeded && !ampImportInProgress) {
         publishedAmpCacheRevision = tickAmpCacheRevision;
@@ -3250,7 +3326,7 @@ function startCollector(options) {
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before
             // the next tick or local-day rollover.
-            writeEnabled: !anchored || includeHistory
+            writeEnabled: !anchored || includeHistory || refreshTodayHistory
               || anchor?.dateKey !== visibleDateKey
               ? options.dailyHistoryArchiveWriteEnabled
               : false

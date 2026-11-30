@@ -6,6 +6,8 @@ const path = require('node:path');
 const { createDocument } = require('./accountOwnerDom.fixture.cjs');
 const legacyList = require('../../src/electron/renderer/limits/legacyAccountList');
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
+const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
+const { createCodexAccountControl } = require('../../src/electron/providers/codex/accountControl');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function harness(provider, overrides = {}, context = {}, localReadings = []) {
@@ -37,6 +39,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     addAccount: async (...args) => { calls.push(args); return { ok: false, errorCode: 'cancelled', outcome: 'cancelled' }; },
     cancelLogin: async () => ({ ok: true, cancelled: true }), ...overrides };
   let owner;
+  let activeAccount;
   const host = {
     document, providerLabel: `Display ${provider}`, initial: { cursorAccount: { status: { accounts: [] }, busy: false }, codexWorkspaceChoices: [] },
     getSettings: () => settings, getAccountContext: () => ({ settings, ...context }), preserveScroll: fn => fn(),
@@ -44,6 +47,12 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
     isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
+    accountIdentityApi, getActiveAccount: () => activeAccount,
+    accountControl: createCodexAccountControl({
+      switchAccount: id => api.switchSystemAccount(id),
+      requestRender: () => owner.renderCodexAccounts(),
+      onSwitchSuccess: result => { activeAccount = result.activeAccount; }
+    }),
     accountProfileRequests: { begin: () => () => true }, accountProfileStatuses: { begin: () => () => true, retire() {} },
     accountProfileSaves: accountShellApi.createBusyGuard(),
     renderAccountShellError() {}, renderSettingsSummaries() {}, renderSubscriptionSettings() {}, setAccountShellError() {},
@@ -56,7 +65,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     mimo: 'renderMimoStatus', workbuddy: 'renderWorkbuddyStatus', minimax: 'renderMinimaxApiKeys', opencode: 'renderOpenCodeProfiles', thirdparty: 'renderThirdPartyProfiles' }[provider];
   return { document, nodes, owner, api, calls, settings, bridge: host.window.tokenMonitor,
     async render() { await owner[render](); await flush(); },
-    add: () => document.root.querySelector('.slot-add') };
+    add: () => document.root.querySelector('.slot-add'), setActiveAccount: account => { activeAccount = account; } };
 }
 // The header counts the rows the list shows, so an account read on another
 // device is counted, and is connected only when its own reading is healthy.
@@ -459,4 +468,61 @@ for (const masked of [false, true]) test(`Codex titles retain emails and custom 
   assert.equal(rows()[0].querySelector('.slot-name').textContent, 'Work');
   assert.match(rows()[0].querySelector('.slot-detail').textContent, /^Plus/);
   assert.equal(rows()[1].querySelector('.slot-name').textContent, masked ? 'b***b@example.com' : 'bob@example.com');
+});
+
+test('Codex settings switch the chosen workspace and preserve the active account on failure', async () => {
+  let finishSwitch;
+  const calls = [];
+  const personal = { id: 'personal', accountKey: 'personal', email: 'same@example.com', workspaceKind: 'personal' };
+  const team = { id: 'team', accountKey: 'team', email: personal.email, workspaceLabel: 'Team' };
+  const paused = { id: 'paused', accountKey: 'paused', enabled: false };
+  const h = harness('codex', {
+    switchSystemAccount: id => {
+      calls.push(id);
+      return new Promise(resolve => { finishSwitch = resolve; });
+    }
+  }, {
+    localDeviceId: 'local',
+    records: [{ provider: 'codex', sourceDeviceId: 'other', accountKey: 'remote', status: 'ok' }]
+  });
+  h.settings.codexManagedAccounts = [personal, team, paused];
+  h.settings.maskLimitAccountEmails = true;
+  h.setActiveAccount(personal);
+  await h.render();
+
+  const row = id => [...h.document.root.walk()].find(node => node.dataset.slotId === id);
+  const action = id => row(id).querySelector('.slot-inline-action');
+  const badge = id => row(id).querySelector('.slot-current-label');
+  assert.equal(action('personal').hidden, true);
+  assert.equal(badge('personal').hidden, false);
+  assert.equal(row('personal').classList.contains('is-current'), true);
+  assert.equal(badge('personal').textContent, 'settings.codex.currentAccount');
+  assert.equal(badge('team').hidden, true);
+  assert.equal(action('team').parentElement.classList.contains('slot-name-line'), true);
+  assert.equal(action('paused').hidden, true);
+  assert.equal(action('remote:other:remote').hidden, true);
+  assert.equal(action('team').hidden, false);
+  assert.match(action('team').getAttribute('aria-label'), /^limits\.codex\.switchAccount · s\*\*\*e@example\.com/);
+
+  const failed = action('team').click();
+  assert.equal(action('team').classList.contains('is-pending'), true);
+  assert.equal(action('team').getAttribute('aria-disabled'), 'true');
+  await action('team').click();
+  finishSwitch({ ok: false, error: 'Switch failed' });
+  await failed;
+  assert.equal(h.nodes.codexAccountSwitchError.textContent, 'Switch failed');
+  assert.equal(h.nodes.codexAccountErrorMessage.classList.contains('hidden'), true);
+  assert.equal(action('personal').hidden, true);
+
+  const retried = action('team').click();
+  finishSwitch({ ok: true, activeAccount: team });
+  await retried;
+  assert.deepEqual(calls, ['team', 'team']);
+  assert.equal(action('personal').hidden, false);
+  assert.equal(action('team').hidden, true);
+  assert.equal(badge('team').hidden, false);
+  assert.equal(badge('personal').hidden, true);
+  assert.equal(row('personal').classList.contains('is-current'), false);
+  assert.doesNotMatch(row('team').querySelector('.slot-detail').textContent, /currentAccount/);
+  assert.equal(h.nodes.codexAccountSwitchError.classList.contains('hidden'), true);
 });

@@ -224,6 +224,7 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     let observedPluginCard = null;
+    const detachedSpendTooltip = null;
     ${commitSource}
     ${renderSource}
     return renderBubble;
@@ -277,6 +278,7 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
+    const detachedSpendTooltip = null;
     let observedPluginCard = deps.card;
     const clearCardSwitch = () => {};
     ${source}
@@ -437,18 +439,26 @@ test('both surfaces decide the context readout with one shared gate', () => {
   assert.match(rows, /context: sessionContextForRow\(session, now\)/);
   assert.match(presentation, /context: sessionLive\.sessionContextForRow\(session\)/);
 });
-test('the dock state mark uses the repo loader asset and a stroked check', () => {
+test('the dock state mark is one stroked ring shared by running and ended', () => {
   const markup = require('../../src/shared/sessionLive').sessionStateMarkup({
     spin: 'edge-dock-session-spin',
+    arc: 'edge-dock-session-spin-arc',
     check: 'edge-dock-session-check',
     idle: 'edge-dock-session-idle'
   });
-  // The spin element is an empty hook for the CSS mask; drawing spokes inline
-  // again would be a second loader that can drift from icons/actions/spinner.svg.
-  assert.match(markup, /<span class="edge-dock-session-spin"><\/span>/);
-  assert.doesNotMatch(markup, /<line /);
-  // The check is stroked, not filled: a filled ring scaled down to 10px leaves
-  // its edges about half a pixel apart, which reads as roughness.
+  // The open ring sits in a <span> that CSS rotates: Chromium
+  // composites a transform animation on an HTML box but restyles the page every
+  // frame when the same animation sits on the <svg> itself. The tick lives in
+  // the same element, so finishing a turn closes this ring rather than swapping
+  // in a second picture.
+  const ring = markup.match(/^<span class="edge-dock-session-spin">([\s\S]*?<\/svg>)<\/span><span class="edge-dock-session-idle">/);
+  assert.ok(ring, 'the ring wraps its arc and tick');
+  assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 1);
+  assert.doesNotMatch(ring[1], /<svg class="edge-dock-session-spin-arc"/);
+  assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 1);
+  assert.match(ring[1], /<svg class="edge-dock-session-check"[^>]*><path d="m8\.7 12\.2 2\.1 2\.1 4\.5-4\.6" pathLength="1"\/><\/svg>/);
+  // Strokes, not fills: a filled ring scaled down to 10px leaves its edges about
+  // half a pixel apart, which reads as roughness.
   assert.match(markup, /<svg class="edge-dock-session-check"[^>]*fill="none"[^>]*stroke="currentColor"/);
   assert.doesNotMatch(markup, /fill="currentColor"/);
   assert.match(markup, /<span class="edge-dock-session-idle"><\/span>/);
@@ -477,27 +487,31 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.match(sessions, /overflowText\.bind\(title\)/);
   assert.match(sessions, /nameNode\.append\(title\)/);
   assert.doesNotMatch(css, /\.edge-dock-session\.is-running \.edge-dock-session-name\s*\{[^}]*color/);
-  // Three states: a spinner while working, a check once the transcript said the
-  // turn finished, and a faint dot for a session that has gone quiet. The
-  // running glyph is monochrome like the other two — its spokes animate, so the
-  // state is already being said — but it wears the card's primary ink rather
-  // than `--muted`, so the live row is not weighed the same as the finished one.
-  assert.match(css, /\.edge-dock-session-spin \{\n {2}background: currentColor;\n {2}color: var\(--text\);/);
+  // Three states: a turning ring while working, the same ring closed with a
+  // tick once the transcript said the turn finished, and a faint dot for a
+  // session that has gone quiet. The running ring is monochrome like the other
+  // two — its motion already says the state — but it wears the card's primary
+  // ink rather than `--muted`, so the live row is not weighed the same as the
+  // finished one.
+  assert.match(css, /\.edge-dock-session-spin \{\n {2}color: var\(--text\);/);
   assert.doesNotMatch(css, /\.edge-dock-session-spin \{[^}]*--success/);
-  assert.match(css, /\.edge-dock-session-check\s*\{[\s\S]*?color: var\(--muted\)/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ color: var\(--muted\); \}/);
   assert.match(css, /\.edge-dock-session-idle::before/);
   assert.match(css, /edge-dock-session-dot\[data-state="running"\] \.edge-dock-session-spin/);
-  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-check/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ opacity: 1; transform: none; \}/);
   assert.match(css, /edge-dock-session-dot\[data-state="idle"\] \.edge-dock-session-idle/);
-  // The spinner is the repo's own loader asset applied as a mask, not a second
-  // loader drawn by hand. It carries NO CSS rotation: that file animates its own
-  // spokes, and rotating the masked copy as well would spin it twice, with the
-  // glyph's 45-degree symmetry aliasing a rigid rotation to ~8x the rate.
-  assert.match(css, /\.edge-dock-session-spin\s*\{[\s\S]*?mask: url\("\.\.\/icons\/actions\/spinner\.svg"\)/);
-  assert.doesNotMatch(css, /animation:\s*edge-dock-session-spin/);
-  assert.doesNotMatch(css, /@keyframes edge-dock-session-spin/);
-  // The asset itself has to keep the SMIL that mask relies on.
-  assert.match(readRendererFile(path.join('icons', 'actions', 'spinner.svg')), /<animate attributeName="opacity"/);
+  // The ring is drawn by hand rather than masked from icons/actions/spinner.svg,
+  // whose SMIL kept the main thread busy every frame. Only the arc's transform
+  // animates; the gap closes and the tick draws as one-shot transitions.
+  assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
+  const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
+  assert.match(arcRule, /stroke-dasharray: 80 20;/);
+  // Same pace as the rail's spinner: both complete a turn every 1.4 seconds.
+  assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s linear infinite paused;/);
+  assert.match(css, /animation: edge-dock-running-spin 1400ms linear infinite;/);
+  assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-spin-arc \{ stroke-dasharray: 100 0; \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-check \{\s*stroke-dashoffset: 0;/);
   // The slot is reserved on EVERY row and only painted while running, so the
   // titles of running and idle rows start at the same x.
   assert.match(sessions, /const activityState = stateByKey\.get\(key\) \|\| 'idle'/);
@@ -509,10 +523,9 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // card whose running state no longer uses green at all.
   assert.match(css, /@keyframes edge-dock-session-pulse \{[\s\S]*?rgba\(var\(--overlay-rgb\), 0\.62\)/);
   assert.doesNotMatch(css, /@keyframes edge-dock-session-pulse \{[^}]*--success-rgb/);
-  // Reduced motion swaps the spinner for a still dot, and it is the card's ink
-  // rather than a hue too: a solid dot beside the quiet rows' faint one is the
-  // reading, so the dock spends no colour on the running state anywhere.
-  assert.match(css, /data-state="running"\] \.edge-dock-session-idle::before,\n[\s\S]*?background: var\(--text\)/);
+  // Reduced motion needs no swap: the blanket rule stops the ring where it
+  // stands, and an open ring still reads apart from the closed one with a tick.
+  assert.doesNotMatch(css, /reduce[^{]*data-state="running"\] \.edge-dock-session-idle/);
   assert.doesNotMatch(css, /edge-dock-session-(spin|idle)[^;]*--success/);
   // The context reading carries a bar plus the number, and the tone rule is
   // keyed on headroom so a healthy reading stays neutral.
@@ -2410,7 +2423,7 @@ test('a provider with nothing to report still carries its accounts to the matche
   const [codex] = buildEdgeDockCells(stats, {
     items: [{ type: 'limit', provider: 'codex', showUsage: true }]
   });
-  assert.equal(codex.accounts.length, 0);
+  assert.deepEqual(codex.accounts.map((account) => account.accountKey), ['sha256:a'], 'the card names the failing account');
   assert.deepEqual(codex.subscriptionAccounts.map((account) => account.accountKey), ['sha256:a']);
 });
 
@@ -2909,6 +2922,25 @@ test('activity rings do not retime retained CSS animations on repaint', () => {
   assert.match(ring, /spinner\.setAttribute\('aria-hidden', 'true'\)/);
 });
 
+// The rail's indicators stay on screen whenever a session runs or waits, so
+// they must animate on the compositor. Chromium only does that for an HTML box:
+// the same animation on the <svg> restyled the page 60 times a second.
+test('rail activity indicators animate an HTML wrapper, not the svg', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
+  const ring = dock.slice(dock.indexOf('function ringNode('), dock.indexOf('function providerCellNode('));
+  assert.match(ring, /const spinner = el\('span', 'edge-dock-ring-spinner'\);[\s\S]*?spinner\.append\(spinnerSvg\);/);
+  assert.match(ring, /const waiting = el\('span', 'edge-dock-ring-waiting'\);[\s\S]*?waiting\.append\(waitingSvg\);/);
+  assert.doesNotMatch(ring, /setAttribute\('class', 'edge-dock-ring-(spinner|waiting)'\)/);
+  // The inner svg keeps the ring's static -90deg turn, so the wrapper sweeps
+  // 0 to 360 and the arc travels the same -90 to 270 path as before.
+  assert.match(css, /\.edge-dock-ring svg \{[^}]*transform: rotate\(-90deg\);/);
+  assert.match(css, /@keyframes edge-dock-running-spin \{\n {2}from \{ transform: rotate\(0deg\); \}\n {2}to \{ transform: rotate\(360deg\); \}\n\}/);
+  for (const name of ['spinner', 'waiting']) {
+    assert.match(css, new RegExp(`\\.edge-dock-ring-${name} \\{\\n {2}position: absolute;\\n {2}inset: 0;`));
+  }
+});
+
 // The handle's exit is a move now rather than a blink. The window's fade is the main
 // process's and outlasts it, so the retreat leads the fade - shorter and front-loaded
 // - or the glass dims past the movement before it has travelled, the same cancellation
@@ -3077,6 +3109,17 @@ test('Notch detail can retain aggregate failures without changing rail visibilit
 });
 
 
+
+test('a rail card with nothing to report lists its failing accounts instead of going blank', () => {
+  const signedOut = { provider: 'qoder', status: 'notConfigured', accountKey: 'signed-out', windows: [] };
+  const hidden = { provider: 'qoder', status: 'error', accountKey: 'hidden', windows: [] };
+  const stats = { limits: { providers: [signedOut, hidden] } };
+  const cell = buildEdgeDockCells(stats, { items: [{ type: 'limit', provider: 'qoder', hiddenAccounts: ['hidden'] }] })[0];
+  assert.deepEqual(cell.accounts.map((a) => a.accountKey), ['signed-out']);
+  assert.equal(cell.status, 'error');
+  assert.equal(cell.remainingPercent, null);
+  assert.deepEqual(buildEdgeDockCells({ limits: { providers: [] } }, { items: [{ type: 'limit', provider: 'qoder' }] })[0].accounts, []);
+});
 
 test('recent cards project only selected display rows while aliases and cross-client children precede caps', (t) => {
   const now = Date.parse('2026-10-11T12:00:00Z');
@@ -3633,6 +3676,7 @@ for (const kind of ['provider', 'stat']) {
         const pluginContent = null, bubbleSizeObserver = null;
         let observedPluginCard = null;
         const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
+        const detachedSpendTooltip = null;
         ${pluginSource}
         ${source}
         return { renderBubble };
@@ -3680,14 +3724,16 @@ for (const kind of ['provider', 'stat']) {
 }
 
 test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
+  const { detailTooltipOpensBelow } = require('../../src/electron/renderer/limits/windowsView');
   const source = fs.readFileSync(path.join(rendererDir, 'limits/windowsView.js'), 'utf8');
   const body = source.slice(source.indexOf('function attachLimitDetailTooltip('), source.indexOf('// Entries are rows'));
   for (const zoom of [1, 1.25]) {
     for (const cardY of [0, 400]) {
       for (const triggerY of [50, 150]) {
         const events = {}, flips = [];
-        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
-          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {});
+        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', 'detailTooltipOpensBelow',
+          `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
+          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {}, detailTooltipOpensBelow);
         const wrap = { setAttribute() {}, style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
           getBoundingClientRect: () => ({ top: (cardY + triggerY) / zoom }), addEventListener: (name, fn) => { events[name] = fn; } };
         const tooltip = { style: { setProperty() {} }, setAttribute() {}, childElementCount: 1, offsetHeight: 120 / zoom,
@@ -3699,6 +3745,33 @@ test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
   }
 });
 
+
+test('an open spend tooltip moves to a popup when the card shrinks without changing its entries', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function cardTooltipTop()'), dock.indexOf('function createCardWindowsView('));
+  const entries = [['Week', '$1.44']];
+  const payload = { cell: { id: 'thirdparty' }, shape: { contentBounds: { y: 0, height: 150 } } };
+  const shown = [];
+  const spend = Function('state', 'surface', 'bridge', 'document', 'window', 'getComputedStyle',
+    `${source}; return detachedSpendTooltip;`)(
+    { payload }, 'bubble', { showSpendTooltip: value => shown.push(value), hideSpendTooltip() {} },
+    { documentElement: { clientWidth: 280 } }, { TokenMonitorDomReconcile: { data: () => entries } }, () => ({}));
+  const anchor = { getBoundingClientRect: () => ({ x: 150, y: 60, width: 14, height: 14 }) };
+  const tooltip = {
+    getBoundingClientRect: () => ({ top: 80, bottom: 120, left: 100, right: 160 }),
+    classList: { contains: () => true }
+  };
+  const measure = () => spend.openIfClipped(anchor, tooltip, entries, false, measure);
+  assert.equal(measure(), false);
+  payload.shape.contentBounds.height = 110;
+  spend.sync({ contains: node => node === anchor });
+  assert.deepEqual(shown.map(value => value.entries), [entries]);
+  payload.appearance = { themeColors: { bg: '#f6f7f9' } };
+  spend.sync({ contains: node => node === anchor });
+  spend.sync({ contains: node => node === anchor });
+  assert.equal(shown.length, 2);
+  assert.deepEqual(shown[1], { ...shown[0], update: true });
+});
 
 test('a fixed third-party headline keeps sibling accounts in the card and never switches on failure', () => {
   const money = (accountKey, amount, extra = {}) => provider('thirdparty', {

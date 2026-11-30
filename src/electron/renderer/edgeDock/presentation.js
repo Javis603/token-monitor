@@ -885,15 +885,18 @@
       if (!allById.has(id)) allById.set(id, []);
       allById.get(id).push(provider);
     }
+    const unavailableById = new Map();
     for (const provider of providers) {
       const id = normalizedId(provider?.provider);
+      if (!id) continue;
       // The top entry's detail keeps unavailable accounts in the aggregate,
-      // with the shared view's status/recovery UI. The ordinary rail stays gated.
-      if (!id || (!options.includeUnavailableAccounts && !hasReportableData(provider))) continue;
-      if (!byId.has(id)) byId.set(id, []);
-      byId.get(id).push(provider);
+      // with the shared view's status/recovery UI. The ordinary rail stays gated,
+      // but keeps them aside for a provider with nothing to report at all.
+      const target = options.includeUnavailableAccounts || hasReportableData(provider) ? byId : unavailableById;
+      if (!target.has(id)) target.set(id, []);
+      target.get(id).push(provider);
     }
-    return { providers: providers.filter(hasReportableData), byId, allById };
+    return { providers: providers.filter(hasReportableData), byId, allById, unavailableById };
   }
 
   // Limit providers that currently report something, in the user's limits order.
@@ -903,7 +906,7 @@
   }
 
   function buildEdgeDockCells(stats, options = {}) {
-    const { byId, allById } = groupedProviders(stats, options);
+    const { byId, allById, unavailableById } = groupedProviders(stats, options);
     const items = Array.isArray(options.items)
       ? options.items
       : dockItems.defaultEdgeDockItems(connectedLimitProviders(stats, options));
@@ -930,8 +933,9 @@
         if (item.provider.startsWith('plugin:') && Array.isArray(stats?.pluginLimitModules) && !module) continue;
         // An explicitly chosen provider keeps its slot while it has nothing to
         // report (it renders as `--`), so the user's layout does not reshuffle
-        // every time an account refreshes or signs out.
-        cells.push(providerCell(item.provider, byId.get(item.provider) || [], {
+        // every time an account refreshes or signs out. Its card then lists the
+        // accounts that failed, as the Limits page does, so the reason shows.
+        cells.push(providerCell(item.provider, byId.get(item.provider) || unavailableById.get(item.provider) || [], {
           ...item,
           pluginQuota: module ? { label: module.label, presentation: module.presentation, identityIcon: module.identityIcon } : null,
           showCodexAdditionalLimits: options.showCodexAdditionalLimits,

@@ -75,6 +75,44 @@ test('legacy ACK omits unchanged History carrying a complete calendar revision',
   assert.notEqual(changed.payload.history.dailyTotalsRevision, first.payload.history.dailyTotalsRevision);
 });
 
+test('inline omissions stay silent unless range or calendar recovery fails', async () => {
+  const summary = summaryForUpload({ days: 1 });
+  const day = summary.periodWindows.today.key;
+  summary.nativeRangeWindows = { yesterday: { start: '2026-11-04', end: '2026-11-04' } };
+  summary.nativeRanges = { yesterday: { totalTokens: 0 } };
+  summary.dailySessionPeriods = { [day]: summary.today };
+  summary.history.dailyTotals = [{ date: day, tokens: 100, cost: 0 }];
+  summary.history.summary.activeDaysComplete = true;
+  const projectLabel = 'x'.repeat(100_000);
+  summary.month = { ...summary.month, sessions: Object.fromEntries(Array.from({ length: 24 }, (_, i) => [
+    `codex:s${i}`, { client: 'codex', sessionId: `s${i}`, totalTokens: 100, projectLabel }
+  ])) };
+
+  for (const [failure, expectedLogs] of [
+    [null, []],
+    ['fixed-ranges', ['fixed range upload deferred: could not publish fixed ranges']],
+    ['compact', ['compact ingest deferred: Hub returned 409']]
+  ]) {
+    const logs = [];
+    const upload = createSyncPayloadUploader();
+    let compactAttempted = false;
+    const result = await upload(async url => {
+      const path = new URL(url).pathname.split('/').at(-1);
+      if (path === 'compact') compactAttempted = true;
+      if (path === failure) return Response.json({}, { status: 409 });
+      if (path === 'fixed-ranges' || path === 'compact') return Response.json({ complete: true });
+      return Response.json({ ok: true, deviceId: summary.deviceId, upload: { version: 1, revision: 'base' },
+        dailySessionRanges: 1, fixedRanges: 1 });
+    }, 'https://hub.invalid/api/ingest', { summary, logger: message => logs.push(message) });
+
+    assert.equal(result.response.status, 200);
+    assert.ok(result.payload.sessionDetailsOmitted.month > 0);
+    assert.equal(result.payload.history.dailyTotalsOmitted, 1);
+    assert.equal(compactAttempted, failure !== 'fixed-ranges');
+    assert.deepEqual(logs, expectedLogs);
+  }
+});
+
 test('reconciliation is measured from last full ACK, not extended by successful omissions', async () => {
   const fixture = harness();
   await fixture.send();

@@ -106,3 +106,50 @@ test('updating edges during an idle-gap sleep cancels the stale timer and wakes 
   assert.equal(requested, 2);
   renderer.destroy();
 });
+
+test('a multi-tool pulse bands every tool colour, first tool at the front', () => {
+  const red = [255, 0, 0];
+  const green = [0, 255, 0];
+  const blue = [0, 0, 255];
+  assert.deepEqual(beams.paletteAt([red], 0.5), red);
+  assert.deepEqual(beams.paletteAt([red, blue], 1), red);
+  assert.deepEqual(beams.paletteAt([red, blue], 0), blue);
+  // Three tools each keep a pure band instead of averaging into one hue.
+  assert.deepEqual(beams.paletteAt([red, green, blue], 0.95), red);
+  assert.deepEqual(beams.paletteAt([red, green, blue], 0.5), green);
+  assert.deepEqual(beams.paletteAt([red, green, blue], 0.05), blue);
+});
+
+test('a multi-tool link draws one gradient pulse every cycle instead of alternating', () => {
+  /** @type {Array<Array<[number, string]>>} */
+  const gradients = [];
+  const ctx = new Proxy({}, {
+    get: (target, key) => (key in target ? target[key]
+      : String(key).startsWith('create') ? () => {
+        /** @type {Array<[number, string]>} */
+        const stops = [];
+        gradients.push(stops);
+        return { addColorStop: (pos, color) => stops.push([pos, color]) };
+      } : () => {}),
+    set: (target, key, value) => ((target[key] = value), true)
+  });
+  const canvas = { width: 0, height: 0, isConnected: true, getContext: () => ctx };
+  const renderer = beams.createTopologyBeamRenderer(/** @type {any} */ (canvas), {
+    requestFrame: () => 1,
+    cancelFrame: () => {}
+  });
+  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#ff0000', colors: ['#ff0000', '#0000ff'], width: 1.5, rate: 0, delay: 0, vis: 1 };
+  renderer.update([edge], { width: 200, height: 40, durationMs: 1000, dark: true, dpr: 1 });
+  /** @param {string} color */
+  const rgb = (color) => color.match(/\d+/g).slice(0, 3).map(Number);
+  for (const timeMs of [150, 1150]) {
+    gradients.length = 0;
+    renderer.draw(timeMs);
+    const halo = gradients[0];
+    const [tailR, , tailB] = rgb(halo[0][1]);
+    const [headR, , headB] = rgb(halo[halo.length - 1][1]);
+    assert.ok(tailB > tailR, `tail carries the second tool at ${timeMs}ms`);
+    assert.ok(headR > headB, `front carries the first tool at ${timeMs}ms`);
+  }
+  renderer.destroy();
+});

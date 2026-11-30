@@ -548,6 +548,76 @@ for (const { breakdown, pending, expected } of [
   });
 }
 
+test('a loading range pulses its list ghosts under the loading reason and keeps them across ticks', () => {
+  let rebuilt = 0;
+  const breakdown = { dataset: {}, children: [],
+    replaceChildren(...children) { rebuilt++; this.children = children; },
+    querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
+  const context = { state: { breakdown: 'session', rowSignature: 'old', sessionRowsCache: {} }, els: { breakdown },
+    document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
+    setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
+  vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
+  const [reason, list] = breakdown.children;
+  assert.equal(reason.textContent, 'Loading session details…');
+  assert.equal(list.className.split(' ').includes('is-pending'), true);
+  assert.equal(rebuilt, 1);
+  assert.equal(context.state.rowSignature, '');
+  assert.equal(context.state.sessionRowsCache, null);
+  assert.deepEqual(context.searchStatus, ['', 0]);
+});
+
+test('before the first snapshot Home ghosts its usage modules and keeps Limits live', () => {
+  const node = (id) => ({ id, dataset: {}, classList: { contains: () => false }, remove() {} });
+  const homePanel = { children: [], insertBefore(child) { this.children.push(child); } };
+  const ghosts = [];
+  const calls = [];
+  const context = {
+    state: { stats: null, period: 'week', settings: {}, periodLoadingReason: 'home.usageCollecting' },
+    els: { homePanel }, pluginContent: null, t: (key) => key,
+    homeModuleIds: () => ['limits', 'tool', 'model', 'session', 'device', 'trends'],
+    homeModulePreferencesApi: { homeModuleCount: () => 5 },
+    homeGhostModule: (id, title, viewId, options) => { ghosts.push([id, title, options.reason, options.pending]); return node(id); },
+    renderHomeLimitModule: () => { calls.push('limits'); return node('limits'); },
+    loadHomeHistory: () => calls.push('history'),
+    scheduleHomeSessionRepaint: () => calls.push('sessionRepaint'),
+    homeLimitMotion: { capture() {}, animate() {} },
+    rendererDom: { reconcile: (current, next) => next },
+    updateHomeActivity() {}
+  };
+  vm.runInNewContext(`${appConstants(['HOME_GHOST_ROWS', 'HOME_PERIOD_MODULE_TITLES', 'HOME_USAGE_MODULE_TITLES'])}\n${appFunctions(['renderHome'])}\nrenderHome();`, context);
+  assert.deepEqual(calls, ['limits']);
+  assert.deepEqual(ghosts, [
+    ['tool', 'home.tools', 'home.usageCollecting', true],
+    ['model', 'home.models', 'home.usageCollecting', true],
+    ['session', 'home.sessions', 'home.usageCollecting', true],
+    ['device', 'home.devices', 'home.usageCollecting', true],
+    ['trends', 'home.activity', 'home.usageCollecting', true]
+  ]);
+  assert.deepEqual(homePanel.children.map((child) => child.id), ['limits', 'tool', 'model', 'session', 'device', 'trends']);
+});
+
+test('a transcript still loading ghosts its exchanges under the loading line', () => {
+  const [reason, list] = vm.runInNewContext(`${appConstants(['SESSION_DETAIL_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'sessionDetailGhostNodes'])}\nsessionDetailGhostNodes();`, {
+    document: { createElement: fakeElement },
+    t: (key) => key
+  });
+  assert.equal(reason.textContent, 'detailLoading');
+  assert.equal(reason.attributes.role, 'status');
+  assert.equal(list.attributes['aria-hidden'], 'true');
+  assert.equal(list.className.split(' ').includes('is-pending'), true);
+  assert.ok(list.children.length > 0 && list.children.every((row) => row.className === 'detail-exchange is-ghost'));
+});
+
+test('Trends shows a loading range as pending ghosts under the loading reason', () => {
+  const [cap, ghost] = vm.runInNewContext(`${appFunctions(['ghostCell', 'ghostBar', 'trendsGhostNodes'])}\ntrendsGhostNodes();`, {
+    state: { stats: {}, periodLoadingReason: 'Loading history…' },
+    document: { createElement: fakeElement, createTextNode: (text) => ({ text }) },
+    t: (key) => key
+  });
+  assert.equal(cap.children[0].textContent, 'Loading history…');
+  assert.equal(ghost.className.split(' ').includes('is-pending'), true);
+});
+
 for (const { name, stats, trendsActivating, expected } of [
   { name: 'history is still being scanned', stats: { nativeRangesPending: true }, trendsActivating: false, expected: 'home.historyLoading' },
   { name: 'there is no history', stats: {}, trendsActivating: false, expected: 'trends.empty' }
