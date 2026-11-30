@@ -501,7 +501,7 @@ const {
   normalizeEdgeDockBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
-const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS, themePalette, themePaletteKey } = require('./renderer/themePresets');
+const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS, DEFAULT_THEME, themePalette, themePaletteKey } = require('./renderer/themePresets');
 const {
   attachNativeMaterialVisibility,
   syncNativeMaterialVisibility,
@@ -676,6 +676,7 @@ function defaultSettings() {
     periodMonthMode: 'month',
     periodTabOrder: [],
     themeColors: {},
+    themeSolid: false,
     macGlassFollowSystem: true,
     macGlassLightColors: {},
     macGlassDarkColors: {},
@@ -2357,6 +2358,7 @@ function readSettings() {
     merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
     delete merged.pluginSkinRef;
     merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
+    merged.themeSolid = parseBoolean(saved.themeSolid, false);
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
     merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
     merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
@@ -2663,7 +2665,7 @@ function applyWindowSettings() {
 }
 
 function nativeBlurEnabled(source = settings) {
-  return floatingBubbleNativeGlassEnabled(source);
+  return !(source.themeSolid === true && source.macGlassFollowSystem === false) && floatingBubbleNativeGlassEnabled(source);
 }
 
 function normalizeDashboardBackdrop(value, platform = process.platform) {
@@ -2706,7 +2708,8 @@ function nativeMaterialOptions(source = settings, dashboard = false) {
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
     tintOpacity: liquidGlassTint(source),
-    opaque: dashboard && source.dashboardBackdrop === 'solid',
+    tintBackground: palette?.bg || DEFAULT_THEME.bg,
+    opaque: (source.themeSolid === true && source.macGlassFollowSystem === false) || (dashboard && source.dashboardBackdrop === 'solid'),
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
     dark: !isLightHex(palette?.bg),
@@ -5455,7 +5458,7 @@ function currentWindowToggleShortcutStatus() {
 function preparePluginSkinSettings(patch, current, runtime) {
   if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
   if (!Object.hasOwn(patch, 'pluginSkinRef')) return { patch, authorSkin: normalizePluginAuthorSkin(current.pluginAuthorSkin) };
-  if (patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'macGlassFollowSystem'].includes(key))) {
+  if (patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'macGlassFollowSystem', 'themeSolid'].includes(key))) {
     const { pluginSkinRef: _reset, ...colors } = patch;
     return { patch: colors, authorSkin: null };
   }
@@ -5470,7 +5473,7 @@ function preparePluginSkinSettings(patch, current, runtime) {
 function assertPluginSkinRequest(event, patch) {
   if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
   if (!Object.hasOwn(patch, 'pluginSkinRef')) return;
-  if (Object.keys(patch).length !== 1 && !(patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'macGlassFollowSystem'].includes(key)))) throw new Error('plugin skin selection must be a standalone command');
+  if (Object.keys(patch).length !== 1 && !(patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'macGlassFollowSystem', 'themeSolid'].includes(key)))) throw new Error('plugin skin selection must be a standalone command');
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('plugin skin selection requires the main window');
 }
@@ -5725,7 +5728,7 @@ function ensureNotchController() {
     liquidGlass: () => {
       const options = nativeMaterialOptions();
       return !options.reducedTransparency && Number.parseInt(os.release(), 10) >= 25
-        ? { dark: options.dark } : null;
+        ? { dark: options.dark, tintBackground: options.tintBackground } : null;
     },
     createGlass: (win) => createMacLiquidGlass(win, { shaped: true }),
     applyShapeMask: (win, commands, width, height, display) => {
@@ -5794,6 +5797,7 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     compactTokenUnits: source.compactTokenUnits,
     showCompactTotalTokens: source.showCompactTotalTokens,
     themeColors: source.themeColors,
+    themeSolid: source.themeSolid,
     macGlassFollowSystem: source.macGlassFollowSystem,
     macGlassLightColors: source.macGlassLightColors,
     macGlassDarkColors: source.macGlassDarkColors,
@@ -6251,7 +6255,7 @@ function ensureEdgeDockController() {
         && isLiquidGlassBackdrop(edgeDockBackdropMode(source))
         && !options.reducedTransparency && Number.parseInt(os.release(), 10) >= 25;
       const mode = edgeDockBackdropMode(source);
-      return wanted ? { dark: options.dark, style: liquidGlassStyle(mode), tintOpacity: liquidGlassTint(source, mode) } : null;
+      return wanted ? { dark: options.dark, style: liquidGlassStyle(mode), tintOpacity: liquidGlassTint(source, mode), tintBackground: options.tintBackground } : null;
     },
     createGlass: (win) => createMacLiquidGlass(win, { shaped: true }),
     // The renderer reads this preference through a media query, which works on both
@@ -8619,6 +8623,7 @@ app.whenReady().then(() => {
       const bypassError = noProxyError(patch.noProxy);
       if (bypassError) throw new Error(bypassError);
     }
+    if (patch.themeSolid !== undefined) normalizedPatch.themeSolid = parseBoolean(patch.themeSolid, false);
     if (patch.macGlassFollowSystem !== undefined) normalizedPatch.macGlassFollowSystem = parseBoolean(patch.macGlassFollowSystem, true);
     for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
       if (patch[key] !== undefined) normalizedPatch[key] = normalizeOverrides(patch[key], INTERFACE_COLOR_KEYS);
@@ -9601,7 +9606,7 @@ app.whenReady().then(() => {
         },
         persistManagementSettings: (patch) => {
           // Main-owned transaction state only; never exposed as generic renderer settings.
-          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'themeSolid', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
           settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });

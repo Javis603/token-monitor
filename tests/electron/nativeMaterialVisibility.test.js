@@ -288,11 +288,11 @@ test('dropping the Liquid Glass opt-in swaps back to HUD vibrancy without a fail
 test('the system palette stays selected when its background requires the opposite native glass appearance', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf('function nativeMaterialOptions('), main.indexOf('function applyNativeMaterial('));
-  const { isLightHex, themePalette, themePaletteKey } = require('../../src/electron/renderer/themePresets');
+  const { isLightHex, DEFAULT_THEME, themePalette, themePaletteKey } = require('../../src/electron/renderer/themePresets');
   const vm = require('node:vm');
   const nativeTheme = { shouldUseDarkColors: false };
   const options = vm.runInNewContext(source + 'nativeMaterialOptions', {
-    nativeTheme, isLightHex, themePalette, themePaletteKey,
+    nativeTheme, isLightHex, DEFAULT_THEME, themePalette, themePaletteKey,
     nativeBlurEnabled: () => true, isLiquidGlassBackdrop: () => true,
     liquidGlassStyle: () => 'regular', liquidGlassTint: () => 0,
     floatingBubbleState: { collapsed: false }
@@ -307,6 +307,12 @@ test('the system palette stays selected when its background requires the opposit
     assert.equal(getNativeMaterialState(win).colorScheme, scheme);
   }
   assert.deepEqual(appearances, [true, false]);
+  const opaque = options({ macGlassFollowSystem: false, themeSolid: true, themeColors: { bg: '#ffffff' } });
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    syncNativeMaterialVisibility(win, opaque, platform, deps);
+    assert.equal(getNativeMaterialState(win).type, 'opaque');
+  }
+
 });
 
 test('native material state reports whether the system offers Liquid Glass', () => {

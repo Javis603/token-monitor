@@ -35,7 +35,7 @@ test('selection resolves host palette and all tokens; style-only selection and c
   const runtime = { resolveSkin: ref => { assert.equal(ref, skin.ref); return skin; } };
   const result = h.preparePluginSkinSettings({ pluginSkinRef: skin.ref }, current, runtime);
   assert.deepEqual(plain(result.authorSkin), { ref: skin.ref, appearance: tokens });
-  assert.deepEqual(plain(result.patch), { macGlassFollowSystem: false, themeColors: { chart: '#abcdef', accent: '#654321' }, vendorColors: { existing: '#123456', custom: '#abcdef' } });
+  assert.deepEqual(plain(result.patch), { macGlassFollowSystem: false, themeSolid: false, themeColors: { chart: '#abcdef', accent: '#654321' }, vendorColors: { existing: '#123456', custom: '#abcdef' } });
   delete skin.colors; delete skin.vendorColors;
   assert.deepEqual(plain(h.preparePluginSkinSettings({ pluginSkinRef: skin.ref }, current, runtime).patch), current);
   delete skin.appearance;

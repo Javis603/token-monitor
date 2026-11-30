@@ -10174,7 +10174,7 @@ const BRAND_VENDOR_COLORS = vendorPresentationApi.vendorColors();
 function appearanceSummary() {
   const theme = themePresetsApi.themePalette(state.settings, activeThemeKey);
   const vendor = themePresetsApi.normalizeOverrides(state.settings?.vendorColors, Object.keys(BRAND_VENDOR_COLORS));
-  const presetId = matchingThemePresetId(theme);
+  const presetId = matchingThemePresetId(theme, activeThemeKey === 'themeColors' && state.settings?.themeSolid === true);
   const presetLabel = presetId ? t(`settings.appearance.preset.${presetId}`) : t('settings.appearance.custom');
   const customVendors = Object.keys(vendor).length;
   if (customVendors > 0) {
@@ -10184,13 +10184,13 @@ function appearanceSummary() {
 }
 
 // Recognize shipped palettes, including the original Obsidian secondary text.
-function matchingThemePresetId(overrides) {
+function matchingThemePresetId(overrides, solid = false) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
-    if (themePresetsApi.INTERFACE_COLOR_KEYS.every((k) => resolved[k] === preset.colors[k])) return preset.id;
+    if ((preset.solid === true) === solid && themePresetsApi.INTERFACE_COLOR_KEYS.every((k) => resolved[k] === preset.colors[k])) return preset.id;
   }
   const obsidian = themePresetsApi.THEME_PRESETS.find(preset => preset.id === 'obsidian');
-  if (themePresetsApi.INTERFACE_COLOR_KEYS.every(key => resolved[key] === (key === 'muted' ? '#8f949c' : obsidian.colors[key]))) return obsidian.id;
+  if (!solid && themePresetsApi.INTERFACE_COLOR_KEYS.every(key => resolved[key] === (key === 'muted' ? '#8f949c' : obsidian.colors[key]))) return obsidian.id;
   return null;
 }
 
@@ -10236,7 +10236,7 @@ function buildAppearanceColorControls(paletteChanged = false) {
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
   const automatic = state.settings?.macGlassFollowSystem !== false;
-  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
+  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors, state.settings?.themeSolid === true);
   els.themePresetChips.innerHTML = '';
   for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
     const chip = document.createElement('button');
@@ -10247,7 +10247,7 @@ function renderThemePresetChips() {
     chip.dataset.presetId = preset.id;
     const dot = document.createElement('span');
     dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
-    if (preset.colors) dot.style.background = preset.colors.accent;
+    if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
     label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
@@ -10392,7 +10392,7 @@ async function selectThemePreset(presetId) {
   for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
     if (preset.colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = preset.colors[key];
   }
-  await saveSettings({ macGlassFollowSystem: false, themeColors: next, pluginSkinRef: null });
+  await saveSettings({ macGlassFollowSystem: false, themeSolid: preset.solid === true, themeColors: next, pluginSkinRef: null });
 }
 
 async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
@@ -10400,7 +10400,7 @@ async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'th
   applyThemeColors(themePresetsApi.themePalette(state.settings, activeThemeKey));
   buildAppearanceColorControls();
   renderSettingsSummaries();
-  await saveSettings({ [slot]: overrides, ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
+  await saveSettings({ [slot]: overrides, ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null, themeSolid: false } : {}) });
 }
 
 function showThemeCodeStatus(key, type = '') {

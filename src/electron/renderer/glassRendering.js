@@ -17,6 +17,7 @@
   }
 
   function renderedGlassOpacity(settings, context = {}) {
+    if (settings?.themeSolid === true && settings.macGlassFollowSystem === false) return 1;
     const requested = clampOpacity(settings?.glassOpacity);
     const transparentMacFallback = settings?.systemGlass === false
       && isMacPlatform(context.platform, context.userAgent);

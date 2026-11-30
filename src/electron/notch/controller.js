@@ -271,7 +271,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // Detached capsules retain the widget's appearance/tint.
     const attached = surface === 'notch' && current?.geometry.notched;
     return { dark: attached || liquidGlass()?.dark === true, style: liquidGlassStyle(mode),
-      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode) };
+      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode), tintBackground: liquidGlass()?.tintBackground };
   }
 
   function shape(surface, points, bounds, display, hardwareShade) {
@@ -834,7 +834,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // `inherit` follows only the widget, never the Edge Dock's own style.
     const backdrop = backdropMode();
     // An explicit style overrides System Glass either way; inherit follows it.
-    const material = style === 'inherit' ? nativeGlass() : style !== 'black';
+    const solid = settings().themeSolid === true && settings().macGlassFollowSystem === false;
+    const material = !solid && (style === 'inherit' ? nativeGlass() : style !== 'black');
     const key = !material ? 'none' : isLiquidGlassBackdrop(backdrop) && liquidGlass() ? 'liquid' : 'vibrancy';
     if (materialKey !== key || !surfaces.every((s) => alive(windows[s]))) {
       destroyWindows(); materialKey = key; expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;
