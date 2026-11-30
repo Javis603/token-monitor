@@ -29,6 +29,9 @@ test('entry mapping keeps verified T3 universal and native entries client-scoped
   assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.native, 'antigravity'), 'antigravity-cli');
   // Clients without a native entry stay unattributed instead of guessing one.
   assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.native, 'claude'), '');
+  // Inherited Object.prototype names are not client mappings.
+  assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.native, 'constructor'), '');
+  assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.native, 'toString'), '');
   assert.equal(sessionEntryForEvidence(SESSION_ENTRY_EVIDENCE.unavailable, 'codex'), '');
   assert.equal(sessionEntryForEvidence('nonsense', 'codex'), '');
 });
@@ -570,6 +573,56 @@ test('retained T3 title still recognizes current validated ACP evidence when the
   assert.equal(missingPeriods.today.sessions['antigravity:missing-conv'].sessionEntry, undefined);
 });
 
+test('a validated ACP row proves t3 even when the retained native source went unreadable', t => {
+  // The binding check is inconclusive (corrupt T3 catalog), and the retained
+  // source's native leg points at a native store this pass cannot read. The
+  // T3-owned ACP store, however, is readable and holds the session, so the
+  // scan's own validated row — not the title-selected source — proves t3.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-acp-scan-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
+  const nativePath = path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db');
+  fs.writeFileSync(nativePath, 'this is not a database either');
+  const acpDb = new sqlite.DatabaseSync(path.join(acpRoot, 'conversation_summaries.db'));
+  t.after(() => {
+    try { acpDb.close(); } catch (_) {}
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, agent_name TEXT
+  )`);
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('acp-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+
+  const staleSource = { native: nativePath, t3: path.join(t3Home, 'userdata', 'statev2.sqlite') };
+  const deps = {
+    sqlite,
+    env: { T3CODE_HOME: t3Home },
+    antigravityTitleCache: new Map(),
+    catalogTitleSources: { 'antigravity:acp-conv': staleSource },
+    metadataCache: new Map([['antigravity:acp-conv', { catalogTitle: 'Old T3 title', catalogTitleSource: staleSource }]]),
+    resolvedSessionKeys: new Set(),
+    attemptedSessionKeys: new Set(),
+    sessionMetadataResolvers: new Map([
+      ['antigravity', { resolve: antigravitySessionMetadata.resolveSessionMetadata, retryAfterTimestampFallback: true }]
+    ])
+  };
+  const periods = { today: normalizePeriod({ sessions: {
+    a: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 10 }
+  } }) };
+  sessionMetadataMap(periods, home, deps);
+  assert.equal(deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, 'verified-t3',
+    'the scan read and validated the ACP row this pass');
+  applyT3SessionParents(periods, home, deps);
+  assert.equal(periods.today.sessions['antigravity:acp-conv'].sessionEntry, 't3',
+    'a session with no held entry is attributed from this pass, not left unknown');
+});
+
 test('anchored Antigravity ticks preserve CLI and ACP entries while revoking entry-only conflicts across ranges', async t => {
   const fixture = antigravityFixture(t);
   const stateDbPath = path.join(fixture.t3Home, 'userdata', 'statev2.sqlite');
@@ -710,6 +763,101 @@ test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is c
   const report = () => ({ entries: [
     { client: 'antigravity', sessionId: 'upgrade-conv', model: 'm', input: 20 }
   ] });
+  let windowsScans = 0;
+  handle = startCollector({
+    clients: 'antigravity',
+    homeDir: home,
+    env: { T3CODE_HOME: t3Home },
+    osInfo: {},
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => {
+      windowsScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].month.sessions['antigravity:upgrade-conv'].sessionEntry, 'antigravity-cli');
+
+  // ACP row arrives without a statev2 link change; an anchored watch tick upgrades the saved anchor to t3.
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('upgrade-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
+  acpDb.close();
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(acpPath, future, future);
+  const windowsScansBeforeTick = windowsScans;
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  // The disk assertion below only proves the anchored persistence path if
+  // this tick really was anchored: a full scan would rewrite every window.
+  assert.equal(windowsScans, windowsScansBeforeTick,
+    'the anchored tick must reuse the anchor instead of running a full-window scan');
+  const upgraded = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(upgraded[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
+  }
+  const savedAnchor = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(savedAnchor[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
+  }
+});
+
+test('a failed anchor write is retried by a later unchanged anchored tick', async t => {
+  // Same skeleton as the anchor-upgrade test: readable empty T3 catalog with
+  // the T3-owned ACP store beside the native store.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-anchor-retry-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(acpRoot, 'conversation_summaries.db');
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  const nativeDb = new sqlite.DatabaseSync(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
+  for (const db of [acpDb, nativeDb]) {
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+      workspace_uris TEXT, last_modified_time TEXT,
+      parent_conversation_id TEXT, agent_name TEXT
+    )`);
+  }
+  nativeDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    try { acpDb.close(); } catch (_) {}
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  const updates = [];
+  const report = () => ({ entries: [
+    { client: 'antigravity', sessionId: 'retry-conv', model: 'm', input: 20 }
+  ] });
   handle = startCollector({
     clients: 'antigravity',
     homeDir: home,
@@ -732,21 +880,33 @@ test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is c
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
-  assert.equal(updates[0].month.sessions['antigravity:upgrade-conv'].sessionEntry, 'antigravity-cli');
 
-  // ACP row arrives without a statev2 link change; anchored watch tick upgrades the saved anchor to t3.
+  // Block the anchor write: the saved path now points at a directory, so
+  // writeFileSync fails after the in-memory anchor has already changed.
+  fs.rmSync(anchorPath);
+  fs.mkdirSync(anchorPath);
+
+  // The ACP row arrives and the anchored tick upgrades every period in
+  // memory, while the blocked write leaves the saved copy behind.
   acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run('upgrade-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
+    .run('retry-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
   acpDb.close();
   const future = new Date(Date.now() + 5000);
   fs.utimesSync(acpPath, future, future);
-  await handle.tick('watch', ['antigravity']);
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
   const upgraded = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
-    assert.equal(upgraded[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
+    assert.equal(upgraded[period].sessions['antigravity:retry-conv'].sessionEntry, 't3');
   }
-  const savedAnchor = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
+  assert.equal(fs.statSync(anchorPath).isDirectory(), true,
+    'the failed write must not have replaced the blocked path');
+
+  // A later tick with nothing new to save still retries the pending write,
+  // so a restart cannot load an older attribution than the one being served.
+  fs.rmSync(anchorPath, { recursive: true });
+  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   for (const period of ['today', 'month', 'allTime']) {
-    assert.equal(savedAnchor[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
+    assert.equal(savedAnchor[period].sessions['antigravity:retry-conv'].sessionEntry, 't3');
   }
 });

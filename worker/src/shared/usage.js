@@ -211,10 +211,15 @@ function normalizeSessionEntry(value) {
 }
 
 // Pure evidence → entry mapping. `verified-t3` wins regardless of client;
-// `native` names the client's own entry only where one is defined.
+// `native` names the client's own entry only where one is defined. The lookup
+// must be an own-property check: a frozen object still inherits from
+// `Object.prototype`, so an inherited name like `constructor` would otherwise
+// return that constructor instead of "no entry defined".
 function sessionEntryForEvidence(evidence, client) {
   if (evidence === SESSION_ENTRY_EVIDENCE.verifiedT3) return SESSION_ENTRY_T3;
-  if (evidence === SESSION_ENTRY_EVIDENCE.native) return NATIVE_SESSION_ENTRY_BY_CLIENT[client] || '';
+  if (evidence === SESSION_ENTRY_EVIDENCE.native) {
+    return Object.hasOwn(NATIVE_SESSION_ENTRY_BY_CLIENT, client) ? NATIVE_SESSION_ENTRY_BY_CLIENT[client] : '';
+  }
   return '';
 }
 

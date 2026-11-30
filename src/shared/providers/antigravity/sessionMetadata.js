@@ -267,6 +267,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   // pass actually read is evidence. The values spell the evidence contract
   // shared with `usage.js` (SESSION_ENTRY_EVIDENCE); this module stays out of
   // the wire graph, so the watch policy can keep loading it.
+  // Sessions whose T3-owned ACP store row was read and validated this pass,
+  // recorded during the candidate scan. Title selection may pick another
+  // store's row — or reapply a retained source whose store went unreadable —
+  // but the ACP read itself is the evidence, so it must not depend on which
+  // source the title came from.
+  const acpEntrySessions = new Set();
   const nativeEvidence = (sessionId, nativeSource) => {
     if (typeof nativeSource !== 'string' || !nativeSource) return '';
     // The persisted source is only evidence while this pass still sees the
@@ -279,6 +285,9 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
   };
   const entryEvidenceFor = (sessionId, source) => {
+    // A validated row in a T3-owned ACP store read this pass is the strongest
+    // directory evidence and stands regardless of the title source.
+    if (acpEntrySessions.has(sessionId)) return 'verified-t3';
     if (source && typeof source === 'object') {
       // A retained title source is not this tick's evidence: only a title the
       // catalog read joined this pass proves t3, or a current validated ACP
@@ -342,6 +351,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
       const validated = stamp && cached.validatedIds.has(sessionId);
+      // Record T3-owned directory evidence during the scan: the row was read
+      // and validated this pass, which is evidence in its own right even when
+      // title selection later picks another store or a retained source.
+      if (validated && acpSummaryDbs.has(dbPath)) acpEntrySessions.add(sessionId);
       // Pick activity independently of the title. A richer title, backup, or
       // last-known row from an unreadable database never vouches for a turn.
       if (validated && canReadTurn) {

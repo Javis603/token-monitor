@@ -2903,6 +2903,12 @@ function startCollector(options) {
       } catch (error) {
         // The previous anchor remains readable if a write or replacement fails.
         if (error.code !== 'EEXIST') await fs.promises.unlink(tempPath).catch(() => {});
+        // The in-memory anchor changed without reaching disk, so the saved copy
+        // is older than the served attribution. Put this snapshot back unless a
+        // newer one queued behind the failed write: a later tick then retries
+        // the write even when nothing else changed, and only a successful write
+        // clears it. Display attribution only — usage accounting never reads this.
+        if (pendingAnchorWrite === undefined) pendingAnchorWrite = contents;
       }
     }
     anchorWrites = undefined;
@@ -3405,6 +3411,9 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
+        // A failed write re-queued its snapshot above, so a later tick retries
+        // it when this condition runs again — an unchanged anchored tick is
+        // exactly the tick that would otherwise never rewrite the anchor.
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled;
       }
