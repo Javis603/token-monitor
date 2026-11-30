@@ -501,7 +501,7 @@ const {
   normalizeEdgeDockBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
-const { isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS } = require('./renderer/themePresets');
+const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS, themePalette, themePaletteKey } = require('./renderer/themePresets');
 const {
   attachNativeMaterialVisibility,
   syncNativeMaterialVisibility,
@@ -2255,7 +2255,6 @@ function readSettings() {
     merged.sessionTitlesEnabled = parseBoolean(merged.sessionTitlesEnabled, true);
     merged.sessionContextMetric = normalizeSessionContextMetric(merged.sessionContextMetric);
     merged.reduceMotion = motionPreferenceApi.normalize(merged.reduceMotion);
-    merged.macGlassFollowSystem = parseBoolean(merged.macGlassFollowSystem, true);
     for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
       merged[key] = normalizeOverrides(merged[key], INTERFACE_COLOR_KEYS);
     }
@@ -2357,6 +2356,7 @@ function readSettings() {
     merged.pluginContentSelections = pluginPlacements.normalizeContentSelections(merged.pluginContentSelections);
     merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
     delete merged.pluginSkinRef;
+    merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
     merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
     merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
@@ -2698,7 +2698,10 @@ function syncDashboardWindowsBackdrop(win, source = settings) {
 
 function nativeMaterialOptions(source = settings, dashboard = false) {
   if (dashboard) source = dashboardMaterialSettings(source);
+  const colorScheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  const palette = themePalette(source, themePaletteKey(source, colorScheme));
   return {
+    colorScheme,
     enabled: nativeBlurEnabled(source),
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
@@ -2706,7 +2709,7 @@ function nativeMaterialOptions(source = settings, dashboard = false) {
     opaque: dashboard && source.dashboardBackdrop === 'solid',
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
-    dark: source.macGlassFollowSystem === false ? !isLightHex(source.themeColors?.bg) : nativeTheme.shouldUseDarkColors,
+    dark: !isLightHex(palette?.bg),
     radius: !dashboard && floatingBubbleState.collapsed ? 17 : 14
   };
 }
@@ -9599,10 +9602,11 @@ app.whenReady().then(() => {
         },
         persistManagementSettings: (patch) => {
           // Main-owned transaction state only; never exposed as generic renderer settings.
-          const allowed = ['pluginStates', 'pluginInitialSetup', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
           settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });
+          if (Object.hasOwn(patch, 'macGlassFollowSystem') || Object.hasOwn(patch, 'themeColors')) applyNativeMaterial();
           if (Object.hasOwn(patch, 'trayContent') || Object.hasOwn(patch, 'trayCustomLayout')) updateTrayDisplay();
           pushSettingsToRenderer();
         },

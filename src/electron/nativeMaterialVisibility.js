@@ -45,11 +45,11 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   if (!win || win.isDestroyed?.()) return;
   const entry = entryFor(win);
   const {
-    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape
+    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, colorScheme, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape
   } = typeof options === 'boolean' ? { enabled: options } : (options || {});
-  const colorScheme = dark ? 'dark' : 'light';
+  const resolvedScheme = colorScheme ?? (dark ? 'dark' : 'light');
   if (platform !== 'darwin') {
-    publishState(win, entry, { type: 'transparent', colorScheme, reducedTransparency: false, highContrast: false,
+    publishState(win, entry, { type: 'transparent', colorScheme: resolvedScheme, reducedTransparency: false, highContrast: false,
       fallbackReason: null, liquidGlassSupported: false });
     return;
   }
@@ -91,7 +91,7 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   // Shaped retained cards install and mask their material before first reveal,
   // and keep that same container between opacity-only dismissals.
   setVibrancy(type === 'vibrancy' && (visible || Boolean(shape)) ? 'hud' : null);
-  publishState(win, entry, { type, colorScheme, reducedTransparency, highContrast, fallbackReason: entry.failed, liquidGlassSupported: supported });
+  publishState(win, entry, { type, colorScheme: resolvedScheme, reducedTransparency, highContrast, fallbackReason: entry.failed, liquidGlassSupported: supported });
 }
 
 function attachNativeMaterialVisibility(win, getOptions, platform = process.platform, deps = {}) {

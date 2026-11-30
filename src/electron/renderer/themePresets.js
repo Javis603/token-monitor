@@ -45,6 +45,10 @@
     { id: 'porcelain', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#f6f7f9', text: '#1c1f26', muted: '#5b626d' } }
   ];
 
+  function defaultFollowSystemAppearance(saved) {
+    return !saved?.pluginAuthorSkin && Object.keys(normalizeOverrides(saved?.themeColors, INTERFACE_COLOR_KEYS)).length === 0;
+  }
+
   function themePaletteKey(settings, systemScheme) {
     if (!systemScheme || settings?.macGlassFollowSystem === false) return 'themeColors';
     return systemScheme === 'dark' ? 'macGlassDarkColors' : 'macGlassLightColors';
@@ -233,6 +237,7 @@
     THEME_VAR_MAP,
     DEFAULT_THEME,
     THEME_PRESETS,
+    defaultFollowSystemAppearance,
     themePaletteKey,
     themePalette,
     VENDOR_ORDER,

@@ -86,7 +86,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,
     liquidGlassStyle: require('../../src/electron/macBackdropMode').liquidGlassStyle,
     liquidGlassTint: require('../../src/electron/macBackdropMode').liquidGlassTint,
-    nativeTheme: {}, floatingBubbleState: {}, isLightHex: () => false,
+    nativeTheme: {}, floatingBubbleState: {},
+    ...require('../../src/electron/renderer/themePresets'),
     limitsHistoryController: null, settings,
     isAllowedExternalUrl: () => false, console: { log() {} },
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }

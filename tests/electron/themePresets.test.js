@@ -22,6 +22,7 @@ const {
   hexToRgbTriplet,
   isLightHex,
   themeCssVarEntries,
+  defaultFollowSystemAppearance,
   themePaletteKey,
   themePalette,
   mergeVendorColors,
@@ -43,6 +44,14 @@ test('interface palette includes chart colour independently from semantic colour
   }
   // bg default must equal the --glass-rgb default (48, 52, 56).
   assert.equal(hexToRgbTriplet(DEFAULT_THEME.bg), '48, 52, 56');
+});
+
+test('Legacy custom palettes and active plugin skins remain manual on upgrade', () => {
+  assert.equal(defaultFollowSystemAppearance({}), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: {} }), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: { bg: 'invalid' } }), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: { accent: '#125649' } }), false);
+  assert.equal(defaultFollowSystemAppearance({ pluginAuthorSkin: { ref: 'author/skin' } }), false);
 });
 
 test('System appearance keeps independent per-scheme overrides and restores manual colors', () => {
