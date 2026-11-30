@@ -70,6 +70,24 @@ function macActivationPolicyMode(settings = {}, state = {}) {
   return 'regular';
 }
 
+// A menu-bar popover opens from its tray icon (or the explicit toggle
+// shortcut / tray menu items) and nowhere else. macOS sends `activate` and a
+// relaunch sends `second-instance` for reasons the user did not mean as "open
+// the popover": `open -a`, Spotlight, a notification, focus falling back to the
+// app after another window closes. In tray mode those are ignored.
+function appActivationAction(settings = {}) {
+  return normalizeTrayModeSettings(settings).trayMode ? 'ignore' : 'focusWindow';
+}
+
+// The invariant that keeps a closed popover closed: in tray mode the main
+// window may only become visible while the popover is open (showPopover set
+// it, hidePopover cleared it). Any other show() or focus(), from a timer, an
+// update, a window handoff or an IPC handler, is hidden again at once.
+function strayShowAction({ trayMode, popoverOpen, quitting = false }) {
+  if (!trayMode || quitting) return 'allow';
+  return popoverOpen ? 'allow' : 'hide';
+}
+
 function mainWindowCloseAction(settings = {}, _state = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   if (normalized.trayMode) return 'hidePopover';
@@ -78,6 +96,7 @@ function mainWindowCloseAction(settings = {}, _state = {}) {
 }
 
 module.exports = {
+  appActivationAction,
   macActivationPolicyMode,
   mainWindowCloseAction,
   normalizeTrayModeSettings,
@@ -85,5 +104,6 @@ module.exports = {
   popoverToggleAction,
   shouldCreateTray,
   skipTaskbarForSettings,
+  strayShowAction,
   trayToggleAction
 };

@@ -347,6 +347,7 @@ const {
   trayShowsTitle
 } = require('./tray');
 const {
+  appActivationAction,
   macActivationPolicyMode,
   mainWindowCloseAction,
   normalizeTrayModeSettings,
@@ -354,6 +355,7 @@ const {
   popoverToggleAction,
   shouldCreateTray,
   skipTaskbarForSettings,
+  strayShowAction,
   trayToggleAction
 } = require('./trayModeSettings');
 const { SERVICE_STATUS_PROVIDERS, createServiceStatusClient } = require('./serviceStatus');
@@ -2859,6 +2861,8 @@ function exportIntervalMs() {
   return Number.isFinite(v) && v >= 1000 ? v : DEFAULT_EXPORT_INTERVAL_MS;
 }
 let suppressNextBlurHide = false;
+// True only between showPopover() and hidePopover(); see strayShowAction().
+let popoverOpen = false;
 let recentPopoverBlur = null;
 const providerTrayIcons = {};
 let registeredWindowToggleShortcut = '';
@@ -5240,6 +5244,7 @@ function showPopover(clickPoint = null, summon = false) {
   const target = popoverBounds(tray, current.width, current.height, { clickPoint });
   mainWindow.setBounds(target);
   suppressNextBlurHide = true;
+  popoverOpen = true;
   const showSyncAt = Date.now();
   mainWindow.show();
   scheduleMainWindowShowSync(showSyncAt);
@@ -5252,6 +5257,7 @@ function showPopover(clickPoint = null, summon = false) {
 
 function hidePopover() {
   recentPopoverBlur = null;
+  popoverOpen = false;
   const win = mainWindow;
   if (!win || win.isDestroyed() || !win.isVisible()) return;
   pluginWindowActions.hide(win);
@@ -7563,7 +7569,17 @@ function createWindow(boundsOverride, options = {}) {
     if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
     if (BaseWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
   });
+  // A closed menu-bar popover stays closed: hide any show() that did not come
+  // through showPopover(), whichever timer, update or IPC path issued it.
+  win.on('show', () => {
+    if (win !== mainWindow || win.isDestroyed()) return;
+    if (strayShowAction({ trayMode: Boolean(settings?.trayMode), popoverOpen, quitting: quitRequested }) !== 'hide') return;
+    console.log('[window] hid a main-window show outside the tray popover');
+    pluginWindowActions.hide(win);
+  });
   win.on('show', () => syncPluginWindowVisibility(win));
+  // However the popover went away (blur, close, Cmd-H), it is closed now.
+  win.on('hide', () => { if (win === mainWindow) popoverOpen = false; });
   win.on('hide', () => syncPluginWindowVisibility(win));
   win.on('minimize', () => syncPluginWindowVisibility(win));
   win.on('restore', () => syncPluginWindowVisibility(win));
@@ -9178,6 +9194,8 @@ app.whenReady().then(() => {
   ipcMain.on('dashboard:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close(); });
   app.on('activate', () => {
     if (screenUiSuspended) return;
+    // Tray mode opens only from the menu-bar icon; see appActivationAction().
+    if (appActivationAction(settings) === 'ignore') return;
     // A parked history window is not owned by the dock or notch, so the normal
     // activation filter would return 'none' and never reach the wake path.
     if (mainWindowHibernated) {
@@ -9286,6 +9304,8 @@ app.whenReady().then(() => {
 });
 
 app.on('second-instance', () => {
+  // A relaunch is not a tray click; tray mode keeps the popover where it is.
+  if (appActivationAction(settings) === 'ignore') return;
   // Windows can dispatch this inside the native window constructor, before
   // createWindow assigns mainWindow. Wait for that construction to return.
   setImmediate(focusExistingWindow);
