@@ -411,7 +411,9 @@ state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
-const defaultAppearance = { glassOpacity: 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+// Mirrors defaultSettings(): Linux keeps denser glass because it has no system blur.
+const linuxGlassDefaults = /\bLinux\b/.test(navigator.userAgent);
+const defaultAppearance = { glassOpacity: linuxGlassDefaults ? 68 : 35, glassBlur: linuxGlassDefaults ? 32 : 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -10259,7 +10261,8 @@ function renderThemePresetChips() {
       chip.type = 'button';
       chip.className = 'theme-preset-chip theme-preset-chip-plugin';
       chip.dataset.pluginSkin = JSON.stringify(skin);
-      const active = !automatic && state.settings?.pluginAuthorSkin?.ref === skin.ref;
+      // A skin without interface colours leaves Follow system on; both stay selected.
+      const active = state.settings?.pluginAuthorSkin?.ref === skin.ref && (!automatic || !Object.keys(skin.colors || {}).length);
       chip.classList.toggle('active', active);
       chip.setAttribute('aria-pressed', String(active));
       chip.setAttribute('aria-description', t('settings.plugins.skinFrom', { name: plugin.name }));

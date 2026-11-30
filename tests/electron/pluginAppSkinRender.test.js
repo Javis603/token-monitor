@@ -284,8 +284,13 @@ test('theme selection uses author identity and has no separate clear button', ()
   assert.equal(JSON.parse(buttons.find(b => b.classList.contains('active')).dataset.pluginSkin).ref, 'author/mono');
   h.context.state.settings.macGlassFollowSystem = true;
   h.context.renderThemePresetChips();
-  assert.deepEqual(container.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') === 'true')
-    .map(b => b.dataset.presetId), ['system']);
+  const pressed = () => container.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') === 'true')
+    .map(b => b.dataset.presetId || JSON.parse(b.dataset.pluginSkin).ref);
+  // A colourless skin does not compete with Follow system.
+  assert.deepEqual(pressed(), ['system', 'author/mono']);
+  h.context.state.pluginCatalog.plugins[0].skins[0].colors = { bg: '#101010' };
+  h.context.renderThemePresetChips();
+  assert.deepEqual(pressed(), ['system']);
 
 });
 test('rebuilding the theme picker keeps focus on the pressed chip', () => {

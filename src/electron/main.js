@@ -631,8 +631,10 @@ function defaultSettings() {
     alwaysOnTop: windowBehavior === 'floating',
     keepAboveTaskbar: false,
     refreshMs: Number(process.env.TOKEN_MONITOR_WIDGET_REFRESH_MS || 15000),
-    glassOpacity: 35,
-    glassBlur: 0,
+    // Linux has no system blur behind the transparent window, so lighter glass
+    // there leaves text over a bare desktop.
+    glassOpacity: process.platform === 'linux' ? 68 : 35,
+    glassBlur: process.platform === 'linux' ? 32 : 0,
     macGlassTint: 0,
     macClearGlassTint: 35,
     backgroundImageOpacity: 28,
