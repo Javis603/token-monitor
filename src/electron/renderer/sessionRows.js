@@ -19,6 +19,10 @@
     formatNumber, validDate, compactSessionTime, sessionModelLabel, messageLabel,
     sessionTokenRate, tokenRateLabel, sessionCacheHitPercent, cacheHitLabel
   } = sessionLive;
+  const rowPinPreferences = typeof module === 'object' && module.exports
+    ? require('./rowPinPreferences')
+    : root?.TokenMonitorRowPinPreferences;
+  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((rows) => rows);
   const sessionActivityState = sessionLive.sessionActivityState;
   const sessionContextForRow = sessionLive.sessionContextForRow;
   const isGrokBotSession = sessionLive.isGrokBotSession;
@@ -305,7 +309,7 @@
 
   function handleBreakdownRowKeydown(event) {
     if (event?.key !== 'Enter' && event?.key !== ' ') return false;
-    if (event.target?.dataset?.detailTokenToggle === 'true') return false;
+    if (event.target?.dataset?.detailTokenToggle === 'true' || event.target?.dataset?.rowPin === 'true') return false;
     const row = event.target?.closest?.('.row[role="button"]');
     if (!row) return false;
     event.preventDefault();
@@ -898,12 +902,13 @@
       ...options.grokBot, id: 'cursor-grok-bot', client: 'cursor',
       label: options.grokBot?.label || 'Grok Bot'
     }));
-    return grouped.sort((a, b) => {
+    const sorted = grouped.sort((a, b) => {
       const recent = finiteNumber(b.sortTime) - finiteNumber(a.sortTime);
       const tokens = finiteNumber(b.value) - finiteNumber(a.value);
       return (options.sortBy === 'tokens' ? tokens || recent : recent || tokens)
         || finiteNumber(b.cost) - finiteNumber(a.cost) || a.name.localeCompare(b.name);
     });
+    return orderRowsWithPins(sorted, options.pinnedKeys);
   }
 
   function sessionListRows(rows, options) {

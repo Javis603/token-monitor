@@ -421,3 +421,62 @@ test('paged project reads resume after the longer retry without an unrelated rep
   assert.equal(reads, 4);
   assert.equal(attach(stats, {}).periods.allTime.projects.sample.tokens, 7);
 });
+
+test('projectRowsForPeriod supports sorting by tokens or recent activity and pins stay first', () => {
+  const period = {
+    projects: {
+      heavy: { label: 'Heavy', tokens: 900, costUsd: 5, clients: { codex: 900 } },
+      mid: { label: 'Mid', tokens: 400, costUsd: 2, clients: { claude: 400 } },
+      light: { label: 'Light', tokens: 100, costUsd: 1, clients: { codex: 100 } }
+    },
+    sessions: {
+      'codex:heavy': { client: 'codex', projectLabel: 'Heavy', totalTokens: 900, lastUsedAt: '2026-11-20T08:00:00Z' },
+      'claude:mid': { client: 'claude', projectLabel: 'Mid', totalTokens: 400, lastUsedAt: '2026-11-22T08:00:00Z' },
+      'codex:light': { client: 'codex', projectLabel: 'Light', totalTokens: 100, lastUsedAt: '2026-11-24T08:00:00Z' }
+    }
+  };
+
+  // Unpinned default matches existing token-descending order.
+  assert.deepEqual(projectRowsForPeriod(period).map(row => row.key), ['heavy', 'mid', 'light']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'tokens' }).map(row => row.key), ['heavy', 'mid', 'light']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'recent' }).map(row => row.key), ['light', 'mid', 'heavy']);
+
+  // Pinning keeps pinned projects at the top across sort-mode switches.
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'tokens', pinnedKeys: ['light'] }).map(row => row.key),
+    ['light', 'heavy', 'mid']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', pinnedKeys: ['heavy'] }).map(row => row.key),
+    ['heavy', 'light', 'mid']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'tokens', pinnedKeys: ['mid', 'light'] }).map(row => row.key),
+    ['mid', 'light', 'heavy']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', pinnedKeys: ['mid', 'light'] }).map(row => row.key),
+    ['light', 'mid', 'heavy']
+  );
+});
+
+test('projectRowsForPeriod updates existing project recency from nativeSessions without creating rows', () => {
+  const period = {
+    projects: {
+      alpha: { label: 'Alpha', tokens: 500, clients: { codex: 500 } },
+      beta: { label: 'Beta', tokens: 300, clients: { claude: 300 } }
+    },
+    sessions: {
+      'codex:alpha': { client: 'codex', projectLabel: 'Alpha', totalTokens: 500, lastUsedAt: '2026-11-20T08:00:00Z' },
+      'claude:beta': { client: 'claude', projectLabel: 'Beta', totalTokens: 300, lastUsedAt: '2026-11-21T08:00:00Z' }
+    }
+  };
+  const rows = projectRowsForPeriod(period, {
+    sortBy: 'recent',
+    nativeSessions: {
+      'reasonix:alpha': { client: 'reasonix', projectLabel: 'Alpha', totalTokens: 50, lastUsedAt: '2026-11-25T08:00:00Z' },
+      'reasonix:only': { client: 'reasonix', projectLabel: 'OnlyNative', totalTokens: 999, lastUsedAt: '2026-11-26T08:00:00Z' }
+    }
+  });
+  assert.deepEqual(rows.map(row => row.key), ['alpha', 'beta']);
+});

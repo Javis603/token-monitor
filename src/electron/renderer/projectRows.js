@@ -5,11 +5,22 @@
     ? require('../../shared/projectKey')
     : root?.TokenMonitorProjectKey;
   const aliases = typeof module === 'object' && module.exports ? require('./modelAliases') : root?.TokenMonitorModelAliases;
-  const api = factory(projectKeyApi, aliases);
+  const rowPinPreferences = typeof module === 'object' && module.exports
+    ? require('./rowPinPreferences')
+    : root?.TokenMonitorRowPinPreferences;
+  const api = factory(projectKeyApi, aliases, rowPinPreferences);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorProjectRows = api;
-})(typeof window !== 'undefined' ? window : null, function createProjectRowsApi(projectKeyApi, aliases) {
+})(typeof window !== 'undefined' ? window : null, function createProjectRowsApi(projectKeyApi, aliases, rowPinPreferences) {
   const { canonicalProjectKey, deterministicProjectLabel } = projectKeyApi;
+  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((rows) => rows);
+
+  function projectTimestampValue(entry) {
+    const raw = entry?.lastUsedAt || entry?.startedAt;
+    if (!raw) return 0;
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
 
   function unpricedTokensFor(value, total) {
     const missing = Number(value);
@@ -174,9 +185,10 @@
           const client = clientKey(rawClient);
           if (tokens > 0) clientTokens[client] = (clientTokens[client] || 0) + tokens;
         }
-        if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
+        if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
         const project = projects.get(key);
         project.name = deterministicProjectLabel(project.name, name);
+        project.sortTime = Math.max(project.sortTime, projectTimestampValue(entry));
         const tokens = Math.max(0, Number(entry.tokens || 0));
         project.value += tokens;
         project.cost += Number(entry.costUsd || 0);
@@ -188,14 +200,22 @@
           project.clientTokens[client] = (Object.prototype.hasOwnProperty.call(project.clientTokens, client) ? project.clientTokens[client] : 0) + tokens;
         }
       }
+      for (const session of Object.values(period?.sessions || {})) {
+        const label = String(session?.projectLabel || '').trim().normalize('NFC');
+        const key = canonicalProjectKey(label);
+        if (!key || !projects.has(key)) continue;
+        const project = projects.get(key);
+        project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
+      }
     } else {
       for (const session of Object.values(period?.sessions || {})) {
         const label = String(session?.projectLabel || '').trim().normalize('NFC');
         const key = canonicalProjectKey(label);
         if (!key || !label) continue;
-        if (!projects.has(key)) projects.set(key, { key, name: label, value: 0, cost: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
+        if (!projects.has(key)) projects.set(key, { key, name: label, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
         const project = projects.get(key);
         project.name = deterministicProjectLabel(project.name, label);
+        project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
         const sessionTokens = Math.max(0, Number(session.totalTokens || 0));
         project.value += sessionTokens;
         project.cost += Number(session.costUsd || 0);
@@ -216,9 +236,10 @@
       const name = String(entry.label || rawKey || '').trim().normalize('NFC');
       const key = canonicalProjectKey(name || rawKey);
       if (!key || !name) continue;
-      if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
+      if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
       const project = projects.get(key);
       project.name = deterministicProjectLabel(project.name, name);
+      project.sortTime = Math.max(project.sortTime, projectTimestampValue(entry));
       const tokens = Math.max(0, Number(entry.tokens || 0));
       project.value += tokens;
       // Native project telemetry is local reference data only; never promote
@@ -232,7 +253,15 @@
         project.clientTokens[client] = (project.clientTokens[client] || 0) + tokens;
       }
     }
-    return Array.from(projects.values()).map((project) => {
+    for (const session of Object.values(options.nativeSessions || {})) {
+      const label = String(session?.projectLabel || '').trim().normalize('NFC');
+      const key = canonicalProjectKey(label);
+      if (!key || !projects.has(key)) continue;
+      const project = projects.get(key);
+      project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
+    }
+    const sortBy = options.sortBy === 'recent' ? 'recent' : 'tokens';
+    const sorted = Array.from(projects.values()).map((project) => {
       const color = options.stableColor ? options.stableColor(project.key, options.fallbackColors || ['#73bdf5']) : '#73bdf5';
       const shareBy = options.shareBy === 'model' ? 'model' : 'tool';
       const shares = shareBy === 'model' ? project.modelTokens : project.clientTokens;
@@ -272,7 +301,14 @@
         accordionRows,
         stale: false
       };
-    }).sort((a, b) => b.value - a.value || b.cost - a.cost || a.name.localeCompare(b.name));
+    }).sort((a, b) => {
+      const recent = (b.sortTime || 0) - (a.sortTime || 0);
+      const tokens = b.value - a.value;
+      return (sortBy === 'recent' ? recent || tokens : tokens || recent)
+        || b.cost - a.cost
+        || a.name.localeCompare(b.name);
+    });
+    return orderRowsWithPins(sorted, options.pinnedKeys);
   }
 
   return { canonicalProjectKey, clientGradient, createPagedProjectReader, projectBreakdownIncomplete, projectRowsForPeriod };
