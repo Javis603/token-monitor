@@ -72,19 +72,16 @@ async function readAntigravityCliQuota(deps = {}) {
   const command = findAgy(env);
   if (!command) return null;
   const cliDeps = { ...deps, env };
-  try {
-    const version = await runAgy(command, ['--version'], 3000, cliDeps);
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
-    if (!match) return null;
-    const [major, minor, patch] = match.slice(1).map(Number);
-    // Older versions can interpret /usage as a model prompt.
-    if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
-    const stdout = await runAgy(command, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull], 10000, cliDeps);
-    return parseCliUsage(stdout);
-  } catch (error) {
-    if (deps.signal?.aborted) throw error;
-    return null;
-  }
+  const version = await runAgy(command, ['--version'], 3000, cliDeps);
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  if (!match) return null;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  // Older versions can interpret /usage as a model prompt.
+  if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
+  const stdout = await runAgy(command, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull], 10000, cliDeps);
+  const reading = parseCliUsage(stdout);
+  if (!reading) throw new Error('Antigravity CLI returned no usable quota');
+  return reading;
 }
 
 module.exports = { readAntigravityCliQuota };

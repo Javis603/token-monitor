@@ -183,19 +183,26 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   if (localEnabled && accounts.length === 0 && !scope) {
     const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
-    const cli = await readCli(deps);
-    if (cli) {
-      const row = mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
-      const removals = retireLocalSource(row, 'rpc');
-      return removals.length ? [row, ...removals] : row;
+    let staleCli;
+    try {
+      const cli = await readCli(deps);
+      if (cli) return mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
+    } catch (error) {
+      if (deps.signal?.aborted) throw error;
+      deps.noteLimitFailure?.(error, { source: 'cli' });
+      const previousCli = previousRows.find(row => row.provider === 'antigravity'
+        && row.source === 'cli' && row.windows?.length);
+      if (previousCli) staleCli = { ...previousCli, status: 'unavailable' };
     }
     try {
       const reading = mapAntigravitySnapshot(await probeFn(deps), { nowMs, source: 'rpc' });
+      if (staleCli && reading.status !== 'ok') return staleCli;
       const removal = anonymousRpcRemoval(reading, options, deps);
       const removals = retireLocalSource(reading, 'cli');
       if (removal) removals.push(removal);
       return removals.length ? [reading, ...removals] : reading;
     } catch (error) {
+      if (deps.signal?.aborted) throw error;
       const base = {
         provider: 'antigravity',
         source: 'rpc',
@@ -216,10 +223,13 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
               status: providerStatusFromError(failure?.error)
             });
           });
-        if (rows.length) return rows.length === 1 ? rows[0] : rows;
+        if (rows.length) {
+          if (staleCli) return [staleCli, ...rows];
+          return rows.length === 1 ? rows[0] : rows;
+        }
         if (previous.some(row => row.windows.length)) status = 'unavailable';
       } else deps.noteLimitFailure?.(error, { source: 'rpc' });
-      return normalizeLimitProvider({ ...base, status });
+      return staleCli || normalizeLimitProvider({ ...base, status });
     }
   }
 

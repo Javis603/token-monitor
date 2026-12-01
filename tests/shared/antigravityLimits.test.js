@@ -1012,7 +1012,7 @@ test('fetchAntigravityLimits keeps OAuth-only groups when service names share a 
   assert.notEqual(extra[0].label, extra[1].label);
 });
 
-test('local Antigravity uses CLI quota before RPC and retires the replaced local row', async () => {
+test('local Antigravity uses CLI quota before RPC', async () => {
   const result = await fetchAntigravityLimits({
     previousLimits: {
       providers: [{ provider: 'antigravity', source: 'rpc', accountKey: 'old-local' }]
@@ -1024,15 +1024,8 @@ test('local Antigravity uses CLI quota before RPC and retires the replaced local
     }),
     antigravityProbe: async () => assert.fail('successful CLI must skip RPC')
   });
-  const [row, removal] = result;
-  assert.equal(row.source, 'cli');
-  assert.equal(row.windows[0].remainingPercent, 75);
-  assert.deepEqual(removal, {
-    provider: 'antigravity',
-    accountKey: 'old-local',
-    removed: true,
-    replacementAccount: { accountKey: row.accountKey }
-  });
+  assert.equal(result.source, 'cli');
+  assert.equal(result.windows[0].remainingPercent, 75);
 });
 
 test('an unavailable Antigravity CLI falls back to RPC in order', async () => {
@@ -1049,4 +1042,43 @@ test('an unavailable Antigravity CLI falls back to RPC in order', async () => {
   });
   assert.deepEqual(calls, ['cli', 'rpc']);
   assert.equal(result.source, 'rpc');
+});
+
+test('Antigravity keeps the previous CLI quota when CLI fails and RPC is absent', async () => {
+  const previous = {
+    provider: 'antigravity', source: 'cli', accountKey: 'CLI', updatedAt: '2026-11-30T00:00:00Z',
+    windows: [{ kind: 'weekly', label: 'Gemini weekly', remainingPercent: 75 }]
+  };
+  const row = await fetchAntigravityLimits({ previousLimits: { providers: [previous] } }, {
+    antigravityCliQuota: async () => { throw new Error('timeout'); },
+    antigravityProbe: async () => { throw Object.assign(new Error('absent'), { status: 'notConfigured' }); }
+  });
+  assert.deepEqual(row, { ...previous, status: 'unavailable' });
+});
+
+test('Antigravity hides RPC cache while CLI is live and preserves it for fallback', async t => {
+  let cli = false;
+  let email = 'first@example.com';
+  let now = Date.now();
+  const windows = [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75 }];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
+    autoStart: false, autoRetry: false, now: () => now,
+    antigravityCliQuota: async () => cli ? { windows } : null,
+    antigravityProbe: async () => ({ accountEmail: email, windows })
+  });
+  t.after(() => runtime.stop());
+  async function refresh() {
+    now += 60_000;
+    await runtime.refresh({ provider: 'antigravity' }, 'manual');
+    return runtime.getSnapshot().providers;
+  }
+  await refresh();
+  email = 'second@example.com';
+  await refresh();
+  cli = true;
+  assert.deepEqual((await refresh()).map(row => row.source), ['cli']);
+  cli = false;
+  assert.deepEqual((await refresh()).map(row => row.accountEmail).sort(), [
+    'first@example.com', 'second@example.com'
+  ]);
 });

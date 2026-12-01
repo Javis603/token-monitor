@@ -411,7 +411,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
   function rebuildSnapshot() {
     const providers = [];
     if (enabled && !stopped) {
-      for (const provider of configuredProviders) providers.push(...providerRows(provider));
+      for (const provider of configuredProviders) {
+        const rows = providerRows(provider);
+        const hasCliQuota = provider === 'antigravity' && rows.some(row => row.source === 'cli' && row.status === 'ok');
+        providers.push(...(hasCliQuota ? rows.filter(row => row.source !== 'rpc') : rows));
+      }
     }
     snapshot = normalizeLimitsSummary({
       updatedAt: new Date(now()).toISOString(),
