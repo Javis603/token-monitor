@@ -484,7 +484,6 @@
   "tests/shared/sessionActivityRegistry.test.js",
   "tests/shared/sessionActivityWatch.test.js",
   "tests/shared/sessionDetail.codebuddy.test.js",
-  "tests/shared/sessionDetailResolver.test.js",
   "tests/shared/sessionDetailStreaming.test.js",
   "tests/shared/sessionFiles.test.js",
   "tests/shared/sessionLive.test.js",
