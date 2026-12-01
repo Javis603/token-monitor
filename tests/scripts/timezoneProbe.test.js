@@ -382,6 +382,12 @@ test('Intl.DateTimeFormat keeps its call receiver and ignores a cleared host Map
     const assert = require('node:assert/strict');
     const receiver = Object.create(Intl.DateTimeFormat.prototype);
     assert.equal(Intl.DateTimeFormat.call(receiver, 'en-US', { timeZone: 'UTC' }), receiver);
+    assert.equal(receiver.resolvedOptions().timeZone, 'UTC');
+    assert.equal(require('node:vm').runInNewContext(
+      "const r = Object.create(Intl.DateTimeFormat.prototype);"
+        + "Intl.DateTimeFormat.call(r, 'en-US', { timeZone: 'UTC' }) === r && r.resolvedOptions().timeZone === 'UTC'",
+      {}
+    ), true);
     const HostMap = globalThis.Map;
     globalThis.Map = undefined;
     try {
