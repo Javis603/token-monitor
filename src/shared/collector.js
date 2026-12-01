@@ -3390,6 +3390,20 @@ function startCollector(options) {
       let anchorChanged = false;
       if (!anchored && captured) {
         const cursorSnapshotKey = snapshotUsageKey(tickCursorSnapshot);
+        // Confirmed entries for sessions the frozen windows do not cover
+        // survive a full scan — including the rebuild after a pricing
+        // change, whose detached map joins the fresh one. Entries held by
+        // the old frozen rows ride the prior snapshot too — a scan that
+        // omits the session cannot erase them, and the snapshot decides
+        // the gate because such a key's map entry was pruned once its
+        // row appeared. The index can outlive an invalidated anchor, so
+        // a null anchor contributes nothing. The map is display-only and
+        // never becomes a warm usage row in the delta baseline.
+        const carriedSessionEntries = {
+          ...(anchor ? sessionEntriesFromState(anchor, sessionEntryIndex) : {}),
+          ...detachedSessionEntries,
+          ...anchor?.sessionEntries
+        };
         anchor = {
           dateKey: todayKey,
           calendarKey: tickCalendarKey,
@@ -3406,13 +3420,7 @@ function startCollector(options) {
           ...(captured.nativeProjects ? { nativeProjects: captured.nativeProjects } : {}),
           ...(captured.nativePastRanges ? { nativePastRanges: captured.nativePastRanges } : {}),
           ...(captured.dailySessionPastDays ? { dailySessionPastDays: captured.dailySessionPastDays } : {}),
-          // Confirmed entries for sessions the frozen windows do not cover
-          // survive a full scan — including the rebuild after a pricing
-          // change, whose detached map joins the fresh one. The map is
-          // display-only and never becomes a warm usage row in the delta
-          // baseline.
-          ...(Object.keys(anchor?.sessionEntries || detachedSessionEntries || {}).length
-            ? { sessionEntries: { ...detachedSessionEntries, ...anchor?.sessionEntries } } : {}),
+          ...(Object.keys(carriedSessionEntries).length ? { sessionEntries: carriedSessionEntries } : {}),
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
         // Entries the fresh windows now carry on their own rows leave the map,
