@@ -131,12 +131,24 @@ function basenameCommand(command) {
   return path.basename(first.replace(/^["']|["']$/g, '')) || 'unknown';
 }
 
+function nodeOptionsPathForms(file) {
+  const normalized = path.normalize(file);
+  const forms = new Set([normalized]);
+  const forwardSlashes = normalized.replace(/\\/g, '/');
+  forms.add(forwardSlashes);
+  forms.add(normalized.replace(/\\/g, '\\\\'));
+  return [...forms].map((form) => process.platform === 'win32' ? form.toLowerCase() : form);
+}
+
 function envHasNodeOptions(env) {
   if (!env) return true;
   const key = process.platform === 'win32'
     ? Object.keys(env).find((name) => name.toLowerCase() === 'node_options')
     : (Object.prototype.hasOwnProperty.call(env, 'NODE_OPTIONS') ? 'NODE_OPTIONS' : undefined);
-  return key !== undefined && String(env[key]).includes(__filename);
+  if (key === undefined) return false;
+  const value = String(env[key]);
+  const haystack = process.platform === 'win32' ? value.toLowerCase() : value;
+  return nodeOptionsPathForms(__filename).some((form) => haystack.includes(form));
 }
 
 function inspectChild(kind, command, args) {
