@@ -80,8 +80,8 @@
     return slot.region || slot.formValues?.alibabaVariant || 'cn';
   }
   function readingOwner(slots, row, deviceId = row.sourceDeviceId) {
-    const cliKey = scope.localCliPresentationKey(row.provider, row.source, deviceId);
-    if (cliKey) return slots.find(slot => slot.presentationKey === cliKey);
+    const presentationKey = row.presentationKey || scope.localCliPresentationKey(row.provider, row.source, deviceId);
+    if (presentationKey) return slots.find(slot => selectionKey(row.provider, slot) === presentationKey);
     const candidates = row.provider === 'alibaba'
       ? slots.filter(slot => alibabaVariant(slot) === row.region) : slots;
     const owner = slotOwner(candidates, row.accountKey, row.accountKeyAliases);

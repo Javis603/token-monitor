@@ -489,6 +489,18 @@ test('Antigravity CLI readings use the synchronized label of the reporting devic
   }
 });
 
+test('Antigravity Settings can sort a remote CLI row before its local peer', () => {
+  const h = harness();
+  const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
+    document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
+  h.document.root.append(panel.element);
+  const local = { id: 'local-cli', source: 'local-cli', accountKey: 'same-key', presentationKey: 'mac-a', enabled: true };
+  const remote = { provider: 'antigravity', source: 'cli', accountKey: 'same-key', sourceDeviceId: 'mac-b', status: 'ok' };
+  panel.update([local], [], { records: [remote], localDeviceId: 'mac-a', presentation: { order: ['mac-b', 'mac-a'] } });
+  const rows = panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:same-key', 'local-cli']);
+});
+
 test('stale translations describe data rather than expired credentials', () => {
   for (const [locale, expected] of [['en', 'Stale'], ['zh-TW', '資料未更新'], ['zh-CN', '数据未更新'], ['ja', '古いデータ']]) assert.equal(translate(locale, 'settings.slots.stale'), expected);
 });
