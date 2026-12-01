@@ -206,9 +206,9 @@ for (const usePolling of [false, true]) {
     await waitForEvent(watcher, fresh, () => fs.appendFileSync(fresh, '{}\n'));
     fs.mkdirSync(path.join(dependencies, 'new'), { recursive: true });
     fs.writeFileSync(path.join(dependencies, 'new/unrelated.jsonl'), '{}\n');
-    // With the test polling interval at 50 ms, 1 s covers the polling cycle
-    // plus awaitWriteFinish's 500 ms stability window and its 200 ms checks.
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    // One polling cycle plus awaitWriteFinish costs at most about
+    // 50 + 500 + 200 ms; 2 s leaves margin for a loaded runner.
+    await new Promise(resolve => setTimeout(resolve, 2000));
     assert.equal(events.some(file => file.includes(`${path.sep}node_modules${path.sep}`)), false);
     assert.equal(Object.keys(watcher.getWatched()).some(dir => dir.includes(`${path.sep}node_modules`)), false);
     await waitForEvent(watcher, fresh, () => { if (fs.existsSync(fresh)) fs.unlinkSync(fresh); });

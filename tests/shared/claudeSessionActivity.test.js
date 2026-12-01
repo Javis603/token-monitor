@@ -46,25 +46,34 @@ function fixture(t) {
 
 function controlledActivityTimers() {
   let current = 0;
-  let pending = null;
+  let nextId = 1;
+  const armed = new Map();
   const timers = {
     now: () => current,
     setTimeout: (callback, delay) => {
-      pending = { callback, due: current + delay };
-      return pending;
+      const timer = { id: nextId++, callback, due: current + delay };
+      armed.set(timer.id, timer);
+      return timer;
     },
     clearTimeout: (timer) => {
-      if (timer === pending) pending = null;
+      if (timer) armed.delete(timer.id);
     }
   };
+  const earliest = () => [...armed.values()].sort((a, b) => (a.due - b.due) || (a.id - b.id))[0] || null;
   return {
     timers,
-    pendingDelay: () => (pending ? pending.due - current : null),
+    armedCount: () => armed.size,
+    armedTimers: () => [...armed.values()],
+    isArmed: (timer) => Boolean(timer && armed.get(timer.id) === timer),
+    pendingDelay: () => {
+      const timer = earliest();
+      return timer ? timer.due - current : null;
+    },
     fireDue() {
-      assert.ok(pending, 'session activity scheduler must be armed');
-      const timer = pending;
+      const timer = earliest();
+      assert.ok(timer, 'session activity scheduler must be armed');
       current = timer.due;
-      pending = null;
+      armed.delete(timer.id);
       timer.callback();
     }
   };
@@ -836,9 +845,12 @@ test('the existing watcher routes registry changes into activity without schedul
   assert.equal(watchOptions.ignored(registry), false);
   assert.equal(watchOptions.ignored(path.join(registryRoot, 'secret.json')), true);
   assert.equal(activityTimers.pendingDelay(), 3000, 'startup reconciliation arm begins at three seconds');
+  const [startupTimer] = activityTimers.armedTimers();
   f.write({ status: 'busy' });
   watcher.emit('all', 'change', registry);
   watcher.emit('all', 'change', registry);
+  assert.equal(activityTimers.armedCount(), 1, 'each registry event must cancel the prior timer before re-arming');
+  assert.equal(activityTimers.isArmed(startupTimer), false, 'registry events clear the 3000 ms startup timer');
   assert.ok(activityTimers.pendingDelay() <= 500, 'registry events replace the startup timer with the short watcher-request debounce');
   activityTimers.fireDue();
   const patch = await changed; await collector.whenIdle();
