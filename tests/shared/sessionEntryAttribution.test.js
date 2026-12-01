@@ -1326,6 +1326,11 @@ test('a failed anchor write is retried by a later unchanged anchored tick', asyn
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
   assert.equal(windowsScans, windowsScansBaseline,
     'the first watch tick must stay anchored instead of running a full-window scan');
+  // The blocked drain must finish (and park) before the path is freed: a
+  // late write could otherwise land after the directory is removed, and
+  // the retry tick would then assert against that stray write instead of
+  // its own retry.
+  await handle.whenIdle();
   const upgraded = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(upgraded[period].sessions['antigravity:retry-conv'].sessionEntry, 't3');

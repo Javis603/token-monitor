@@ -3690,9 +3690,6 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        // A failed write re-queued its snapshot above, so a later tick retries
-        // it when this condition runs again — an unchanged anchored tick is
-        // exactly the tick that would otherwise never rewrite the anchor.
         // An identity upgrade can hand frozen rows their first entry through
         // copySessionLinks without the fill or map paths seeing the key, so
         // the index relearns it here; unchanged ticks skip the rebuild.
@@ -3712,8 +3709,15 @@ function startCollector(options) {
         if (anchorChanged) {
           if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: tickSourceRevision };
           else queueAnchorWrite(tickPricingRevision, tickSourceRevision);
-        } else if (!isWatchTick && deferredAnchorWrite) {
-          queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
+        } else if (!isWatchTick && (deferredAnchorWrite || pendingAnchorRetry !== undefined)) {
+          // A failed write parks its snapshot for a later tick (see
+          // drainAnchorWrites). The first tick that can write consumes the
+          // park — exactly the unchanged anchored tick that would otherwise
+          // never rewrite the anchor while the served attribution is newer
+          // than disk; the fresh snapshot carries everything the in-memory
+          // anchor holds. A watch tick keeps deferring, so watch storms stay
+          // write-free and the park survives until a non-watch tick.
+          queueAnchorWrite(deferredAnchorWrite?.pricingRevision ?? tickPricingRevision, deferredAnchorWrite?.sourceRevision ?? tickSourceRevision);
         }
       }
       cachedAntigravityToday = captured?.scannedAntigravityToday ?? cachedAntigravityToday;
@@ -4445,7 +4449,11 @@ function startCollector(options) {
     pricingRefresher?.stop();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     if (intervalTimer) { clearTimeout(intervalTimer); intervalTimer = null; }
-    if (deferredAnchorWrite) queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
+    // Last write chance at stop: flush a deferred watch-tick save and
+    // consume a parked retry, so neither outlives the process.
+    if (deferredAnchorWrite || pendingAnchorRetry !== undefined) {
+      queueAnchorWrite(deferredAnchorWrite?.pricingRevision ?? pricingRevision, deferredAnchorWrite?.sourceRevision ?? sourceRevision);
+    }
     activityScheduler?.stop();
     clearRolloverHistoryRetry();
     sourceSyncQueue.stop();
