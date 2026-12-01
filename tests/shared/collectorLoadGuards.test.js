@@ -33,7 +33,9 @@ function freshCollector() {
     ...collector,
     // These tests count usage/self-sync spawns. Catalog scheduling is covered
     // separately, and must not consume their synthetic source-event clocks.
+    // Persistence tests opt in so background writes cannot race fixture cleanup.
     startCollector: options => collector.startCollector({
+      anchorPersistenceEnabled: false,
       ...options, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
     })
   };
@@ -3041,8 +3043,6 @@ test('a watch event during an in-flight tick re-arms the debounce instead of coa
   const tmp = withTmpHome([path.join('.claude', 'projects')]);
   const originalHomedir = os.homedir;
   os.homedir = () => tmp;
-  // Isolate the shared data dir so the test doesn't pick up a real
-  // collector-anchor.json left by the actual app (anchor persistence).
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmp;
 
@@ -3508,6 +3508,7 @@ test('collector does not reuse a persisted anchor with a retired Qoder CN databa
       watchEnabled: false,
       limitsEnabled: false,
       historyEnabled: false,
+      anchorPersistenceEnabled: true,
       runTokscale: async () => ({ entries: [{ client: 'claude', model: 'm', input: 3 }] }),
       onUpdate: (summary) => updates.push(summary)
     });
@@ -3517,7 +3518,8 @@ test('collector does not reuse a persisted anchor with a retired Qoder CN databa
     assert.equal(updates.at(-1).month.clients.qodercn || 0, 0, 'the old-path anchor must not leak into the new path');
     assert.equal(updates.at(-1).allTime.clients.qodercn || 0, 0, 'the old-path anchor must not leak into the new path');
   } finally {
-    if (handle) handle.stop();
+    handle?.stop();
+    await handle?.whenIdle();
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (previousDbOverride === undefined) delete process.env.TOKEN_MONITOR_QODER_CN_DB_PATH;

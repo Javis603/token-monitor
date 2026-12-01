@@ -86,7 +86,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,
     liquidGlassStyle: require('../../src/electron/macBackdropMode').liquidGlassStyle,
     liquidGlassTint: require('../../src/electron/macBackdropMode').liquidGlassTint,
-    nativeTheme: {}, floatingBubbleState: {}, isLightHex: () => false,
+    nativeTheme: {}, floatingBubbleState: {},
+    ...require('../../src/electron/renderer/themePresets'),
     limitsHistoryController: null, settings,
     isAllowedExternalUrl: () => false, console: { log() {} },
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }
@@ -1084,7 +1085,7 @@ test('widget bottom-left viewSwitcherMenu offers Usage Dashboard launcher', () =
   assert.match(css, /\.view-switcher-menu-action/);
 });
 
-test('dashboard refresh button reuses native stationary spinner markup and invokes full manual rescan', async () => {
+test('dashboard refresh button reuses native stationary spinner markup and invokes ordinary manual refresh', async () => {
   const html = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.html');
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
@@ -1141,7 +1142,7 @@ test('dashboard refresh button reuses native stationary spinner markup and invok
 
   await context.manualRefresh();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['getStats', { force: true, forceHistory: true, forceSelfSync: true, feedback: true }],
+    ['getStats', { force: true, feedback: true }],
     ['rates', { periods: { today: { totalTokens: 12 } } }],
     ['render'],
     ['getDashboardHistory', { includeDevices: true }],

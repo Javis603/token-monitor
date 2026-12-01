@@ -411,7 +411,8 @@ state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
-const defaultAppearance = { glassOpacity: 68, glassBlur: 32, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+// Mirrors defaultSettings(): Linux keeps denser glass because it has no system blur.
+const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -559,6 +560,9 @@ Object.assign(els, {
   hubAddressList: document.getElementById('hubAddressList'),
   syncUploadIntervalInput: document.getElementById('syncUploadIntervalInput'),
   collectionCadenceInput: document.getElementById('collectionCadenceInput'),
+  trendCollectionInput: document.getElementById('trendCollectionInput'),
+  trendIntervalRow: document.getElementById('trendIntervalRow'),
+  trendIntervalSelect: document.getElementById('trendIntervalSelect'),
   sessionUsageArchiveInput: document.getElementById('sessionUsageArchiveInput'),
   sessionUsageArchiveStatus: document.getElementById('sessionUsageArchiveStatus'),
   reduceMotionInputs: Array.from(document.querySelectorAll('input[name="reduceMotionOption"]')),
@@ -3377,14 +3381,22 @@ function setSessionSearchStatus(query, count) {
 }
 
 function syncSessionSearchChrome() {
-  const visible = state.breakdown === 'session' && !state.openSession;
+  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
+  const modelsVisible = state.breakdown === 'model';
+  const visible = sessionsVisible || modelsVisible;
   const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !visible);
+  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
   const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
   if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
   els.sessionSearchToggle?.classList.toggle('hidden', !visible);
   els.sessionSearchToggle?.classList.toggle('is-active', open);
   els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
+  if (visible) {
+    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
+    els.sessionSearchToggle?.setAttribute('aria-label', label);
+    els.sessionSearchInput?.setAttribute('aria-label', label);
+    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
+  }
   els.sessionSearchHost?.classList.toggle('hidden', !visible);
   els.sessionSearchHost?.classList.toggle('is-open', open);
   if (els.sessionSearchHost) {
@@ -3433,7 +3445,9 @@ function sessionSearchEmptyNode(query) {
   empty.className = 'session-search-empty';
   const text = document.createElement('p');
   text.className = 'session-search-empty-text';
-  text.textContent = t('sessions.searchNoResults', { query });
+  text.textContent = state.breakdown === 'model'
+    ? t('models.noMatches')
+    : t('sessions.searchNoResults', { query });
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'session-search-empty-clear';
@@ -3583,7 +3597,11 @@ function renderPeriodLoadingRows(reason) {
 }
 
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
-  const searchQuery = state.breakdown === 'session' ? sessionSearchQuery() : '';
+  const searchQuery = state.breakdown === 'session' || state.breakdown === 'model' ? sessionSearchQuery() : '';
+  if (state.breakdown === 'model' && searchQuery) {
+    const query = searchQuery.toLowerCase();
+    rows = rows.filter(row => row.name.toLowerCase().includes(query));
+  }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
       ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
@@ -6876,20 +6894,11 @@ function openHomeSettings() {
   });
 }
 
-function openTrendSettings() {
+function openTrendCollectionSettings() {
   if (!els.settingsPanel) return;
-  hideHomeTrendTooltip();
-  els.settingsPanel.classList.remove('hidden');
-  els.shell.classList.add('settings-open');
-  els.shell.style.transform = 'translateZ(0)';
-  setSettingsSectionExpanded('main', true);
-  state.mainSettingsView = 'trends';
-  state.homeLimitProvidersOpen = false;
-  syncSettingsForm();
-  ensureServiceStatusTicker();
-  requestAnimationFrame(() => {
-    els.mainViewInspector?.scrollIntoView({ block: 'nearest' });
-  });
+  if (!isSettingsPanelOpen()) openSettingsPanel();
+  anchorSettingsScroll(els.trendCollectionInput, () => setSettingsSectionExpanded('tools', true), 14);
+  els.trendCollectionInput?.focus({ preventScroll: true });
 }
 
 // Cleared when the panel closes, not when it opens: `syncSettingsForm()` runs on
@@ -7389,15 +7398,13 @@ function resetFixedPeriodHistoryRetryBudget() {
   state.fixedPeriodHistoryRetries = 0;
 }
 
-function fixedPeriodHistoryNeedsWarmup(options = {}) {
+function fixedPeriodHistoryNeedsWarmup({ force = false } = {}) {
   return fixedPeriodRangesApi.shouldWarmFixedPeriodHistory({
     hasStats: Boolean(state.stats),
     historyEnabled: state.settings?.historyEnabled !== false,
     apiAvailable: Boolean(window.tokenMonitor.getDashboardHistory),
     active: fixedPeriodHistoryCoordinator().active(),
-    force: options.force === true,
-    retryFailed: options.retryFailed === true,
-    failed: state.fixedPeriodHistoryFailed,
+    force,
     requested: state.fixedPeriodHistoryRequested,
     loadedSignature: state.fixedPeriodHistorySignature,
     currentSignature: fixedPeriodHistorySignature()
@@ -7405,9 +7412,10 @@ function fixedPeriodHistoryNeedsWarmup(options = {}) {
 }
 
 async function warmFixedPeriodHistory(options = {}) {
-  if (!fixedPeriodHistoryNeedsWarmup(options)) return false;
   const explicitRecovery = options.force === true
-    || (options.retryFailed === true && state.fixedPeriodHistoryFailed);
+    || (options.retryFailed === true && state.fixedPeriodHistoryRequested && !state.fixedPeriodHistoryBusy
+      && (state.fixedPeriodHistoryFailed || !fixedPeriodHistoryInventoriesMatch(state.fixedPeriodHistory)));
+  if (!fixedPeriodHistoryNeedsWarmup({ force: explicitRecovery })) return false;
   if (explicitRecovery) resetFixedPeriodHistoryRetryBudget();
   await loadFixedPeriodHistory({
     force: explicitRecovery,
@@ -8301,16 +8309,22 @@ function homeGhostRow(kind) {
 // an empty trend plot, so the card is already its populated height.
 function homeTrendGhostParts() {
   const charts = window.TokenMonitorUsageCharts;
-  const layout = homeOverviewApi.homeActivityHeatmapLayout();
+  const today = charts.localDayKey();
+  const signature = JSON.stringify([today, currentLocale()]);
+  let heatmap = state.homeActivityGhostHeatmap;
+  if (heatmap?.signature !== signature) {
+    const { cell, gap, radius } = homeOverviewApi.homeActivityHeatmapLayout();
+    heatmap = state.homeActivityGhostHeatmap = {
+      signature,
+      markup: charts.heatmapSvg(
+        charts.rollingYearHeatmap([], { endDate: today, cell, gap }),
+        { monthLabel: (month) => compactMonthLabel(month.label), radius }
+      )
+    };
+  }
   const activity = document.createElement('div');
   activity.className = 'home-ghost-activity';
-  const canvas = document.createElement('div');
-  canvas.className = 'home-activity-canvas';
-  activity.append(canvas);
-  canvas.innerHTML = charts.heatmapSvg(
-    charts.rollingYearHeatmap([], { endDate: charts.localDayKey(), cell: layout.cell, gap: layout.gap }),
-    { monthLabel: (month) => compactMonthLabel(month.label), radius: layout.radius }
-  );
+  activity.append(homeHeatmapCanvas(heatmap));
   const head = document.createElement('div');
   head.className = 'home-trend-head';
   head.textContent = t('home.trend');
@@ -9031,8 +9045,28 @@ function hideHomeTrendTooltip() {
 
 const rendererDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
 let homeActivityScroller = null;
+function homeHeatmapCanvas(heatmap) {
+  const canvas = document.createElement('div');
+  canvas.className = 'home-activity-canvas';
+  // The mounted canvas updates its SVG only when its drawing inputs change.
+  canvas.dataset.domIsland = 'home-activity';
+  window.TokenMonitorDomReconcile.data(canvas, heatmap);
+  return canvas;
+}
+
 function updateHomeActivity() {
   const scroller = els.homePanel.querySelector('.home-activity-scroll');
+  const canvas = els.homePanel.querySelector('.home-module-trends .home-activity-canvas');
+  if (canvas) {
+    const dom = window.TokenMonitorDomReconcile;
+    const heatmap = dom.data(canvas);
+    if (dom.data(canvas.firstElementChild) !== heatmap) {
+      const next = document.createElement('template');
+      next.innerHTML = heatmap.markup;
+      dom.data(next.content.firstElementChild, heatmap);
+      rendererDom.reconcileChildren(canvas, [...next.content.children]);
+    }
+  }
   const reveal = () => animateHomeHistoryVisuals(scroller,
     scroller.querySelector('.home-activity-canvas'), scroller.closest('.home-module').querySelector('.home-area-chart'));
   if (scroller !== homeActivityScroller) {
@@ -9076,7 +9110,7 @@ function renderHomeTrendsModule() {
       action.textContent = t('home.enableHistory');
       action.addEventListener('click', (event) => {
         event.stopPropagation();
-        openTrendSettings();
+        openTrendCollectionSettings();
       });
       module.querySelector('.home-module-meta').after(action);
     }
@@ -9097,20 +9131,39 @@ function renderHomeTrendsModule() {
   );
   const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
   const heatMetric = state.settings?.heatmapMetric || 'cost';
-  const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
-    ...p,
-    intensity: Number(p[intensityField] ?? p.intensity ?? 0)
-  }));
-  const activity = charts.rollingYearHeatmap(intensityPoints, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap
-  });
+  // Stats pushes can carry fresh copies of the same history. Key the heatmap
+  // by what it draws so unrelated changes skip both SVG creation and DOM diffing.
+  const signature = JSON.stringify([
+    today, heatMetric, currentLocale(), points.map(row => [row?.date, row?.tokens, row?.cost])
+  ]);
+  let heatmap = state.homeActivityHeatmap;
+  if (heatmap?.signature !== signature) {
+    const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
+    const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
+      ...p,
+      intensity: Number(p[intensityField] ?? p.intensity ?? 0)
+    }));
+    const activity = charts.rollingYearHeatmap(intensityPoints, {
+      endDate: today,
+      cell: activityLayout.cell,
+      gap: activityLayout.gap
+    });
+    heatmap = state.homeActivityHeatmap = {
+      signature,
+      cells: activity.cells,
+      markup: charts.heatmapSvg(activity, {
+        monthLabel: (month) => compactMonthLabel(month.label),
+        radius: activityLayout.radius,
+        glowFilterId: 'homeActivityHeatGlow',
+        spotlightId: 'homeActivitySpotlight',
+        spotlightRadius: 82
+      })
+    };
+  }
   const activeDaysPresentation = homeOverviewApi.homeActiveDaysPresentation({
     requestedWindow: state.settings?.homeActiveDaysWindow || 'all',
     summary,
-    cells: activity.cells,
+    cells: heatmap.cells,
     rollingComplete: state.homeHistory != null
       && state.homeHistoryLoadedSignature === homeOverviewApi.homeHistorySignature(state.stats)
   });
@@ -9125,16 +9178,7 @@ function renderHomeTrendsModule() {
   activityScroll.tabIndex = 0;
   activityScroll.setAttribute('role', 'region');
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
-  const activityCanvas = document.createElement('div');
-  activityCanvas.className = 'home-activity-canvas';
-  activityCanvas.innerHTML = charts.heatmapSvg(activity, {
-    monthLabel: (month) => compactMonthLabel(month.label),
-    radius: activityLayout.radius,
-    glowFilterId: 'homeActivityHeatGlow',
-    spotlightId: 'homeActivitySpotlight',
-    spotlightRadius: 82
-  });
-  activityScroll.append(activityCanvas);
+  activityScroll.append(homeHeatmapCanvas(heatmap));
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({
@@ -9765,37 +9809,33 @@ async function refreshStats(options = {}) {
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(nextStats));
     observeDisplayLiveTokenRates(nextStats);
     if (typeof signalHibernateRevealIfReady === 'function') signalHibernateRevealIfReady();
-    if (options.forceHistory === true) {
-      // A manual history rescan is an explicit retry boundary. Let Home request the
-      // corresponding full payload even when its revision is unchanged, and restore
-      // a retry budget that an earlier outage may have exhausted.
+    const forceFixedPeriodHistory = options.forceHistory === true;
+    const retryHomeHistory = feedback && state.homeHistoryRequested && !state.homeHistoryBusy
+      && state.homeHistoryLoadedSignature !== state.homeHistorySignature;
+    if (forceFixedPeriodHistory || retryHomeHistory) {
+      // A manual refresh may recover a failed read even if its revision is unchanged.
       clearTimeout(state.homeHistoryRetryTimer);
       state.homeHistoryRetryTimer = null;
-      state.homeHistoryLoadedSignature = '';
+      if (forceFixedPeriodHistory) state.homeHistoryLoadedSignature = '';
       state.homeHistoryRetrySignature = '';
       state.homeHistoryRetries = 0;
       state.homeHistorySignature = '';
+    }
+    if (forceFixedPeriodHistory || (feedback && state.syncedFixedPeriod
+      && !state.syncedFixedPeriod.pending && !state.syncedFixedPeriod.snapshot?.detailsAvailable)) {
       clearTimeout(state.syncedFixedPeriod?.retryTimer);
       state.syncedFixedPeriod = null;
-      state.syncedFixedPeriodCache.clear();
+      if (forceFixedPeriodHistory) state.syncedFixedPeriodCache.clear();
     }
     applyCodexActiveAccountFromStats();
-    const forceFixedPeriodHistory = options.forceHistory === true;
+    const fixedPeriodRefresh = { force: forceFixedPeriodHistory, retryFailed: feedback || forceFixedPeriodHistory };
     if (fixedPeriodRangesApi.isDerived(state.period)) {
       if (syncedFixedPeriodKey() || canRenderNativeDevices()) statsRenderScheduler.request();
-      await warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      await warmFixedPeriodHistory(fixedPeriodRefresh);
       statsRenderScheduler.request();
     } else {
       statsRenderScheduler.request();
-      void warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      void warmFixedPeriodHistory(fixedPeriodRefresh);
     }
     maybeUpdateBarsIcon();
     if (feedback) settleRefreshButtonState('refreshed');
@@ -9860,10 +9900,9 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  if (next !== 'session') {
-    state.sessionSearchOpen = false;
-    state.sessionSearchQuery = '';
-  }
+  state.sessionSearchOpen = false;
+  state.sessionSearchQuery = '';
+  sessionSearchComposing = false;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -9963,7 +10002,7 @@ function applyAppearanceSettings(settings) {
     platform: state.appInfo?.platform,
     userAgent: navigator.userAgent
   });
-  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 32, 0, 100)) / 100;
+  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 0, 0, 100)) / 100;
   const systemGlassDisabled = settings?.systemGlass === false;
   const isWindows = navigator.userAgent.toLowerCase().includes('windows');
   const isMac = navigator.userAgent.includes('Macintosh');
@@ -10021,7 +10060,22 @@ function applyAppearanceSettings(settings) {
   applyFontSettings(settings);
   // Only full settings objects carry themeColors; glass/zoom preview patches
   // omit it, so we must not wipe theme overrides mid-slider-drag.
-  if (settings && 'themeColors' in settings) applyThemeColors(settings.themeColors);
+  if (settings && 'themeColors' in settings) {
+    const key = themePresetsApi.themePaletteKey(settings, nativeMaterialState.colorScheme);
+    const changed = key !== activeThemeKey;
+    if (changed) {
+      appearanceColorPicker.close();
+      // A picker write may still be queued for the previous palette.
+      els.themeColorGrid?.replaceChildren();
+      activeThemeKey = key;
+    }
+    applyThemeColors(themePresetsApi.themePalette(settings, key));
+    if (changed) {
+      invalidateThemeCodeFeedback();
+      buildAppearanceColorControls(true);
+      renderSettingsSummaries();
+    }
+  }
   els.liveDot.style.display = (settings?.showLiveDot !== false) ? '' : 'none';
   renderLiveTokenRate();
   els.shell.classList.toggle('desktop-mode', settings?.windowBehavior === 'desktop');
@@ -10136,13 +10190,14 @@ async function changeBackgroundImage(clear = false) {
 const themePresetsApi = window.TokenMonitorThemePresets;
 let themeCodeFeedbackGeneration = 0;
 let appliedThemeOverrides = {};
+let activeThemeKey = 'themeColors';
 // Snapshot of the canonical brand colours, taken before any override is
 // applied. clientColors is mutated in place (other modules hold the same
 // reference), so this is the source of truth for "reset to brand".
 const BRAND_VENDOR_COLORS = vendorPresentationApi.vendorColors();
 
 function appearanceSummary() {
-  const theme = themePresetsApi.normalizeOverrides(state.settings?.themeColors, themePresetsApi.INTERFACE_COLOR_KEYS);
+  const theme = themePresetsApi.themePalette(state.settings, activeThemeKey);
   const vendor = themePresetsApi.normalizeOverrides(state.settings?.vendorColors, Object.keys(BRAND_VENDOR_COLORS));
   const presetId = matchingThemePresetId(theme);
   const presetLabel = presetId ? t(`settings.appearance.preset.${presetId}`) : t('settings.appearance.custom');
@@ -10153,8 +10208,7 @@ function appearanceSummary() {
   return presetLabel;
 }
 
-// Returns the preset id whose colours exactly match the resolved palette, or
-// null when the palette is a custom mix.
+// Recognize shipped palettes.
 function matchingThemePresetId(overrides) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
@@ -10183,12 +10237,12 @@ function resolvedThemeColor(key) {
   return appliedThemeOverrides[key] || themePresetsApi.DEFAULT_THEME[key];
 }
 
-function buildAppearanceColorControls() {
+function buildAppearanceColorControls(paletteChanged = false) {
   renderThemePresetChips();
   renderThemeColorGrid();
   renderVendorColorList();
-  if (els.themeCodeInput && document.activeElement !== els.themeCodeInput) {
-    const code = themePresetsApi.encodeThemeCode(state.settings?.themeColors);
+  if (els.themeCodeInput && (paletteChanged || document.activeElement !== els.themeCodeInput)) {
+    const code = themePresetsApi.encodeThemeCode(themePresetsApi.themePalette(state.settings, activeThemeKey));
     if (els.themeCodeInput.value !== code) {
       els.themeCodeInput.value = code;
       invalidateThemeCodeFeedback();
@@ -10198,22 +10252,28 @@ function buildAppearanceColorControls() {
 
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
-  const activeId = matchingThemePresetId(state.settings?.themeColors);
+  const automatic = state.settings?.macGlassFollowSystem !== false;
+  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
+  // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
+  const focused = document.activeElement;
+  const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
   els.themePresetChips.innerHTML = '';
-  for (const preset of themePresetsApi.THEME_PRESETS) {
+  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'theme-preset-chip';
-    chip.classList.toggle('active', !state.settings?.pluginAuthorSkin && preset.id === activeId);
+    chip.classList.toggle('active', preset.id === activeId);
+    chip.setAttribute('aria-pressed', String(preset.id === activeId));
     chip.dataset.presetId = preset.id;
     const dot = document.createElement('span');
-    dot.className = 'theme-preset-dot';
-    dot.style.background = preset.colors.accent;
+    dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
+    if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
-    label.textContent = t(`settings.appearance.preset.${preset.id}`);
+    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
     chip.addEventListener('click', () => queueAppearanceColorChange(() => selectThemePreset(preset.id)));
     els.themePresetChips.appendChild(chip);
+    if (preset.id === focusedId) chip.focus();
   }
   // Skins from active plugins sit beside the built-in presets; applying one
   // writes ordinary theme colours, so it survives the plugin being removed.
@@ -10225,7 +10285,10 @@ function renderThemePresetChips() {
       chip.type = 'button';
       chip.className = 'theme-preset-chip theme-preset-chip-plugin';
       chip.dataset.pluginSkin = JSON.stringify(skin);
-      chip.classList.toggle('active', state.settings?.pluginAuthorSkin?.ref === skin.ref);
+      // A skin without interface colours leaves Follow system on; both stay selected.
+      const active = state.settings?.pluginAuthorSkin?.ref === skin.ref && (!automatic || !Object.keys(skin.colors || {}).length);
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
       chip.setAttribute('aria-description', t('settings.plugins.skinFrom', { name: plugin.name }));
       const dot = document.createElement('span');
       dot.className = 'theme-preset-dot';
@@ -10280,13 +10343,34 @@ function renderAppearanceColorRows(container, keys, { rowClass, nameClass, reset
   }
 }
 
+// Colours a reset restores: the scheme's preset when following the system,
+// otherwise the built-in theme the manual palette started from.
+function themeBaseColors(slot) {
+  const id = slot === 'themeColors' ? themePresetsApi.normalizeThemeBase(state.settings?.themeBase) : slot === 'macGlassDarkColors' ? 'dark' : 'light';
+  return themePresetsApi.THEME_PRESETS.find(preset => preset.id === id).colors;
+}
+
+// Stored manual palettes keep only the keys that differ from Classic, so the
+// palette tracks default changes for untouched colours.
+function storedThemeColors(colors) {
+  const next = {};
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
+    if (colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = colors[key];
+  }
+  return next;
+}
+
 function renderThemeColorGrid() {
-  const overrides = currentThemeOverrides();
+  const slot = activeThemeKey;
+  const saved = themePresetsApi.mergeThemeColors(themePresetsApi.themePalette(state.settings, slot));
+  const base = themeBaseColors(slot);
   renderAppearanceColorRows(els.themeColorGrid, ['bg', 'text', 'muted', 'accent', 'chart'], {
     rowClass: 'color-picker-row', nameClass: 'color-picker-name', resetLabel: 'settings.appearance.resetColor',
-    nameFor: key => t(`settings.appearance.color.${key}`), colorFor: resolvedThemeColor,
-    hasOverride: key => Object.hasOwn(overrides, key),
-    preview: previewThemeColor, save: saveThemeColor, reset: resetThemeColor
+    nameFor: key => t(`settings.appearance.color.${key}`), colorFor: key => saved[key],
+    hasOverride: key => saved[key] !== base[key],
+    preview: (key, value) => previewThemeColor(slot, key, value),
+    save: (key, value) => saveThemeColor(slot, key, value),
+    reset: key => resetThemeColor(slot, key)
   });
 }
 
@@ -10306,52 +10390,56 @@ function queueAppearanceColorChange(write) {
   return appearanceColorPicker.enqueue(write);
 }
 
-function currentThemeOverrides() {
-  return themePresetsApi.normalizeOverrides(state.settings?.themeColors, themePresetsApi.INTERFACE_COLOR_KEYS);
+function currentThemeOverrides(slot) {
+  return themePresetsApi.normalizeOverrides(state.settings?.[slot], themePresetsApi.INTERFACE_COLOR_KEYS);
 }
 
 function currentVendorOverrides() {
   return themePresetsApi.normalizeOverrides(state.settings?.vendorColors, Object.keys(BRAND_VENDOR_COLORS));
 }
 
-function previewThemeColor(key, value) {
+function previewThemeColor(slot, key, value) {
   if (!themePresetsApi.isValidHex(value)) return;
-  const next = { ...currentThemeOverrides(), [key]: themePresetsApi.normalizeHex(value) };
-  appearancePreview = { ...appearancePreview, themeColors: next };
-  applyThemeColors(next);
+  const next = { ...currentThemeOverrides(slot), [key]: themePresetsApi.normalizeHex(value) };
+  appearancePreview = { ...appearancePreview, [slot]: next };
+  applyThemeColors(themePresetsApi.themePalette({ ...state.settings, [slot]: next }, slot));
   window.tokenMonitor.previewAppearance?.(appearancePreview).catch?.(() => {});
 }
 
-async function saveThemeColor(key, value) {
+async function saveThemeColor(slot, key, value) {
   if (!themePresetsApi.isValidHex(value)) return;
-  const next = { ...currentThemeOverrides(), [key]: themePresetsApi.normalizeHex(value) };
-  await commitThemeColors(next);
+  const next = { ...currentThemeOverrides(slot), [key]: themePresetsApi.normalizeHex(value) };
+  await commitThemeColors(next, false, slot);
 }
 
-async function resetThemeColor(key) {
-  const next = { ...currentThemeOverrides() };
-  delete next[key];
-  await commitThemeColors(next);
+async function resetThemeColor(slot, key) {
+  const { [key]: _reset, ...rest } = currentThemeOverrides(slot);
+  const next = slot === 'themeColors'
+    ? storedThemeColors({ ...themePresetsApi.mergeThemeColors(rest), [key]: themeBaseColors(slot)[key] })
+    : rest;
+  await commitThemeColors(next, false, slot);
 }
 
 async function selectThemePreset(presetId) {
+  if (presetId === 'system') {
+    await saveSettings({ macGlassFollowSystem: true });
+    return;
+  }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
-  // Store only the keys that differ from the built-in default, so the palette
-  // tracks default changes for untouched colours.
-  const next = {};
-  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
-    if (preset.colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = preset.colors[key];
-  }
-  await commitThemeColors(next, true);
+  await saveSettings({ macGlassFollowSystem: false, themeBase: preset.id, themeColors: storedThemeColors(preset.colors), pluginSkinRef: null });
 }
 
-async function commitThemeColors(overrides, resetPluginStyle = false) {
-  state.settings.themeColors = overrides;
-  applyThemeColors(overrides);
+async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
+  state.settings[slot] = overrides;
+  // A manual palette equal to a built-in theme becomes that theme, so the
+  // highlighted chip and the reset target never disagree.
+  const presetId = slot === 'themeColors' ? matchingThemePresetId(overrides) : null;
+  if (presetId) state.settings.themeBase = presetId;
+  applyThemeColors(themePresetsApi.themePalette(state.settings, activeThemeKey));
   buildAppearanceColorControls();
   renderSettingsSummaries();
-  await saveSettings({ themeColors: overrides, ...(resetPluginStyle ? { pluginSkinRef: null } : {}) });
+  await saveSettings({ [slot]: overrides, ...(presetId ? { themeBase: presetId } : {}), ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
 }
 
 function showThemeCodeStatus(key, type = '') {
@@ -10388,7 +10476,8 @@ async function applyThemeCodeFromInput() {
     return;
   }
   els.themeCodeInput.value = parsed.code;
-  await queueAppearanceColorChange(() => commitThemeColors(parsed.colors));
+  const slot = activeThemeKey;
+  await queueAppearanceColorChange(() => commitThemeColors(parsed.colors, false, slot));
   if (themeCodeFeedbackIsCurrent(generation, parsed.code)) {
     showThemeCodeStatus('settings.appearance.themeCodeApplied', 'success');
   }
@@ -10413,7 +10502,7 @@ async function pasteAndApplyThemeCode() {
 
 async function copyCurrentThemeCode() {
   const generation = invalidateThemeCodeFeedback();
-  const code = themePresetsApi.encodeThemeCode(state.settings?.themeColors);
+  const code = themePresetsApi.encodeThemeCode(themePresetsApi.themePalette(state.settings, activeThemeKey));
   els.themeCodeInput.value = code;
   const copied = await copyToClipboard(code);
   if (!themeCodeFeedbackIsCurrent(generation, code)) return;
@@ -12138,10 +12227,6 @@ function syncSettingsForm() {
     // while hidden so the first tray/reopen frame cannot paint old fonts/title.
     applyAppearanceSettings(Object.assign({}, state.settings, ...pendingSettingsPatches, appearancePreview));
     applyVendorColorOverrides(state.settings.vendorColors);
-    appliedThemeOverrides = themePresetsApi.normalizeOverrides(
-      state.settings.themeColors,
-      themePresetsApi.INTERFACE_COLOR_KEYS
-    );
     settingsDomSyncPending = true;
     return;
   }
@@ -12186,6 +12271,17 @@ function syncSettingsForm() {
       : state.settings.collectionMode === 'interval'
         ? String(allowed.includes(value) ? value : 300000)
         : 'live';
+  }
+  if (els.trendCollectionInput) {
+    const enabled = state.settings.historyEnabled !== false;
+    els.trendCollectionInput.checked = enabled;
+    els.trendIntervalRow.classList.toggle('hidden', !enabled);
+    const value = String(state.settings.historyIntervalMs);
+    els.trendIntervalSelect.value = value;
+    if (!els.trendIntervalSelect.value) els.trendIntervalSelect.value = '900000';
+    for (const option of els.trendIntervalSelect.options) {
+      option.textContent = t('settings.collection.trendIntervalMinutes', { n: Number(option.value) / 60000 });
+    }
   }
   if (els.wslScanInput) els.wslScanInput.checked = state.settings.wslScanEnabled === true;
   if (els.sessionUsageArchiveInput) els.sessionUsageArchiveInput.checked = state.settings.sessionUsageArchiveEnabled !== false;
@@ -12267,11 +12363,11 @@ function syncSettingsForm() {
       ? 'settings.startup.launchAtSignIn'
       : 'settings.startup.available');
   }
-  els.glassInput.value = String(state.settings.glassOpacity ?? 68);
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
   for (const [key, mode] of nativeGlassTintSettings) {
     if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
   }
-  els.blurInput.value = String(state.settings.glassBlur ?? 32);
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
   if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
   els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
   syncSliderRows();
@@ -12593,12 +12689,10 @@ const MAIN_VIEW_SETTINGS = {
   model: renderModelViewSettingsList,
   project: renderProjectSettingsList,
   session: renderSessionSettingsList,
-  trends: renderTrendSettingsList,
   status: renderServiceProviderList
 };
 
 function onMainViewVisibilityToggle(id) {
-  if (id === 'trends') return onTrendVisibilityToggle();
   if (id === 'project') return onProjectVisibilityToggle();
   return onViewVisibilityToggle(id);
 }
@@ -12636,7 +12730,7 @@ function createMainViewRow(view, { selected, disabled, orderable, count }) {
   if (orderable) {
     row.append(createPreferenceOrderHandle({ kind: 'view', id, label, count }));
     row.addEventListener('pointerdown', (event) => viewPreferenceRowDrag.startRowDrag(event, id));
-  } else if (id !== 'limits' || !disabled) {
+  } else if (!disabled || id === 'project') {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'main-view-add';
@@ -12676,7 +12770,7 @@ function renderViewPreferences() {
   const selected = views.find(({ id }) => id === state.mainSettingsView);
   const selectedOff = !shownIds.has(selected.id);
   renderMainViewInspector(selected, { off: selectedOff, lastVisible: !selectedOff && shown.length === 1,
-    unavailable: selected.id === 'limits' && disabled.has(selected.id) });
+    unavailable: disabled.has(selected.id) && (selected.id === 'limits' || selected.id === 'trends') });
   if (focusedView && document.activeElement === document.body) {
     els.viewDisplayList.querySelector(`[data-view="${focusedView}"] .preference-order-handle`)?.focus({ preventScroll: true });
   }
@@ -12707,7 +12801,7 @@ function renderMainViewInspector(view, { off, lastVisible, unavailable }) {
   heading.append(title);
   // The switch sits in the header: it acts on the whole view, and the
   // subtitle carries its state or, when it is locked, the reason.
-  const status = unavailable ? t('settings.views.limitsUnavailable')
+  const status = unavailable ? t(view.id === 'trends' ? 'home.historyDisabled' : 'settings.views.limitsUnavailable')
     : lastVisible ? t('settings.views.lastVisible')
       : off ? t('settings.views.hiddenGroup') : '';
   const visibilityInput = document.createElement('input');
@@ -12728,6 +12822,14 @@ function renderMainViewInspector(view, { off, lastVisible, unavailable }) {
   header.append(badge, heading, visibilityInput);
   inspector.setAttribute('aria-labelledby', title.id);
   inspector.replaceChildren(header);
+  if (view.id === 'trends' && unavailable) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'main-view-link';
+    link.textContent = t('settings.collection.usageCollection');
+    link.addEventListener('click', openTrendCollectionSettings);
+    inspector.append(link);
+  }
   const settings = MAIN_VIEW_SETTINGS[view.id];
   if (settings) inspector.append(settings());
   if (focusedReset && document.activeElement === document.body) {
@@ -13235,54 +13337,6 @@ function renderModelViewSettingsList() {
   return wrap;
 }
 
-function renderTrendSettingsList() {
-  const wrap = document.createElement('div');
-  wrap.id = 'trendSettingsList';
-  wrap.className = 'settings-nested-list trend-settings-list';
-  const label = document.createElement('label');
-  label.className = 'checkbox-label trend-settings-row';
-  const input = document.createElement('input');
-  input.type = 'checkbox';
-  input.checked = state.settings?.historyEnabled !== false;
-  const text = document.createElement('span');
-  text.textContent = t('settings.views.enableTrend');
-  label.append(input, text);
-  wrap.append(label);
-
-  const HISTORY_INTERVAL_OPTIONS = [300000, 600000, 900000, 1800000, 3600000];
-  const intervalRow = document.createElement('div');
-  intervalRow.className = 'status-provider-interval';
-  intervalRow.classList.toggle('hidden', !input.checked);
-  const intervalLabel = document.createElement('span');
-  intervalLabel.className = 'settings-item-text';
-  intervalLabel.textContent = t('settings.views.trendInterval');
-  const select = document.createElement('select');
-  select.id = 'trendIntervalSelect';
-  const currentMs = HISTORY_INTERVAL_OPTIONS.includes(Number(state.settings?.historyIntervalMs)) ? Number(state.settings.historyIntervalMs) : 900000;
-  for (const ms of HISTORY_INTERVAL_OPTIONS) {
-    const option = document.createElement('option');
-    option.value = String(ms);
-    option.textContent = t('settings.views.trendIntervalMinutes', { n: ms / 60000 });
-    if (ms === currentMs) option.selected = true;
-    select.appendChild(option);
-  }
-  select.addEventListener('change', () => void saveSettings({ historyIntervalMs: Number(select.value) }));
-  select.setAttribute('aria-label', intervalLabel.textContent);
-  intervalRow.append(intervalLabel, select);
-  addRenderedSettingReset(intervalRow, intervalLabel, intervalLabel, 'historyIntervalMs');
-  wrap.append(intervalRow);
-
-  input.addEventListener('change', async () => {
-    const enabling = input.checked;
-    intervalRow.classList.toggle('hidden', !enabling);
-    await setTrendEnabled(enabling);
-    state.trendsActivating = enabling;
-    renderHomeIfVisible();
-  });
-
-  return wrap;
-}
-
 function renderProjectSettingsList() {
   const wrap = document.createElement('div');
   wrap.id = 'projectSettingsList';
@@ -13301,17 +13355,6 @@ function renderProjectSettingsList() {
     await refreshStats({ force: true });
   });
   return wrap;
-}
-
-async function setTrendEnabled(enabled) {
-  if (!enabled) {
-    await saveSettings({ historyEnabled: enabled });
-    return;
-  }
-  const hidden = hiddenViewSet();
-  hidden.delete('trends');
-  const nextHiddenViews = Array.from(hidden).join(',');
-  await saveSettings({ historyEnabled: enabled, hiddenViews: nextHiddenViews });
 }
 
 async function setProjectsEnabled(enabled) {
@@ -15698,15 +15741,6 @@ async function onViewVisibilityToggle(viewId) {
   await saveSettings({ hiddenViews: Array.from(hidden).join(',') });
 }
 
-async function onTrendVisibilityToggle() {
-  if (state.settings?.historyEnabled === false) {
-    await setTrendEnabled(true);
-    await refreshStats({ force: true });
-    return;
-  }
-  await onViewVisibilityToggle('trends');
-}
-
 async function onProjectVisibilityToggle() {
   if (state.settings?.projectsEnabled === false) {
     await setProjectsEnabled(true);
@@ -16995,6 +17029,37 @@ els.collectionCadenceInput?.addEventListener('change', async () => {
         : Number(value)
   });
 });
+els.trendCollectionInput?.addEventListener('change', async () => {
+  const enabled = els.trendCollectionInput.checked;
+  await saveSettings({ historyEnabled: enabled });
+  state.trendsActivating = enabled;
+  renderHomeIfVisible();
+});
+els.trendIntervalSelect?.addEventListener('change', () => {
+  void saveSettings({ historyIntervalMs: Number(els.trendIntervalSelect.value) });
+});
+document.getElementById('fullUsageScanButton')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const status = document.getElementById('fullUsageScanStatus');
+  const translate = (element, key) => {
+    element.dataset.i18n = key;
+    element.textContent = t(key);
+  };
+  button.disabled = true;
+  translate(button, 'settings.fullScan.running');
+  delete status.dataset.i18n;
+  status.textContent = '';
+  try {
+    const result = await window.tokenMonitor.scanFullUsage();
+    translate(status, `settings.fullScan.${result}`);
+  } catch (error) {
+    console.log(`[refresh] full scan failed: ${error.message}`);
+    translate(status, 'settings.fullScan.failed');
+  } finally {
+    button.disabled = false;
+    translate(button, 'settings.fullScan.start');
+  }
+});
 els.sessionUsageArchiveInput?.addEventListener('change', async () => {
   await saveSettings({ sessionUsageArchiveEnabled: els.sessionUsageArchiveInput.checked });
 });
@@ -17106,7 +17171,10 @@ els.zoomInput.addEventListener('input', applyAppearanceFromControls);
 els.chooseBackgroundImageButton?.addEventListener('click', () => { void changeBackgroundImage(); });
 els.clearBackgroundImageButton?.addEventListener('click', () => { void changeBackgroundImage(true); });
 void loadBackgroundImage();
-els.resetThemeColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitThemeColors({}, true)));
+els.resetThemeColorsButton?.addEventListener('click', () => {
+  const slot = activeThemeKey;
+  return queueAppearanceColorChange(() => commitThemeColors(slot === 'themeColors' ? storedThemeColors(themeBaseColors(slot)) : {}, true, slot));
+});
 els.resetVendorColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitVendorColors({})));
 els.textSizeInput?.addEventListener('change', async () => {
   await saveSettings({ textSize: fontSettingsApi.normalizeTextSize(els.textSizeInput.value) });
@@ -17187,14 +17255,14 @@ els.sessionSearchInput?.addEventListener('compositionstart', () => {
 });
 els.sessionSearchInput?.addEventListener('compositionend', () => {
   sessionSearchComposing = false;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (sessionSearchComposing || event.isComposing) return;
+  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
   updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchInput?.addEventListener('search', () => {
-  updateSessionSearchQuery(els.sessionSearchInput.value);
+  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
 });
 els.sessionSearchClear?.addEventListener('click', () => {
   updateSessionSearchQuery('');
@@ -17645,16 +17713,12 @@ els.openWebsiteButton?.addEventListener('click', () => window.tokenMonitor.openE
 els.reportIssueButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_ISSUES_URL));
 els.refreshButton.addEventListener('click', () => {
   if (state.breakdown === 'status') refreshStatusViewManually().catch(() => {});
-  // Only this button asks for a history rescan and a self-sync: `{ force: true }` is
-  // used all over the settings/account flows, and folding those into it would re-run
-  // the expensive `tokscale graph`, plus the Cursor and Antigravity sync subprocesses,
-  // on every one of them.
   else {
     if (state.breakdown === 'session' && !state.openSession) {
       reasonixSessionList = null;
       loadReasonixSessionList();
     }
-    refreshStats({ force: true, forceHistory: true, forceSelfSync: true, feedback: true });
+    refreshStats({ force: true, feedback: true });
   }
 });
 els.minButton.addEventListener('click', (event) => {

@@ -68,7 +68,6 @@
   --line-strong-alpha: 0.238;
   --control-alpha: 0.049;
   --glass: rgba(var(--glass-rgb), var(--glass-alpha));
-  --glass-filter: blur(32px) saturate(115%);
   --floating-bubble-radius: 17px;
   --glass-strong: rgba(31, 35, 41, 0.56);
   --glass-soft: rgba(var(--overlay-rgb), 0.05);
@@ -161,8 +160,9 @@ input, textarea, [contenteditable="true"] {
   clip-path: inset(0 round 14px);
   background: var(--glass);
   box-shadow: 0 22px 55px var(--shadow);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
+  /* No backdrop-filter: the window is transparent, so a blur here samples only
+     empty pixels and draws nothing, while Chromium still re-filters the whole
+     window on every animation frame. On Windows that cost dominated GPU use. */
 }
 /* The image is its own layer over the glass, never a replacement for it: the
    shell keeps its glass (or the native material below it) and the image's
@@ -200,23 +200,19 @@ html.native-reduced-transparency .shell.has-custom-background::before {
 .background-image-actions button:hover { border-color: var(--line-strong); }
 .background-image-actions button:disabled { opacity: 0.5; cursor: default; }
 /* Native macOS material supplies the window backdrop. Keep the app's own
-   outer shell clear so it does not stack a second tint, blur, or shadow over it. */
+   outer shell clear so it does not stack a second tint or shadow over it. */
 html.native-liquid-glass .shell,
 body.native-liquid-glass .shell,
 html.native-liquid-glass .floating-bubble-tab,
 body.native-liquid-glass .floating-bubble-tab {
   background: transparent;
   box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-material-opaque .shell,
 body.native-material-opaque .shell,
 html.native-material-opaque .floating-bubble-tab,
 body.native-material-opaque .floating-bubble-tab {
   background: rgb(var(--glass-rgb));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-reduced-transparency .shell,
 body.native-reduced-transparency .shell,
@@ -224,8 +220,6 @@ html.native-reduced-transparency .floating-bubble-tab,
 body.native-reduced-transparency .floating-bubble-tab {
   background: rgb(var(--glass-rgb));
   box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-reduced-transparency body * {
   -webkit-backdrop-filter: none !important;
@@ -251,8 +245,8 @@ html.is-windows .shell {
   border-radius: var(--windows-widget-radius);
   /* No clip-path on Windows: Chromium renders clip-path with a hard, non-AA
      edge on a transparent window, which made the bottom corners look truncated.
-     border-radius + overflow:hidden round the corners (and clip the backdrop
-     blur) with proper anti-aliasing instead. */
+     border-radius + overflow:hidden round the corners with proper
+     anti-aliasing instead. */
   clip-path: none;
 }
 
@@ -283,12 +277,6 @@ html.is-mac-legacy .shell {
   color: var(--number);
   cursor: grab;
   outline: none;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-}
-.system-glass-disabled .floating-bubble-tab {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 .floating-bubble-tab span {
   display: block;
@@ -763,7 +751,21 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 }
 .settings-panel .checkbox-label.is-disabled .settings-item-title { color: var(--muted); }
 .settings-group { display: grid; min-width: 0; gap: 8px; }
-.session-archive-settings .session-archive-toggle { color: var(--text); }
+/* Collection cards use spacing to group controls within each card. */
+.settings-panel :is(.usage-collection-settings, .settings-wsl-block) .checkbox-label label.settings-item-title { color: var(--text); }
+.settings-panel .usage-collection-settings .settings-item + .settings-item { border-top: 0; }
+.settings-panel .usage-collection-settings .settings-item {
+  min-height: 34px;
+  padding-block: 3px;
+}
+.usage-collection-settings > .collection-settings-block { margin-top: 0; }
+.settings-panel .usage-collection-settings > .full-usage-scan-setting { margin-top: 8px; }
+.settings-panel .usage-collection-settings :is(select, .select-control-trigger, #fullUsageScanButton) {
+  min-height: 27px;
+  padding-block: 0;
+  font-size: inherit;
+  line-height: 1.25;
+}
 .session-archive-footer {
   display: flex;
   align-items: center;
@@ -772,6 +774,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   min-width: 0;
 }
 .session-archive-footer .settings-note { min-width: 0; }
+.session-archive-settings > .session-archive-footer { margin-top: 0; }
 .session-archive-clear {
   flex: 0 0 auto;
   width: auto;
@@ -792,8 +795,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 }
 .session-archive-clear:focus-visible { outline: 1px solid rgba(244, 119, 136, 0.46); outline-offset: 1px; }
 .session-archive-clear:disabled { opacity: 0.38; cursor: default; }
-.settings-wsl-block { display: grid; gap: 6px; min-width: 0; }
-.wsl-panel { display: grid; gap: 4px; margin-top: 4px; }
+.wsl-panel { display: grid; gap: 4px; }
 .export-auto-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .export-auto-head .export-auto-toggle { flex: 1 1 auto; min-width: 0; }
 .export-status-pill { flex: 0 0 auto; }
@@ -2172,10 +2174,16 @@ span.settings-note.settings-item-desc {
 .hub-address-iface { color: var(--muted); font-size: 0.59375rem; flex: 0 0 auto; }
 .hub-address-row .icon-button { width: 26px; height: 26px; flex: 0 0 auto; font-size: 12px; }
 .settings-note.hub-warning { color: var(--orange); }
+.sync-automatic { display: grid; gap: 6px; }
+.sync-automatic h3 { margin: 0; }
+.sync-automatic ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.sync-automatic li { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 6px; align-items: baseline; color: var(--muted); font-size: 0.6875rem; }
+.sync-automatic li::before { content: ''; width: 4px; height: 7px; margin-left: 3px; border: solid var(--accent); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .sync-content-body { display: grid; min-width: 0; gap: 10px; }
-.sync-content-options { min-width: 0; }
+.sync-content-options { min-width: 0; border-top: 1px solid var(--row-divider); }
 .settings-panel .sync-content-options .sync-content-option { flex-wrap: nowrap; align-items: center; min-height: 44px; padding: 8px 0; box-sizing: border-box; }
-.sync-content-options > .sync-content-option ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
+.sync-content-options > .sync-content-option { border-top: 0; }
+.sync-content-options > .sync-content-option:not([hidden]) ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
 .sync-content-option .settings-item-text { flex: 1 1 0; gap: 3px; }
 .sync-content-option:has(> input:disabled) .settings-item-title { color: var(--muted); }
 .sync-content-notice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(var(--overlay-rgb), 0.04); }
@@ -2185,8 +2193,6 @@ span.settings-note.settings-item-desc {
 .settings-panel button.sync-content-retry:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
 .settings-panel button.sync-content-retry:disabled { opacity: 0.5; cursor: default; }
 .sync-content-cleanup { display: grid; gap: 6px; }
-.settings-panel .sync-content-body .checkbox-label > input[type="checkbox"] { appearance: auto; width: 14px; height: 14px; flex: 0 0 14px; margin: 0; border: initial; background: initial; accent-color: var(--accent); }
-.settings-panel .sync-content-body .checkbox-label > input[type="checkbox"]::before { content: none; }
 .sync-content-dialog,
 .settings-help-popover { width: min(340px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; overflow-y: auto; padding: 16px; color: var(--text); font-size: 0.6875rem; line-height: 1.5; -webkit-app-region: no-drag; }
 .settings-help-heading { display: flex; align-items: center; gap: 3px; }
@@ -3834,12 +3840,12 @@ p.settings-list-group-label { padding: 2px 0 0; }
   margin: 0;
   line-height: 1.45;
 }
-.theme-preset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.theme-preset-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .theme-preset-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
+  padding: 4px 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: rgba(var(--overlay-rgb), var(--control-alpha));
@@ -3849,6 +3855,8 @@ p.settings-list-group-label { padding: 2px 0 0; }
 }
 .theme-preset-chip:hover { border-color: var(--line-strong); color: var(--text); }
 .theme-preset-chip.active { border-color: rgba(var(--accent-rgb), 0.58); color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
+.theme-preset-chip:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.theme-preset-system-icon { width: 14px; height: 14px; flex: 0 0 auto; background: url("./icons/settings/contrast.svg") center / contain no-repeat; }
 .theme-preset-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
 .notch-page-settings { display: grid; gap: 8px; min-width: 0; padding: 8px 0 4px; }
 .notch-page-settings > .settings-note { margin: 0; }
@@ -4228,6 +4236,17 @@ html.is-windows .settings-panel select option {
   background: currentColor;
   -webkit-mask: url("icons/actions/spinner.svg") center / contain no-repeat;
   mask: url("icons/actions/spinner.svg") center / contain no-repeat;
+}
+/* Rotate the host so Chromium can composite the static SVG mask. Eight steps
+   carry the opacity trail around the eight spokes. */
+.refresh-button.is-refreshing .refresh-button-spinner::before,
+.limit-refresh-button.is-refreshing .limit-refresh-icon,
+.slot-status.slot-checking::before,
+.slot-inline-action.is-pending::before {
+  animation: action-spinner-spin 900ms steps(8) infinite;
+}
+@keyframes action-spinner-spin {
+  to { transform: rotate(360deg); }
 }
 .refresh-button:active:not(:disabled) .refresh-button-icon { transform: scale(0.9); }
 .refresh-button:disabled { cursor: default; }
@@ -4883,12 +4902,26 @@ html.is-windows .settings-panel select option {
     transition: none;
   }
 }
-.home-session-row {
-  grid-template-columns: 10px 10px minmax(0, 1fr) minmax(42px, auto);
+/* Columns: mark, state, title, source device, age, amount. The rendered rows
+   are subgrids of the module body, so devices, ages and amounts line up down
+   the list instead of each row sizing its own columns; ghost rows sit in a
+   wrapper and keep the same tracks on their own. */
+.home-session-row,
+.home-module-session .home-module-body:has(> .home-session-row) {
+  grid-template-columns: 10px 10px minmax(0, 1fr) fit-content(26%) auto minmax(42px, auto);
   column-gap: 7px;
+}
+.home-session-row {
   row-gap: 2px;
   align-items: start;
 }
+.home-module-session .home-module-body > .home-session-row {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+/* A live row's title runs on to the amount; its details take the next line. */
+.home-session-row .home-list-name { grid-column: 3 / 6; }
+.home-session-row .home-list-value { grid-column: 6; }
 .home-session-row .home-list-mark { margin-top: 1px; }
 /* Sessions list live work first. The recent group opens with its heading
    (drawn here so rows stay the module's only children) under the same
@@ -4910,16 +4943,17 @@ html.is-windows .settings-panel select option {
 /* Finished and idle sessions: one quiet line of title, age and amount. The
    amount stays last so it lines up with the live rows above. */
 .home-session-row.is-compact {
-  grid-template-columns: 10px 10px minmax(0, 1fr) auto minmax(42px, auto);
   align-items: center;
 }
-.home-session-row.is-compact.has-source-device {
-  grid-template-columns: 10px 10px minmax(0, 1fr) fit-content(26%) auto minmax(42px, auto);
-}
+/* A local session has no device, so its title takes the device column too. */
+.home-session-row.is-compact .home-list-name { grid-column: 3 / 5; }
+.home-session-row.is-compact.has-source-device .home-list-name { grid-column: 3; }
 .home-session-row.is-compact .session-source-device {
+  grid-column: 4;
   max-width: 100%;
   font-size: 0.625rem;
 }
+.home-session-row.is-compact .home-session-ago { grid-column: 5; }
 .home-session-row.is-compact .home-list-mark { margin-top: 0; }
 .home-session-row.is-compact .home-list-name { color: var(--readable-muted); }
 .home-session-row.is-compact .home-list-value { color: var(--readable-muted); }
@@ -4939,10 +4973,9 @@ html.is-windows .settings-panel select option {
   border-radius: 50%;
 }
 /* Running and ended are one ring (see sessionStateMarkup). While running, the
-   open ring turns at a constant 1.4s per turn, the pace of the app's other
-   spinners and the Edge Dock rail; only transform animates, which keeps it on
-   the compositor. Ending a turn closes the ring and then draws the tick, so the
-   check is the spinner coming to rest rather than a second picture. */
+   open ring turns once every 1.4s. Updating its angle 30 times a second keeps
+   the movement visible without changing the transform on every display refresh.
+   Ending a turn closes the ring and then draws the tick. */
 .home-session-spin {
   color: var(--text);
   opacity: 0;
@@ -4960,7 +4993,7 @@ html.is-windows .settings-panel select option {
 .home-session-spin-arc {
   stroke-dasharray: 80 20;
   transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
-  animation: session-ring-turn 1.4s linear infinite paused;
+  animation: session-ring-turn 1.4s steps(42) infinite paused;
 }
 .home-session-state[data-state="running"] .home-session-spin-arc { animation-play-state: running; }
 .home-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
@@ -6265,7 +6298,7 @@ html.is-windows .settings-panel select option {
    draws nothing.
 
    Painted with --success, never --accent: "this is alive" is a semantic state,
-   and --accent is the user's own colour (the obsidian preset sets it to a near
+   and --accent is the user's own colour (the Dark preset sets it to a near
    white, which would leave the dot indistinguishable from the mark it sits on).
    --success is the variable this codebase keeps independent of the custom
    accent for exactly this reason, and it darkens on light themes. */
@@ -8188,8 +8221,8 @@ html.native-material-opaque .content-blur-surface { --popup-surface-alpha: 1; }
 /* On Liquid Glass the controls sit straight on the AppKit surface, so they read
    as lensed edges of that one sheet rather than slabs stacked on it: capsule
    shapes and a specular top edge. The highlight stays white on light themes
-   too — it is reflected light, not an overlay tint. Chromium's backdrop blur has
-   nothing but transparent pixels to sample here, so it is dropped. Fills and
+   too — it is reflected light, not an overlay tint. The controls' backdrop blur
+   has nothing but transparent pixels to sample here, so it is dropped. Fills and
    borders are left to the base rules so their hover/active states still win,
    and the refresh button's state glows keep their own shadow (each already
    carries a top edge of its own). */

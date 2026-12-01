@@ -133,6 +133,7 @@ html.edge-dock-liquid-glass .edge-dock-shape-line { stroke: transparent; }
   height: 16px;
   -webkit-mask-image: url("../icons/actions/spinner.svg");
   mask-image: url("../icons/actions/spinner.svg");
+  animation: action-spinner-spin 900ms steps(8) infinite;
 }
 .edge-dock-refresh[data-state="success"] { color: var(--success); }
 .edge-dock-refresh[data-state="error"] { color: var(--red); }

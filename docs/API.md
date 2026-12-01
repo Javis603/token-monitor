@@ -533,16 +533,18 @@ An accepted write also broadcasts stats to connected stream clients with `reason
 Authenticated capability discovery (never use public health to authorize sending text):
 
 ```json
-{"ok":true,"version":1,"sessionTitles":{"enabled":false},"sharedSettings":true}
+{"ok":true,"version":1,"sessionTitles":{"enabled":false,"scopedCleanup":true},"sharedSettings":true}
 ```
 
 `sessionTitles.enabled` is the server permission, independent of the sending device's local consent. Node `createHub({syncSessionTitles: false})` and Worker `TOKEN_MONITOR_SYNC_SESSION_TITLES` default off. Node Hub and headless agent each accept `TOKEN_MONITOR_SYNC_SESSION_TITLES=1`, `--sync-session-titles` or `--syncSessionTitles`; explicit `=false`/`=0` overrides the environment. Set the flag separately on the server and agent. A missing/unsupported capability endpoint means no titles may be transmitted. The agent caches negotiation per destination/credentials/device/consent. Enabled consent is revalidated at most once a minute. A successfully acknowledged disabled policy is remembered until the destination or consent changes or the cache is invalidated, avoiding repeated revocation writes. Failed negotiation sends usage without text and is retried on a later upload.
 
 ## `PUT /api/sync/titles/:deviceId`
 
-Authenticated body `{"enabled":true}` returns `{"ok":true,"enabled":true,"generation":1}`. A server whose title permission is off returns `403` for enabling. The body requires an actual boolean; malformed/extra fields return `400` without changing policy.
+Authenticated body `{"enabled":true}` returns `{"ok":true,"enabled":true,"generation":1}`. A server whose title permission is off returns `403` for enabling. The body requires an actual boolean; malformed or unknown fields return `400` without changing policy.
 
-The device policy is separate from its record. Enabling a disabled device advances its integer generation; enabling an already enabled device returns the same generation. Every disabling request advances the generation, immediately scrubs all stored titles for that device (including offline devices), persists, and broadcasts stats. Deleting a device keeps a disabled policy tombstone with a newer generation. Turning off the server permission strips persisted titles and revokes enabled policies at startup/read time, so restarting or later re-enabling cannot revive a previously issued token.
+The device policy is separate from its record. Enabling a disabled device advances its integer generation; enabling an already enabled device returns the same generation. An unscoped disabling request advances the generation, immediately scrubs all stored titles for that device (including offline devices), persists, and broadcasts stats. Deleting a device keeps a disabled policy tombstone with a newer generation. Turning off the server permission strips persisted titles and revokes enabled policies at startup/read time, so restarting or later re-enabling cannot revive a previously issued token.
+
+When `sessionTitles.scopedCleanup` is true, a desktop may claim a fresh policy with `{"enabled":true,"owner":"<UUID v4>","claim":true}`. A different owner advances the generation and removes titles shared under the superseded admission, even if the policy is already enabled. An enabled request carrying an owner without `claim` renews only that owner and returns `403` with `error: "title_owner_changed"` if the owner is missing or has been replaced. The desktop then turns off title sharing until the user confirms a new admission. A disabling request with an owner scrubs titles only if that owner still matches. A stale scoped cleanup returns the current enabled flag and generation without changing either or deleting any titles. The legacy boolean-only requests remain supported.
 
 Revocation removes titles from the active server store and invalidates connected stats caches. It cannot remove copies already exported, downloaded or retained in server backups.
 

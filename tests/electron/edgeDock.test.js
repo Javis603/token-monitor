@@ -3766,6 +3766,11 @@ test('an open spend tooltip moves to a popup when the card shrinks without chang
   payload.shape.contentBounds.height = 110;
   spend.sync({ contains: node => node === anchor });
   assert.deepEqual(shown.map(value => value.entries), [entries]);
+  payload.appearance = { themeColors: { bg: '#f6f7f9' } };
+  spend.sync({ contains: node => node === anchor });
+  spend.sync({ contains: node => node === anchor });
+  assert.equal(shown.length, 2);
+  assert.deepEqual(shown[1], { ...shown[0], update: true });
 });
 
 test('a fixed third-party headline keeps sibling accounts in the card and never switches on failure', () => {

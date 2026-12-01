@@ -112,6 +112,22 @@ test('resolves Codex sessions from CODEX_HOME and ignores it for a scoped home',
   } finally { cleanup(home); }
 });
 
+test('a scoped Codex detail lookup ignores configured and inherited extra homes', () => {
+  const home = tmpHome();
+  try {
+    const extra = path.join(home, 'extra-codex');
+    const dir = path.join(extra, 'sessions');
+    const id = 'extra-session';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), '{}\n');
+    assert.equal(resolveSessionFile('codex', id, home, {
+      useEnvRoots: false,
+      customScanPaths: { codex: [extra] },
+      env: { TOKSCALE_EXTRA_DIRS: `codex:${extra}` }
+    }), '');
+  } finally { cleanup(home); }
+});
+
 test('resolves a codebuddy session by walking the projects tree', () => {
   // CodeBuddy stores one transcript per session in a directory named after the
   // working directory it ran in, so the id alone does not say where it lives.

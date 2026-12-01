@@ -2,6 +2,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const { themePaletteKey, themePalette } = require('../renderer/themePresets');
 const { CARD_MOVE_MS, CARD_SPRING, advanceCardFrame } = require('../cardSpring');
 const { createCardMotionDriver } = require('../cardMotion');
 const { cardCanvasBounds, createCardPointerRouting } = require('../cardCanvas');
@@ -80,6 +81,7 @@ function createEdgeDockController(deps) {
     preloadPath,
     getSettings,
     nativeGlass,
+    getSystemColorScheme,
     // Returns `{ dark }` when the surfaces should use shaped Liquid Glass, or
     // null for the classic masked vibrancy.
     liquidGlass = () => null,
@@ -559,11 +561,28 @@ function createEdgeDockController(deps) {
     return { ...layout, tops: toPage(layout.tops), heights: toPage(layout.heights), length: layout.length / scale };
   }
 
+  function updateGlassAppearance() {
+    const wanted = liquidGlass();
+    for (const surface of SURFACES) {
+      try {
+        glasses[surface]?.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: surface !== 'peek' || peekMode === 'refresh' });
+      } catch (error) {
+        logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
+      }
+    }
+  }
+
+  function resolvedThemeColors() {
+    return themePalette(appearance, themePaletteKey(appearance, getSystemColorScheme()));
+  }
+
   function renderPayload(surface) {
     const side = layout()?.side || placement().side;
     const shapedGlass = nativeMaterial[surface] === true && glasses[surface] !== null
       && (surface !== 'peek' || peekMode === 'refresh');
-    const base = { surface, side, platform, osRelease: os.release(), appearance, glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
+    const base = { surface, side, platform, osRelease: os.release(),
+      appearance: { ...appearance, themeColors: resolvedThemeColors() },
+      glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
     if (surface === 'rail') {
       return {
         ...base,
@@ -733,7 +752,7 @@ function createEdgeDockController(deps) {
     const glass = glasses[surface];
     const wanted = liquidGlass();
     try {
-      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, shape: { commands, width, height } });
+      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, shape: { commands, width, height } });
       return true;
     } catch (error) {
       logger(`[edge-dock] ${surface} Liquid Glass shape failed: ${error.message}`);
@@ -1010,14 +1029,14 @@ function createEdgeDockController(deps) {
         nativeMaterial.peek = true;
         try {
           if (!glasses.peek) glasses.peek = createGlass(win);
-          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, visible: true });
+          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: true });
         } catch (error) {
           logger(`[edge-dock] refresh Liquid Glass unavailable: ${error.message}`);
           disposeGlass('peek');
           win.setVibrancy?.('hud');
         }
       } else {
-        try { glasses.peek?.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, visible: false }); }
+        try { glasses.peek?.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: false }); }
         catch { disposeGlass('peek'); }
         win.setVibrancy?.('hud');
         nativeMaterial.peek = true;
@@ -1488,7 +1507,7 @@ function createEdgeDockController(deps) {
       const cell = cells[bubbleCell];
       if (cell?.provider !== 'thirdparty' || payload?.cellId !== cell.id) return;
       const workArea = display()?.workArea;
-      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), appearance.themeColors);
+      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), resolvedThemeColors());
     });
     ipcMain.on('edgeDock:hideSpendTooltip', event => {
       if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
@@ -1660,6 +1679,7 @@ function createEdgeDockController(deps) {
         return;
       }
       start();
+      updateGlassAppearance();
       syncPageZoom();
       refreshFullScreen(Date.now(), true);
       syncAlwaysVisible();
@@ -1721,14 +1741,7 @@ function createEdgeDockController(deps) {
         }
       } else appearance = nextAppearance || {};
       if (!running) return;
-      const wanted = liquidGlass();
-      for (const surface of SURFACES) {
-        try {
-          glasses[surface]?.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, visible: surface !== 'peek' || peekMode === 'refresh' });
-        } catch (error) {
-          logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
-        }
-      }
+      updateGlassAppearance();
       for (const surface of SURFACES) render(surface);
     },
     isRunning: () => running,

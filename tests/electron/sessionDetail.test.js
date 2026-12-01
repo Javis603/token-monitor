@@ -738,6 +738,25 @@ test('Reasonix marks a failed list read and retries on Refresh', async () => {
   assert.equal(renders(), 2);
 });
 
+test('Codex detail IPC takes custom roots from current main-process settings', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf("  ipcMain.handle('session:getDetail'"),
+    main.indexOf("  ipcMain.handle('stream:status'"));
+  const settings = { customScanPaths: { codex: ['/configured'], claude: ['/other-client'] } };
+  let handle;
+  vm.runInNewContext(source, {
+    ipcMain: { handle: (_name, handler) => { handle = handler; } },
+    settings,
+    readSessionDetailForPlatform: args => args,
+    lookupModelPricing: () => null
+  });
+  const request = { client: 'codex', sessionId: 'session', customScanPaths: { codex: ['/renderer-supplied'] } };
+  assert.deepEqual(handle(null, request).customScanPaths.codex, ['/configured']);
+  settings.customScanPaths.codex = ['/newly-configured'];
+  assert.deepEqual(handle(null, request).customScanPaths.codex, ['/newly-configured']);
+  assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
+});
+
 test('Reasonix list IPC does not reuse a worker read started before midnight', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf('  let reasonixSessionRead;'),

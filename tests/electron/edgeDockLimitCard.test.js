@@ -1077,7 +1077,7 @@ test('every preference the shared view reads reaches the dock through the appear
   // further out, so the push has to be the projection itself.
   assert.match(main, /controller\.setAppearance\(edgeDockAppearance\(/);
   const controller = fs.readFileSync(path.join(root, 'src/electron/edgeDock/controller.js'), 'utf8');
-  assert.match(controller, /const base = \{ surface, side, platform, osRelease: os\.release\(\), appearance,/);
+  assert.match(controller, /appearance: \{ \.\.\.appearance, themeColors: resolvedThemeColors\(\) \}/);
 });
 
 test('cash-balance cards share the Spend tooltip and its hide/show identity', () => {
