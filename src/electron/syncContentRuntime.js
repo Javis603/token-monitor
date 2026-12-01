@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { validTitleOwner } = require('../shared/syncContent');
 
 const KINDS = Object.freeze(['modelAliases', 'customPricing']);
 const emptySelection = () => ({ sessionTitles: false, modelAliases: false, customPricing: false });
@@ -36,11 +37,13 @@ function normalizeSyncContentState(value) {
     ...(typeof value?.committedTitleAdmission === 'string'
       && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.committedTitleAdmission)
       ? { committedTitleAdmission: value.committedTitleAdmission } : {}),
+    ...(validTitleOwner(value?.titleOwner) ? { titleOwner: value.titleOwner } : {}),
     pendingTitleCleanup: Array.isArray(value?.pendingTitleCleanup)
       ? value.pendingTitleCleanup.filter((row) => row && typeof row.identity === 'string'
         && typeof row.deviceId === 'string').map((row) => ({
           identity: row.identity, deviceId: row.deviceId,
-          destination: typeof row.destination === 'string' ? row.destination : ''
+          destination: typeof row.destination === 'string' ? row.destination : '',
+          ...(validTitleOwner(row.owner) ? { owner: row.owner } : {})
         })) : []
   };
 }
@@ -123,6 +126,11 @@ function createSyncContentRuntime({
     return pending.some(row => row.identity === captured.identity
       || sameDestination(cleanupContexts.get(row.identity), captured));
   }
+  function titleCleanupBlocksAdmission(current, saved) {
+    return hasPendingTitleCleanup(current, saved.pendingTitleCleanup)
+      || saved.pendingTitleCleanup.some(row => !row.owner || capabilities?.sessionTitles?.scopedCleanup !== true)
+      || cleanupContexts.has(saved.committedTitleAdmission);
+  }
   function status() {
     const current = capture();
     const saved = state();
@@ -134,7 +142,7 @@ function createSyncContentRuntime({
       revisions: Object.fromEntries(KINDS.map((kind) => [kind, documents[kind]?.revision || 0])),
       pendingTitleCleanup: storageBlocked || Boolean(volatileState) || saved.pendingTitleCleanup.length > 0 || cleanupContexts.size > 0,
       currentTitleCleanupPending: storageBlocked || Boolean(volatileState) || cleanupContextWritesPending.size > 0
-        || hasPendingTitleCleanup(current, saved.pendingTitleCleanup) || cleanupContexts.has(saved.committedTitleAdmission),
+        || titleCleanupBlocksAdmission(current, saved),
       connectionError: current.identity === identity ? connectionError : '',
       error: storageBlocked ? 'cleanup_pending' : current.identity ? error : 'unsupported'
     };
@@ -143,11 +151,14 @@ function createSyncContentRuntime({
   function addCleanup(previous, saved) {
     if (!previous?.identity || (!saved.enabled.sessionTitles && titleEnablePending !== previous.identity
       && !saved.pendingTitleCleanup.some(row => row.identity === previous.identity))) return saved;
-    cleanupContexts.set(previous.identity, previous);
-    try { saveCleanupContext(previous); cleanupContextWritesPending.delete(previous.identity); }
+    const existing = saved.pendingTitleCleanup.find(row => row.identity === previous.identity);
+    const owner = existing ? existing.owner : saved.titleOwner;
+    const target = { ...previous, owner };
+    cleanupContexts.set(previous.identity, target);
+    try { saveCleanupContext(target); cleanupContextWritesPending.delete(previous.identity); }
     catch (_) { cleanupContextWritesPending.add(previous.identity); error = 'cleanup_pending'; }
     const pending = saved.pendingTitleCleanup.filter((row) => row.identity !== previous.identity);
-    pending.push({ identity: previous.identity, deviceId: previous.deviceId, destination: destinationLabel(previous) });
+    pending.push({ identity: previous.identity, deviceId: previous.deviceId, destination: destinationLabel(previous), owner });
     return { ...saved, pendingTitleCleanup: pending };
   }
   function invalidate() {
@@ -164,7 +175,7 @@ function createSyncContentRuntime({
       documents = {};
       titlePolicy = null;
       capabilityAt = -Infinity;
-      try { persist({ ...withCleanup, identity: next.identity, enabled: emptySelection() }, true); }
+      try { persist({ ...withCleanup, identity: next.identity, enabled: emptySelection(), titleOwner: undefined }, true); }
       catch (_) { error = 'cleanup_pending'; }
     }
     // A saved consent remains valid across process restart at the same destination.
@@ -201,7 +212,7 @@ function createSyncContentRuntime({
           continue;
         }
         if (!pending.some(row => row.identity === target.identity)) pending.push({
-          identity: target.identity, deviceId: target.deviceId, destination: destinationLabel(target)
+          identity: target.identity, deviceId: target.deviceId, destination: destinationLabel(target), owner: target.owner
         });
       }
       let next = { ...saved, pendingTitleCleanup: pending };
@@ -215,7 +226,7 @@ function createSyncContentRuntime({
         }
       }
       if (changedDestination) {
-        next = { ...next, identity: current.identity, enabled: emptySelection() };
+        next = { ...next, identity: current.identity, enabled: emptySelection(), titleOwner: undefined };
       } else if (resetConsent || currentCleanup) {
         next.enabled = { ...saved.enabled, sessionTitles: false };
       }
@@ -307,8 +318,10 @@ function createSyncContentRuntime({
   function count(kind, value) {
     return kind === 'customPricing' ? value?.length || 0 : Object.keys(value?.modelAliases || {}).length;
   }
-  async function revoke(captured) {
-    await api(captured, `/api/sync/titles/${encodeURIComponent(captured.deviceId)}`, 'PUT', { enabled: false });
+  async function revoke(captured, owner) {
+    const result = await api(captured, `/api/sync/titles/${encodeURIComponent(captured.deviceId)}`, 'PUT',
+      { enabled: false, ...(owner ? { owner } : {}) });
+    if (owner && result?.ok !== true) throw syncError('unsupported');
     const saved = state();
     // A pending row must never outlive the credentials needed to retry it.
     persist({ ...saved, pendingTitleCleanup: saved.pendingTitleCleanup.filter((row) => row.identity !== captured.identity) });
@@ -316,7 +329,7 @@ function createSyncContentRuntime({
     catch (failure) {
       const pending = saved.pendingTitleCleanup.some((row) => row.identity === captured.identity)
         ? saved.pendingTitleCleanup : [...saved.pendingTitleCleanup, {
-          identity: captured.identity, deviceId: captured.deviceId, destination: destinationLabel(captured)
+          identity: captured.identity, deviceId: captured.deviceId, destination: destinationLabel(captured), owner
         }];
       persist({ ...state(), pendingTitleCleanup: pending }, true);
       throw failure;
@@ -341,15 +354,17 @@ function createSyncContentRuntime({
         try { saveCleanupContext(target); cleanupContextWritesPending.delete(row.identity); }
         catch (_) { error = 'cleanup_pending'; continue; }
       }
-      try { await revoke(target); } catch (_) { error = 'cleanup_pending'; }
+      try { await revoke(target, row.owner); } catch (_) { error = 'cleanup_pending'; }
     }
     if (!state().pendingTitleCleanup.length && !cleanupContexts.size && error === 'cleanup_pending') error = '';
   }
-  async function ensureTitlePolicy(captured, enabled, force = false) {
+  async function ensureTitlePolicy(captured, enabled, force = false, owner, claim = false) {
     if (!force && titlePolicy?.enabled === enabled) return titlePolicy;
-    const value = await api(captured, `/api/sync/titles/${encodeURIComponent(captured.deviceId)}`, 'PUT', { enabled });
+    const value = await api(captured, `/api/sync/titles/${encodeURIComponent(captured.deviceId)}`, 'PUT',
+      { enabled, ...(owner ? { owner } : {}), ...(claim ? { claim: true } : {}) });
     assertCurrent(captured);
-    if (value?.enabled !== enabled || !Number.isSafeInteger(value.generation) || value.generation < 1) {
+    if (value?.enabled !== enabled || !Number.isSafeInteger(value.generation) || value.generation < 1
+      || (owner && value.owner !== owner)) {
       throw syncError('unsupported');
     }
     titlePolicy = value;
@@ -437,7 +452,10 @@ function createSyncContentRuntime({
         const kind = options.kind;
         if (kind !== 'sessionTitles' && !KINDS.includes(kind)) throw syncError('unsupported');
         if (options.enabled === false) {
-          if (kind === 'sessionTitles') await revoke(captured);
+          if (kind === 'sessionTitles') {
+            const saved = state();
+            await revoke(captured, saved.pendingTitleCleanup.find(row => row.identity === captured.identity)?.owner || saved.titleOwner);
+          }
           else {
             const saved = state();
             persist({ ...saved, enabled: { ...saved.enabled, [kind]: false } });
@@ -445,15 +463,15 @@ function createSyncContentRuntime({
         } else {
           await discover(captured, true);
           if (kind === 'sessionTitles') {
-            if (hasPendingTitleCleanup(captured, state().pendingTitleCleanup)) throw syncError('cleanup_pending');
+            if (titleCleanupBlocksAdmission(captured, state())) throw syncError('cleanup_pending');
             if (options.confirmed !== true) throw syncError('confirmation_required');
             if (!capabilities.sessionTitles.enabled) throw syncError('titles_not_allowed');
             if (admissionSignal.aborted) throw syncError('hub_changed');
-            if (cleanupContexts.has(state().committedTitleAdmission)) throw syncError('cleanup_pending');
             titleEnablePending = captured.identity;
             // A separate random journal ID lets restart distinguish a committed
             // admission from a later OFF journal at this same destination.
             admissionJournal = { ...captured, identity: crypto.randomUUID() };
+            if (capabilities.sessionTitles.scopedCleanup === true) admissionJournal.owner = admissionJournal.identity;
             cleanupContexts.set(admissionJournal.identity, admissionJournal);
             try { saveCleanupContext(admissionJournal); }
             catch (_) {
@@ -468,9 +486,9 @@ function createSyncContentRuntime({
             const saved = state();
             persist({ ...saved, enabled: { ...saved.enabled, sessionTitles: false },
               pendingTitleCleanup: [...saved.pendingTitleCleanup, { identity: admissionJournal.identity,
-                deviceId: captured.deviceId, destination: destinationLabel(captured) }] }, true);
+                deviceId: captured.deviceId, destination: destinationLabel(captured), owner: admissionJournal.owner }] }, true);
             // Both stores now contain the obligation before the server can turn ON.
-            await ensureTitlePolicy(captured, true);
+            await ensureTitlePolicy(captured, true, false, admissionJournal.owner, Boolean(admissionJournal.owner));
             if (admissionSignal.aborted) throw syncError('hub_changed');
           } else {
             if (!['local', 'server'].includes(options.source)) throw syncError('confirmation_required');
@@ -496,7 +514,7 @@ function createSyncContentRuntime({
           }
           const saved = state();
           persist({ ...saved, enabled: { ...saved.enabled, [kind]: true },
-            ...(admissionJournal ? { committedTitleAdmission: admissionJournal.identity,
+            ...(admissionJournal ? { committedTitleAdmission: admissionJournal.identity, titleOwner: admissionJournal.owner,
               pendingTitleCleanup: saved.pendingTitleCleanup.filter(row => row.identity !== admissionJournal.identity) } : {}) });
           if (admissionJournal) {
             // Consent and the marker commit together before journal deletion.
@@ -540,13 +558,14 @@ function createSyncContentRuntime({
         await discover(captured, desired);
         assertCurrent(captured);
         if (!desired || !state().enabled.sessionTitles || !capabilities.sessionTitles.enabled) {
-          if (titlePolicy?.enabled !== false) await ensureTitlePolicy(captured, false);
+          if (capabilities.sessionTitles.scopedCleanup !== true && !state().titleOwner
+            && titlePolicy?.enabled !== false) await ensureTitlePolicy(captured, false);
           return disabled;
         }
         // The server can revoke generations while this process is offline (or
         // disable and re-enable receiving between uploads). Renew the admitted
         // generation rather than reusing an indefinitely cached permission.
-        const policy = await ensureTitlePolicy(captured, true, true);
+        const policy = await ensureTitlePolicy(captured, true, true, state().titleOwner);
         if (!state().enabled.sessionTitles) return disabled;
         return { ...disabled, syncSessionTitles: true, sessionTitleSyncGeneration: policy.generation };
       } catch (failure) {

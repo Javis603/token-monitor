@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createSyncContentRuntime, normalizeSyncContentState } = require('../../src/electron/syncContentRuntime');
 const { createSyncContentCredentialQueue } = require('../../src/electron/syncContentCredentials');
-const { normalizeSharedSyncValue } = require('../../src/shared/syncContent');
+const { normalizeSharedSyncValue, updateTitlePolicy } = require('../../src/shared/syncContent');
 
 function fixture(options = {}) {
   let context = { mode: 'client', url: 'https://hub.example', secret: 'private', deviceId: 'one' };
@@ -15,7 +15,9 @@ function fixture(options = {}) {
     customPricing: { version: 1, revision: 0, updatedAt: '', value: null } };
   const requests = [];
   const applied = [];
-  let policy = { enabled: false, generation: 1 };
+  const policies = new Map();
+  const policyKey = ctx => options.sharedPolicy ? 'shared' : ctx.url;
+  const policyFor = ctx => policies.get(policyKey(ctx)) || { enabled: false, generation: 1 };
   let unavailable = false;
   let unavailableHub;
   let serverEnabled = true;
@@ -59,11 +61,12 @@ function fixture(options = {}) {
       if (unavailable || ctx.url === unavailableHub) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
       if (!supported) return { status: 404 };
       if (path === '/api/sync/content') return { status: 200,
-        body: { ok: true, version: 1, sharedSettings: true, sessionTitles: { enabled: serverEnabled } } };
+        body: { ok: true, version: 1, sharedSettings: true, sessionTitles: { enabled: serverEnabled, ...(options.scopedCleanup ? { scopedCleanup: true } : {}) } } };
       if (path.includes('/titles/')) {
         if (body.enabled && !serverEnabled) return { status: 403 };
-        policy = { enabled: body.enabled, generation: policy.generation + 1 };
-        return { status: 200, body: { ok: true, ...policy } };
+        const { current, changed } = updateTitlePolicy(policyFor(ctx), body.enabled, body.owner, body.claim);
+        if (changed) policies.set(policyKey(ctx), current);
+        return { status: 200, body: { ok: true, ...current } };
       }
       const kind = path.split('/').at(-1);
       if (method === 'PUT') {
@@ -76,7 +79,7 @@ function fixture(options = {}) {
   let runtime = createSyncContentRuntime(dependencies);
   return {
     get runtime() { return runtime; }, requests, values, docs, applied, cleanup,
-    get saved() { return saved; }, get policy() { return policy; },
+    get saved() { return saved; }, get policy() { return policyFor(context); }, policyFor,
     failWrites: kinds => { failedWrites = kinds; },
     offline: value => { unavailable = value; }, server: value => { serverEnabled = value; },
     offlineHub: url => { unavailableHub = url; },
@@ -286,8 +289,8 @@ test('connection changes clear consent and old credentials permit cleanup after 
   assert.equal(f.saved.pendingTitleCleanup.length, 0);
 });
 
-test('an offline previous Hub has pending cleanup without blocking title sync with the current Hub', async () => {
-  const f = fixture();
+for (const sharedPolicy of [false, true]) test(`scoped previous-Hub cleanup preserves the current Hub policy (shared store: ${sharedPolicy})`, async () => {
+  const f = fixture({ scopedCleanup: true, sharedPolicy });
   const previous = f.context().url;
   const enableTitles = () => f.runtime.configure({
     kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
@@ -301,7 +304,8 @@ test('an offline previous Hub has pending cleanup without blocking title sync wi
   assert.equal(current.pendingTitleCleanup, true);
   assert.equal(current.currentTitleCleanupPending, false);
   assert.equal((await enableTitles()).ok, true);
-  assert.equal((await f.runtime.prepareUpload()).syncSessionTitles, true);
+  const upload = await f.runtime.prepareUpload();
+  assert.equal(upload.syncSessionTitles, true);
   assert.equal(f.saved.pendingTitleCleanup.length, 1);
 
   f.offlineHub(undefined);
@@ -310,6 +314,21 @@ test('an offline previous Hub has pending cleanup without blocking title sync wi
   assert.equal(f.requests.at(-1).ctx.url, previous);
   assert.equal(f.requests.at(-1).body.enabled, false);
   assert.equal(result.status.enabled.sessionTitles, true);
+  assert.equal(f.policy.enabled, true);
+  assert.equal(f.policy.generation, upload.sessionTitleSyncGeneration);
+  assert.equal(f.policyFor({ url: previous }).enabled, sharedPolicy);
+});
+
+test('legacy cleanup remains blocking when the previous Hub is unavailable', async () => {
+  const f = fixture();
+  const enable = () => f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  assert.equal((await enable()).ok, true);
+  f.offlineHub(f.context().url);
+  f.switch({ url: 'https://different.example' });
+  assert.equal((await f.runtime.refresh()).currentTitleCleanupPending, true);
+  assert.equal((await enable()).error, 'cleanup_pending');
 });
 
 test('first shared-settings enable requires a choice and preserves unknown prices and free rates', async () => {

@@ -24,7 +24,7 @@ function client(hub, deviceId) {
         const match = route.match(/^\/api\/sync\/settings\/(.*)$/);
         if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
           ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
-        return { status: 200, body: { ok: true, ...hub.setSyncTitlePolicy(deviceId, body.enabled) } };
+        return { status: 200, body: { ok: true, ...hub.setSyncTitlePolicy(deviceId, body.enabled, body.owner, body.claim) } };
       } catch (error) { return { status: error.code === 'stale_write' ? 409 : 400, body: error.current }; }
     }
   });
@@ -84,14 +84,16 @@ test('a running client renews a generation revoked by a server restart while it 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-title-generation-'));
   try {
     const dataFile = path.join(dir, 'devices.json');
-    const hub = createHub({ dataFile, syncSessionTitles: true });
-    const one = client(hub, 'one');
+    let hub = createHub({ dataFile, syncSessionTitles: true });
+    const one = client({
+      getSyncContent: () => hub.getSyncContent(),
+      setSyncTitlePolicy: (...args) => hub.setSyncTitlePolicy(...args)
+    }, 'one');
     await one.runtime.configure({ kind: 'sessionTitles', enabled: true,
       identity: one.runtime.status().identity, confirmed: true });
     const first = await one.runtime.prepareUpload();
-    // Server-side revocation has the same persisted-policy effect as disabling
-    // receiving on restart, before the client next probes the enabled server.
-    hub.setSyncTitlePolicy('one', false);
+    createHub({ dataFile, syncSessionTitles: false });
+    hub = createHub({ dataFile, syncSessionTitles: true });
     const renewed = await one.runtime.prepareUpload();
     assert.equal(renewed.syncSessionTitles, true);
     assert.ok(renewed.sessionTitleSyncGeneration > first.sessionTitleSyncGeneration);

@@ -112,10 +112,34 @@ for (const runtime of ['Node', 'Worker']) {
     assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
   });
 
+  test(`${runtime}: scoped cleanup cannot purge titles from a newer admission`, async (t) => {
+    const client = await fixture(t, runtime, true);
+    const endpoint = '/api/sync/titles/a';
+    const oldOwner = '00000000-0000-4000-8000-000000000001';
+    const newOwner = '00000000-0000-4000-8000-000000000002';
+    const policy = async payload => {
+      const response = await client.send(endpoint, 'PUT', payload);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const old = await policy({ enabled: true, owner: oldOwner, claim: true });
+    const next = await policy({ enabled: true, owner: newOwner, claim: true });
+    assert.ok(next.generation > old.generation);
+    assert.equal((await client.send('/api/ingest', 'POST', titledPayload(next.generation, 'New title'))).status, 200);
+    await client.restart(true);
+    const stale = await policy({ enabled: false, owner: oldOwner });
+    assert.equal(stale.generation, next.generation);
+    assert.equal(stale.enabled, true);
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title, 'New title');
+    assert.equal((await client.send(endpoint, 'PUT', { enabled: true, owner: oldOwner })).status, 403);
+    await policy({ enabled: false, owner: newOwner });
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title || '', '');
+  });
+
   test(`${runtime}: capability, settings and policy share authentication and default off`, async (t) => {
     const client = await fixture(t, runtime);
     assert.deepEqual(await (await client.send('/api/sync/content')).json(), {
-      ok: true, version: 1, sessionTitles: { enabled: false }, sharedSettings: true
+      ok: true, version: 1, sessionTitles: { enabled: false, scopedCleanup: true }, sharedSettings: true
     });
     for (const [endpoint, method, body] of [
       ['/api/sync/content', 'GET'], ['/api/sync/settings/modelAliases', 'GET'],

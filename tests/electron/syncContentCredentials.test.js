@@ -231,13 +231,13 @@ function admissionDiskFixture() {
       request: async (captured, route, method, body) => {
         requests.push({ ...captured, route, method, body });
         if (route === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
-        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled);
+        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled, body.owner, body.claim);
         if (body.enabled && enableResponseHold) {
           const held = enableResponseHold;
           checkpoint('remote-on');
-          return held.then(() => ({ status: 200, body: policy }));
+          return held.then(() => ({ status: 200, body: { ok: true, ...policy } }));
         }
-        return { status: 200, body: policy };
+        return { status: 200, body: { ok: true, ...policy } };
       }
     });
   }
