@@ -53,12 +53,16 @@ function writeRecord() {
 process.once('exit', writeRecord);
 writeRecord();
 
-const explicitTimeZone = /(?:z|[+-]\d{2}:?\d{2})$/i;
-const dateOnlyIso = /^\d{4}-\d{2}-\d{2}$/;
-
-function dateStringIsTzSensitive(value) {
-  if (typeof value !== 'string') return false;
-  return !(dateOnlyIso.test(value) || explicitTimeZone.test(value));
+// A parsed string depends on the zone only if it is a valid date read as local
+// time. ISO date-only forms and strings with an explicit offset are UTC or
+// fixed. Anything else is compared with the same text forced to UTC: in a
+// non-UTC zone (the manifest and --check always include Asia/Kathmandu) a
+// local reading differs, and text that cannot be forced counts as local.
+function parsedStringIsTzSensitive(text, originalParse) {
+  if (Number.isNaN(originalParse(text))) return false;
+  if (/^[+-]?\d{4,6}(?:-\d{2}(?:-\d{2})?)?$/.test(text) || /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text)) return false;
+  const forced = originalParse(`${text} UTC`);
+  return Number.isNaN(forced) || forced !== originalParse(text);
 }
 
 function installDateAndIntl(recordReason) {
@@ -94,7 +98,7 @@ function installDateAndIntl(recordReason) {
   function DateProbe(...args) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
-      else if (args.length === 1 && dateStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
+      else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0], OriginalDate.parse)) recordReason('date-constructor:local-string');
       else if (args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !(args[0] instanceof OriginalDate)) {
         recordReason('date-constructor:coercible-object');
       }
@@ -107,8 +111,8 @@ function installDateAndIntl(recordReason) {
   DateProbe.prototype = originalProto;
   Object.defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
   DateProbe.parse = function (value) {
-    if (dateStringIsTzSensitive(value)) recordReason('date-parse:local-string');
-    else if (typeof value !== 'string') recordReason('date-parse:coercible');
+    if (value !== null && (typeof value === 'object' || typeof value === 'function')) recordReason('date-parse:coercible');
+    else if (parsedStringIsTzSensitive(String(value), OriginalDate.parse)) recordReason('date-parse:local-string');
     return OriginalDate.parse(value);
   };
   Object.defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });
@@ -310,9 +314,12 @@ function installVmProbes(globalObject, recordReason) {
     'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setYear',
     'toString', 'toDateString', 'toTimeString'
   ];
-  const explicitTimeZone = /(?:z|[+-]\d{2}:?\d{2})$/i;
-  const dateOnlyIso = /^\d{4}-\d{2}-\d{2}$/;
-  const sensitiveString = (value) => typeof value === 'string' && !(dateOnlyIso.test(value) || explicitTimeZone.test(value));
+  const parsedStringIsTzSensitive = (text) => {
+    if (Number.isNaN(OriginalDate.parse(text))) return false;
+    if (/^[+-]?\d{4,6}(?:-\d{2}(?:-\d{2})?)?$/.test(text) || /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text)) return false;
+    const forced = OriginalDate.parse(`${text} UTC`);
+    return Number.isNaN(forced) || forced !== OriginalDate.parse(text);
+  };
   for (const name of localMethods) {
     const original = originalProto[name];
     originalProto[name] = function (...args) {
@@ -330,7 +337,7 @@ function installVmProbes(globalObject, recordReason) {
   function DateProbe(...args) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
-      else if (args.length === 1 && sensitiveString(args[0])) recordReason('date-constructor:local-string');
+      else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
       else if (args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !(args[0] instanceof OriginalDate)) {
         recordReason('date-constructor:coercible-object');
       }
@@ -343,8 +350,8 @@ function installVmProbes(globalObject, recordReason) {
   DateProbe.prototype = originalProto;
   Object.defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
   DateProbe.parse = function (value) {
-    if (sensitiveString(value)) recordReason('date-parse:local-string');
-    else if (typeof value !== 'string') recordReason('date-parse:coercible');
+    if (value !== null && (typeof value === 'object' || typeof value === 'function')) recordReason('date-parse:coercible');
+    else if (parsedStringIsTzSensitive(String(value))) recordReason('date-parse:local-string');
     return OriginalDate.parse(value);
   };
   Object.defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });

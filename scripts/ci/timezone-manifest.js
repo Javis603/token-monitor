@@ -10,6 +10,10 @@ const probePath = path.join(__dirname, 'tz-probe.js');
 const timingReporter = path.join(__dirname, 'test-timing-reporter.js');
 const manifestPath = path.join(repoRoot, 'tests', 'timezone-exempt.json');
 const outputRoot = process.env.TZ_PROBE_OUTPUT_ROOT || path.join(os.tmpdir(), 'token-monitor-tz-probe');
+// The check zone must not be UTC: the probe's parse rule compares a local
+// reading with a forced-UTC reading, so only a non-zero-offset zone can expose
+// strings that JavaScript parses in local time.
+const CHECK_ZONE = 'Asia/Kathmandu';
 
 function normalize(file) {
   return file.split(path.sep).join('/');
@@ -90,9 +94,24 @@ function zoneName(zone) {
   return zone.replace(/[^A-Za-z0-9]+/g, '-');
 }
 
+function zoneOffsetIsNonZero(zone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    timeZoneName: 'longOffset'
+  }).formatToParts(new Date(0));
+  const offset = parts.find((part) => part.type === 'timeZoneName')?.value || '';
+  const match = /^GMT([+-])(\d{2}):(\d{2})$/.exec(offset);
+  return Boolean(match && (match[2] !== '00' || match[3] !== '00'));
+}
+
+function assertNonUtcCheckZone() {
+  if (!zoneOffsetIsNonZero(CHECK_ZONE)) throw new Error(`timezone check zone must have a non-zero UTC offset: ${CHECK_ZONE}`);
+}
+
 function writeManifest() {
+  assertNonUtcCheckZone();
   const files = collectTestFiles();
-  const zones = ['Asia/Kathmandu', 'UTC'];
+  const zones = [CHECK_ZONE, 'UTC'];
   const byZone = new Map();
   for (const zone of zones) {
     const tag = zoneName(zone);
@@ -129,6 +148,7 @@ function writeManifest() {
 }
 
 function checkManifest() {
+  assertNonUtcCheckZone();
   const files = collectTestFiles();
   const fileSet = new Set(files);
   const exempt = readManifest();
@@ -136,7 +156,7 @@ function checkManifest() {
   const probeDir = path.join(outputRoot, 'check');
   const timingPath = path.join(outputRoot, 'timing-check.json');
   const status = missing.length === exempt.length ? 1 : runSuite({
-    zone: 'Asia/Kathmandu',
+    zone: CHECK_ZONE,
     files: exempt.filter((file) => fileSet.has(file)),
     probeDir,
     timingPath

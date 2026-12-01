@@ -83,7 +83,7 @@ test('Date constructor and parse distinguish local and explicit-timezone strings
     Date.parse('01/02/2024');
     Date.parse({ toString() { return '01/02/2024'; } });
     Date();
-  `);
+  `, { env: { TZ: 'Asia/Kathmandu' } });
   assertCleanRun(positive);
   assert.ok(positive.reasons.has('date-constructor:local-components'));
   assert.ok(positive.reasons.has('date-constructor:local-string'));
@@ -99,9 +99,60 @@ test('Date constructor and parse distinguish local and explicit-timezone strings
     new Date('2024-01-01T12:00:00+0545');
     Date.parse('2024-01-01T12:00:00Z');
     new Date(new Date(0));
-  `);
+  `, { env: { TZ: 'Asia/Kathmandu' } });
   assertCleanRun(negative);
   assert.equal(negative.reasons.size, 0);
+});
+
+test('Date parsing treats local legacy strings, including numeric zero, as sensitive only outside UTC', (t) => {
+  const kathmanduEnv = { TZ: 'Asia/Kathmandu' };
+  const isoLocal = runFixture(t, "new Date('2026-10-23T00:00:00');", { env: kathmanduEnv });
+  assertCleanRun(isoLocal);
+  assert.ok(isoLocal.reasons.has('date-constructor:local-string'));
+
+  const monthName = runFixture(t, "new Date('Oct 23 2026');", { env: kathmanduEnv });
+  assertCleanRun(monthName);
+  assert.ok(monthName.reasons.has('date-constructor:local-string'));
+
+  const boxed = runFixture(t, "Date.parse(new String('Oct 23 2026'));", { env: kathmanduEnv });
+  assertCleanRun(boxed);
+  assert.ok(boxed.reasons.has('date-parse:coercible'));
+
+  const vmPositive = runFixture(t, 'require("node:vm").runInNewContext("new Date(\'2026-10-23T00:00:00\')", {});', { env: kathmanduEnv });
+  assertCleanRun(vmPositive);
+  assert.ok(vmPositive.reasons.has('date-constructor:local-string'));
+
+  const utcMonthName = runFixture(t, "new Date('Oct 23 2026');", { env: { TZ: 'UTC' } });
+  assertCleanRun(utcMonthName);
+  assert.equal(utcMonthName.reasons.size, 0, [...utcMonthName.reasons].join(', '));
+
+  const negative = runFixture(t, `
+    new Date('');
+    new Date('Project');
+    new Date('2026');
+    new Date('2026-10');
+    new Date('2026-10-23');
+    new Date('2026-10-23T00:00:00Z');
+    new Date('2026-10-23T00:00:00+05:45');
+    new Date('2026-10-23T00:00:00.123Z');
+    new Date('Fri Oct 23 2026 10:00:00 GMT+0545');
+    new Date('Oct 23 2026 10:00 UTC');
+    new Date('2026-10-23 10:00:00 -0800');
+    Date.parse(undefined);
+    require('node:vm').runInNewContext("new Date('2026-10-23')", {});
+  `, { env: kathmanduEnv });
+  assertCleanRun(negative);
+  assert.equal(negative.reasons.size, 0, [...negative.reasons].join(', '));
+
+  for (const text of ['Session 3', 'key-1', 'key-1234']) {
+    const legacyLocal = runFixture(t, `Date.parse(${JSON.stringify(text)});`, { env: kathmanduEnv });
+    assertCleanRun(legacyLocal);
+    assert.ok(legacyLocal.reasons.has('date-parse:local-string'), text);
+  }
+
+  const numericParse = runFixture(t, 'Date.parse(0);', { env: kathmanduEnv });
+  assertCleanRun(numericParse);
+  assert.ok(numericParse.reasons.has('date-parse:local-string'));
 });
 
 test('Date replacement preserves identity, subclassing, and prototype relationships', (t) => {
