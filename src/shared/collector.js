@@ -2683,8 +2683,9 @@ function startCollector(options) {
   // on every tick that has a trusted prior state; never a usage baseline.
   let entryAttributionFallback = null;
   // Attributed accounting keys of the current anchor (see
-  // rebuildSessionEntryIndex). Rebuilt whenever the anchor's rows or entry map
-  // change, so per-tick consumers iterate attributed keys only.
+  // rebuildSessionEntryIndex). Rebuilt when the anchor is replaced or its
+  // identities upgrade; per-tick fill and map writes keep it current
+  // incrementally, so consumers iterate attributed keys only.
   let sessionEntryIndex = new Set();
   let wslAnchor = null;
   let wslStatusAnchor = null;
@@ -3507,10 +3508,13 @@ function startCollector(options) {
             } else if (entryMap[key] !== capturedRow.sessionEntry) {
               entryMap[key] = capturedRow.sessionEntry;
               entriesMapped = true;
+              // Incremental index upkeep: a window-less key is new to the
+              // attributed set, so later consumers can find it without a
+              // full rebuild.
+              sessionEntryIndex.add(key);
             }
           }
         }
-        if (entriesFilled || entriesMapped) sessionEntryIndex = rebuildSessionEntryIndex(anchor);
         const revokedLinks = captured.revokedT3ThreadKeys || [];
         const changedLinks = captured.changedT3ThreadKeys || [];
         if (revokedLinks.length || changedLinks.length) {
