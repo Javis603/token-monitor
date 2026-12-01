@@ -1,0 +1,323 @@
+'use strict';
+
+// Preload-only instrumentation used by scripts/ci/timezone-manifest.js. It never
+// changes the return value of the wrapped APIs; it only records local-time
+// sensitivity for the owning test file.
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const reasons = new Set();
+const probeDir = process.env.TZ_PROBE_DIR || '';
+
+function normalizeOwner(file) {
+  if (!file) return 'unknown';
+  const resolved = path.resolve(file);
+  const relative = path.relative(repoRoot, resolved);
+  if (!relative.startsWith('..') && !path.isAbsolute(relative)) return relative.split(path.sep).join('/');
+  return resolved.split(path.sep).join('/');
+}
+
+function argvOwner() {
+  if (process.execArgv.includes('--test') && !process.env.NODE_TEST_CONTEXT) return 'unknown';
+  for (const arg of process.argv.slice(1)) {
+    if (/\.test\.(?:cjs|mjs|js)$/.test(arg) && !/[*?{}]|\[|\]/.test(arg)) return normalizeOwner(arg);
+  }
+  return 'unknown';
+}
+
+const inheritedOwner = process.env.TZ_PROBE_OWNER;
+const owner = inheritedOwner && inheritedOwner !== 'unknown' ? inheritedOwner : argvOwner();
+if (owner !== 'unknown') process.env.TZ_PROBE_OWNER = owner;
+else delete process.env.TZ_PROBE_OWNER;
+
+function record(reason) {
+  if (reason) reasons.add(reason);
+}
+
+function writeRecord() {
+  if (!probeDir) return;
+  try {
+    fs.mkdirSync(probeDir, { recursive: true });
+    fs.appendFileSync(path.join(probeDir, `${process.pid}.jsonl`), `${JSON.stringify({
+      owner, pid: process.pid, reasons: [...reasons].sort()
+    })}\n`);
+  } catch (_) {
+    // Probe output must never decide whether the test under observation passes.
+  }
+}
+
+process.once('exit', writeRecord);
+
+const explicitTimeZone = /(?:z|[+-]\d{2}:?\d{2})$/i;
+const dateOnlyIso = /^\d{4}-\d{2}-\d{2}$/;
+
+function dateStringIsTzSensitive(value) {
+  if (typeof value !== 'string') return false;
+  return !(dateOnlyIso.test(value) || explicitTimeZone.test(value));
+}
+
+function installDateAndIntl(recordReason) {
+  const OriginalDate = globalThis.Date;
+  const originalProto = OriginalDate.prototype;
+  const localMethods = [
+    'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
+    'getSeconds', 'getYear', 'getTimezoneOffset', 'setFullYear', 'setMonth',
+    'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setYear',
+    'toString', 'toDateString', 'toTimeString'
+  ];
+  for (const name of localMethods) {
+    const original = originalProto[name];
+    if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
+    const wrapped = function (...args) {
+      recordReason(`date-local:${name}`);
+      return original.apply(this, args);
+    };
+    Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
+    Object.defineProperty(originalProto, name, { value: wrapped, writable: true, configurable: true });
+  }
+  for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+    const original = originalProto[name];
+    if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
+    const wrapped = function (locales, options, ...rest) {
+      if (!options || options.timeZone === undefined) recordReason(`date-local:${name}`);
+      return original.call(this, locales, options, ...rest);
+    };
+    Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
+    Object.defineProperty(originalProto, name, { value: wrapped, writable: true, configurable: true });
+  }
+
+  function DateProbe(...args) {
+    if (new.target) {
+      if (args.length >= 2) recordReason('date-constructor:local-components');
+      else if (args.length === 1 && dateStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
+      return Reflect.construct(OriginalDate, args, new.target);
+    }
+    recordReason('date-call:local-string');
+    return OriginalDate();
+  }
+  Object.setPrototypeOf(DateProbe, OriginalDate);
+  DateProbe.prototype = originalProto;
+  Object.defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
+  DateProbe.parse = function (value) {
+    if (dateStringIsTzSensitive(value)) recordReason('date-parse:local-string');
+    return OriginalDate.parse(value);
+  };
+  Object.defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });
+  Object.defineProperty(globalThis, 'Date', { value: DateProbe, writable: true, configurable: true });
+
+  const OriginalDateTimeFormat = globalThis.Intl?.DateTimeFormat;
+  if (OriginalDateTimeFormat) {
+    const originalDtfProto = OriginalDateTimeFormat.prototype;
+    function DateTimeFormatProbe(...args) {
+      const options = args[1];
+      if (!options || options.timeZone === undefined) recordReason('intl:local-timezone');
+      if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
+      return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
+    }
+    Object.setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
+    DateTimeFormatProbe.prototype = originalDtfProto;
+    Object.defineProperty(DateTimeFormatProbe, 'name', { value: 'DateTimeFormat', configurable: true });
+    Object.defineProperty(globalThis.Intl, 'DateTimeFormat', { value: DateTimeFormatProbe, writable: true, configurable: true });
+  }
+}
+
+installDateAndIntl(record);
+
+function basenameCommand(command) {
+  const text = String(command || '').trim();
+  const first = text.split(/\s+/)[0] || text;
+  return path.basename(first.replace(/^["']|["']$/g, '')) || 'unknown';
+}
+
+function envHasNodeOptions(env) {
+  if (!env) return true;
+  const key = process.platform === 'win32'
+    ? Object.keys(env).find((name) => name.toLowerCase() === 'node_options')
+    : (Object.prototype.hasOwnProperty.call(env, 'NODE_OPTIONS') ? 'NODE_OPTIONS' : undefined);
+  return key !== undefined && String(env[key]).includes(__filename);
+}
+
+function inspectChild(kind, command, args) {
+  const isNode = kind === 'fork' || command === process.execPath;
+  if (!isNode) {
+    record(`child:${basenameCommand(command)}`);
+    return;
+  }
+  const options = args.find((value) => value && typeof value === 'object' && !Array.isArray(value));
+  if (options && Object.prototype.hasOwnProperty.call(options, 'env') && !envHasNodeOptions(options.env)) {
+    record('child-uninstrumented:node');
+  }
+}
+
+try {
+  const childProcess = require('node:child_process');
+  for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
+    const original = childProcess[name];
+    if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
+    const wrapped = function (command, ...args) {
+      inspectChild(name, command, args);
+      return original.call(this, command, ...args);
+    };
+    Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
+    Object.defineProperty(wrapped, 'name', { value: original.name, configurable: true });
+    if (original[require('node:util').promisify.custom]) {
+      wrapped[require('node:util').promisify.custom] = original[require('node:util').promisify.custom];
+    }
+    childProcess[name] = wrapped;
+  }
+} catch (_) {
+  record('probe-error:child-process');
+}
+
+function installVmProbes(globalObject, recordReason) {
+  const OriginalDate = globalObject.Date;
+  const originalProto = OriginalDate.prototype;
+  const localMethods = [
+    'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
+    'getSeconds', 'getYear', 'getTimezoneOffset', 'setFullYear', 'setMonth',
+    'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setYear',
+    'toString', 'toDateString', 'toTimeString'
+  ];
+  const explicitTimeZone = /(?:z|[+-]\d{2}:?\d{2})$/i;
+  const dateOnlyIso = /^\d{4}-\d{2}-\d{2}$/;
+  const sensitiveString = (value) => typeof value === 'string' && !(dateOnlyIso.test(value) || explicitTimeZone.test(value));
+  for (const name of localMethods) {
+    const original = originalProto[name];
+    originalProto[name] = function (...args) {
+      recordReason(`date-local:${name}`);
+      return original.apply(this, args);
+    };
+  }
+  for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+    const original = originalProto[name];
+    originalProto[name] = function (locales, options, ...rest) {
+      if (!options || options.timeZone === undefined) recordReason(`date-local:${name}`);
+      return original.call(this, locales, options, ...rest);
+    };
+  }
+  function DateProbe(...args) {
+    if (new.target) {
+      if (args.length >= 2) recordReason('date-constructor:local-components');
+      else if (args.length === 1 && sensitiveString(args[0])) recordReason('date-constructor:local-string');
+      return Reflect.construct(OriginalDate, args, new.target);
+    }
+    recordReason('date-call:local-string');
+    return OriginalDate();
+  }
+  Object.setPrototypeOf(DateProbe, OriginalDate);
+  DateProbe.prototype = originalProto;
+  Object.defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
+  DateProbe.parse = function (value) {
+    if (sensitiveString(value)) recordReason('date-parse:local-string');
+    return OriginalDate.parse(value);
+  };
+  Object.defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });
+  globalObject.Date = DateProbe;
+  const OriginalDateTimeFormat = globalObject.Intl?.DateTimeFormat;
+  if (OriginalDateTimeFormat) {
+    function DateTimeFormatProbe(...args) {
+      const options = args[1];
+      if (!options || options.timeZone === undefined) recordReason('intl:local-timezone');
+      if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
+      return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
+    }
+    Object.setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
+    DateTimeFormatProbe.prototype = OriginalDateTimeFormat.prototype;
+    Object.defineProperty(DateTimeFormatProbe, 'name', { value: 'DateTimeFormat', configurable: true });
+    globalObject.Intl.DateTimeFormat = DateTimeFormatProbe;
+  }
+}
+
+try {
+  const vm = require('node:vm');
+  const originalCreateContext = vm.createContext;
+  const originalRunInContext = vm.runInContext;
+  const originalRunInNewContext = vm.runInNewContext;
+  const instrumentedContexts = new WeakSet();
+  const bridgeName = '__tokenMonitorTzProbeRecord';
+
+  function instrumentContext(context) {
+    if (!context || (typeof context !== 'object' && typeof context !== 'function') || instrumentedContexts.has(context)) return;
+    instrumentedContexts.add(context);
+    try {
+      Object.defineProperty(context, bridgeName, { value: record, configurable: true });
+      originalRunInContext(`(${installVmProbes.toString()})(globalThis, ${bridgeName})`, context);
+    } catch (_) {
+      record('vm');
+    } finally {
+      try { delete context[bridgeName]; } catch (_) {}
+    }
+  }
+
+  if (typeof originalCreateContext === 'function') {
+    vm.createContext = function (contextObject, options) {
+      const context = originalCreateContext.call(this, contextObject, options);
+      instrumentContext(context);
+      return context;
+    };
+  }
+  if (typeof originalRunInContext === 'function') {
+    vm.runInContext = function (code, context, options) {
+      instrumentContext(context);
+      return originalRunInContext.call(this, code, context, options);
+    };
+  }
+  function contextOptionsFrom(options) {
+    const contextOptions = {};
+    for (const key of ['name', 'origin', 'codeGeneration', 'microtaskMode']) {
+      if (options && options[key] !== undefined) contextOptions[key] = options[key];
+    }
+    return contextOptions;
+  }
+
+  if (typeof originalRunInNewContext === 'function') {
+    vm.runInNewContext = function (code, contextObject, options) {
+      const context = originalCreateContext(contextObject, contextOptionsFrom(options));
+      instrumentContext(context);
+      return originalRunInContext(code, context, options);
+    };
+  }
+
+  if (vm.Script?.prototype) {
+    const originalScriptRunInContext = vm.Script.prototype.runInContext;
+    const originalScriptRunInNewContext = vm.Script.prototype.runInNewContext;
+    if (typeof originalScriptRunInContext === 'function') {
+      vm.Script.prototype.runInContext = function (context, options) {
+        instrumentContext(context);
+        return originalScriptRunInContext.call(this, context, options);
+      };
+    }
+    if (typeof originalScriptRunInNewContext === 'function') {
+      vm.Script.prototype.runInNewContext = function (contextObject, options) {
+        const context = originalCreateContext(contextObject, contextOptionsFrom(options));
+        instrumentContext(context);
+        return originalScriptRunInNewContext.call(this, context, options);
+      };
+    }
+  }
+} catch (_) {
+  record('vm');
+}
+
+try {
+  const sqlite = require('node:sqlite');
+  const proto = sqlite.DatabaseSync?.prototype;
+  const sensitiveSql = (sql) => {
+    const text = String(sql || '');
+    return /localtime/i.test(text) || /(?:date|time|datetime|strftime|julianday|unixepoch)\s*\([^)]*'now'/i.test(text);
+  };
+  for (const name of ['exec', 'prepare']) {
+    const original = proto?.[name];
+    if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
+    const wrapped = function (sql, ...args) {
+      if (sensitiveSql(sql)) record(`sqlite:${name}`);
+      return original.call(this, sql, ...args);
+    };
+    Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
+    proto[name] = wrapped;
+  }
+} catch (_) {
+  // node:sqlite is absent on unsupported runtimes; tests using it fail there regardless.
+}
