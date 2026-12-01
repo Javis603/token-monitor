@@ -5,6 +5,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 // this folder. Reached through providerFetchers() in src/shared/limits/collector.js.
 
 const antigravityOAuth = require('./oauth');
+const { readAntigravityCliQuota } = require('./cliQuota');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
@@ -46,7 +47,8 @@ function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = nul
   const updatedAt = nowIso(nowMs ?? Date.now());
   const accountEmail = String(snapshot?.accountEmail || account?.accountEmail || '').trim().toLowerCase();
   const accountLabel = snapshot?.accountPlan ? antigravityPlanLabelFromParts(snapshot.accountPlan) : '';
-  const accountKeySeed = accountEmail || snapshot?.accountPlan || account?.id || 'default';
+  const accountKeySeed = accountEmail
+    || (source === 'cli' ? 'agy-cli' : snapshot?.accountPlan || account?.id || 'default');
   const legacyPools = source === 'oauth' ? snapshot?.pools || [] : [];
   const windows = Array.isArray(snapshot?.windows)
     ? snapshot.windows.map((window) => ({
@@ -169,11 +171,30 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       || (!scope.accountKey || scope.accountKey === account.accountKey)
       && (!scope.accountEmail || scope.accountEmail === account.accountEmail));
 
+  // The official usage report is anonymous. Do not substitute it for a
+  // managed Google account, even when only one account is configured.
+  const previousRows = options.previousLimits?.providers || [];
+  const retireLocalSource = (row, source) => row?.status === 'ok'
+    ? previousRows.filter(old => old.provider === 'antigravity' && old.source === source
+      && old.accountKey && old.accountKey !== row.accountKey)
+      .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true,
+        replacementAccount: { accountKey: row.accountKey } }))
+    : [];
+
   if (localEnabled && accounts.length === 0 && !scope) {
+    const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
+    const cli = await readCli(deps);
+    if (cli) {
+      const row = mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
+      const removals = retireLocalSource(row, 'rpc');
+      return removals.length ? [row, ...removals] : row;
+    }
     try {
       const reading = mapAntigravitySnapshot(await probeFn(deps), { nowMs, source: 'rpc' });
       const removal = anonymousRpcRemoval(reading, options, deps);
-      return removal ? [reading, removal] : reading;
+      const removals = retireLocalSource(reading, 'cli');
+      if (removal) removals.push(removal);
+      return removals.length ? [reading, ...removals] : reading;
     } catch (error) {
       const base = {
         provider: 'antigravity',
@@ -236,6 +257,10 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   }
   const removal = anonymousRpcRemoval(local, options, deps);
   if (removal) providers.push(removal);
+  if (!scope) {
+    const replacement = providers.find(row => row.status === 'ok');
+    providers.push(...retireLocalSource(replacement, 'cli'));
+  }
   return providers;
 }
 

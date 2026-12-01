@@ -1096,7 +1096,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       cancelLane(antigravity, 'settings-change');
       resetRetryPolicy(antigravity);
       for (const [key, state] of antigravity.identities) {
-        if ((state.lastGood || state.lastAttempt?.row)?.source !== 'rpc') continue;
+        if (!['rpc', 'cli'].includes((state.lastGood || state.lastAttempt?.row)?.source)) continue;
         const oauth = state.antigravityOAuthLastGood;
         if (oauth) {
           state.lastGood = oauth;
@@ -1260,7 +1260,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
 
   for (const row of normalizeLimitsSummary(config.previousLimits || {}).providers) {
     if (!configuredProviders.has(row.provider)) continue;
-    if (config.antigravityLocalLimitsEnabled === false && row.provider === 'antigravity' && row.source === 'rpc') continue;
+    if (config.antigravityLocalLimitsEnabled === false && row.provider === 'antigravity' && ['rpc', 'cli'].includes(row.source)) continue;
     const lane = laneFor(row.provider);
     const identityKey = rowIdentityKey(row);
     const at = row.updatedAt || new Date(now()).toISOString();

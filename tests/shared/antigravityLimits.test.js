@@ -10,6 +10,7 @@ const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgo
 
 test('fetchAntigravityLimits returns notConfigured when probe says LS not running', async () => {
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       const err = new Error('not running');
       err.status = 'notConfigured';
@@ -23,6 +24,7 @@ test('fetchAntigravityLimits returns notConfigured when probe says LS not runnin
 
 test('fetchAntigravityLimits maps quota summary to two session and weekly groups', async () => {
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'a@b.com',
@@ -54,6 +56,7 @@ test('fetchAntigravityLimits maps quota summary to two session and weekly groups
 
 test('fetchAntigravityLimits preserves Antigravity IDE source detail', async () => {
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       sourceDetail: 'ide',
@@ -69,6 +72,7 @@ test('fetchAntigravityLimits preserves Antigravity IDE source detail', async () 
 
 test('fetchAntigravityLimits does not invent session windows for Starter accounts', async () => {
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Antigravity Starter Quota',
       accountEmail: 'free@example.com',
@@ -94,6 +98,7 @@ test('Antigravity keeps quota failures scoped across endpoint fallbacks and the 
   const probeTimeoutMs = 1000;
   const deps = {
     probeTimeoutMs,
+    antigravityCliQuota: async () => null,
     detectProcessInfos: async () => [
       { pid: 1, kind: 'app', csrfToken: 'app-fixture', desktopRpcPort: 54733 },
       ...(cliStatus === null ? [] : [{
@@ -177,6 +182,7 @@ test('Antigravity clears quota only for the account observed on the rejected RPC
   let nowMs = Date.now();
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
     autoStart: false, autoRetry: false, now: () => nowMs,
+    antigravityCliQuota: async () => null,
     detectProcessInfos: async () => processes,
     listeningPorts: async processId => [54732 + processId],
     callLs: async ({ method, port }) => {
@@ -249,6 +255,7 @@ test('Antigravity commits RPC source bindings only for accepted readings', { tim
       }
       return { ok: true, json: async () => oauthQuota };
     },
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       if (failures) {
         const sourceFailures = new Map(failures.map(([key, status]) => [key, { source: 'app', error: { status } }]));
@@ -296,6 +303,7 @@ test('Antigravity retires anonymous quota when the same RPC source recovers its 
     antigravityManagedAccounts: [{ id: 'managed', accountEmail, credentials: { accessToken: 'fixture', projectId: 'fixture' } }]
   }, {
     autoStart: false, autoRetry: false,
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountEmail: rpcEmail, sourceDetail: 'app', sourceKey,
       windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.7 }]
@@ -345,6 +353,7 @@ test('Antigravity local detection can be disabled without clearing saved OAuth q
   };
   const deps = {
     autoStart: false, autoRetry: false,
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       rpcCalls++;
       rpcStarted?.();
@@ -408,9 +417,10 @@ test('Antigravity local detection can be disabled without clearing saved OAuth q
   assert.deepEqual(restarted.getSnapshot().providers.map(row => row.source), ['oauth']);
 });
 
-test('Antigravity skips local RPC with detection off and no saved OAuth accounts', async () => {
+test('Antigravity skips both local readers with detection off and no saved OAuth accounts', async () => {
   let rpcCalls = 0;
   const result = await fetchAntigravityLimits({ antigravityLocalLimitsEnabled: false }, {
+    antigravityCliQuota: async () => assert.fail('disabled local detection must skip CLI'),
     antigravityProbe: async () => { rpcCalls++; }
   });
   assert.equal(rpcCalls, 0);
@@ -423,6 +433,7 @@ test('Antigravity keeps the previous account read when a process switches accoun
   let nowMs = Date.now();
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
     autoStart: false, autoRetry: false, now: () => nowMs,
+    antigravityCliQuota: async () => null,
     detectProcessInfos: async () => [{ pid: 2, kind: 'app', csrfToken: 'fixture', desktopRpcPort: 54734 }],
     listeningPorts: async () => [54734],
     callLs: async ({ method, port }) => {
@@ -467,6 +478,7 @@ test('Antigravity keeps new service-named quota groups and their periods togethe
     { window: 'daily', remainingFraction: 0.8 }
   ];
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     detectProcessInfo: async () => ({ pid: 1, csrfToken: 'test-token' }),
     listeningPorts: async () => [54733],
     callLs: async ({ method }) => method === 'RetrieveUserQuotaSummary' ? {
@@ -522,6 +534,7 @@ test('fetchAntigravityLimits refreshes all enabled OAuth accounts and keeps per-
   ];
   const requestedTokens = [];
   const result = await fetchAntigravityLimits({ antigravityManagedAccounts: accounts }, {
+    antigravityCliQuota: async () => assert.fail('anonymous CLI cannot stand in for linked accounts'),
     antigravityProbe: async () => {
       const error = new Error('not running');
       error.status = 'notConfigured';
@@ -571,6 +584,7 @@ test('fetchAntigravityLimits keeps managed accounts with missing credentials act
       credentials: null
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       const error = new Error('not running');
       error.status = 'notConfigured';
@@ -598,6 +612,7 @@ test('fetchAntigravityLimits marks Google verification as an actionable account 
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       const error = new Error('not running');
       error.status = 'notConfigured';
@@ -645,6 +660,7 @@ test('fetchAntigravityLimits replaces the matching OAuth account with the live R
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'same@example.com',
@@ -697,6 +713,7 @@ test('fetchAntigravityLimits keeps the OAuth plan when quota data is unavailable
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       const error = new Error('not running');
       error.status = 'notConfigured';
@@ -741,6 +758,7 @@ test('fetchAntigravityLimits does not replace healthy OAuth quota when local RPC
     }]
   }, {
     // An empty local snapshot must leave the usable OAuth quota in place.
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'same@example.com',
@@ -792,6 +810,7 @@ test('fetchAntigravityLimits replaces grouped OAuth quota with a healthier group
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'same@example.com',
@@ -848,6 +867,7 @@ test('fetchAntigravityLimits unshifts local RPC when account does not match mana
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'local@example.com',
@@ -885,6 +905,7 @@ test('fetchAntigravityLimits unshifts local RPC when account does not match mana
 
 test('fetchAntigravityLimits returns unauthorized when probe throws unauthorized status', async () => {
   const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => {
       const err = new Error('missing CSRF token');
       err.status = 'unauthorized';
@@ -917,6 +938,7 @@ test('fetchAntigravityLimits keeps OAuth-only groups when service names share a 
       }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => ({
       accountPlan: 'Google AI Pro',
       accountEmail: 'same@example.com',
@@ -988,4 +1010,43 @@ test('fetchAntigravityLimits keeps OAuth-only groups when service names share a 
   assert.deepEqual(extra.map(window => window.remainingPercent), [28, 74]);
   assert.ok(extra.every(({ label }) => label.endsWith(' 5-hour') && label.length <= 32));
   assert.notEqual(extra[0].label, extra[1].label);
+});
+
+test('local Antigravity uses CLI quota before RPC and retires the replaced local row', async () => {
+  const result = await fetchAntigravityLimits({
+    previousLimits: {
+      providers: [{ provider: 'antigravity', source: 'rpc', accountKey: 'old-local' }]
+    }
+  }, {
+    antigravityCliQuota: async () => ({
+      sourceDetail: 'cli',
+      windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.75 }]
+    }),
+    antigravityProbe: async () => assert.fail('successful CLI must skip RPC')
+  });
+  const [row, removal] = result;
+  assert.equal(row.source, 'cli');
+  assert.equal(row.windows[0].remainingPercent, 75);
+  assert.deepEqual(removal, {
+    provider: 'antigravity',
+    accountKey: 'old-local',
+    removed: true,
+    replacementAccount: { accountKey: row.accountKey }
+  });
+});
+
+test('an unavailable Antigravity CLI falls back to RPC in order', async () => {
+  const calls = [];
+  const result = await fetchAntigravityLimits({}, {
+    antigravityCliQuota: async () => {
+      calls.push('cli');
+      return null;
+    },
+    antigravityProbe: async () => {
+      calls.push('rpc');
+      return { windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.5 }] };
+    }
+  });
+  assert.deepEqual(calls, ['cli', 'rpc']);
+  assert.equal(result.source, 'rpc');
 });

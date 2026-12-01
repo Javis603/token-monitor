@@ -94,12 +94,15 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 ## Limits and quota
 
-Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports two sources:
+Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. local RPC from a running Antigravity app, CLI, or IDE process;
-2. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
+1. the installed Antigravity CLI’s print-mode `/usage` report;
+2. local RPC from a running Antigravity app, CLI, or IDE process;
+3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
 ### Source order
+
+Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -109,7 +112,7 @@ Local RPC probes try the running sources in this order. A desktop installation c
 
 When managed OAuth accounts exist, Token Monitor fetches enabled OAuth accounts and the local RPC snapshot concurrently. A successful local snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
-An account-scoped manual refresh fetches only the requested OAuth account. With no managed accounts, normal collection uses local RPC when enabled. Under **Settings → AI Tool Limits → Antigravity**, **Automatically detect local Antigravity accounts** is on by default. Turning it off stops local RPC quota collection on this device and removes its cached RPC quota rows. Saved OAuth accounts continue to refresh according to their enabled state.
+An account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity**, **Automatically detect local Antigravity accounts** is on by default. Turning it off stops both local quota readers on this device and removes their cached quota rows. Saved OAuth accounts continue to refresh according to their enabled state.
 
 ### Local RPC
 
