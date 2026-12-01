@@ -286,7 +286,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 - 위 경로는 기본값입니다. Token Monitor는 Tokscale과 동일한 환경 변수 재정의를 따릅니다 — `~/.local/share/` 아래 경로는 `$XDG_DATA_HOME`, 도구별로는 `$CODEX_HOME`, `$GEMINI_CLI_HOME`, `$SENPI_CODING_AGENT_DIR`, `$SENPI_CODING_AGENT_SESSION_DIR`, `$GROK_HOME`, `$HERMES_HOME`, `$GOOSE_PATH_ROOT`, `$KIMI_CODE_HOME`, `$UNSLOTH_STUDIO_HOME`, `$LM_STUDIO_HOME`, `$DSH_HOME`, `$REASONIX_STATE_HOME`, `$REASONIX_HOME`, `$CLINE_*` 계열입니다.
 - Gemini CLI는 호스트에서 `$GEMINI_CLI_HOME`을 지원하며, WSL은 Linux 기본 경로 `~/.gemini/tmp/`만 감지합니다. 새 설치에서는 기본으로 추적하며, 저장된 도구 목록이 있으면 Settings → tools에서 활성화해야 합니다.
 - Muse Code 구독 한도는 Muse Code 1.4.13+의 `muse usage --json`과 기존 로그인을 사용합니다. 할당량이 없거나 API 키 결제인 경우 비율을 표시할 수 없습니다. [Muse 데이터 소스 설명](docs/providers/muse.md)을 참고하세요.
-- Goose 사용량은 이후 날짜에 사용한 양도 세션 생성일에 포함됩니다. 원격 goosed와 사용자 지정 스캔 경로는 지원하지 않습니다. [Goose 데이터 소스 설명](docs/providers/goose.md)을 참고하세요.
+- Goose 사용량은 원장에 기록된 실제 호출 날짜에 집계됩니다. 원래 호출 날짜를 알 수 없는 과거 사용량은 세션 생성일에 집계합니다. 원격 goosed와 사용자 지정 스캔 경로는 지원하지 않습니다. [Goose 데이터 소스 설명](docs/providers/goose.md)을 참고하세요.
 - CatPaw는 기본적으로 꺼져 있으며 Settings → tools에서 활성화할 수 있습니다. macOS와 Windows의 중국판·해외판 어시스턴트 데이터베이스를 읽습니다. 경로와 검증 범위는 [CatPaw 데이터 소스 안내](docs/providers/catpaw.md)를 참고하세요.
 - OmO Native는 OmO Native와 독립형 Senpi의 로컬 세션 기록을 함께 집계합니다. 새로 설치하면 추적됩니다. 저장된 도구 선택은 업그레이드 때 자동으로 추가되지 않으므로 Settings → tools에서 OmO Native를 활성화하세요. [OmO Native 데이터 소스 안내](docs/providers/senpi.md)를 참고하세요. 일부 하위 작업 로그는 사용량에만 포함되며 세션 상세는 아직 지원하지 않습니다.
 - 현재 LM Studio 추적은 서버 로그에 기록된 OpenAI 호환 `/v1/chat/completions` 및 `/v1/responses` 요청만 포함합니다. LM Studio 내장 Chat UI에서 시작한 대화와 네이티브 `/api/v1/chat` 요청은 포함하지 않습니다.
