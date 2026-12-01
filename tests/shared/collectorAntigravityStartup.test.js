@@ -7,25 +7,29 @@ const path = require('node:path');
 const test = require('node:test');
 const collectorPath = require.resolve('../../src/shared/collector');
 
-for (const refreshDuringStartup of [false, true]) test(
-  refreshDuringStartup
+for (const scenario of ['queued', 'refresh', 'missing-source']) test(
+  scenario === 'missing-source'
+    ? 'a missing Antigravity source leaves startup catch-up Today-only'
+    : scenario === 'refresh'
     ? 'a refresh queued during startup satisfies the Antigravity catch-up'
-    : 'the first desktop record publishes before Antigravity sync and its targeted delta',
+    : 'the first desktop record publishes before Antigravity sync and its historical reconciliation',
   { timeout: 5000 },
   async t => {
+    const refreshDuringStartup = scenario === 'refresh';
     // The process-wide self-sync throttle is part of the collector module.
     delete require.cache[collectorPath];
     const { startCollector } = require(collectorPath);
     if (refreshDuringStartup) t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-antigravity-startup-'));
-    fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true });
+    const nativeRoot = path.join(homeDir, '.gemini', 'antigravity');
+    fs.mkdirSync(nativeRoot, { recursive: true });
     const firstPublication = Promise.withResolvers();
     const finishFirstPublication = Promise.withResolvers();
     const syncStarted = Promise.withResolvers();
     const finishSync = Promise.withResolvers();
     const catchUp = Promise.withResolvers();
     const scans = [];
-    let antigravityInput = 10;
+    let antigravityInput = 0;
     let syncCalls = 0;
     const collector = startCollector({
       clients: 'antigravity,codex',
@@ -58,7 +62,9 @@ for (const refreshDuringStartup of [false, true]) test(
             client,
             sessionId: `${client}-session`,
             model: 'test-model',
-            input: client === 'antigravity' ? antigravityInput : 5,
+            input: client === 'antigravity' && antigravityInput
+              ? antigravityInput + (flags.includes('--today') ? 0 : flags.includes('--month') ? 30 : 80)
+              : client === 'codex' ? 5 : 0,
             output: 0,
             cost: 0
           }))
@@ -87,9 +93,22 @@ for (const refreshDuringStartup of [false, true]) test(
 
     const first = await Promise.race([firstPublication.promise, syncStarted.promise]);
     assert.ok(first, 'Antigravity sync started before the first publication');
-    assert.equal(first.today.totalTokens, 15);
+    assert.equal(first.today.totalTokens, 5);
     assert.equal(syncCalls, 0);
     const firstScanCount = scans.length;
+    if (scenario === 'missing-source') {
+      fs.rmdirSync(nativeRoot);
+      finishFirstPublication.resolve();
+      await catchUp.promise;
+      await collector.whenIdle();
+      assert.equal(await collector.refreshClient('antigravity'), true);
+      assert.equal(syncCalls, 0);
+      assert.deepEqual(scans.slice(firstScanCount), [
+        { clients: 'antigravity', flags: ['--today'] },
+        { clients: 'antigravity', flags: ['--today'] }
+      ]);
+      return;
+    }
     const queuedRefresh = refreshDuringStartup ? collector.refreshClient('antigravity') : null;
     finishFirstPublication.resolve();
     await syncStarted.promise;
@@ -104,11 +123,11 @@ for (const refreshDuringStartup of [false, true]) test(
       await collector.whenIdle();
     }
     assert.equal(syncCalls, 1);
-    assert.equal(scans.length, firstScanCount + 1);
-    assert.equal(scans.at(-1).clients, 'antigravity');
-    assert.ok(scans.at(-1).flags.includes('--today'));
-    for (const period of ['today', 'month', 'allTime']) {
-      assert.equal(refreshed[period].totalTokens, 25);
+    const catchUpScans = scans.slice(firstScanCount);
+    assert.equal(catchUpScans.length, 3);
+    assert.ok(catchUpScans.every(scan => scan.clients.split(',').sort().join(',') === 'antigravity,codex'));
+    for (const [period, total] of Object.entries({ today: 25, month: 55, allTime: 105 })) {
+      assert.equal(refreshed[period].totalTokens, total);
       assert.equal(refreshed[period].clients.codex, 5);
     }
   }
@@ -125,6 +144,7 @@ for (const discardScan of [false, true]) test(
     const first = Promise.withResolvers();
     const failed = Promise.withResolvers();
     const totals = [];
+    const allTimeTotals = [];
     let synced = false;
     let failedScan = false;
     const collector = startCollector({
@@ -144,24 +164,25 @@ for (const discardScan of [false, true]) test(
       sessionActivityPolling: false,
       deferAntigravityStartupSync: true,
       async runAntigravitySync() { synced = true; },
-      async runTokscale({ clients }) {
-        if (synced && !failedScan && clients === 'antigravity') {
+      async runTokscale({ clients, flags }) {
+        if (synced && !failedScan && clients.includes('antigravity')) {
           failedScan = true;
           if (!discardScan) throw new Error('injected catch-up scan failure');
-        void collector.setCodexDotsVisible(false);
-        failed.resolve({ reason: 'discarded' });
+          void collector.setCodexDotsVisible(false);
+          failed.resolve({ reason: 'discarded' });
         }
         return {
           entries: clients.split(',').map(client => ({
             client,
             sessionId: `${client}-session`,
             model: 'test-model',
-            input: client === 'antigravity' ? (synced ? 20 : 10) : 5
+            input: client === 'antigravity' ? (synced ? (flags.includes('--since') ? 100 : 20) : 10) : 5
           }))
         };
       },
       onUpdate(summary) {
         totals.push(summary.today.totalTokens);
+        allTimeTotals.push(summary.allTime.totalTokens);
         if (totals.length === 1) first.resolve();
       },
       onError(error, reason) { failed.resolve({ error, reason }); }
@@ -184,5 +205,6 @@ for (const discardScan of [false, true]) test(
     t.mock.timers.tick(60_000);
     await collector.whenIdle();
     assert.deepEqual(totals, [15, 15, 25], 'Smart mode must retry after an unrelated successful refresh');
+    assert.deepEqual(allTimeTotals, [15, 15, 105]);
   }
 );

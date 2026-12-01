@@ -1508,7 +1508,7 @@ async function collectUsageOnce(options) {
       onFailure: options.onSelfSyncFailed
     });
     if (!options.skipAntigravitySync) {
-      await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
+      const synced = await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
         minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
         run: options.runAntigravitySync,
         syncLockPath: options.antigravitySyncLockPath,
@@ -1518,6 +1518,7 @@ async function collectUsageOnce(options) {
         onTerminationUnconfirmed: () => reportTerminationUnconfirmed('antigravity-sync'),
         onFailure: options.onSelfSyncFailed
       });
+      if (synced) options.onAntigravitySynced?.();
     }
     throwIfAborted(options.signal);
     throwIfAborted(options.signal);
@@ -2567,6 +2568,7 @@ function startCollector(options) {
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
+  let antigravityStartupSync = null;
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
   // Source events waiting on the shared throttle, and the timer that comes back
@@ -2935,7 +2937,21 @@ function startCollector(options) {
     const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
     const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    const forceHistory = Boolean(tickOptions.forceHistory) || localDayRolledOver
+    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
+    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
+    const targeted = tickOptions.todayOnly && anchor?.dateKey === todayKey && targetAnchorReady;
+    const coversStartupSync = !targeted || requestedTargetClients.length === 0 || requestedTargetClients.includes('antigravity');
+    // Only startup imports can make the initial historical snapshot stale.
+    // Promote the covering tick before selecting ranges, including when a
+    // manual refresh takes the queued sync or a publication needs a retry.
+    const reconcileAntigravityStartup = coversStartupSync && (
+      antigravityStartupSync === 'synced'
+      || (antigravityStartupSync === 'pending'
+        && antigravityDataPresent(options.homeDir || os.homedir())
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0)
+    );
+    if (reconcileAntigravityStartup) tickOptions = { ...tickOptions, todayOnly: false };
+    const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
       || pricingChanged || sourcesChanged || timezoneChanged;
     if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
       || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
@@ -2956,8 +2972,6 @@ function startCollector(options) {
       lastHistoryAttemptAt = tickStartedAt;
     }
     let historyScanSucceeded = !includeHistory;
-    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
-    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
     let anchored = Boolean(tickOptions.todayOnly && anchor && anchor.dateKey === todayKey);
     const refreshWsl = Boolean(tickOptions.refreshWsl);
     const hadPreviousFailure = tickHadFailure;
@@ -3042,6 +3056,9 @@ function startCollector(options) {
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
         skipAntigravitySync,
+        onAntigravitySynced: () => {
+          if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
+        },
         codexLocalUsageStore: codexLocalSource?.store || options.codexLocalUsageStore,
         onCodexLocalUsageComputed: (view) => {
           if (visibilityRevision !== codexVisibilityRevision) return;
@@ -3326,7 +3343,10 @@ function startCollector(options) {
       lastTickDurationMs = Math.max(0, tickFinishedAt - tickStartedAt);
       lastTickFailureCode = null;
       tickHadFailure = false;
-      if (scansAntigravity) antigravitySourceScanDue = false;
+      if (scansAntigravity) {
+        antigravitySourceScanDue = false;
+        if (!anchored && antigravityStartupSync === 'synced') antigravityStartupSync = null;
+      }
       if (hadPreviousFailure) {
         emitDiagnosticEvent({
           subsystem: 'collector',
@@ -3341,7 +3361,10 @@ function startCollector(options) {
         collectedActivityRevision = Math.max(collectedActivityRevision, tickOptions.activityRevision);
         initialCollectionComplete = true;
       }
-      if (skipAntigravitySync) sourceSyncQueue.schedule('antigravity');
+      if (skipAntigravitySync) {
+        antigravityStartupSync = 'pending';
+        sourceSyncQueue.schedule('antigravity');
+      }
       return true;
     } catch (error) {
       if (stopped) return;
@@ -3889,6 +3912,7 @@ function startCollector(options) {
       initialCollectionComplete &&
       !fullScanDue &&
       !antigravitySourceScanDue &&
+      antigravityStartupSync !== 'synced' &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
