@@ -135,7 +135,9 @@ for (const runtime of ['Node', 'Worker']) {
     assert.equal(stale.generation, next.generation);
     assert.equal(stale.enabled, true);
     assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title, 'New title');
-    assert.equal((await client.send(endpoint, 'PUT', { enabled: true, owner: oldOwner })).status, 403);
+    const refused = await client.send(endpoint, 'PUT', { enabled: true, owner: oldOwner });
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).error, 'title_owner_changed');
     await policy({ enabled: false, owner: newOwner });
     assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title || '', '');
   });
@@ -150,7 +152,9 @@ for (const runtime of ['Node', 'Worker']) {
       ['/api/sync/settings/customPricing', 'PUT', { baseRevision: 0, value: [] }],
       ['/api/sync/titles/a', 'PUT', { enabled: false }]
     ]) assert.equal((await client.send(endpoint, method, body, false)).status, 401);
-    assert.equal((await client.send('/api/sync/titles/a', 'PUT', { enabled: true })).status, 403);
+    const forbidden = await client.send('/api/sync/titles/a', 'PUT', { enabled: true });
+    assert.equal(forbidden.status, 403);
+    assert.equal((await forbidden.json()).error, 'forbidden');
     await client.send('/api/ingest', 'POST', titledPayload(1));
     assert.doesNotMatch(JSON.stringify(await readDevice(client)), /private title|secret preview|secret message|secret legacy|secret name/);
     for (const kind of ['modelAliases', 'customPricing']) {

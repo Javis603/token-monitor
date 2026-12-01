@@ -735,7 +735,9 @@ export class HubDO {
         return jsonResponse(200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return jsonResponse(409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return jsonResponse(403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return jsonResponse(403, { error: error.code, message: error.message });
+        }
         return jsonResponse(400, { error: 'bad_request', message: error.message });
       }
     }

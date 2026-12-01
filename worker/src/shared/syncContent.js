@@ -163,7 +163,7 @@ function updateTitlePolicy(previous, enabled, owner, claim) {
   if (owner && !enabled && previous?.owner !== owner) return { current, changed: false };
   if (owner && enabled && !claim && previous?.owner !== owner) {
     const error = new Error('title policy ownership changed');
-    error.code = 'forbidden';
+    error.code = 'title_owner_changed';
     throw error;
   }
   if (enabled && current.enabled && (!owner || previous?.owner === owner)) return { current: previous, changed: false };

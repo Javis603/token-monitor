@@ -25,7 +25,11 @@ function client(hub, deviceId) {
         if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
           ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
         return { status: 200, body: { ok: true, ...hub.setSyncTitlePolicy(deviceId, body.enabled, body.owner, body.claim) } };
-      } catch (error) { return { status: error.code === 'stale_write' ? 409 : 400, body: error.current }; }
+      } catch (error) {
+        if (error.code === 'stale_write') return { status: 409, body: error.current };
+        return { status: error.code === 'forbidden' || error.code === 'title_owner_changed' ? 403 : 400,
+          body: { error: error.code } };
+      }
     }
   });
   return { runtime, local, applications };
@@ -103,3 +107,36 @@ test('a running client renews a generation revoked by a server restart while it 
     assert.equal(hub.getDevices()[0].periods.today.sessions['codex:test'].title, 'Renewed title');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const cause of ['device deletion', 'another admission']) {
+  test(`title consent needs confirmation again after ${cause}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-title-owner-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const hub = createHub({ dataFile: path.join(dir, 'devices.json'), syncSessionTitles: true });
+    const { runtime } = client(hub, 'one');
+    const optIn = { kind: 'sessionTitles', enabled: true, identity: runtime.status().identity };
+    const prices = await runtime.preview('customPricing');
+    await runtime.configure({ ...prices, enabled: true, source: 'local' });
+    assert.equal((await runtime.configure({ ...optIn, confirmed: true })).ok, true);
+    const prior = await runtime.prepareUpload();
+    assert.equal(prior.syncSessionTitles, true);
+
+    const otherOwner = '00000000-0000-4000-8000-000000000002';
+    if (cause === 'device deletion') hub.deleteDevice('one');
+    else hub.setSyncTitlePolicy('one', true, otherOwner, true);
+
+    const usageOnly = await runtime.prepareUpload();
+    assert.equal(usageOnly.syncSessionTitles, false);
+    assert.equal(runtime.status().enabled.sessionTitles, false);
+    assert.equal(prior.signal.aborted, true);
+    assert.equal(usageOnly.signal.aborted, false);
+    assert.equal(runtime.status().enabled.customPricing, true);
+    assert.equal(runtime.status().currentTitleCleanupPending, false);
+    assert.equal((await runtime.configure(optIn)).error, 'confirmation_required');
+    assert.equal((await runtime.prepareUpload()).syncSessionTitles, false);
+    if (cause === 'another admission') assert.equal(hub.setSyncTitlePolicy('one', true, otherOwner).owner, otherOwner);
+
+    assert.equal((await runtime.configure({ ...optIn, confirmed: true })).ok, true);
+    assert.equal((await runtime.prepareUpload()).syncSessionTitles, true);
+  });
+}

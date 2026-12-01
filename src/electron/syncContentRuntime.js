@@ -276,7 +276,7 @@ function createSyncContentRuntime({
     else if (response.status === 409) failure = 'conflict';
     else if (response.status === 404 || response.status === 405) failure = 'unsupported';
     else if (response.status === 401) failure = 'unauthorized';
-    else if (response.status === 403) failure = 'titles_not_allowed';
+    else if (response.status === 403) failure = response.body?.error === 'title_owner_changed' ? 'title_owner_changed' : 'titles_not_allowed';
     else if (response.status < 200 || response.status >= 300) failure = 'unreachable';
     if (['unreachable', 'unauthorized', 'unsupported'].includes(failure)
         && captured.identity === identity && sameDestination(captured, getContext())) {
@@ -554,6 +554,7 @@ function createSyncContentRuntime({
     return enqueue(async () => {
       const captured = invalidate();
       const disabled = { syncSessionTitles: false, identity: captured.identity, signal: uploadController.signal };
+      let renewalOwner;
       try {
         await retryCleanup();
         const desired = !storageBlocked && state().identity === captured.identity && state().enabled.sessionTitles;
@@ -567,11 +568,25 @@ function createSyncContentRuntime({
         // The server can revoke generations while this process is offline (or
         // disable and re-enable receiving between uploads). Renew the admitted
         // generation rather than reusing an indefinitely cached permission.
-        const policy = await ensureTitlePolicy(captured, true, true, state().titleOwner);
+        renewalOwner = state().titleOwner;
+        const policy = await ensureTitlePolicy(captured, true, true, renewalOwner);
         if (!state().enabled.sessionTitles) return disabled;
         return { ...disabled, syncSessionTitles: true, sessionTitleSyncGeneration: policy.generation };
       } catch (failure) {
-        if (isCurrent(captured)) error = state().pendingTitleCleanup.length ? 'cleanup_pending' : failure.code || 'unreachable';
+        if (isCurrent(captured)) {
+          const saved = state();
+          error = saved.pendingTitleCleanup.length ? 'cleanup_pending' : failure.code || 'unreachable';
+          if (failure.code === 'title_owner_changed' && renewalOwner && renewalOwner === saved.titleOwner
+            && saved.enabled.sessionTitles && !disabled.signal.aborted) {
+            // The Hub has already retired this admission. Only fresh consent may claim another.
+            abortUploads();
+            disabled.signal = uploadController.signal;
+            try {
+              persist({ ...saved, enabled: { ...saved.enabled, sessionTitles: false } }, true);
+              error = saved.pendingTitleCleanup.length ? 'cleanup_pending' : '';
+            } catch (_) { error = 'cleanup_pending'; }
+          }
+        }
         emit();
         return disabled;
       }

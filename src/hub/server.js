@@ -636,7 +636,9 @@ function createHub({
         return sendJson(res, 200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return sendJson(res, 409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return sendJson(res, 403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return sendJson(res, 403, { error: error.code, message: error.message });
+        }
         if (error.code === 'payload_too_large') {
           res.shouldKeepAlive = false;
           return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
