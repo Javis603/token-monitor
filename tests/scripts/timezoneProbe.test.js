@@ -164,11 +164,23 @@ test('Date parsing treats local legacy strings, including numeric zero, as sensi
   assert.ok(numericParse.reasons.has('date-parse:local-string'));
 });
 
-test('Date constructor flags functions with coercion hooks', (t) => {
+test('Date constructor flags functions with coercion hooks in the main realm', (t) => {
   const run = runFixture(t, `
     const coercible = function () {};
     coercible[Symbol.toPrimitive] = () => '2026-10-23T00:00:00Z';
     new Date(coercible);
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('date-constructor:coercible-object'));
+});
+
+test('Date constructor flags functions with coercion hooks in the vm realm', (t) => {
+  const run = runFixture(t, `
+    require('node:vm').runInNewContext(\`
+      const coercible = function () {};
+      coercible[Symbol.toPrimitive] = () => '2026-10-23T00:00:00Z';
+      new Date(coercible);
+    \`, {});
   `);
   assertCleanRun(run);
   assert.ok(run.reasons.has('date-constructor:coercible-object'));
@@ -251,17 +263,29 @@ test('toLocale methods respect explicit timeZone options', (t) => {
   assert.equal(negative.reasons.size, 0);
 });
 
-test('accessor-backed timeZone options count as local in main and vm realms', (t) => {
+test('accessor-backed timeZone options count as local in the main realm', (t) => {
   const run = runFixture(t, `
+    let reads = 0;
     const options = {};
-    Object.defineProperty(options, 'timeZone', { get: () => 'UTC' });
+    Object.defineProperty(options, 'timeZone', { get: () => { reads++; return 'UTC'; } });
     new Intl.DateTimeFormat('en-US', options);
     new Date(0).toLocaleString('en-US', options);
+    if (reads !== 2) throw new Error('timeZone getter reads: ' + reads);
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('intl:local-timezone'));
+  assert.ok(run.reasons.has('date-local:toLocaleString'));
+});
+
+test('accessor-backed timeZone options count as local in the vm realm', (t) => {
+  const run = runFixture(t, `
     require('node:vm').runInNewContext(\`
+      let reads = 0;
       const options = {};
-      Object.defineProperty(options, 'timeZone', { get: () => 'UTC' });
+      Object.defineProperty(options, 'timeZone', { get: () => { reads++; return 'UTC'; } });
       new Intl.DateTimeFormat('en-US', options);
       new Date(0).toLocaleString('en-US', options);
+      if (reads !== 2) throw new Error('timeZone getter reads: ' + reads);
     \`, {});
   `);
   assertCleanRun(run);
@@ -282,6 +306,66 @@ test('data timeZone properties on the prototype chain remain explicit', (t) => {
   `);
   assertCleanRun(run);
   assert.equal(run.reasons.size, 0, [...run.reasons].join(', '));
+});
+
+test('proxy formatter options count as local in the main realm', (t) => {
+  const run = runFixture(t, `
+    const options = new Proxy({ timeZone: 'UTC' }, {});
+    new Intl.DateTimeFormat('en-US', options);
+    new Date(0).toLocaleString('en-US', options);
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('intl:local-timezone'));
+  assert.ok(run.reasons.has('date-local:toLocaleString'));
+});
+
+test('proxy formatter options count as local in the vm realm', (t) => {
+  const run = runFixture(t, `
+    require('node:vm').runInNewContext("const options = new Proxy({ timeZone: 'UTC' }, {}); new Intl.DateTimeFormat('en-US', options); new Date(0).toLocaleString('en-US', options);", {});
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('intl:local-timezone'));
+  assert.ok(run.reasons.has('date-local:toLocaleString'));
+});
+
+test('locale array accessors count as local while data locales stay explicit', (t) => {
+  const accessor = runFixture(t, `
+    const locales = [];
+    Object.defineProperty(locales, '0', { get: () => 'en-US' });
+    new Intl.DateTimeFormat(locales, { timeZone: 'UTC' });
+    new Date(0).toLocaleString(locales, { timeZone: 'UTC' });
+  `);
+  assertCleanRun(accessor);
+  assert.ok(accessor.reasons.has('intl:local-timezone'));
+  assert.ok(accessor.reasons.has('date-local:toLocaleString'));
+
+  const vmAccessor = runFixture(t, `
+    require('node:vm').runInNewContext("const locales = []; Object.defineProperty(locales, '0', { get: () => 'en-US' }); new Intl.DateTimeFormat(locales, { timeZone: 'UTC' }); new Date(0).toLocaleString(locales, { timeZone: 'UTC' });", {});
+  `);
+  assertCleanRun(vmAccessor);
+  assert.ok(vmAccessor.reasons.has('intl:local-timezone'));
+  assert.ok(vmAccessor.reasons.has('date-local:toLocaleString'));
+
+  const clean = runFixture(t, `
+    new Date(0).toLocaleString('en-US', { timeZone: 'UTC' });
+    new Date(0).toLocaleString(['en-US'], { timeZone: 'UTC' });
+  `);
+  assertCleanRun(clean);
+  assert.equal(clean.reasons.size, 0, [...clean.reasons].join(', '));
+});
+
+test('formatter option accessors count as local despite data timeZone', (t) => {
+  for (const [property, value] of [['localeMatcher', 'lookup'], ['calendar', 'gregory']]) {
+    const run = runFixture(t, `
+      const options = { timeZone: 'UTC' };
+      Object.defineProperty(options, ${JSON.stringify(property)}, { get: () => ${JSON.stringify(value)} });
+      new Intl.DateTimeFormat('en-US', options);
+      new Date(0).toLocaleString('en-US', options);
+    `);
+    assertCleanRun(run);
+    assert.ok(run.reasons.has('intl:local-timezone'), property);
+    assert.ok(run.reasons.has('date-local:toLocaleString'), property);
+  }
 });
 
 test('node children inherit owner and NODE_OPTIONS while non-node children are flagged', (t) => {
@@ -352,9 +436,20 @@ test('NODE_OPTIONS require spellings count as probe coverage', (t) => {
   ]) {
     const run = runFixture(t, `
       const env = { ...process.env, NODE_OPTIONS: ${JSON.stringify(nodeOptions)} };
-      require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+      const child = require('node:child_process').spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { env, encoding: 'utf8' });
+      if (child.status !== 0) {
+        console.error(child.stderr || child.stdout);
+        process.exit(1);
+      }
+      process.stdout.write(child.stdout);
     `);
     assertCleanRun(run);
+    const childPid = Number(run.result.stdout.trim().split(/\s+/).pop());
+    assert.ok(Number.isInteger(childPid), `${nodeOptions}: ${run.result.stdout}`);
+    assert.ok(
+      run.entries.some((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js' && entry.pid === childPid),
+      `${nodeOptions}: expected a probe record from child PID ${childPid}`
+    );
     assert.ok(!run.reasons.has('child-uninstrumented:node'), nodeOptions);
   }
 });
@@ -415,6 +510,31 @@ test('vm probe bridge does not clobber caller sandbox properties', (t) => {
   `);
   assertCleanRun(run);
   assert.ok(!run.reasons.has('vm'));
+});
+
+test('vm bridge descriptor failures record vm without throwing or mutating the sandbox', (t) => {
+  const run = runFixture(t, `
+    const vm = require('node:vm');
+    let bridgeWrites = 0;
+    const sandbox = new Proxy({}, {
+      getOwnPropertyDescriptor(target, key) {
+        if (typeof key === 'string' && key.startsWith('__tokenMonitorTzProbeRecord')) throw new Error('bridge descriptor failure');
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      defineProperty(target, key, descriptor) {
+        if (typeof key === 'string' && key.startsWith('__tokenMonitorTzProbeRecord')) bridgeWrites++;
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty(target, key) {
+        if (typeof key === 'string' && key.startsWith('__tokenMonitorTzProbeRecord')) bridgeWrites++;
+        return Reflect.deleteProperty(target, key);
+      }
+    });
+    if (vm.runInNewContext('40 + 2', sandbox) !== 42) throw new Error('vm result mismatch');
+    if (bridgeWrites !== 0) throw new Error('bridge mutated the sandbox');
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('vm'));
 });
 
 test('vm runInNewContext entry points preserve context code-generation options', (t) => {
@@ -654,15 +774,39 @@ test('workers with explicit env missing probe preload are flagged', (t) => {
   assert.ok(run.reasons.has('worker-uninstrumented'));
 });
 
-test('workers with inherited env or execArgv preload stay covered', (t) => {
+test('workers with inherited env stay covered', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
-    new Worker('', { eval: true, execArgv: [] });
-    const env = { ...process.env };
-    delete env.NODE_OPTIONS;
-    new Worker('', { eval: true, env, execArgv: ['--require', ${JSON.stringify(probePath)}] });
+    const worker = new Worker('new Date(0).getHours()', { eval: true, execArgv: [] });
+    worker.on('error', (error) => { console.error(error); process.exitCode = 1; });
+    worker.on('exit', (code) => { if (code !== 0) process.exitCode = code; });
   `);
   assertCleanRun(run);
+  assert.ok(
+    run.entries.some((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js' && entry.reasons.includes('date-local:getHours')),
+    'expected the worker local-Date reason on an owner record'
+  );
+  assert.ok(!run.reasons.has('worker-uninstrumented'));
+});
+
+test('workers with execArgv preload stay covered', (t) => {
+  const run = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const worker = new Worker('new Date(0).getHours()', {
+      eval: true,
+      env,
+      execArgv: ['--require', ${JSON.stringify(probePath)}]
+    });
+    worker.on('error', (error) => { console.error(error); process.exitCode = 1; });
+    worker.on('exit', (code) => { if (code !== 0) process.exitCode = code; });
+  `);
+  assertCleanRun(run);
+  assert.ok(
+    run.entries.some((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js' && entry.reasons.includes('date-local:getHours')),
+    'expected the worker local-Date reason on an owner record'
+  );
   assert.ok(!run.reasons.has('worker-uninstrumented'));
 });
 
