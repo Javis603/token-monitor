@@ -78,7 +78,7 @@ module.exports = async function* timingReporter(source) {
 
   if (process.env.GITHUB_STEP_SUMMARY) {
     const s = (ms) => (ms / 1000).toFixed(1);
-    const esc = (text) => String(text).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+    const esc = (text) => String(text).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
     const lines = [
       `### Test timing (${process.platform}, Node ${process.version}, TZ=${report.tz ?? 'unset'})`,
       '',

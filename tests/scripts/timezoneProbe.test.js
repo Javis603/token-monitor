@@ -281,6 +281,31 @@ test('node children without explicit env use the effective current env', (t) => 
   assert.ok(run.reasons.has('child-uninstrumented:node'));
 });
 
+test('node children with explicit env require the probe owner', (t) => {
+  const missingOwner = runFixture(t, `
+    const env = { ...process.env };
+    delete env.TZ_PROBE_OWNER;
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+  `);
+  assertCleanRun(missingOwner);
+  assert.ok(missingOwner.reasons.has('child-uninstrumented:node'));
+
+  const wrongOwner = runFixture(t, `
+    const env = { ...process.env, TZ_PROBE_OWNER: 'tests/scripts/other.test.js' };
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+  `);
+  assertCleanRun(wrongOwner);
+  assert.ok(wrongOwner.reasons.has('child-uninstrumented:node'));
+
+  const correctOwner = runFixture(t, `
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], {
+      env: { ...process.env }, stdio: 'ignore'
+    });
+  `);
+  assertCleanRun(correctOwner);
+  assert.ok(!correctOwner.reasons.has('child-uninstrumented:node'));
+});
+
 test('worker threads run the preload and attribute reasons to the same owner', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
@@ -291,6 +316,24 @@ test('worker threads run the preload and attribute reasons to the same owner', (
   assert.ok(run.reasons.has('date-local:getHours'));
   assert.ok(run.entries.every((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'));
   assert.ok(!run.reasons.has('worker'));
+});
+
+test('vm runInNewContext entry points preserve context code-generation options', (t) => {
+  const run = runFixture(t, `
+    const assert = require('node:assert/strict');
+    const vm = require('node:vm');
+    const options = { contextCodeGeneration: { strings: false } };
+    for (const runInContext of [
+      () => vm.runInNewContext('eval("1")', {}, options),
+      () => new vm.Script('eval("1")').runInNewContext({}, options)
+    ]) {
+      let error;
+      try { runInContext(); } catch (caught) { error = caught; }
+      assert.equal(error?.name, 'EvalError');
+    }
+  `);
+  assertCleanRun(run);
+  assert.equal(run.reasons.size, 0, [...run.reasons].join(', '));
 });
 
 test('vm runInNewContext and createContext receive probe instrumentation', (t) => {
@@ -493,6 +536,31 @@ test('workers are flagged when preload or probe output coverage is not confirmed
   assert.ok(!negative.reasons.has('worker-uninstrumented'));
 });
 
+test('workers with explicit env require the probe owner', (t) => {
+  const missingOwner = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    const env = { ...process.env };
+    delete env.TZ_PROBE_OWNER;
+    new Worker('', { eval: true, env });
+  `);
+  assertCleanRun(missingOwner);
+  assert.ok(missingOwner.reasons.has('worker-uninstrumented'));
+
+  const wrongOwner = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    new Worker('', { eval: true, env: { ...process.env, TZ_PROBE_OWNER: 'tests/scripts/other.test.js' } });
+  `);
+  assertCleanRun(wrongOwner);
+  assert.ok(wrongOwner.reasons.has('worker-uninstrumented'));
+
+  const correctOwner = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    new Worker('', { eval: true, env: { ...process.env } });
+  `);
+  assertCleanRun(correctOwner);
+  assert.ok(!correctOwner.reasons.has('worker-uninstrumented'));
+});
+
 test('worker termination preserves incrementally written reasons', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
@@ -544,6 +612,43 @@ test('multi-file test runner parents do not capture the first test file as owner
   }
   assert.ok(owners.has(one.split(path.sep).join('/')), [...owners].join(', '));
   assert.ok(owners.has(two.split(path.sep).join('/')), [...owners].join(', '));
+});
+
+test('timezone manifest NODE_OPTIONS quoting loads the probe from a path with spaces', (t) => {
+  const weird = 'C:\\dir space\\quo"te\\probe.js';
+  assert.equal(
+    manifest.nodeOptionsWithProbe(weird),
+    '--require "C:\\\\dir space\\\\quo\\"te\\\\probe.js"'
+  );
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tz probe dir-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const copiedProbe = path.join(root, 'tz-probe.js');
+  const script = path.join(root, 'fixture.js');
+  const probeDir = path.join(root, 'records');
+  fs.copyFileSync(probePath, copiedProbe);
+  fs.writeFileSync(script, `
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], {
+      env: { ...process.env }, stdio: 'ignore'
+    });
+  `);
+  const env = {
+    ...process.env,
+    TZ_PROBE_OWNER: 'tests/scripts/timezoneProbe.test.js',
+    TZ_PROBE_DIR: probeDir,
+    NODE_OPTIONS: manifest.nodeOptionsWithProbe(copiedProbe)
+  };
+  const result = spawnSync(process.execPath, [script], { cwd: repoRoot, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const entries = [];
+  for (const name of fs.readdirSync(probeDir)) {
+    for (const line of fs.readFileSync(path.join(probeDir, name), 'utf8').split('\n').filter(Boolean)) {
+      entries.push(JSON.parse(line));
+    }
+  }
+  assert.ok(entries.length >= 2, 'parent and child probe instances should both load');
+  assert.ok(entries.every((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'));
+  assert.ok(!entries.some((entry) => entry.reasons.includes('child-uninstrumented:node')));
 });
 
 test('default-include sensitive listing uses injected file lists', () => {

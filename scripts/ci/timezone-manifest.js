@@ -44,10 +44,19 @@ function sensitiveFiles(files, exempt) {
   return files.filter((file) => !exemptSet.has(file));
 }
 
+function quoteNodeOptionsPath(file) {
+  // NODE_OPTIONS quoting is not shell quoting: inside double quotes Node's
+  // parser treats a backslash as an escape for the next character.
+  return `"${file.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function nodeOptionsWithProbe(file, existing = '') {
+  if (existing.includes(file)) return existing;
+  return `${existing ? `${existing} ` : ''}--require ${quoteNodeOptionsPath(file)}`;
+}
+
 function probeNodeOptions() {
-  const existing = process.env.NODE_OPTIONS || '';
-  if (existing.includes(probePath)) return existing;
-  return `${existing ? `${existing} ` : ''}--require ${probePath}`;
+  return nodeOptionsWithProbe(probePath, process.env.NODE_OPTIONS || '');
 }
 
 function runSuite({ zone, files, probeDir, timingPath }) {
@@ -180,6 +189,7 @@ function checkManifest() {
     else if (reasons.size) failures.push(`${file}: ${[...reasons].sort().join(', ')}`);
     if (!row) failures.push(`${file}: no timing record`);
     else if (row.failed !== 0) failures.push(`${file}: ${row.failed} failing tests`);
+    else if (row.tests <= row.skipped) failures.push(`${file}: no tests executed`);
   }
   if (status !== 0) failures.push(`suite exit status ${status}`);
   if (failures.length) {
@@ -205,4 +215,11 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { collectTestFiles, sensitiveFiles, readProbeRecords, assertLinuxWritePlatform };
+module.exports = {
+  collectTestFiles,
+  sensitiveFiles,
+  readProbeRecords,
+  assertLinuxWritePlatform,
+  quoteNodeOptionsPath,
+  nodeOptionsWithProbe
+};

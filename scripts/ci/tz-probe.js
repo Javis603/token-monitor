@@ -150,10 +150,13 @@ function basenameCommand(command) {
 
 function nodeOptionsPathForms(file) {
   const normalized = path.normalize(file);
-  const forms = new Set([normalized]);
-  const forwardSlashes = normalized.replace(/\\/g, '/');
-  forms.add(forwardSlashes);
-  forms.add(normalized.replace(/\\/g, '\\\\'));
+  let real = normalized;
+  try { real = path.normalize(fs.realpathSync(normalized)); } catch (_) {}
+  const forms = new Set([normalized, real]);
+  for (const form of [normalized, real]) {
+    forms.add(form.replace(/\\/g, '/'));
+    forms.add(form.replace(/\\/g, '\\\\'));
+  }
   return [...forms].map((form) => process.platform === 'win32' ? form.toLowerCase() : form);
 }
 
@@ -170,13 +173,48 @@ function envHasKey(env, wanted) {
   return envKey(env, wanted) !== undefined;
 }
 
+function parseNodeOptionsEnv(value) {
+  const args = [];
+  let current = '';
+  let inString = false;
+  let hasCurrent = false;
+  for (let index = 0; index < value.length; index++) {
+    let char = value[index];
+    if (char === '\\' && inString) {
+      if (index + 1 === value.length) return args;
+      char = value[++index];
+    } else if (char === ' ' && !inString) {
+      if (hasCurrent) args.push(current);
+      current = '';
+      hasCurrent = false;
+      continue;
+    } else if (char === '"') {
+      inString = !inString;
+      hasCurrent = true;
+      continue;
+    }
+    current += char;
+    hasCurrent = true;
+  }
+  if (hasCurrent) args.push(current);
+  return args;
+}
+
+function nodeOptionsHaveProbe(value) {
+  const args = parseNodeOptionsEnv(String(value));
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if ((arg === '-r' || arg === '--require') && probePathMatches(args[index + 1])) return true;
+    if (arg.startsWith('--require=') && probePathMatches(arg.slice('--require='.length))) return true;
+  }
+  return false;
+}
+
 function envHasNodeOptions(env) {
   if (!env) return true;
   const key = envKey(env, 'NODE_OPTIONS');
   if (key === undefined) return false;
-  const value = String(env[key]);
-  const haystack = process.platform === 'win32' ? value.toLowerCase() : value;
-  return nodeOptionsPathForms(__filename).some((form) => haystack.includes(form));
+  return nodeOptionsHaveProbe(env[key]);
 }
 
 function probePathMatches(value) {
@@ -195,8 +233,18 @@ function execArgvHasProbe(execArgv) {
   return false;
 }
 
+function envValue(env, wanted) {
+  const key = envKey(env, wanted);
+  return key === undefined ? undefined : String(env[key]);
+}
+
 function envHasProbeOutput(env) {
   return envHasKey(env, 'TZ_PROBE_DIR');
+}
+
+function envHasProbeOwner(env) {
+  const expected = owner === 'unknown' ? undefined : owner;
+  return envValue(env, 'TZ_PROBE_OWNER') === expected;
 }
 
 let envReadSuppressed = 0;
@@ -212,9 +260,12 @@ function inspectChild(kind, command, args) {
     return;
   }
   const options = args.find((value) => value && typeof value === 'object' && !Array.isArray(value));
-  const effectiveEnv = options && Object.prototype.hasOwnProperty.call(options, 'env') ? options.env : realProcessEnvironment;
+  const explicitEnv = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'env'));
+  const effectiveEnv = explicitEnv ? options.env : realProcessEnvironment;
   withoutEnvReadRecording(() => {
-    if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv)) record('child-uninstrumented:node');
+    if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv) || (explicitEnv && !envHasProbeOwner(effectiveEnv))) {
+      record('child-uninstrumented:node');
+    }
   });
 }
 
@@ -256,7 +307,8 @@ try {
       withoutEnvReadRecording(() => {
         const outputVisible = envHasProbeOutput(env);
         const preloaded = envHasNodeOptions(env) || execArgvHasProbe(execArgv);
-        if (!outputVisible || !preloaded) record('worker-uninstrumented');
+        const ownerVisible = !envSpecified || envHasProbeOwner(env);
+        if (!outputVisible || !preloaded || !ownerVisible) record('worker-uninstrumented');
       });
     }
     function WorkerProbe(...args) {
@@ -416,9 +468,11 @@ try {
   }
   function contextOptionsFrom(options) {
     const contextOptions = {};
-    for (const key of ['name', 'origin', 'codeGeneration', 'microtaskMode']) {
-      if (options && options[key] !== undefined) contextOptions[key] = options[key];
+    const aliases = { contextName: 'name', contextOrigin: 'origin', contextCodeGeneration: 'codeGeneration' };
+    for (const [source, target] of Object.entries(aliases)) {
+      if (options && options[source] !== undefined) contextOptions[target] = options[source];
     }
+    if (options && options.microtaskMode !== undefined) contextOptions.microtaskMode = options.microtaskMode;
     return contextOptions;
   }
 
@@ -443,7 +497,7 @@ try {
       vm.Script.prototype.runInNewContext = function (contextObject, options) {
         const context = originalCreateContext(contextObject, contextOptionsFrom(options));
         instrumentContext(context);
-        return originalScriptRunInNewContext.call(this, context, options);
+        return originalScriptRunInContext.call(this, context, options);
       };
     }
   }
