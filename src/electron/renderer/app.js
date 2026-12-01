@@ -10648,6 +10648,7 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   const wasCollapsed = state.floatingBubble.collapsed;
   const side = payload?.collapsed && ['left', 'right'].includes(payload.side) ? payload.side : null;
   state.floatingBubble = { collapsed: Boolean(side), side };
+  if (state.floatingBubble.collapsed && typeof releaseUnusedAllTimeSessions === 'function') releaseUnusedAllTimeSessions();
   syncPluginTrayDemand();
   syncPluginLimitsDemand();
   if (isRendererWindowHidden()) {
@@ -18012,7 +18013,9 @@ const statsRenderScheduler = statsRenderSchedulerApi.createStatsRenderScheduler(
 // Settings' archived count is counted in main (requestArchivedSessionCount), and
 // bot identity arrives in a compact snapshot projection; neither needs the list.
 function allTimeSessionsNeeded() {
-  return (typeof isRendererWindowHidden !== 'function' || !isRendererWindowHidden())
+  return (typeof visibleStatsSurface === 'function'
+    ? visibleStatsSurface() === 'main'
+    : (typeof isRendererWindowHidden !== 'function' || !isRendererWindowHidden()) && !state.floatingBubble?.collapsed)
     && state.period === 'allTime'
     && (state.breakdown === 'session' || state.breakdown === 'project');
 }

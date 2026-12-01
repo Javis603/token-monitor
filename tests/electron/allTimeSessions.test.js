@@ -593,3 +593,74 @@ test('widget does not restart an all-time pull when hidden mid-flight and resume
   assert.equal(context.__allTime.loaded(), true);
   assert.deepEqual(state.stats.periods.allTime.sessions, { 'codex:s1': { totalTokens: 5 } });
 });
+
+test('collapsing into the floating bubble releases all-time sessions and expanding resumes pulling', async () => {
+  const vm = require('node:vm');
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const bubbleStart = app.indexOf('function applyFloatingBubbleState(');
+  const bubbleEnd = app.indexOf('\nconst BUBBLE_CONTENT_VALUES', bubbleStart);
+  const loaderStart = app.indexOf('function allTimeSessionsNeeded()');
+  const loaderEnd = app.indexOf('function handleWindowVisibilityChange()', loaderStart);
+  const state = {
+    period: 'allTime',
+    breakdown: 'session',
+    settings: {},
+    floatingBubble: { collapsed: false, side: null },
+    sessionRowsCache: new Map([['row', {}]]),
+    stats: { snapshot: { id: 1, source: 'local' }, periods: { allTime: { totalTokens: 5 } } }
+  };
+  let memoClears = 0;
+  let expandedRenders = 0;
+  const calls = [];
+  const noop = () => {};
+  const toggleClass = () => ({ classList: { toggle: noop } });
+  const context = {
+    state,
+    els: { floatingBubbleTab: { setAttribute: noop } },
+    document: { documentElement: toggleClass(), body: toggleClass() },
+    t: k => k,
+    visibleStatsSurface: () => (state.floatingBubble.collapsed ? 'bubble' : 'main'),
+    isRendererWindowHidden: () => false,
+    isSettingsPanelOpen: () => false,
+    isNativeWindowTransfer: () => false,
+    syncPluginTrayDemand: noop,
+    syncPluginLimitsDemand: noop,
+    renderFloatingBubbleContent: noop,
+    ensureServiceStatusTicker: noop,
+    renderStatsUpdate: () => { expandedRenders += 1; context.__allTime.ensure(); },
+    allTimeSessionsApi: { createAllTimeSessionsLoader, withAllTimeSessions },
+    readAllTimeProjects: Object.assign(() => state.stats, { clearMemo: () => { memoClears += 1; } }),
+    replaceDerivedStats: next => { state.stats = next; },
+    sessionStatsForDisplay: next => next,
+    statsRenderScheduler: { request: noop },
+    console,
+    window: { tokenMonitor: { getAllTimeSessions: id => new Promise(resolve => calls.push({ id, resolve })) } }
+  };
+  vm.runInNewContext(
+    `${app.slice(loaderStart, loaderEnd)}\n${app.slice(bubbleStart, bubbleEnd)}\nglobalThis.__allTime = allTimeSessions;`,
+    context
+  );
+
+  context.__allTime.ensure();
+  await settle();
+  calls[0].resolve({ 'codex:s1': { totalTokens: 5 } });
+  await settle();
+  assert.equal(context.__allTime.loaded(), true);
+  assert.deepEqual(state.stats.periods.allTime.sessions, { 'codex:s1': { totalTokens: 5 } });
+
+  context.applyFloatingBubbleState({ collapsed: true, side: 'left' });
+  assert.equal(context.__allTime.loaded(), false);
+  assert.equal(context.allTimeSessionsNeeded(), false);
+  assert.equal(Object.hasOwn(state.stats.periods.allTime, 'sessions'), false);
+  assert.equal(state.sessionRowsCache, null);
+  assert.equal(memoClears, 1);
+
+  context.applyFloatingBubbleState({ collapsed: false, side: null });
+  assert.equal(expandedRenders, 1);
+  assert.equal(context.allTimeSessionsNeeded(), true);
+  await settle();
+  assert.equal(calls.length, 2);
+  calls[1].resolve({ 'codex:s1': { totalTokens: 5 } });
+  await settle();
+  assert.equal(context.__allTime.loaded(), true);
+});
