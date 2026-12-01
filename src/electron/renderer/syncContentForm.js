@@ -66,7 +66,7 @@
     function render() {
       const mode = settings?.hubMode || 'local';
       const shared = mode === 'host' || mode === 'client';
-      el('Automatic').hidden = !shared;
+      el('Automatic').hidden = !shared && mode !== 'icloud';
       el('Options').hidden = !shared;
       el('LocalNote').hidden = shared;
       el('HostRow').hidden = mode !== 'host';

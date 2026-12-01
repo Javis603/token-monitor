@@ -63,10 +63,12 @@ function createSyncContentRuntime({
   let error = '';
   let lane = Promise.resolve();
   let refreshPending = null;
+  let deferredHubStats = null;
   let titlePolicy = null;
   let titleEnablePending = '';
   let uploadController = new AbortController();
   let lastCatchUp = { identity: '', key: '', at: -Infinity };
+  let lastLocalCatchUp = lastCatchUp;
   const cleanupContexts = new Map();
   let cleanupLoaded = false;
   let storageBlocked = false;
@@ -367,7 +369,12 @@ function createSyncContentRuntime({
   }
   function refresh() {
     if (refreshPending) return refreshPending;
-    refreshPending = enqueue(refreshWork).finally(() => { refreshPending = null; });
+    refreshPending = enqueue(refreshWork).finally(() => {
+      refreshPending = null;
+      const deferred = deferredHubStats;
+      deferredHubStats = null;
+      if (deferred?.identity === identity) notifyStats(deferred.stats);
+    });
     return refreshPending;
   }
   async function preview(kind) {
@@ -567,18 +574,27 @@ function createSyncContentRuntime({
       }
     });
   }
-  function notifyStats(stats, { cached = false } = {}) {
+  function notifyStats(stats, { cached = false, localOverlay = false } = {}) {
     if (cached) return;
     const saved = state();
     const revisions = stats?.syncSettingsRevisions;
     const changed = KINDS.some((kind) => saved.enabled[kind] && Number.isSafeInteger(revisions?.[kind])
       && revisions[kind] !== documents[kind]?.revision);
-    const reconnect = (error === 'unreachable' || error === 'unauthorized')
+    const reconnect = !localOverlay && (error === 'unreachable' || error === 'unauthorized')
       && Object.values(saved.enabled).some(Boolean);
     const key = JSON.stringify([revisions, reconnect]);
+    // Local collector publications can retry cleanup, but cannot consume the
+    // retry slot for a newly received Hub snapshot.
+    const last = localOverlay ? lastLocalCatchUp : lastCatchUp;
     if ((changed || reconnect || saved.pendingTitleCleanup.length)
-      && (lastCatchUp.identity !== identity || lastCatchUp.key !== key || now() - lastCatchUp.at >= 60_000)) {
-      lastCatchUp = { identity, key, at: now(), reconnect };
+      && (last.identity !== identity || last.key !== key || now() - last.at >= 60_000)) {
+      if (refreshPending && !localOverlay) {
+        deferredHubStats = { identity, stats };
+        return;
+      }
+      const attempt = { identity, key, at: now(), reconnect };
+      if (localOverlay) lastLocalCatchUp = attempt;
+      else lastCatchUp = attempt;
       void refresh();
     }
   }

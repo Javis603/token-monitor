@@ -4864,13 +4864,13 @@ function sendPush(payload, options = {}) {
     latestStats = payload.data.stats;
     latestStatsSource = { generation: hubModeGeneration, identity: currentHubStatsIdentity() };
     // Reusing a Hub snapshot cannot supersede a pending fresh read.
-    const cachedHubStats = options.cachedHubStats || (settings?.hubMode === 'client' && payload.data.reason === 'local');
-    if (!cachedHubStats) {
+    const localOverlay = settings?.hubMode === 'client' && payload.data.reason === 'local';
+    if (!options.cachedHubStats && !localOverlay) {
       statsPushRevision += 1;
       statsPushSource = latestStatsSource;
     }
     edgeDockManualStats = null;
-    getSyncContentRuntime().notifyStats(latestStats, { cached: cachedHubStats });
+    getSyncContentRuntime().notifyStats(latestStats, { cached: options.cachedHubStats, localOverlay });
     getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);

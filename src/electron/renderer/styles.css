@@ -2182,7 +2182,8 @@ span.settings-note.settings-item-desc {
 .sync-content-body { display: grid; min-width: 0; gap: 10px; }
 .sync-content-options { min-width: 0; border-top: 1px solid var(--row-divider); }
 .settings-panel .sync-content-options .sync-content-option { flex-wrap: nowrap; align-items: center; min-height: 44px; padding: 8px 0; box-sizing: border-box; }
-.sync-content-options > .sync-content-option ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
+.sync-content-options > .sync-content-option { border-top: 0; }
+.sync-content-options > .sync-content-option:not([hidden]) ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
 .sync-content-option .settings-item-text { flex: 1 1 0; gap: 3px; }
 .sync-content-option:has(> input:disabled) .settings-item-title { color: var(--muted); }
 .sync-content-notice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(var(--overlay-rgb), 0.04); }

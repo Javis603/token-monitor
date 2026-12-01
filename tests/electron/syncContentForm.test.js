@@ -121,6 +121,9 @@ test('the collapsed row counts the optional kinds this device shares', async () 
   f.settings({ hubMode: 'local' });
   assert.equal(f.get('Summary').hidden, true);
   assert.equal(f.get('Automatic').hidden, true);
+  f.settings({ hubMode: 'icloud' });
+  assert.equal(f.get('Automatic').hidden, false);
+  assert.equal(f.get('Options').hidden, true);
 });
 
 test('all optional checkboxes default off and stay disabled until a supported status arrives', async () => {
