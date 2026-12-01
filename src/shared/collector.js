@@ -3119,8 +3119,11 @@ function startCollector(options) {
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       // Watch-first confirmed entries outlive the invalidated anchor: the
       // rebuilt anchor has no usage row for them until a scan sees the
-      // session again, so the map carries them across the rebuild.
-      detachedSessionEntries = anchor?.sessionEntries ? { ...anchor.sessionEntries } : null;
+      // session again, so the map carries them across the rebuild. Only a
+      // trusted anchor replaces the detached copy — a second invalidation
+      // while the rebuild has not succeeded yet (anchor still null) must
+      // preserve the parked entries.
+      if (anchor?.sessionEntries) detachedSessionEntries = { ...anchor.sessionEntries };
       anchor = null;
       wslAnchor = null;
       wslStatusAnchor = null;
