@@ -440,6 +440,18 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return published;
   }
 
+  function canRefreshScheduledScope(scope) {
+    const provider = scope.provider;
+    if (!configuredProviders.has(provider)) return false;
+    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return true;
+    const rows = snapshot.providers.filter(row => row.provider === provider);
+    // A cached CLI report can share the snapshot with cached RPC readings
+    // during an outage. One provider-wide probe owns both local readers.
+    return rows.length <= 1 || (provider === 'antigravity'
+      && rows.some(row => row.source === 'cli')
+      && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
+  }
+
   function scheduleResetTimer() {
     if (resetTimer !== null) {
       clearTimer(resetTimer);
@@ -456,10 +468,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         return [JSON.stringify(normalized), normalized];
       }));
       for (const scope of scopes.values()) {
-        const provider = providerId(scope.provider);
-        const rows = snapshot.providers.filter((row) => row.provider === provider);
-        const strongIdentity = clean(scope.accountKey || scope.accountEmail || scope.accountName);
-        if (!configuredProviders.has(provider) || (provider !== 'muse' && rows.length > 1 && !strongIdentity)) continue;
+        if (!canRefreshScheduledScope(scope)) continue;
         void refresh(scope, 'reset-boundary');
       }
       scheduleResetTimer();
@@ -517,10 +526,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       recordLimitsUrgencyAttempt(burnState, due.keys, now());
       for (const [index, inputScope] of (due.scopes || []).entries()) {
         const scope = normalizedScope(inputScope);
-        const provider = providerId(scope.provider);
-        const rows = snapshot.providers.filter((row) => row.provider === provider);
-        const strongIdentity = clean(scope.accountKey || scope.accountEmail || scope.accountName);
-        if (!configuredProviders.has(provider) || (provider !== 'muse' && rows.length > 1 && !strongIdentity)) continue;
+        if (!canRefreshScheduledScope(scope)) continue;
         // A lane already running a probe is skipped whatever queued it: an
         // intent superseded by another refresh resolves its promise at once
         // while the physical probe keeps running, so inFlight alone would let an
@@ -533,7 +539,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         // callers enqueue whichever one they hold: a row carrying both
         // accountKey and accountName yields the accountKey form here, while a
         // profile refresh enqueues the name form.
-        if (urgencyScopeCovered(lanes.get(provider), scope)) continue;
+        if (urgencyScopeCovered(lanes.get(scope.provider), scope)) continue;
         // Held until the probe settles, not merely until it is dispatched. The
         // lane is latest-wins, so re-scheduling a scope whose probe is still
         // running aborts that probe: a provider slower than the floor would

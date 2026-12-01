@@ -1,9 +1,9 @@
 ---
-summary: "Antigravity provider notes: token/session tracking, local RPC quota probing, standalone OAuth, identity, and aggregation."
+summary: "Antigravity provider notes: token/session tracking, CLI and RPC quota probing, standalone OAuth, identity, and aggregation."
 ids: [antigravity]
 read_when:
   - Adding or changing Antigravity token or session tracking
-  - Changing Antigravity local RPC or standalone OAuth quota collection
+  - Changing Antigravity CLI, local RPC, or standalone OAuth quota collection
   - Debugging duplicate Antigravity accounts or cross-device aggregation
   - Changing Antigravity credentials, artifact discovery, or endpoint fallbacks
 ---
@@ -15,7 +15,7 @@ Antigravity appears in Token Monitor in two independent data planes. Keep them s
 | Data plane | What it measures | Primary runtime | Inputs |
 | --- | --- | --- | --- |
 | Token/session activity | Local model-token activity attributed to Antigravity | Shared usage collector through `tokscale` | Local Antigravity conversation data and the Token Monitor-managed tokscale cache |
-| Limits/quota | Remaining Google account quota and reset windows | Shared limits runtime | A running local Antigravity RPC endpoint, or standalone Google OAuth accounts |
+| Limits/quota | Remaining Google account quota and reset windows | Shared limits runtime | Signed-in Antigravity CLI, a running local RPC endpoint, or standalone Google OAuth accounts |
 
 An OAuth account is not a token-history source. Likewise, finding local Antigravity sessions does not identify the Google account that owns a quota row.
 
@@ -102,7 +102,7 @@ Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared
 
 ### Source order
 
-Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
+Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. If the CLI fails temporarily and RPC supplies no fresh reading, the last CLI quota stays visible as unavailable. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 

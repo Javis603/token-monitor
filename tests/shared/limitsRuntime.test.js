@@ -862,6 +862,48 @@ test('adaptive Antigravity refresh reads the local CLI again before the base int
   assert.deepEqual([cliReads, reading()?.source, reading()?.status, reading()?.windows[0]?.remainingPercent], [3, 'cli', 'ok', 8]);
 });
 
+test('Antigravity retries a cached CLI reset while RPC quota is also cached', async t => {
+  const clock = fakeClock(1_000);
+  const events = [];
+  let cliMode = 'absent';
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, runtimeDeps({
+    autoStart: true,
+    autoRetry: false,
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    onEvent: event => events.push(event),
+    antigravityCliQuota: async () => {
+      if (cliMode === 'absent') return null;
+      if (cliMode === 'offline') throw new Error('CLI offline');
+      return { windows: [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75,
+        resetTime: new Date(clock.now() + 90_000).toISOString() }] };
+    },
+    antigravityProbe: async () => {
+      if (cliMode === 'offline') throw Object.assign(new Error('RPC offline'), { sourceFailures: new Map() });
+      return { accountEmail: 'local@example.com', windows: [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.5 }] };
+    }
+  }));
+  t.after(() => runtime.stop());
+  await waitFor(() => runtime.getSnapshot().providers.some(row => row.source === 'rpc'), 'initial named RPC quota');
+  cliMode = 'live';
+  clock.jump(60_000);
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  cliMode = 'offline';
+  clock.jump(60_000);
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  assert.deepEqual(runtime.getSnapshot().providers.map(row => `${row.source}:${row.status}`).sort(), [
+    'cli:unavailable', 'rpc:unavailable'
+  ]);
+  assert.ok(clock.delays().includes(60_000), 'the cached CLI reset timer is scheduled');
+
+  cliMode = 'live';
+  clock.advance(60_000);
+  await new Promise(setImmediate);
+  assert.ok(events.some(event => event.type === 'probe-finish' && event.reason === 'reset-boundary'));
+  assert.deepEqual(runtime.getSnapshot().providers.map(row => `${row.source}:${row.status}`), ['cli:ok']);
+});
+
 // A provider lane is latest-wins, so scheduling a scope whose probe is still
 // running aborts that probe. A provider slower than the 60s floor would publish
 // nothing at all and only emit cancelled requests, which is worse than the base
