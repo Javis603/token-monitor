@@ -505,6 +505,7 @@ function escapeHtml(value) {
 
 function applyTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.getAttribute('data-i18n')); });
+  els.trendFilter.setAttribute('aria-label', t('dashboard.filter.title'));
   els.trendFilterSearch.placeholder = t('dashboard.filter.search');
   els.trendFilterSearch.setAttribute('aria-label', els.trendFilterSearch.placeholder);
   const brandMark = document.querySelector('.dash-brand-mark');
