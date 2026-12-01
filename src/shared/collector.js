@@ -1701,7 +1701,11 @@ async function collectUsageOnce(options) {
       for (const key of Object.keys(today.sessions || {})) {
         const currentToday = today.sessions[key];
         const metadata = localSessionMetadataDeps.metadataCache.get(key);
-        const entryRevoked = metadata?.t3ThreadConflict || localSessionMetadataDeps.revokedT3ThreadKeys.has(key);
+        // A verified conflict is the only entry revocation: the key set is
+        // the link-cleanup propagation channel and also carries link-only
+        // cleanups (unbound Antigravity rows), which must not strip a launch
+        // entry that still has current evidence.
+        const entryRevoked = metadata?.t3ThreadConflict;
         const revoked = entryRevoked || metadata?.t3ThreadRevoked;
         if (revoked) {
           if (entryRevoked) localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
@@ -1717,11 +1721,7 @@ async function collectUsageOnce(options) {
             }
             revokeT3SessionLinks(retained);
             delete retained.sessionEntry;
-            // Only a revoked entry joins the set: a link-only cleanup (an
-            // unbound Antigravity row) must not mark the key as an entry
-            // revocation, or the next tick would strip a launch entry that
-            // still has current evidence and block restoring it.
-            if (entryRevoked) localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
+            localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
           }
           // The activity projection keeps its own native view beside the
           // periods; a stale entry there would be copied back onto the row by
@@ -2088,7 +2088,7 @@ async function collectUsageOnce(options) {
       const { metadataCache, revokedT3ThreadKeys } = localSessionMetadataDeps;
       for (const period of Object.values(days)) {
         for (const [key, row] of Object.entries(period.sessions)) {
-          const entryRevoked = revokedT3ThreadKeys.has(key) || metadataCache.get(key)?.t3ThreadConflict;
+          const entryRevoked = metadataCache.get(key)?.t3ThreadConflict;
           const revoked = entryRevoked || metadataCache.get(key)?.t3ThreadRevoked;
           if (!revoked) continue;
           if (!(row.t3ThreadId || row.t3ParentLink)) {
