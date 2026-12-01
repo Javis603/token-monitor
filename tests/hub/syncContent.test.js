@@ -123,8 +123,12 @@ for (const runtime of ['Node', 'Worker']) {
       return response.json();
     };
     const old = await policy({ enabled: true, owner: oldOwner, claim: true });
+    assert.equal((await client.send('/api/ingest', 'POST', titledPayload(old.generation, 'Old title'))).status, 200);
     const next = await policy({ enabled: true, owner: newOwner, claim: true });
     assert.ok(next.generation > old.generation);
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title || '', '');
+    assert.equal((await policy({ enabled: true })).generation, next.generation);
+    assert.equal((await policy({ enabled: true, owner: newOwner })).generation, next.generation);
     assert.equal((await client.send('/api/ingest', 'POST', titledPayload(next.generation, 'New title'))).status, 200);
     await client.restart(true);
     const stale = await policy({ enabled: false, owner: oldOwner });

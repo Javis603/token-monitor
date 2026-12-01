@@ -431,7 +431,7 @@ export class HubDO {
       if (!policyChanged) return next;
       this.uploadBaselines.forget(deviceId);
       await storage.put(key, next);
-      if (!enabled) {
+      if (!enabled || (claim && previous?.owner !== owner)) {
         const record = await storage.get(`dev:${deviceId}`);
         if (record) await storage.put(`dev:${deviceId}`, stripSessionTextFromDeviceRecord(record));
         const rangeKey = `fixedRanges:${deviceId}`;

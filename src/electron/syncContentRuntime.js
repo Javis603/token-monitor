@@ -69,7 +69,7 @@ function createSyncContentRuntime({
   let refreshPending = null;
   let deferredHubStats = null;
   let titlePolicy = null;
-  let titleEnablePending = '';
+  let titleEnablePending = null;
   let uploadController = new AbortController();
   let lastCatchUp = { identity: '', key: '', at: -Infinity };
   let lastLocalCatchUp = lastCatchUp;
@@ -149,10 +149,11 @@ function createSyncContentRuntime({
   }
   function emit() { onStatus(status()); }
   function addCleanup(previous, saved) {
-    if (!previous?.identity || (!saved.enabled.sessionTitles && titleEnablePending !== previous.identity
+    if (!previous?.identity || (!saved.enabled.sessionTitles && titleEnablePending?.identity !== previous.identity
       && !saved.pendingTitleCleanup.some(row => row.identity === previous.identity))) return saved;
     const existing = saved.pendingTitleCleanup.find(row => row.identity === previous.identity);
-    const owner = existing ? existing.owner : saved.titleOwner;
+    const owner = existing ? existing.owner
+      : titleEnablePending?.identity === previous.identity ? titleEnablePending.owner : saved.titleOwner;
     const target = { ...previous, owner };
     cleanupContexts.set(previous.identity, target);
     try { saveCleanupContext(target); cleanupContextWritesPending.delete(previous.identity); }
@@ -351,7 +352,7 @@ function createSyncContentRuntime({
       const target = row.identity === current.identity ? current : cleanupContexts.get(row.identity);
       if (!target) { error = 'cleanup_pending'; continue; }
       if (cleanupContextWritesPending.has(row.identity)) {
-        try { saveCleanupContext(target); cleanupContextWritesPending.delete(row.identity); }
+        try { saveCleanupContext({ ...target, owner: row.owner }); cleanupContextWritesPending.delete(row.identity); }
         catch (_) { error = 'cleanup_pending'; continue; }
       }
       try { await revoke(target, row.owner); } catch (_) { error = 'cleanup_pending'; }
@@ -467,11 +468,11 @@ function createSyncContentRuntime({
             if (options.confirmed !== true) throw syncError('confirmation_required');
             if (!capabilities.sessionTitles.enabled) throw syncError('titles_not_allowed');
             if (admissionSignal.aborted) throw syncError('hub_changed');
-            titleEnablePending = captured.identity;
             // A separate random journal ID lets restart distinguish a committed
             // admission from a later OFF journal at this same destination.
             admissionJournal = { ...captured, identity: crypto.randomUUID() };
             if (capabilities.sessionTitles.scopedCleanup === true) admissionJournal.owner = admissionJournal.identity;
+            titleEnablePending = { identity: captured.identity, owner: admissionJournal.owner };
             cleanupContexts.set(admissionJournal.identity, admissionJournal);
             try { saveCleanupContext(admissionJournal); }
             catch (_) {
@@ -525,20 +526,20 @@ function createSyncContentRuntime({
             } catch (_) { error = 'cleanup_pending'; }
           }
         }
-        titleEnablePending = '';
+        titleEnablePending = null;
         error = state().pendingTitleCleanup.length || cleanupContexts.size ? 'cleanup_pending' : '';
         emit();
         return { ok: true, status: status() };
       } catch (failure) {
         // An admitted remote generation whose local commit failed still needs
         // a durable revocation journal, even though no title upload was sent.
-        if (titleEnablePending === captured.identity) {
+        if (titleEnablePending?.identity === captured.identity) {
           abortUploads();
           const saved = state();
           try { persist({ ...(admissionJournal ? saved : addCleanup(captured, saved)),
             enabled: { ...saved.enabled, sessionTitles: false } }, true); }
           catch (_) { error = 'cleanup_pending'; }
-          titleEnablePending = '';
+          titleEnablePending = null;
         }
         const failureCode = options.kind === 'sessionTitles' && options.enabled === false
           && state().pendingTitleCleanup.length ? 'cleanup_pending' : failure.code || 'unreachable';

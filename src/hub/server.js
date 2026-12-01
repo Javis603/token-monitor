@@ -452,8 +452,9 @@ function createHub({
     const previousRanges = store.fixedRanges[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = next;
-    if (!enabled && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
-    if (!enabled && previousRanges?.titleGeneration) {
+    const scrubTitles = !enabled || (claim && previous?.owner !== owner);
+    if (scrubTitles && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
+    if (scrubTitles && previousRanges?.titleGeneration) {
       store.fixedRanges[deviceId] = redactDailyRangeSnapshot(previousRanges, previousDevice?.periodWindows?.today?.key)
         || retireFixedRangeSnapshot(previousRanges);
     }

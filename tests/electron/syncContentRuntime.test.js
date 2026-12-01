@@ -56,7 +56,7 @@ function fixture(options = {}) {
     },
     request: async (ctx, path, method, body) => {
       requests.push({ ctx, path, method, body });
-      if (typeof pause === 'function') await pause(path);
+      if (typeof pause === 'function') await pause(path, ctx, body);
       else if (pause) await pause;
       if (unavailable || ctx.url === unavailableHub) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
       if (!supported) return { status: 404 };
@@ -317,6 +317,49 @@ for (const sharedPolicy of [false, true]) test(`scoped previous-Hub cleanup pres
   assert.equal(f.policy.enabled, true);
   assert.equal(f.policy.generation, upload.sessionTitleSyncGeneration);
   assert.equal(f.policyFor({ url: previous }).enabled, sharedPolicy);
+});
+
+test('switching during scoped admission keeps the old cleanup bound to that admission', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const held = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  f.pause((_path, _ctx, body) => {
+    if (body?.claim) {
+      started.resolve(body.owner);
+      return held.promise;
+    }
+  });
+  const enabling = f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  const owner = await started.promise;
+  try {
+    f.switch({ url: 'https://different.example' });
+    assert.ok(f.saved.pendingTitleCleanup.length > 0);
+    assert.ok(f.saved.pendingTitleCleanup.every(row => row.owner === owner));
+  } finally {
+    held.resolve();
+  }
+  assert.equal((await enabling).ok, false);
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+});
+
+test('retrying a scoped credential write retains ownership in the private journal', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const identity = f.runtime.status().identity;
+  assert.equal((await f.runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity })).ok, true);
+  const owner = f.saved.titleOwner;
+  f.failWrites(['credentials']);
+  f.offline(true);
+  assert.equal((await f.runtime.configure({ kind: 'sessionTitles', enabled: false, identity })).ok, false);
+  f.failWrites(['credentialRemoval']);
+  f.offline(false);
+  assert.equal((await f.runtime.retryCleanup()).ok, false);
+  assert.equal(f.cleanup.get(identity).owner, owner);
+  f.failWrites([]);
+  f.restart();
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+  assert.equal(f.requests.at(-1).body.owner, owner);
 });
 
 test('legacy cleanup remains blocking when the previous Hub is unavailable', async () => {

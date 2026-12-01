@@ -166,7 +166,7 @@ function updateTitlePolicy(previous, enabled, owner, claim) {
     error.code = 'forbidden';
     throw error;
   }
-  if (enabled && current.enabled && previous?.owner === owner) return { current: previous, changed: false };
+  if (enabled && current.enabled && (!owner || previous?.owner === owner)) return { current: previous, changed: false };
   // A different admission invalidates uploads carrying the previous generation.
   const next = nextTitlePolicy({ ...current, enabled: false }, enabled);
   return { current: owner && enabled ? { ...next, owner } : next, changed: true };
