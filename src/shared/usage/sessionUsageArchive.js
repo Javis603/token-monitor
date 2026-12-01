@@ -58,6 +58,16 @@ function clearSessionKeyCache() {
   sessionKeyCache.clear();
 }
 
+function cloneJsonProperty(target, key, value) {
+  const cloned = clonePlainJsonValue(value);
+  if (cloned === undefined) return;
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value: cloned, enumerable: true, writable: true, configurable: true });
+  } else {
+    target[key] = cloned;
+  }
+}
+
 function clonePlainJsonValue(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -73,8 +83,7 @@ function clonePlainJsonValue(value) {
   }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    const cloned = clonePlainJsonValue(v);
-    if (cloned !== undefined) out[k] = cloned;
+    cloneJsonProperty(out, k, v);
   }
   return out;
 }
@@ -84,8 +93,7 @@ function cloneArchiveSession(session) {
   const out = {};
   for (const [k, v] of Object.entries(source)) {
     if (k === 'liveActivity' || k === 'waitingForInput') continue;
-    const cloned = clonePlainJsonValue(v);
-    if (cloned !== undefined) out[k] = cloned;
+    cloneJsonProperty(out, k, v);
   }
   return out;
 }

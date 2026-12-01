@@ -385,3 +385,19 @@ test('watch zero confirmation uses the canonical client and session identity', t
     }
   }
 });
+
+test('archive capture preserves own __proto__ JSON properties on sessions and nested objects', () => {
+  const record = summary(100);
+  const fields = JSON.parse('{"__proto__":{"label":"outer"},"metadata":{"__proto__":null}}');
+  const row = { ...record.allTime.sessions['claude:one'], ...fields };
+  record.allTime.sessions['claude:one'] = row;
+  const archive = captureSessionUsageArchive({}, record, AT, { canonicalSummary: true });
+  const saved = archive.sessions['claude:one'].periods.allTime;
+  assert.deepEqual(saved, row);
+  for (const copy of [saved, saved.metadata]) {
+    assert.equal(Object.getPrototypeOf(copy), Object.prototype);
+    assert.equal(Object.hasOwn(copy, '__proto__'), true);
+  }
+  assert.notEqual(saved.__proto__, row.__proto__);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), row);
+});
