@@ -819,3 +819,99 @@ for (const action of ['add', 'replace']) {
     assert.equal(requested.every(auth => auth === 'Bearer bad-draft'), true);
   });
 }
+
+test('Copilot slot keeps the saved GitHub identity after restarting during a lookup outage', async () => {
+  const { copilotAccountKey } = require('../../src/shared/providers/copilot/limits');
+  const { aggregateLimits, withLimitAccountLinks } = require('../../src/shared/limits/core');
+  const now = Date.now();
+  const devices = [{ login: 'alice' }, { id: 901 }].map(identity => {
+    const seed = identity.login || String(identity.id);
+    const token = `fixture-${seed}`;
+    const slot = { id: seed, enabled: true, label: 'Work', accountKey: copilotAccountKey(token), values: { copilotApiToken: token } };
+    const host = harness();
+    host.settings = { limitsEnabled: true, limitProviders: ['copilot'], copilotAccountSlots: [slot] };
+    return { identity, seed, slot, host };
+  });
+  async function collect(identityAvailable) {
+    return Promise.all(devices.map(async ({ identity, seed, host }) => {
+      const writes = [];
+      const providers = await LIMIT_PROVIDER_FETCHERS.copilot(limitsAccountConfig(host.settings, { env: {} }), {
+        env: {}, now: () => now, providerRuntimeState: new Map(),
+        onAccountSlotResolved: (...args) => { writes.push(host.service.resolved(...args)); },
+        fetch: async url => url.includes('/copilot_internal/user')
+          ? response({ quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } } })
+          : identityAvailable ? response(identity) : response({}, 503)
+      });
+      await Promise.all(writes);
+      return { deviceId: seed, limits: { providers: providers.filter(row => !row.removed) } };
+    }));
+  }
+  const initial = await collect(false);
+  const presentation = { copilot: { labels: Object.fromEntries(devices.flatMap(({ seed, slot }) =>
+    [[slot.accountKey, 'Work'], [copilotAccountKey(seed), 'Work']])), order: [] } };
+  const before = aggregateLimits(initial, 0, now, presentation);
+  const value = [{ provider: 'copilot', scope: before.linkCandidates[0].scope, keys: before.linkCandidates.map(row => row.accountKey) }];
+  assert.equal(withLimitAccountLinks({ limits: before }, { value }).limits.providers.length, 1);
+  await collect(true);
+  for (const { seed, host } of devices) {
+    assert.equal(host.settings.copilotAccountSlots[0].accountKey, copilotAccountKey(seed));
+    assert.equal(host.settings.copilotAccountSlots[0].serverIdentity, true);
+  }
+  const restarted = await collect(false);
+  assert.deepEqual(restarted.map(device => device.limits.providers[0].accountKey), devices.map(({ seed }) => copilotAccountKey(seed)));
+  assert.ok(restarted.every(device => device.limits.providers[0].accountKeyPortable === true));
+  const limits = aggregateLimits(restarted, 0, now, presentation);
+  assert.equal(limits.linkCandidates, undefined);
+  assert.equal(withLimitAccountLinks({ limits }, { value }).limits.providers.length, 2);
+});
+
+test('Copilot imported token hashes do not prove a saved identity or become pairable', async () => {
+  const { copilotAccountKey } = require('../../src/shared/providers/copilot/limits');
+  const token = 'fixture-current-token';
+  for (const importedToken of [token, 'fixture-previous-token']) {
+    const [provider] = await LIMIT_PROVIDER_FETCHERS.copilot({ copilotAccountSlots: [{
+      id: 'imported', enabled: true, accountName: 'alice', accountKey: copilotAccountKey(importedToken),
+      serverIdentity: true, values: { copilotApiToken: token }
+    }] }, {
+      env: {}, providerRuntimeState: new Map(),
+      fetch: async url => url.includes('/copilot_internal/user')
+        ? response({ quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } } })
+        : response({}, 503)
+    });
+    assert.equal(provider.accountKey, copilotAccountKey(token));
+    assert.equal(provider.accountKeyPortable, undefined);
+  }
+});
+
+test('Copilot scoped refresh of a held provisional key keeps only explicit fallback eligibility', async () => {
+  const accountKey = hashKey('copilot', 'account-slot', 'slot:pending');
+  const options = {
+    copilotAccountSlots: [{ id: 'pending', enabled: true, values: { copilotApiToken: 'fixture-pending' } }],
+    limitRefreshScope: { provider: 'copilot', accountKey },
+    previousLimits: { providers: [{ provider: 'copilot', accountKey }] }
+  };
+  async function refresh(identity, holdsKey = true) {
+    return LIMIT_PROVIDER_FETCHERS.copilot(holdsKey ? options : { ...options, previousLimits: undefined }, {
+      env: {}, providerRuntimeState: new Map(),
+      fetch: async url => url.includes('/copilot_internal/user')
+        ? response({ quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } } })
+        : identity ? response({ login: 'alice' }) : response({}, 503)
+    });
+  }
+  const [fallback] = await refresh(false);
+  assert.deepEqual([fallback.accountKey, fallback.status, fallback.accountKeyPortable], [accountKey, 'ok', false]);
+  const [verified] = await refresh(true);
+  assert.deepEqual([verified.accountKey, verified.status, verified.accountKeyPortable], [accountKey, 'ok', undefined]);
+  assert.deepEqual(await refresh(false, false), []);
+});
+
+test('Copilot environment fallback has no manual link eligibility after restart', async () => {
+  const provider = await LIMIT_PROVIDER_FETCHERS.copilot({}, {
+    env: { COPILOT_API_TOKEN: 'fixture-env' }, providerRuntimeState: new Map(),
+    fetch: async url => url.includes('/copilot_internal/user')
+      ? response({ quota_snapshots: { chat: { entitlement: 100, remaining: 80, percent_remaining: 80 } } })
+      : response({}, 503)
+  });
+  assert.equal(provider.status, 'ok');
+  assert.equal(provider.accountKeyPortable, undefined);
+});

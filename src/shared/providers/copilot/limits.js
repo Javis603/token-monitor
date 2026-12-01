@@ -229,6 +229,7 @@ function mapCopilotUsageToProvider(usage, meta = {}) {
   return normalizeLimitProvider({
     provider: 'copilot',
     accountKey: meta.accountKey || '',
+    accountKeyPortable: meta.accountKeyPortable,
     accountLabel: meta.accountLabel || displayPlanLabel(usage.copilotPlan),
     accountName: meta.accountName || '',
     accountEmail: meta.accountEmail || '',
@@ -372,8 +373,9 @@ async function fetchCopilotLimits(options = {}, deps = {}) {
   // must be retired through the runtime's internal removal marker.
   if (!Object.keys(options.copilotProfiles || {}).length) {
     const key = configured[0] ? scopedKey(configured[0]) : '';
-    const row = await fetchCopilotAccountLimits(key ? { ...options, accountKey: key } : options, deps);
-    if (scope?.accountKey && row.accountKey !== scope.accountKey) return [];
+    const row = await fetchCopilotAccountLimits(key ? { ...options, scopedAccountKey: key } : options, deps);
+    // The slot dispatcher validates scoped answers and can recover a held provisional key.
+    if (scope?.accountKey && row.accountKey !== scope.accountKey && !deps.accountSlotSaved) return [];
     const rows = retireCopilotFallbacks([row], configured, options);
     return rows.length === 1 ? row : rows;
   }
@@ -392,7 +394,7 @@ async function fetchCopilotLimits(options = {}, deps = {}) {
   });
   const rows = await Promise.all(accounts.map(account => fetchCopilotAccountLimits({
     copilotApiToken: account.token, copilotEnterpriseHost: account.enterpriseHost,
-    accountKey: account.accountKey || scopedKey(account), accountName: account.accountName, sourceDetail: 'managed'
+    accountKey: account.accountKey, scopedAccountKey: scopedKey(account), accountName: account.accountName, sourceDetail: 'managed'
   }, deps)));
   const seen = new Set();
   const selected = rows.filter(row => {
@@ -411,14 +413,21 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
   const token = copilotToken(env, options);
   const enterpriseHost = options.copilotEnterpriseHost || env.COPILOT_ENTERPRISE_HOST || env.GITHUB_ENTERPRISE_HOST || '';
   const requestDeps = { ...deps, copilotEnterpriseHost: enterpriseHost };
-  // A legacy/environment login has no saved account metadata. Retain only its
-  // last resolved identity in the runtime, bound to the full token and host,
-  // so expiry reports against the same row without attributing a replacement
-  // credential's failure to the previous account.
+  // Remember the last resolved identity for this token and host. A saved
+  // legacy key can stay in use, but a later lookup failure must not make it
+  // linkable again after GitHub has identified the credential.
   const runtimeState = deps.providerRuntimeState;
   const fingerprint = hashKey('copilot-credential', normalizedEnterpriseHost(enterpriseHost), token);
-  const previous = runtimeState?.get(`copilot:legacy-identity:${fingerprint}`);
+  const identityCacheKey = `copilot:legacy-identity:${fingerprint}`;
+  const previous = runtimeState?.get(identityCacheKey);
   const remembered = previous?.fingerprint === fingerprint ? previous : null;
+  const credentialKey = copilotAccountKey(token, enterpriseHost);
+  const savedSlot = deps.copilotSavedSlotIdentity;
+  // Legacy slot imports could mark a token hash as a server key. Reuse a
+  // saved key only when it also matches the stored GitHub login or user ID.
+  const savedIdentity = savedSlot?.accountName && savedSlot.accountKey !== credentialKey
+    && savedSlot.accountKey === copilotAccountKey(savedSlot.accountName, enterpriseHost) ? savedSlot : null;
+  const knownIdentity = remembered || savedIdentity;
 
   if (!token) {
     return normalizeLimitProvider({
@@ -437,15 +446,30 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
     ]);
     const login = String(identity.login || '').trim();
     const accountSeed = login || (identity.id != null ? String(identity.id) : '');
-    if (!options.accountKey && accountSeed) {
-      runtimeState?.set(`copilot:legacy-identity:${fingerprint}`, {
-        fingerprint, accountKey: copilotAccountKey(accountSeed, enterpriseHost), accountName: login
+    const resolvedName = deps.accountSlotId ? accountSeed : login;
+    if (accountSeed) {
+      runtimeState?.set(identityCacheKey, {
+        fingerprint, accountKey: copilotAccountKey(accountSeed, enterpriseHost), accountName: resolvedName
       });
     }
+    const accountKey = options.accountKey || options.scopedAccountKey || (accountSeed ? copilotAccountKey(accountSeed, enterpriseHost) : knownIdentity?.accountKey) || credentialKey;
+    // A legacy profile can retain an earlier token hash. Verify the selected
+    // key against a GitHub identity, including the login saved with a profile.
+    const credentialFallback = accountKey === credentialKey;
+    const identitySeeds = [login, identity.id == null ? '' : String(identity.id), options.accountName];
+    const verified = !credentialFallback && (accountKey === knownIdentity?.accountKey
+      || identitySeeds.some(seed => seed && accountKey === copilotAccountKey(seed, enterpriseHost)));
+    // An imported credential key cannot tell us whether a previous process
+    // already identified this account. Environment credentials have no saved
+    // identity to consult on restart, so their fallback keys cannot be linked.
+    const pairableFallback = credentialFallback && !options.accountKey && !savedSlot && !accountSeed && copilotToken({}, options)
+      && runtimeState?.get(identityCacheKey)?.fingerprint !== fingerprint
+      && normalizedEnterpriseHost(enterpriseHost) === COPILOT_DEFAULT_HOST;
     return mapCopilotUsageToProvider(usage, {
-      accountKey: options.accountKey || (accountSeed ? copilotAccountKey(accountSeed, enterpriseHost) : remembered?.accountKey) || copilotAccountKey(token, enterpriseHost),
+      accountKey,
+      ...(verified || pairableFallback ? { accountKeyPortable: verified } : {}),
       accountLabel: displayPlanLabel(usage.copilotPlan),
-      accountName: login || options.accountName || remembered?.accountName,
+      accountName: resolvedName || options.accountName || knownIdentity?.accountName,
       accountEmail: '',
       updatedAt,
       source: 'api',
@@ -457,8 +481,8 @@ async function fetchCopilotAccountLimits(options = {}, deps = {}) {
       provider: 'copilot',
       // The slot dispatcher owns the saved identity when the server cannot
       // answer; a token hash must not replace that identity on a failed call.
-      accountKey: options.accountKey || remembered?.accountKey || (deps.accountSlotSaved ? '' : copilotAccountKey(token, enterpriseHost)),
-      accountName: options.accountName || remembered?.accountName || '',
+      accountKey: options.accountKey || options.scopedAccountKey || knownIdentity?.accountKey || (deps.accountSlotSaved ? '' : copilotAccountKey(token, enterpriseHost)),
+      accountName: options.accountName || knownIdentity?.accountName || '',
       source: 'api',
       sourceDetail: deps.accountSlotSaved ? 'managed' : options.sourceDetail,
       status: providerStatusFromError(error),

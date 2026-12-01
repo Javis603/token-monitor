@@ -92,7 +92,12 @@ function slotAccounts(entry, options, deps) {
   };
 
   const slots = normalizeAccountSlots(entry, options[accountSlotKey(entry)]);
-  const enabled = slots.filter(slot => slot.enabled).map(slot => describe(slot));
+  const enabled = slots.filter(slot => slot.enabled).map(slot => ({
+    ...describe(slot),
+    ...(entry.id === 'copilot' && slot.serverIdentity ? { fetchDeps: {
+      copilotSavedSlotIdentity: { accountKey: slot.accountKey, accountName: slot.accountName }
+    } } : {})
+  }));
   const values = defaultAccountValues(entry, options, deps.env || process.env);
   const discovered = ambientAccounts(entry, options, deps);
   const discoveryFailed = discovered.discoveryFailed === true;
@@ -293,8 +298,10 @@ function createAccountSlotFetcher(entry) {
           }
         }
         const { accountKeyAliases: _reported, ...answer } = row;
-        // A scoped refresh can publish the observation under one of its local aliases.
-        if (answer.accountKeyPortable && accountKey !== row.accountKey) delete answer.accountKeyPortable;
+        // A verified identity does not transfer to a local alias. Copilot's
+        // explicit fallback marker still applies to a held provisional slot.
+        const copilotFallback = entry.id === 'copilot' && scopeKey === account.provisional && answer.accountKeyPortable === false;
+        if (typeof answer.accountKeyPortable === 'boolean' && accountKey !== row.accountKey && !copilotFallback) delete answer.accountKeyPortable;
         if (complete && !scopeKey && row.status === 'ok') deps.providerRuntimeState?.set(`account-name:${entry.id}:${accountKey}`, row.accountName || '');
         // A slot's local name is its accountName (the runtime projects the same
         // rule onto retained readings); the provider's accountLabel carries the plan.
