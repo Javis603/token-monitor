@@ -523,8 +523,9 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     const originalWatch = chokidar.watch;
     let handle;
     let db;
-    t.after(() => {
+    t.after(async () => {
       handle?.stop();
+      await handle?.whenIdle();
       db?.close();
       os.homedir = originalHome;
       chokidar.watch = originalWatch;
@@ -757,8 +758,11 @@ test('Antigravity source events target its umbrella client without watching sync
     assert.equal(caughtUp[caughtUp.indexOf('--client') + 1], 'antigravity,antigravity-cli,antigravity-extension');
     assert.ok(caughtUp.includes('--today'), 'the catch-up rescans behind the sync it waited for');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -880,8 +884,11 @@ test('a catch-up that comes due mid-tick keeps its targeted scan scope', async (
     assert.equal(scanned, 'antigravity,antigravity-cli,antigravity-extension', 'the catch-up stays targeted');
     assert.equal(scanned.includes('claude'), false, 'and never widens to every tracked client');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -967,8 +974,11 @@ test('a manual refresh satisfies a deferred source sync instead of adding one', 
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.equal(syncCalls, 2, 'the deferred sync was satisfied, not queued behind the manual one');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -1072,8 +1082,11 @@ test('a failed forced sync hands the source event back instead of eating it', as
     const retried = calls[calls.length - 1];
     assert.equal(retried[retried.indexOf('--client') + 1], 'antigravity,antigravity-cli,antigravity-extension');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -1169,8 +1182,11 @@ test('a source event that keeps failing backs off to the idle cadence', async (t
     t.mock.timers.reset();
     assert.equal(syncCalls, 2, 'a failing sync does not drive its own next attempt');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -1260,8 +1276,11 @@ test('an unrelated client event does not bypass a source-sync backoff', async ()
     await waitForCondition(() => updates.length > updatesBefore, 4000);
     assert.equal(syncCalls, 2, 'the unrelated event did not retry the backed-off sync');
   } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     Date.now = originalNow;
-    if (handle) handle.stop();
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -1542,7 +1561,10 @@ test('an Antigravity CLI event rescans without paying for an IDE sync', async ()
     assert.equal(targeted[targeted.indexOf('--client') + 1], 'antigravity,antigravity-cli,antigravity-extension');
     assert.ok(targeted.includes('--today'));
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3107,7 +3129,10 @@ test('a watch event during an in-flight tick re-arms the debounce instead of coa
     assert.equal(calls.length, 5);
     assert.ok(!updates.includes('coalesced'), `unexpected coalesced tick in: ${updates.join(', ')}`);
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3269,7 +3294,10 @@ test('live watch events scan only changed clients and preserve the other client 
     assert.equal(updates[6].summary.month.totalTokens, 10);
     assert.equal(updates[6].summary.allTime.totalTokens, 10);
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3330,7 +3358,10 @@ test('smart collection uses native watching and skips idle intervals after start
     assert.equal(calls.length, 3, 'clean smart intervals do not spawn tokscale');
     assert.equal(updates.length, 1, 'clean smart intervals do not publish updates');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3459,7 +3490,10 @@ for (const client of ['zcode', 'cherrystudio', 'goose']) {
       await waitForCondition(() => calls.length > afterWalTick, 4000);
       assert.ok(calls.length > afterWalTick, 'a database change must still spawn a scan');
     } finally {
-      if (handle) handle.stop();
+      if (handle) {
+        handle.stop();
+        await handle.whenIdle();
+      }
       childProcess.spawn = originalSpawn;
       chokidar.watch = originalWatch;
       os.homedir = originalHomedir;
@@ -3597,7 +3631,10 @@ test('smart collection coalesces watch events into one targeted interval tick', 
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(calls.length, startupCalls + 2, 'the acknowledged batch does not repeat');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     cursorAuth.runCursorSync = originalRunCursorSync;
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
@@ -3671,7 +3708,10 @@ test('smart collection keeps events received during a scan pending', async () =>
     await waitForCondition(() => updates.length === 3);
     assert.equal(calls.length, 5, 'the during-scan event causes a second interval scan');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3762,7 +3802,10 @@ test('smart collection retries a failed activity scan on the next interval', asy
       'a failed targeted scan retries all local clients instead of acknowledging partial data'
     );
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     cursorAuth.runCursorSync = originalRunCursorSync;
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
@@ -3856,7 +3899,10 @@ test('watch-descriptor exhaustion degrades to polling and stays there', async ()
     await waitForCondition(() => watchOptions.length === 3);
     assert.equal(watchOptions[2].usePolling, true, 'the fallback is sticky');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3946,7 +3992,10 @@ test('descriptor exhaustion over a tree too large to poll degrades to interval c
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(watchOptions.length, 1);
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -3999,7 +4048,10 @@ test('a successful watcher rebuild clears the current watcher failure', async ()
     assert.equal(watchCalls, 2);
     assert.equal(handle.getDiagnostics().lastWatchFailureCode, null);
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4089,7 +4141,10 @@ test('watch roots reach chokidar canonicalised on Windows and untouched elsewher
       assert.equal(watchOptions.ignored(path.join(alias, '.claude', 'sessions', '123.json')), false);
     }
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4162,7 +4217,10 @@ test('the ignore matcher agrees with the roots chokidar was actually handed', as
     assert.equal(ignored(watchedHome), false, 'the root itself stays watched');
     assert.equal(ignored(path.join(watchedHome, 'state.db-wal')), false, 'db sidecars stay watched');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4229,7 +4287,10 @@ for (const pollingEnv of ['TOKEN_MONITOR_WATCH_POLLING', 'CHOKIDAR_USEPOLLING'])
     assert.equal(watchOptions.length, 1, 'an explicit "never poll" must survive descriptor exhaustion');
     assert.equal(handle.getDiagnostics().watchMode, 'native');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4293,7 +4354,10 @@ test('a non-descriptor watch error is logged without degrading to polling', asyn
     assert.equal(watchOptions.length, 1, 'a permission error must not cost every user native events');
     assert.ok(logs.some((line) => line.includes('EACCES')));
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4388,7 +4452,10 @@ test('live collection retries all clients after a failed targeted watch scan', a
       'a failed live targeted scan retries every client on the next watch event'
     );
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4445,7 +4512,10 @@ test('idle smart collection still performs the hourly full reconciliation', asyn
     await waitForCondition(() => updates.length === 2);
     assert.equal(calls.length, 6, 'hourly reconciliation performs all three period scans');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4511,7 +4581,10 @@ test('hourly smart reconciliation refreshes WSL-only usage without a host event'
     assert.equal(wslCalls, 2, 'hourly fallback rescans WSL');
     assert.equal(updates[1].today.clients.gemini, 9, 'fresh WSL-only usage reaches the summary');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4586,7 +4659,10 @@ test('hourly smart reconciliation starts watching a client directory created aft
     await waitForCondition(() => updates.length === 3);
     assert.equal(calls.length, 7, 'later activity in the new directory uses the smart interval scan');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4610,8 +4686,9 @@ test('a custom Codex root that becomes a Codex home rebuilds the watcher on a To
   const chokidar = require('../../src/shared/fileWatcher');
   const originalWatch = chokidar.watch;
   let handle;
-  t.after(() => {
+  t.after(async () => {
     handle?.stop();
+    await handle?.whenIdle();
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
     if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
@@ -4706,7 +4783,10 @@ test('smart collection lets a successful manual refresh acknowledge existing act
     assert.deepEqual(updates, ['interval', 'manual'], 'the next smart interval does not repeat covered activity');
     assert.equal(calls.length, 6, 'the covered activity does not cause another scan');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -4792,7 +4872,10 @@ test('smart collection acknowledges the latest activity revision after tick coal
     assert.equal(updates.length, 3, 'coalesced scan acknowledges activity and prevents a redundant interval');
     assert.equal(calls.length, 7, 'no redundant scan runs on the next interval');
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -5404,8 +5487,14 @@ test('the quit variant of stop() skips the watcher walk and leans on `stopped`',
     assert.equal(calls.length, spawnsBeforeStop, 'a late event cannot spawn another scan');
     assert.equal(quittingUpdates.length, 1);
   } finally {
-    if (replaced) replaced.stop();
-    if (quitting) quitting.stop({ skipCloseWatchers: true });
+    if (replaced) {
+      replaced.stop();
+      await replaced.whenIdle();
+    }
+    if (quitting) {
+      quitting.stop({ skipCloseWatchers: true });
+      await quitting.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -5504,7 +5593,10 @@ test('a watch-event storm faster than the debounce still ticks within the max-wa
     assert.ok(calls.length > 3, 'the ceiling tick spawned a scan');
   } finally {
     if (storm) clearInterval(storm);
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
@@ -5584,7 +5676,10 @@ test('a single watch event still waits out the debounce and does not fire early'
 
     await waitForCondition(() => watchTicks().length > 0, 2000);
   } finally {
-    if (handle) handle.stop();
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
     childProcess.spawn = originalSpawn;
     chokidar.watch = originalWatch;
     os.homedir = originalHomedir;
