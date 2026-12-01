@@ -70,11 +70,11 @@
 .footer-brand { display: flex; align-items: center; gap: 12px; }
 .footer-brand img { width: 28px; height: 28px; border-radius: 8px; }
 .footer-brand strong { font-size: 14.5px; }
-.footer-brand p { color: var(--ink-faint); font-size: 13px; }
+.footer-brand p { color: var(--ink-mute); font-size: 13px; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13.5px; }
 .footer-links a { color: var(--ink-mute); transition: color 0.2s ease; }
 .footer-links a:hover { color: var(--ink); }
-.footer-copy { color: var(--ink-faint); font-size: 12.5px; }
+.footer-copy { color: var(--ink-mute); font-size: 12.5px; }
 
 @media (max-width: 760px) {
   .platform-grid { grid-template-columns: 1fr; }

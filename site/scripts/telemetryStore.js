@@ -325,9 +325,7 @@ function emit() {
   listeners.forEach(function (fn) { fn(); });
 }
 
-function prefersReducedMotion() {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
+var motionQuery;
 
 function advanceTick() {
   if (typeof document !== "undefined" && document.hidden) return;
@@ -344,16 +342,28 @@ function advanceTick() {
   emit();
 }
 
-function ensureTicker() {
-  if (tickerTimer || typeof window === "undefined" || prefersReducedMotion()) return;
-  tickerTimer = window.setInterval(advanceTick, 3200);
+function syncTicker() {
+  if (!listeners.size || motionQuery?.matches) {
+    window.clearInterval(tickerTimer);
+    tickerTimer = 0;
+  } else if (!tickerTimer) {
+    tickerTimer = window.setInterval(advanceTick, 3200);
+  }
 }
 
 export function subscribeTelemetry(listener) {
   listeners.add(listener);
-  ensureTicker();
+  if (listeners.size === 1) {
+    motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    motionQuery.addEventListener("change", syncTicker);
+    syncTicker();
+  }
   return function unsubscribe() {
     listeners.delete(listener);
+    if (!listeners.size) {
+      motionQuery.removeEventListener("change", syncTicker);
+      syncTicker();
+    }
   };
 }
 

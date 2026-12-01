@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
+import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
 import { demoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
@@ -421,4 +422,18 @@ test("overnight demo totals follow live throughput without changing yesterday's 
   const refreshed = demoStats(new Date(now.getTime() + 300000));
   assert.notEqual(refreshed.history, before.history);
   assert.deepEqual(refreshed.history.daily.at(-2), before.history.daily.at(-2));
+});
+
+test("renderer bundling consumes through the actual script end tag", () => {
+  const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
+  assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
+});
+
+test("archived periods include today's attribution and report only observed throughput", () => {
+  const { stats, history } = demoStats(new Date(2026, 11, 1, 13));
+  assert.equal(stats.periods.month.costUsd.toFixed(2), history.monthly.at(-1).cost.toFixed(2));
+  assert.equal(stats.periods.allTime.costUsd.toFixed(2), history.monthly.reduce((sum, row) => sum + row.cost, 0).toFixed(2));
+  assert.equal(stats.periods.today.capabilities.throughput, true);
+  assert.equal(stats.periods.month.capabilities.throughput, false);
+  assert.equal(stats.periods.allTime.capabilities.throughput, false);
 });

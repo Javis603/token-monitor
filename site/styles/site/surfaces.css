@@ -367,7 +367,7 @@
   white-space: nowrap;
 }
 .plugin-explore-card .settings-actions button:hover { border-color: rgba(232, 238, 244, 0.238); background: rgba(255, 255, 255, 0.072); }
-.plugin-explore-card .settings-actions button.plugin-installed-link {
+.plugin-explore-card .settings-actions .plugin-installed-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -379,7 +379,7 @@
   box-shadow: none;
   color: #b7ead4;
 }
-.plugin-explore-card .settings-actions button.plugin-installed-link:hover { color: #b7ead4; background: rgba(255, 255, 255, 0.06); }
+.plugin-explore-card .settings-actions .plugin-installed-link:hover { color: #b7ead4; background: rgba(255, 255, 255, 0.06); }
 .plugin-installed-check::before {
   content: "";
   flex: 0 0 12px;

@@ -21,7 +21,7 @@ const PAGES = [
 // Bundles sit beside rowIconMasks.js and pluginViews.js, which resolve the
 // shared icon directory from document.currentScript.
 const BUNDLE_DIR = "src/electron/renderer";
-const SCRIPT_TAG = /[ \t]*<script src="([^"]+)"><\/script\b[^>]*>\n?/gi;
+export const SCRIPT_TAG = /[ \t]*<script src="([^"]+)">[\s\S]*?<\/script(?=[\t\n\f\r />])[^>]*>\n?/gi;
 
 function bundleName(page) {
   return page.replace(/^src\/electron\/renderer\//, "").replace(/\.html$/, "").replace(/\//g, "-");

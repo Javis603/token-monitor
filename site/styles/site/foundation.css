@@ -210,6 +210,8 @@ code { font-family: var(--mono); }
   .nav-cta { padding: 0 12px; margin-left: 0; }
 }
 
+@media (max-width: 370px) { .nav .brand span { display: none; } }
+
 /* ---------- Buttons ---------- */
 .btn {
   position: relative;

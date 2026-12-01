@@ -248,7 +248,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     <>
       <div
         className="dock-frame-shell dock-material dock-frame-shell--rail"
-        style={{ ...railBox, maskImage: silhouetteMask(railOutline), clipPath: "path('" + railOutline.d + "')" }}
+        style={{ ...railBox, ...silhouetteMask(railOutline), clipPath: "path('" + railOutline.d + "')" }}
       >
         <iframe
           ref={railRef}
@@ -260,7 +260,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}
         style={bubble
-          ? { ...bubbleBox, maskImage: silhouetteMask(bubbleOutline), clipPath: "path('" + bubbleOutline.d + "')" }
+          ? { ...bubbleBox, ...silhouetteMask(bubbleOutline), clipPath: "path('" + bubbleOutline.d + "')" }
           : { left: (side === "right" ? rail.x - M.bubbleGap - M.bubbleWidth - M.bubbleTail : rail.x + rail.width + M.bubbleGap) + "px", top: rail.y + "px", width: M.bubbleWidth + M.bubbleTail + "px", height: "220px" }}
       >
         <iframe

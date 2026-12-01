@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSiteLang } from "../telemetryStore.js";
 import { IconMask } from "../sharedUi.jsx";
 
@@ -67,7 +67,9 @@ export default function PluginsShowcase() {
   var [recoveryOn, setRecoveryOn] = useState(true);
   var [threshold, setThreshold] = useState(20);
   var [toastVisible, setToastVisible] = useState(false);
-  var [copied, setCopied] = useState(false);
+  var [copyStatus, setCopyStatus] = useState("");
+  var promptRef = useRef(null);
+  var [demoInstalled, setDemoInstalled] = useState(false);
 
   useEffect(function autoHideToast() {
     if (!toastVisible) return undefined;
@@ -79,15 +81,25 @@ export default function PluginsShowcase() {
     setToastVisible(true);
   }
 
-  function copyPrompt() {
-    var text = AGENT_PROMPTS[lang] || AGENT_PROMPTS.en;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        setCopied(true);
-        window.setTimeout(function () { setCopied(false); }, 2000);
-      }).catch(function () {});
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(promptRef.current.textContent);
+      setCopyStatus("plugins.copied");
+    } catch {
+      var range = document.createRange();
+      range.selectNodeContents(promptRef.current);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      setCopyStatus("hero.copyFailed");
     }
   }
+
+  useEffect(function clearCopyStatus() {
+    if (!copyStatus) return;
+    var timer = window.setTimeout(() => setCopyStatus(""), 2500);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
 
   var placementHint = {
     main: t("plugins.hint.main", "Dedicated tab or embedded Home module inside the desktop widget."),
@@ -135,7 +147,7 @@ export default function PluginsShowcase() {
             <h3>{catalogCopy.featured}</h3>
             <div className="plugins-catalog-grid-demo">
               {[
-                { key: "quota", icon: "assets/quota-alerts-icon.svg", name: catalogCopy.quotaName, origin: catalogCopy.official, official: true, description: catalogCopy.quotaDescription, version: "0.1.0", types: [{ key: "automation", label: catalogCopy.automation }], installed: false },
+                { key: "quota", icon: "assets/quota-alerts-icon.svg", name: catalogCopy.quotaName, origin: catalogCopy.official, official: true, description: catalogCopy.quotaDescription, version: "0.1.0", types: [{ key: "automation", label: catalogCopy.automation }], installed: demoInstalled },
                 { key: "openai", maskIcon: "assets/icons/codex.svg", name: "OpenAI API Credits", origin: catalogCopy.official, official: true, description: catalogCopy.openaiDescription, version: "0.1.0", types: [{ key: "limits", label: catalogCopy.limits }], installed: true }
               ].map(function (plugin) {
                 return (
@@ -159,8 +171,8 @@ export default function PluginsShowcase() {
                       </div>
                       <div className="settings-actions">
                         {plugin.installed
-                          ? <button type="button" className="plugin-installed-link plugin-installed-check">{catalogCopy.installed}</button>
-                          : <button type="button">{catalogCopy.install}</button>}
+                          ? <span className="plugin-installed-link plugin-installed-check">{catalogCopy.installed}</span>
+                          : <button type="button" onClick={() => setDemoInstalled(true)}>{catalogCopy.install}</button>}
                       </div>
                     </div>
                     <p className="plugin-description">{plugin.description}</p>
@@ -192,13 +204,13 @@ export default function PluginsShowcase() {
           <div className="plugins-prompt-head">
             <span className="section-kicker">{t("plugins.build.kicker", "Build with AI")}</span>
             <button type="button" className="plugins-copy-btn" onClick={copyPrompt}>
-              {copied ? t("plugins.copied", "Copied ✓") : t("plugins.copyPrompt", "Copy prompt")}
+              {t(copyStatus || "plugins.copyPrompt")}
             </button>
           </div>
           <h3>{t("plugins.build.title", "Ship a .tmplugin in minutes")}</h3>
           <p>{t("plugins.build.body", "Same-page UI + optional local Node backend. Inject cards into Main Window, Notch, Edge Dock, Menu Bar, or Floating Bubble.")}</p>
 
-          <pre className="plugins-prompt-pre"><code>{AGENT_PROMPTS[lang] || AGENT_PROMPTS.en}</code></pre>
+          <pre className="plugins-prompt-pre"><code ref={promptRef}>{AGENT_PROMPTS[lang] || AGENT_PROMPTS.en}</code></pre>
 
           <div className="plugins-doc-links">
             <a href="docs/plugins.html">{t("plugins.link.using", "Using plugins")} →</a>

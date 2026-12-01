@@ -306,6 +306,8 @@ export default function LiveDesktop() {
       else if (event.data.type === "tm-demo-history-enter") cancelClose();
       else if (event.data.type === "tm-demo-history-leave") scheduleClose();
     }
+    var visible = historyStateRef.current;
+    if (visible.open) placeFrame(placement(visible.rowRect || {}, visible.targetHeight), false);
     dismissHistoryRef.current = () => { if (historyStateRef.current.open) { closeCard(true); finishHide(); } };
     window.addEventListener("message", onMessage);
     return function () {

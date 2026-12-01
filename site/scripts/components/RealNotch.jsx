@@ -162,7 +162,9 @@ export default function RealNotch({ embedded = false }) {
       var outline = layout.motion.shape;
       if (shell) shell.style.clipPath = "path('" + outline.d + "')";
       if (materialRef.current) {
-        materialRef.current.style.maskImage = silhouetteMask(outline);
+        var mask = silhouetteMask(outline).maskImage;
+        materialRef.current.style.setProperty("-webkit-mask-image", mask);
+        materialRef.current.style.maskImage = mask;
       }
       if (featherRef.current) featherRef.current.style.opacity = String(Math.min(1, progress));
       frame.contentWindow.postMessage({ type: "tm-demo-layout", layout: layout }, window.location.origin);

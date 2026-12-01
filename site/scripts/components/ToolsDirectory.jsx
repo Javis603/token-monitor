@@ -173,16 +173,16 @@ export default function ToolsDirectory() {
                 />
               </div>
               <div className="tools-filter-pills" role="group" aria-label="Filter by capability">
-                <button type="button" className={capFilter === "all" ? "is-active" : ""} onClick={function () { setCapFilter("all"); }}>
+                <button type="button" aria-pressed={capFilter === "all"} className={capFilter === "all" ? "is-active" : ""} onClick={function () { setCapFilter("all"); }}>
                   {t("tools.filter.all", "All")} ({TOOLS_DIRECTORY.length})
                 </button>
-                <button type="button" className={capFilter === "usage" ? "is-active" : ""} onClick={function () { setCapFilter("usage"); }}>
+                <button type="button" aria-pressed={capFilter === "usage"} className={capFilter === "usage" ? "is-active" : ""} onClick={function () { setCapFilter("usage"); }}>
                   {t("tools.filter.usage", "Token Usage")} ({usageCount})
                 </button>
-                <button type="button" className={capFilter === "limits" ? "is-active" : ""} onClick={function () { setCapFilter("limits"); }}>
+                <button type="button" aria-pressed={capFilter === "limits"} className={capFilter === "limits" ? "is-active" : ""} onClick={function () { setCapFilter("limits"); }}>
                   {t("tools.filter.limits", "AI Tool Limits")} ({limitsCount})
                 </button>
-                <button type="button" className={capFilter === "sessions" ? "is-active" : ""} onClick={function () { setCapFilter("sessions"); }}>
+                <button type="button" aria-pressed={capFilter === "sessions"} className={capFilter === "sessions" ? "is-active" : ""} onClick={function () { setCapFilter("sessions"); }}>
                   {t("tools.filter.sessions", "Session Details")} ({sessionsCount})
                 </button>
               </div>
@@ -193,7 +193,7 @@ export default function ToolsDirectory() {
                 <thead>
                   <tr>
                     <th>{t("tools.col.tool", "Tool")}</th>
-                    <th>{t("tools.col.path", "Source")}</th>
+                    <th className="tools-matrix-path">{t("tools.col.path", "Source")}</th>
                     <th>{t("tools.col.usage", "Usage")}</th>
                     <th>{t("tools.col.limits", "Limits")}</th>
                     <th>{t("tools.col.sessions", "Sessions")}</th>

@@ -111,7 +111,7 @@ function costFor(tokens, perMillion) { return round2((tokens / 1e6) * perMillion
 // One period's client/model breakdown in the ingest shape.
 function periodFrom(totalTokens, clientMix, extra) {
   var period = {
-    capabilities: { tokenComponents: true, throughput: true },
+    capabilities: { tokenComponents: true, throughput: extra?.timedDurationMs != null },
     totalTokens: 0,
     costUsd: 0,
     cacheReadTokens: 0,
@@ -207,7 +207,6 @@ function activeTimeFor(dayTokens, device, rand) {
 // weights are scaled to the fleet's bold lifetime target; today is exact.
 function historyFor(device, now, liveToday) {
   var rand = mulberry32(hashString("token-monitor-demo:" + device.deviceId));
-  var days = [];
   var weights = [];
   var totalWeight = 0;
   for (var back = HISTORY_DAYS - 1; back >= 1; back--) {
@@ -228,19 +227,26 @@ function historyFor(device, now, liveToday) {
     totalWeight += weight;
   }
   var targetPast = Math.max(0, device.share * (FLEET_ALL_TIME_TARGET - FLEET_TODAY_BASELINE));
+  var priorMonth = usage.emptyPeriod();
+  var priorLifetime = usage.emptyPeriod();
+  var month = localKey(now).slice(0, 7);
   var rows = weights.map(function (entry) {
     var dayTokens = Math.max(1000000, Math.round(targetPast * entry.weight / totalWeight));
+    var period = usage.normalizePeriod(periodFrom(dayTokens, device.clients, { projects: projectsFor(device, dayTokens) }));
+    usage.addPeriodInto(priorLifetime, period);
+    if (localKey(entry.date).startsWith(month)) usage.addPeriodInto(priorMonth, period);
     return historyRow(device, entry.date, dayTokens, rand);
   });
   rows.push(historyRow(device, now, liveToday, rand, device.todayClients));
-  return historyApi.normalizeHistory(historyApi.parseGraphResult({ contributions: rows }), { todayKey: localKey(now) });
+  var history = historyApi.normalizeHistory(historyApi.parseGraphResult({ contributions: rows }), { todayKey: localKey(now) });
+  return { history, priorMonth, priorLifetime };
 }
 
 function historyRow(device, date, dayTokens, rand, clientsMix = device.clients) {
   var clients = [];
   Object.keys(clientsMix).forEach(function (client) {
     CLIENT_MODELS[client].forEach(function (entry) {
-      var tokens = Math.round(dayTokens * clientsMix[client] * entry[1]);
+      var tokens = Math.round(Math.round(dayTokens * clientsMix[client]) * entry[1]);
       if (tokens <= 0) return;
       var input = Math.round(tokens * 0.03);
       var output = Math.round(tokens * 0.05);
@@ -497,24 +503,16 @@ function demoPayloads(now, historyByDevice) {
     var todayTokens = Math.round(device.share * FLEET_TODAY_BASELINE) + throughput.totals.timedTokens;
     var archived = historyByDevice.get(device.deviceId);
     if (!archived) {
-      var history = historyFor(device, now, todayTokens);
-      var monthly = history.monthly.find(row => row.month === today.slice(0, 7));
-      archived = {
-        history,
-        priorMonthTokens: monthly.tokens - todayTokens,
-        priorLifetimeTokens: history.monthly.reduce((sum, row) => sum + row.tokens, 0) - todayTokens
-      };
+      archived = historyFor(device, now, todayTokens);
       historyByDevice.set(device.deviceId, archived);
     }
-    var monthTokens = archived.priorMonthTokens + todayTokens;
-    var allTokens = archived.priorLifetimeTokens + todayTokens;
+    var usageToday = periodFrom(todayTokens, device.todayClients, { projects: projectsFor(device, todayTokens, device.todayClients) });
     var todayExtra = Object.assign({
       timedTokens: throughput.totals.timedTokens,
       timedOutputTokens: throughput.totals.timedOutputTokens,
       timedDurationMs: throughput.totals.timedDurationMs,
       modelThroughput: throughput.modelThroughput,
-      sessions: sessionsFor(device.deviceId, now),
-      projects: projectsFor(device, todayTokens, device.todayClients)
+      sessions: sessionsFor(device.deviceId, now)
     });
     return {
       deviceId: device.deviceId,
@@ -531,11 +529,9 @@ function demoPayloads(now, historyByDevice) {
       historyAvailable: true,
       trackedClients: Object.keys(device.clients),
       clientStatus: Object.fromEntries(Object.keys(device.clients).map(function (client) { return [client, "active"]; })),
-      today: periodFrom(todayTokens, device.todayClients, todayExtra),
-      month: periodFrom(monthTokens, device.clients, { projects: projectsFor(device, monthTokens) }),
-      allTime: periodFrom(allTokens, device.clients, {
-        projects: projectsFor(device, allTokens)
-      }),
+      today: { ...usageToday, ...todayExtra, capabilities: { tokenComponents: true, throughput: true } },
+      month: usage.mergePeriods(archived.priorMonth, usageToday),
+      allTime: usage.mergePeriods(archived.priorLifetime, usageToday),
       periodWindows: {
         timeZone: timeZone,
         today: { key: today, endsAt: tomorrow.toISOString() },
