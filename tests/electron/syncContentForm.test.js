@@ -69,10 +69,10 @@ function dom() {
 function status(patch = {}) {
   return { identity: 'hub-one', destination: 'hub.example:17321', supported: true, serverTitlesEnabled: true,
     enabled: { sessionTitles: false, modelAliases: false, customPricing: false },
-    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, error: '', ...patch };
+    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, error: '', connectionError: '', ...patch };
 }
 
-function fixture({ initial = status(), preview = {}, mode = 'client' } = {}) {
+function fixture({ initial = status(), preview = {}, mode = 'client', rejectSave = false } = {}) {
   const document = dom();
   let current = initial;
   let settings = { hubMode: mode, hubSyncSessionTitles: false };
@@ -90,7 +90,7 @@ function fixture({ initial = status(), preview = {}, mode = 'client' } = {}) {
     onSyncContentPush: callback => { push = callback; return () => { push = null; }; }
   };
   const form = api.createSyncContentForm({ document, bridge, t: (key, params) => i18n.translate('en', key, params),
-    saveSettings: async patch => { calls.saves.push(patch); settings = { ...settings, ...patch }; form.syncSettings(); }, getSettings: () => settings });
+    saveSettings: async patch => { calls.saves.push(patch); if (rejectSave) throw Error('save failed'); settings = { ...settings, ...patch }; form.syncSettings(); }, getSettings: () => settings });
   const get = suffix => document.getElementById(`syncContent${suffix}`);
   return { document, bridge, form, get, calls,
     server(next) { current = next; },
@@ -122,7 +122,7 @@ test('the collapsed row counts the optional kinds this device shares', async () 
   assert.equal(f.get('Summary').hidden, true);
   assert.equal(f.get('Automatic').hidden, true);
   f.settings({ hubMode: 'icloud' });
-  assert.equal(f.get('Automatic').hidden, false);
+  assert.equal(f.get('Automatic').hidden, true);
   assert.equal(f.get('Options').hidden, true);
 });
 
@@ -331,7 +331,7 @@ test('unreachable and authentication errors disable unavailable controls and off
   assert.match(f.get('Status').textContent, /Check your connection and reload/);
   assert.doesNotMatch(f.get('Status').textContent, /secret transport/);
   assert.equal(f.get('modelAliases').disabled, true);
-  f.bridge.getSyncContentStatus = async () => status({ error: 'unauthorized' });
+  f.bridge.getSyncContentStatus = async () => status({ connectionError: 'unauthorized' });
   await f.get('Retry').click();
   assert.match(f.get('Status').textContent, /Check the saved connection/);
   assert.equal(f.get('customPricing').disabled, true);
@@ -342,13 +342,23 @@ test('a connection failure shows paused sync without undoing any selections', as
   const f = fixture({ initial: status({ enabled }) });
   await f.form.refresh();
   for (const error of ['unreachable', 'unauthorized']) {
-    f.push(status({ enabled, error }));
+    f.push(status({ enabled, connectionError: error }));
     assert.equal(f.get('Summary').textContent, '3/3 on');
     assert.match(f.get('Status').textContent, /^Additional sync paused\./);
     for (const kind of Object.keys(enabled)) assert.equal(f.get(kind).checked, true);
   }
   f.push(status({ enabled }));
   assert.equal(f.get('Notice').hidden, true);
+});
+
+test('a failed host permission save does not report paused sync', async () => {
+  const enabled = { sessionTitles: false, modelAliases: true, customPricing: true };
+  const f = fixture({ mode: 'host', rejectSave: true, initial: status({ enabled }) });
+  await f.form.refresh();
+  await f.get('HostPermission').change(true);
+  assert.match(f.get('Status').textContent, /^Could not save the Hub permission/);
+  assert.equal(f.get('HostPermission').checked, false);
+  assert.equal(f.get('modelAliases').checked, true);
 });
 
 test('all bundled locales contain sync content messages and matching parameters', () => {

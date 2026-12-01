@@ -41,7 +41,7 @@
     const text = (key, params) => t(`settings.sync.content.${key}`, params);
     const errorKey = error => ['unsupported', 'unreachable', 'conflict', 'cleanup_pending', 'hub_changed', 'unauthorized'].includes(error) ? error : 'unreachable';
     const connectionErrors = ['unreachable', 'unsupported', 'unauthorized', 'hub_changed'];
-    const available = () => Boolean(status?.supported && status.identity && !connectionErrors.includes(status.error));
+    const available = () => Boolean(status?.supported && status.identity && !connectionErrors.includes(status.connectionError));
 
     function restoreDecisionFocus() {
       const saved = pendingFocus;
@@ -66,7 +66,7 @@
     function render() {
       const mode = settings?.hubMode || 'local';
       const shared = mode === 'host' || mode === 'client';
-      el('Automatic').hidden = !shared && mode !== 'icloud';
+      el('Automatic').hidden = !shared;
       el('Options').hidden = !shared;
       el('LocalNote').hidden = shared;
       el('HostRow').hidden = mode !== 'host';
@@ -87,15 +87,15 @@
       if (el('TitleUnavailable').hidden) closeHelp();
       el('Cleanup').hidden = !status?.pendingTitleCleanup;
       el('CleanupRetry').disabled = busy || !available();
-      const issue = message || (shared && (!status || status.error) ? (status ? errorKey(status.error) : 'checking') : '');
+      const issue = message || (shared ? status?.connectionError || (status ? status.error && errorKey(status.error) : 'checking') : '');
       el('EmptyNote').hidden = enabledCount !== 0 || !available() || Boolean(issue);
-      const paused = enabledCount > 0 && connectionErrors.includes(issue);
+      const paused = enabledCount > 0 && issue === status?.connectionError && connectionErrors.includes(issue);
       el('Status').textContent = paused ? text('paused', { reason: text(issue) }) : issue ? text(issue) : '';
       el('Status').hidden = !issue;
       el('Notice').hidden = !issue || issue === 'cleanup_pending';
       el('DialogStatus').textContent = message ? text(message) : '';
       el('DialogStatus').hidden = !message;
-      el('Retry').hidden = !shared || !issue || issue === 'checking' || issue === 'cleanup_pending';
+      el('Retry').hidden = !shared || !issue || issue === 'checking' || issue === 'cleanup_pending' || issue === 'hostSaveFailed';
       el('Retry').disabled = busy || Boolean(request);
       for (const suffix of ['Confirm', 'UseServer', 'Publish']) el(suffix).disabled = busy || message === 'conflict' || message === 'hub_changed';
       el('DialogRetry').hidden = !message;
@@ -129,7 +129,7 @@
         } catch (_) {
           if (epoch === generation && revision === pushRevision) {
             message = 'unreachable';
-            if (status) status = { ...status, error: 'unreachable' };
+            if (status) status = { ...status, connectionError: 'unreachable' };
           }
         }
       })();
@@ -263,7 +263,8 @@
       const enabled = el('HostPermission').checked;
       render();
       return run(async () => {
-        await saveSettings({ hubSyncSessionTitles: enabled });
+        try { await saveSettings({ hubSyncSessionTitles: enabled }); }
+        catch (_) { message = 'hostSaveFailed'; return; }
         settings = getSettings() || {};
         await refresh();
       });

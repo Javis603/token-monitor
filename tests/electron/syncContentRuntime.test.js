@@ -391,6 +391,42 @@ test('reconnecting clears a paused selection even when shared revisions did not 
   }
 });
 
+test('turning off one option offline preserves connection status and retries on reconnect', async () => {
+  const f = fixture();
+  for (const kind of ['modelAliases', 'customPricing']) {
+    const preview = await f.runtime.preview(kind);
+    await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  }
+  f.offline(true);
+  await f.runtime.refresh();
+  const off = await f.runtime.configure({
+    kind: 'customPricing', enabled: false, identity: f.runtime.status().identity
+  });
+  assert.equal(off.ok, true);
+  assert.equal(off.status.connectionError, 'unreachable');
+  assert.equal(off.status.enabled.modelAliases, true);
+
+  f.offline(false);
+  f.runtime.notifyStats({ syncSettingsRevisions: off.status.revisions });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().connectionError, '');
+});
+
+test('a successful title upload check leaves reconnect reconciliation pending', async () => {
+  const f = fixture();
+  const identity = f.runtime.status().identity;
+  await f.runtime.configure({ kind: 'sessionTitles', enabled: true, identity, confirmed: true });
+  f.offline(true);
+  assert.equal((await f.runtime.refresh()).connectionError, 'unreachable');
+
+  f.offline(false);
+  assert.equal((await f.runtime.prepareUpload()).syncSessionTitles, true);
+  assert.equal(f.runtime.status().connectionError, 'unreachable');
+  f.runtime.notifyStats({ syncSettingsRevisions: f.runtime.status().revisions });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().connectionError, '');
+});
+
 test('local collector stats still retry pending title cleanup', async () => {
   const f = fixture();
   const identity = f.runtime.status().identity;

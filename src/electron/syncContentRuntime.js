@@ -61,6 +61,7 @@ function createSyncContentRuntime({
   let capabilityAt = -Infinity;
   let documents = {};
   let error = '';
+  let connectionError = '';
   let lane = Promise.resolve();
   let refreshPending = null;
   let deferredHubStats = null;
@@ -128,6 +129,7 @@ function createSyncContentRuntime({
       enabled: !storageBlocked && saved.identity === current.identity && current.identity ? saved.enabled : emptySelection(),
       revisions: Object.fromEntries(KINDS.map((kind) => [kind, documents[kind]?.revision || 0])),
       pendingTitleCleanup: storageBlocked || Boolean(volatileState) || saved.pendingTitleCleanup.length > 0 || cleanupContexts.size > 0,
+      connectionError: current.identity === identity ? connectionError : '',
       error: storageBlocked ? 'cleanup_pending' : current.identity ? error : 'unsupported'
     };
   }
@@ -151,6 +153,7 @@ function createSyncContentRuntime({
       const withCleanup = addCleanup(context, saved);
       context = next;
       identity = next.identity;
+      connectionError = '';
       capabilities = null;
       documents = {};
       titlePolicy = null;
@@ -250,13 +253,20 @@ function createSyncContentRuntime({
   async function api(captured, path, method = 'GET', body) {
     let response;
     try { response = await request(captured, path, method, body); }
-    catch (_) { throw syncError('unreachable'); }
-    if (!response || typeof response.status !== 'number') throw syncError('unreachable');
-    if (response.status === 409) throw Object.assign(syncError('conflict'), { document: response.body });
-    if (response.status === 404 || response.status === 405) throw syncError('unsupported');
-    if (response.status === 401) throw syncError('unauthorized');
-    if (response.status === 403) throw syncError('titles_not_allowed');
-    if (response.status < 200 || response.status >= 300) throw syncError('unreachable');
+    catch (_) { /* A rejected transport has no HTTP response. */ }
+    let failure = '';
+    if (typeof response?.status !== 'number') failure = 'unreachable';
+    else if (response.status === 409) failure = 'conflict';
+    else if (response.status === 404 || response.status === 405) failure = 'unsupported';
+    else if (response.status === 401) failure = 'unauthorized';
+    else if (response.status === 403) failure = 'titles_not_allowed';
+    else if (response.status < 200 || response.status >= 300) failure = 'unreachable';
+    if (['unreachable', 'unauthorized', 'unsupported'].includes(failure)
+        && captured.identity === identity && sameDestination(captured, getContext())) {
+      connectionError = failure;
+    }
+    if (failure === 'conflict') throw Object.assign(syncError(failure), { document: response.body });
+    if (failure) throw syncError(failure);
     return response.body;
   }
   async function discover(captured, force = false) {
@@ -270,7 +280,10 @@ function createSyncContentRuntime({
     const value = await api(captured, '/api/sync/content');
     assertCurrent(captured);
     if (value?.version !== 1 || value?.sharedSettings !== true
-      || typeof value?.sessionTitles?.enabled !== 'boolean') throw syncError('unsupported');
+      || typeof value?.sessionTitles?.enabled !== 'boolean') {
+      connectionError = 'unsupported';
+      throw syncError('unsupported');
+    }
     capabilities = value;
     capabilityAt = now();
     return value;
@@ -359,6 +372,8 @@ function createSyncContentRuntime({
           throw failure;
         }
       }
+      assertCurrent(captured);
+      connectionError = '';
       error = state().pendingTitleCleanup.length ? 'cleanup_pending' : '';
       // Successful discovery ends this outage. A later outage can retry on
       // reconnect even if the Hub still reports the same document revisions.
@@ -580,7 +595,7 @@ function createSyncContentRuntime({
     const revisions = stats?.syncSettingsRevisions;
     const changed = KINDS.some((kind) => saved.enabled[kind] && Number.isSafeInteger(revisions?.[kind])
       && revisions[kind] !== documents[kind]?.revision);
-    const reconnect = !localOverlay && (error === 'unreachable' || error === 'unauthorized')
+    const reconnect = !localOverlay && (connectionError === 'unreachable' || connectionError === 'unauthorized')
       && Object.values(saved.enabled).some(Boolean);
     const key = JSON.stringify([revisions, reconnect]);
     // Local collector publications can retry cleanup, but cannot consume the
