@@ -160,7 +160,7 @@ test('existing appearance sliders show reset only for nondefault values', () => 
     ['blurInput', 'resetDepthButton', 32],
     ['backgroundImageOpacityInput', 'resetBackgroundImageOpacityButton', 28],
     ['zoomInput', 'resetZoomButton', 100],
-    ['macGlassTintInput', 'macGlassTintReset', 0],
+    ['macGlassTintInput', 'macGlassTintReset', 20],
     ['macClearGlassTintInput', 'macClearGlassTintReset', 35]
   ];
   const els = Object.fromEntries(names.flatMap(([input, reset, value]) => [[input, { value: String(value) }], [reset, {}]]));

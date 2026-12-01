@@ -635,8 +635,8 @@ function defaultSettings() {
     // there leaves text over a bare desktop.
     glassOpacity: process.platform === 'linux' ? 68 : 35,
     glassBlur: 0,
-    macGlassTint: 0,
-    macClearGlassTint: 35,
+    macGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass'),
+    macClearGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass-clear'),
     backgroundImageOpacity: 28,
     systemGlass: true,
     windowsBackdrop: 'acrylic',

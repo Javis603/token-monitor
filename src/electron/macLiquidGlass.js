@@ -206,8 +206,8 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
         const tint = Number.isFinite(parsedTint) ? Math.max(0, Math.min(1, parsedTint)) : nextStyle === 'clear' ? 0.35 : 0;
         // Inactive Regular glass fades even an opaque tint, so the same value
         // looks pale on the Dock and dark on a focused main window. Keep tinted
-        // Regular on the same appearance policy as Clear, preserving Regular's
-        // untinted default. This changes appearance, never actual input focus.
+        // Regular on the same appearance policy as Clear. A tint of zero leaves
+        // Regular on the system appearance policy. Input focus is unaffected.
         // The private override is probed and restored when no longer needed.
         syncGlassAppearance(nextStyle === 'clear' || tint > 0);
         const background = tint > 0 && nextStyle === 'regular' && /^#[0-9a-f]{6}$/i.test(tintBackground)
