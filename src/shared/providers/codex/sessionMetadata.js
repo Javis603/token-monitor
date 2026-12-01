@@ -3,10 +3,16 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { findSessionFiles, codexSessionFile } = require('../../sessionFiles');
-
-let sqlite = null;
-try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
+const { findCodexSessionFiles, codexSessionFile } = require('../../sessionFiles');
+const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const t3SessionMetadata = require('../../t3/sessionMetadata');
+const { expandHomePath, t3HomeDir, discoverT3DbPaths } = t3SessionMetadata;
+const { nativeIdForFile } = require('./sessionIdentity');
+const { shouldReadSessionContext } = require('../../sessionContext');
+const { normalizeReasoningEffort } = require('../../sessionLive');
+const { normalizeLatestModel } = require('../../usage');
+const { readCodexSessionState, readCodexSessionContext, readCodexTurnEnded } = require('./sessionContext');
 
 const TITLE_MAX_CODE_POINTS = 96;
 const QUERY_CHUNK_SIZE = 400;
@@ -16,9 +22,8 @@ const THREAD_ID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 // the same Codex harness, so the rollout transcript under `~/.codex/sessions` is
 // shared, but T3 never writes the display title back to the Codex thread row.
 // The generated title lives only in T3's own store, joined to the Codex thread id
-// through its per-thread provider cursor, so a reader that only looks at the
-// Codex database sees the first user message and never T3's title.
-const T3_DEFAULT_TITLES = new Set(['new thread', 'start a new conversation']);
+// through its native thread reference (or the legacy provider cursor), so a
+// Codex-only reader sees the first user message and never T3's title.
 
 function cleanText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
@@ -48,59 +53,21 @@ function codexHomeDir(options = {}) {
   return path.join(homeDir, '.codex');
 }
 
-// T3 Code is another Codex client: it drives the same harness and shared
-// rollout transcripts, but keeps its own thread catalog and never writes the
-// generated title back to the Codex thread row. Its runtime state lives under a
-// base directory of its own, with the server database one level below in
-// `userdata` (a dev-server run writes to `dev` instead).
-//
-// Only the installed layouts are covered: the default home and an explicit
-// `T3CODE_HOME`. A T3 dev run inside a linked git worktree keeps its state in
-// that worktree's own `.t3`, which is not reachable from the home directory;
-// those sessions simply keep the Codex fallback title.
-//
-// T3 expands a leading `~` against the user's home before resolving the base
-// directory, so `T3CODE_HOME=~/t3-alt` means the home directory rather than a
-// literal `~` directory under the working directory. Mirror its rule exactly:
-// a lone `~` is home, `~/...` and `~\...` drop that first separator and join the
-// rest onto home, and anything else is left untouched.
-function expandHomePath(value, homeDir) {
-  const raw = String(value || '');
-  if (raw === '~') return homeDir;
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) return path.join(homeDir, raw.slice(2));
-  return raw;
-}
-
-function t3HomeDir(options = {}) {
-  const homeDir = options.homeDir || os.homedir();
+// Further Codex homes Tokscale reads usage from: configured custom scan paths
+// and inherited `codex:` entries in TOKSCALE_EXTRA_DIRS. A wrapper such as a
+// per-task CODEX_HOME keeps its thread database and transcripts there, so the
+// title and transcript lookups must read them after the primary home. Scoped
+// homes (WSL, remote mirrors) describe another machine and never use them.
+function extraCodexHomes(options = {}) {
+  if (options.useEnvRoot === false) return [];
   const env = options.env || process.env;
-  if (options.useEnvRoot !== false) {
-    // T3 only trims this value, so collapse nothing: a path containing a
-    // doubled space is a different directory, not a cosmetic difference.
-    const configured = String(env.T3CODE_HOME || '').trim();
-    if (configured) return path.resolve(expandHomePath(configured, homeDir));
-  }
-  return path.join(homeDir, '.t3');
-}
-
-function discoverT3DbPaths(options = {}) {
-  if (Array.isArray(options.t3DbPaths)) {
-    return [...new Set(options.t3DbPaths.map(String).filter(Boolean))];
-  }
-  const root = t3HomeDir(options);
-  return [...new Set([
-    path.join(root, 'userdata', 'state.sqlite'),
-    // A dev server keeps its state beside the base directory rather than in it.
-    // T3 picks that state directory from two rules that can disagree on which
-    // subdirectory applies: the desktop app uses `dev` when the run is a dev one
-    // and no `T3CODE_HOME` is configured, while the server uses `dev` only when no
-    // explicit base directory was given. A `T3CODE_HOME` therefore counts as
-    // explicit and lands under `dev/userdata`. Check both dev layouts; the
-    // leading `userdata` path stays first because an installed app is the common
-    // case and is the authoritative store when it exists.
-    path.join(root, 'dev', 'userdata', 'state.sqlite'),
-    path.join(root, 'dev', 'state.sqlite')
-  ])];
+  const configured = normalizeCustomScanPaths(options.customScanPaths).codex || [];
+  const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
+    const separator = entry.indexOf(':');
+    return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
+      ? entry.slice(separator + 1).trim() : '';
+  });
+  return [...new Set([...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir)))];
 }
 
 function versionedDbFiles(dir, deps = {}) {
@@ -119,22 +86,11 @@ function versionedDbFiles(dir, deps = {}) {
 
 function discoverDbPaths(options = {}) {
   if (Array.isArray(options.dbPaths)) return [...new Set(options.dbPaths.map(String).filter(Boolean))];
-  const root = codexHomeDir(options);
-  return [...new Set([
+  // The primary home answers first; readSessionMeta keeps the first row per id.
+  return [...new Set([codexHomeDir(options), ...extraCodexHomes(options)].flatMap((root) => [
     ...versionedDbFiles(root, options),
     ...versionedDbFiles(path.join(root, 'sqlite'), options)
-  ])];
-}
-
-function resolveSqlite(deps) {
-  return deps.sqlite !== undefined ? deps.sqlite : sqlite;
-}
-
-function openDb(dbPath, sqliteMod) {
-  const db = new sqliteMod.DatabaseSync(dbPath, { readOnly: true });
-  db.exec('PRAGMA busy_timeout = 250');
-  db.exec('PRAGMA query_only = ON');
-  return db;
+  ]))];
 }
 
 function isBackgroundReview(row) {
@@ -196,7 +152,7 @@ function readSessionMeta(sessionIds, deps = {}) {
       db = openDb(dbPath, sqliteMod);
       const columns = new Set(db.prepare('PRAGMA table_info(threads)').all().map((column) => String(column.name)));
       if (!columns.has('id')) continue;
-      const fields = ['name', 'title', 'thread_source', 'source'];
+      const fields = ['name', 'title', 'thread_source', 'source', 'model', 'reasoning_effort'];
       for (let offset = 0; offset < candidateIds.length; offset += QUERY_CHUNK_SIZE) {
         const chunk = candidateIds.slice(offset, offset + QUERY_CHUNK_SIZE).filter((id) => !metaByThreadId.has(id));
         if (chunk.length === 0) continue;
@@ -211,8 +167,14 @@ function readSessionMeta(sessionIds, deps = {}) {
             continue;
           }
           const title = titleForRow(row);
-          if (!title) continue;
-          metaByThreadId.set(id, { title });
+          const latestModel = normalizeLatestModel(row.model, 'codex');
+          const reasoningEffort = normalizeReasoningEffort(row.reasoning_effort);
+          if (!title && !latestModel && !reasoningEffort) continue;
+          metaByThreadId.set(id, {
+            ...(title ? { title } : {}),
+            ...(latestModel ? { latestModel } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {})
+          });
           if (isGeneratedTitle(row)) generatedTitleIds.add(id);
         }
       }
@@ -237,75 +199,40 @@ function readSessionMetaForHome(sessionIds, homeDir, deps = {}) {
   return readSessionMeta(sessionIds, { ...deps, homeDir, useEnvRoot: false });
 }
 
-// The title T3 Code generated for a Codex thread, keyed by the Codex thread id.
-// T3 stores its own thread row (whose id is unrelated to Codex's) and joins it to
-// the Codex thread through the runtime cursor it resumes with, so the join is
-// cursor -> Codex thread id -> display title. T3's placeholder title for a
-// never-titled thread is not an answer.
 function readT3SessionMeta(sessionIds, deps = {}) {
-  const ids = [...new Set(Array.from(sessionIds || []).map(String).filter(Boolean))];
-  const out = new Map();
-  if (ids.length === 0) return out;
-  // A parenthesized left-hand side keeps `FROM` on its own line for the
-  // schema-introspecting tests that expect a single select expression there.
-  const cursorThreadId = "(json_extract(r.resume_cursor_json, '$.threadId'))";
-  const sqliteMod = resolveSqlite(deps);
-  if (!sqliteMod) return out;
-  // Most machines do not run T3 at all, and a full tick can carry thousands of
-  // sessions. Confirming the store exists before expanding every id into its
-  // candidates keeps that case at one stat per known path; a missing store is
-  // the same fail-closed answer the open below would give.
-  const dbPaths = discoverT3DbPaths(deps).filter((dbPath) => {
-    try { return fs.statSync(dbPath).isFile(); } catch (_) { return false; }
+  return t3SessionMetadata.readT3SessionMeta(sessionIds, {
+    ...deps, driver: 'codex', candidatesForId: threadIdCandidates, cleanTitle: cleanSessionTitle
   });
-  if (dbPaths.length === 0) return out;
-  // Tokscale reports rollouts as `rollout-<timestamp>-<uuid>` and merged
-  // rollouts by concatenating them, while T3 stores the bare Codex thread id.
-  // Match on the ids each session could carry, exactly as the Codex reader does.
-  const candidatesBySession = new Map(ids.map((id) => [id, threadIdCandidates(id)]));
-  const candidateIds = [...new Set([...candidatesBySession.values()].flat())];
-  const titleByThreadId = new Map();
+}
 
-  for (const dbPath of dbPaths) {
-    let db;
-    try {
-      db = openDb(dbPath, sqliteMod);
-      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => String(row.name)));
-      if (!tables.has('projection_threads') || !tables.has('provider_session_runtime')) continue;
-      const columns = new Set(db.prepare('PRAGMA table_info(projection_threads)').all().map((column) => String(column.name)));
-      if (!columns.has('title')) continue;
-      // Older T3 stores have no soft-delete column; absence of the column is
-      // not the same as a thread being deleted, so the filter is omitted.
-      const liveOnly = columns.has('deleted_at') ? 't.deleted_at IS NULL AND ' : '';
-      // T3 also drives other providers; only its Codex threads share id space
-      // with the sessions being resolved here.
-      const runtimeColumns = new Set(db.prepare('PRAGMA table_info(provider_session_runtime)').all().map((column) => String(column.name)));
-      const codexOnly = runtimeColumns.has('provider_name') ? "r.provider_name = 'codex' AND " : '';
-      for (let offset = 0; offset < candidateIds.length; offset += QUERY_CHUNK_SIZE) {
-        const chunk = candidateIds.slice(offset, offset + QUERY_CHUNK_SIZE).filter((id) => !titleByThreadId.has(id));
-        if (chunk.length === 0) continue;
-        const placeholders = chunk.map(() => '?').join(',');
-        const sql = `SELECT ${cursorThreadId} AS cursorThreadId, t.title AS title
-                     FROM projection_threads t
-                     JOIN provider_session_runtime r ON r.thread_id = t.thread_id
-                     WHERE ${liveOnly}${codexOnly}${cursorThreadId} IN (${placeholders})`;
-        for (const row of db.prepare(sql).all(...chunk)) {
-          const threadId = cleanText(row.cursorThreadId);
-          if (!threadId || titleByThreadId.has(threadId)) continue;
-          const title = cleanSessionTitle(row.title);
-          if (!title || T3_DEFAULT_TITLES.has(title.toLowerCase())) continue;
-          titleByThreadId.set(threadId, title);
-        }
-      }
-    } catch (_) { /* skip missing, locked, or incompatible databases */ } finally {
-      if (db) { try { db.close(); } catch (_) {} }
+function filesForSessionIds(sessionIds, { home, deps }) {
+  const homeOptions = { homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome, customScanPaths: deps.customScanPaths };
+  const codexHomes = [...new Set([codexHomeDir(homeOptions), ...extraCodexHomes(homeOptions)])];
+  const files = new Map();
+  const missing = new Set(sessionIds);
+  for (const codexHome of codexHomes) {
+    if (missing.size === 0) break;
+    for (const id of [...missing]) {
+      const file = codexSessionFile(home, id, { codexHome });
+      if (!file) continue;
+      files.set(id, file);
+      missing.delete(id);
+    }
+    for (const [id, file] of findCodexSessionFiles(codexHome, missing)) {
+      files.set(id, file);
+      missing.delete(id);
     }
   }
-  for (const [sessionId, candidates] of candidatesBySession) {
-    const title = candidates.map((id) => titleByThreadId.get(id)).find(Boolean);
-    if (title) out.set(sessionId, { title });
+  return files;
+}
+
+function resolveSessionIdentities(sessionIds, context) {
+  const result = new Map();
+  for (const [id, file] of filesForSessionIds(sessionIds, context)) {
+    const nativeId = nativeIdForFile(file);
+    if (nativeId) result.set(id, nativeId);
   }
-  return out;
+  return result;
 }
 
 function resolveSessionMetadata(sessionIds, context) {
@@ -321,7 +248,8 @@ function resolveSessionMetadata(sessionIds, context) {
       ...(deps.codexDeps || {}),
       titleSourceById: generatedTitleById,
       homeDir: home,
-      env: deps.env
+      env: deps.env,
+      customScanPaths: deps.customScanPaths
     }));
   for (const [sessionId, meta] of readMetadata(sessionIds)) {
     result.set(sessionId, { ...(metadata.get(`codex:${sessionId}`) || {}), ...meta });
@@ -334,7 +262,12 @@ function resolveSessionMetadata(sessionIds, context) {
       homeDir: home,
       env: deps.env
     }));
-  for (const [sessionId, meta] of readT3Metadata(sessionIds)) {
+  // T3 queries expand and batch the ids against JSON runtime cursors. Exclude
+  // titles that cannot be replaced before paying for those fallback queries.
+  const t3SessionIds = [...sessionIds].filter(
+    (id) => !(result.get(id)?.title && generatedTitleById.get(id))
+  );
+  for (const [sessionId, meta] of readT3Metadata(t3SessionIds)) {
     const resolved = result.get(sessionId) || {};
     // Never overwrite a title the Codex store itself generated; do replace the
     // prompt-derived fallback, which is exactly the case T3 improves on.
@@ -343,31 +276,36 @@ function resolveSessionMetadata(sessionIds, context) {
     result.set(sessionId, { ...resolved, title: meta.title });
   }
 
-  const codexHome = codexHomeDir({
-    homeDir: home,
-    env: deps.env,
-    useEnvRoot: !deps.scopedHome
-  });
-  const missingIds = new Set();
-  for (const sessionId of sessionIds) {
-    const filePath = codexSessionFile(home, sessionId, { codexHome });
-    if (filePath) {
-      result.set(sessionId, context.fileSessionMetadata(
-        sessionId,
-        filePath,
-        result.get(sessionId)
-      ));
-    } else {
-      missingIds.add(sessionId);
-    }
-  }
-  const files = findSessionFiles(path.join(codexHome, 'sessions'), missingIds);
-  for (const [sessionId, filePath] of files) {
-    result.set(sessionId, context.fileSessionMetadata(
-      sessionId,
-      filePath,
-      result.get(sessionId)
-    ));
+  const readContext = deps.readCodexSessionContext || readCodexSessionContext;
+  const readTurnEnded = deps.readCodexTurnEnded || readCodexTurnEnded;
+  // The transcript this pass just stat-ed is also where the context window
+  // lives, so the reading rides on the same file the timestamp came from. It is
+  // attempted only once that timestamp says the session could still be open —
+  // `fileSessionMetadata` has to run first for that reason.
+  const decorate = (sessionId, filePath) => {
+    const meta = context.fileSessionMetadata(sessionId, filePath, result.get(sessionId));
+    const nativeSessionId = nativeIdForFile(filePath);
+    if (nativeSessionId) meta.nativeSessionId = nativeSessionId;
+    // Explicitly clear legacy countdowns, including sessions outside the tail-read window.
+    meta.promptCache = null;
+    if (!shouldReadSessionContext(meta.lastUsedAt, context.now)) return meta;
+    const state = readCodexSessionState(filePath, deps.codexDeps);
+    // A fresh turn (including an explicit unknown) wins over the catalog.
+    // Age or a failed read alone must not erase this persistent setting.
+    if (Object.prototype.hasOwnProperty.call(state, 'reasoningEffort')) meta.reasoningEffort = state.reasoningEffort;
+    if (Object.prototype.hasOwnProperty.call(state, 'latestModel')) meta.latestModel = state.latestModel;
+    const sessionContext = deps.readCodexSessionContext ? readContext(filePath) : state.context;
+    // The turn boundary rides the same tail and answers the other half of the
+    // question the window cannot: whether the agent is still generating.
+    const turnEnded = deps.readCodexTurnEnded ? readTurnEnded(filePath) : state.turnEnded;
+    const decorated = sessionContext ? { ...meta, ...sessionContext } : meta;
+    if (typeof state.waitingForInput === 'boolean') decorated.waitingForInput = state.waitingForInput;
+    // Forwarded in all three states, so a \' + BT + 'false\' + BT + ' can clear a \' + BT + 'true\' + BT + ' from an
+    // earlier tick and an unknown transcript leaves the reading alone.
+    return turnEnded === undefined ? decorated : { ...decorated, turnEnded };
+  };
+  for (const [sessionId, filePath] of filesForSessionIds(sessionIds, context)) {
+    result.set(sessionId, decorate(sessionId, filePath));
   }
   return result;
 }
@@ -384,5 +322,6 @@ module.exports = {
   readSessionMeta,
   readT3SessionMeta,
   readSessionMetaForHome,
-  resolveSessionMetadata
+  resolveSessionMetadata,
+  resolveSessionIdentities
 };

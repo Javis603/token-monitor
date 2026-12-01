@@ -127,6 +127,22 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
+/* Docs entry in the actions cluster: .nav-menu hides on phones, this stays. */
+.nav-docs-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 0.7rem;
+  border-radius: 12px;
+  color: var(--nav-muted);
+  font-size: 0.88rem;
+  font-weight: 750;
+  text-decoration: none;
+  transition: color .15s ease, background .15s ease;
+}
+.nav-docs-link:hover,
+.nav-docs-link[aria-current="page"] { color: var(--nav-text); background: var(--nav-control-hover); }
+.nav-docs-link:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px; }
 .site-header .brand { color: var(--nav-text); }
 .site-header .nav-menu a:hover { color: var(--nav-text); }
 
@@ -848,15 +864,15 @@
 .tm-view-disclosure > span {
   width: 7px;
   height: 7px;
-  margin-top: -3px;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg);
-  transition: transform 180ms cubic-bezier(.16, 1, .3, 1), margin 180ms cubic-bezier(.16, 1, .3, 1);
+  /* The flip's optical nudge rides in translateY rather than margin-top, so the
+     transition animates transform alone. */
+  transform: translateY(-1.5px) rotate(45deg);
+  transition: transform 180ms cubic-bezier(.16, 1, .3, 1);
 }
 .tm-view-control.is-open .tm-view-disclosure > span {
-  margin-top: 3px;
-  transform: rotate(225deg);
+  transform: translateY(1.5px) rotate(225deg);
 }
 .tm-settings-button {
   width: 34px;
@@ -1015,36 +1031,9 @@
 .tm-balance .lbl { color: var(--widget-muted); }
 .tm-balance .val { color: var(--widget-text); }
 
-/* per-session detail view */
+/* sessions view header: sort pill row above the live session list */
 .tm-crumb { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .tm-pill { padding: 6px 11px; border: 1px solid rgba(232,238,244,0.16); border-radius: 999px; background: rgba(255,255,255,0.045); color: var(--widget-muted); font-size: 11px; font-weight: 800; }
-.tm-back { color: var(--widget-muted); font-size: 14px; font-weight: 800; }
-
-/* detail page — one session, expanded; caret in a left gutter, body indented past it */
-.tm-sess { display: grid; grid-template-columns: auto 1fr; align-items: start; column-gap: 9px; padding: 2px 0 0; }
-.tm-caret { padding-top: 2px; color: #8b94a1; font-size: 10px; }
-.tm-caret::before { content: "\25BE"; }
-.tm-caret-closed::before { content: "\25B8"; }
-.tm-sess + .tm-sess { margin-top: 13px; }
-.tm-sess-body { min-width: 0; }
-.tm-sess-head { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px; }
-.tm-sess-title { min-width: 0; overflow: hidden; font-size: 14px; font-weight: 800; white-space: nowrap; text-overflow: ellipsis; }
-.tm-sess-title .you { color: #a99bf5; }
-.tm-sess-title .sep { margin: 0 5px; color: #8b94a1; }
-.tm-sess-val { font-size: 14px; font-weight: 800; text-align: right; white-space: nowrap; }
-/* time · turns · tools on the left, cost on the right — one line, like the app */
-.tm-sess-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 2px; color: #8b94a1; font-size: 11px; }
-.tm-sess-cost { color: #b8c0ce; }
-.tm-sess-body .tm-bar { margin-top: 6px; }
-.tm-replies { margin-top: 11px; padding-left: 12px; border-left: 1px solid rgba(232,238,244,0.12); }
-.tm-reply { margin-top: 10px; }
-.tm-reply:first-child { margin-top: 0; }
-.tm-reply-head { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px; }
-.tm-reply-name { font-size: 13px; font-weight: 800; }
-.tm-reply-val { font-size: 13px; font-weight: 800; text-align: right; white-space: nowrap; }
-.tm-reply-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 2px; color: #8b94a1; font-size: 10.5px; }
-.tm-reply-cost { color: #b8c0ce; }
-.tm-tool-line { color: #8b94a1; font-size: 10.5px; line-height: 1.25; }
 
 /* terminal (always-dark window for shell commands) */
 .window.term { background: #0d1117; border-color: rgba(255,255,255,0.08); backdrop-filter: none; }
@@ -1070,17 +1059,20 @@
   object-fit: contain;
 }
 
+/* Marks whose own art renders dark, flattened to white so the marquee stays legible
+   on the dark hero. A brand-colored mark (Claude, Amp, MiniMax, …) is left alone. */
 .tool-chip img[src$="codebuddy.svg"],
 .tool-chip img[src$="codex.svg"],
 .tool-chip img[src$="copilot.svg"],
 .tool-chip img[src$="cursor.svg"],
 .tool-chip img[src$="deepseek.svg"],
+.tool-chip img[src$="dsh.svg"],
 .tool-chip img[src$="gemini.svg"],
 .tool-chip img[src$="hermes-agent.svg"],
 .tool-chip img[src$="kilo.svg"],
 .tool-chip img[src$="kiro.svg"],
 .tool-chip img[src$="meta.svg"],
-.tool-chip img[src$="mimo-code.svg"],
+.tool-chip img[src$="mimo.svg"],
 .tool-chip img[src$="mistral.svg"],
 .tool-chip img[src$="kimi.svg"],
 .tool-chip img[src$="opencode.svg"],
@@ -1089,7 +1081,22 @@
 .tool-chip img[src$="workbuddy.svg"],
 .tool-chip img[src$="xai.svg"],
 .tool-chip img[src$="zai.svg"],
-.tool-chip img[src$="cline.svg"] {
+.tool-chip img[src$="cline.svg"],
+.tool-chip img[src$="devin.svg"],
+.tool-chip img[src$="droid.svg"],
+.tool-chip img[src$="ollama.svg"],
+.tool-chip img[src$="typesafe.svg"],
+.tool-chip img[src$="catpaw.svg"],
+.tool-chip img[src$="fx.svg"],
+.tool-chip img[src$="stepfun.svg"],
+.tool-chip img[src$="goose.svg"],
+.tool-chip img[src$="jcode.svg"],
+.tool-chip img[src$="manus.svg"],
+.tool-chip img[src$="notion.svg"],
+.tool-chip img[src$="opendesign.svg"],
+.tool-chip img[src$="prime-agent.svg"],
+.tool-chip img[src$="thirdparty.svg"],
+.tool-chip img[src$="hark.svg"] {
   filter: brightness(0) invert(1);
   opacity: .88;
 }

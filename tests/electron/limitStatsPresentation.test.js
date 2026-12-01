@@ -8,7 +8,7 @@ const test = require('node:test');
 const {
   projectLimitProviderForDisplay,
   projectLimitStatsForDisplay
-} = require('../../src/electron/limitStatsPresentation');
+} = require('../../src/electron/limits/statsPresentation');
 const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
 const { collectLimitsOnce: collectLimitsOnceRaw } = require('../../src/shared/limits/collector');
 const { aggregateLimits } = require('../../src/shared/limits/core');
@@ -79,6 +79,30 @@ function statsWithDevices(devices) {
     limits: aggregateLimits(devices, 0, Date.parse(updatedAt))
   };
 }
+
+test('disabling Antigravity RPC hides cached local rows and preserves remote RPC and OAuth', () => {
+  const row = (source, accountKey, accountEmail = '') => ({
+    provider: 'antigravity', source, accountKey, accountEmail, updatedAt, status: 'ok',
+    windows: [{ kind: 'weekly', usedPercent: 25 }]
+  });
+  const localRpc = row('rpc', 'local');
+  const oauth = row('oauth', 'saved', 'oauth@example.com');
+  const remoteRpc = row('rpc', 'remote');
+  const stats = statsWithDevices([
+    deviceWithProviders('local-device', [localRpc, oauth]),
+    deviceWithProviders('remote-device', [remoteRpc])
+  ]);
+  const options = { localDeviceId: 'local-device', syncActive: true, antigravityLocalLimitsEnabled: false };
+  assert.equal(projectLimitStatsForDisplay(stats, { ...options, antigravityLocalLimitsEnabled: true }), stats);
+  const visible = projectLimitStatsForDisplay(stats, options);
+  assert.deepEqual(visible.devices[0].limits.providers, [oauth]);
+  assert.equal(visible.devices[1], stats.devices[1]);
+  assert.deepEqual(visible.limits.providers.map(provider => provider.accountKey).sort(), ['remote', 'saved']);
+  const cachedAggregate = { ...stats, devices: visible.devices };
+  assert.deepEqual(projectLimitStatsForDisplay(cachedAggregate, options).limits.providers, visible.limits.providers);
+  const aggregateOnly = { limits: stats.limits };
+  assert.deepEqual(projectLimitStatsForDisplay(aggregateOnly, options).limits.providers, visible.limits.providers);
+});
 
 // Snapshot of the limits fields retained by Hubs before component provenance
 // was added. Collector output is already normalized, so this executable
@@ -169,7 +193,7 @@ test('mixed local and Web OpenCode quota fails closed through a pre-provenance H
   );
   const collected = summary.providers[0];
   assert.equal(collected.source, 'local');
-  assert.deepEqual(collected.windows.map((window) => window.source), ['local', 'web']);
+  assert.deepEqual(collected.windows.map((window) => window.source), ['local', 'web', 'web']);
 
   const legacyLimits = roundTripThroughLegacyHub(summary);
   assert.equal(legacyLimits.providers[0].source, 'local');
@@ -507,9 +531,10 @@ test('Electron routes cached stats through the presentation projection', () => {
     main,
     /const visibleStats = electronPresentationStats\(latestStats\);[\s\S]*scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\)/
   );
-  assert.match(main, /function updateTrayDisplay\(\)[\s\S]*formatTrayText\(visibleStats, mode/);
-  assert.match(main, /function refreshLimitStatsPresentation\(\)[\s\S]*reason: 'presentation'/);
-  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*return electronPresentationStats\(stats\)/);
+  assert.match(main, /function updateTrayDisplay\([^)]*\)[\s\S]*formatTrayText\(visibleStats, mode/);
+  assert.match(main, /function sendStatsPresentationToRenderer\([^)]*\)[\s\S]*reason: 'presentation'/);
+  assert.match(main, /function refreshLimitStatsPresentation\(\)[\s\S]*sendStatsPresentationToRenderer\(\);/);
+  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*const copy = rendererSnapshots\.stamp\(stats, rendererStats\(visibleStats\), visibleStats\);[\s\S]*return copy;/);
   assert.doesNotMatch(renderer, /function displayLimitProvider\(/);
-  assert.match(renderer, /reason !== 'local' && payload\.data\?\.reason !== 'presentation'/);
+  assert.match(renderer, /!\['local', 'presentation', 'read'\]\.includes\(payload\.data\?\.reason\)/);
 });

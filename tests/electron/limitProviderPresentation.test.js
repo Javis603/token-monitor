@@ -4,30 +4,46 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { rendererStyles } = require('../helpers/rendererStyles');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
-const limitProviderOrderApi = require('../../src/electron/renderer/limitProviderOrder');
+const { matchProviderAccount, needsRebinding, normalizeSubscriptions } = require('../../src/shared/subscriptionDisplay');
+const { aggregateLimits } = require('../../src/shared/limits/core');
+const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
+const limitProviderOrderApi = require('../../src/electron/renderer/limits/providerOrder');
 const settingsListFilterApi = require('../../src/electron/renderer/settingsListFilter');
-const { LIMIT_PROVIDER_LABELS } = require('../../src/shared/limitProviders');
+const { LIMIT_PROVIDER_LABELS } = require('../../src/shared/limits/providers');
+const { limitWindowLabel } = require('../../src/shared/limits/windowLabels');
+const { limitWindowText } = require('../../src/shared/limits/windowText');
+const { creditsAmount, creditsCurrency, creditsMeterPercent, isCreditsWindow, formatMoney } = require('../../src/shared/limits/balanceDisplay');
+const limitWindowLabels = require('../../src/shared/limits/windowLabels');
+
+const { createLimitWindowsView } = require('../../src/electron/renderer/limits/windowsView');
+const mainProcessSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
 
 const {
   antigravityQuotaWindow,
   apiKeyAccountStatus,
   codexAdditionalQuotaDisplayName,
   isCodexLiveAccount,
+  limitBoundaryText,
+  limitDurationText,
   limitProviderDisplayLabel,
   limitProviderCapabilityTags,
   limitProviderCompactWindowLabel,
   limitProviderCompactWindowPeriodLabel,
+  limitProviderHomeWindowLabel,
+  limitProviderHomeWindows,
   limitProviderCompactWindows,
   limitProviderMainDeviceLabel,
   limitProviderPlanDisplayLabel,
+  limitProviderStatusLabel,
   namedApiProfileStatus,
   limitProviderProvenance,
   limitResetRemainingMs,
   limitProviderSettingsTags
-} = require('../../src/electron/renderer/limitProviderPresentation');
+} = require('../../src/electron/renderer/limits/providerPresentation');
 
 test('isCodexLiveAccount marks the live system login but not managed-added accounts', () => {
   assert.equal(isCodexLiveAccount({ provider: 'codex', status: 'ok', sourceDetail: 'app' }), true);
@@ -85,15 +101,33 @@ test('Codex additional quota display names map gpt-reserve and preserve unknown 
   assert.equal(codexAdditionalQuotaDisplayName(''), '');
 });
 
-test('compact Antigravity labels distinguish duplicate periods by model group', () => {
+test('compact Antigravity labels distinguish duplicate periods by model group (classic Home layouts)', () => {
   const windows = [
     { kind: 'session', label: 'Gemini 5-hour' },
     { kind: 'session', label: 'Claude/GPT 5-hour' }
   ];
-
   assert.equal(limitProviderCompactWindowLabel('antigravity', windows[0], windows), 'Gemini');
   assert.equal(limitProviderCompactWindowLabel('antigravity', windows[1], windows), 'Claude/GPT');
   assert.equal(limitProviderCompactWindowLabel('codex', windows[0], windows), '');
+  const single = { kind: 'weekly', label: 'Gemini Weekly', usedPercent: 25 };
+  assert.equal(limitProviderCompactWindowLabel('antigravity', single, [single]), 'Gemini Weekly');
+  assert.equal(limitProviderCompactWindowPeriodLabel('antigravity', single, [single]), '', 'period is already in the main label');
+  const grouped = [
+    { kind: 'weekly', label: 'Gemini Weekly', usedPercent: 25 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: 25 }
+  ];
+  assert.equal(limitProviderCompactWindowPeriodLabel('antigravity', grouped[0], grouped), 'Weekly');
+  assert.equal(limitProviderCompactWindowLabel('antigravity', null), '');
+  assert.equal(limitProviderCompactWindowPeriodLabel('antigravity', null), '');
+});
+
+test('Home labels name each Antigravity model group with its period', () => {
+  assert.equal(limitProviderHomeWindowLabel('antigravity', { kind: 'session', label: 'Gemini 5-hour' }), 'Gemini 5-hour');
+  assert.equal(limitProviderHomeWindowLabel('antigravity', { kind: 'weekly', label: 'Claude/GPT weekly' }), 'Claude/GPT Weekly');
+  assert.equal(limitProviderHomeWindowLabel('antigravity', { kind: 'weekly', label: 'Gemini Pro' }), 'Gemini Pro', 'a legacy pool keeps its name');
+  assert.equal(limitProviderHomeWindowLabel('zai', { kind: 'daily', label: 'GLM-5 daily' }), 'GLM-5 daily');
+  assert.equal(limitProviderHomeWindowLabel('codex', { kind: 'session', label: 'Gemini 5-hour' }), '');
+  assert.equal(limitProviderHomeWindowLabel('antigravity', null), '');
 });
 
 test('Antigravity quota presentation parses grouped period labels once', () => {
@@ -117,23 +151,66 @@ test('compact Antigravity windows surface critical weekly quotas per model group
   ];
 
   assert.deepEqual(limitProviderCompactWindows('antigravity', windows), [windows[1], windows[2]]);
-  const selected = limitProviderCompactWindows('antigravity', windows);
-  assert.equal(limitProviderCompactWindowPeriodLabel('antigravity', selected[0], selected), 'Weekly');
-  assert.equal(limitProviderCompactWindowPeriodLabel('antigravity', selected[1], selected), '5-hour');
 });
 
-test('compact Antigravity windows keep 5-hour primary until weekly is critical', () => {
+test('compact Antigravity windows keep 5-hour primary until weekly is critical with multiple groups', () => {
   const aboveCritical = [
     { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 60 },
-    { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 30 }
+    { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 30 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', remainingPercent: 80 }
   ];
   const critical = [
     { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 60 },
-    { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 10 }
+    { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 10 },
+    aboveCritical[2]
   ];
 
-  assert.deepEqual(limitProviderCompactWindows('antigravity', aboveCritical), [aboveCritical[0]]);
-  assert.deepEqual(limitProviderCompactWindows('antigravity', critical), [critical[1]]);
+  assert.deepEqual(limitProviderCompactWindows('antigravity', aboveCritical), [aboveCritical[0], aboveCritical[2]]);
+  assert.deepEqual(limitProviderCompactWindows('antigravity', critical), [critical[1], critical[2]]);
+});
+
+test('compact Antigravity single groups retain both periods in session-first order', () => {
+  for (const group of ['Gemini', 'Claude/GPT', 'Future Group']) {
+    for (const remainingPercent of [80, 10, 0, null]) {
+      const weekly = { kind: 'weekly', label: `${group} weekly`, remainingPercent };
+      const session = { kind: 'session', label: `${group} 5-hour`, remainingPercent: 60 };
+      const windows = [weekly, session];
+      const selected = limitProviderCompactWindows({ provider: 'antigravity' }, windows);
+      assert.deepEqual(selected, [session, weekly]);
+      assert.deepEqual(windows, [weekly, session], 'selection does not mutate the provider');
+    }
+  }
+});
+
+test('compact Antigravity single groups select the tightest duplicate of each period', () => {
+  const windows = [
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 20 },
+    { kind: 'session', label: 'Gemini 5-hour', remainingPercent: null },
+    { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 40 },
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 90 },
+    { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 40 }
+  ];
+  assert.deepEqual(limitProviderCompactWindows('antigravity', windows), [windows[2], windows[3]]);
+});
+
+test('compact Antigravity single windows keep their group and period without filling a missing lane', () => {
+  for (const [kind, period] of [['session', '5-hour'], ['weekly', 'Weekly']]) {
+    const window = { kind, label: `Gemini ${period}`, usedPercent: 25 };
+    assert.deepEqual(limitProviderCompactWindows('antigravity', [window]), [window]);
+  }
+  assert.deepEqual(limitProviderCompactWindows('antigravity'), []);
+  assert.deepEqual(limitProviderCompactWindows('antigravity', null), null);
+});
+
+test('compact Antigravity retains the two tightest groups when more than two are visible', () => {
+  const windows = [
+    { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 70 },
+    { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 5 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', remainingPercent: 20 },
+    { kind: 'weekly', label: 'Gemini 4 Argon weekly', remainingPercent: 10 }
+  ];
+  const selected = limitProviderCompactWindows('antigravity', windows);
+  assert.deepEqual(selected, [windows[1], windows[3]]);
 });
 
 test('compact Antigravity windows prefer 5-hour on ties and preserve legacy pools', () => {
@@ -177,18 +254,17 @@ test('compact Codex windows never backfill canonical lanes with additional quota
   );
 });
 
-test('compact Antigravity labels preserve period fallback when groups are not distinct', () => {
-  const differentPeriods = [
-    { kind: 'session', label: 'Gemini 5-hour' },
-    { kind: 'weekly', label: 'Gemini weekly' }
-  ];
+test('Antigravity legacy and mixed payloads keep their windows and own names', () => {
   const legacy = [
-    { kind: 'session', label: 'Gemini Pro' },
-    { kind: 'session', label: 'Gemini Flash' }
+    { kind: 'session', label: 'Gemini Pro', usedPercent: 25 },
+    { kind: 'session', label: 'Gemini Flash', usedPercent: 25 }
   ];
 
-  assert.equal(limitProviderCompactWindowLabel('antigravity', differentPeriods[0], differentPeriods), '');
-  assert.equal(limitProviderCompactWindowLabel('antigravity', legacy[0], legacy), '');
+  const mixed = [{ kind: 'session', label: 'Gemini 5-hour' }, legacy[0]];
+  assert.equal(limitProviderCompactWindows('antigravity', mixed), mixed);
+  assert.equal(limitProviderHomeWindows('antigravity', mixed), mixed);
+  assert.equal(limitProviderHomeWindowLabel('antigravity', mixed[0]), 'Gemini 5-hour');
+  assert.equal(limitProviderHomeWindowLabel('antigravity', legacy[0]), 'Gemini Pro');
 });
 
 test('limitResetRemainingMs keeps future resets, briefly marks reset time, and expires old timestamps', () => {
@@ -214,16 +290,54 @@ function readSharedFile(name) {
 function functionBody(source, name, nextName) {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `${name} function should exist`);
-  const end = source.indexOf(`function ${nextName}(`, start);
+  let end = nextName ? source.indexOf(`function ${nextName}(`, start) : -1;
+  if (end === -1) {
+    const indent = source.slice(source.lastIndexOf('\n', start) + 1, start).match(/^ */)[0];
+    end = source.indexOf('\n' + indent + '}', start);
+    assert.notEqual(end, -1, `${name} function should close`);
+    return source.slice(start, end + indent.length + 2);
+  }
   assert.notEqual(end, -1, `${nextName} function should follow ${name}`);
   const endLineStart = source.lastIndexOf('\n', end) + 1;
   return source.slice(start, endLineStart);
 }
 
+// The Limits rows moved to limits/windowsView.js, which the edge dock renders
+// from too, so a provider's markup is built once rather than twice. These read
+// whichever file now holds the function.
+function limitsViewSource() {
+  return readRendererFile('limits/windowsView.js');
+}
+
+function windowOwnerSource(id) {
+  return readRendererFile(`providers/${id}/windows.js`).replace(/\/\*\*[\s\S]*?\*\/ /g, '');
+}
+
+function viewBody(name) {
+  let source = limitsViewSource();
+  if (!source.includes(`function ${name}(`)) {
+    source = fs.readdirSync(path.join(__dirname, '../../src/electron/renderer/providers'))
+      .map(id => path.join(__dirname, '../../src/electron/renderer/providers', id, 'windows.js'))
+      .filter(file => fs.existsSync(file)).map(file => fs.readFileSync(file, 'utf8'))
+      .find(candidate => candidate.includes(`function ${name}(`)) || source;
+  }
+  return functionBody(source.replace(/\/\*\*[\s\S]*?\*\/ /g, ''), name);
+}
+
+// VM slices share the real owner registry. Resolve capabilities after the slice
+// has declared its helpers, exactly when the dispatcher invokes an owner.
+function runViewFixture(code, context = {}) {
+  context.windowOwners ||= new Proxy({}, { get: (_target, id) => require('../../src/electron/renderer/limits/windowOwners').createOwners(context)[id] });
+  if (code.includes('function renderProviderWindows(') && !code.includes('function renderGenericWindows(')) {
+    code = viewBody('renderGenericWindows') + '\n' + code;
+  }
+  return vm.runInNewContext(code, context);
+}
+
 function runLocalProviderStatus(source, state, providerName) {
   const localDeviceHelper = functionBody(source, 'localDeviceLimitsProviders', 'localProviderStatus');
-  const localProviderHelper = functionBody(source, 'localProviderStatus', 'deepseekAccountLinked');
-  return vm.runInNewContext(
+  const localProviderHelper = functionBody(source, 'localProviderStatus', 'renderAntigravityStatus');
+  return runViewFixture(
     `${localDeviceHelper}\n${localProviderHelper}\nlocalProviderStatus(${JSON.stringify(providerName)});`,
     { accountIdentityApi, state }
   );
@@ -231,62 +345,100 @@ function runLocalProviderStatus(source, state, providerName) {
 
 function runLocalLiveCodexProvider(source, state) {
   const liveHelper = functionBody(source, 'localLiveCodexProvider', 'codexActiveAccountFromStats');
-  return vm.runInNewContext(
+  return runViewFixture(
     `${liveHelper}\nlocalLiveCodexProvider();`,
     { accountIdentityApi, state }
   );
 }
 
-function runProviderSpendNode(source, balance) {
-  const optionalNumber = functionBody(source, 'optionalFiniteNumber', 'formatLimitWindowValue');
-  const spendEntries = functionBody(source, 'providerSpendEntries', 'limitNoteRowNode');
-  const spendNode = functionBody(source, 'providerSpendNode', 'thirdPartySpendNode');
+function runProviderSpendNode(source, balance, provider = null) {
+  const optionalNumber = functionBody(source, 'optionalFiniteNumber', 'formatHomeLimitWindowValue');
+  const spendEntries = viewBody('providerSpendEntries', 'limitNoteRowNode');
+  const spendNode = viewBody('providerSpendNode', 'thirdPartySpendNode');
   const context = {
     formatMoney: (value, currency) => `${currency} ${Number(value).toFixed(2)}`,
     formatBalanceSpendAmount: (value, balance) => `${balance?.currency || ''} ${Number(value).toFixed(2)}`.trim(),
-    limitNoteRowNode: (options) => options
+    currentLocale: () => 'en-US',
+    formatCompact: (value) => compactTokenApi.formatCompactTokens(value, 'western', 'en-US'),
+    compactTokenThreshold: () => compactTokenApi.compactTokenUnitThreshold('western', 'en-US'),
+    t: (key) => ({
+      'settings.typesafe.estimatedSpend': 'Estimated spend',
+      'settings.typesafe.today': 'Today',
+      'settings.typesafe.lastSevenDays': 'Last 7 days',
+      'settings.typesafe.month': 'Month',
+      'settings.typesafe.tokens': 'Tokens',
+      'settings.thirdparty.inputTokens': 'Input tokens',
+      'settings.thirdparty.outputTokens': 'Output tokens',
+      'settings.thirdparty.requests': 'Requests'
+    })[key] || key,
+    limitNoteRowNode: (options) => options,
+    tagUsageItem: (node) => node
   };
-  vm.runInNewContext(
+  runViewFixture(
     `${optionalNumber}\n${spendEntries}\n${spendNode}\n`
-      + `result = providerSpendNode(${JSON.stringify(balance)});`,
+      + `result = providerSpendNode(${JSON.stringify(balance)}, ${JSON.stringify(provider)});`,
     context
   );
   return JSON.parse(JSON.stringify(context.result));
 }
 
+// Window wording now lives in src/shared/limits/windowText.js, painted by both
+// the Limits view and the edge dock, so these assert the module's output rather
+// than the shape of the renderer's source.
+function windowText(providerId, window, options = {}) {
+  return limitWindowText({ provider: providerId }, window, {
+    showLimitUsed: options.showLimitUsed === true,
+    formatCompact: (value) => compactTokenApi.formatCompactTokens(
+      value,
+      options.unitSystem || 'western',
+      options.locale || 'en'
+    )
+  });
+}
+
 function runCodexAdditionalWindowLabel(window, siblingWindows) {
-  const app = readRendererFile('app.js');
-  const formatter = functionBody(app, 'codexAdditionalWindowLabel', 'antigravityQuotaGroups');
-  return vm.runInNewContext(
+  const formatter = viewBody('codexAdditionalWindowPeriodLabel') + '\n' + viewBody('codexAdditionalWindowLabel');
+  return runViewFixture(
     `${formatter}\ncodexAdditionalWindowLabel(${JSON.stringify(window)}, ${JSON.stringify(siblingWindows)});`,
-    { limitProviderPresentationApi: { codexAdditionalQuotaDisplayName } }
+    { presentationApi: { codexAdditionalQuotaDisplayName } }
   );
 }
 
 test('Cursor limits render every normalized quota and format on-demand spend explicitly', () => {
-  const app = readRendererFile('app.js');
-  const spendValue = functionBody(app, 'formatCursorSpendValue', 'formatBalanceAmount');
-  const windows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const windows = functionBody(windowOwnerSource('cursor'), 'renderWindows');
 
-  assert.match(spendValue, /formatMoney\(used, window\?\.currency \|\| 'USD'\)/);
-  assert.match(spendValue, /limit !== null && limit > 0/);
   assert.match(windows, /for \(const quotaWindow of provider\.windows \|\| \[\]\)/);
-  assert.match(windows, /quotaWindow\.metric === 'spend'/);
-  assert.match(windows, /formatCursorSpendValue\(quotaWindow\)/);
   assert.doesNotMatch(windows, /visibleWindows = billingWindows\.length > 0 \? billingWindows : \[null\]/);
+
+  // A spend meter's headline is the money, keyed on the wire metric rather than
+  // on the provider id, so it reads the same wherever the window is painted.
+  const capped = { kind: 'billing', metric: 'spend', used: 12.4, limit: 20, currency: 'USD' };
+  const uncapped = { kind: 'billing', metric: 'spend', used: 12.4, currency: 'USD' };
+  assert.equal(windowText('cursor', capped).value, '$12.40 / $20.00');
+  assert.equal(windowText('cursor', uncapped).value, '$12.40 spent');
+  // Same window, same words, whichever provider reported it.
+  assert.deepEqual(windowText('claude', uncapped), windowText('cursor', uncapped));
+  // A quota window without the marker keeps the percentage headline.
+  assert.equal(windowText('cursor', { kind: 'billing', label: 'Requests', usedPercent: 40 }).value, null);
 });
 
 function runHomeLimitModule(rows, boundaryLabels = {}) {
   const app = readRendererFile('app.js');
-  const homeLimits = functionBody(app, 'renderHomeLimitModule', 'renderHomeModelModule');
+  const homeLimits = functionBody(app, 'homeLimitResetText', 'renderHomeModelModule');
   function createNode(tagName) {
     return {
       tagName,
+      dataset: {},
       className: '',
       textContent: '',
       children: [],
-      classList: { add() {} },
+      attributes: {},
+      classList: { add() {}, remove() {}, toggle() {} },
       style: { setProperty() {} },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      addEventListener() {},
+      querySelector() { return null; },
       append(...children) { this.children.push(...children); }
     };
   }
@@ -300,33 +452,48 @@ function runHomeLimitModule(rows, boundaryLabels = {}) {
     homeLimitWindowLabel: (window) => window.label,
     formatHomeLimitWindowValue: () => '',
     formatLimitBoundary: (window) => boundaryLabels[window.resetsAt] || '',
-    limitProviderPresentationApi: { limitProviderCompactWindowPeriodLabel: () => '' },
+    limitProviderPresentationApi: { limitResetRemainingMs: () => null },
+    limitWindowsView: createLimitWindowsView({ document: { createElement: createNode } }),
+    optionalFiniteNumber: (value) => value == null ? null : Number(value),
+    isCreditsWindow: () => false,
     state: { settings: {} },
+    homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
     t: (key, values) => key === 'home.reset' ? `Reset ${values.value}` : key
   };
-  vm.runInNewContext(`${homeLimits}\nresult = renderHomeLimitModule();`, context);
+  runViewFixture(`${homeLimits}\nresult = renderHomeLimitModule();`, context);
   return body;
+}
+
+function homeLimitResetBody(source) {
+  return source.slice(0, source.indexOf('\n}\n'));
 }
 
 test('Limits and Home distinguish resets, expiries, and simultaneous boundaries', () => {
   const app = readRendererFile('app.js');
-  const formatBoundary = functionBody(app, 'formatLimitBoundary', 'formatDuration');
-  const formatDuration = functionBody(app, 'formatDuration', 'formatActiveDuration');
-  const limitWindow = functionBody(app, 'limitWindowNode', 'providersByLimitProviderId');
-  const homeLimits = functionBody(app, 'renderHomeLimitModule', 'renderHomeModelModule');
+  const limitWindow = viewBody('limitWindowNode', 'renderProviderWindows');
+  const homeLimits = functionBody(app, 'homeLimitResetText', 'renderHomeLimitModule');
 
-  const labels = vm.runInNewContext(
-    `${formatBoundary}\n${formatDuration}\n[\n`
-      + `formatLimitBoundary({ resetsAt: 'future' }),\n`
-      + `formatLimitBoundary({ resetsAt: 'future', boundaryKind: 'expiry' }),\n`
-      + `formatLimitBoundary({ resetsAt: 'future', boundaryKind: 'mixed' }),\n`
-      + `formatLimitBoundary({ resetsAt: 'now', boundaryKind: 'expiry' }),\n`
-      + `formatLimitBoundary({ resetsAt: 'now', boundaryKind: 'mixed' })\n]`,
-    { limitProviderPresentationApi: { limitResetRemainingMs: (value) => value === 'now' ? 0 : 60 * 60 * 1000 } }
+  // The wording lives beside the reset arithmetic it reads, so the Limits page
+  // and the edge dock render the same line from the same function.
+  const at = (ms) => new Date(Date.now() + ms).toISOString();
+  const future = at(60 * 60 * 1000 + 2000);
+  const now = at(-1000);
+  assert.deepEqual(
+    [
+      limitBoundaryText({ resetsAt: future }),
+      limitBoundaryText({ resetsAt: future, boundaryKind: 'expiry' }),
+      limitBoundaryText({ resetsAt: future, boundaryKind: 'mixed' }),
+      limitBoundaryText({ resetsAt: now, boundaryKind: 'expiry' }),
+      limitBoundaryText({ resetsAt: now, boundaryKind: 'mixed' })
+    ],
+    ['Reset 1h 0m', 'Expires 1h 0m', 'Changes in 1h 0m', 'Expires now', 'Changes now']
   );
-  assert.deepEqual(Array.from(labels), ['Reset 1h 0m', 'Expires 1h 0m', 'Changes in 1h 0m', 'Expires now', 'Changes now']);
+  assert.equal(limitBoundaryText({ resetsAt: '' }), '');
+  assert.match(app, /const formatLimitBoundary = limitProviderPresentationApi\.limitBoundaryText;/);
   assert.match(limitWindow, /window\?\.resetsAt\s*\? formatLimitBoundary\(window\)/);
-  assert.match(homeLimits, /window\.resetsAt\s*\?\s*formatLimitBoundary\(window\)/);
+  assert.match(homeLimits, /window\?\.resetsAt\s*\?\s*formatLimitBoundary\(window\)/);
+  // Home shortens every timed boundary to a countdown; the wording above stays its accessible name.
+  assert.doesNotMatch(homeLimitResetBody(homeLimits), /boundaryKind/, 'every timed boundary shortens to a countdown on Home');
   assert.doesNotMatch(app, /noActiveLimitWindow|formatResetDuration/);
 });
 
@@ -346,38 +513,46 @@ test('Home omits reset rows that have no visible reset content', () => {
     }
   ], { future: 'Reset 1h', expiry: 'Expires 7d' });
 
+  // Each row is name + reading, with a reset beside the name only when it has text.
   const metrics = body.children[0].children[1].children;
-  assert.equal(metrics[0].children.length, 1);
-  assert.equal(metrics[1].children.length, 1);
-  assert.equal(metrics[2].children.length, 2);
+  assert.equal(metrics[0].children.length, 2);
+  assert.equal(metrics[1].children.length, 2);
+  assert.equal(metrics[2].children.length, 3);
   assert.equal(metrics[2].children[1].textContent, 'Reset 1h');
-  assert.equal(metrics[3].children.length, 2);
+  assert.equal(metrics[3].children.length, 3);
   assert.equal(metrics[3].children[1].textContent, 'Expires 7d');
-  assert.equal(metrics[4].children.length, 2);
+  assert.equal(metrics[4].children.length, 3);
   assert.equal(metrics[4].children[1].textContent, 'Reset 6d 23h');
 });
 
 test('capability tags explain how each provider is collected in settings', () => {
-  assert.deepEqual(limitProviderCapabilityTags('claude'), ['Auto', 'OAuth/CLI', 'Web']);
-  assert.deepEqual(limitProviderCapabilityTags('codex'), ['Auto', 'OAuth/App/CLI']);
-  assert.deepEqual(limitProviderCapabilityTags('cursor'), ['Auto', 'Web']);
-  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ['Auto', 'OAuth/App/CLI']);
-  assert.deepEqual(limitProviderCapabilityTags('opencode'), ['Auto', 'API/Web']);
-  assert.deepEqual(limitProviderCapabilityTags('minimax'), ['Token Plan', 'API key']);
-  assert.deepEqual(limitProviderCapabilityTags('grok'), ['Auto', 'CLI/Web']);
-  assert.deepEqual(limitProviderCapabilityTags('copilot'), ['Manual login', 'API']);
+  assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
+  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["Desktop app/OAuth"]);
+  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
+  assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('unknown'), []);
 });
 
 test('Minimax capability tags are localized in settings', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
-
-  assert.match(app, /'Token Plan': 'settings\.limits\.capability\.tokenPlan'/);
-  assert.match(i18n, /'settings\.limits\.capability\.tokenPlan': 'Token Plan'/);
-  assert.match(i18n, /'settings\.limits\.capability\.apiKey': 'API key'/);
-  assert.match(i18n, /'settings\.limits\.capability\.apiKey': 'API 金鑰'/);
-  assert.match(i18n, /'settings\.limits\.capability\.apiKey': 'API 密钥'/);
+  const i18n = require('../../src/electron/renderer/i18n');
+  const start = app.indexOf('const LIMIT_CAPABILITY_TAG_KEYS = {');
+  const keys = app.slice(start, app.indexOf('\n};', start) + 3);
+  const apiParts = require('../../src/electron/renderer/limits/providerPresentation').connectionTag('minimax').parts;
+  const translate = functionBody(app, 'translatedLimitCapabilityTag', 'translatedLimitProviderTag');
+  for (const locale of Object.keys(i18n.MESSAGES)) {
+    const tags = runViewFixture(`${keys}\n${translate}\ntags.map(label => ({ key: LIMIT_CAPABILITY_TAG_KEYS[label], text: translatedLimitCapabilityTag(label) }));`, {
+      tags: apiParts,
+      t: key => i18n.translate(locale, key)
+    });
+    for (const tag of tags) {
+      assert.ok(tag.key, `${locale}: an actual MiniMax tag must use the shared vocabulary`);
+      assert.ok(tag.text && tag.text !== tag.key, `${locale}: ${tag.key}`);
+    }
+  }
 });
 
 test('Coding Plan capability tags are localized in settings', () => {
@@ -429,58 +604,90 @@ test('named API profile status prioritizes provider and profile disablement over
 });
 
 test('named API profile rows hide global disablement while the group preserves configured account count', () => {
-  const app = readRendererFile('app.js');
-  const updater = functionBody(app, 'updateNamedApiProfilesStatus', 'updateOpenRouterProfilesStatus');
+  const app = readRendererFile('limits/providerOwners/thirdparty.js');
+  const updater = functionBody(app, 'updateNamedApiProfilesStatus', 'updateThirdPartyProfilesStatus');
 
   assert.match(app, /if \(status === 'hidden'\) return '';/);
   assert.match(updater, /const providerEnabled = limitProviderEnabled\(providerId\)/);
   assert.match(updater, /statusText\(byName\.get\(name\), \{\s*providerEnabled,\s*profileEnabled: profile\?\.enabled !== false\s*\}\)/);
   assert.match(updater, /statusText\(byName\.get\('environment'\), \{ providerEnabled \}\)/);
-  assert.match(updater, /!providerEnabled\s*\? t\(`settings\.\$\{providerId\}\.nAccounts`, \{ count: total \}\)/);
-  assert.match(updater, /: t\(`settings\.\$\{providerId\}\.connected`, \{ linked, total \}\)/);
+  // The group header belongs to the common list, which keeps the configured
+  // count, rather than "0 connected", while the provider is switched off.
+  assert.doesNotMatch(updater, /Status`\)/);
+  assert.match(app, /!limitProviderEnabled\(providerId\) \? t\(`settings\.\$\{providerId\}\.nAccounts`, \{ count: summary\.total \}\)/);
+  assert.match(app, /: t\('settings\.slots\.connectedCount', summary\) \}/);
 });
 
-test('named API profile toggles update immediately and roll back failed persistence', () => {
-  const app = readRendererFile('app.js');
-  const row = functionBody(app, 'appendNamedApiProfileRow', 'renderNamedApiProfiles');
-  const optimisticUpdate = row.indexOf('profile.enabled = toggle.checked;');
-  const save = row.indexOf('await api.setProfileEnabled(name, toggle.checked);');
-
-  assert.ok(optimisticUpdate >= 0 && optimisticUpdate < save);
-  assert.match(row, /profile\.enabled = toggle\.checked;\s*toggle\.disabled = true;\s*updateStatus\(\)/);
-  assert.match(row, /toggle\.checked = previousEnabled;\s*profile\.enabled = previousEnabled;\s*updateStatus\(\)/);
-  assert.match(row, /finally \{\s*toggle\.disabled = false;\s*renderSettingsSummaries\(\)/);
+test('named API profile toggles keep the saved account after rejected persistence', async () => {
+  let config, changed = 0, refreshed = 0;
+  const window = { TokenMonitorAccountSlotsPanel: { createPanel(options) {
+    config = options;
+    return { element: {}, update() {} };
+  } } };
+  vm.runInNewContext(readRendererFile('limits/legacyAccountList.js'), { window });
+  const account = { id: 'work', enabled: true, accountKey: 'key' };
+  const list = window.TokenMonitorLegacyAccountList.create({
+    provider: 'thirdparty', document: {}, container: { replaceChildren() {} },
+    getContext: () => ({ settings: {} }), bridge: {},
+    enabled: async (row, value) => {
+      assert.equal(row.id, 'work'); assert.equal(value, false);
+      return { ok: false, error: 'save failed' };
+    }, changed() { changed++; }, refresh() { refreshed++; }
+  });
+  list.update([account], []);
+  const result = await config.ipc.setEnabled('thirdparty', 'work', false);
+  assert.equal(result.ok, false);
+  assert.equal(account.enabled, true);
+  assert.equal(changed, 0);
+  assert.equal(refreshed, 0);
+  assert.match(readRendererFile('limits/providerOwners/thirdparty.js'), /enabled: \(account, value\) => api\.setProfileEnabled\(account\.id, value\)/);
 });
 
 test('undetected settings tags include status and supported collection hints', () => {
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'codex', status: 'notConfigured', source: 'oauth' })
       .map((tag) => tag.label),
-    ['Not set up', 'Auto', 'OAuth/App/CLI']
+    ['Not set up', ...limitProviderCapabilityTags('codex')]
   );
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'antigravity', status: 'notConfigured', source: 'rpc' })
       .map((tag) => tag.label),
-    ['Not set up', 'Auto', 'OAuth/App/CLI']
+    ['Not set up', ...limitProviderCapabilityTags('antigravity')]
   );
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'antigravity', status: 'unavailable', source: 'rpc' })
       .map((tag) => tag.label),
-    ['Unavailable', 'Auto', 'OAuth/App/CLI']
+    ['Unavailable', ...limitProviderCapabilityTags('antigravity')]
   );
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'cursor', status: 'notConfigured', source: 'web' })
       .map((tag) => tag.label),
-    ['Sign in', 'Auto', 'Web']
+    ['Sign in', ...limitProviderCapabilityTags('cursor')]
   );
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'grok', status: 'notConfigured', source: 'web' })
       .map((tag) => tag.label),
-    ['Run grok login', 'Auto', 'CLI/Web']
+    ['Run grok login', ...limitProviderCapabilityTags('grok')]
   );
 });
 
 test('detected settings tags show only current source after status', () => {
+  assert.deepEqual(
+    limitProviderSettingsTags({ provider: 'muse', status: 'ok', source: 'cli' }).map((tag) => tag.label),
+    ['Live', 'CLI']
+  );
+  assert.deepEqual(
+    limitProviderSettingsTags({ provider: 'muse', status: 'ok', source: 'web' }).map((tag) => tag.label),
+    ['Linked', 'Web']
+  );
+  assert.deepEqual(
+    limitProviderSettingsTags({ provider: 'manus', status: 'ok', source: 'local', sourceDetail: 'app' }).map((tag) => tag.label),
+    ['Live', 'Local']
+  );
+  assert.deepEqual(
+    limitProviderSettingsTags({ provider: 'manus', status: 'ok', source: 'web' }).map((tag) => tag.label),
+    ['Linked', 'Web']
+  );
   assert.deepEqual(
     limitProviderSettingsTags({ provider: 'claude', status: 'ok', source: 'web' })
       .map((tag) => tag.label),
@@ -685,19 +892,31 @@ test('capability tags are settings-only and do not alter the main Limits panel',
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
   const renderLimits = functionBody(app, 'renderLimits', 'serviceStatusLabel');
-  const renderHead = functionBody(app, 'renderLimitProviderHead', 'renderProviderWindows');
-  const renderMeta = functionBody(app, 'limitProviderMeta', 'limitProviderPlan');
+  const renderHead = viewBody('renderLimitProviderHead', 'codexResetForecastDate');
+  const renderMeta = viewBody('limitProviderMeta', 'limitProviderPlan');
   const renderSettings = functionBody(app, 'renderLimitProviderCheckboxes', 'onToolTrackingToggle');
 
   assert.doesNotMatch(renderLimits, /limitProviderCapabilityTags|limit-status|limitProviderStatus/);
-  assert.match(renderHead, /const provenance = limitProviderProvenance\(provider\);/);
+  // The device context is the host's to supply, and the view asks for it every
+  // time it paints a row: calling the module context-free is how the page lost
+  // the "· imac-m1" half of this line when the row moved in here, and a dep the
+  // host may omit is how the dock card never had it at all.
+  assert.match(
+    renderHead,
+    /const provenance = presentationApi\.limitProviderProvenance\(provider, provenanceContext\(\)\);/
+  );
+  assert.doesNotMatch(renderHead, /limitProviderProvenance\(provider\)/);
   assert.match(renderHead, /limitProviderMeta\(provider, provenance\)/);
-  assert.match(renderMeta, /limitProviderMainDeviceLabel\(provenance, \{ showSource: Boolean\(state\.settings\?\.showLimitSource\) \}\)/);
+  assert.match(renderMeta, /presentationApi\.limitProviderMainDeviceLabel\(provenance, \{ showSource: Boolean\(settings\(\)\?\.showLimitSource\) \}\)/);
   assert.doesNotMatch(renderLimits, /limitProviderSettingsTags/);
   // The head still carries exactly the title block and the plan label. The plan
   // is wrapped so hovering it can reveal manual subscription details, which adds
-  // no tag and no status of its own.
-  assert.match(renderHead, /head\.append\(titleBlock, decoratePlanWithSubscription\(plan, provider\)\);/);
+  // no tag and no status of its own — and the wrapping is the view's own now, so
+  // both surfaces get it and neither can supply a different answer.
+  assert.match(
+    renderHead,
+    /head\.append\(titleBlock, decoratePlanWithSubscription\(plan, provider, !options\.accountRow\)\);/
+  );
   assert.match(renderSettings, /limitProviderSettingsTags\(provider, provenance/);
   assert.doesNotMatch(styles, /\.limit-status\b/);
 });
@@ -706,12 +925,23 @@ test('Codex limits render as one provider group with account subrows', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
   const renderLimits = functionBody(app, 'renderLimits', 'serviceStatusLabel');
-  const renderGroup = functionBody(app, 'renderCodexAccountGroup', 'renderClaudeAccountGroup');
+  const renderGroup = viewBody('renderLimitProviderGroup');
+  const owner = require('../../src/electron/renderer/providers/codex/windows')({});
+  const policy = owner.rowPolicy.toString();
 
-  assert.match(renderLimits, /providersByLimitProviderId\(state\.stats\?\.limits\?\.providers \|\| \[\]\)/);
-  assert.match(renderLimits, /renderCodexAccountGroup\(/);
-  assert.match(renderGroup, /planText: t\('settings\.codex\.nAccounts', \{ count: providers\.length \}\)/);
+  assert.match(renderLimits, /providersByLimitProviderId\(desktopLimitRecords\(\)\)/);
+  // The dispatch is by account count, not by provider: which providers have a
+  // group is now the view's policy, so the page cannot forget one and the dock
+  // card cannot render a bare row for the same provider.
+  assert.match(renderLimits, /renderLimitProviderGroup\(id, label, visibleProviders, color\)/);
+  assert.doesNotMatch(renderLimits, /renderCodexAccountGroup|renderClaudeAccountGroup/);
   assert.doesNotMatch(renderLimits, /new Map\(\(state\.stats\?\.limits\?\.providers \|\| \[\]\)\.map\(\(provider\) => \[provider\.provider, provider\]\)\)/);
+  assert.equal(owner.rowPolicy({}, '', { grouped: true }).options.accountTitle, true);
+  assert.match(policy, /accountTitle: true,\s*allowSystemSwitch: true,\s*\.\.\.\(grouped \? \{ showActiveBadge: true, showIcon: false \} : \{\}\)/);
+  // The forecast describes the account set, so it is appended once below the
+  // rows rather than on each of them.
+  assert.equal(owner.groupPolicy().forecastOnGroup, true);
+  assert.match(renderGroup, /if \(forecastOnGroup\) owner\?\.appendCodexResetForecast\(row\);/);
   assert.match(styles, /\.limit-account-list\s*\{/);
   assert.match(styles, /\.limit-account-row\s*\{/);
 });
@@ -719,24 +949,35 @@ test('Codex limits render as one provider group with account subrows', () => {
 test('Claude limits render as one provider group with account subrows', () => {
   const app = readRendererFile('app.js');
   const renderLimits = functionBody(app, 'renderLimits', 'serviceStatusLabel');
-  const renderGroup = functionBody(app, 'renderClaudeAccountGroup', 'mimoSettingsAccountTitle');
+  const renderGroup = viewBody('renderLimitProviderGroup');
+  const owner = require('../../src/electron/renderer/providers/claude/windows')({});
 
-  assert.match(renderLimits, /renderClaudeAccountGroup\(/);
-  assert.match(renderGroup, /limitAccountTitle\('claude', provider, index, providers\)/);
-  assert.match(renderGroup, /planText: t\('settings\.claude\.nAccounts', \{ count: providers\.length \}\)/);
-  assert.match(renderGroup, /accountRow: true/);
-  assert.match(renderGroup, /showIcon: false/);
+  assert.match(renderLimits, /renderLimitProviderGroup\(id, label, visibleProviders, color\)/);
+  // The row's title is also the name its switch control offers, so an account is
+  // named one way whichever surface renders the row — the card's projection has
+  // no settings behind it and cannot resolve a name of its own.
+  assert.match(renderGroup, /const title = limitAccountTitle\(providerId, provider, index, providers\);/);
+  // The mark is dropped only for a group row. Standing alone the row is the card's
+  // whole identity, and that is the shape the Edge Dock card renders.
+  assert.deepEqual(owner.rowPolicy({}, '', { grouped: true }).options, { accountTitle: true, showIcon: false });
+  assert.equal(owner.rowPolicy({}, '', { grouped: false }).options.showIcon, undefined);
+  assert.match(renderGroup, /\{ accountRow: true, accountLabel: title, \.\.\.account\.options \}/);
 });
 
 test('every multi-account Limits group uses its provider-localized account count', () => {
-  const app = readRendererFile('app.js');
-  for (const provider of ['claude', 'codex', 'mimo', 'opencode', 'openrouter', 'thirdparty']) {
-    assert.match(
-      app,
-      new RegExp(`settings\\.${provider}\\.nAccounts`)
-    );
+  const view = readRendererFile('limits/windowsView.js');
+  const i18n = readRendererFile('i18n.js');
+  // One derivation instead of one string per wrapper: a provider that has a key
+  // gets its own phrase, and one that does not renders no count rather than the
+  // key itself.
+  assert.match(view, /const key = windowOwners\[providerId\]\?\.groupCountKey \|\| `settings\.\$\{providerId\}\.nAccounts`;/);
+  assert.match(view, /return text === key \? t\('settings.limits.nAccounts'/);
+  assert.match(view, /count \? limitGroupCountText\(providerId, count\) : ''/);
+  assert.match(view, /providerId, label, providers, color, \{ count: providers\.length, markId \}/);
+  assert.doesNotMatch(view, /settings\.(claude|codex|mimo|opencode|openrouter|thirdparty)\.nAccounts/);
+  for (const provider of ['claude', 'codex', 'minimax', 'mimo', 'opencode', 'openrouter', 'thirdparty']) {
+    assert.match(i18n, new RegExp(`'settings\\.${provider}\\.nAccounts'`));
   }
-  assert.doesNotMatch(app, /settings\.limits\.nAccounts|accountCountText/);
 });
 
 test('tray primary-limit modes use the shared provider-aware resolver', () => {
@@ -788,6 +1029,8 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.doesNotMatch(renderLimitSessionsIcon, /limitFillPercent/);
   assert.match(renderLimitSessionsIcon, /·/);
   assert.match(maybeUpdateBarsIcon, /TokenMonitorTrayText\.isGeneratedTrayIconMode\(mode\)/);
+  assert.match(maybeUpdateBarsIcon, /edgeDockAvailable\(\) && state\.settings\?\.edgeDockEnabled === true\) edgeDockComposer\?\.render\(\)/);
+  assert.match(maybeUpdateBarsIcon, /state\.settings\?\.notchEnabled === true\) notchItemsComposer\?\.render\(\)/);
   assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true \}\)/);
   // The tray ink must come from the platform-aware helper, not the app theme:
   // macOS needs the black its template inversion expects, while a dark Windows
@@ -832,6 +1075,7 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
       }
     },
     statsRenderScheduler: { request() { scheduledRenders += 1; } },
+    syncTrayProviderIconDemand() {},
     trayLayoutApi: { trayLayoutNeedsClock: () => true },
     window: {
       TokenMonitorTrayText: { isGeneratedTrayIconMode: () => false },
@@ -839,7 +1083,7 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
     }
   };
 
-  await vm.runInNewContext(
+  await runViewFixture(
     `${syncClock}\n${maybeUpdateBarsIcon}\nmaybeUpdateBarsIcon();`,
     context
   );
@@ -900,21 +1144,19 @@ test('Grok renders its single Monthly billing window full-width instead of an em
   // Grok only exposes a billing window. The default render branch draws
   // session+weekly, which would leave Grok with no visible bar. A dedicated
   // grok branch must surface the billing window as a wide row.
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = functionBody(windowOwnerSource('grok'), 'renderWindows');
 
-  assert.match(renderProviderWindows, /provider\.provider === 'grok'/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/grok/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /windowForKind\(provider, 'billing'\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\(monthly\.label \|\| 'Monthly', monthly, color, 0\.68\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /limit-window-wide/);
 });
 
 test('Zed renders unlimited Edit Predictions plus a percent-led Token Spend with a Limits icon', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const css = readRendererFile('styles.css');
+  const renderProviderWindows = functionBody(windowOwnerSource('zed'), 'renderWindows');
+  const css = rendererStyles();
 
-  assert.match(renderProviderWindows, /provider\.provider === 'zed'/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/zed/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /windowsForKind\(provider, 'billing'\)/);
   assert.match(renderProviderWindows, /billing\?\.limitId === 'zed\.edit-predictions'/);
   assert.match(renderProviderWindows, /billing\?\.label \|\| 'Token Spend'/);
@@ -922,7 +1164,7 @@ test('Zed renders unlimited Edit Predictions plus a percent-led Token Spend with
   // value: a valueOverride also disables the showLimitUsed flip for the row.
   assert.match(
     renderProviderWindows,
-    /limitWindowNode\(\s*billing\?\.label \|\| 'Token Spend',\s*billing,\s*color,\s*0\.95,\s*null,\s*formatZedBillingDetail\(billing\)\s*\)/
+    /limitWindowNode\(\s*billing\?\.label \|\| 'Token Spend',\s*billing,\s*color,\s*0\.95,\s*null,\s*providerWindowText\(provider, billing\)\.detail\s*\)/
   );
   assert.doesNotMatch(renderProviderWindows, /settings\.subscriptions\.renewsOn|renewalDetail/);
   assert.doesNotMatch(renderProviderWindows, /zed\.billing-cycle|zed\.overdue-invoices/);
@@ -930,20 +1172,10 @@ test('Zed renders unlimited Edit Predictions plus a percent-led Token Spend with
 });
 
 test('Zed details follow showLimitUsed: counts for Edit Predictions, money for Token Spend', () => {
-  const app = readRendererFile('app.js');
-  const formatter = functionBody(app, 'formatZedBillingDetail', 'formatBalanceAmount');
-  const limitCount = functionBody(app, 'formatLimitCount', 'formatCommandcodeCreditsDetail');
-  const renderDetail = (window, showLimitUsed = false) => vm.runInNewContext(
-    `${formatter}\n${limitCount}\nformatZedBillingDetail(${JSON.stringify(window)});`,
-    {
-      state: { settings: { showLimitUsed } },
-      optionalFiniteNumber: (value) => Number.isFinite(Number(value)) ? Number(value) : null,
-      formatMoney: (value, currency) => `${currency === 'USD' ? '$' : `${currency} `}${Number(value).toFixed(2)}`
-    }
-  );
+  const renderDetail = (window, showLimitUsed = false) => windowText('zed', window, { showLimitUsed }).detail;
 
-  const editPredictions = { limitId: 'zed.edit-predictions', used: 500, limit: 2000 };
-  const tokenSpend = { limitId: 'zed.token-spend', used: 2.5, limit: 10, currency: 'USD' };
+  const editPredictions = { kind: 'billing', limitId: 'zed.edit-predictions', used: 500, limit: 2000 };
+  const tokenSpend = { kind: 'billing', limitId: 'zed.token-spend', used: 2.5, limit: 10, currency: 'USD' };
 
   // Quota mode: the detail mirrors the bar, which fills with what is left.
   assert.equal(renderDetail(editPredictions), '1500/2000');
@@ -951,7 +1183,7 @@ test('Zed details follow showLimitUsed: counts for Edit Predictions, money for T
   assert.equal(renderDetail(editPredictions, true), '500/2000');
   assert.equal(renderDetail(tokenSpend, true), '$2.50 / $10.00');
   // Unlimited Edit Predictions carry no numbers; the headline says it instead.
-  assert.equal(renderDetail({ limitId: 'zed.edit-predictions', detail: 'Unlimited' }), '');
+  assert.equal(renderDetail({ kind: 'billing', limitId: 'zed.edit-predictions', detail: 'Unlimited' }), '');
 });
 
 test('Zed compact windows label unlimited Edit Predictions without a fake reset', () => {
@@ -976,11 +1208,17 @@ test('Zed compact windows label unlimited Edit Predictions without a fake reset'
   ]);
 });
 
+test('third-party quota account titles prefer a shared display name', () => {
+  const titles = runViewFixture(`${viewBody('namedApiAccountTitle')}
+    [windowOwners.thirdparty.accountTitle({ accountName: 'Original', accountDisplayName: 'Work' }, 0),
+      windowOwners.thirdparty.accountTitle({ accountName: 'Original' }, 0)];`);
+  assert.deepEqual(Array.from(titles), ['Work', 'Original']);
+});
+
 test('WorkBuddy renders unlimited enterprise credits without requiring a numeric balance', () => {
-  const app = readRendererFile('app.js');
-  const valueFunction = functionBody(app, 'creditsBalanceValue', 'mimoTokenPlanWindowFromBalance');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const value = vm.runInNewContext(
+  const valueFunction = viewBody('creditsBalanceValue', 'mimoTokenPlanWindowFromBalance');
+  const renderProviderWindows = functionBody(windowOwnerSource('workbuddy'), 'renderWindows');
+  const value = runViewFixture(
     `${valueFunction}\ncreditsBalanceValue({ balance: { amount: null, currency: 'CREDITS' } }, { detail: 'unlimited', remaining: null });`,
     {
       creditsAmount: () => null,
@@ -1004,15 +1242,15 @@ test('WorkBuddy renders unlimited enterprise credits without requiring a numeric
 });
 
 test('Antigravity groups returned quota windows under dynamic model-family headings', () => {
-  const app = readRendererFile('app.js');
-  const quotaGroups = functionBody(app, 'antigravityQuotaGroups', 'formatLimitAmount');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const quotaGroups = viewBody('antigravityQuotaGroups', 'formatLimitAmount');
+  const renderProviderWindows = functionBody(windowOwnerSource('antigravity'), 'renderWindows');
   const css = readRendererFile('styles.css');
 
-  const context = { limitProviderPresentationApi: { antigravityQuotaWindow } };
-  const grouped = vm.runInNewContext(`${quotaGroups}\nantigravityQuotaGroups({ windows: [
+  const context = { presentationApi: { antigravityQuotaWindow } };
+  const grouped = runViewFixture(`${quotaGroups}\nantigravityQuotaGroups({ windows: [
     { kind: 'session', label: 'Gemini 5-hour' },
     { kind: 'weekly', label: 'Gemini weekly' },
+    { kind: 'weekly', label: 'Gemini 4 Argon weekly' },
     { kind: 'weekly', label: 'Future Group weekly' }
   ] });`, context);
   assert.deepEqual(JSON.parse(JSON.stringify(grouped)), [
@@ -1024,22 +1262,28 @@ test('Antigravity groups returned quota windows under dynamic model-family headi
       ]
     },
     {
+      label: 'Gemini 4 Argon',
+      windows: [
+        { groupLabel: 'Gemini 4 Argon', windowLabel: 'Weekly', window: { kind: 'weekly', label: 'Gemini 4 Argon weekly' } }
+      ]
+    },
+    {
       label: 'Future Group',
       windows: [
         { groupLabel: 'Future Group', windowLabel: 'Weekly', window: { kind: 'weekly', label: 'Future Group weekly' } }
       ]
     }
   ]);
-  const legacy = vm.runInNewContext(`${quotaGroups}\nantigravityQuotaGroups({ windows: [
+  const legacy = runViewFixture(`${quotaGroups}\nantigravityQuotaGroups({ windows: [
     { kind: 'weekly', label: 'Gemini Pro' },
     { kind: 'weekly', label: 'Claude' }
   ] });`, context);
   assert.deepEqual(JSON.parse(JSON.stringify(legacy)), []);
 
-  assert.match(quotaGroups, /limitProviderPresentationApi\.antigravityQuotaWindow\(window\)/);
+  assert.match(quotaGroups, /presentationApi\.antigravityQuotaWindow\(window\)/);
   assert.match(quotaGroups, /groups\.set\(entry\.groupLabel, \[\]\)/);
-  assert.match(quotaGroups, /entries\.some\(\(entry\) => entry === null\)/);
-  assert.match(renderProviderWindows, /provider\.provider === 'antigravity'/);
+  assert.match(quotaGroups, /entries\.some\([\s\S]*?\(entry\) => entry === null\)/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/antigravity/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const quotaGroups = antigravityQuotaGroups\(provider\)/);
   assert.match(renderProviderWindows, /title\.textContent = group\.label/);
   assert.match(renderProviderWindows, /entry\.windowLabel/);
@@ -1050,77 +1294,83 @@ test('Antigravity groups returned quota windows under dynamic model-family headi
 });
 
 test('Qoder renders its single Credits billing window full-width', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = functionBody(windowOwnerSource('qoder'), 'renderWindows');
 
-  assert.match(renderProviderWindows, /provider\.provider === 'qoder'/);
-  assert.match(renderProviderWindows, /const credits = windowForKind\(provider, 'billing'\);/);
-  assert.match(renderProviderWindows, /formatLimitCount\(credits, Boolean\(state\.settings\?\.showLimitUsed\)\)/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/qoder/windows')({}).renderWindows, 'function');
+  assert.match(renderProviderWindows, /for \(const credits of windowsForKind\(provider, 'billing'\)\)/);
+  assert.match(renderProviderWindows, /providerWindowText\(provider, credits\)\.detail/);
   assert.match(renderProviderWindows, /limit-window-wide/);
+
+  // Raw units under the bar, following the display mode.
+  const credits = { kind: 'billing', label: 'Credits', used: 120, limit: 500 };
+  assert.equal(windowText('qoder', credits).detail, '380/500');
+  assert.equal(windowText('qoder', credits, { showLimitUsed: true }).detail, '120/500');
 });
 
 test('Kimi renders 5-hour and Weekly above one full-width Monthly window', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = functionBody(windowOwnerSource('kimi'), 'renderWindows');
 
-  assert.match(renderProviderWindows, /provider\.provider === 'kimi'/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/kimi/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const fiveHour = windowForKind\(provider, 'session'\);/);
   assert.match(renderProviderWindows, /const weekly = windowForKind\(provider, 'weekly'\);/);
   assert.match(renderProviderWindows, /const monthly = windowForKind\(provider, 'billing'\);/);
-  assert.match(renderProviderWindows, /monthly\.detail \|\| ''/);
+  assert.match(renderProviderWindows, /providerWindowText\(provider, monthly\)\.detail/);
+  // Kimi is one of only two providers whose window `detail` is shown under the
+  // bar; for everyone else the field serves another purpose and stays hidden.
+  assert.equal(windowText('kimi', { kind: 'billing', detail: 'Kimi 40% · Code 60%' }).detail, 'Kimi 40% · Code 60%');
+  assert.equal(windowText('copilot', { kind: 'billing', detail: 'Unlimited' }).detail, '');
   assert.match(renderProviderWindows, /node\.classList\.add\('limit-window-wide'\);/);
 });
 
 test('Command Code renders 5-hour and Weekly above full-width credit windows', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = functionBody(windowOwnerSource('commandcode'), 'renderWindows');
 
-  assert.match(renderProviderWindows, /provider\.provider === 'commandcode'/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/commandcode/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const fiveHour = windowForKind\(provider, 'session'\);/);
   assert.match(renderProviderWindows, /const weekly = windowForKind\(provider, 'weekly'\);/);
   // The monthly grant and any rollover top-up are both billing windows, so the
   // branch loops rather than picking one.
   assert.match(renderProviderWindows, /for \(const credits of windowsForKind\(provider, 'billing'\)\)/);
-  assert.match(renderProviderWindows, /formatCommandcodeCreditsDetail\(credits\)/);
+  assert.match(renderProviderWindows, /providerWindowText\(provider, credits\)\.detail/);
   assert.match(renderProviderWindows, /if \(credits\.showMeter === false\) node\.classList\.add\('limit-window-no-reset'\);/);
 
-  // Money, not raw credit counts: the detail under the bar is currency-formatted.
-  const detail = functionBody(app, 'formatCommandcodeCreditsDetail', 'formatKiroOverageValue');
-  assert.match(detail, /formatMoney\(value, window\?\.currency\)/);
-  assert.match(detail, /formatMoney\(limit, window\?\.currency\)/);
-  assert.match(detail, /state\.settings\?\.showLimitUsed/);
+  // Money, not raw credit counts, and the percentage keeps the headline: the
+  // grant's bar is a percentage, so replacing the headline with the amount
+  // would leave the bar and its own label disagreeing.
+  const grant = { kind: 'billing', metric: 'credits', label: 'Monthly', remaining: 47.42, limit: 70, currency: 'USD' };
+  assert.deepEqual(windowText('commandcode', grant), { value: null, detail: '$47.42 / $70.00', percentLeads: true });
+  assert.equal(windowText('commandcode', grant, { showLimitUsed: true }).detail, '$22.58 / $70.00');
+  // A top-up with no published allowance has no denominator and so no detail.
+  assert.equal(windowText('commandcode', { kind: 'billing', metric: 'credits', label: 'Top-up', remaining: 5, currency: 'USD' }).detail, '');
 });
 
 test('Ollama renders Session and Weekly usage windows', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  assert.match(renderProviderWindows, /provider\.provider === 'ollama'/);
+  const renderProviderWindows = functionBody(windowOwnerSource('ollama'), 'renderWindows');
+  assert.equal(typeof require('../../src/electron/renderer/providers/ollama/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /windowForKind\(provider, 'session'\)/);
   assert.match(renderProviderWindows, /windowForKind\(provider, 'weekly'\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\('Session', session/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, session\), session/);
   assert.match(renderProviderWindows, /limitWindowNode\('Weekly', weekly/);
 });
 
 test('Volcengine renders quota windows as paired rows with an odd final window full-width', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = functionBody(windowOwnerSource('volcengine'), 'renderWindows');
 
-  assert.match(renderProviderWindows, /provider\.provider === 'volcengine'/);
+  assert.equal(typeof require('../../src/electron/renderer/providers/volcengine/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const session = windowForKind\(provider, 'session'\);/);
   assert.match(renderProviderWindows, /const daily = windowForKind\(provider, 'daily'\);/);
   assert.match(renderProviderWindows, /const weekly = windowForKind\(provider, 'weekly'\);/);
   assert.match(renderProviderWindows, /const monthly = windowForKind\(provider, 'billing'\);/);
-  assert.match(renderProviderWindows, /limitWindowNode\(session\.label \|\| '5-hour', session, color, 0\.95\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\('Daily', daily, color, 0\.78\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, session\), session, color, 0\.95\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, daily\), daily, color, 0\.78\)/);
   assert.match(renderProviderWindows, /limitWindowNode\('Weekly', weekly, color, 0\.68\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\('Monthly', monthly, color, 0\.68\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /if \(nodes\.length % 2 === 1\) nodes\.at\(-1\)\.classList\.add\('limit-window-wide'\)/);
   assert.match(renderProviderWindows, /windows\.append\(\.\.\.nodes\)/);
 });
 
 test('Z.ai and Team keep all billing windows and render MCP full width after paired quotas', () => {
-  const app = readRendererFile('app.js');
-  const render = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const render = viewBody('renderProviderWindows');
   const node = () => ({ children: [], classes: new Set(),
     classList: { add(...values) { values.forEach(value => this.owner.classes.add(value)); } },
     append(...children) { this.children.push(...children); } });
@@ -1131,13 +1381,19 @@ test('Z.ai and Team keep all billing windows and render MCP full width after pai
       windowForKind: (p, kind) => p.windows.find(w => w.kind === kind),
       windowsForKind: (p, kind) => p.windows.filter(w => w.kind === kind),
       limitWindowNode: (label, window, _color, _tone, _value, detail) => Object.assign(makeNode(), { label, window, detail }),
+      providerWindowLabel: (p, window, fallback = '') => limitWindowLabel(p?.provider, window, fallback),
+      providerWindowText: (p, window) => limitWindowText(p, window, { showLimitUsed: false }),
+      tagUsageItem: (node) => node,
+      hideUsageItems() {},
+      usageItems: { hiddenUsageItemSet: () => new Set() },
+      settings: () => ({}),
       provider: { provider, windows: [
         { kind: 'weekly', label: 'Weekly' },
         { kind: 'billing', label: 'MCP' },
         { kind: 'billing', label: 'Legacy bucket', detail: 'Missing plan id' }
       ] }
     };
-    const rendered = vm.runInNewContext(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+    const rendered = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
     assert.deepEqual(Array.from(rendered.children, n => n.label), ['Weekly', 'MCP', 'Legacy bucket']);
     assert.ok(rendered.children.every(n => n.classes.has('limit-window-wide')));
     assert.equal(rendered.children[2].detail, 'Missing plan id');
@@ -1146,7 +1402,7 @@ test('Z.ai and Team keep all billing windows and render MCP full width after pai
       { kind: 'billing', limitId: 'model-beta', label: 'model-beta', detail: 'Combined grant' },
       { kind: 'billing', label: 'MCP' }
     ];
-    const paired = vm.runInNewContext(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+    const paired = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
     assert.equal(paired.children[0].detail, 'Daily');
     assert.equal(paired.children[1].detail, 'Combined grant');
     assert.equal(paired.children[0].classes.has('limit-window-wide'), false);
@@ -1155,47 +1411,110 @@ test('Z.ai and Team keep all billing windows and render MCP full width after pai
   }
 });
 
-test('Copilot renders monthly Premium and Chat quotas as billing windows', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+// The Zen balance now ships as a `credits` window as well as the provider-level
+// `balanceUsd`, so every surface can find it. On a Zen-only account that window
+// is the only billing-kind window there is, which is exactly where picking "the
+// billing window" by kind would meter prepaid money as a monthly grant.
+test('OpenCode reads the Zen balance from its credits window without metering it as Monthly', () => {
+  const render = viewBody('renderProviderWindows');
+  const makeNode = () => {
+    const node = {
+      children: [],
+      classes: new Set(),
+      classList: { add(...values) { values.forEach((value) => node.classes.add(value)); } },
+      append(...children) { node.children.push(...children); }
+    };
+    return node;
+  };
+  const context = {
+    document: { createElement: makeNode },
+    windowForKind: (p, kind) => p.windows.find((w) => w.kind === kind) || null,
+    windowsForKind: (p, kind) => p.windows.filter((w) => w.kind === kind),
+    isCreditsWindow: (w) => w?.metric === 'credits',
+    creditsAmount: (_p, w) => (typeof w?.remaining === 'number' ? w.remaining : null),
+    optionalFiniteNumber: (value) => (Number.isFinite(Number(value)) && value !== null && value !== '' ? Number(value) : null),
+    formatLimitAmount: (value) => `$${Number(value).toFixed(2)}`,
+    providerWindowLabel: (p, window, fallback = '') => limitWindowLabel(p?.provider, window, fallback),
+    limitWindowNode: (label, window, _color, _tone, value) => Object.assign(makeNode(), { label, window, value }),
+    tagUsageItem: (node) => node,
+    hideUsageItems() {},
+    usageItems: { hiddenUsageItemSet: () => new Set() },
+    settings: () => ({})
+  };
+  const balanceWindow = { kind: 'billing', metric: 'credits', label: 'Balance', remaining: 8.5, currency: 'USD', showMeter: false };
 
-  assert.match(renderProviderWindows, /provider\.provider === 'copilot'/);
+  // Zen only: the balance must be the Balance row, and nothing may claim Monthly.
+  context.provider = { provider: 'opencode', windows: [balanceWindow] };
+  const zenOnly = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+  assert.deepEqual(Array.from(zenOnly.children, (n) => n.label), ['Balance']);
+  assert.equal(zenOnly.children[0].value, '$8.50');
+  assert.equal(zenOnly.children[0].window.showMeter, false);
+
+  // Go + Zen: the grant keeps Monthly, the balance still reads off its window.
+  context.provider = { provider: 'opencode', windows: [
+    { kind: 'session', usedPercent: 25 },
+    { kind: 'billing', used: 21, limit: 60 },
+    balanceWindow
+  ] };
+  const both = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+  assert.deepEqual(Array.from(both.children, (n) => n.label), ['Session', 'Monthly', 'Balance']);
+  assert.equal(both.children[1].window.limit, 60, 'Monthly is the Go grant, not the balance');
+  assert.equal(both.children[2].value, '$8.50');
+
+  // A record synced from a device on an older build carries only balanceUsd.
+  context.provider = { provider: 'opencode', windows: [{ kind: 'session', usedPercent: 25 }], balanceUsd: 3.25 };
+  const legacy = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+  assert.deepEqual(Array.from(legacy.children, (n) => n.label), ['Session', 'Balance']);
+  assert.equal(legacy.children[1].value, '$3.25');
+
+  // A pure-Go account has no balance at all and must not grow a phantom row.
+  context.provider = { provider: 'opencode', windows: [{ kind: 'session', usedPercent: 25 }] };
+  const goOnly = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+  assert.deepEqual(Array.from(goOnly.children, (n) => n.label), ['Session']);
+});
+
+test('Copilot renders monthly Premium and Chat quotas as billing windows', () => {
+  const renderProviderWindows = functionBody(windowOwnerSource('copilot'), 'renderWindows');
+
+  assert.equal(typeof require('../../src/electron/renderer/providers/copilot/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const billingWindows = windowsForKind\(provider, 'billing'\);/);
   assert.match(renderProviderWindows, /for \(const billing of billingWindows\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\(billing\?\.label \|\| 'Monthly', billing, color, 0\.68\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, billing\), billing, color, 0\.68\)/);
 });
 
 test('Codex renders Monthly quota and manual reset credits below rolling windows', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const codexAdditionalWindowLabel = functionBody(app, 'codexAdditionalWindowLabel', 'antigravityQuotaGroups');
-  const resetCreditsValue = functionBody(app, 'formatCodexResetCreditsValue', 'codexResetCreditExpirationDates');
-  const resetCreditExpirationDates = functionBody(app, 'codexResetCreditExpirationDates', 'codexResetCreditExpiryLabel');
-  const resetCreditExpiryLabel = functionBody(app, 'codexResetCreditExpiryLabel', 'codexResetCreditExpiryDetailLabel');
-  const resetCreditExpiryDetailLabel = functionBody(app, 'codexResetCreditExpiryDetailLabel', 'expiryDateLabel');
-  const resetCreditExpiryDateLabel = functionBody(app, 'expiryDateLabel', 'limitDetailTooltipShouldHoldRender');
+  const renderProviderWindows = functionBody(windowOwnerSource('codex'), 'renderWindows');
+  const codexAdditionalWindowLabel = functionBody(windowOwnerSource('codex'), 'codexAdditionalWindowPeriodLabel') + viewBody('codexAdditionalWindowLabel', 'antigravityQuotaGroups');
+  const resetCreditsValue = viewBody('formatResetCreditsValue', 'resetCreditExpirationDates');
+  const resetCreditExpirationDates = viewBody('resetCreditExpirationDates', 'resetCreditExpiryLabel');
+  const resetCreditExpiryLabel = viewBody('resetCreditExpiryLabel', 'resetCreditExpiryDetailLabel');
+  const resetCreditExpiryDetailLabel = viewBody('resetCreditExpiryDetailLabel', 'expiryDateLabel');
+  const resetCreditExpiryDateLabel = viewBody('expiryDateLabel', 'resetCreditsNode');
   // Sliced to the next function, not to `renderLimitProviderHead`: the wider slice
   // swept in the shared tooltip builder, so these assertions passed on code that
   // isn't Codex's.
-  const codexResetCreditsNode = functionBody(app, 'codexResetCreditsNode', 'providerSpendEntries');
-  const limitDetailTooltipShouldHoldRender = functionBody(app, 'limitDetailTooltipShouldHoldRender', 'flushPendingLimitDetailTooltipRender');
-  const renderLimits = functionBody(app, 'renderLimits', 'serviceStatusLabel');
-
-  assert.match(renderProviderWindows, /provider\.provider === 'codex'/);
+  const resetCreditsNode = viewBody('resetCreditsNode', 'providerSpendEntries');
+  assert.equal(typeof require('../../src/electron/renderer/providers/codex/windows')({}).renderWindows, 'function');
   assert.match(renderProviderWindows, /const session = codexCanonicalWindow\(provider, 'session'\);/);
   assert.match(renderProviderWindows, /const weekly = codexCanonicalWindow\(provider, 'weekly'\);/);
   assert.match(renderProviderWindows, /const monthly = codexCanonicalWindow\(provider, 'billing'\);/);
   assert.match(renderProviderWindows, /if \(!weekly && !monthly\) sessionNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(renderProviderWindows, /if \(!session && !monthly\) weeklyNode\.classList\.add\('limit-window-wide'\);/);
-  assert.match(renderProviderWindows, /limitWindowNode\(monthly\.label \|\| 'Monthly', monthly, color, 0\.68\)/);
+  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /monthlyNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(main, /showCodexAdditionalLimits: true/);
   assert.match(main, /showCodexAdditionalLimits = parseBoolean\(merged\.showCodexAdditionalLimits, true\)/);
   assert.match(main, /showCodexAdditionalLimits: parseBoolean\(patch\.showCodexAdditionalLimits \?\? settings\.showCodexAdditionalLimits, true\)/);
-  assert.match(app, /key: 'showCodexAdditionalLimits',[\s\S]*?defaultValue: true/);
-  assert.match(renderProviderWindows, /state\.settings\?\.showCodexAdditionalLimits === false\s*\? \[\]\s*: \(provider\.windows \|\| \[\]\)\.filter\(\(window\) => window\?\.additional === true\);/);
+  // The edge dock builds the same rows from the same view, so the preference
+  // reaches that renderer through its appearance projection.
+  assert.match(main, /showCodexAdditionalLimits: source\.showCodexAdditionalLimits,/);
+  // The switch is retired from the options in favour of the usage-items
+  // checklist; a stored `false` is carried over by codexAdditionalLimitsMigration.
+  assert.doesNotMatch(app, /key: 'showCodexAdditionalLimits'/);
+  assert.match(renderProviderWindows, /settings\(\)\?\.showCodexAdditionalLimits === false\s*\? \[\]\s*: \(provider\.windows \|\| \[\]\)\.filter\(\(window\) => window\?\.additional === true\);/);
   assert.match(renderProviderWindows, /codexAdditionalWindowLabel\(additional, additionalWindows\)/);
   assert.match(renderProviderWindows, /additionalNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(codexAdditionalWindowLabel, /if \(!name\) return period \|\| 'Additional limit';/);
@@ -1204,7 +1523,7 @@ test('Codex renders Monthly quota and manual reset credits below rolling windows
   assert.match(codexAdditionalWindowLabel, /codexAdditionalWindowPeriodLabel\(window\)/);
   assert.match(codexAdditionalWindowLabel, /minutes % 60 === 0/);
   assert.match(styles, /\.limit-window-text span:first-child \{[\s\S]*text-overflow: ellipsis;/);
-  assert.match(renderProviderWindows, /const resetNode = codexResetCreditsNode\(provider\.resetCredits\);/);
+  assert.match(renderProviderWindows, /const resetNode = resetCreditsNode\(provider\.resetCredits\);/);
   assert.doesNotMatch(renderProviderWindows, /limitWindowNode\('Reset credits'/);
   assert.match(resetCreditsValue, /if \(count <= 0\) return '';/);
   assert.match(resetCreditsValue, /return `\$\{count\} reset\$\{count === 1 \? '' : 's'\}`;/);
@@ -1218,38 +1537,42 @@ test('Codex renders Monthly quota and manual reset credits below rolling windows
     resetCreditExpiryDateLabel,
     /Intl\.DateTimeFormat\(currentLocale\(\), \{\s*month: 'numeric',\s*day: 'numeric',\s*hour: 'numeric',\s*minute: '2-digit'\s*\}\)/
   );
-  assert.match(codexResetCreditsNode, /limit-reset-credits/);
-  assert.match(codexResetCreditsNode, /limit-reset-credits-line/);
-  assert.match(codexResetCreditsNode, /limit-reset-credits-timeline/);
-  assert.match(codexResetCreditsNode, /limit-reset-credits-time/);
-  assert.match(codexResetCreditsNode, /limit-reset-credits-separator/);
-  assert.match(codexResetCreditsNode, /separator\.textContent = '·'/);
-  assert.match(codexResetCreditsNode, /expirationDates\.slice\(0, 3\)\.map\(codexResetCreditExpiryLabel\)/);
-  assert.match(codexResetCreditsNode, /hiddenExpirationCount = expirationDates\.length - summaryParts\.length/);
-  assert.match(codexResetCreditsNode, /summaryParts\.push\(`\+\$\{hiddenExpirationCount\}`\)/);
+  assert.match(resetCreditsNode, /limit-reset-credits/);
+  assert.match(resetCreditsNode, /limit-reset-credits-line/);
+  assert.match(resetCreditsNode, /limit-reset-credits-timeline/);
+  assert.match(resetCreditsNode, /limit-reset-credits-time/);
+  assert.match(resetCreditsNode, /limit-reset-credits-separator/);
+  assert.match(resetCreditsNode, /separator\.textContent = '·'/);
+  assert.match(resetCreditsNode, /expirationDates\.slice\(0, 3\)\.map\(resetCreditExpiryLabel\)/);
+  assert.match(resetCreditsNode, /hiddenExpirationCount = expirationDates\.length - summaryParts\.length/);
+  assert.match(resetCreditsNode, /summaryParts\.push\(`\+\$\{hiddenExpirationCount\}`\)/);
   // The expiry tooltip is the shared builder, not a second copy of its
   // hover/focus wiring that has to be kept in step by hand. It is useful for a
-  // single reset too, not only when several dates are present.
-  assert.match(codexResetCreditsNode, /expiryGroup\.append\(timeline\);\s*if \(expirationDates\.length > 0\) \{/);
+  // single reset too, not only when several dates are present — and Claude's
+  // grants can supply the tooltip rows when plain expiry dates cannot.
+  assert.match(resetCreditsNode, /if \(expirationDates\.length > 0 \|\| detailEntries\) \{/);
+  assert.match(resetCreditsNode, /if \(expirationDates\.length > 0\) \{\s*const timeline/);
+  assert.match(resetCreditsNode, /expiryGroup\.append\(timeline\);/);
+  assert.match(resetCreditsNode, /limitDetailInfoNode\(detailEntries, '', detail\?\.ariaLabel \|\| ''\)/);
   assert.match(
-    codexResetCreditsNode,
-    /expirationDates\.map\(\(date\) => \[expiryDateLabel\(date\), codexResetCreditExpiryLabel\(date\)\]\)/
+    resetCreditsNode,
+    /expirationDates\.map\(\(date\) => \[expiryDateLabel\(date\), resetCreditExpiryLabel\(date\)\]\)/
   );
-  assert.match(codexResetCreditsNode, /`Reset \$\{index \+ 1\}: \$\{codexResetCreditExpiryDetailLabel\(date\)\}`/);
-  assert.doesNotMatch(codexResetCreditsNode, /addEventListener/);
-  assert.doesNotMatch(codexResetCreditsNode, /state\.limitDetailTooltip/);
-  assert.match(codexResetCreditsNode, /formatCodexResetCreditsValue\(resetCredits\)/);
-  assert.match(codexResetCreditsNode, /aria-label/);
-  assert.match(limitDetailTooltipShouldHoldRender, /state\.limitDetailTooltipActive/);
-  assert.match(renderLimits, /const holdLimitDetailTooltipRender = limitDetailTooltipShouldHoldRender\(\);/);
-  assert.match(renderLimits, /if \(holdLimitDetailTooltipRender \|\| holdCodexSwitchPopoverRender\)/);
-  assert.match(styles, /\.limit-reset-credits\s*\{[^}]*min-height: 11px;[^}]*font-size: 9px;/s);
+  assert.match(resetCreditsNode, /`Reset \$\{index \+ 1\}: \$\{resetCreditExpiryDetailLabel\(date\)\}`/);
+  assert.doesNotMatch(resetCreditsNode, /addEventListener/);
+  assert.doesNotMatch(resetCreditsNode, /state\.limitDetailTooltip/);
+  assert.match(resetCreditsNode, /formatResetCreditsValue\(resetCredits\)/);
+  assert.match(resetCreditsNode, /aria-label/);
+  assert.match(styles, /\.limit-reset-credits\s*\{[^}]*min-height: 11px;[^}]*font-size: 0\.5625rem;/s);
   assert.match(styles, /\.limit-reset-credits-line\s*\{[^}]*justify-content: space-between;/s);
   assert.match(styles, /\.limit-reset-credits-expiry-group\s*\{[^}]*flex: 0 0 auto;/s);
   assert.match(styles, /\.limit-reset-credits-timeline\s*\{[^}]*opacity: 0\.66;/s);
   assert.match(styles, /\.limit-reset-credits-time\s*\{[^}]*gap: 3px;/s);
   assert.match(styles, /\.limit-detail-tooltip-wrap\s*\{[^}]*position: relative;/s);
-  assert.match(styles, /\.limit-detail-tooltip\s*\{[^}]*position: absolute;[^}]*width: max-content;[^}]*grid-template-columns: max-content max-content;/s);
+  // A popover, not an absolutely positioned box: the top layer is what lets the
+  // tooltip escape the panel it is drawn inside, and `inset: auto` is what keeps
+  // the UA's viewport stretch from coming with it.
+  assert.match(styles, /\.limit-detail-tooltip\s*\{[^}]*position: fixed;[^}]*inset: auto;[^}]*width: max-content;[^}]*grid-template-columns: max-content max-content;/s);
   assert.match(styles, /\.limit-detail-tooltip-row\s*\{[^}]*display: contents;/s);
   assert.match(styles, /\.limit-detail-tooltip-row span:last-child\s*\{[^}]*text-align: right;/s);
   assert.doesNotMatch(styles, /\.limit-reset-credits-clock/);
@@ -1269,10 +1592,9 @@ test('Codex additional quota labels omit a redundant period unless one name has 
 });
 
 function runClaudePrepaidGrantRows(app, tranches, currency, now) {
-  const optionalNumber = functionBody(app, 'optionalFiniteNumber', 'formatLimitWindowValue');
-  const duration = functionBody(app, 'formatDuration', 'formatActiveDuration');
-  const dateLabel = functionBody(app, 'expiryDateLabel', 'limitDetailTooltipShouldHoldRender');
-  const grantRows = functionBody(app, 'claudePrepaidGrantRows', 'claudeBalanceNode');
+  const optionalNumber = functionBody(app, 'optionalFiniteNumber', 'formatHomeLimitWindowValue');
+  const dateLabel = viewBody('expiryDateLabel', 'codexResetCreditsNode');
+  const grantRows = viewBody('claudePrepaidGrantRows', 'claudeBalanceNode');
   const context = {
     Date: class FrozenDate extends Date {
       constructor(...args) {
@@ -1285,10 +1607,11 @@ function runClaudePrepaidGrantRows(app, tranches, currency, now) {
     },
     Intl,
     currentLocale: () => 'en-US',
-    formatMoney: (value, code) => `${code === 'USD' ? '$' : `${code} `}${Number(value).toFixed(2)}`
+    formatMoney: (value, code) => `${code === 'USD' ? '$' : `${code} `}${Number(value).toFixed(2)}`,
+    formatDuration: limitDurationText
   };
-  vm.runInNewContext(
-    `${optionalNumber}\n${duration}\n${dateLabel}\n${grantRows}\n`
+  runViewFixture(
+    `${optionalNumber}\n${dateLabel}\n${grantRows}\n`
       + `result = claudePrepaidGrantRows(${JSON.stringify(tranches)}, ${JSON.stringify(currency)});`,
     context
   );
@@ -1339,17 +1662,15 @@ test('Claude prepaid grants keep three cells when a grant has no usable expiry',
 });
 
 test('The detail tooltip widens its grid and pads short rows for three-column entries', () => {
-  const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
-  const infoNode = functionBody(app, 'limitDetailInfoNode', 'providerSpendNode');
-  const grantRows = functionBody(app, 'claudePrepaidGrantRows', 'claudeBalanceNode');
-  const balanceNode = functionBody(app, 'claudeBalanceNode', 'optionalFiniteNumber');
+  const infoNode = viewBody('limitDetailInfoNode') + viewBody('detailTooltipNode') + viewBody('attachLimitDetailTooltip');
+  const grantRows = viewBody('claudePrepaidGrantRows', 'claudeBalanceNode');
+  const balanceNode = viewBody('claudeBalanceNode', 'providerWindowText');
 
-  assert.match(infoNode, /const columns = entries\.reduce\(\(widest, entry\) => Math\.max\(widest, entry\.length\), 0\);/);
+  assert.match(infoNode, /Math\.max\(widest, Array\.isArray\(entry\) \? entry\.length : 0\)/);
   assert.match(infoNode, /columns > 2 \? 'limit-detail-tooltip-triple' : ''/);
   assert.match(infoNode, /for \(let column = 0; column < columns; column \+= 1\)/);
   assert.match(infoNode, /cell\.textContent = entry\[column\] \?\? '';/);
-  assert.match(infoNode, /entries\.map\(\(\[entryLabel, \.\.\.rest\]\) => `\$\{entryLabel\}: \$\{rest\.filter\(Boolean\)\.join\(' '\)\}`\)/);
   assert.match(balanceNode, /const grants = claudePrepaidGrantRows\(tranches, currency\);/);
   assert.match(balanceNode, /\.\.\.grants\.map\(\(grant\) => grant\.aria\)/);
   // The wording belongs to the spoken label now, never to a rendered cell.
@@ -1358,17 +1679,108 @@ test('The detail tooltip widens its grid and pads short rows for three-column en
   assert.match(styles, /\.limit-detail-tooltip-row span:nth-child\(2\):not\(:last-child\)\s*\{[^}]*text-align: right;/s);
 });
 
+function runClaudeResetGrantRows(app, grants, now) {
+  const dateLabel = viewBody('expiryDateLabel', 'codexResetCreditsNode');
+  const clearLabel = viewBody('claudeResetClearLabel', 'claudeResetGrantRows');
+  const grantRows = viewBody('claudeResetGrantRows', 'claudeResetCreditsNode');
+  const context = {
+    Date: class FrozenDate extends Date {
+      constructor(...args) {
+        super(...(args.length === 0 ? [now] : args));
+      }
+
+      static now() {
+        return now;
+      }
+    },
+    Intl,
+    currentLocale: () => 'en-US',
+    formatDuration: limitDurationText
+  };
+  runViewFixture(
+    `${dateLabel}\n${clearLabel}\n${grantRows}\n`
+      + `result = claudeResetGrantRows(${JSON.stringify(grants)});`,
+    context
+  );
+  return JSON.parse(JSON.stringify(context.result));
+}
+
+test('Claude reset grants wrap their label and clears as full-width lines', () => {
+  const app = readRendererFile('app.js');
+  const styles = readRendererFile('styles.css');
+  const renderProviderWindows = windowOwnerSource('claude');
+  const claudeNode = viewBody('claudeResetCreditsNode', 'providerSpendEntries');
+  const infoNode = viewBody('limitDetailInfoNode') + viewBody('detailTooltipNode') + viewBody('attachLimitDetailTooltip');
+  const now = new Date(2026, 6, 28, 0, 0, 0, 0).getTime();
+  const rows = runClaudeResetGrantRows(app, [
+    {
+      label: 'Launch promo reset',
+      resetsLeft: 1,
+      endsAt: localIso(2026, 8, 20, 17),
+      clears: ['five_hour', 'seven_day', 'seven_day_overage_included'],
+      usableNow: true
+    },
+    {
+      label: 'Second promo',
+      resetsLeft: 1,
+      endsAt: localIso(2026, 9, 1, 12),
+      clears: ['seven_day_opus'],
+      useRequiresLimit: true
+    },
+    {
+      label: 'Fable-only promo',
+      resetsLeft: 1,
+      endsAt: localIso(2026, 9, 5, 12),
+      clears: ['seven_day_overage_included'],
+      usableNow: true
+    }
+  ], now);
+
+  // Anthropic labels arrive as full sentences — they wrap on their own line
+  // instead of widening the popover past a narrow card edge.
+  assert.deepEqual(rows, [
+    { full: 'Launch promo reset', caption: true, separated: false },
+    ['Expires', '8/20, 5:00 PM · 23d 17h'],
+    ['Clears', 'Session · Weekly'],
+    { full: 'Second promo', caption: true, separated: true },
+    ['Expires', '9/1, 12:00 PM · 35d 12h'],
+    ['Clears', 'Opus weekly'],
+    ['Usable', 'at a limit only'],
+    { full: 'Fable-only promo', caption: true, separated: true },
+    ['Expires', '9/5, 12:00 PM · 39d 12h'],
+    // The Fable bucket still lists when it is the only weekly coverage —
+    // it folds away only next to the general weekly clear.
+    ['Clears', 'Fable weekly']
+  ]);
+
+  assert.match(renderProviderWindows, /claudeResetCreditsNode\(provider\.resetCredits\)/);
+  assert.match(claudeNode, /if \(grants\.length === 0\) return resetCreditsNode\(resetCredits\);/);
+  // The spoken label must carry the same rows the tooltip shows — expiry,
+  // cleared windows, usability — so grant restrictions are not silent.
+  assert.match(claudeNode, /claudeResetGrantRows\(\[grant\]\)/);
+  assert.match(infoNode, /!Array\.isArray\(entry\)/);
+  assert.match(infoNode, /entry\?\.caption === true \? 'is-caption' : ''/);
+  assert.match(infoNode, /entry\?\.separated === true \? 'is-separated' : ''/);
+  assert.match(styles, /\.limit-detail-tooltip-full\s*\{[^}]*grid-column: 1 \/ -1;/s);
+  assert.match(styles, /\.limit-detail-tooltip-full\s*\{[^}]*white-space: normal;/s);
+  assert.match(styles, /\.limit-detail-tooltip-full\.is-separated\s*\{[^}]*border-top:/s);
+  assert.match(styles, /\.limit-detail-tooltip-full\.is-caption\s*\{[^}]*font-size: 0\.5rem;/s);
+});
+
 test('Home uses explicit billing labels so Copilot Premium and Chat stay distinct', () => {
   const app = readRendererFile('app.js');
   const i18n = readRendererFile('i18n.js');
   const homeLabel = functionBody(app, 'homeLimitWindowLabel', 'renderHomeLimitModule');
   const homeRows = functionBody(app, 'homeLimitRows', 'homeLimitWindowLabel');
   const homeModule = functionBody(app, 'renderHomeLimitModule', 'renderHomeModelModule');
-  const valueFormatter = functionBody(app, 'formatHomeLimitWindowValue', 'mimoTokenPlanWindowFromBalance');
+  const valueFormatter = functionBody(app, 'formatHomeLimitWindowValue', 'providersByLimitProviderId');
 
   assert.match(homeLabel, /if \(window\?\.kind === 'billing'\) \{/);
-  assert.match(homeLabel, /limitProviderCompactWindowLabel\(providerId, window, visibleWindows\)/);
-  assert.match(homeRows, /limitProviderCompactWindows\(provider, provider\.windows\)/);
+  assert.match(homeLabel, /limitProviderHomeWindowLabel\(providerId, window\)/);
+  // Hidden rows are filtered before either pick: every window for the row layout, the compact pick for the classic layouts.
+  assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\.filter\(/);
+  assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)/);
+  assert.match(homeRows, /limitProviderCompactWindows\(provider, shown\)/);
   assert.match(homeLabel, /const label = String\(window\?\.label \|\| ''\)\.trim\(\);/);
   assert.match(homeLabel, /if \(label\) return label;/);
   assert.match(homeLabel, /billing: 'home\.limit\.billing'/);
@@ -1378,11 +1790,10 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.doesNotMatch(homeLabel, /kind === 'balance'/);
   assert.match(homeModule, /const showUsed = Boolean\(state\.settings\?\.showLimitUsed\);/);
   assert.match(homeModule, /value\.textContent = window\.value \|\| formatHomeLimitWindowValue\(window, showUsed\);/);
-  assert.match(homeModule, /limitProviderCompactWindowPeriodLabel\(row\.providerId, window, row\.windows\)/);
-  assert.match(homeModule, /`\$\{periodLabel\} · \$\{resetLabel\}`/);
   assert.match(valueFormatter, /if \(isCreditsWindow\(window\)\) \{/);
-  assert.match(valueFormatter, /formatCompactMoney\(window\.remaining, window\.currency\)/);
-  assert.match(valueFormatter, /`\$\{formatPercent\(percent\)\} \$\{limitModeSuffix\(showUsed\)\}`/);
+  assert.match(valueFormatter, /formatCompactMoney\(window\.remaining, window\.currency, state\.settings\?\.compactTokenUnits, currentLocale\(\)\)/);
+  assert.match(valueFormatter, /return formatPercent\(percent\);/);
+  assert.match(homeModule, /t\(showUsed \? 'settings\.limits\.barsUsed' : 'settings\.limits\.barsRemaining'\)/, 'the heading names the reading mode once');
   assert.doesNotMatch(i18n, /home\.limit\.(balance|leftPercent|leftAmount)/);
 });
 
@@ -1400,16 +1811,18 @@ test('tray bars draw the resolved primary window on top and preserve an empty lo
 });
 
 test('DeepSeek main Limits row preserves the intentional month-spend balance meter', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const balanceWindow = readSharedFile('limitBalanceDisplay.js');
+  const renderProviderWindows = functionBody(windowOwnerSource('deepseek'), 'renderWindows');
+  const balanceWindow = readSharedFile('limits/balanceDisplay.js');
   const styles = readRendererFile('styles.css');
 
-  assert.match(renderProviderWindows, /\{ remainingPercent: creditsMeterPercent\(provider, null\) \},/);
-  assert.match(renderProviderWindows, /balanceNode\.classList\.add\('limit-window-wide', 'limit-window-no-reset'\);/);
-  assert.match(renderProviderWindows, /const spendNode = providerSpendNode\(balance\);/);
-  assert.match(app, /\['Week', optionalFiniteNumber\(balance\?\.weekSpend\)\]/);
-  assert.match(app, /\['All time', optionalFiniteNumber\(balance\?\.allTimeSpend\)\]/);
+  // The two providers share the balance meter; TypeSafe adds a grant expiry
+  // only when the billing response contains one.
+  assert.match(renderProviderWindows, /creditsMeterPercent\(provider, creditsWindow\)/);
+  assert.match(renderProviderWindows, /balanceNode\.classList\.add\('limit-window-wide'\);/);
+  assert.match(renderProviderWindows, /if \(!boundaryAt\) balanceNode\.classList\.add\('limit-window-no-reset'\);/);
+  assert.match(renderProviderWindows, /const spendNode = providerSpendNode\(balance, provider\);/);
+  assert.match(limitsViewSource(), /\['Week', optionalFiniteNumber\(balance\?\.weekSpend\)\]/);
+  assert.match(limitsViewSource(), /\['All time', optionalFiniteNumber\(balance\?\.allTimeSpend\)\]/);
   assert.doesNotMatch(renderProviderWindows, /Month \(since tracking\)/);
   assert.doesNotMatch(renderProviderWindows, /monthSinceTracking \? 'Month \(since tracking\)' : 'Month'/);
   // The month-spend denominator now lives in the shared balance module.
@@ -1455,11 +1868,56 @@ test('shared spend presentation preserves zeroes and omits missing periods', () 
   assert.deepEqual(missingWeek.detailEntries.map(([label]) => label), ['Today', 'Month', 'All time']);
   assert.equal(missingWeek.ariaParts.some((part) => part.startsWith('Week ')), false);
 
+  // Console fees join the tooltip without changing the local Today/Month totals.
+  const consoleFees = runProviderSpendNode(app, { currency: 'CNY', todaySpend: 0, monthSpend: 2.5, searchSpend: 0.3, fetchSpend: 0.02 });
+  assert.equal(consoleFees.summary, 'Today CNY 0.00 · Month CNY 2.50');
+  assert.deepEqual(consoleFees.detailEntries, [
+    ['Today', 'CNY 0.00'], ['Month', 'CNY 2.50'], ['Search', 'CNY 0.30'], ['Fetch', 'CNY 0.02']
+  ]);
+
+});
+
+test('TypeSafe row mirrors the Spend row with token totals and keeps the month breakdown in the tooltip', () => {
+  const row = runProviderSpendNode(readRendererFile('app.js'), {
+    currency: 'USD'
+  }, {
+    provider: 'typesafe',
+    usageSummary: { period: 'month', todayTokens: 0, weekTokens: 2137, totalTokens: 3147, inputTokens: 2888, outputTokens: 259, requests: 8, standardCost: 0.000121296 }
+  });
+  assert.equal(row.label, 'Tokens');
+  assert.equal(row.summary, 'Today 0 · Month 3.1K');
+  assert.deepEqual(row.detailEntries, [
+    ['Today', '0'],
+    ['Last 7 days', '2,137'],
+    { full: 'Month', caption: true, separated: true },
+    ['Tokens', '3,147'],
+    ['Input tokens', '2,888'],
+    ['Output tokens', '259'],
+    ['Requests', '8'],
+    ['Estimated spend', '$0.0001']
+  ]);
+
+  const large = runProviderSpendNode(readRendererFile('app.js'), {
+    currency: 'USD'
+  }, {
+    provider: 'typesafe',
+    usageSummary: { period: 'month', todayTokens: 1234567, weekTokens: 2137, totalTokens: 123456789, inputTokens: 2888, outputTokens: 259, requests: 8, standardCost: 0.000121296 }
+  });
+  assert.equal(large.summary, 'Today 1.2M · Month 123.5M');
+  assert.deepEqual(large.detailEntries[0], ['Today', '1,234,567']);
+  assert.deepEqual(large.detailEntries[3], ['Tokens', '123,456,789']);
+
+  const small = runProviderSpendNode(readRendererFile('app.js'), {
+    currency: 'USD'
+  }, {
+    provider: 'typesafe',
+    usageSummary: { period: 'month', todayTokens: 0, weekTokens: 999, totalTokens: 999, inputTokens: 900, outputTokens: 99, requests: 3, standardCost: 0 }
+  });
+  assert.equal(small.summary, 'Today 0 · Month 999');
 });
 
 test('Balance and token quota values omit the redundant left suffix', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
+  const renderProviderWindows = windowOwnerSource('openrouter') + windowOwnerSource('thirdparty');
 
   assert.match(renderProviderWindows, /'Balance',\s*\{ \.\.\.balanceWindow, label: 'Balance' \},\s*color,\s*0\.95,\s*formatMoney\(balanceAmount, currency\)/);
   assert.match(renderProviderWindows, /const meterPercent = creditsMeterPercent\(provider, quotaWindow\);/);
@@ -1470,61 +1928,51 @@ test('Balance and token quota values omit the redundant left suffix', () => {
   assert.doesNotMatch(renderProviderWindows, /`\$\{balanceValue\} left`/);
 });
 
-test('MiMo main Limits row falls back to balance plan fields for Token Plan', () => {
-  const app = readRendererFile('app.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const tokenPlanFallback = functionBody(app, 'mimoTokenPlanWindowFromBalance', 'limitWindowNode');
+test('MiMo Limits draws a credits balance when the provider balance object is absent', () => {
+  const render = [viewBody('tagUsageItem'), viewBody('hideUsageItems'), viewBody('renderProviderWindows')].join('\n');
+  const makeNode = () => {
+    const node = { children: [], dataset: {}, classes: new Set(), append(...children) { this.children.push(...children); } };
+    node.classList = { add(...classes) { classes.forEach((name) => node.classes.add(name)); } };
+    return node;
+  };
+  const context = {
+    document: { createElement: makeNode },
+    settings: () => ({}),
+    usageItems: require('../../src/shared/limits/usageItems'),
+    windowForKind: (provider, kind) => provider.windows.find((window) => window.kind === kind) || null,
+    windowsForKind: (provider, kind) => provider.windows.filter((window) => window.kind === kind),
+    isCreditsWindow,
+    creditsAmount,
+    creditsCurrency,
+    creditsMeterPercent,
+    providerSpendNode: () => null,
+    optionalFiniteNumber: (value) => value == null ? null : Number(value),
+    mimoTokenPlanWindowFromBalance: () => null,
+    formatMoney,
+    limitWindowNode: (label, window, _color, _tone, value, detail) => Object.assign(makeNode(), { label, window, value, detail }),
+    t: (key) => key,
+    provider: {
+      provider: 'mimo', accountLabel: 'Pay-as-you-go', status: 'ok',
+      windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 9.95, currency: 'CNY' }]
+    }
+  };
 
-  assert.match(renderProviderWindows, /const balance = provider\.balance \|\| null;/);
-  assert.match(renderProviderWindows, /const tokenPlan = windowForKind\(provider, 'billing'\) \|\| mimoTokenPlanWindowFromBalance\(balance\);/);
-  assert.match(renderProviderWindows, /limitWindowNode\(tokenPlan\.label \|\| 'Token Plan', tokenPlan, color, 0\.68\)/);
-  assert.match(renderProviderWindows, /const giftBalance = optionalFiniteNumber\(balance\?\.giftBalance\);/);
-  assert.match(renderProviderWindows, /const cashBalance = optionalFiniteNumber\(balance\?\.cashBalance\);/);
-  assert.match(renderProviderWindows, /const balanceNode = limitWindowNode\(\s*'Balance',\s*\{ showMeter: false \},\s*color,\s*0\.68,\s*balanceText,\s*detailParts\.join\(' · '\)\s*\);/);
-  assert.match(renderProviderWindows, /balanceNode\.classList\.add\('limit-window-wide', 'limit-window-no-reset'\);/);
-  assert.match(tokenPlanFallback, /const used = optionalFiniteNumber\(balance\.planUsed\);/);
-  assert.match(tokenPlanFallback, /const limit = optionalFiniteNumber\(balance\.planLimit\);/);
-  assert.match(tokenPlanFallback, /const percent = optionalFiniteNumber\(balance\.planPercent\);/);
-  assert.match(tokenPlanFallback, /if \(!hasUsed && !hasLimit && !hasPercent\) return null;/);
-  assert.match(tokenPlanFallback, /usedPercent: resolvedPercent/);
-  assert.match(tokenPlanFallback, /remainingPercent: resolvedPercent == null \? null : Math\.max\(0, Math\.min\(100, 100 - resolvedPercent\)\)/);
+  const windowOnly = runViewFixture(`${render}\nrenderProviderWindows(provider, 'blue')`, context);
+  assert.deepEqual(Array.from(windowOnly.children, (node) => [node.label, node.value]), [['Balance', '¥9.95']]);
 });
 
 test('MiMo balance-only accounts do not synthesize an empty Token Plan meter', () => {
   const app = readRendererFile('app.js');
-  const optionalNumber = functionBody(app, 'optionalFiniteNumber', 'formatLimitWindowValue');
-  const tokenPlanFallback = functionBody(app, 'mimoTokenPlanWindowFromBalance', 'limitWindowNode');
+  const optionalNumber = functionBody(app, 'optionalFiniteNumber', 'formatHomeLimitWindowValue');
+  const tokenPlanFallback = viewBody('mimoTokenPlanWindowFromBalance', 'limitWindowNode');
   const context = {};
-  vm.runInNewContext(`${optionalNumber}\n${tokenPlanFallback}\nresult = mimoTokenPlanWindowFromBalance({
+  runViewFixture(`${optionalNumber}\n${tokenPlanFallback}\nresult = mimoTokenPlanWindowFromBalance({
     planUsed: null,
     planLimit: null,
     planPercent: null,
     planStatus: null
   });`, context);
   assert.equal(context.result, null);
-});
-
-test('MiMo expired Token Plan renders a localized status without a meter', () => {
-  const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
-  const renderProviderWindows = functionBody(app, 'renderProviderWindows', 'renderLimitProviderRow');
-  const tokenPlanFallback = functionBody(app, 'mimoTokenPlanWindowFromBalance', 'limitWindowNode');
-
-  assert.match(renderProviderWindows, /balance\?\.planStatus === 'expired'/);
-  assert.match(renderProviderWindows, /\{ showMeter: false \}, color, 0\.68, t\('limits\.mimo\.planExpired'\)/);
-  assert.match(tokenPlanFallback, /if \(balance\.planStatus === 'expired'\) return null;/);
-  assert.match(i18n, /'limits\.mimo\.planExpired': 'Expired'/);
-  assert.match(i18n, /'limits\.mimo\.planExpired': '已过期'/);
-  assert.match(i18n, /'limits\.mimo\.planExpired': '만료됨'/);
-  assert.match(i18n, /'limits\.mimo\.planExpired': '期限切れ'/);
-});
-
-test('main Limits plan text shows failure status before account labels', () => {
-  const app = readRendererFile('app.js');
-  const planBody = functionBody(app, 'limitProviderPlan', 'configuredLimitProviderOrder');
-
-  assert.match(planBody, /if \(provider\?\.status && provider\.status !== 'ok' && !provider\.stale\) return limitStatusLabel\(provider\.status, false\);/);
-  assert.match(planBody, /const label = String\(provider\?\.planLabel \|\| provider\?\.accountLabel \|\| ''\)\.trim\(\);/);
 });
 
 test('settings provider status waits for stats and refreshes when stats arrive', () => {
@@ -1546,86 +1994,55 @@ test('settings provider status waits for stats and refreshes when stats arrive',
   assert.match(statsPush, /applyCodexActiveAccountFromStats\(\);/);
   assert.match(statsPush, /statsRenderScheduler\.request\(\);/);
   assert.match(statsRender, /renderLimitProviderCheckboxes\(\);/);
-  assert.match(statsRender, /renderCodexAccounts\(\);/);
+  assert.match(statsRender, /refreshAccountOwnerReadings\(\);/);
   // Account cards read state.stats, so every path that refreshes stats must
   // re-render them. Grok is automatic and belongs only to the generic provider
   // list, so it must not retain a separate account-card renderer.
   // Settings pushes route through syncSettingsForm (which init() also calls), so
-  // the two cards are re-rendered there and
-  // onSettingsPush itself does not duplicate the calls.
-  for (const fn of ['renderDeepseekStatus', 'renderMinimaxStatus']) {
-    assert.match(statsRender, new RegExp(`${fn}\\(\\);`), `${fn} missing from renderStatsUpdate`);
-    assert.match(syncSettings, new RegExp(`${fn}\\(\\);`), `${fn} missing from syncSettingsForm`);
-  }
-  for (const provider of ['claude', 'factory', 'zai', 'volcengine', 'qoder', 'trae', 'commandcode', 'kimi', 'ollama']) {
+  // the cards are re-rendered there and onSettingsPush itself does not duplicate
+  // the calls.
+  for (const provider of ['volcengine', 'kimi']) {
     assert.match(statsRender, new RegExp(`renderExternalProviderStatus\\('${provider}'\\);`), `${provider} missing from renderStatsUpdate`);
     assert.match(syncSettings, new RegExp(`renderExternalProviderStatus\\('${provider}'\\);`), `${provider} missing from syncSettingsForm`);
   }
-  for (const fn of ['renderDeepseekStatus', 'renderMinimaxStatus']) {
-    assert.doesNotMatch(settingsPush, new RegExp(`${fn}\\(\\);`), `${fn} should not be duplicated in onSettingsPush (syncSettingsForm covers it)`);
-  }
+  assert.match(statsRender, /for \(const form of state\.settings\?\.limitAccountForms \|\| \[\]\)/);
+  assert.match(syncSettings, /for \(const form of state\.settings\?\.limitAccountForms \|\| \[\]\)/);
+  assert.doesNotMatch(settingsPush, /renderExternalProviderStatus\(/, 'syncSettingsForm covers account cards; onSettingsPush should not duplicate them');
   assert.doesNotMatch(app, /renderGrokStatus|grokAccountLinked|grokAccountExpanded/);
 });
 
-test('saving Ollama credentials enables its provider and always settles validation', () => {
+test('a saved credential folds its panel only once a fresh record confirms the account', () => {
   const app = readRendererFile('app.js');
-  const renderExternalStatus = functionBody(app, 'renderExternalProviderStatus', 'setMinimaxAccountExpanded');
-  const selection = functionBody(app, 'limitProviderSelectionIncluding', 'missingLimitProviderStatus');
-  const setup = functionBody(app, 'setupCursorAccountUI', 'initSettingsAnimationWrappers');
-  const ollamaSetup = setup.slice(
-    setup.indexOf("document.getElementById('ollamaCookieSubmit')"),
-    setup.indexOf('const kimiToggle')
-  );
-  assert.match(selection, /selected\.add\(providerName\)/);
-  assert.match(selection, /\.filter\(\(id\) => selected\.has\(id\)\)/);
-  assert.match(ollamaSetup, /limitProviders: limitProviderSelectionIncluding\('ollama'\)/);
-  assert.match(ollamaSetup, /limitsEnabled: true/);
-  assert.match(ollamaSetup, /await window\.tokenMonitor\.ollama\.validateCookie\(input\.value\)/);
-  assert.match(ollamaSetup, /if \(!validation\?\.ok\)/);
-  assert.doesNotMatch(ollamaSetup, /await refreshStats\(\{ force: true \}\);/);
-  assert.match(ollamaSetup, /clearExternalProviderCheckPending\('ollama'\);/);
+  const renderExternalStatus = functionBody(app, 'renderExternalProviderStatus', 'renderVolcengineAgentOverrideState');
+  const save = functionBody(app, 'saveAccountCredential', 'submitAccountCredential');
   assert.match(renderExternalStatus, /pending \? t\('settings\.common\.checking'\)/);
-  assert.match(
-    renderExternalStatus,
-    /providerName === 'ollama' && wasPending && !pending && linked[\s\S]*?setExternalAccountExpanded\('ollama', false\)/,
-    'Ollama should collapse only after a fresh provider confirms the account is linked'
-  );
-  assert.doesNotMatch(
-    ollamaSetup,
-    /input\.value = '';[\s\S]*?clearExternalProviderCheckPending\('ollama'\);[\s\S]*?setExternalAccountExpanded\('ollama', false\);/,
-    'a successful save must stay pending until the collector publishes a fresh provider'
-  );
-  assert.doesNotMatch(
-    ollamaSetup,
-    /input\.value = '';[\s\S]*?setExternalAccountExpanded\('ollama', false\);/,
-    'the setup panel must remain open while validation is pending'
-  );
-  assert.match(ollamaSetup, /catch \(err\) \{[\s\S]*?clearExternalProviderCheckPending\('ollama'\);[\s\S]*?renderExternalProviderStatus\('ollama'\);/);
-  assert.match(ollamaSetup, /ollamaValidationError\(validation\)/);
+  // The refresh after a save can return before the collector publishes the
+  // checked account, so the panel stays open and folds when that record lands.
+  assert.match(renderExternalStatus, /if \(wasPending && !pending && linked\) setExternalAccountExpanded\(providerName, false\);/);
+  assert.match(save, /markExternalProviderCheckPending\(id, result\.checkedSince\);[\s\S]*await refreshStats\(\);\n\s*setExternalAccountExpanded\(id, !externalProviderAccountLinked\(id\)\);/);
+  // Ollama answers its first poll from the save-time check instead of fetching
+  // the settings page twice in a row.
+  const { limitProviderEntry } = require('../../src/shared/limits/registry');
+  assert.deepEqual({ ...limitProviderEntry('ollama').form.rememberProbe }, { fn: 'rememberOllamaValidation', field: 'ollamaCookie' });
+  assert.equal(typeof limitProviderEntry('ollama').limits.rememberOllamaValidation, 'function');
 });
 
 test('account validation reads the local device raw limits, not the collapsed aggregate', () => {
   const app = readRendererFile('app.js');
   const rawHelper = functionBody(app, 'localDeviceLimitsProviders', 'localProviderStatus');
-  const helper = functionBody(app, 'localProviderStatus', 'deepseekAccountLinked');
-  // Sync-mode aggregateLimits() collapses a local `unauthorized` row out in favor
-  // of a remote `ok` (providerCollapseKey for deepseek/minimax/grok is just the
-  // provider name; pickBetterProvider keeps the higher statusRank). So the account
-  // card must read the LOCAL device's RAW limits from state.stats.devices, where
-  // the local unauthorized row still lives — not state.stats.limits.providers,
-  // where it has already been dropped. Searching the aggregate would miss the
-  // local row and fall back to the remote `ok`, falsely reporting an invalid
-  // local key as Linked.
+  const helper = functionBody(app, 'localProviderStatus', 'renderAntigravityStatus');
+  // A healthy remote reading cannot validate the local credential.
   assert.match(rawHelper, /accountIdentityApi\.localDeviceLimitsProviders/);
   assert.match(rawHelper, /state\.stats/);
   assert.match(rawHelper, /state\.settings\?\.deviceId/);
   assert.match(helper, /localDeviceLimitsProviders\(\)/);
   assert.match(helper, /localProviders !== null/);
-  // Falls back to the aggregate only for legacy/non-aggregated stats that do
-  // not expose raw device rows at all.
+  // Legacy stats without raw device rows retain aggregate fallback.
   assert.match(helper, /state\.stats\?\.limits\?\.providers/);
-  assert.match(functionBody(app, 'deepseekProviderStatus', 'deepseekProviderForAccount'), /return localProviderStatus\('deepseek'\);/);
-  assert.match(functionBody(app, 'minimaxProviderStatus', 'minimaxAccountLinked'), /return localProviderStatus\('minimax'\);/);
+  // The default account form reads the local row. Muse follows its web session.
+  const externalAccount = functionBody(app, 'externalProviderForAccount', 'externalProviderAccountLinked');
+  assert.match(externalAccount, /localProviderStatus\(providerName\);/);
+  assert.match(externalAccount, /source === 'web'/);
 });
 
 test('account validation does not treat a sole remote synced device as local', () => {
@@ -1666,6 +2083,108 @@ test('Grok is automatic provider UI, while env token remains documented for head
   assert.match(i18n, /'settings\.limits\.status\.runGrokLogin': '运行 grok login'/);
 });
 
+// Cline's credential belongs to Cline, and this provider reads it without ever
+// writing — but a machine with no Cline installed has nothing to read, so the API
+// key is configurable here too. It goes through the same settings + credential
+// store pattern every key-configured provider uses; factory is the one with the
+// same shape (a settings key beside a discovered sign-in).
+test('Cline exposes its API key through the settings and credential-store pattern', () => {
+  const html = readRendererFile('index.html');
+  const app = readRendererFile('app.js');
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'preload.js'), 'utf8');
+  const runtimeConfig = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'runtimeConfig.js'), 'utf8');
+  const envExample = fs.readFileSync(path.join(__dirname, '..', '..', '.env.example'), 'utf8');
+  const clineLimits = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'src', 'shared', 'providers', 'cline', 'limits.js'),
+    'utf8'
+  );
+
+  // Cline's account panel is built from the redacted form DTO.
+  const { limitAccountFormsForRenderer } = require('../../src/electron/limits/accountSettings');
+  const form = limitAccountFormsForRenderer().find(({ id }) => id === 'cline');
+  assert.doesNotMatch(html, /id="clineAccountGroup"/);
+  assert.equal(form.fields[0].key, 'clineApiKey');
+  assert.equal(form.openUrl.url, 'https://app.cline.bot/dashboard/account');
+  assert.deepEqual(form.manual[0], { note: 'settings.cline.note' });
+  assert.equal(form.fields[0].ariaLabelKey, 'settings.cline.apiKeyLabel');
+  assert.match(app, /clineAccountExpanded/);
+  assert.equal(form.status.configuredKey, 'clineCredentialConfigured');
+  assert.match(app, /window\.tokenMonitor\.limits\.saveCredential\(id, values\)/);
+  assert.match(preload, /saveCredential: \(providerId, values\) => ipcRenderer\.invoke\('limits:saveCredential'/);
+  // The key itself never crosses to the renderer: the projection carries the
+  // boolean and the source label only, never a `clineApiKey` field.
+  const projection = main.slice(
+    main.indexOf('function settingsForRenderer'),
+    main.indexOf('function pushSettingsToRenderer')
+  );
+  assert.doesNotMatch(projection, /clineApiKey:/);
+  assert.match(projection, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
+  const { accountStatusProjection, finalAccountSettings, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  const clineStatus = accountStatusProjection({ clineApiKey: 'stored' }, {});
+  assert.equal(clineStatus.clineCredentialConfigured, true);
+  assert.equal(clineStatus.clineCredentialSource, 'settings');
+  // Settings + credential store + IPC, the pattern the pattern-bound test above
+  // asserts for the catalog; the path is what keeps the key out of settings.json.
+  assert.match(runtimeConfig, /limitProviderSettingKeys\(\)/);
+  assert.deepEqual(require('../../src/electron/runtimeConfig').LIMIT_PROVIDER_SETTING_KEYS.cline, ['clineApiKey', 'clineAccountSlots']);
+  assert.deepEqual(CREDENTIAL_SETTING_PATHS.clineApiKey, ['providers', 'cline', 'apiKey']);
+  assert.match(main, /ipcMain\.handle\('limits:saveCredential'/);
+  assert.match(main, /\.\.\.finalAccountSettings\(patch, settings\)/);
+  const clinePatch = { clineApiKey: ' " pasted " ' };
+  const normalized = { ...clinePatch };
+  normalizeAccountPatch(clinePatch, normalized);
+  assert.equal(normalized.clineApiKey, 'pasted');
+  assert.equal(finalAccountSettings(clinePatch, {}).clineApiKey, 'pasted');
+  assert.match(envExample, /CLINE_API_KEY=/);
+  assert.match(clineLimits, /CLINE_API_KEY/);
+  assert.match(clineLimits, /CLINEPASS_API_KEY/);
+  // A refused credential recovers where that credential lives, and this provider is
+  // the only one whose status reads `source` to tell its two lanes apart: a rejected
+  // key is replaced in Token Monitor's own field, while the discovered sign-in is
+  // Cline's to fix — it refreshes the stored token when it runs, and only it can
+  // persist a rotated one — so that lane points back at Cline. A row with no source
+  // is the sign-in lane, the one a local install is in by default.
+  assert.deepEqual(
+    limitProviderStatusLabel({ provider: 'cline', status: 'unauthorized' }),
+    { label: 'Open Cline', tone: 'setup' }
+  );
+  assert.deepEqual(
+    limitProviderStatusLabel({ provider: 'cline', status: 'unauthorized', source: 'oauth' }),
+    { label: 'Open Cline', tone: 'setup' }
+  );
+  assert.deepEqual(
+    limitProviderStatusLabel({ provider: 'cline', status: 'unauthorized', source: 'api' }),
+    { label: 'Update API key', tone: 'setup' }
+  );
+  // Both tags are strings other providers already use, so no new chip text is
+  // introduced for a provider whose surfaces are the same class as workbuddy's
+  // desktop app and kiro's CLI.
+  // With neither a key nor a stored sign-in, the one thing this application can be
+  // told is a key — the same label the other key-configured providers use.
+  assert.deepEqual(
+    limitProviderStatusLabel({ provider: 'cline', status: 'notConfigured' }),
+    { label: 'Add API key', tone: 'setup' }
+  );
+  assert.deepEqual(limitProviderCapabilityTags({ provider: 'cline' }), ["API key/Local"]);
+  // The list renders per provider, and its default branch draws session and weekly
+  // only — a three-window provider needs its own branch or the monthly window never
+  // appears. Guarded by source patterns because the view module builds DOM and this
+  // repository has no DOM harness; the branch was also confirmed by driving the
+  // running widget (a mocked row renders Session, Weekly and a full-width Monthly).
+  const windowsView = windowOwnerSource('cline');
+  assert.equal(typeof require('../../src/electron/renderer/providers/cline/windows')({}).renderWindows, 'function');
+  // The account credit shares the `billing` kind with the monthly quota, so the
+  // branch tells them apart by metric and renders the credit through the panel's own
+  // balance path, the way WorkBuddy's and Trae's balance is rendered.
+  assert.match(windowsView, /const clineMonthly = clineBilling\.find\(\(window\) => !isCreditsWindow\(window\) && window\.metric !== 'spend'\)/);
+  assert.match(windowsView, /const clineCredits = clineBilling\.find\(\(window\) => isCreditsWindow\(window\)\)/);
+  assert.match(windowsView, /const clineSpend = clineBilling\.find\(\(window\) => window\.metric === 'spend'\)/);
+  assert.match(windowsView, /clineCredits[\s\S]{0,200}clineCreditsNode\(provider, clineCredits, clineSpend\)/);
+  assert.match(windowsView, /function clineCreditsNode[\s\S]{0,500}\[\['Month spent', spendValue\]\]/);
+  assert.match(windowsView, /clineMonthly[\s\S]{0,200}limit-window-wide/);
+});
+
 test('Copilot env token is documented in env example, not the README overview', () => {
   const envExample = fs.readFileSync(path.join(__dirname, '..', '..', '.env.example'), 'utf8');
   const readme = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8');
@@ -1682,42 +2201,33 @@ test('Copilot env token is documented in env example, not the README overview', 
 test('AI Tool Limits owns every live account group and its status pill', () => {
   const app = readRendererFile('app.js');
   const html = readRendererFile('index.html');
-  const groupMap = app.slice(
-    app.indexOf('const LIMIT_PROVIDER_ACCOUNT_GROUP_IDS = {'),
-    app.indexOf('const LIMIT_PROVIDER_ACCOUNT_STATUS_IDS = {')
-  );
-  const statusMap = app.slice(
-    app.indexOf('const LIMIT_PROVIDER_ACCOUNT_STATUS_IDS = {'),
-    app.indexOf('const LIMIT_PROVIDER_CONNECTION_DETAIL_KEYS = {')
+  const accountNodes = app.slice(
+    app.indexOf('const LIMIT_PROVIDER_ACCOUNT_NODES = {'),
+    app.indexOf('const TRAY_ICON_VARIANTS = [')
   );
   const providers = [
-    ['claude', 'claudeAccountGroup', 'claudeAccountStatus'],
     ['codex', 'codexAccountGroup', 'codexAccountStatus'],
     ['opencode', 'opencodeCookieGroup', 'opencodeCookieStatus'],
     ['cursor', 'cursorAccountGroup', 'cursorAccountStatus'],
-    ['kimi', 'kimiAccountGroup', 'kimiAccountStatus'],
-    ['copilot', 'copilotAccountGroup', 'copilotApiTokenStatus'],
-    ['mimo', 'mimoAccountGroup', 'mimoAccountStatus'],
-    ['zai', 'zaiAccountGroup', 'zaiAccountStatus'],
-    ['zaiteam', 'zaiteamAccountGroup', 'zaiteamAccountStatus'],
-    ['deepseek', 'deepseekAccountGroup', 'deepseekApiKeyStatus'],
-    ['openrouter', 'openrouterAccountGroup', 'openrouterStatus'],
-    ['minimax', 'minimaxAccountGroup', 'minimaxApiKeyStatus'],
-    ['volcengine', 'volcengineAccountGroup', 'volcengineAccountStatus'],
-    ['qoder', 'qoderAccountGroup', 'qoderAccountStatus'],
-    ['trae', 'traeAccountGroup', 'traeAccountStatus'],
-    ['ollama', 'ollamaAccountGroup', 'ollamaAccountStatus'],
-    ['thirdparty', 'thirdpartyAccountGroup', 'thirdpartyStatus']
+        ['mimo', 'mimoAccountGroup', 'mimoAccountStatus'],
+        ['thirdparty', 'thirdpartyAccountGroup', 'thirdpartyStatus']
   ];
 
   for (const [provider, groupId, statusId] of providers) {
-    assert.match(groupMap, new RegExp(`${provider}: '${groupId}'`));
-    assert.match(statusMap, new RegExp(`${provider}: '${statusId}'`));
+    assert.match(accountNodes, new RegExp(`${provider}: \\{ group: '${groupId}', status: '${statusId}'(?:, localSummary: true)? \\}`));
     assert.match(html, new RegExp(`id="${groupId}"`));
     assert.match(html, new RegExp(`id="${statusId}"[^>]*class="cursor-status-pill`));
   }
+  // Headers that count every device's accounts must not be described as this
+  // device's; only MiniMax still summarises the local reading.
+  assert.deepEqual([...accountNodes.matchAll(/(\w+): \{[^}]*localSummary: true/g)].map(match => match[1]), ['minimax']);
+  assert.doesNotMatch(app, /id === 'claude' \|\| LIMIT_PROVIDER_ACCOUNT_NODES\[id\]\?\.localSummary/);
   assert.match(html, /id="accountsSettingsDetails" class="hidden" aria-hidden="true"/);
   assert.doesNotMatch(html, /data-settings-section="accounts"/);
+  // Account-form providers have no static markup: their group and pill resolve
+  // by the generated `${id}AccountGroup` / `${id}AccountStatus` ids.
+  assert.match(functionBody(app, 'limitProviderAccountGroup', 'limitProviderAccountStatus'), /`\$\{providerId\}AccountGroup`/);
+  assert.match(functionBody(app, 'limitProviderAccountStatus', 'limitProviderConnectionDetail'), /`\$\{providerId\}AccountStatus`/);
 });
 
 test('provider rerenders preserve live account nodes and focused controls', () => {
@@ -1740,7 +2250,7 @@ test('provider rerenders preserve live account nodes and focused controls', () =
   };
   focusedInput.parentElement = oldParent;
 
-  vm.runInNewContext(
+  runViewFixture(
     `${moveLiveNode}\nmoveLimitProviderLiveNode(connectedParent, focusedInput, disclosureIcon);`,
     { connectedParent, disclosureIcon, focusedInput }
   );
@@ -1749,15 +2259,15 @@ test('provider rerenders preserve live account nodes and focused controls', () =
   assert.deepEqual(connectedParent.children, [focusedInput, disclosureIcon]);
   assert.doesNotMatch(renderSettings, /replaceChildren|restoreLimitProviderAccountGroups/);
   assert.ok(
-    renderSettings.indexOf('els.limitProviderCheckboxes.appendChild(row);')
+    renderSettings.indexOf('else groups.rows.append(row);')
       < renderSettings.indexOf('moveLimitProviderLiveNode(optionsInner, accountGroup);')
   );
   assert.ok(
     renderSettings.indexOf('moveLimitProviderLiveNode(optionsInner, accountGroup);')
-      < renderSettings.indexOf('for (const row of previousRows) row.remove();')
+      < renderSettings.indexOf('for (const child of previousChildren) child.remove();')
   );
   assert.match(renderSettings, /accountGroup\.classList\.add\('limit-provider-account-group'\)/);
-  assert.match(renderSettings, /document\.getElementById\(focusedId\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(renderSettings, /restoreSettingsListFocus\(focusedId\);/);
   assert.doesNotMatch(app, /function restoreLimitProviderAccountGroups/);
 });
 
@@ -1785,7 +2295,7 @@ test('background provider rerenders preserve settings scroll without a focused c
     panel.scrollLeft = 0;
   };
 
-  vm.runInNewContext(
+  runViewFixture(
     `${scrollInteraction}\n${preserveScroll}\n${renderSettings}\nrenderLimitProviderCheckboxes();`,
     {
       cancelAnimationFrame: () => {},
@@ -1823,13 +2333,14 @@ test('hidden settings rerenders skip settings panel scroll DOM', () => {
     });
   }
 
-  vm.runInNewContext(
+  runViewFixture(
     `${preserveScroll}\npreserveSettingsPanelScroll(() => { metrics.callbacks += 1; });`,
     {
       els: { settingsPanel: panel },
       isRendererWindowHidden: () => true,
       metrics,
       panel,
+      preservingSettingsPanelScroll: false,
       requestAnimationFrame: () => { throw new Error('hidden render scheduled a frame'); },
       settingsScrollInteractionRevision: 0
     }
@@ -1869,7 +2380,7 @@ test('user scrolling wins over a pending provider scroll restore', () => {
   };
   const renderLimitProviderCheckboxesNow = () => {};
 
-  vm.runInNewContext(
+  runViewFixture(
     `${scrollInteraction}
 ${setupSections}
 ${preserveScroll}
@@ -1896,22 +2407,10 @@ renderLimitProviderCheckboxes();`,
 test('dynamic account summaries are never reset by the static translation pass', () => {
   const html = readRendererFile('index.html');
   const statusIds = [
-    'claudeAccountStatus',
     'codexAccountStatus',
     'cursorAccountStatus',
     'opencodeCookieStatus',
-    'openrouterStatus',
-    'deepseekApiKeyStatus',
-    'minimaxApiKeyStatus',
-    'zaiAccountStatus',
-    'zaiteamAccountStatus',
-    'volcengineAccountStatus',
-    'qoderAccountStatus',
-    'traeAccountStatus',
-    'ollamaAccountStatus',
-    'kimiAccountStatus',
     'mimoAccountStatus',
-    'copilotApiTokenStatus',
     'thirdpartyStatus'
   ];
 
@@ -1920,6 +2419,10 @@ test('dynamic account summaries are never reset by the static translation pass',
     assert.ok(tag, `${id} should exist`);
     assert.doesNotMatch(tag, /data-i18n=/, `${id} is owned by its runtime status renderer`);
   }
+  // Generated account-form pills get their initial text directly, never a
+  // data-i18n key the translation pass would later write back over.
+  const panel = readRendererFile('limits/accountPanels.js');
+  assert.match(panel, /const status = element\('span', 'AccountStatus', 'cursor-status-pill'\);\n\s*status\.textContent = translate\(form\.emptyKey\);/);
 });
 
 test('provider toggles converge through the limits push without a forced refresh', () => {
@@ -1928,7 +2431,7 @@ test('provider toggles converge through the limits push without a forced refresh
   const statsRenderStart = app.indexOf('function renderStatsUpdate()');
   const statsRenderEnd = app.indexOf('const statsRenderScheduler =', statsRenderStart);
 
-  assert.match(body, /const patch = \{ limitProviders: checked\.join\(','\), limitsEnabled: checked\.length > 0 \};/);
+  assert.match(body, /const patch = \{ limitProviders: \[\.\.\.checked, \.\.\.absent\]\.join\(','\), limitsEnabled: checked\.length > 0 \|\| absent\.length > 0 \};/);
   assert.match(body, /state\.pendingLimitProviderSelection = \{ revision, \.\.\.patch \};/);
   assert.match(body, /saveSettings\(patch\)/);
   assert.match(body, /clearDisabledLimitProviderPendingChecks\(new Set\(checked\)\)/);
@@ -1943,13 +2446,16 @@ function createLimitProviderToggleHarness({
   saveSettings
 } = {}) {
   const app = readRendererFile('app.js');
-  const providerSelection = functionBody(app, 'configuredLimitProviderSelection', 'missingLimitProviderStatus');
+  const providerSelection = functionBody(app, 'desktopLimitProviders', 'refreshPluginLimitCredentialStatuses')
+    + functionBody(app, 'configuredLimitProviderSelection', 'missingLimitProviderStatus')
+    + functionBody(app, 'limitViewAvailable', 'effectiveViewDisplayOrderValue');
   const enabledProviderSelection = functionBody(app, 'enabledLimitProviderSet', 'limitProviderEnabled');
   const toggleStart = app.indexOf('async function onLimitProviderToggle()');
   const toggleEnd = app.indexOf('async function onLimitProviderMove(', toggleStart);
   assert.ok(toggleStart >= 0 && toggleEnd > toggleStart);
   const toggle = app.slice(toggleStart, toggleEnd);
   let checkedProviders = [];
+  const refreshed = [];
   const context = {
     DEFAULT_LIMIT_PROVIDER_ORDER: 'codex',
     LIMIT_PROVIDERS: providerIds.map((id) => ({ id })),
@@ -1971,6 +2477,8 @@ function createLimitProviderToggleHarness({
     },
     saveSettings,
     renderLimitProviderCheckboxes() {},
+    renderViewPreferences: () => refreshed.push('views'),
+    renderSettingsSummaries: () => refreshed.push('summaries'),
     clearDisabledLimitProviderPendingChecks() {},
     setBreakdown() {}
   };
@@ -1980,6 +2488,7 @@ function createLimitProviderToggleHarness({
   context.configuredLimitProviderSelection = vm.runInContext('configuredLimitProviderSelection', context);
   return {
     context,
+    refreshed,
     selection: () => Array.from(context.configuredLimitProviderSelection()),
     setChecked: (ids) => { checkedProviders = ids; },
     toggle: () => vm.runInContext('onLimitProviderToggle()', context)
@@ -2012,6 +2521,7 @@ test('provider toggle restores the confirmed selection when persistence and reco
   await assert.rejects(harness.toggle(), /persist failed/);
 
   assert.deepEqual(harness.selection(), ['codex']);
+  assert.deepEqual(harness.refreshed, ['views', 'summaries']);
 });
 
 test('overlapping failures preserve the latest toggle, then fall back to a newer settings push', async () => {
@@ -2041,28 +2551,14 @@ test('overlapping failures preserve the latest toggle, then fall back to a newer
   assert.deepEqual(harness.selection(), ['zed']);
 });
 
-test('empty OpenCode profiles render a localized summary before returning', () => {
-  const app = readRendererFile('app.js');
+test('empty OpenCode profiles retain the shared list and refresh a localized summary', () => {
+  const app = readRendererFile('limits/providerOwners/opencode.js');
   const renderProfiles = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
-  const renderSummary = functionBody(app, 'renderOpenCodeProfilesStatusSummary', 'openrouterProfileStatusText');
-  const totalEl = { textContent: 'Not configured' };
-  const context = {
-    document: {
-      getElementById(id) {
-        return id === 'opencodeCookieStatus' ? totalEl : null;
-      }
-    },
-    state: { opencodeProfileCount: 0 },
-    t: (key, params) => params ? `${key}:${params.linked}/${params.total}` : `localized:${key}`
-  };
-
-  vm.runInNewContext(`${renderSummary}\nrenderOpenCodeProfilesStatusSummary({});`, context);
-
-  assert.equal(totalEl.textContent, 'localized:settings.opencode.statusNotSet');
-  assert.match(
-    renderProfiles,
-    /state\.opencodeProfileCount = 0;\s*renderOpenCodeProfilesStatusSummary\(\{\}\);\s*renderSettingsSummaries\(\);\s*return;/
-  );
+  // The common list writes the header, including its localized empty state.
+  assert.match(renderProfiles, /empty: \(\) => t\('settings\.opencode\.statusNotSet'\)/);
+  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderProfiles, /accountList\.update\([\s\S]*updateOpenCodeProfilesStatus\(\);/);
+  assert.doesNotMatch(renderProfiles, /if \(entries\.length === 0[\s\S]*?return;/);
 });
 
 test('expanded provider options use the full row width without nested indentation', () => {
@@ -2110,7 +2606,7 @@ test('Claude prepaid balance stays off and disabled until Web login is configure
     t: (key) => key
   };
   const loggedOutContext = { ...context, settings };
-  vm.runInNewContext(
+  runViewFixture(
     `${renderList}\nresult = limitProviderSettingsList('claude', settings);`,
     loggedOutContext
   );
@@ -2120,7 +2616,7 @@ test('Claude prepaid balance stays off and disabled until Web login is configure
 
   context.state.settings.claudeWebCookieConfigured = true;
   const loggedInContext = { ...context, settings };
-  vm.runInNewContext(
+  runViewFixture(
     `${renderList}\nresult = limitProviderSettingsList('claude', settings);`,
     loggedInContext
   );
@@ -2166,7 +2662,7 @@ test('OpenCode local DB fallback is off by default', () => {
     t: (key) => key
   };
   const settingsContext = { ...context, settings };
-  vm.runInNewContext(
+  runViewFixture(
     `${renderList}\nresult = limitProviderSettingsList('opencode', settings);`,
     settingsContext
   );
@@ -2206,14 +2702,43 @@ test('settings pushes sync once while repainting the background main view', () =
   assert.equal([...settingsPush.matchAll(/syncSettingsForm/g)].length, 1);
 });
 
-test('main limits rerenders coalesce identical visible provider data', () => {
+test('main limits cache reuses unchanged data and repaints when token units change', () => {
   const app = readRendererFile('app.js');
-  const renderLimits = functionBody(app, 'renderLimits', 'serviceStatusLabel');
-
-  assert.match(renderLimits, /const renderSignature = JSON\.stringify\(\{/);
-  assert.match(renderLimits, /state\.limitPanelRenderSignature === renderSignature/);
-  assert.match(renderLimits, /els\.limitsPanel\.children\.length === orderedProviders\.length/);
-  assert.match(renderLimits, /state\.limitPanelRenderSignature = renderSignature;/);
+  const source = functionBody(app, 'desktopLimitProviders', 'refreshPluginLimitCredentialStatuses') + functionBody(app, 'renderLimits', 'serviceStatusLabel');
+  let paints = 0;
+  const state = { settings: { compactTokenUnits: 'western' }, stats: { limits: { providers: [{ provider: 'muse', source: 'web', status: 'ok' }] } } };
+  const context = vm.createContext({
+    state,
+    window: { TokenMonitorAccountSlotsPanel: require('../../src/electron/renderer/limits/accountSlotsPanel') },
+    pluginBridge: null, syncPluginLimitsDemand() {},
+    Date: class extends Date { static now() { return 1793512800000; } },
+    els: { limitsPanel: { children: [], replaceChildren(...nodes) { this.children = nodes; paints++; } } },
+    currentLocale: () => 'zh-TW',
+    limitDetailTooltipShouldHoldRender: () => false,
+    codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    enabledLimitProviderSet: () => new Set(['muse']),
+    providersByLimitProviderId: records => new Map([['muse', records]]),
+    LIMIT_PROVIDERS: [{ id: 'muse', label: 'Muse' }],
+    limitProviderOrderApi,
+    captureLimitResetMotion: () => null,
+    animateCachedLimitBarsFromZero() {},
+    animateLimitResets() {},
+    limitProviderColor: () => '#0866FF',
+    rendererDom: { reconcileChildren: (node, nodes) => node.replaceChildren(...nodes) },
+    renderLimitProviderSolo: () => ({ dataset: {} }),
+    rememberLimitRowShapes() {}
+  });
+  vm.runInContext(source, context);
+  const render = () => vm.runInContext('renderLimits()', context);
+  render();
+  render();
+  assert.equal(paints, 1, 'unchanged readings reuse the existing row');
+  state.settings.compactTokenUnits = 'localized';
+  render();
+  assert.equal(paints, 2, 'a unit change repaints immediately without a new reading');
+  state.settings.compactTokenUnits = 'western';
+  render();
+  assert.equal(paints, 3, 'switching back also repaints');
 });
 
 test('successful providers use a green dot while preserving source and account labels', () => {
@@ -2223,9 +2748,12 @@ test('successful providers use a green dot while preserving source and account l
 
   assert.match(renderSettings, /const detected = provider\.status === 'ok' && !provider\.stale/);
   assert.match(renderSettings, /dot\.className = 'limit-provider-status-dot'/);
-  assert.match(renderSettings, /if \(\(detected \|\| !isEnabled\) && tagInfo\.kind === 'status'\) continue/);
+  assert.match(renderSettings, /if \(\(pluginModule \|\| detected \|\| !isEnabled\) && tagInfo\.kind === 'status'\) continue/);
   assert.match(renderSettings, /tag\.className = `limit-provider-tag limit-provider-tag-\$\{tagInfo\.kind\}`/);
-  assert.match(renderSettings, /moveLimitProviderLiveNode\(actions, accountStatus, disclosureIcon\)/);
+  // The dot and every status sit on the right, beside the switch.
+  assert.match(renderSettings, /actions\.append\(dot\)/);
+  assert.match(renderSettings, /actions\.append\(tag\)/);
+  assert.match(renderSettings, /moveLimitProviderLiveNode\(actions, accountStatus\)/);
   assert.match(css, /\.limit-provider-status-dot\s*\{[\s\S]*?background: var\(--success\)/);
 });
 
@@ -2237,33 +2765,24 @@ test('account and automatic provider panels reuse the original account summary g
 
   assert.match(renderSettings, /main\.className = 'limit-provider-main'/);
   assert.match(renderSettings, /disclosureIcon\.className = 'cursor-disclosure-icon'/);
-  assert.match(renderSettings, /actions\.append\(disclosureIcon\)/);
-  assert.match(renderSettings, /moveLimitProviderLiveNode\(actions, accountStatus, disclosureIcon\)/);
-  assert.match(renderSettings, /mode\.className = 'cursor-status-pill limit-provider-mode-pill'/);
-  assert.match(renderSettings, /mode\.textContent = t\('settings\.limits\.connection\.autoDetect'\)/);
-  assert.match(renderSettings, /connectionDetailKey && !accountGroup/);
+  assert.match(renderSettings, /disclosure\.append\(disclosureIcon\)/);
+  assert.match(renderSettings, /moveLimitProviderLiveNode\(actions, accountStatus\)/);
   assert.match(renderSettings, /accountGroup && provider\.status === 'notConfigured'/);
-  assert.match(renderSettings, /connectionDetailKey && !accountGroup && tagInfo\.label === 'Auto'/);
-  assert.match(renderSettings, /accountGroup && tagInfo\.label === 'Manual login'/);
-  assert.match(renderSettings, /if \(duplicatesInlineSetup\) continue/);
-  assert.match(renderSettings, /main\.append\(copy, actions\)/);
+  assert.match(renderSettings, /main\.append\(disclosure, copy, actions\)/);
   assert.doesNotMatch(renderSettings, /limit-provider-disclosure/);
   assert.doesNotMatch(renderSettings, /view-subgroup-toggle|view-subgroup-icon/);
-  assert.match(app, /antigravity: 'settings\.limits\.connection\.antigravity'/);
-  assert.match(app, /grok: 'settings\.limits\.connection\.grok'/);
-  assert.match(app, /kiro: 'settings\.limits\.connection\.kiro'/);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.title':/g) || []).length, 5);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.autoDetect':/g) || []).length, 5);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.antigravity':/g) || []).length, 5);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.grok':/g) || []).length, 5);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.kiro':/g) || []).length, 5);
-  assert.match(css, /\.limit-provider-main\s*\{[\s\S]*?display: flex;[\s\S]*?justify-content: space-between/);
-  assert.match(css, /\.limit-provider-actions\s*\{[\s\S]*?flex: 0 1 auto;[\s\S]*?max-width: 58%;[\s\S]*?gap: 4px/);
-  assert.doesNotMatch(css, /\.limit-provider-actions > \.cursor-status-pill\s*\{[^}]*min-width:/);
-  assert.match(css, /\.limit-provider-row\.expanded > \.limit-provider-main \.cursor-disclosure-icon/);
+  assert.equal((i18n.match(/'settings\.limits\.connection\.title':/g) || []).length, 6);
+  assert.equal((i18n.match(/'settings\.limits\.connection\.autoDetect':/g) || []).length, 6);
+  assert.equal((i18n.match(/'settings\.limits\.connection\.antigravity':/g) || []).length, 6);
+  assert.equal((i18n.match(/'settings\.limits\.connection\.grok':/g) || []).length, 6);
+  assert.equal((i18n.match(/'settings\.limits\.connection\.kiro':/g) || []).length, 6);
+  assert.match(css, /\.limit-provider-main\s*\{[\s\S]*?display: flex;/);
+  assert.match(css, /\.limit-provider-actions\s*\{[^}]*max-width: 58%;[^}]*gap: 5px/);
+  assert.doesNotMatch(css, /\.limit-provider-actions > \.cursor-status-pill\s*\{[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /\.limit-provider-row\.expanded \.limit-provider-chevron \.cursor-disclosure-icon/);
 });
 
-test('disabled providers use checkbox state instead of a redundant status tag', () => {
+test('disabled providers use switch state instead of a redundant status tag', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
   const renderSettings = functionBody(app, 'renderLimitProviderCheckboxes', 'limitProviderAccountGroup');
@@ -2271,9 +2790,9 @@ test('disabled providers use checkbox state instead of a redundant status tag', 
   // The filter appends its own class after this one, so match the disabled part
   // rather than pinning the whole template literal.
   assert.match(renderSettings, /row\.className = `limit-provider-row\$\{isEnabled \? '' : ' is-disabled'\}/);
-  assert.match(renderSettings, /if \(\(detected \|\| !isEnabled\) && tagInfo\.kind === 'status'\) continue/);
+  assert.match(renderSettings, /if \(\(pluginModule \|\| detected \|\| !isEnabled\) && tagInfo\.kind === 'status'\) continue/);
   assert.match(css, /\.limit-provider-row\.is-disabled \.limit-provider-main\s*\{[^}]*color: var\(--muted\)/);
-  assert.match(css, /\.limit-provider-row\.is-disabled \.limit-provider-tag\s*\{[^}]*color: var\(--muted\)/);
+  assert.doesNotMatch(renderSettings, /settings\.limits\.status\.disabled/);
 });
 
 test('provider checkboxes are named by their visible provider name', () => {
@@ -2288,7 +2807,7 @@ test('provider checkboxes are named by their visible provider name', () => {
   };
   const nameNode = { id: '', textContent: 'Codex' };
 
-  vm.runInNewContext(
+  runViewFixture(
     `${connectName}\nconnectLimitProviderCheckboxName(checkbox, nameNode, 'codex');`,
     { checkbox, nameNode }
   );
@@ -2383,14 +2902,14 @@ test('account validation keeps aggregate fallback for legacy stats without devic
   assert.equal(provider.sourceDeviceId, 'this-mac');
 });
 
-const presentation = require('../../src/electron/renderer/limitProviderPresentation');
+const presentation = require('../../src/electron/renderer/limits/providerPresentation');
 
 test('Antigravity uses the shared OAuth source label', () => {
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'antigravity', source: 'oauth' }), 'OAuth');
 });
 
 test('Zed identifies its manual web-session setup and dashboard source', () => {
-  assert.deepEqual(presentation.limitProviderCapabilityTags('zed'), ['Manual login', 'Web']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('zed'), ["Web"]);
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'zed', source: 'web' }), 'Web');
 });
 
@@ -2409,9 +2928,38 @@ test('Antigravity account verification is shown as an actionable status', () => 
   );
 });
 
+test('MiMo reuses the Cookie-backed provider status for either credential source', () => {
+  for (const sourceDetail of ['app', 'managed']) {
+    assert.deepEqual(
+      presentation.limitProviderStatusLabel({ provider: 'mimo', status: 'unauthorized', sourceDetail }),
+      presentation.limitProviderStatusLabel({ provider: 'ollama', status: 'unauthorized' })
+    );
+  }
+});
+
+test('WorkBuddy sealed app credentials are shown as an actionable status', () => {
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({
+      provider: 'workbuddy',
+      status: 'notConfigured',
+      actionRequired: 'appSessionEncrypted'
+    }),
+    {
+      label: 'Encrypted by app',
+      key: 'settings.limits.status.appSessionEncrypted',
+      tone: 'warn'
+    }
+  );
+  // Without the hint the row keeps the existing sign-in prompt.
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'workbuddy', status: 'notConfigured' }),
+    { label: 'Sign in', tone: 'setup' }
+  );
+});
+
 test('deepseek source label and capability tags', () => {
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'deepseek', source: 'api' }), 'API');
-  assert.deepEqual(presentation.limitProviderCapabilityTags('deepseek'), ['Pay-as-you-go', 'API key']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('deepseek'), ["API key/Web"]);
 });
 
 test('deepseek status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
@@ -2427,7 +2975,7 @@ test('deepseek status copy: notConfigured -> Add API key, unauthorized -> Update
 
 test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () => {
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'openrouter', source: 'api' }), 'API');
-  assert.deepEqual(presentation.limitProviderCapabilityTags('openrouter'), ['Pay-as-you-go', 'API key']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('openrouter'), ["API key"]);
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'openrouter', status: 'notConfigured' }),
     { label: 'Add API key', tone: 'setup' }
@@ -2440,7 +2988,7 @@ test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () 
 
 test('third-party API uses credential setup copy and relay capability tags', () => {
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'thirdparty', source: 'api' }), 'API');
-  assert.deepEqual(presentation.limitProviderCapabilityTags('thirdparty'), ['Relay', 'API']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('thirdparty'), ["API key"]);
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'thirdparty', status: 'notConfigured' }),
     { label: 'Add credential', tone: 'setup' }
@@ -2451,7 +2999,9 @@ test('third-party API uses credential setup copy and relay capability tags', () 
   );
 });
 
-test('minimax status copy uses the same API key wording as CodexBar', () => {
+test('MiniMax limit-row statuses keep Code sign-in separate from API-key setup', () => {
+  assert.equal(presentation.limitProviderSourceLabel({ provider: 'minimax', source: 'oauth' }), 'OAuth');
+  assert.equal(presentation.limitProviderSourceLabel({ provider: 'minimax', source: 'api' }), 'API');
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'minimax', status: 'notConfigured' }),
     { label: 'Add API key', tone: 'setup' }
@@ -2460,9 +3010,17 @@ test('minimax status copy uses the same API key wording as CodexBar', () => {
     presentation.limitProviderStatusLabel({ provider: 'minimax', status: 'unauthorized' }),
     { label: 'Update API key', tone: 'setup' }
   );
+  for (const [status, expected] of [
+    ['notConfigured', { label: 'Sign in', tone: 'setup' }],
+    ['unauthorized', { label: 'Sign in again', tone: 'setup' }],
+    ['unavailable', { label: 'Unavailable', tone: 'warn' }],
+    ['ok', { label: 'Live', tone: 'ok' }]
+  ]) {
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider: 'minimax', status, source: 'oauth' }), expected, `oauth ${status}`);
+  }
 });
 
-test('mimo setup status uses the generic not configured and sign-in-again copy', () => {
+test('MiMo uses shared Limits statuses while keeping errors distinct from rejected sessions', () => {
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'mimo', status: 'notConfigured' }),
     { label: 'Not set up', tone: 'setup' }
@@ -2477,6 +3035,137 @@ test('mimo setup status uses the generic not configured and sign-in-again copy',
   );
 });
 
+for (const id of ['mimo', 'minimax']) {
+  test(`${id} settings stays connected while one independent product is live`, () => {
+    const live = { provider: id, accountKey: 'console', accountLabel: 'Console', status: 'ok', source: 'api' };
+    const expired = { provider: id, accountKey: 'membership', accountLabel: 'Desktop Membership', status: 'unauthorized', source: id === 'mimo' ? 'local' : 'oauth', sourceDetail: 'app' };
+    assert.equal(presentation.limitProviderSettingsRecord([live, expired], id), live);
+    assert.equal(presentation.limitProviderSettingsRecord([expired, live], id), live);
+    assert.equal(presentation.limitProviderSettingsRecord([live, expired], 'codex'), undefined);
+    assert.equal(presentation.limitProviderSettingsRecord([expired, { ...live, status: 'unauthorized' }], id).accountKey, 'console');
+    assert.equal(presentation.limitProviderSettingsRecord([expired], id), expired);
+  });
+}
+
+test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
+  const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
+  for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {
+    for (const stale of [true, false]) {
+      for (const grouped of [true, false]) {
+        for (const planLabel of ['', 'Management']) {
+          const provider = { provider: 'openrouter', status, stale, accountName: 'Work', accountLabel: 'Work', planLabel };
+          const expected = status !== 'ok' && !stale ? recovery : planLabel || (grouped ? '' : 'Work');
+          assert.equal(view.limitAccountPlan(provider, { grouped }), expected);
+        }
+      }
+    }
+  }
+  assert.equal(view.limitAccountPlan({ provider: 'openrouter', status: 'ok', accountName: 'Work', accountLabel: 'Pay-as-you-go' }, { grouped: true }), 'Pay-as-you-go');
+});
+
+test('OpenCode grouped plan policy preserves explicit plans beside legacy profile titles', () => {
+  const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
+  const provider = { provider: 'opencode', status: 'ok', accountLabel: 'Work profile' };
+  for (const [planLabel, expected] of [['', ''], ['   ', ''], ['Zen', 'Zen'], ['Go', 'Go'], [' Zen ', 'Zen']]) {
+    assert.equal(view.limitAccountPlan({ ...provider, planLabel }, { grouped: true }), expected);
+  }
+  assert.equal(view.limitAccountPlan(provider), 'Work profile');
+  for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {
+    for (const stale of [true, false]) {
+      for (const grouped of [true, false]) {
+        for (const planLabel of ['', 'Zen']) {
+          const expected = status !== 'ok' && !stale ? recovery : planLabel || (grouped ? '' : 'Work profile');
+          assert.equal(view.limitAccountPlan({ ...provider, status, stale, planLabel }, { grouped }), expected);
+        }
+      }
+    }
+  }
+});
+
+test('Cursor shared plan cells omit email identities while preserving membership and legacy plans', () => {
+  const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
+  const provider = { provider: 'cursor', status: 'ok', accountEmail: 'alice@example.com', accountLabel: 'alice@example.com', planLabel: '' };
+  for (const resolve of [view.limitProviderPlan, view.limitAccountPlan]) {
+    assert.equal(resolve(provider), '');
+    assert.equal(resolve({ ...provider, accountLabel: ' ALICE@example.com ' }), '');
+    assert.equal(resolve({ ...provider, accountEmail: '', accountLabel: 'legacy@example.com' }), '');
+    assert.equal(resolve({ ...provider, planLabel: 'Pro' }), 'Pro');
+    assert.equal(resolve({ ...provider, accountLabel: 'Pro', accountEmail: '' }), 'Pro');
+    assert.equal(resolve({ ...provider, status: 'unauthorized' }), 'Sign in again');
+    assert.equal(resolve({ ...provider, status: 'unavailable', stale: true }), 'Unavailable');
+    assert.equal(resolve({ ...provider, status: 'unavailable', stale: true, planLabel: 'Pro' }), 'Pro');
+  }
+});
+
+test('MiMo plan cells keep missing plan names empty and use shared recovery text', () => {
+  const view = createLimitWindowsView({
+    mimoProductLabel: limitWindowLabels.mimoProductLabel,
+    mimoAccountGroups: limitWindowLabels.mimoAccountGroups,
+    accountIdentity: require('../../src/electron/renderer/accountIdentity'),
+    settings: () => ({}),
+    t: (key) => key,
+    presentation: presentation
+  });
+  assert.equal(
+    view.limitProviderPlan({ provider: 'mimo', status: 'ok', accountLabel: 'Desktop Membership', windows: [{ kind: 'weekly' }] }),
+    '',
+    'an invited quota does not invent a plan name'
+  );
+  assert.equal(view.limitProviderPlan({ provider: 'mimo', status: 'ok', accountLabel: 'Desktop Membership', planLabel: 'Pro', windows: [] }), 'Pro');
+  assert.equal(view.limitProviderPlan({ provider: 'mimo', status: 'unauthorized', sourceDetail: 'app' }), 'Sign in again');
+  assert.equal(view.limitProviderPlan({ provider: 'mimo', status: 'unauthorized', sourceDetail: 'managed' }), 'Sign in again');
+  assert.equal(view.limitProviderPlan({ provider: 'mimo', status: 'error', accountLabel: 'Desktop Membership' }), 'Unavailable');
+});
+
+test('MiMo product rows name the shared account and the product when both are known', () => {
+  const view = createLimitWindowsView({
+    mimoProductLabel: limitWindowLabels.mimoProductLabel,
+    mimoAccountGroups: limitWindowLabels.mimoAccountGroups,
+    accountIdentity: require('../../src/electron/renderer/accountIdentity'),
+    settings: () => ({}),
+    t: (key) => key,
+    presentation
+  });
+  const rows = [
+    { provider: 'mimo', accountKey: 'console', accountEmail: 'user@example.com', accountName: 'MiMo account', accountLabel: 'Console' },
+    { provider: 'mimo', accountKey: 'membership', accountEmail: 'user@example.com', accountName: 'MiMo account', accountLabel: 'Desktop Membership' }
+  ];
+  assert.equal(view.limitAccountTitle('mimo', rows[0], 0, rows), 'user@example.com · Console');
+  assert.equal(view.limitAccountTitle('mimo', rows[1], 1, rows), 'user@example.com · Desktop Membership');
+  const withoutEmail = rows.map((row) => ({ ...row, accountEmail: '' }));
+  assert.deepEqual(withoutEmail.map((row, index) => view.limitAccountTitle('mimo', row, index, withoutEmail)),
+    ['MiMo account · Console', 'MiMo account · Desktop Membership']);
+  assert.equal(view.limitAccountTitle('mimo', withoutEmail[0], 0), 'MiMo account · Console');
+  assert.equal(view.limitAccountTitle('mimo', {
+    provider: 'mimo', accountName: 'Membership', accountLabel: 'Pro', accountKey: 'sha256:abcdef123456'
+  }, 0), 'Membership');
+  const renamed = [{ ...rows[0], accountName: 'Profile · MiMo abcdef1' },
+    { ...rows[1], accountEmail: '', accountName: 'Renamed · MiMo abcdef1' }];
+  assert.equal(view.limitAccountTitle('mimo', renamed[1], 1, renamed), 'user@example.com · Desktop Membership');
+});
+
+test('a healthy MiMo row keeps its meta line free of recovery prompts', () => {
+  const view = createLimitWindowsView({
+    mimoProductLabel: limitWindowLabels.mimoProductLabel,
+    mimoAccountGroups: limitWindowLabels.mimoAccountGroups,
+    accountIdentity: require('../../src/electron/renderer/accountIdentity'),
+    t: (key) => ({ 'settings.limits.status.signInAgain': '重新登录' })[key] || key,
+    presentation,
+    settings: () => ({})
+  });
+  // The membership's recovery lives on its own row now, so nothing has to be
+  // said beside a row that is fine: the wallet it carries is the whole line.
+  const row = {
+    provider: 'mimo',
+    status: 'ok',
+    accountLabel: 'Console',
+    planLabel: 'Pay-as-you-go',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 9.96, currency: 'CNY' }]
+  };
+  assert.equal(view.limitProviderMeta(row), 'Update unknown');
+  assert.equal(view.limitProviderPlan(row), 'Pay-as-you-go');
+});
+
 test('copilot setup status asks for sign-in instead of an API key', () => {
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'copilot', status: 'notConfigured' }),
@@ -2485,14 +3174,14 @@ test('copilot setup status asks for sign-in instead of an API key', () => {
 });
 
 test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama source labels and setup statuses', () => {
-  assert.deepEqual(presentation.limitProviderCapabilityTags('factory'), ['Auto', 'API key']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('zai'), ['Auto', 'Coding Plan', 'API key']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('zaiteam'), ['Team Plan', 'API key']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('volcengine'), ['Auto', 'API key', 'CLI']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('qoder'), ['Manual login', 'Web']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('trae'), ['Manual login', 'Web']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('workbuddy'), ['Auto', 'Desktop app']);
-  assert.deepEqual(presentation.limitProviderCapabilityTags('ollama'), ['Manual login', 'Web']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('factory'), ["API key/Local"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('zai'), ["API key/Desktop app"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('zaiteam'), ["API key"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('volcengine'), ["API key/CLI"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('qoder'), ["Web"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('trae'), ["Web/CLI"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('workbuddy'), ["Web/Desktop app"]);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('ollama'), ["API key/Web"]);
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'factory', source: 'api' }), 'API');
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'zai', source: 'api' }), 'API');
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'volcengine', source: 'api' }), 'API');
@@ -2501,6 +3190,7 @@ test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama so
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'trae', source: 'api' }), 'Web');
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'workbuddy', source: 'local' }), 'Local');
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'ollama', source: 'web' }), 'Web');
+  assert.equal(presentation.limitProviderSourceLabel({ provider: 'ollama', source: 'api' }), 'API');
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'factory', status: 'notConfigured' }),
     { label: 'Add API key', tone: 'setup' }
@@ -2543,16 +3233,20 @@ test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama so
   );
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'ollama', status: 'notConfigured' }),
-    { label: 'Sign in', tone: 'setup' }
+    { label: 'Add credential', tone: 'setup' }
   );
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'ollama', status: 'unauthorized' }),
     { label: 'Sign in again', tone: 'setup' }
   );
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'ollama', status: 'unauthorized', source: 'api' }),
+    { label: 'Update API key', tone: 'setup' }
+  );
 });
 
 test('Kimi capability tags and source label', () => {
-  assert.deepEqual(presentation.limitProviderCapabilityTags('kimi'), ['Coding Plan', 'Web/API']);
+  assert.deepEqual(presentation.limitProviderCapabilityTags('kimi'), ["API key/Web"]);
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'kimi', source: 'api' }), 'API');
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'kimi', source: 'web' }), 'Web');
   assert.deepEqual(
@@ -2574,12 +3268,22 @@ test('Kimi credential statuses are localized in settings', () => {
   assert.match(i18n, /'settings\.limits\.status\.updateCredential': '更新憑證'/);
 });
 
-test('Kimi and Droid limits reuse their tracked-client colors', () => {
+test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
   const app = readRendererFile('app.js');
+  const dock = readRendererFile('edgeDock/dock.js');
   assert.equal(LIMIT_PROVIDER_LABELS.kimi, 'Kimi');
+  // `factory` is the last remaining bridge: its tracked client is named
+  // `droid`. MiMo needs none — the client and the provider are both `mimo`, so
+  // the generic lookup below already finds clientColors.mimo on both surfaces.
   assert.match(app, /if \(providerId === 'factory'\) return clientColors\.droid;/);
-  assert.match(app, /if \(providerId === 'mimo'\) return clientColors\.xiaomi;/);
+  assert.doesNotMatch(app, /providerId === 'mimo'/);
   assert.match(app, /const color = limitProviderColor\(id\);/);
+  const dockColor = runViewFixture(
+    `(${functionBody(dock, 'limitProviderColor', 'providerColor')})`,
+    { pluginQuotaMetadata: () => null, clientColors: { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' } }
+  );
+  assert.equal(dockColor('mimo'), '#111111');
+  assert.equal(dockColor('factory'), '#333333');
 });
 
 // A value produced inside a vm realm carries that realm's prototypes, which
@@ -2597,20 +3301,35 @@ function cssBlock(styles, selector) {
 }
 
 test('the subscription tooltip escapes both the plan label and the scrolling panel', () => {
-  const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
-  const decorate = functionBody(app, 'decoratePlanWithSubscription', 'subscriptionRowTitle');
-  const position = functionBody(app, 'positionSubscriptionTooltip', 'decoratePlanWithSubscription');
+  const decorate = viewBody('decoratePlanWithSubscription');
 
-  // The wrap also carries .limit-plan, whose overflow:hidden clips the card away
-  // entirely — the card sits above the label, outside that 10px-tall box.
+  // The subscription card is a tooltip like every other on this surface, so it
+  // goes through the shared attacher rather than a second copy of the
+  // anchor/flip/top-layer wiring that has to be kept in step by hand. That is
+  // also what frees it from `.limits-panel`'s clipping: whichever element draws
+  // it, the popover paints in the top layer.
+  assert.match(decorate, /wrap\.className = 'limit-plan limit-detail-tooltip-wrap subscription-plan-wrap';/);
+  assert.match(decorate, /attachLimitDetailTooltip\(wrap, card\);/);
+  assert.doesNotMatch(decorate, /positionSubscriptionTooltip/);
+  // The wrap also carries .limit-plan, whose overflow:hidden would clip the card
+  // away entirely — the card sits above the label, outside that 10px-tall box.
   assert.match(cssBlock(styles, '.subscription-plan-wrap'), /overflow: visible;/);
-  // And .limits-panel clips its own overflow, so on the topmost row the upward
-  // card lands outside the panel. It flips below when there is no room above.
-  assert.match(decorate, /positionSubscriptionTooltip\(wrap, card\);/);
-  assert.match(position, /closest\('\.limits-panel'\)/);
-  assert.match(position, /classList\.toggle\('is-below'/);
-  assert.match(styles, /\.subscription-tooltip\.is-below \{/);
+  // The trigger is still the plan label, so the card has to keep clearing the
+  // inherited right-alignment and anchoring to it.
+  assert.match(cssBlock(styles, '.subscription-tooltip'), /right: anchor\(right\);/);
+});
+
+test('every limits tooltip flips below when the row has no room above it', () => {
+  const styles = readRendererFile('styles.css');
+  const attach = viewBody('attachLimitDetailTooltip');
+
+  assert.match(attach, /classList\.toggle\('is-below'/);
+  assert.match(styles, /\.limit-detail-tooltip\.is-below \{/);
+  // One flip rule for the whole surface: the dock card is 280px tall, so the
+  // first row usually has nothing above it, and that is the same problem the
+  // limits panel has on its own topmost row.
+  assert.doesNotMatch(styles, /\.subscription-tooltip\.is-below \{/);
 });
 
 test('an attached subscription adds no resting decoration to the plan label', () => {
@@ -2620,7 +3339,7 @@ test('an attached subscription adds no resting decoration to the plan label', ()
 
 test('subscription form controls stay shrinkable so a long option cannot overflow the panel', () => {
   const styles = readRendererFile('styles.css');
-  const block = cssBlock(styles, '.subscription-add-body .settings-row > :is(input, select)');
+  const block = cssBlock(styles, '.subscription-add-body .settings-row > :is(input, select, .select-control-trigger)');
   assert.match(block, /flex: 1 1 0;/);
   assert.match(block, /min-width: 0;/);
   // Descendant, not child: each kind of record wraps its own rows, so a child
@@ -2675,7 +3394,7 @@ test('subscription editor captures its version before the opening animation', ()
     updatedAt: state.settings.subscriptionsUpdatedAt
   });
 
-  vm.runInNewContext(
+  runViewFixture(
     `${open}\nopenSubscriptionEditor();`,
     {
       cancelSubscriptionEditorClose() {},
@@ -2955,7 +3674,8 @@ test('switching to another edit preserves its form values during a canceled clos
       matchProviderAccount: () => account,
       amountUnits: (subscription) => subscription.amountMinor / 100
     },
-    limitProvidersForSubscriptions: () => [],
+    currencyApi: { normalizeCurrency: (value) => value || 'USD', currencyFractionDigits: () => 2 },
+    subscriptionAccountChoices: () => [],
     subscriptionAccountValue: () => 'acct-b',
     renderSubscriptionPickers() {},
     setSubscriptionFormMode: () => {},
@@ -3023,12 +3743,12 @@ test('a successful subscription save defers the full render until close complete
       bindingFromAccount: () => ({ accountKey: 'acct-1' }),
       normalizeSubscription: (value) => value
     },
-    currencyApi: {},
+    currencyApi: require('../../src/shared/currency'),
     subscriptionFormTopUps: () => [],
     subscriptionFormIsTopUp: () => false,
     subscriptionAccountChoices: () => [{ value: 'acct-1', provider: account }],
     subscriptionList: () => list,
-    subscriptionForAccountValue: () => false,
+    subscriptionForAccount: () => null,
     saveCompleted: false,
     saveOptions: null,
     closeOptions: null,
@@ -3064,7 +3784,7 @@ test('subscription row rerenders keep the live editor node attached', () => {
   const empty = { removed: false, remove() { this.removed = true; } };
   const list = { children: [row, editor, empty] };
 
-  vm.runInNewContext(
+  runViewFixture(
     `${clear}\nclearSubscriptionListChildren(list, editor);`,
     { list, editor }
   );
@@ -3093,13 +3813,13 @@ test('the add control is a disclosure only in add mode', () => {
   const state = { subscriptionEditingId: 'subscription-1' };
   const els = { subscriptionAddToggle: toggle, subscriptionAddForm: form, subscriptionAddDetails: details };
 
-  vm.runInNewContext(`${control}\nsyncSubscriptionAddControl();`, { els, state });
+  runViewFixture(`${control}\nsyncSubscriptionAddControl();`, { els, state });
   assert.equal(attrs.has('aria-expanded'), false);
   assert.equal(attrs.has('aria-controls'), false);
   assert.equal(form.classList.expanded, false);
 
   state.subscriptionEditingId = '';
-  vm.runInNewContext(`${control}\nsyncSubscriptionAddControl();`, { els, state });
+  runViewFixture(`${control}\nsyncSubscriptionAddControl();`, { els, state });
   assert.equal(attrs.get('aria-expanded'), 'true');
   assert.equal(attrs.get('aria-controls'), 'subscriptionAddDetails');
   assert.equal(form.classList.expanded, true);
@@ -3134,6 +3854,7 @@ test('deleting a subscription preserves the settings scroll position and renders
     els: { settingsPanel: panel },
     isRendererWindowHidden: () => false,
     panel,
+    preservingSettingsPanelScroll: false,
     settingsScrollInteractionRevision: 0,
     requestAnimationFrame(callback) {
       frames.push(callback);
@@ -3274,7 +3995,7 @@ test('the record kind swaps whole field groups, and the user has the last word',
 test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
   const app = readRendererFile('app.js');
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const rows = functionBody(app, 'topUpTooltipRows', 'topUpRollupRows');
+  const rows = viewBody('topUpTooltipRows', 'topUpRollupRows');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
   const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
 
@@ -3287,7 +4008,7 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
       { date: '2026-08-06', amountMinor: 10000 }
     ]
   });
-  const labels = Array.from(vm.runInNewContext(
+  const labels = Array.from(runViewFixture(
     `${rows}\ntopUpTooltipRows(subscription, provider, today, false).map((row) => row.label);`,
     {
       subscription: ledger,
@@ -3295,9 +4016,13 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
       today: '2026-08-11',
       subscriptionApi,
       t: (key) => key,
-      topUpMinorText: (record, minor) => `$${(minor / 100).toFixed(2)}`,
-      subscriptionDateText: (date) => date,
-      subscriptionDaysText: (days) => `${days}d`,
+      currentLocale: () => 'en-US',
+      // The wording module, stubbed at the same seam the view calls it through.
+      subscriptionText: {
+        dateText: (_locale, date) => date,
+        daysText: (_t, days) => `${days}d`,
+        topUpMinorText: (_currencyApi, _subscription, minor) => `$${(minor / 100).toFixed(2)}`
+      },
       isCreditsWindow: (window) => window?.metric === 'credits',
       creditsAmount: (_provider, window) => window?.amount ?? null,
       formatMoney: (value) => `${value}`,
@@ -3344,13 +4069,13 @@ test('the settings row is titled by account and carries the plan name in its met
   const title = functionBody(app, 'subscriptionRowTitle', 'subscriptionRowMeta');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
 
-  const run = (subscription, account) => vm.runInNewContext(
+  const run = (subscription, account) => runViewFixture(
     `${title}\nsubscriptionRowTitle(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
-      subscriptionProviderLabel: (id) => id,
+      subscriptionText: { providerLabel: (id) => id },
       accountIdentityApi: {
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
@@ -3367,21 +4092,25 @@ test('the settings row is titled by account and carries the plan name in its met
   // Which leaves the plan name a place of its own — except on the row where the
   // title already spent itself on it. The second line is the one that runs out of
   // room, so it never repeats what the first line just said.
-  const metaFor = (subscription, account) => vm.runInNewContext(
+  const metaFor = (subscription, account) => runViewFixture(
     `${title}\n${meta}\nsubscriptionRowMeta(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
-      subscriptionProviderLabel: (id) => id,
+      subscriptionText: {
+        providerLabel: (id) => id,
+        priceText: () => '$20.00 / mo',
+        shortDateText: (_locale, date) => date,
+        topUpMinorText: (_currencyApi, _subscription, minor) => `$${minor / 100}`
+      },
       accountIdentityApi: {
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       },
       subscriptionApi: require('../../src/shared/subscriptionDisplay'),
       t: (key, vars) => `${key}(${vars?.date || ''})`,
-      subscriptionPriceText: () => '$20.00 / mo',
-      subscriptionShortDateText: (date) => date,
-      topUpMinorText: (_record, minor) => `$${minor / 100}`
+      currentLocale: () => 'en-US',
+      currencyApi: require('../../src/shared/currency')
     }
   );
   const named = { provider: 'codex', planName: 'Plus', startDate: '2026-06-08', autoRenew: true, binding: { accountEmail: 'b@example.com' } };
@@ -3390,17 +4119,38 @@ test('the settings row is titled by account and carries the plan name in its met
 });
 
 test('a subscription card belongs to one account, and a group header summarises', () => {
-  const app = readRendererFile('app.js');
-  const forProvider = functionBody(app, 'subscriptionForProvider', 'subscriptionsForProviderGroup');
-  const cardFor = functionBody(app, 'subscriptionCardForRow', 'positionSubscriptionTooltip');
+  const forProvider = viewBody('subscriptionForProvider', 'subscriptionsForProviderGroup');
+  const cardFor = viewBody('subscriptionCardForRow', 'decoratePlanWithSubscription');
 
   // matchProviderAccount falls back to "the provider has exactly one account",
   // so it must see every account, not just the row being rendered.
-  assert.match(forProvider, /const accounts = limitProvidersForSubscriptions\(\);/);
-  assert.match(forProvider, /subscriptionAccountValue\(account\) === identity/);
+  assert.match(forProvider, /const accounts = subscriptionAccounts\(\);/);
+  assert.match(forProvider, /subscriptionAccountMatches\(account, provider\)/);
   assert.doesNotMatch(forProvider, /matchProviderAccount\(subscription, \[provider\]\)/);
   assert.match(cardFor, /provider\?\.accountGroup === true/);
-  assert.match(cardFor, /subscriptionGroupTooltipRows\(provider\.provider/);
+  // The header cards the accounts it draws — the entries are narrowed to them,
+  // so a record bound to an account the composer hid is not carded on a header
+  // that does not cover it — and both of its shapes read the same provider
+  // total. The total is deliberately not narrowed with the cards: it is the
+  // denominator of a ratio whose numerator (this month's usage) cannot be split
+  // per account at all, so narrowing it would compare two different scopes.
+  assert.match(cardFor, /subscriptionsForProviderGroup\(provider\.provider, provider\.groupAccounts\)/);
+  assert.match(
+    cardFor,
+    /subscriptionGroupTooltipRows\(provider\.provider, subscriptionApi\.todayString\(\)\)/
+  );
+  assert.doesNotMatch(cardFor, /subscriptionGroupTooltipRows\([\s\S]{0,80}entries\.map/);
+  const groupResolver = viewBody('subscriptionsForProviderGroup', 'subscriptionTooltipRows');
+  assert.match(groupResolver, /const accounts = subscriptionAccounts\(\);/);
+  assert.match(
+    groupResolver,
+    /drawnAccounts\.some\(\(account\) => subscriptionAccountMatches\(entry\.account, account\)\)/
+  );
+  assert.match(
+    viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows'),
+    /providerRollup\(subscriptionList\(\), subscription\.provider, currencyApi, today\)/,
+    'the per-account card rolls up the provider, like the header does'
+  );
 });
 
 test('the seeded plan name is a real plan, never a status label', () => {
@@ -3412,16 +4162,18 @@ test('the seeded plan name is a real plan, never a status label', () => {
 });
 
 test("one account's subscription never appears on its siblings", () => {
-  const app = readRendererFile('app.js');
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const accountValue = functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName');
-  const forProvider = functionBody(app, 'subscriptionForProvider', 'subscriptionsForProviderGroup');
+  const accountMatch = viewBody('subscriptionAccountMatches', 'subscriptionUsageCostUsd');
+  const forProvider = viewBody('subscriptionForProvider', 'subscriptionsForProviderGroup');
 
-  const resolve = (accounts, subscriptions, provider) => vm.runInNewContext(
-    `${accountValue}\n${forProvider}\nsubscriptionForProvider(provider)?.id || null;`,
+  const resolve = (accounts, subscriptions, provider) => runViewFixture(
+    `${accountMatch}\n${forProvider}\nsubscriptionForProvider(provider)?.id || null;`,
     {
       subscriptionApi,
-      limitProvidersForSubscriptions: () => accounts,
+      // The identity rule is the shared one, so the sandbox gets it from where
+      // the view does.
+      accountIdentity: require('../../src/electron/renderer/accountIdentity'),
+      subscriptionAccounts: () => accounts,
       subscriptionList: () => subscriptions,
       provider
     }
@@ -3450,16 +4202,14 @@ test("one account's subscription never appears on its siblings", () => {
 });
 
 test('the provider rollup appears once, on the row that stands for the provider', () => {
-  const app = readRendererFile('app.js');
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const planRows = functionBody(app, 'subscriptionPlanTooltipRows', 'subscriptionGroupTooltipRows');
-  const hasHeader = functionBody(app, 'subscriptionProviderHasGroupHeader', 'subscriptionCardForRow');
-  const cardFor = functionBody(app, 'subscriptionCardForRow', 'positionSubscriptionTooltip');
+  const planRows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
+  const cardFor = viewBody('subscriptionCardForRow', 'decoratePlanWithSubscription');
 
   const subscription = subscriptionApi.normalizeSubscription({
     provider: 'codex', startDate: '2026-06-08', amountMinor: 2000, currency: 'USD'
   });
-  const labels = (includeRollup) => Array.from(vm.runInNewContext(
+  const labels = (includeRollup) => Array.from(runViewFixture(
     `${planRows}\nsubscriptionPlanTooltipRows(subscription, {}, today, includeRollup).map((row) => (row.separator ? '--' : row.label));`,
     {
       subscription,
@@ -3467,13 +4217,16 @@ test('the provider rollup appears once, on the row that stands for the provider'
       includeRollup,
       subscriptionApi,
       t: (key) => key,
-      subscriptionPriceText: () => '$20.00 / mo',
-      subscriptionDateText: (date) => date,
-      subscriptionDaysText: (days) => `${days}d`,
-      subscriptionElapsedText: () => '2 mo',
+      subscriptionText: {
+        priceText: () => '$20.00 / mo',
+        dateText: (_locale, date) => date,
+        daysText: (_t, days) => `${days}d`,
+        elapsedText: () => '2 mo',
+        providerLabel: (id) => id
+      },
+      currentLocale: () => 'en-US',
       subscriptionUsageCostUsd: () => 125,
       subscriptionList: () => [subscription],
-      subscriptionProviderLabel: (id) => id,
       currencyApi: { normalizeCurrency: () => 'USD', CURRENCY_RATES: { USD: { symbol: '$' } } },
       formatCost: (value) => `$${value}`
     }
@@ -3490,25 +4243,27 @@ test('the provider rollup appears once, on the row that stands for the provider'
     'subscription.tooltip.valueMultiple'
   ]);
 
-  // A group header exists exactly when the provider has more than one account,
-  // and that is what moves the rollup off the member rows. Counted from the list
-  // renderLimits() groups on, not the device-narrowed matching list.
-  assert.match(hasHeader, /state\.stats\?\.limits\?\.providers/);
-  assert.doesNotMatch(hasHeader, /limitProvidersForSubscriptions/);
-  const headerFor = (accounts) => vm.runInNewContext(
-    `${hasHeader}\nsubscriptionProviderHasGroupHeader('codex');`,
-    { state: { stats: { limits: { providers: accounts } } } }
-  );
-  assert.equal(headerFor([{ provider: 'codex' }]), false);
-  assert.equal(headerFor([{ provider: 'codex' }, { provider: 'codex' }]), true);
-  assert.equal(headerFor([{ provider: 'codex' }, { provider: 'claude' }]), false);
-  assert.match(cardFor, /!subscriptionProviderHasGroupHeader\(provider\.provider\)/);
+  // Which row carries it is read off the row itself — the head is told whether
+  // it is drawing an account inside a group — rather than counted a second time
+  // from the stats list. A count would have to agree with the grouping
+  // renderLimits() already did, and the two could drift apart on the surface
+  // that did not do the grouping.
+  const head = viewBody('renderLimitProviderHead', 'codexResetForecastDate');
+  const group = viewBody('renderLimitProviderGroup');
+  const frame = viewBody('renderLimitProviderGroupFrame', 'appendMimoAccountProducts');
+  assert.match(head, /decoratePlanWithSubscription\(plan, provider, !options\.accountRow\)/);
+  assert.doesNotMatch(head, /state\.stats/);
+  // The group's own head is drawn without the flag, and each member passes it —
+  // so the summary lands once, on the header.
+  assert.match(group, /renderLimitProviderGroupFrame\(/);
+  assert.match(frame, /renderLimitProviderHead\(providerId, label, groupProvider, color, \{/);
+  assert.match(group, /accountRow: true/);
+  assert.match(cardFor, /provider\?\.accountGroup === true/);
 });
 
 test('the subscription card carries no heading of its own', () => {
-  const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
-  const card = functionBody(app, 'subscriptionCardNode', 'subscriptionProviderHasGroupHeader');
+  const card = viewBody('subscriptionCardNode', 'subscriptionCardForRow');
   // Hovering the plan label is what names the card; a "Subscription" line above
   // the rows only repeats the gesture.
   assert.doesNotMatch(card, /subscription-tooltip-title/);
@@ -3516,20 +4271,108 @@ test('the subscription card carries no heading of its own', () => {
   assert.doesNotMatch(readRendererFile('i18n.js'), /'subscription\.tooltip\.(topUp)?[Tt]itle'/);
 });
 
-test('elapsed subscription time never reads as zero months', () => {
-  const app = readRendererFile('app.js');
-  const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const elapsed = functionBody(app, 'subscriptionElapsedText', 'subscriptionPlanTooltipRows');
+test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
+  const currencyApi = require('../../src/shared/currency');
+  const text = require('../../src/shared/subscriptionText');
+  const t = (key, vars) => vars?.total ?? key;
+  for (const [currency, amountMinor, expected] of [
+    ['USD', 500, '$5.00'],
+    ['TWD', 50, 'NT$0.50'],
+    ['KRW', 1500000, '₩15000'],
+    ['JPY', 150000, 'JP¥1500'],
+    ['EUR', 599, '€5.99'],
+    ['BRL', 1234, 'R$12.34']
+  ]) {
+    const startDate = '2026-07-08';
+    const subscription = { currency, amountMinor, startDate, interval: 'month' };
+    assert.equal(text.priceText(t, currencyApi, subscription), `${expected} / settings.subscriptions.unitMonth`);
+    assert.ok(text.elapsedText(t, currencyApi, subscription, startDate).endsWith(` · ${expected}`));
+    assert.equal(text.topUpMinorText(currencyApi, subscription, amountMinor), expected);
+  }
+});
 
-  const run = (startDate, today) => vm.runInNewContext(
-    `${elapsed}\nsubscriptionElapsedText(subscription, today);`,
+for (const wholeCurrency of ['JPY', 'KRW']) {
+  test(wholeCurrency + ' form rejects fractional plans, new top-ups and existing top-ups after a currency switch', async () => {
+    const app = readRendererFile('app.js');
+    const add = functionBody(app, 'addSubscriptionTopUpEntry', 'setSubscriptionDateBound');
+    const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
+    const state = { subscriptionTopUps: [] };
+    const els = {
+      subscriptionProviderInput: { value: 'codex' },
+      subscriptionAccountInput: { value: 'acct-1' },
+      subscriptionCurrencyInput: { value: wholeCurrency },
+      subscriptionAmountInput: { value: '0.49' },
+      subscriptionStartDateInput: { value: '2026-07-08' },
+      subscriptionTopUpAmountInput: { value: '0.49' },
+      subscriptionTopUpDateInput: { value: '2026-07-08' }
+    };
+    let error;
+    let isTopUp = false;
+    const context = vm.createContext({
+      els, state,
+      subscriptionApi: require('../../src/shared/subscriptionDisplay'),
+      subscriptionFormTopUps: () => state.subscriptionTopUps,
+      subscriptionFormIsTopUp: () => isTopUp,
+      subscriptionAccountChoices: () => [],
+      subscriptionList: () => [],
+      subscriptionForAccount: () => null,
+      currencyApi: require('../../src/shared/currency'),
+      saveSubscriptions: () => assert.fail('fractional amount reached the save boundary'),
+      setSubscriptionError: (message) => { error = message; },
+      renderSubscriptionTopUpEntries() {},
+      t: (key) => key
+    });
+    vm.runInContext(`${add}\nasync ${submit}`, context);
+    const addEntry = () => vm.runInContext('addSubscriptionTopUpEntry()', context);
+    const save = () => vm.runInContext('submitSubscription()', context);
+    const wholeAmount = 'settings.subscriptions.errorWholeAmount';
+
+    await save();
+    assert.equal(error, wholeAmount);
+    error = '';
+    addEntry();
+    assert.equal(error, wholeAmount);
+    assert.equal(state.subscriptionTopUps.length, 0);
+
+    els.subscriptionCurrencyInput.value = 'USD';
+    addEntry();
+    assert.equal(error, '');
+    assert.equal(state.subscriptionTopUps[0].amountMinor, 49);
+    els.subscriptionCurrencyInput.value = wholeCurrency;
+    isTopUp = true;
+    await save();
+    assert.equal(error, wholeAmount);
+
+    state.subscriptionTopUps = [];
+    els.subscriptionTopUpAmountInput.value = '15000';
+    els.subscriptionTopUpDateInput.value = '2026-07-08';
+    addEntry();
+    assert.equal(error, '');
+    assert.equal(state.subscriptionTopUps[0].amountMinor, 1500000);
+  });
+}
+
+test('elapsed subscription time never reads as zero months', () => {
+  const subscriptionApi = require('../../src/shared/subscriptionDisplay');
+  // The wording lives in src/shared/subscriptionText.js now, so the settings
+  // rows and the tooltip read one implementation rather than two that agree.
+  const text = readSharedFile('subscriptionText.js');
+  const symbol = functionBody(text, 'symbolFor', 'amountText');
+  const elapsed = functionBody(text, 'elapsedText', 'topUpMinorText');
+
+  const run = (startDate, today) => runViewFixture(
+    `${symbol}\n${elapsed}\nelapsedText(t, currencyApi, subscription, today);`,
     {
       subscription: subscriptionApi.normalizeSubscription({
         provider: 'codex', startDate, amountMinor: 16000, currency: 'USD'
       }),
       today,
       subscriptionApi,
-      currencyApi: { normalizeCurrency: () => 'USD', CURRENCY_RATES: { USD: { symbol: '$' } } },
+      currencyApi: {
+        normalizeCurrency: () => 'USD',
+        CURRENCY_RATES: { USD: { symbol: '$' } },
+        currencyFractionDigits: () => 2
+      },
       t: (key, vars) => `${key}|${JSON.stringify(vars || {})}`
     }
   );
@@ -3543,7 +4386,7 @@ test('elapsed subscription time never reads as zero months', () => {
 
   const i18n = readRendererFile('i18n.js');
   for (const key of ['subscription.tooltip.daysCount', 'subscription.tooltip.notStarted']) {
-    assert.equal(i18n.split(`'${key}':`).length - 1, 5, `${key} should exist in all five locales`);
+    assert.equal(i18n.split(`'${key}':`).length - 1, 6, `${key} should exist in all bundled locales`);
   }
 });
 
@@ -3560,12 +4403,12 @@ test('a date bound is only written when it actually changes', () => {
     getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
     setAttribute(name, value) { this.writes += 1; this.attrs[name] = value; }
   };
-  vm.runInNewContext(
+  runViewFixture(
     `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-01');`,
     { input }
   );
   assert.equal(input.writes, 0);
-  vm.runInNewContext(
+  runViewFixture(
     `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-02');`,
     { input }
   );
@@ -3577,8 +4420,7 @@ test('a date bound is only written when it actually changes', () => {
 test('one account holds one subscription record', () => {
   const app = readRendererFile('app.js');
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const accountValue = functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName');
-  const forAccount = functionBody(app, 'subscriptionForAccountValue', 'subscriptionTooltipRows');
+  const forAccount = functionBody(app, 'subscriptionForAccount', 'subscriptionRowTitle');
   const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
 
   const accounts = [
@@ -3586,11 +4428,12 @@ test('one account holds one subscription record', () => {
     { provider: 'codex', accountKey: 'k2', accountEmail: 'b@example.com' }
   ];
   const existing = [{ id: 's1', provider: 'codex', binding: { accountEmail: 'b@example.com' } }];
-  const clash = (target, excludeId) => vm.runInNewContext(
-    `${accountValue}\n${forAccount}\nsubscriptionForAccountValue(list, 'codex', subscriptionAccountValue(target), excludeId)?.id || null;`,
+  const clash = (target, excludeId) => runViewFixture(
+    `${forAccount}\nsubscriptionForAccount(list, 'codex', target, excludeId)?.id || null;`,
     {
       subscriptionApi,
-      limitProvidersForSubscriptions: () => accounts,
+      accountIdentityApi: require('../../src/electron/renderer/accountIdentity'),
+      subscriptionAccountChoices: () => accounts.map((provider) => ({ provider })),
       list: existing,
       target,
       excludeId
@@ -3601,8 +4444,12 @@ test('one account holds one subscription record', () => {
   // A sibling account is free, and editing the record does not clash with itself.
   assert.equal(clash(accounts[0]), null);
   assert.equal(clash(accounts[1], 's1'), null);
+  // The account a record resolved to and the choice the user picked are two
+  // records of one account, and the aggregate's copy can read under another
+  // display name — the duplicate this check exists to refuse.
+  assert.equal(clash({ ...accounts[1], accountName: 'work' }), 's1');
   assert.match(submit, /settings\.subscriptions\.errorDuplicate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorDuplicate':").length - 1, 5);
+  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorDuplicate':").length - 1, 6);
 });
 
 test('a first charge or last top-up cannot be dated in the future', () => {
@@ -3612,16 +4459,15 @@ test('a first charge or last top-up cannot be dated in the future', () => {
   // still submits it, and a future anchor makes every derived figure nonsense.
   assert.match(submit, /startDate > subscriptionApi\.todayString\(\)/);
   assert.match(submit, /settings\.subscriptions\.errorFutureDate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorFutureDate':").length - 1, 5);
+  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorFutureDate':").length - 1, 6);
 });
 
 test('the subscription card is revealed by having a record, not by a preference', () => {
   // A second switch on top of "did you enter the data" only made it possible to
   // fill the form in and see nothing happen. An account with no record still
   // decorates nothing, so the record itself is the switch.
-  const app = readRendererFile('app.js');
-  const decorate = functionBody(app, 'decoratePlanWithSubscription', 'subscriptionRowTitle');
-  assert.match(decorate, /subscriptionCardForRow\(provider\)/);
+  const decorate = viewBody('decoratePlanWithSubscription');
+  assert.match(decorate, /subscriptionCardForRow\(provider, includeRollup\)/);
   assert.doesNotMatch(decorate, /state\.settings\?\.show/);
 
   for (const file of ['app.js', 'index.html', 'i18n.js']) {
@@ -3641,7 +4487,7 @@ test('a plan that does not auto-renew asks when it ends, and stores it there', (
   // the field currently means, not the one the markup shipped with.
   const label = { dataset: {}, textContent: '' };
   const note = { dataset: {}, textContent: '' };
-  const run = (checked) => vm.runInNewContext(
+  const run = (checked) => runViewFixture(
     `${fieldMode}\nsetSubscriptionRenewalFieldMode();`,
     {
       t: (key) => `t:${key}`,
@@ -3669,16 +4515,15 @@ test('a plan that does not auto-renew asks when it ends, and stores it there', (
   assert.match(submit, /settings\.subscriptions\.errorRenewalDate/);
   assert.match(beginEdit, /subscription\.autoRenew \? subscription\.nextRenewalOverride : subscription\.endDate/);
   for (const key of ['coverageEnd', 'coverageEndNote', 'errorRenewalDate']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 5);
+    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
 });
 
 test('a lapsed plan reads as ended rather than counting days backwards', () => {
-  const app = readRendererFile('app.js');
-  const rows = functionBody(app, 'subscriptionPlanTooltipRows', 'subscriptionGroupTooltipRows');
-  const elapsed = functionBody(app, 'subscriptionElapsedText', 'subscriptionPlanTooltipRows');
+  const rows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
+  const elapsed = functionBody(readSharedFile('subscriptionText.js'), 'elapsedText', 'topUpMinorText');
   assert.match(rows, /daysLeft < 0 \? t\('subscription\.tooltip\.expired'\)/);
-  assert.equal(readRendererFile('i18n.js').split("'subscription.tooltip.expired':").length - 1, 5);
+  assert.equal(readRendererFile('i18n.js').split("'subscription.tooltip.expired':").length - 1, 6);
   // Time on the plan stops at the day coverage ran out; it does not keep ageing
   // after the plan ended.
   assert.match(elapsed, /coverageStopDate\(subscription\)/);
@@ -3693,7 +4538,7 @@ test('removing a ledger entry has to be confirmed, like the rows above it', () =
   assert.match(render, /if \(!armed\) \{/);
   assert.match(render, /remove\.textContent = '✓'/);
   assert.match(render, /settings\.subscriptions\.topUpRemoveConfirm/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.topUpRemoveConfirm':").length - 1, 5);
+  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.topUpRemoveConfirm':").length - 1, 6);
   assert.ok(cssBlock(readRendererFile('styles.css'), '.subscription-topup-row .subscription-topup-remove.is-armed'));
 });
 
@@ -3722,17 +4567,18 @@ test('every provider a subscription can name has a mark to identify it by', () =
 test('the settings rows date themselves in short form, the tooltip in full', () => {
   const app = readRendererFile('app.js');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
-  const short = functionBody(app, 'subscriptionShortDateText', 'subscriptionLocalDate');
-  const full = functionBody(app, 'subscriptionDateText', 'subscriptionShortDateText');
-  const planRows = functionBody(app, 'subscriptionPlanTooltipRows', 'subscriptionGroupTooltipRows');
+  const text = readSharedFile('subscriptionText.js');
+  const short = functionBody(text, 'shortDateText', 'elapsedText');
+  const full = functionBody(text, 'dateText', 'shortDateText');
+  const planRows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
 
   // Two dense lines in a ~300px panel: the date is the longest thing on the
   // second one, and the locale already defines a numeric short form for it.
   assert.match(short, /dateStyle: 'short'/);
   assert.match(full, /month: 'short'/);
-  assert.doesNotMatch(meta, /subscriptionDateText\(/);
+  assert.doesNotMatch(meta, /subscriptionText\.dateText\(/);
   // The tooltip has the room, so it keeps spelling the date out.
-  assert.match(planRows, /subscriptionDateText\(/);
+  assert.match(planRows, /subscriptionText\.dateText\(/);
 });
 
 test('the section says where the recorded data shows up', () => {
@@ -3741,9 +4587,9 @@ test('the section says where the recorded data shows up', () => {
   // A record decorates a plan label somewhere else entirely; without being told,
   // there is nothing in this panel that points at it.
   const notes = [...i18n.matchAll(/'settings\.subscriptions\.note': '(.+?)',\n/g)].map((match) => match[1]);
-  assert.equal(notes.length, 5);
+  assert.equal(notes.length, 6);
   for (const note of notes) {
-    assert.match(note, /Hover|游標|光标|마우스|カーソル/);
+    assert.match(note, /Hover|游標|光标|마우스|カーソル|mouse/);
   }
   // The markup fallback is what renders before i18n applies, so it cannot lag.
   assert.ok(html.includes("Hover an account's plan label on the AI Tool Limits page"));
@@ -3797,7 +4643,7 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
   assert.match(save, /stale_write/);
   for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 5);
+    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
 });
 
@@ -3814,7 +4660,7 @@ test('the note stops promising the data stays on this device once a hub has it',
 
   // Only the two hub modes share; local mode keeps its own list.
   const shared = functionBody(main, 'subscriptionsAreShared', 'effectiveSubscriptions');
-  const run = (hubMode) => vm.runInNewContext(`${shared}\nsubscriptionsAreShared();`, { settings: { hubMode } });
+  const run = (hubMode) => runViewFixture(`${shared}\nsubscriptionsAreShared();`, { settings: { hubMode } });
   assert.equal(run('local'), false);
   assert.equal(run('client'), true);
   assert.equal(run('host'), true);
@@ -3844,6 +4690,7 @@ test('a record added on another device turns up without pushing settings at the 
   // this exercises the real rollback path rather than a stand-in.
   const run = (previous, incoming, { saveOk = true } = {}) => {
     const context = vm.createContext({
+    pluginRuntime: null,
       hubSubscriptions: previous,
       hubSubscriptionsHub: previous ? 'https://hub.example' : '',
       settings: {
@@ -4015,7 +4862,7 @@ test('a refused write says which problem it was', () => {
   const mapCode = functionBody(main, 'subscriptionWriteFailureCode', 'discardOrphanedSubscriptions');
   const mapKey = functionBody(app, 'subscriptionWriteErrorKey', 'renderSubscriptionOrphanNotice');
 
-  const code = (error) => vm.runInNewContext(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
+  const code = (error) => runViewFixture(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
   // A hub that answered 401 is reachable — telling the user to check their
   // network sends them looking in the wrong place for a wrong secret.
   assert.equal(code({ code: 'rejected', status: 401 }), 'hub_rejected');
@@ -4023,9 +4870,11 @@ test('a refused write says which problem it was', () => {
   assert.equal(code({ code: 'write_failed' }), 'write_failed');
   assert.equal(code(new TypeError('fetch failed')), 'hub_unreachable');
 
-  const key = (message) => vm.runInNewContext(`${mapKey}\nsubscriptionWriteErrorKey({ message });`, { message });
+  const key = (message) => runViewFixture(`${mapKey}\nsubscriptionWriteErrorKey({ message });`, { message });
   assert.match(key("Error invoking remote method 'subscriptions:save': Error: hub_rejected"), /errorHubRejected$/);
   assert.match(key('Error: write_failed'), /errorWriteFailed$/);
+  assert.match(key('Error: icloud_write_failed'), /errorIcloudWrite$/);
+  assert.match(key('Error: icloud_adoption_unconfirmed'), /errorIcloudAdoptionUnconfirmed$/);
   assert.match(key('Error: stale_write'), /errorStaleWrite$/);
   assert.match(key('Error: hub_unreachable'), /errorHubWrite$/);
 
@@ -4033,19 +4882,29 @@ test('a refused write says which problem it was', () => {
   const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
   assert.match(save, /if \(!saveSettings\(\)\) \{/);
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 5);
+    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
+});
+
+test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const start = main.indexOf('onSubscriptions: (document) => {');
+  assert.ok(start >= 0);
+  const body = main.slice(start, main.indexOf('\n    onError:', start));
+  assert.match(body, /localOwnedSubscriptions = !settings\.subscriptionsCacheHub/);
+  assert.match(body, /if \(localOwnedSubscriptions\) return;/);
 });
 
 test('a device with no limits of its own can still name the accounts on the hub', () => {
   const app = readRendererFile('app.js');
-  const source = [
-    functionBody(app, 'limitProvidersForSubscriptions', 'subscriptionAccountValue'),
-    functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName')
-  ].join('\n');
-  const run = (local, aggregate) => plain(vm.runInNewContext(
+  const source = functionBody(app, 'limitProvidersForSubscriptions', 'subscriptionAccountValue');
+  const run = (local, aggregate) => plain(runViewFixture(
     `${source}\nlimitProvidersForSubscriptions();`,
-    { localDeviceLimitsProviders: () => local, state: { stats: { limits: { providers: aggregate } } } }
+    {
+      accountIdentityApi: require('../../src/electron/renderer/accountIdentity'),
+      localDeviceLimitsProviders: () => local,
+      state: { stats: { limits: { providers: aggregate } } }
+    }
   ));
   const remote = [{ provider: 'codex', accountKey: 'remote', accountEmail: 'a@example.com' }];
 
@@ -4066,6 +4925,138 @@ test('a device with no limits of its own can still name the accounts on the hub'
   assert.deepEqual(run(sameProvider, remote).map((entry) => entry.accountKey), ['local', 'remote']);
   // The aggregate normally carries this device's accounts too; they appear once.
   assert.deepEqual(run(mine, [...mine, ...remote]).map((entry) => entry.accountKey), ['local', 'remote']);
+
+  // One account, two records: this device's copy and the aggregate's. They name
+  // the same key, so they are one account whatever either copy calls it — a list
+  // that kept both handed the matcher two candidates for one account, and its
+  // sole-account fallback is what stops healing a re-pasted credential.
+  const localCopy = [{ provider: 'codex', accountKey: 'remote', accountName: 'work' }];
+  assert.deepEqual(
+    run(localCopy, [{ ...remote[0], accountName: 'Work' }]).map((entry) => entry.accountName),
+    ['work']
+  );
+
+  // A provider nobody is signed into here reports a bare `notConfigured` row,
+  // and this device's own records are the first thing the list is built from. It
+  // names nothing, so it cannot stand in for the accounts the hub does name:
+  // deduping it against them dropped them, and subscriptionAccountChoices() then
+  // filters `notConfigured` out, leaving the picker empty for a provider with
+  // two accounts on the hub.
+  const signedOut = [{ provider: 'codex', status: 'notConfigured', windows: [] }];
+  const twoRemote = [
+    { provider: 'codex', accountKey: 'a', accountEmail: 'a@example.com' },
+    { provider: 'codex', accountKey: 'b', accountEmail: 'b@example.com' }
+  ];
+  assert.deepEqual(
+    run(signedOut, twoRemote).map((entry) => entry.accountKey || '(no key)'),
+    ['(no key)', 'a', 'b']
+  );
+
+  // A keyless copy of an account is a copy, and both workspaces on one address
+  // are still two accounts. The copy names an address and no key, so pairwise it
+  // reads as the same account as each of them — and deduping the list that way
+  // let it displace both, which left the picker (and the matcher universe behind
+  // it) offering the copy instead of either workspace, whatever the user was
+  // actually signed in to. sortedKeys() is the assertion because the surviving
+  // accounts must not depend on the order the two lists arrive in.
+  const copyAccount = { provider: 'codex', accountEmail: 'member@example.com', windows: [] };
+  const copy = [copyAccount];
+  const personal = { provider: 'codex', accountKey: 'personal', accountEmail: 'member@example.com', accountName: 'Personal' };
+  const team = { provider: 'codex', accountKey: 'team', accountEmail: 'member@example.com', accountName: 'Team' };
+  const sortedKeys = (records) => records.map((entry) => entry.accountKey).sort();
+  assert.deepEqual(sortedKeys(run(copy, [personal, team])), ['personal', 'team']);
+  assert.deepEqual(sortedKeys(run(copy, [team, personal])), ['personal', 'team']);
+  assert.deepEqual(sortedKeys(run([personal], [copyAccount, team])), ['personal', 'team']);
+  assert.deepEqual(sortedKeys(run([team], [personal, copyAccount])), ['personal', 'team']);
+
+  // With one account on that address the copy really is its second copy, and the
+  // keyed record is the one that survives — it is the one a binding can be
+  // matched to by key.
+  assert.deepEqual(run(copy, [personal]).map((entry) => entry.accountKey), ['personal']);
+  assert.deepEqual(run([personal], [copyAccount]).map((entry) => entry.accountKey), ['personal']);
+});
+
+test('limitProvidersForSubscriptions keeps anonymous Muse accounts from every device', () => {
+  const app = readRendererFile('app.js');
+  const source = functionBody(app, 'limitProvidersForSubscriptions', 'subscriptionAccountValue');
+  const museRow = (remainingPercent, updatedAt) => ({
+    provider: 'muse', accountKey: '', status: 'ok', source: 'cli', updatedAt,
+    windows: [{ kind: 'session', label: 'Session', usedPercent: 100 - remainingPercent, remainingPercent }]
+  });
+  // Two synced devices, each reporting its own Muse allowance. The local
+  // device's raw row (41%) deliberately differs from its aggregate copy (40%)
+  // so the survivor proves which copy won.
+  const devices = [
+    { deviceId: 'device-a', limits: { providers: [museRow(41, '2026-08-31T10:00:00.000Z')] } },
+    { deviceId: 'device-b', limits: { providers: [museRow(70, '2026-08-31T10:02:00.000Z')] } }
+  ];
+  const aggregate = aggregateLimits([
+    { deviceId: 'device-a', limits: { providers: [museRow(40, '2026-08-31T10:00:00.000Z')] } },
+    devices[1]
+  ], 0, Date.parse('2026-08-31T10:03:00.000Z'));
+  const stats = { devices, limits: aggregate };
+  const run = (localStats, localDeviceId) => plain(runViewFixture(
+    `${source}\nlimitProvidersForSubscriptions();`,
+    {
+      accountIdentityApi,
+      localDeviceLimitsProviders: () => accountIdentityApi.localDeviceLimitsProviders(localStats, localDeviceId),
+      state: { stats: localStats }
+    }
+  ));
+
+  const pool = run(stats, 'device-a');
+  assert.deepEqual(pool.map((entry) => entry.sourceDeviceId), ['device-a', 'device-b']);
+  assert.equal(pool[0].windows[0].remainingPercent, 41, 'the local copy wins its own device, without duplicating it');
+  assert.equal(pool.filter((entry) => entry.sourceDeviceId === 'device-a').length, 1);
+  assert.deepEqual(
+    aggregate.providers.filter((entry) => entry.provider === 'muse').map((entry) => entry.sourceDeviceId),
+    ['device-a', 'device-b'],
+    'the raw aggregate still displays both devices'
+  );
+  assert.equal(devices[0].limits.providers[0].sourceDeviceId, undefined, 'stats are not mutated');
+
+  // An anonymous binding names no account, so with two devices it must stay
+  // unresolved rather than silently landing on one of them.
+  const anonymous = { provider: 'muse', binding: { accountKey: '', accountEmail: '', profileName: '' } };
+  assert.equal(matchProviderAccount(anonymous, pool), null);
+  assert.equal(needsRebinding(anonymous, pool), true);
+
+  // One device is unambiguous, and the sole-account heal still applies.
+  const singleStats = { devices: [devices[0]], limits: aggregateLimits([devices[0]], 0, Date.parse('2026-08-31T10:03:00.000Z')) };
+  const singlePool = run(singleStats, 'device-a');
+  assert.equal(singlePool.length, 1);
+  assert.equal(matchProviderAccount(anonymous, singlePool), singlePool[0]);
+  assert.equal(needsRebinding(anonymous, singlePool), false);
+});
+
+test('the account picker tells two address-only accounts apart', () => {
+  const app = readRendererFile('app.js');
+  const source = functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName');
+  const value = (provider) => runViewFixture(`${source}\nsubscriptionAccountValue(__provider)`, {
+    __provider: provider
+  });
+
+  // The select compares these strings, so two accounts a provider reports by
+  // address alone have to differ here or the user is offered one entry for two
+  // accounts — and picking it records the wrong one.
+  assert.notEqual(
+    value({ provider: 'codex', accountEmail: 'a@example.com' }),
+    value({ provider: 'codex', accountEmail: 'b@example.com' })
+  );
+  // One record keeps one value, so reopening the form lands back on the choice
+  // the record was saved against rather than on the first account in the list.
+  assert.equal(value({ provider: 'codex', accountKey: 'k' }), value({ provider: 'codex', accountKey: 'k' }));
+  // Keys are only unique within a provider, and the same address signed into two
+  // providers is two accounts.
+  assert.notEqual(
+    value({ provider: 'codex', accountEmail: 'a@example.com' }),
+    value({ provider: 'claude', accountEmail: 'a@example.com' })
+  );
+  // `email` is the field the matcher reads, so it has to count here too.
+  assert.notEqual(
+    value({ provider: 'codex', email: 'a@example.com' }),
+    value({ provider: 'codex', accountEmail: 'b@example.com' })
+  );
 });
 
 test('a hub timestamp that cannot be parsed does not turn a save into a crash', () => {
@@ -4106,7 +5097,7 @@ test('one hub cached list is never filed as records belonging to the next hub', 
 
   // A trailing slash the user typed must not read as a different hub.
   const identity = functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions');
-  const run = (url) => vm.runInNewContext(`${identity}\ncurrentHubIdentity();`, { effectiveHubConfig: () => ({ url }) });
+  const run = (url) => runViewFixture(`${identity}\ncurrentHubIdentity();`, { effectiveHubConfig: () => ({ url }) });
   assert.equal(run('https://hub.example/'), 'https://hub.example');
   assert.equal(run('https://hub.example'), 'https://hub.example');
   assert.equal(run(null), '');
@@ -4174,7 +5165,7 @@ test('a hub that cannot be reached never shows the previous hub records', () => 
     functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
     functionBody(main, 'effectiveSubscriptions', 'cacheSharedSubscriptions')
   ].join('\n');
-  const run = (context) => plain(vm.runInNewContext(`${effective}\neffectiveSubscriptions();`, {
+  const run = (context) => plain(runViewFixture(`${effective}\neffectiveSubscriptions();`, {
     subscriptionsAreShared: () => true,
     currentHubIdentity: () => 'https://b.example',
     ...context
@@ -4231,7 +5222,7 @@ test('a rejection from the hub the user just left does not empty the one they ar
     // Hub A rejects the write as stale, and the user switches to hub B before the
     // rejection arrives. Its body is hub A's list; caching it would describe hub
     // B with hub A's records — or, as here, with an empty list hub B never had.
-    fetch: async () => {
+    fetchFromHub: async () => {
       context.hub = 'https://b.example';
       return { status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
     },
@@ -4249,7 +5240,7 @@ test('a rejection from the hub the user just left does not empty the one they ar
 
   // Staying put, the same rejection is worth caching: it is the hub's current list.
   context.hub = 'https://a.example';
-  context.fetch = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
+  context.fetchFromHub = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
   await assert.rejects(() => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context), /stale_write/);
   assert.deepEqual(plain(context.cached), { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] });
 });
@@ -4292,7 +5283,7 @@ test('hub reads and writes run one at a time, in the order they were asked for',
         context.log.push(`read:${context.server.updatedAt}`);
         return { ...context.server };
       },
-      fetch: async (_url, init) => {
+      fetchFromHub: async (_url, init) => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         const body = JSON.parse(init.body);
         context.server = { updatedAt: body.subscriptions[0].id, subscriptions: body.subscriptions };
@@ -4384,7 +5375,7 @@ test('a hub that accepts the connection and stops answering does not wedge the l
     // that stays open: the first request ends only because the deadline ends it.
     AbortSignal: { timeout: (ms) => ({ ms }) },
     deadlines: [],
-    fetch: async (_url, init) => {
+    fetchFromHub: async (_url, init) => {
       context.deadlines.push(init?.signal?.ms);
       if (context.deadlines.length === 1) {
         await new Promise((resolve) => setTimeout(resolve, 1));
@@ -4426,7 +5417,7 @@ test('a save queued against one hub is not written to the one the user moved to'
     subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     written: [],
-    fetch: async (url) => {
+    fetchFromHub: async (url) => {
       context.written.push(url);
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'v2', subscriptions: [] }) };
     },
@@ -4616,7 +5607,8 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const stats = await fetchStats\(options\);[\s\S]{0,240}maybeAdoptSharedSubscriptionRevision\(stats\);/);
+  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(options\)\);/);
+  assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.
@@ -4647,7 +5639,7 @@ test('coming back to a hub does not write against the other hub token', async ()
     subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
-    fetch: async (url, init) => {
+    fetchFromHub: async (url, init) => {
       context.sent.push({ url, base: JSON.parse(init.body).baseUpdatedAt });
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
     },
@@ -4815,6 +5807,7 @@ test('a form opened on a hub is not written into this device own list instead', 
   ].join('\n');
 
   const context = vm.createContext({
+    pluginRuntime: null,
     // Switched to local mode with the hub still configured, which is the state
     // the mode switch leaves behind. Only the mode says which list is in front of
     // the user, so only the mode can say which one an edit belongs to.
@@ -4871,7 +5864,7 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
     subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
-    fetch: async (_url, init) => {
+    fetchFromHub: async (_url, init) => {
       const body = JSON.parse(init.body);
       context.sent.push({ base: body.baseUpdatedAt, ids: body.subscriptions.map((entry) => entry.id) });
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v3', subscriptions: body.subscriptions }) };
@@ -4917,25 +5910,244 @@ test('switching hubs does not wait out the old hub request before starting', () 
   assert.match(functionBody(main, 'reconcileSharedSubscriptions', 'restartDeviceRuntimeForMode'), /\} catch \(error\) \{/);
 });
 
+test('iCloud subscription writes discard results from a replaced runtime', async () => {
+  const source = [
+    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
+    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
+    `async ${functionBody(mainProcessSource, 'saveSubscriptions', 'stopSyncCollector')}`
+  ].join('\n');
+  let resolveSave;
+  let saveCalls = 0;
+  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
+  const runtime = {
+    saveSubscriptions: () => { saveCalls += 1; return pendingSave; }
+  };
+  const context = vm.createContext({
+    settings: { hubMode: 'icloud' },
+    subscriptionQueues: new Map(),
+    icloudRuntimeHandle: runtime,
+    effectiveHubConfig: () => ({ url: '' }),
+    subscriptionsAreShared: () => true,
+    cacheCalls: [],
+    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
+    pushCalls: 0,
+    pushSettingsToRenderer: () => { context.pushCalls += 1; },
+    settingsForRenderer: () => ({ ok: true }),
+    Promise,
+    String,
+    Object
+  });
+  vm.runInContext(source, context);
+
+  const saving = vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: 'icloud', updatedAt: 'v1' });", context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saveCalls, 1);
+  context.icloudRuntimeHandle = { saveSubscriptions: async () => ({}) };
+  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
+
+  await assert.rejects(() => saving, (error) => error.code === 'hub_changed');
+  assert.deepEqual(plain(context.cacheCalls), []);
+  assert.equal(context.pushCalls, 0);
+});
+
+test('iCloud adoption keeps orphan records when the saving runtime is replaced', async () => {
+  const source = [
+    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
+    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
+    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
+    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
+    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
+  ].join('\n');
+  let resolveSave;
+  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
+  const runtime = {
+    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
+    saveSubscriptions: () => pendingSave
+  };
+  const context = vm.createContext({
+    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [{ id: 'mine' }] } },
+    subscriptionQueues: new Map(),
+    icloudRuntimeHandle: runtime,
+    effectiveHubConfig: () => ({ url: '' }),
+    subscriptionsAreShared: () => true,
+    cacheCalls: [],
+    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
+    saveSettings: () => { context.saved = true; return true; },
+    settingsForRenderer: () => ({ ok: true }),
+    Promise,
+    String,
+    Object
+  });
+  vm.runInContext(source, context);
+
+  const adopting = vm.runInContext('adoptOrphanedSubscriptions();', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  context.icloudRuntimeHandle = {};
+  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
+
+  await assert.rejects(() => adopting, (error) => error.code === 'hub_changed');
+  assert.deepEqual(plain(context.cacheCalls), []);
+  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'mine' }]);
+  assert.equal(context.saved, undefined);
+});
+
+test('iCloud adoption retains orphaned records when another writer wins the local snapshot', async () => {
+  const source = [
+    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
+    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
+    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
+    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
+    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
+  ].join('\n');
+
+  const orphan = normalizeSubscriptions([{
+    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
+    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
+  }])[0];
+  for (const { winnerSubscriptions, errors, code } of [
+    { winnerSubscriptions: [], code: 'stale_write' },
+    { winnerSubscriptions: [{ ...orphan, amountMinor: 3000 }], code: 'stale_write' },
+    { winnerSubscriptions: null, code: 'icloud_adoption_unconfirmed' },
+    { winnerSubscriptions: [orphan], errors: [{ category: 'read-failed' }], code: 'icloud_adoption_unconfirmed' }
+  ]) {
+    const runtime = {
+      getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
+      saveSubscriptions: async () => ({
+        winner: winnerSubscriptions && { updatedAt: 'now', subscriptions: winnerSubscriptions },
+        revisionToken: winnerSubscriptions ? 'v2:other' : '',
+        errors
+      })
+    };
+    const context = vm.createContext({
+      settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
+      subscriptionQueues: new Map(),
+      icloudRuntimeHandle: runtime,
+      effectiveHubConfig: () => ({ url: '' }),
+      subscriptionsAreShared: () => true,
+      cacheSharedSubscriptions: () => true,
+      saveSettings: () => { context.saved = true; return true; },
+      settingsForRenderer: () => ({}),
+      Promise,
+      String,
+      Object,
+      JSON,
+      Map
+    });
+    vm.runInContext(source, context);
+
+    await assert.rejects(
+      () => vm.runInContext('adoptOrphanedSubscriptions();', context),
+      (error) => error.code === code
+    );
+    assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [orphan]);
+    assert.equal(context.saved, undefined);
+  }
+});
+
+test('iCloud adoption clears orphans when the winning snapshot contains their full records', async () => {
+  const source = [
+    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
+    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
+    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
+    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
+    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
+  ].join('\n');
+  const orphan = normalizeSubscriptions([{
+    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
+    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
+  }])[0];
+  const runtime = {
+    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
+    saveSubscriptions: async () => ({
+      winner: { updatedAt: 'now', subscriptions: normalizeSubscriptions([orphan]) },
+      revisionToken: 'v2:other'
+    })
+  };
+  const context = vm.createContext({
+    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
+    subscriptionQueues: new Map(),
+    icloudRuntimeHandle: runtime,
+    effectiveHubConfig: () => ({ url: '' }),
+    subscriptionsAreShared: () => true,
+    cacheSharedSubscriptions: () => true,
+    saveSettings: () => true,
+    settingsForRenderer: () => ({}),
+    Promise,
+    String,
+    Object,
+    JSON,
+    Map
+  });
+  vm.runInContext(source, context);
+
+  await vm.runInContext('adoptOrphanedSubscriptions();', context);
+  assert.deepEqual(plain(context.settings.subscriptionsOrphaned), { hubUrl: '', records: [] });
+});
+
+test('iCloud local seeding does not cache a result from a replaced runtime', async () => {
+  const source = [
+    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
+    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
+    `async ${functionBody(mainProcessSource, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision')}`
+  ].join('\n');
+  let resolveSave;
+  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
+  const runtime = {
+    reconcile: async () => {},
+    getSubscriptions: () => null,
+    saveSubscriptions: () => pendingSave
+  };
+  const context = vm.createContext({
+    settings: {
+      hubMode: 'icloud',
+      subscriptions: [{ id: 'local' }],
+      subscriptionsCacheHub: '',
+      subscriptionsOrphaned: { hubUrl: '', records: [] }
+    },
+    hubSubscriptions: null,
+    hubSubscriptionsHub: '',
+    icloudRuntimeHandle: runtime,
+    effectiveHubConfig: () => ({ url: '' }),
+    subscriptionsAreShared: () => true,
+    cacheCalls: [],
+    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); return true; },
+    rememberCalls: 0,
+    rememberOrphanedSubscriptions: () => { context.rememberCalls += 1; },
+    persistSubscriptionState: () => true,
+    Promise,
+    String,
+    Object
+  });
+  vm.runInContext(source, context);
+
+  const refreshing = vm.runInContext('refreshSharedSubscriptionsNow({ seedFromLocal: true });', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  context.icloudRuntimeHandle = {};
+  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'local' }] }, revisionToken: 'v2' });
+
+  assert.equal(await refreshing, false);
+  assert.deepEqual(plain(context.cacheCalls), []);
+  assert.equal(context.rememberCalls, 0);
+});
+
 test('GLM Home daily windows retain returned model names instead of the generic daily label', () => {
   const window = { kind: 'daily', label: 'arbitrary-model-name' };
-  assert.equal(limitProviderCompactWindowLabel('zai', window), window.label);
-  assert.equal(limitProviderCompactWindowPeriodLabel('zai', window), '');
-  assert.equal(limitProviderCompactWindowLabel('zaiteam', window), '');
+  assert.equal(limitProviderHomeWindowLabel('zai', window), window.label);
+  assert.equal(limitProviderHomeWindowLabel('zaiteam', window), '');
 });
 
 test('Z.ai token-pool windows print an absolute token pair through the detail slot', () => {
-  const app = readRendererFile('app.js');
-  const body = functionBody(app, 'formatZcodeTokensDetail', 'formatKiroOverageValue');
-  const detail = (window, showLimitUsed, unitSystem = 'western', locale = 'en') => vm.runInNewContext(
-    `${body}\nformatZcodeTokensDetail(window)`,
-    {
-      window,
-      optionalFiniteNumber: (value) => { const n = Number(value); return Number.isFinite(n) ? n : null; },
-      formatCompact: (value) => compactTokenApi.formatCompactTokens(value, unitSystem, locale),
-      state: { settings: { showLimitUsed } }
-    }
-  );
+  const detail = (window, showLimitUsed, unitSystem = 'western', locale = 'en') => windowText(
+    'zai',
+    { kind: 'daily', ...window },
+    { showLimitUsed, unitSystem, locale }
+  ).detail;
   const pool = { limit: 305_000_000, remaining: 195_850_553 };
   assert.equal(detail(pool, false), '195.9M / 305M');
   assert.equal(detail(pool, true), '109.1M / 305M');
@@ -4946,4 +6158,105 @@ test('Z.ai token-pool windows print an absolute token pair through the detail sl
   // Shared compact formatting keeps its normal rounding and promotion rules.
   assert.equal(detail({ limit: 3_000_000, remaining: 2_578_372 }, false), '2.6M / 3M');
   assert.equal(detail({ limit: 999_950, remaining: 999_950 }, false), '1M / 1M');
+});
+
+test('the compact picker and tray retain a weekly-only MiMo quota', () => {
+  const trayTextApi = require('../../src/shared/trayText');
+  const row = {
+    provider: 'mimo',
+    status: 'ok',
+    accountKey: 'sha256:membership',
+    source: 'local',
+    sourceDetail: 'app',
+    updatedAt: '2026-09-23T00:00:00.000Z',
+    windows: [{ kind: 'weekly', usedPercent: 40, remainingPercent: 60, resetsAt: '2026-09-29T00:00:00.000Z' }]
+  };
+
+  // Home and the compact tray both read the shared picker, and the tray's kinds
+  // priority has to reach a provider whose only window is the weekly one.
+  const compact = presentation.limitProviderCompactWindows('mimo', row.windows);
+  assert.deepEqual(compact.map((window) => window.kind), ['weekly']);
+  assert.equal(compact[0].remainingPercent, 60);
+  const picked = trayTextApi.pickLimitProviderByKindPriority(
+    { limits: { providers: [row] } },
+    ['session', 'weekly']
+  );
+  assert.equal(picked?.selectedWindow?.kind, 'weekly');
+  assert.equal(picked?.remaining, 60);
+
+  assert.equal(limitWindowLabel('mimo', { kind: 'weekly' }), 'Weekly');
+});
+
+test('providerReadingDeviceIds groups live local, per-device and aggregate reading origins per provider', () => {
+  const byProvider = presentation.providerReadingDeviceIds(
+    [
+      { provider: 'cursor', status: 'ok' },
+      { provider: 'qoder', status: 'ok' },
+      { provider: 'kimi', status: 'ok', stale: true },
+      { provider: 'openrouter', status: 'notConfigured' }
+    ],
+    [
+      {
+        deviceId: 'mac-local',
+        limits: { providers: [{ provider: 'antigravity', status: 'ok' }] }
+      },
+      {
+        deviceId: 'linux-box',
+        limits: {
+          providers: [
+            { provider: 'antigravity', status: 'ok' },
+            { provider: 'qoder', status: 'ok' },
+            { provider: 'kimi', status: 'error' }
+          ]
+        }
+      },
+      {
+        deviceId: 'win-desk',
+        limits: {
+          providers: [
+            { provider: 'qoder', status: 'ok' },
+            { provider: 'kimi', status: 'ok', stale: true }
+          ]
+        }
+      }
+    ],
+    [
+      { provider: 'qoder', status: 'ok', sourceDeviceId: 'linux-box' },
+      { provider: 'qoder', status: 'ok', sourceDeviceId: 'cloud-node' },
+      { provider: 'kimi', status: 'ok', sourceDeviceId: 'win-desk' },
+      { provider: 'openrouter', status: 'ok', stale: true, sourceDeviceId: 'cloud-node' }
+    ],
+    'mac-local'
+  );
+
+  assert.deepEqual(byProvider.get('cursor'), ['mac-local']);
+  assert.deepEqual(byProvider.get('antigravity'), ['linux-box']);
+  assert.deepEqual(byProvider.get('qoder'), ['mac-local', 'linux-box', 'win-desk', 'cloud-node']);
+  assert.equal(byProvider.get('kimi'), undefined);
+  assert.equal(byProvider.get('openrouter'), undefined);
+
+  const localOnly = presentation.providerReadingDeviceIds(
+    [{ provider: 'cursor', status: 'ok' }],
+    [{ deviceId: 'other', limits: { providers: [{ provider: 'antigravity', status: 'ok' }] } }],
+    [],
+    ''
+  );
+  assert.deepEqual(localOnly.get('cursor'), ['__local__']);
+  assert.equal(localOnly.get('antigravity'), undefined);
+});
+
+test('Home limit readings show a dash, not 0%, for a window with no reading', () => {
+  const app = readRendererFile('app.js');
+  const context = {
+    t: (key) => key,
+    state: { settings: {} },
+    isCreditsWindow: () => false,
+    limitFillPercent: require('../../src/electron/renderer/limits/displayMode').limitFillPercent,
+    formatPercent: (value) => `${Math.round(value)}%`
+  };
+  vm.runInNewContext(`${functionBody(app, 'optionalFiniteNumber', 'formatHomeLimitWindowValue')}\n${functionBody(app, 'formatHomeLimitWindowValue')}`, context);
+  assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: null, showMeter: false }, false), '—');
+  assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: null, showMeter: false }, true), '—', 'used mode has no reading either');
+  assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: 0 }, false), '0%', 'a real zero still reads as exhausted');
+  assert.equal(context.formatHomeLimitWindowValue({ usedPercent: 25 }, false), '75%');
 });

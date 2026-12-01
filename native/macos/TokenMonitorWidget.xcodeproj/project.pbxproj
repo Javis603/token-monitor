@@ -187,7 +187,9 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				es,
 				Base,
+				"pt-BR",
 			);
 			mainGroup = 400000000000000000000001;
 			productRefGroup = 400000000000000000000005 /* Products */;

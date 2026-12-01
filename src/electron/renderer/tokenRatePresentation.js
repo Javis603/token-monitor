@@ -1,10 +1,13 @@
 'use strict';
 
 (function exposeTokenRate(root, factory) {
-  const api = factory();
+  const deviceBreakdownApi = typeof module === 'object' && module.exports
+    ? require('./deviceBreakdown')
+    : root?.TokenMonitorDeviceBreakdown;
+  const api = factory(deviceBreakdownApi);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorTokenRate = api;
-})(typeof window !== 'undefined' ? window : null, function createTokenRateApi() {
+})(typeof window !== 'undefined' ? window : null, function createTokenRateApi(deviceBreakdownApi) {
   const TOKEN_RATE_BOOST_DOUBLING_MS = 520;
   const TOKEN_RATE_HOLD_THRESHOLD_MS = 180;
   const TOKEN_RATE_SETTLE_MS = 720;
@@ -73,27 +76,74 @@
     return Object.values(counters).every((value) => value !== null) ? counters : null;
   }
 
-  // A period is cumulative, so its ratio is necessarily an average. Live rate is the ratio
-  // of the counters added by one successful snapshot: the duration comes from the same
-  // tokscale performance entries as both token numerators, never from watcher or wall time.
+  function modelCounters(period) {
+    return Object.fromEntries(Object.entries(period.modelThroughput || {})
+      .map(([model, counters]) => [model, usageCounters(counters)])
+      .filter(([, counters]) => counters));
+  }
+
+  // A period is cumulative, so its ratio is necessarily an average. Live rate combines
+  // the matched counters from each model's latest active snapshot delta (or the device
+  // delta when model attribution is unavailable): durations come from the same tokscale
+  // performance entries as both token numerators, never from watcher or wall time.
   // Equal snapshots keep the last sample (limits-only and final-after-preview pushes are
   // common); any regression is a new baseline boundary such as midnight or reconfiguration.
-  function createLiveTokenRateTracker({ now = defaultNow } = {}) {
+  function createLiveTokenRateTracker({ now = defaultNow, activeMs = 8000 } = {}) {
     if (typeof now !== 'function') throw new TypeError('now must be a function');
+    const lifetime = positiveNumber(activeMs);
+    if (!lifetime) throw new TypeError('activeMs must be a positive number');
     let baseline = null;
+    let modelBaseline = null;
+    let modelSamples = new Map();
+    let unattributedSample = null;
     let sample = null;
     let revision = 0;
 
+    function clearSamples() {
+      modelSamples = new Map();
+      unattributedSample = null;
+      sample = null;
+    }
+
+    function sampleAt(timestamp) {
+      const activeModels = [...modelSamples.values()]
+        .filter((entry) => timestamp < entry.sampledAt + lifetime);
+      const activeUnattributed = unattributedSample && timestamp < unattributedSample.sampledAt + lifetime
+        ? unattributedSample
+        : null;
+      const activeParts = [...activeModels, ...(activeUnattributed ? [activeUnattributed] : [])];
+      if (!activeParts.length) return null;
+      const delta = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
+      for (const part of activeParts) {
+        delta.timedTokens += part.timedTokens;
+        delta.timedOutputTokens += part.timedOutputTokens;
+        delta.timedDurationMs += part.timedDurationMs;
+      }
+      return {
+        speed: tokenRatePerSecond(delta),
+        burn: tokenBurnPerMinute(delta),
+        sampledAt: Math.max(...activeParts.map((part) => part.sampledAt)),
+        expiresAt: Math.min(...activeParts.map((part) => part.sampledAt + lifetime)),
+        revision,
+        models: activeModels.map(({ model, speed, burn }) => ({ model, speed, burn })),
+        ...delta
+      };
+    }
+
     function reset(period) {
       baseline = period ? usageCounters(period) : null;
-      sample = null;
+      modelBaseline = period?.modelThroughput ? modelCounters(period) : null;
+      clearSamples();
     }
 
     function observe(period) {
       const current = usageCounters(period);
+      const models = period?.modelThroughput ? modelCounters(period) : null;
+      const previousModels = modelBaseline;
+      modelBaseline = models;
       if (!current) {
         baseline = null;
-        sample = null;
+        clearSamples();
         return null;
       }
       if (!baseline) {
@@ -101,32 +151,80 @@
         return null;
       }
 
-      const delta = {
+      const stepDelta = {
         timedTokens: current.timedTokens - baseline.timedTokens,
         timedOutputTokens: current.timedOutputTokens - baseline.timedOutputTokens,
         timedDurationMs: current.timedDurationMs - baseline.timedDurationMs
       };
       baseline = current;
 
-      if (Object.values(delta).some((value) => value < 0)) {
-        sample = null;
+      if (Object.values(stepDelta).some((value) => value < 0)) {
+        clearSamples();
         return null;
       }
-      if (!(delta.timedDurationMs > 0)) return sample;
+      if (!(stepDelta.timedDurationMs > 0)) return sample;
 
-      revision += 1;
-      sample = {
-        speed: tokenRatePerSecond(delta),
-        burn: tokenBurnPerMinute(delta),
-        sampledAt: Number(now()) || 0,
-        revision,
-        ...delta
+      const sampledAt = Number(now()) || 0;
+      const nextModels = new Map();
+      const attributed = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
+      let attributionConsistent = Boolean(models && previousModels)
+        && Object.entries(previousModels).every(([model, previous]) => models[model]
+          && Object.keys(previous).every((field) => models[model][field] >= previous[field]));
+      if (attributionConsistent) {
+        for (const [model, counters] of Object.entries(models)) {
+          const previous = previousModels[model] || { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
+          const change = Object.fromEntries(Object.keys(counters).map((field) => [field, counters[field] - previous[field]]));
+          // A renamed/retroactively attributed model may appear with historical
+          // counters. All model deltas together must stay within this snapshot's delta.
+          if (Object.keys(change).some((field) => change[field] < 0 || change[field] > stepDelta[field])) {
+            attributionConsistent = false;
+            break;
+          }
+          if (change.timedDurationMs > 0) {
+            for (const field of Object.keys(attributed)) attributed[field] += change[field];
+            nextModels.set(model, {
+              model,
+              ...change,
+              speed: tokenRatePerSecond(change),
+              burn: tokenBurnPerMinute(change),
+              sampledAt
+            });
+          } else if (Object.values(change).every((value) => value === 0)) {
+            const retained = modelSamples.get(model);
+            if (retained && sampledAt < retained.sampledAt + lifetime) nextModels.set(model, retained);
+          } else {
+            attributionConsistent = false;
+            break;
+          }
+        }
+      }
+      const remainder = {
+        timedTokens: stepDelta.timedTokens - attributed.timedTokens,
+        timedOutputTokens: stepDelta.timedOutputTokens - attributed.timedOutputTokens,
+        timedDurationMs: stepDelta.timedDurationMs - attributed.timedDurationMs
       };
+      if (attributionConsistent
+        && Object.values(remainder).every((value) => value >= 0)
+        && (remainder.timedDurationMs > 0 || (remainder.timedTokens === 0 && remainder.timedOutputTokens === 0))) {
+        modelSamples = nextModels;
+        if (remainder.timedDurationMs > 0) {
+          unattributedSample = { ...remainder, sampledAt, independent: true };
+        } else if (!unattributedSample?.independent || sampledAt >= unattributedSample.sampledAt + lifetime) {
+          // Only a consistent remainder is disjoint from the retained model samples.
+          // A fallback after re-attribution may include those same models.
+          unattributedSample = null;
+        }
+      } else {
+        modelSamples = new Map();
+        unattributedSample = { ...stepDelta, sampledAt };
+      }
+      revision += 1;
+      sample = sampleAt(sampledAt);
       return sample;
     }
 
-    function getSample() {
-      return sample;
+    function getSample(timestamp) {
+      return timestamp === undefined ? sample : sampleAt(Number(timestamp) || 0);
     }
 
     function value(mode) {
@@ -158,7 +256,7 @@
         const id = String(entry?.id || '').trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        result.push({ id, period: entry?.period });
+        result.push({ id, name: String(entry?.name || id), period: entry?.period });
       }
       return result;
     }
@@ -167,9 +265,9 @@
       trackers.clear();
       lastDisplaySample = null;
       for (const entry of normalizedEntries(entries)) {
-        const tracker = createLiveTokenRateTracker({ now });
+        const tracker = createLiveTokenRateTracker({ now, activeMs: lifetime });
         tracker.reset(entry.period);
-        trackers.set(entry.id, tracker);
+        trackers.set(entry.id, { tracker, name: entry.name });
       }
     }
 
@@ -180,7 +278,7 @@
       let fresh = false;
       let invalidated = false;
 
-      for (const [id, tracker] of trackers) {
+      for (const [id, { tracker }] of trackers) {
         if (present.has(id)) continue;
         if (tracker.getSample()) {
           changed = true;
@@ -189,13 +287,15 @@
       }
 
       for (const entry of nextEntries) {
-        let tracker = trackers.get(entry.id);
-        if (!tracker) {
-          tracker = createLiveTokenRateTracker({ now });
+        const device = trackers.get(entry.id);
+        if (!device) {
+          const tracker = createLiveTokenRateTracker({ now, activeMs: lifetime });
           tracker.reset(entry.period);
-          trackers.set(entry.id, tracker);
+          trackers.set(entry.id, { tracker, name: entry.name });
           continue;
         }
+        device.name = entry.name;
+        const { tracker } = device;
         const previous = tracker.getSample();
         const sample = tracker.observe(entry.period);
         if (sample === previous) continue;
@@ -211,9 +311,12 @@
 
     function activeSamples() {
       const timestamp = Number(now()) || 0;
-      return [...trackers.values()]
-        .map((tracker) => tracker.getSample())
-        .filter((sample) => sample && timestamp < sample.sampledAt + lifetime);
+      return [...trackers.entries()]
+        .map(([id, { tracker, name }]) => {
+          const sample = tracker.getSample(timestamp);
+          return sample ? { ...sample, id, name } : null;
+        })
+        .filter(Boolean);
     }
 
     function getSample() {
@@ -223,12 +326,14 @@
           speed: cappedTokenRate(samples.reduce((sum, sample) => sum + sample.speed, 0)),
           burn: cappedTokenRate(samples.reduce((sum, sample) => sum + sample.burn, 0)),
           sampledAt: Math.max(...samples.map((sample) => sample.sampledAt)),
+          devices: samples.filter((sample) => sample.models?.length)
+            .map(({ id, name, models }) => ({ id, name, models })),
           deviceCount: samples.length,
           revision
         };
         return {
           ...lastDisplaySample,
-          expiresAt: Math.min(...samples.map((sample) => sample.sampledAt + lifetime)),
+          expiresAt: Math.min(...samples.map((sample) => sample.expiresAt)),
           idle: false
         };
       }
@@ -249,16 +354,57 @@
     return { getSample, nextExpiryAt, observe, reset };
   }
 
+  const LIVE_RATE_HISTORY_MS = 5 * 60 * 1000;
+
+  // Ephemeral display history, fed only by real matched-counter observations.
+  // Headline expiry does not erase it; source/feature changes explicitly reset it.
+  function createLiveTokenRateHistory({ now = Date.now } = {}) {
+    let samples = [];
+    let revision = null;
+    function getSamples() {
+      const cutoff = now() - LIVE_RATE_HISTORY_MS;
+      samples = samples.filter(sample => sample.at >= cutoff);
+      return samples.slice();
+    }
+    function observe(sample) {
+      getSamples();
+      if (!sample || sample.idle || sample.revision === revision) return;
+      revision = sample.revision;
+      const point = { at: sample.sampledAt, speed: sample.speed, burn: sample.burn };
+      if (samples.at(-1)?.at === point.at) samples[samples.length - 1] = point;
+      else samples.push(point);
+    }
+    function reset() { samples = []; revision = null; }
+    function nextExpiryAt() { return getSamples()[0]?.at + LIVE_RATE_HISTORY_MS + 1 || null; }
+    return { observe, getSamples, reset, nextExpiryAt };
+  }
+
+  function liveTokenRateChart(samples, now, mode) {
+    const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-60);
+    const peak = Math.max(1, ...visible.map(sample => mode === 'burn' ? sample.burn : sample.speed));
+    // This compact sparkline represents sample order, not elapsed wall time.
+    // A lone observation stays at the endpoint; never fabricate earlier points.
+    const points = visible.map((sample, index) => ({
+      x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
+      y: 58 - (mode === 'burn' ? sample.burn : sample.speed) / peak * 48
+    }));
+    return { points, peak };
+  }
+
+  function isSharedSyncMode(hubMode) {
+    return hubMode === 'client' || hubMode === 'host' || hubMode === 'icloud';
+  }
+
   function selectLiveTokenRatePeriods(stats, deviceId, hubMode = 'local', scope = 'all') {
     const normalizedDeviceId = String(deviceId || '').trim();
-    const syncMode = hubMode === 'client' || hubMode === 'host';
+    const syncMode = isSharedSyncMode(hubMode);
     const devices = Array.isArray(stats?.devices) ? stats.devices : [];
 
     if (syncMode && scope !== 'device') {
       return {
         entries: devices
           .filter((device) => device?.stale !== true && device?.periods?.today && typeof device.periods.today === 'object')
-          .map((device) => ({ id: `device:${String(device.deviceId || 'unknown')}`, period: device.periods.today })),
+          .map((device) => ({ id: `device:${String(device.deviceId || 'unknown')}`, name: deviceBreakdownApi.deviceLabel(device), period: device.periods.today })),
         source: 'devices:all'
       };
     }
@@ -273,11 +419,27 @@
       || (!syncMode ? stats?.periods?.today : null);
     if (localPeriod && typeof localPeriod === 'object') {
       return {
-        entries: [{ id: `device:${normalizedDeviceId}`, period: localPeriod }],
+        entries: [{ id: `device:${normalizedDeviceId}`, name: deviceBreakdownApi.deviceLabel(localDevice || { deviceId: normalizedDeviceId }), period: localPeriod }],
         source: `device:${normalizedDeviceId}`
       };
     }
     return { entries: [], source: `device:${normalizedDeviceId || 'unavailable'}` };
+  }
+
+  function liveTokenRateTooltipEntries(sample, mode, formatRate) {
+    const burn = mode === 'burn';
+    const unit = burn ? 'TPM' : 'tok/s';
+    const devices = sample?.devices || [];
+    const grouped = (sample?.deviceCount || devices.length) > 1;
+    const entries = [];
+    for (const device of devices) {
+      if (!device.models?.length) continue;
+      if (grouped) entries.push({ full: device.name, separated: entries.length > 0 });
+      const models = device.models.slice().sort((a, b) =>
+        (burn ? b.burn - a.burn : b.speed - a.speed) || a.model.localeCompare(b.model));
+      entries.push(...models.map((entry) => [entry.model, `${formatRate(burn ? entry.burn : entry.speed)} ${unit}`]));
+    }
+    return entries;
   }
 
   function defaultNow() {
@@ -494,8 +656,12 @@
     TOKEN_RATE_SETTLE_MS,
     cappedTokenRate,
     createLiveTokenRateGroupTracker,
+    createLiveTokenRateHistory,
     createLiveTokenRateTracker,
     createTokenRateBoostController,
+    isSharedSyncMode,
+    liveTokenRateTooltipEntries,
+    liveTokenRateChart,
     positiveNumber,
     selectLiveTokenRatePeriods,
     tokenBurnPerMinute,

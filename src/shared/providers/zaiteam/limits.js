@@ -3,7 +3,7 @@
 const { normalizeLimitProvider } = require('../../limits/core');
 const { cleanSecret } = require('../../limits/providerHelpers');
 const { hashKey } = require('../../hashKey');
-const { parseZaiUsage } = require('../zai/limits');
+const { parseZaiUsage, readZaiBody } = require('../zai/limits');
 const { runWithProbeDeadline } = require('../../probeDeadline');
 
 const ZAI_TEAM_FETCH_TIMEOUT_MS = 12_000;
@@ -59,7 +59,9 @@ async function fetchJson(url, { key, organization, project }, deps = {}) {
         : response.status === 429 ? 'sourceRateLimited' : 'unavailable';
       throw error;
     }
-    return response.json();
+    // The team quota shares the personal endpoints' gateway and envelope, so
+    // its body-level refusals are classified the same way (see readZaiBody).
+    return readZaiBody(response, url);
   }, { signal: deps.signal, deadlineMs });
 }
 
@@ -107,7 +109,16 @@ async function fetchZaiTeamLimits(options = {}, deps = {}) {
   }
 }
 
+// The organization/project pair selects the quota pool; rotating its API key
+// keeps that identity, while changing either selector names another account.
+function isZaiTeamServerAccountKey(key, values) {
+  const organization = zaiTeamOrganizationId(values, {});
+  const project = zaiTeamProjectId(values, {});
+  return Boolean(organization && project && key === hashKey('zaiteam', organization, project));
+}
+
 module.exports = {
+  isZaiTeamServerAccountKey,
   ZAI_TEAM_FETCH_TIMEOUT_MS,
   ZAI_TEAM_QUOTA_URL,
   zaiTeamToken,

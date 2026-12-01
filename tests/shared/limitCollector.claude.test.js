@@ -7,16 +7,69 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
+const { aggregateLimits } = require('../../src/shared/limits/core');
 const { claudeCommandCandidates, claudeWebCookie, fetchClaudeLimits, mapClaudeCliUsageToProvider, mapClaudeUsageToProvider, normalizeClaudeWebCookieInput } = require('../../src/shared/limits/collector');
-const { runClaudeAuthStatus, touchClaudeAuthPath } = require('../../src/shared/providers/claude/limits');
+const { listClaudeWebOrganizations, rankClaudeCredentialFiles, runClaudeAuthStatus, touchClaudeAuthPath, wslClaudeCredentialPaths } = require('../../src/shared/providers/claude/limits');
+const { claudeProbeDir } = require('../../src/shared/providers/claude/probe');
+const probeTempRoot = process.platform === 'win32' ? os.homedir() : os.tmpdir();
+
+test('Claude credential discovery probes only running WSL homes and preserves native ranking', async () => {
+  const native = 'C:\\Users\\alice\\.claude\\.credentials.json';
+  const homeRoot = '\\\\wsl$\\Ubuntu\\home';
+  const credential = `${homeRoot}\\alice\\.claude\\.credentials.json`;
+  const calls = [];
+  const candidates = await rankClaudeCredentialFiles({
+    platform: 'win32', env: {}, claudeCredentialPath: native,
+    exec: (command, args) => {
+      calls.push([command, args]);
+      return command === 'reg' ? 'Lxss' : 'Ubuntu\r\n';
+    },
+    readdirSync: (target) => {
+      assert.equal(target, homeRoot, 'must never enumerate the WSL root or stopped distributions');
+      return ['alice'];
+    },
+    stat: async (target) => {
+      assert.ok([native, credential].includes(target), 'must not probe another distribution');
+      return { mtimeMs: target === native ? 20 : 10 };
+    }
+  });
+  assert.deepEqual(candidates.map((candidate) => candidate.path), [native, credential]);
+  assert.deepEqual(calls.map(([command]) => command), ['reg', 'wsl.exe']);
+  assert.deepEqual(calls[1][1], ['--list', '--quiet', '--running']);
+});
+
+test('Claude credential discovery never reads WSL paths without a running distribution', () => {
+  for (const state of ['stopped', 'not-installed', 'query-failed', 'non-windows']) {
+    const calls = [];
+    const reads = [];
+    const paths = wslClaudeCredentialPaths({
+      platform: state === 'non-windows' ? 'linux' : 'win32',
+      exec: (command) => {
+        calls.push(command);
+        if (state === 'not-installed' || (command === 'wsl.exe' && state === 'query-failed')) throw new Error('unavailable');
+        return command === 'reg' ? 'Lxss' : '';
+      },
+      readdirSync: target => { reads.push(target); return []; }
+    });
+    assert.deepEqual(paths, []);
+    assert.deepEqual(reads, [], `must not access WSL files when ${state}`);
+    if (state === 'not-installed') assert.deepEqual(calls, ['reg']);
+    if (state === 'non-windows') assert.deepEqual(calls, []);
+  }
+});
 
 function fakeSpawnForClaudeUsage(expectedCommand = 'cmd.exe') {
   return (command, args, options) => {
     assert.equal(command, expectedCommand);
-    assert.deepEqual(args, ['/d', '/s', '/c', '""claude.cmd" /usage"']);
+    assert.equal(args[0], '/d');
+    assert.match(args[3], /--setting-sources user/);
+    assert.match(args[3], /--settings "\{\\"disableAllHooks\\":true,/);
+    assert.match(args[3], /--allowed-tools ""/);
+    assert.match(args[3], /--strict-mcp-config -- \/usage"$/);
     assert.equal(options.shell, false);
     assert.equal(options.windowsVerbatimArguments, true);
     assert.equal(options.env.DISABLE_AUTOUPDATER, '1');
+    assert.equal(options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '1');
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -106,7 +159,7 @@ test('Claude Web source takes precedence and carries stable account metadata', a
             json: async () => [{ uuid: 'organization-web', name: 'Example Workspace' }]
           };
         }
-        if (url.endsWith('/api/organizations/organization-web/usage')) {
+        if (url.endsWith('/api/organizations/organization-web/usage?cedar_ember=1')) {
           return {
             ok: true,
             json: async () => ({
@@ -150,7 +203,7 @@ test('Claude Web source takes precedence and carries stable account metadata', a
   assert.equal(first.provider.accountKey, second.provider.accountKey);
   assert.equal(first.provider.accountEmail, 'owner@example.com');
   assert.equal(first.provider.accountName, 'Example Workspace');
-  assert.equal(first.provider.accountLabel, 'Max 20x');
+  assert.equal(first.provider.accountLabel, 'Ultra');
   assert.deepEqual(first.provider.windows.map((window) => window.kind), ['session', 'weekly']);
   // The pool is asked for, comes back unfunded, and so contributes no row.
   assert.equal(first.provider.balance, null);
@@ -174,7 +227,7 @@ test('Claude Web source takes precedence and carries stable account metadata', a
     'every Claude Web request should carry the browser user-agent'
   );
   assert.equal(first.requests[0].url.endsWith('/api/organizations'), true);
-  assert.equal(first.requests[1].url.endsWith('/api/organizations/organization-web/usage'), true);
+  assert.equal(first.requests[1].url.endsWith('/api/organizations/organization-web/usage?cedar_ember=1'), true);
   assert.equal(first.requests[2].url.endsWith('/api/account'), true);
 });
 
@@ -229,7 +282,7 @@ test('Claude Web follows a renewed sessionKey across sequential requests and rep
           json: async () => [{ uuid: 'organization-web', name: 'Workspace' }]
         };
       }
-      if (url.endsWith('/usage')) {
+      if (url.endsWith('/usage?cedar_ember=1')) {
         return {
           ok: true,
           json: async () => ({
@@ -283,7 +336,7 @@ test('Claude Web reports a renewed sessionKey even when a later request fails', 
             json: async () => [{ uuid: 'organization-web', name: 'Workspace' }]
           };
         }
-        if (url.endsWith('/usage')) {
+        if (url.endsWith('/usage?cedar_ember=1')) {
           return {
             ok: true,
             json: async () => ({
@@ -331,7 +384,7 @@ test('Claude Web retries later rotation from the last persisted sessionKey after
           json: async () => [{ uuid: 'organization-web', name: 'Workspace' }]
         };
       }
-      if (url.endsWith('/usage')) {
+      if (url.endsWith('/usage?cedar_ember=1')) {
         assert.equal(options.headers.cookie, 'sessionKey=sk-ant-first-renewal');
         return {
           ok: true,
@@ -370,10 +423,10 @@ test('Claude Web retries later rotation from the last persisted sessionKey after
   ]);
 });
 
-test('Claude Web prefers chat-capable organizations, then non-API-only organizations', async () => {
-  async function selectedUsageOrganization(organizations, cookie) {
+test('Claude Web lists eligible organizations and reads the selected one', async () => {
+  async function selectedUsageOrganization(organizations, cookie, selectedId) {
     let usageOrganizationId = '';
-    await fetchClaudeLimits({ claudeWebCookie: cookie }, {
+    await fetchClaudeLimits({ claudeWebCookie: cookie, claudeWebOrganizationId: selectedId, claudePrepaidBalanceEnabled: false }, {
       providerRuntimeState: new Map(),
       fetch: async (url) => {
         if (url.endsWith('/api/organizations')) {
@@ -388,7 +441,7 @@ test('Claude Web prefers chat-capable organizations, then non-API-only organizat
             })
           };
         }
-        const match = url.match(/\/api\/organizations\/([^/]+)\/usage$/);
+        const match = url.match(/\/api\/organizations\/([^/]+)\/usage\?cedar_ember=1$/);
         assert.ok(match);
         usageOrganizationId = decodeURIComponent(match[1]);
         return {
@@ -405,28 +458,269 @@ test('Claude Web prefers chat-capable organizations, then non-API-only organizat
     return usageOrganizationId;
   }
 
+  const free = { uuid: 'organization-free', capabilities: ['chat'] };
+  const subscriptions = [
+    { uuid: 'organization-pro', capabilities: [' CHAT ', ' CLAUDE_PRO '] },
+    { uuid: 'organization-max', capabilities: ['chat', 'claude_max'] },
+    { uuid: 'organization-enterprise', capabilities: ['chat', 'raven'], raven_type: 'enterprise' }
+  ];
+  const choicesFor = (organizations) => listClaudeWebOrganizations('sessionKey=sk-ant-subscribed', {
+    fetch: async (url) => {
+      assert.ok(url.endsWith('/api/organizations'));
+      return { ok: true, json: async () => organizations };
+    }
+  });
+  for (const subscription of subscriptions) {
+    const choices = await choicesFor([free, subscription]);
+    assert.deepEqual(choices.map(({ id, plan }) => [id, plan]), [
+      [free.uuid, ''], [subscription.uuid, subscription.uuid.split('-')[1]]
+    ]);
+  }
+  for (const organizations of [subscriptions, subscriptions.toReversed()]) {
+    assert.deepEqual(
+      (await choicesFor(organizations)).map((choice) => choice.id),
+      organizations.map((organization) => organization.uuid),
+      'the picker keeps server order'
+    );
+  }
+  const ineligibleCandidates = [
+    { capabilities: ['chat', 'claude_max'] },
+    { uuid: 'organization-no-chat', capabilities: ['api', 'claude_pro'] },
+    { uuid: 'organization-unknown-raven', capabilities: ['chat', 'raven'], raven_type: null }
+  ];
+  for (const candidate of ineligibleCandidates) {
+    const choices = await choicesFor([free, candidate]);
+    if (!candidate.uuid || !candidate.capabilities.includes('chat')) {
+      assert.deepEqual(choices.map((choice) => choice.id), [free.uuid]);
+    } else {
+      assert.deepEqual(choices.map(({ id, plan }) => [id, plan]), [[free.uuid, ''], [candidate.uuid, '']]);
+    }
+  }
   assert.equal(
     await selectedUsageOrganization([
       { uuid: 'organization-api', capabilities: ['API'] },
       { uuid: 'organization-non-api', capabilities: ['files'] },
       { uuid: 'organization-chat', capabilities: ['CHAT', 'files'] }
-    ], 'sessionKey=sk-ant-chat'),
+    ], 'sessionKey=sk-ant-chat', 'organization-chat'),
     'organization-chat'
   );
   assert.equal(
     await selectedUsageOrganization([
       { uuid: 'organization-api', capabilities: ['api'] },
       { uuid: 'organization-non-api', capabilities: ['files'] }
-    ], 'sessionKey=sk-ant-non-api'),
+    ], 'sessionKey=sk-ant-non-api', 'organization-non-api'),
     'organization-non-api'
   );
   assert.equal(
     await selectedUsageOrganization([
       { uuid: 'organization-api-first', capabilities: ['api'] },
       { uuid: 'organization-api-second', capabilities: ['api'] }
-    ], 'sessionKey=sk-ant-first'),
+    ], 'sessionKey=sk-ant-first', 'organization-api-first'),
     'organization-api-first'
   );
+  assert.equal(
+    await selectedUsageOrganization([
+      { uuid: 'organization-api', capabilities: ['api'] },
+      { uuid: 'organization-chat', capabilities: ['chat'] }
+    ], 'sessionKey=sk-ant-only-chat'),
+    'organization-chat',
+    'one eligible chat organization is selected without prompting'
+  );
+});
+
+test('Claude Web requires a choice for multiple organizations and never falls back from a missing selection', async () => {
+  const organizations = [
+    { uuid: 'free', name: 'Personal', capabilities: ['chat'] },
+    { uuid: 'team', name: 'Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' }
+  ];
+  const deps = {
+    providerRuntimeState: new Map(),
+    fetch: async (url) => {
+      assert.ok(url.endsWith('/api/organizations'));
+      return { ok: true, json: async () => organizations };
+    }
+  };
+  await assert.rejects(
+    fetchClaudeLimits({ claudeWebCookie: 'sessionKey=sk-ant-multi' }, deps),
+    (error) => error.code === 'CLAUDE_WEB_ORGANIZATION_SELECTION_REQUIRED'
+      && error.organizationChoices.map((choice) => choice.id).join(',') === 'free,team'
+  );
+  await assert.rejects(
+    fetchClaudeLimits({ claudeWebCookie: 'sessionKey=sk-ant-multi', claudeWebOrganizationId: 'missing' }, deps),
+    (error) => error.code === 'CLAUDE_WEB_ORGANIZATION_NOT_FOUND'
+  );
+});
+
+test('Claude Web rechecks organizations when an explicit selection is cleared', async () => {
+  const organizations = [
+    { uuid: 'free', name: 'Personal', capabilities: ['chat'] },
+    { uuid: 'team', name: 'Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' }
+  ];
+  const requests = [];
+  const deps = {
+    providerRuntimeState: new Map(),
+    fetch: async (url) => {
+      requests.push(url);
+      if (url.endsWith('/api/organizations')) return { ok: true, json: async () => organizations };
+      if (url.endsWith('/api/account')) return { ok: true, json: async () => ({ uuid: 'account-web' }) };
+      if (url.includes('/usage?')) return { ok: true, json: async () => ({ five_hour: { utilization: 23 } }) };
+      throw new Error(`unexpected endpoint: ${url}`);
+    }
+  };
+  const options = { claudeWebCookie: 'sessionKey=sk-ant-clear-selection', claudePrepaidBalanceEnabled: false };
+  assert.equal((await fetchClaudeLimits({ ...options, claudeWebOrganizationId: 'team' }, deps)).status, 'ok');
+  requests.length = 0;
+  await assert.rejects(
+    fetchClaudeLimits(options, deps),
+    (error) => error.code === 'CLAUDE_WEB_ORGANIZATION_SELECTION_REQUIRED'
+  );
+  assert.deepEqual(requests.map((url) => new URL(url).pathname), ['/api/organizations']);
+});
+
+test('Claude Web does not carry a fallback account key across organizations', async () => {
+  const organizations = [
+    { uuid: 'free', name: 'Personal', capabilities: ['chat'] },
+    { uuid: 'team', name: 'Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' }
+  ];
+  const deps = {
+    providerRuntimeState: new Map(),
+    fetch: async (url) => {
+      if (url.endsWith('/api/organizations')) return { ok: true, json: async () => organizations };
+      if (url.endsWith('/api/account')) return { ok: true, json: async () => ({ email_address: 'owner@example.com' }) };
+      if (url.includes('/usage?')) return { ok: true, json: async () => ({ five_hour: { utilization: 23 } }) };
+      throw new Error(`unexpected endpoint: ${url}`);
+    }
+  };
+  const options = { claudeWebCookie: 'sessionKey=sk-ant-switch-fallback', claudePrepaidBalanceEnabled: false };
+  const free = await fetchClaudeLimits({ ...options, claudeWebOrganizationId: 'free' }, deps);
+  const team = await fetchClaudeLimits({ ...options, claudeWebOrganizationId: 'team' }, deps);
+  assert.equal(free.status, 'ok');
+  assert.equal(team.status, 'ok');
+  assert.notEqual(team.accountKey, free.accountKey);
+});
+
+test('Claude Web keeps two organizations under one account UUID separate across devices', async () => {
+  const organizations = [
+    { uuid: 'free', name: 'Personal', capabilities: ['chat'] },
+    { uuid: 'team', name: 'Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' }
+  ];
+  const collect = (selectedId) => fetchClaudeLimits({
+    claudeWebCookie: 'sessionKey=sk-ant-multi-device',
+    claudeWebOrganizationId: selectedId,
+    claudePrepaidBalanceEnabled: false
+  }, {
+    providerRuntimeState: new Map(),
+    fetch: async (url) => {
+      if (url.endsWith('/api/organizations')) return { ok: true, json: async () => organizations };
+      if (url.endsWith('/api/account')) return { ok: true, json: async () => ({ uuid: 'account-multi' }) };
+      if (url.includes('/usage?')) return { ok: true, json: async () => ({ five_hour: { utilization: selectedId === 'free' ? 12 : 42 } }) };
+      throw new Error(`unexpected endpoint: ${url}`);
+    }
+  });
+  const [free, team, sameTeam] = await Promise.all([collect('free'), collect('team'), collect('team')]);
+  assert.notEqual(free.accountKey, team.accountKey);
+  assert.equal(team.accountKey, sameTeam.accountKey);
+  const oauthTeam = await fetchClaudeLimits({}, {
+    platform: 'linux',
+    claudeCredentialPath: '/home/test/.claude/.credentials.json',
+    stat: async () => ({ mtimeMs: 1 }),
+    readFile: async () => JSON.stringify({ claudeAiOauth: {
+      accessToken: 'access-team',
+      refreshToken: 'refresh-team',
+      expiresAt: Date.now() + 86_400_000,
+      subscriptionType: 'team'
+    } }),
+    fetch: fakeClaudeOauthFetch({ five_hour: { utilization: 42 } }, {
+      account: { uuid: 'account-multi' },
+      organization: { uuid: 'team' }
+    })
+  });
+  assert.equal(oauthTeam.accountKey, team.accountKey);
+  const providers = aggregateLimits([
+    { deviceId: 'mac', limits: { providers: [free] } },
+    { deviceId: 'windows', limits: { providers: [team] } },
+    { deviceId: 'linux', limits: { providers: [sameTeam] } }
+  ], 0, Date.now()).providers.filter((provider) => provider.provider === 'claude');
+  assert.equal(providers.length, 2);
+  assert.deepEqual(new Set(providers.map((provider) => provider.windows[0].usedPercent)), new Set([12, 42]));
+});
+
+test('Claude Web rejects a stored fallback when a chat organization becomes eligible', async () => {
+  for (const capabilities of [['files'], ['api']]) {
+    const fallback = { uuid: 'fallback', name: 'Old workspace', capabilities };
+    const chat = { uuid: 'chat', name: 'Chat workspace', capabilities: ['chat'] };
+    let organizations = [fallback];
+    let nowMs = Date.parse('2026-07-25T00:00:00Z');
+    let usageRequests = 0;
+    const deps = {
+      now: () => nowMs,
+      claudeIdentityCacheTtlMs: 1000,
+      providerRuntimeState: new Map(),
+      fetch: async (url) => {
+        if (url.endsWith('/api/organizations')) return { ok: true, json: async () => organizations };
+        if (url.endsWith('/api/account')) return { ok: true, json: async () => ({ uuid: 'account-web', email_address: 'owner@example.com' }) };
+        if (url.includes('/usage?')) {
+          usageRequests += 1;
+          return { ok: true, json: async () => ({ five_hour: { utilization: 12 } }) };
+        }
+        throw new Error(`unexpected endpoint: ${url}`);
+      }
+    };
+    const options = { claudeWebCookie: 'sessionKey=sk-ant-fallback', claudeWebOrganizationId: 'fallback', claudePrepaidBalanceEnabled: false };
+    assert.equal((await fetchClaudeLimits(options, deps)).status, 'ok');
+    assert.equal(usageRequests, 1);
+    organizations = [fallback, chat];
+    nowMs += 1001;
+    await assert.rejects(fetchClaudeLimits(options, deps), (error) => error.code === 'CLAUDE_WEB_ORGANIZATION_NOT_FOUND');
+    assert.equal(usageRequests, 1, 'the ineligible stored organization must not be queried again');
+  }
+});
+
+test('Claude Web keeps Team usage, identity and prepaid balance together regardless of Free organization order', async () => {
+  const free = { uuid: 'organization-free', name: 'Personal', capabilities: ['chat'] };
+  const team = { uuid: 'organization-team', name: 'Team Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' };
+  for (const organizations of [[free, team], [team, free]]) {
+    const requests = [];
+    const responses = new Map([
+      ['/api/organizations', organizations],
+      ['/api/account', {
+        uuid: 'account-multi',
+        memberships: [
+          { organization: free, seat_tier: null },
+          { organization: team, seat_tier: 'team_standard' }
+        ]
+      }],
+      ['/api/organizations/organization-free/usage?cedar_ember=1', { five_hour: null, seven_day: null }],
+      ['/api/organizations/organization-team/usage?cedar_ember=1', {
+        five_hour: { utilization: 21, resets_at: '2026-07-25T05:00:00Z' },
+        seven_day: { utilization: 35, resets_at: '2026-08-01T00:00:00Z' }
+      }],
+      ['/api/organizations/organization-team/prepaid/credits', { amount: 1234, currency: 'USD' }]
+    ]);
+    const provider = await fetchClaudeLimits({ claudeWebCookie: 'sessionKey=sk-ant-free-team', claudeWebOrganizationId: team.uuid }, {
+      providerRuntimeState: new Map(),
+      fetch: async (url) => {
+        const parsed = new URL(url);
+        const endpoint = parsed.pathname + parsed.search;
+        requests.push(endpoint);
+        assert.ok(responses.has(endpoint), `unexpected endpoint: ${endpoint}`);
+        return { ok: true, json: async () => responses.get(endpoint) };
+      }
+    });
+    assert.deepEqual(requests, [
+      '/api/organizations',
+      '/api/organizations/organization-team/usage?cedar_ember=1',
+      '/api/account',
+      '/api/organizations/organization-team/prepaid/credits'
+    ]);
+    assert.equal(provider.status, 'ok');
+    assert.equal(provider.accountName, team.name);
+    assert.equal(provider.accountLabel, 'Team');
+    assert.deepEqual(provider.windows.map((window) => [window.kind, window.usedPercent]), [
+      ['session', 21], ['weekly', 35], ['billing', null]
+    ]);
+    assert.equal(provider.balance.amount, 12.34);
+  }
 });
 
 test('Claude Web caches stable identity and reuses it when account lookup is transiently unavailable', async () => {
@@ -463,7 +757,7 @@ test('Claude Web caches stable identity and reuses it when account lookup is tra
   assert.equal(cached.accountKey, first.accountKey);
   assert.equal(cached.windows[0].usedPercent, 23);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].endsWith('/usage'), true);
+  assert.equal(requests[0].endsWith('/usage?cedar_ember=1'), true);
 
   requests.length = 0;
   nowMs += 2000;
@@ -474,7 +768,35 @@ test('Claude Web caches stable identity and reuses it when account lookup is tra
   assert.equal(second.accountKey, first.accountKey);
   assert.equal(second.windows[0].usedPercent, 37);
   assert.equal(requests.some((url) => url.endsWith('/api/account')), true);
-  assert.equal(requests.some((url) => url.endsWith('/usage')), true);
+  assert.equal(requests.some((url) => url.endsWith('/usage?cedar_ember=1')), true);
+});
+
+test('Claude Web does not label a newly selected organization with another organization’s stale identity', async () => {
+  const free = { uuid: 'free', name: 'Personal', capabilities: ['chat'] };
+  const team = { uuid: 'team', name: 'Workspace', capabilities: ['chat', 'raven'], raven_type: 'team' };
+  let nowMs = 1000;
+  let accountAvailable = true;
+  const deps = {
+    now: () => nowMs,
+    providerRuntimeState: new Map(),
+    fetch: async (url) => {
+      if (url.endsWith('/api/organizations')) return { ok: true, json: async () => [free, team] };
+      if (url.includes('/usage?')) return { ok: true, json: async () => ({ five_hour: { utilization: 82 } }) };
+      if (url.endsWith('/api/account')) return accountAvailable
+        ? { ok: true, json: async () => ({ uuid: 'account', memberships: [{ organization: free }, { organization: team }] }) }
+        : { ok: false, status: 503 };
+      throw new Error(`unexpected endpoint ${url}`);
+    }
+  };
+  const options = { claudeWebCookie: 'sessionKey=sk-ant-switch', claudePrepaidBalanceEnabled: false };
+  const first = await fetchClaudeLimits({ ...options, claudeWebOrganizationId: 'free' }, deps);
+  assert.equal(first.accountName, 'Personal');
+  accountAvailable = false;
+  nowMs += 1000;
+  await assert.rejects(
+    fetchClaudeLimits({ ...options, claudeWebOrganizationId: 'team' }, deps),
+    (error) => error.code === 'CLAUDE_IDENTITY_UNAVAILABLE'
+  );
 });
 
 test('Claude Web requires the account endpoint on a cold identity cache', async () => {
@@ -485,7 +807,7 @@ test('Claude Web requires the account endpoint on a cold identity cache', async 
         if (url.endsWith('/api/organizations')) {
           return { ok: true, json: async () => [{ uuid: 'organization-web' }] };
         }
-        if (url.endsWith('/usage')) {
+        if (url.endsWith('/usage?cedar_ember=1')) {
           return {
             ok: true,
             json: async () => ({
@@ -549,10 +871,18 @@ test('Claude Web authentication failure does not silently fall back to another l
   assert.equal(spawned, false);
 });
 
-test('Claude limits fall back to direct CLI usage on Windows when OAuth usage is unavailable', async () => {
-  const provider = await fetchClaudeLimits({}, {
+test('Claude limits fall back to direct CLI usage in the probe directory on Windows', async t => {
+  const fixtureDir = await fs.mkdtemp(path.join(probeTempRoot, 'claude-direct-probe-'));
+  t.after(() => fs.rm(fixtureDir, { recursive: true, force: true }));
+  t.mock.method(os, 'userInfo', () => ({ homedir: fixtureDir }));
+  const probeDir = claudeProbeDir({ platform: 'win32' });
+  const spawnUsage = fakeSpawnForClaudeUsage();
+  let spawnedCwd;
+  let starts = 0;
+  const deps = {
     platform: 'win32',
-    env: {},
+    env: { CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0', TOKEN_MONITOR_SHARED_DIR: path.join(fixtureDir, 'shared'),
+      APPDATA: path.join(fixtureDir, 'redirected'), LOCALAPPDATA: path.join(fixtureDir, 'redirected-local') },
     now: () => Date.parse('2026-06-11T00:00:00Z'),
     claudeCredentialPath: 'C:\\Users\\Javis\\.claude\\.credentials.json',
     stat: async () => ({ mtimeMs: 1 }),
@@ -569,9 +899,18 @@ test('Claude limits fall back to direct CLI usage on Windows when OAuth usage is
     }),
     existsSync: () => false,
     isClaudeCliAuthenticated: async () => true,
-    spawn: fakeSpawnForClaudeUsage()
-  });
+    runClaudeVersion: async () => '',
+    claudeProbeDir: path.join(fixtureDir, 'ignored-probe'),
+    spawn: (command, args, options) => {
+      starts++;
+      spawnedCwd = options.cwd;
+      return spawnUsage(command, args, options);
+    }
+  };
+  const provider = await fetchClaudeLimits({}, deps);
 
+  assert.equal(spawnedCwd, await fs.realpath(probeDir));
+  assert.equal((await fs.stat(probeDir)).isDirectory(), true);
   assert.equal(provider.provider, 'claude');
   assert.equal(provider.status, 'ok');
   assert.equal(provider.source, 'cli');
@@ -579,6 +918,13 @@ test('Claude limits fall back to direct CLI usage on Windows when OAuth usage is
   assert.equal(provider.windows[0].usedPercent, 5);
   assert.equal(provider.windows[1].kind, 'weekly');
   assert.equal(provider.windows[1].usedPercent, 20);
+  assert.equal(await fs.stat(path.join(fixtureDir, 'shared')).catch(() => null), null);
+  assert.equal(await fs.stat(deps.claudeProbeDir).catch(() => null), null);
+
+  await fs.rename(probeDir, probeDir + '-saved');
+  await fs.symlink(probeDir + '-saved', probeDir, 'junction');
+  await assert.rejects(fetchClaudeLimits({}, deps));
+  assert.equal(starts, 1, 'a linked fixed leaf must fail before the direct CLI starts');
 });
 
 test('Claude limits fall back to CLI usage when OAuth credentials are not discoverable', async () => {
@@ -702,21 +1048,24 @@ test('Claude auth status uses cmd.exe without shell mode on Windows', async () =
 });
 
 test('Claude PTY probing preserves the first executable Python failure', async (t) => {
-  const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'token-monitor-claude-python-'));
-  t.after(() => fs.rm(probeDir, { recursive: true, force: true }));
+  const fixtureDir = await fs.mkdtemp(path.join(probeTempRoot, 'token-monitor-claude-python-'));
+  t.after(() => fs.rm(fixtureDir, { recursive: true, force: true }));
+  const probeDir = path.join(fixtureDir, 'probe');
   const calls = [];
 
   await assert.rejects(
     touchClaudeAuthPath({
       platform: 'darwin',
-      env: { TERM: 'dumb' },
+      env: { TERM: 'dumb', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0' },
       claudeProbeDir: probeDir,
       existsSync: () => false,
       spawn: (command, args, options) => {
         calls.push(command);
         assert.equal(options.env.TERM, 'xterm-256color');
         assert.equal(options.env.DISABLE_AUTOUPDATER, '1');
-        const script = args[1];
+        assert.equal(options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '1');
+        assert.deepEqual(args.slice(0, 2), ['-I', '-c']);
+        const script = args[2];
         assert.match(script, /matched_at = None/);
         assert.match(script, /matched_at is not None and now - matched_at >= 2/);
         assert.doesNotMatch(script, /time\.sleep\(2\)/);
@@ -741,18 +1090,21 @@ test('Claude PTY probing preserves the first executable Python failure', async (
 });
 
 test('Claude PTY prompt matching handles overlapping tokens with one carriage return', async (t) => {
-  const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'token-monitor-claude-prompt-'));
-  t.after(() => fs.rm(probeDir, { recursive: true, force: true }));
+  const fixtureDir = await fs.mkdtemp(path.join(probeTempRoot, 'token-monitor-claude-prompt-'));
+  t.after(() => fs.rm(fixtureDir, { recursive: true, force: true }));
+  const probeDir = path.join(fixtureDir, 'probe');
   let script = '';
 
   await assert.rejects(
     touchClaudeAuthPath({
       platform: 'darwin',
-      env: {},
+      env: { CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0' },
       claudeProbeDir: probeDir,
       existsSync: () => false,
-      spawn: (_command, args) => {
-        script = args[1];
+      spawn: (_command, args, options) => {
+        assert.equal(options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '1');
+        assert.deepEqual(args.slice(0, 2), ['-I', '-c']);
+        script = args[2];
         const child = new EventEmitter();
         child.stdout = new EventEmitter();
         child.stderr = new EventEmitter();
@@ -774,33 +1126,78 @@ test('Claude PTY prompt matching handles overlapping tokens with one carriage re
   assert.equal(promptBlock.match(/write_master\(b"\\r"\)/g)?.length, 1);
 });
 
+test('Claude PTY usage probes suppress history without changing the parent environment', async (t) => {
+  const fixtureDir = await fs.mkdtemp(path.join(probeTempRoot, 'token-monitor-claude-history-'));
+  t.after(() => fs.rm(fixtureDir, { recursive: true, force: true }));
+  const probeDir = path.join(fixtureDir, 'probe');
+  for (const platform of ['darwin', 'linux']) {
+    const env = { CLAUDE_CODE_SKIP_PROMPT_HISTORY: '0' };
+    const provider = await fetchClaudeLimits({}, {
+      platform,
+      env,
+      claudeProbeDir: probeDir,
+      stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      readMacKeychain: false,
+      isClaudeCliAuthenticated: async () => true,
+      runClaudeVersion: async () => '',
+      existsSync: () => false,
+      spawn: (command, _args, options) => {
+        assert.equal(command, 'python3');
+        assert.equal(options.env.TOKEN_MONITOR_CLAUDE_SLASH_COMMAND, '/usage');
+        assert.equal(options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '1');
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => {};
+        process.nextTick(() => {
+          child.stdout.emit('data', 'Current session\n95% left\nResets 6pm\nCurrent week\n80% left\nResets Jun 18');
+          child.emit('close', 0);
+        });
+        return child;
+      }
+    });
+    assert.equal(provider.source, 'cli');
+    assert.equal(provider.windows[0].usedPercent, 5);
+    assert.equal(env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '0');
+  }
+});
+
 test('Claude CLI commands execute from a Windows path containing spaces', {
   skip: process.platform !== 'win32'
 }, async (t) => {
-  const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), 'token monitor claude '));
+  const fixtureDir = await fs.mkdtemp(path.join(probeTempRoot, 'token monitor claude '));
+  t.mock.method(os, 'userInfo', () => ({ homedir: fixtureDir }));
+  const expectedProbeDir = claudeProbeDir({ platform: 'win32' });
   const command = path.join(fixtureDir, 'claude.cmd');
+  const handler = path.join(fixtureDir, 'fake-claude.cjs');
   t.after(() => fs.rm(fixtureDir, { recursive: true, force: true }));
-  await fs.writeFile(command, [
-    '@echo off',
-    'if /I "%~1"=="auth" goto auth',
-    'if /I "%~1"=="/usage" goto usage',
-    'exit /b 1',
-    ':auth',
-    'echo {"loggedIn":true}',
-    'exit /b 0',
-    ':usage',
-    'echo Current session',
-    'echo 95%% left',
-    'echo Resets 6pm',
-    'echo Current week ^(all models^)',
-    'echo 80%% left',
-    'echo Resets Jun 19',
-    'exit /b 0'
-  ].join('\r\n'));
+  await fs.writeFile(command, `@echo off\r\n"${process.execPath}" "${handler}" %*\r\n`);
+  await fs.writeFile(handler, `
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+assert.equal(process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY, '1');
+if (args[0] === 'auth') console.log('{"loggedIn":true}');
+else if (args.includes('--version')) console.log('2.1.177 (Claude Code)');
+else {
+  const fs = require('node:fs');
+  assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(process.env.EXPECTED_PROBE_CWD));
+  assert.equal(args.at(-1), '/usage');
+  assert.equal(args.at(-2), '--');
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
+  assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).disableAllHooks, true);
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.equal(args[args.indexOf('--allowed-tools') + 1], '');
+  console.log('Current session\\n95% left\\nResets 6pm\\nCurrent week (all models)\\n80% left\\nResets Jun 19');
+}
+`);
 
   const deps = {
     platform: 'win32',
-    env: { ...process.env, TOKEN_MONITOR_CLAUDE_COMMAND: command },
+    env: { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec,
+      HOME: fixtureDir, USERPROFILE: fixtureDir, CLAUDE_CONFIG_DIR: path.join(fixtureDir, 'config'),
+      EXPECTED_PROBE_CWD: expectedProbeDir,
+      TOKEN_MONITOR_CLAUDE_COMMAND: command },
+    claudeProbeDir: path.join(fixtureDir, 'probe'),
     now: () => Date.parse('2026-06-13T07:00:00Z'),
     claudeCredentialPath: path.join(fixtureDir, 'missing-credentials.json'),
     stat: async () => {
@@ -859,7 +1256,7 @@ test('Claude limits read Windows Credential Manager credentials when credential 
   assert.equal(provider.provider, 'claude');
   assert.equal(provider.status, 'ok');
   assert.equal(provider.source, 'oauth');
-  assert.equal(provider.accountLabel, 'Max 5x');
+  assert.equal(provider.accountLabel, 'Max');
   assert.equal(provider.windows[0].usedPercent, 12);
 });
 
@@ -904,13 +1301,15 @@ test('Claude OAuth profile provides stable cross-device account identity and met
 
   const mac = await collect('/Users/test/.claude/.credentials.json', 'account-a', 'organization-a');
   const windows = await collect('C:\\Users\\test\\.claude\\.credentials.json', 'account-a', 'organization-changed');
+  const sameOrganization = await collect('/home/same/.claude/.credentials.json', 'account-a', 'organization-a');
   const other = await collect('/home/other/.claude/.credentials.json', 'account-b', 'organization-a');
 
-  assert.equal(mac.accountKey, windows.accountKey);
+  assert.notEqual(mac.accountKey, windows.accountKey);
+  assert.equal(mac.accountKey, sameOrganization.accountKey);
   assert.notEqual(mac.accountKey, other.accountKey);
   assert.equal(mac.accountEmail, 'owner@example.com');
   assert.equal(mac.accountName, 'Example Workspace');
-  assert.equal(mac.accountLabel, 'Max 5x');
+  assert.equal(mac.accountLabel, 'Max');
 });
 
 test('Claude OAuth profile failures never derive account identity from rotating credentials', async () => {
@@ -956,10 +1355,11 @@ test('Claude OAuth profile failures never derive account identity from rotating 
   assert.equal(cliCalls, 0);
 });
 
-test('Claude OAuth keeps fresh quota with cached identity when profile lookup is transiently unavailable', async () => {
+test('Claude OAuth keeps cached identity on a profile failure and adopts a changed organization', async () => {
   const providerRuntimeState = new Map();
   let nowMs = Date.parse('2026-07-25T00:00:00Z');
   let profileAvailable = true;
+  let organizationId = 'organization-default';
   let utilization = 12;
   const deps = {
     platform: 'linux',
@@ -978,7 +1378,10 @@ test('Claude OAuth keeps fresh quota with cached identity when profile lookup is
     fetch: async (url) => {
       if (url.endsWith('/api/oauth/profile')) {
         return profileAvailable
-          ? { ok: true, json: async () => DEFAULT_CLAUDE_PROFILE }
+          ? { ok: true, json: async () => ({
+              ...DEFAULT_CLAUDE_PROFILE,
+              organization: { uuid: organizationId }
+            }) }
           : { ok: false, status: 503 };
       }
       return {
@@ -997,6 +1400,12 @@ test('Claude OAuth keeps fresh quota with cached identity when profile lookup is
   assert.equal(second.accountKey, first.accountKey);
   assert.equal(second.windows[0].usedPercent, 44);
   assert.equal(second.source, 'oauth');
+
+  nowMs += 2000;
+  profileAvailable = true;
+  organizationId = 'organization-changed';
+  const third = await fetchClaudeLimits({}, deps);
+  assert.notEqual(third.accountKey, first.accountKey);
 });
 
 test('Claude OAuth usage mapping accepts camelCase response fields', async () => {
@@ -1176,7 +1585,7 @@ test('Claude successful OAuth keeps plan label without probing CLI', async () =>
 
   assert.equal(provider.source, 'oauth');
   assert.equal(provider.sourceDetail, '');
-  assert.equal(provider.accountLabel, 'Max 5x');
+  assert.equal(provider.accountLabel, 'Max');
   assert.equal(provider.windows[0].remainingPercent, 0);
   assert.equal(cliCalls, 0);
 });
@@ -1262,20 +1671,25 @@ test('Claude CLI usage preserves time-only resets in their own quota sections', 
   assert.equal(typeof weekly.resetsAt, 'string');
 });
 
-test('Claude CLI usage never borrows the weekly percentage for a missing session', () => {
-  assert.throws(
-    () => mapClaudeCliUsageToProvider([
-      'Current session',
-      'Current week',
-      '80% left',
-      'Resets Jul 22'
-    ].join('\n'), {
-      now: new Date('2026-07-15T00:00:00Z'),
-      updatedAt: '2026-07-15T00:00:00Z'
-    }),
-    (error) => error?.status === 'unavailable'
-      && error?.message === 'Claude CLI usage missing current session'
-  );
+test('Claude CLI usage keeps weekly quota without inventing a missing session', () => {
+  const provider = mapClaudeCliUsageToProvider([
+    'Current session',
+    'Current week',
+    '80% left',
+    'Resets Jul 22'
+  ].join('\n'), {
+    now: new Date('2026-07-15T00:00:00Z'),
+    updatedAt: '2026-07-15T00:00:00Z'
+  });
+  assert.deepEqual(provider.windows.map(window => window.kind), ['weekly']);
+  assert.equal(provider.windows[0].remainingPercent, 80);
+});
+
+test('Claude CLI usage rejects output without session or all-model weekly quota', () => {
+  for (const text of ['Plan: Ultra', '65% left', 'Current week (Sonnet only)\n65% left']) {
+    assert.throws(() => mapClaudeCliUsageToProvider(text),
+      error => error?.status === 'unavailable' && error?.message === 'Claude CLI usage missing quota');
+  }
 });
 
 test('Claude CLI usage never borrows Sonnet-only data for a missing all-model weekly window', () => {
@@ -1335,6 +1749,15 @@ test('Claude CLI usage carries account email and organization into the provider 
   assert.equal(provider.accountEmail, 'owner@example.com');
   assert.equal(provider.accountName, 'Example Team');
   assert.equal(provider.accountLabel, 'Max');
+});
+
+test('Claude CLI usage displays current names for legacy and current plan text', () => {
+  for (const [plan, accountLabel] of [
+    ['Max 5x', 'Max'], ['Max 20x', 'Ultra'], ['Max', 'Max'], ['Ultra', 'Ultra']
+  ]) {
+    const provider = mapClaudeCliUsageToProvider(`Current session\n95% left\nPlan: ${plan}`);
+    assert.equal(provider.accountLabel, accountLabel);
+  }
 });
 
 test('Claude CLI usage maps out-of-order PTY reset lines by window shape', () => {
@@ -1515,6 +1938,142 @@ test('Claude usage credits honour a non-cent decimal_places', () => {
   assert.equal(window.used, 235);
   assert.equal(window.limit, 2000);
   assert.equal(window.currency, 'JPY');
+});
+
+test('Claude OAuth usage maps cedar_ember reset grants into resetCredits', () => {
+  const provider = mapClaudeUsageToProvider(claudeUsagePayload({
+    cedar_ember: {
+      grants: [
+        {
+          id: 'later-promo',
+          label: 'Later promo reset',
+          resets_left: 2,
+          resets_total: 2,
+          starts_at: '2030-01-01T00:00:00Z',
+          ends_at: '2030-02-01T00:00:00Z',
+          clears: ['seven_day'],
+          usable_now: true,
+          use_requires_limit: false,
+          paused: false
+        },
+        {
+          id: 'launch-promo',
+          label: 'Launch promo reset',
+          resets_left: 1,
+          resets_total: 1,
+          starts_at: '2030-01-01T00:00:00Z',
+          ends_at: '2030-01-15T00:00:00Z',
+          clears: ['five_hour', 'seven_day', 'seven_day_overage_included'],
+          usable_now: true,
+          use_requires_limit: false,
+          paused: false
+        }
+      ]
+    }
+  }), { now: Date.parse('2030-01-02T00:00:00Z') });
+
+  const resetCredits = provider.resetCredits;
+  assert.equal(resetCredits.availableCount, 3);
+  assert.equal(resetCredits.nextExpiresAt, '2030-01-15T00:00:00.000Z');
+  assert.deepEqual(resetCredits.expirations, ['2030-01-15T00:00:00.000Z', '2030-02-01T00:00:00.000Z']);
+  assert.equal(resetCredits.grants.length, 2);
+  const launch = resetCredits.grants[1];
+  assert.equal(launch.id, 'launch-promo');
+  assert.equal(launch.label, 'Launch promo reset');
+  assert.equal(launch.resetsLeft, 1);
+  assert.equal(launch.resetsTotal, 1);
+  assert.equal(launch.endsAt, '2030-01-15T00:00:00.000Z');
+  assert.deepEqual(launch.clears, ['five_hour', 'seven_day', 'seven_day_overage_included']);
+  assert.equal(launch.usableNow, true);
+  assert.equal(launch.useRequiresLimit, false);
+  assert.equal(launch.paused, false);
+});
+
+test('Claude OAuth usage drops spent and lapsed reset grants', () => {
+  const provider = mapClaudeUsageToProvider(claudeUsagePayload({
+    cedar_ember: {
+      grants: [
+        {
+          id: 'spent',
+          label: 'Spent reset',
+          resets_left: 0,
+          resets_total: 1,
+          ends_at: '2030-01-15T00:00:00Z',
+          clears: ['five_hour'],
+          usable_now: false
+        },
+        {
+          id: 'lapsed',
+          label: 'Lapsed reset',
+          resets_left: 1,
+          resets_total: 1,
+          ends_at: '2020-01-15T00:00:00Z',
+          clears: ['five_hour'],
+          usable_now: false
+        }
+      ]
+    }
+  }), { now: Date.parse('2030-01-02T00:00:00Z') });
+
+  assert.equal(provider.resetCredits, null);
+});
+
+test('Claude OAuth usage without cedar_ember grants carries no resetCredits', () => {
+  for (const cedar_ember of [null, {}, { grants: [] }]) {
+    const provider = mapClaudeUsageToProvider(claudeUsagePayload({ cedar_ember }));
+    assert.equal(provider.resetCredits, null);
+  }
+});
+
+test('Claude OAuth usage asks the usage endpoint for reset grants', async () => {
+  const requested = [];
+  let usageHeaders = null;
+  const provider = await fetchClaudeLimits({}, {
+    platform: 'linux',
+    now: () => Date.parse('2026-07-25T00:00:00Z'),
+    claudeCredentialPath: '/same/path/.credentials.json',
+    stat: async () => ({ mtimeMs: 1 }),
+    readFile: async () => JSON.stringify({
+      claudeAiOauth: {
+        accessToken: 'stable-access',
+        refreshToken: 'stable-refresh',
+        expiresAt: Date.parse('2026-07-26T00:00:00Z')
+      }
+    }),
+    fetch: async (url, options) => {
+      requested.push(url);
+      if (url.includes('/api/oauth/usage')) usageHeaders = options?.headers || null;
+      if (url.endsWith('/api/oauth/profile')) {
+        return { ok: true, json: async () => DEFAULT_CLAUDE_PROFILE };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          five_hour: { utilization: 12, resets_at: '2026-07-25T05:00:00Z' },
+          cedar_ember: {
+            grants: [{
+              id: 'launch-promo',
+              label: 'Launch promo reset',
+              resets_left: 1,
+              resets_total: 1,
+              ends_at: '2030-01-15T00:00:00Z',
+              clears: ['five_hour', 'seven_day'],
+              usable_now: true
+            }]
+          }
+        })
+      };
+    }
+  });
+
+  const usageRequest = requested.find((url) => url.includes('/api/oauth/usage'));
+  assert.equal(new URL(usageRequest).searchParams.get('cedar_ember'), '1');
+  // Anthropic gates cedar_ember on the client surface: any user-agent that
+  // is not Claude Code gets `eligible: false` with no grants, so the OAuth
+  // usage call must present as the CLI.
+  assert.match(usageHeaders?.['user-agent'], /^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
+  assert.equal(provider.resetCredits.availableCount, 1);
+  assert.equal(provider.resetCredits.grants[0].label, 'Launch promo reset');
 });
 
 const PREPAID_CREDITS = {
@@ -1936,13 +2495,13 @@ test('a personal Pro account takes its plan from the organization capabilities',
   }), 'Pro');
 });
 
-test('a personal Max account keeps the rate limit tier refinement', async () => {
+test('a personal legacy Max 20x account displays Ultra', async () => {
   assert.equal(await personalPlanLabel({
     uuid: 'org-personal',
     name: 'Personal',
     capabilities: ['chat', 'claude_max'],
     rate_limit_tier: 'default_claude_max_20x'
-  }), 'Max 20x');
+  }), 'Ultra');
 });
 
 test('a membership from another organization never supplies the plan', async () => {
@@ -1971,11 +2530,11 @@ test('a membership from another organization never supplies the plan', async () 
       )
     }
   );
-  assert.equal(provider.accountLabel, 'Max 20x');
+  assert.equal(provider.accountLabel, 'Ultra');
   assert.equal(provider.accountName, 'Selected Max Org');
 });
 
-test('the Max variant comes from the rate limit tier, not the capability', async () => {
+test('the legacy Max 5x tier displays Max', async () => {
   // There is no `claude_max_5x` capability: claude.ai reports plain `claude_max`
   // for both variants and separates them on `rate_limit_tier`.
   assert.equal(await personalPlanLabel({
@@ -1983,7 +2542,7 @@ test('the Max variant comes from the rate limit tier, not the capability', async
     name: 'Personal',
     capabilities: ['chat', 'claude_max'],
     rate_limit_tier: 'default_claude_max_5x'
-  }), 'Max 5x');
+  }), 'Max');
 });
 
 async function planLabelFor(organization, seatTier) {

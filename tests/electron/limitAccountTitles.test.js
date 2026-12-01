@@ -4,26 +4,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const { createLimitWindowsView } = require('../../src/electron/renderer/limits/windowsView');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
-const { LIMIT_PROVIDER_IDS } = require('../../src/shared/limitProviders');
+const { LIMIT_PROVIDER_IDS } = require('../../src/shared/limits/providers');
 const {
   accountEmailLabel,
   accountTitleLabel,
   codexAccountDisplayLabel,
   maskEmailAddress
 } = require('../../src/electron/renderer/accountIdentity');
-
-const TITLE_FUNCTIONS = [
-  'limitAccountTitle',
-  'limitAccountEmailsMasked',
-  'limitAccountDefaultTitle',
-  'codexAccountTitle',
-  'opencodeAccountTitle',
-  'namedApiAccountTitle',
-  'volcenginePlanAccountTitle'
-];
+const limitWindowLabels = require('../../src/shared/limits/windowLabels');
 
 function readRendererFile(name) {
   return fs.readFileSync(path.join(rendererDir, name), 'utf8');
@@ -57,59 +48,39 @@ function balancedBlock(source, header) {
   assert.fail(`${header} should close`);
 }
 
-// The renderer is a plain browser script, so run the title functions (plus the
-// provider table they dispatch through) in a sandbox instead of loading the DOM.
-function runTitle(source, expression, context = {}) {
-  const snippets = TITLE_FUNCTIONS.map((name) => balancedBlock(source, `function ${name}(`));
-  snippets.unshift(balancedBlock(source, 'const LIMIT_ACCOUNT_TITLES = {'));
-  return vm.runInNewContext(`${snippets.join('\n')}\n${expression}`, context);
-}
-
-function titleContext(maskLimitAccountEmails) {
-  return {
-    accountIdentityApi: { accountEmailLabel, accountTitleLabel, codexAccountDisplayLabel, maskEmailAddress },
-    state: { settings: { maskLimitAccountEmails } },
+function titleView(maskLimitAccountEmails) {
+  return createLimitWindowsView({
+    accountIdentity: { accountEmailLabel, accountTitleLabel, codexAccountDisplayLabel, maskEmailAddress },
+    // MiMo's title path takes its words from the shared display vocabulary,
+    // the way the view receives them from its host.
+    mimoProductLabel: limitWindowLabels.mimoProductLabel,
+    settings: () => ({ maskLimitAccountEmails }),
     t: (key) => (key === 'settings.codex.personalWorkspace' ? 'Personal' : key)
-  };
+  });
 }
 
 test('account email masking is applied by the shared limits title resolver', () => {
-  const app = readRendererFile('app.js');
+  const masked = titleView(true);
+  const unmasked = titleView(false);
 
   assert.equal(maskEmailAddress('primary.user@example.com'), 'p***r@example.com');
   assert.equal(maskEmailAddress('secondary.user@example.com'), 's***r@example.com');
   assert.equal(maskEmailAddress('ab@example.com'), 'a***b@example.com');
 
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('claude', { accountEmail: 'primary.user@example.com' }, 0)",
-      titleContext(false)
-    ),
+    unmasked.limitAccountTitle('claude', { accountEmail: 'primary.user@example.com' }, 0),
     'primary.user@example.com'
   );
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('claude', { accountEmail: 'primary.user@example.com' }, 0)",
-      titleContext(true)
-    ),
+    masked.limitAccountTitle('claude', { accountEmail: 'primary.user@example.com' }, 0),
     'p***r@example.com'
   );
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('codex', { accountEmail: 'primary.user@example.com' }, 0)",
-      titleContext(true)
-    ),
+    masked.limitAccountTitle('codex', { accountEmail: 'primary.user@example.com' }, 0),
     'p***r@example.com'
   );
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('future-provider', { accountEmail: 'secondary.user@example.com' }, 0)",
-      titleContext(true)
-    ),
+    masked.limitAccountTitle('future-provider', { accountEmail: 'secondary.user@example.com' }, 0),
     's***r@example.com'
   );
 });
@@ -118,7 +89,7 @@ test('account email masking is applied by the shared limits title resolver', () 
 // addresses while the limits panel masked them. Every provider now resolves
 // through one table, and a provider that is missing from it must still mask.
 test('no limits provider can render a raw account email while masking is on', () => {
-  const app = readRendererFile('app.js');
+  const view = titleView(true);
   const providers = [...LIMIT_PROVIDER_IDS, 'future-provider'];
 
   for (const id of providers) {
@@ -127,11 +98,7 @@ test('no limits provider can render a raw account email while masking is on', ()
       { accountEmail: 'primary.user@example.com', accountName: 'Acme Team' },
       { accountEmail: 'primary.user@example.com', accountLabel: 'Pro' }
     ]) {
-      const title = runTitle(
-        app,
-        `limitAccountTitle('${id}', ${JSON.stringify(account)}, 0)`,
-        titleContext(true)
-      );
+      const title = view.limitAccountTitle(id, account, 0);
       assert.doesNotMatch(
         title,
         /primary\.user/,
@@ -143,47 +110,40 @@ test('no limits provider can render a raw account email while masking is on', ()
 
 test('title resolution matches between the limits panel and Home', () => {
   const app = readRendererFile('app.js');
-  const renderGroups = [
-    ["renderLimitProviderRow\\('codex', limitAccountTitle\\('codex', provider, index, providers\\)", 'codex'],
-    ["renderLimitProviderRow\\('claude', limitAccountTitle\\('claude', provider, index, providers\\)", 'claude'],
-    ["renderLimitProviderRow\\('mimo', limitAccountTitle\\('mimo', provider, index, providers\\)", 'mimo'],
-    ["renderLimitProviderRow\\('opencode', limitAccountTitle\\('opencode', provider, index, providers\\)", 'opencode']
-  ];
-  for (const [pattern, provider] of renderGroups) {
-    assert.match(app, new RegExp(pattern), `${provider} rows should resolve titles through limitAccountTitle`);
-  }
-  assert.match(app, /limitAccountTitle\(providerId, provider, index, providers\)/);
+  const view = readRendererFile('limits/windowsView.js');
+  const dock = readRendererFile('edgeDock/dock.js');
+  // Every surface resolves account titles through the one function, and it is
+  // called from exactly one place per surface: the view's own group builder,
+  // the page's Home/tray path, and the card's card builder. No provider branch
+  // is left to disagree with another.
+  assert.match(view, /limitAccountTitle\(providerId, provider, index, providers\)/);
   assert.match(app, /limitAccountTitle\(id, provider, index, providerEntries\)/);
+  const detail = balancedBlock(dock, 'function providerCard(');
+  assert.equal(detail.match(/limitAccountTitle/g), null, 'the detail card titles accounts through the view');
+  assert.match(dock, /limitAccountTitle: \(\.\.\.args\) => limitWindowsView\.limitAccountTitle\(\.\.\.args\)/, 'the notch uses the shared account title resolver');
+  assert.match(readRendererFile('notch/panel.js'), /limitAccountTitle\(entry\.provider, record, records\.indexOf\(record\), records\)/);
+  for (const name of ['codexAccountTitle', 'opencodeAccountTitle', 'namedApiAccountTitle', 'volcenginePlanAccountTitle']) {
+    assert.doesNotMatch(app, new RegExp(`${name}\\(provider, index`), `${name} should not be called from the page`);
+  }
   // The tray renders account text outside the title resolver, so it reads the
   // same setting rather than its own.
-  assert.match(
-    balancedBlock(app, 'function renderCustomTrayLayout('),
-    /item\.metric === 'account'\s*&& limitAccountEmailsMasked\(\)/
-  );
+  const customTrayLayout = balancedBlock(app, 'function renderCustomTrayLayout(');
+  assert.match(customTrayLayout, /item\.metric === 'account'\s*&& state\.settings\?\.maskLimitAccountEmails === true/);
+  assert.match(customTrayLayout, /state\.codexActiveAccount\?\.accountKey/);
+  assert.match(customTrayLayout, /\[selectedCodexKey, detectedCodexKey\]\.find/);
+  assert.match(customTrayLayout, /activeAccountKeys: activeCodexKey \? \{ codex: activeCodexKey \} : \{\}/);
 
   // Named-API providers keep their profile name on both surfaces.
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('openrouter', { accountName: 'Team key' }, 0)",
-      titleContext(true)
-    ),
+    titleView(true).limitAccountTitle('openrouter', { accountName: 'Team key' }, 0),
     'Team key'
   );
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('thirdparty', { accountName: 'environment' }, 0)",
-      titleContext(true)
-    ),
+    titleView(true).limitAccountTitle('thirdparty', { accountName: 'environment' }, 0),
     'settings.thirdparty.environment'
   );
   assert.equal(
-    runTitle(
-      app,
-      "limitAccountTitle('opencode', { accountLabel: 'Zen' }, 1)",
-      titleContext(true)
-    ),
+    titleView(true).limitAccountTitle('opencode', { accountLabel: 'Zen' }, 1),
     'Account 2'
   );
 });
@@ -191,12 +151,7 @@ test('title resolution matches between the limits panel and Home', () => {
 // Masking collapses distinct addresses into one label, so rows that share a
 // visible email must stay distinguishable without revealing what is hidden.
 test('accounts sharing a visible email are disambiguated', () => {
-  const app = readRendererFile('app.js');
-  const titlesFor = (peers, mask) => peers.map((peer, index) => runTitle(
-    app,
-    `limitAccountTitle('claude', ${JSON.stringify(peer)}, ${index}, ${JSON.stringify(peers)})`,
-    titleContext(mask)
-  ));
+  const titlesFor = (peers, mask) => peers.map((peer, index) => titleView(mask).limitAccountTitle('claude', peer, index, peers));
 
   const named = [
     { accountEmail: 'javis@example.com', accountName: 'Personal' },

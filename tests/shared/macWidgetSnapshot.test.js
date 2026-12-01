@@ -10,6 +10,8 @@ const {
   resolveWidgetSourceFreshness,
   serializeMacWidgetSnapshot
 } = require('../../src/shared/macWidgetSnapshot');
+const { normalizeLimitProvider } = require('../../src/shared/limits/core');
+const { widgetVendorPalette } = require('../../src/shared/vendorPresentation');
 const { aggregateDevices } = require('../../src/shared/usage');
 const { localIso } = require('../helpers/localTime');
 
@@ -105,6 +107,12 @@ test('builds schema v10 periods, quota and presentation', () => {
   ]);
   assert.ok(Math.abs(snapshot.periods.day.tools[0].sharePercent - (100 / 1.2)) < Number.EPSILON * 100);
   assert.ok(Math.abs(snapshot.periods.day.tools[1].sharePercent - (100 / 6)) < Number.EPSILON * 100);
+  // Tool rows arrive named, and the palette is the vendor table's, so the
+  // widget keeps no label or colour table of its own.
+  assert.deepEqual(snapshot.periods.day.tools.map((tool) => tool.displayName), ['Codex', 'Claude']);
+  assert.deepEqual(snapshot.vendors, widgetVendorPalette());
+  assert.deepEqual(snapshot.vendors.doubao, { color: '#5064FF' });
+  assert.deepEqual(snapshot.vendors.factory, { ink: true, icon: 'droid' });
   assert.deepEqual(snapshot.quota[0].windows[0], {
     kind: 'weekly', label: 'Weekly', metric: null, showMeter: true,
     usedPercent: 35,
@@ -341,12 +349,23 @@ test('merges model display-name collisions before calculating shares', () => {
   assert.match(snapshot.periods.day.models[0].id, /^model-/);
 });
 
+test('preserves KRW provider balances independently of the selected display currency', () => {
+  const snapshot = buildSnapshot({
+    limits: { providers: [
+      { provider: 'deepseek', status: 'ok', balance: { amount: 1380.25, currency: ' krw ' }, windows: [] }
+    ] }
+  }, { now: NOW, presentation: { currencyCode: 'USD' } });
+
+  assert.equal(snapshot.presentation.currencyCode, 'USD');
+  assert.deepEqual(snapshot.quota[0].balance, { amount: 1380.25, currency: 'KRW' });
+});
+
 test('preserves a zero balance and omits missing, non-finite, or unsupported balances', () => {
   const snapshot = buildSnapshot({
     limits: { providers: [
       { provider: 'deepseek', status: 'ok', balance: { amount: '0', currency: ' cny ' } },
       { provider: 'mimo', status: 'ok', balance: { amount: Infinity, currency: 'CNY' } },
-      { provider: 'cursor', status: 'ok', balance: { amount: 4.5, currency: 'EUR' } },
+      { provider: 'cursor', status: 'ok', balance: { amount: 4.5, currency: 'ZAR' } },
       { provider: 'claude', status: 'ok', balance: { amount: 2.5 } },
       { provider: 'codex', status: 'ok' }
     ] }
@@ -853,7 +872,7 @@ test('fingerprints business content while ignoring snapshot clock fields', () =>
 // The snapshot re-declares the supported UI locales as a literal instead of
 // importing them, and an unrecognized one silently degrades to 'auto' — so a
 // newly added language would reach the widget with the wrong number and unit
-// formatting and nothing would fail. AGENTS.md's "Adding a UI locale" checklist
+// formatting and nothing would fail. Adding a UI locale
 // is guard-test enforced everywhere else; this keeps the widget on that list.
 test('the Widget presentation accepts exactly the shipped UI locales', () => {
   const { LANGUAGE_OPTIONS } = require('../../src/electron/renderer/i18n');
@@ -867,5 +886,79 @@ test('the Widget presentation accepts exactly the shipped UI locales', () => {
   for (const unsupported of ['de', 'zh', 'en-US', '', 'auto ']) {
     const snapshot = buildSnapshot(stats, { now: NOW, presentation: { locale: unsupported } });
     assert.equal(snapshot.presentation.locale, 'auto');
+  }
+});
+
+test('a row whose only window is the weekly quota still reaches the widget', () => {
+  // A MiMo Desktop membership answers with one weekly window and no balance.
+  // Every surface selects and caps windows its own way, so this pins that the
+  // widget's own cap keeps a single-window row rather than dropping it.
+  const snapshot = buildSnapshot({
+    limits: { providers: [{
+      provider: 'mimo',
+      status: 'ok',
+      accountKey: 'sha256:membership',
+      source: 'local',
+      sourceDetail: 'app',
+      windows: [{ kind: 'weekly', usedPercent: 40, remainingPercent: 60, resetsAt: '2026-07-20T00:00:00Z' }]
+    }] }
+  }, { now: NOW });
+
+  const row = snapshot.quota.find((entry) => entry.provider === 'mimo');
+  assert.deepEqual(row.windows.map((window) => window.kind), ['weekly']);
+  assert.equal(row.windows[0].remainingPercent, 60);
+  assert.equal(row.windows[0].label, 'Weekly');
+});
+
+test('MiMo widget rows of one account name the product alone', () => {
+  // One Xiaomi account answering with both products needs no account name to
+  // tell its rows apart — the product word is the difference.
+  const snapshot = buildSnapshot({
+    limits: { providers: [
+      { provider: 'mimo', status: 'ok', accountKey: 'console', accountEmail: 'user@example.com', accountName: 'Alice · MiMo abcdef1', accountLabel: 'Console', windows: [] },
+      { provider: 'mimo', status: 'ok', accountKey: 'membership', accountEmail: 'renamed@example.com', accountName: 'Renamed · MiMo abcdef1', accountLabel: 'Desktop Membership', windows: [] }
+    ].map(normalizeLimitProvider) }
+  }, { now: NOW });
+  assert.deepEqual(snapshot.quota.map((row) => row.accountLabel).sort(), [
+    'Console',
+    'Desktop Membership'
+  ]);
+});
+
+test('MiMo widget rows of several accounts keep the account and product distinguishable', () => {
+  const snapshot = buildSnapshot({
+    limits: { providers: [
+      { provider: 'mimo', status: 'ok', accountKey: 'console', accountEmail: 'user@example.com', accountName: 'Alice · MiMo abcdef1', accountLabel: 'Console', windows: [] },
+      { provider: 'mimo', status: 'ok', accountKey: 'membership', accountEmail: 'renamed@example.com', accountName: 'Renamed · MiMo abcdef1', accountLabel: 'Desktop Membership', windows: [] },
+      { provider: 'mimo', status: 'ok', accountKey: 'console-2', accountEmail: 'other@example.com', accountName: 'Other · MiMo abcdef2', accountLabel: 'Console', windows: [] }
+    ].map(normalizeLimitProvider) }
+  }, { now: NOW });
+  assert.deepEqual(snapshot.quota.map((row) => row.accountLabel).sort(), [
+    'o***r@example.com · Other MiMo abcdef2 · Console',
+    'r***d@example.com · Renamed MiMo abcdef1 · Desktop Membership',
+    'u***r@example.com · Alice MiMo abcdef1 · Console'
+  ]);
+});
+
+test('Cursor widget quota labels follow the included period without renaming stored data', () => {
+  for (const [kind, label] of [['weekly', 'Weekly'], ['billing', 'Monthly']]) {
+    const window = Object.freeze({ kind, label: 'Included usage', remainingPercent: 80 });
+    const snapshot = buildSnapshot({ limits: { providers: [{
+      provider: 'cursor', status: 'ok', windows: [window]
+    }] } }, { now: NOW });
+    assert.equal(snapshot.quota[0].windows[0].label, label);
+    assert.equal(window.label, 'Included usage');
+  }
+});
+
+test('all display currencies retain their symbol and provider balance in widget snapshots', () => {
+  const { CURRENCY_RATES } = require('../../src/shared/currency');
+  for (const [code, entry] of Object.entries(CURRENCY_RATES)) {
+    const snapshot = buildSnapshot({
+      limits: { providers: [{ provider: 'deepseek', status: 'ok', balance: { amount: 12.25, currency: code }, windows: [] }] }
+    }, { now: NOW, presentation: { currencyCode: code, currencyRate: entry.rate } });
+    assert.equal(snapshot.presentation.currencyCode, code);
+    assert.equal(snapshot.presentation.currencySymbol, entry.symbol);
+    assert.deepEqual(snapshot.quota[0].balance, { amount: 12.25, currency: code });
   }
 });

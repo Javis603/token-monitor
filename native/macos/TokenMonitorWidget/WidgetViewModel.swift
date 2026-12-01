@@ -26,9 +26,18 @@ enum WidgetDesignTokens {
     static let dashboardTrendHeight: CGFloat = 34
     static let dividerOpacity = 0.14
     static let accent = Color.accentColor
-    static let chartBlue = Color(red: 115 / 255, green: 189 / 255, blue: 245 / 255)
-    static let number = Color(red: 243 / 255, green: 251 / 255, blue: 247 / 255)
-    static let muted = Color(red: 163 / 255, green: 173 / 255, blue: 187 / 255)
+
+    static func background(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 11 / 255, green: 12 / 255, blue: 14 / 255)
+            : Color(red: 246 / 255, green: 247 / 255, blue: 249 / 255)
+    }
+
+    static func chartBlue(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 115 / 255, green: 189 / 255, blue: 245 / 255)
+            : Color(red: 37 / 255, green: 99 / 255, blue: 235 / 255)
+    }
 }
 
 enum WidgetTrendChange {
@@ -470,47 +479,15 @@ enum WidgetFormat {
 
     static func cost(_ usd: Double, presentation: WidgetPresentation) -> String {
         let converted = usd * presentation.currencyRate
-        return "\(presentation.currencySymbol)\(String(format: "%.2f", converted))"
+        // Yen and won costs use whole currency units, matching the app.
+        let decimals = currencyFractionDigits(presentation.currencyCode)
+        return "\(presentation.currencySymbol)\(String(format: "%.\(decimals)f", converted))"
     }
 
-    // Mirrors LIMIT_PROVIDERS in src/electron/renderer/app.js — the widget must
-    // name a provider exactly the way the app does. Kept complete rather than
-    // leaning on the `default` branch: `.capitalized` happens to be right for a
-    // few ids and silently wrong for the rest, and it collapsed zai/zaiteam
-    // onto one label. tests/electron/macWidgetProviderLabels.test.js fails when
-    // this list and the renderer's drift apart.
+    // Only for a row the snapshot did not name. The app stamps displayName on
+    // every tool and quota row, so this is never what a current snapshot shows.
     static func provider(_ value: String) -> String {
-        switch value.lowercased() {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "opencode": "OpenCode"
-        case "hermes": "Hermes Agent"
-        case "cursor": "Cursor"
-        case "antigravity": "Antigravity"
-        case "factory": "Factory Droid"
-        case "kimi": "Kimi"
-        case "grok": "Grok"
-        case "copilot": "GitHub Copilot"
-        case "zed": "Zed"
-        case "commandcode": "Command Code"
-        case "mimo": "MiMo"
-        case "micode": "MiMo Code"
-        case "zai": "GLM"
-        case "zaiteam": "GLM Team"
-        case "kiro": "Kiro"
-        case "workbuddy": "WorkBuddy"
-        case "qoder": "Qoder"
-        case "deepseek": "DeepSeek"
-        case "lmstudio": "LM Studio"
-        case "openrouter": "OpenRouter"
-        case "minimax": "Minimax"
-        case "volcengine": "Volcengine"
-        case "ollama": "Ollama"
-        case "trae": "Trae CN"
-        case "alibaba": "Alibaba Cloud"
-        case "thirdparty": "Third-party APIs"
-        default: value.capitalized
-        }
+        value.capitalized
     }
 
     static func quotaValue(_ provider: WidgetQuotaProvider) -> String {
@@ -551,9 +528,28 @@ enum WidgetFormat {
         return "—"
     }
 
+    private static func currencyFractionDigits(_ currency: String?) -> Int {
+        switch currency?.uppercased() {
+        case "JPY", "KRW": 0
+        default: 2
+        }
+    }
+
     private static func quotaAmount(_ value: Double, currency: String?) -> String {
-        let amount = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), value)
-        return switch currency?.uppercased() {
+        let code = currency?.uppercased()
+        let format = "%.\(currencyFractionDigits(code))f"
+        let amount = String(format: format, locale: Locale(identifier: "en_US_POSIX"), value)
+        return switch code {
+        case "AUD": "A$\(amount)"
+        case "BRL": "R$\(amount)"
+        case "CAD": "CA$\(amount)"
+        case "CHF": "CHF \(amount)"
+        case "EUR": "€\(amount)"
+        case "GBP": "£\(amount)"
+        case "INR": "₹\(amount)"
+        case "JPY": "JP¥\(amount)"
+        case "SGD": "S$\(amount)"
+        case "KRW": "₩\(amount)"
         case "CNY": "¥\(amount)"
         case "USD": "$\(amount)"
         case "TWD": "NT$\(amount)"

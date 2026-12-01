@@ -22,6 +22,9 @@ const {
   hexToRgbTriplet,
   isLightHex,
   themeCssVarEntries,
+  defaultFollowSystemAppearance,
+  themePaletteKey,
+  themePalette,
   mergeVendorColors,
   orderedVendorIds,
   vendorLabel
@@ -29,8 +32,8 @@ const {
 
 const { clientColors } = require('../../src/electron/renderer/usageCharts');
 
-test('interface palette is the four always-visible colours, each mapped to a CSS variable', () => {
-  assert.deepEqual(INTERFACE_COLOR_KEYS, ['accent', 'bg', 'text', 'muted']);
+test('interface palette includes chart colour independently from semantic colours, each mapped to a CSS variable', () => {
+  assert.deepEqual(INTERFACE_COLOR_KEYS, ['accent', 'chart', 'bg', 'text', 'muted']);
   // Semantic status colours are intentionally not customisable.
   for (const dead of ['success', 'blue', 'orange', 'purple', 'yellow', 'red']) {
     assert.ok(!INTERFACE_COLOR_KEYS.includes(dead), `${dead} should not be customisable`);
@@ -41,6 +44,30 @@ test('interface palette is the four always-visible colours, each mapped to a CSS
   }
   // bg default must equal the --glass-rgb default (48, 52, 56).
   assert.equal(hexToRgbTriplet(DEFAULT_THEME.bg), '48, 52, 56');
+});
+
+test('Legacy custom palettes and active plugin skins remain manual on upgrade', () => {
+  assert.equal(defaultFollowSystemAppearance({}), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: {} }), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: { bg: 'invalid' } }), true);
+  assert.equal(defaultFollowSystemAppearance({ themeColors: { accent: '#125649' } }), false);
+  assert.equal(defaultFollowSystemAppearance({ pluginAuthorSkin: { ref: 'author/skin' } }), false);
+});
+
+test('System appearance keeps independent per-scheme overrides and restores manual colors', () => {
+  const settings = {
+    themeColors: { bg: '#304050' }, macGlassDarkColors: { chart: '#907080' },
+    macGlassLightColors: { muted: '#123456' }
+  };
+  const palette = scheme => themePalette(settings, themePaletteKey(settings, scheme));
+  const preset = id => THEME_PRESETS.find(p => p.id === id).colors;
+  assert.deepEqual(palette('light'), { ...preset('light'), muted: '#123456' });
+  assert.deepEqual(palette('dark'), { ...preset('dark'), chart: '#907080' });
+  assert.deepEqual(palette(undefined), settings.themeColors);
+  settings.macGlassFollowSystem = false;
+  for (const scheme of ['dark', 'light']) assert.deepEqual(palette(scheme), settings.themeColors);
+  settings.macGlassFollowSystem = true;
+  assert.equal(palette('dark').chart, '#907080');
 });
 
 test('semantic success states stay independent from the custom accent', () => {
@@ -148,7 +175,19 @@ test('themeCssVarEntries flips the overlay/border system for light backgrounds',
   assert.equal(byName(themeCssVarEntries({})) ['color-scheme'], null);
 });
 
-test('every preset is a full palette of valid hex for all four keys', () => {
+test('Light and Dark keep their own surfaces only while their background is kept', () => {
+  const byName = (entries) => Object.fromEntries(entries.map((e) => [e.name, e.value]));
+  const surfaceNames = { overlay: '--overlay-rgb', line: '--line-rgb', panel: '--panel-rgb', sunken: '--sunken-rgb' };
+  for (const id of ['light', 'dark']) {
+    const preset = THEME_PRESETS.find(p => p.id === id);
+    const vars = byName(themeCssVarEntries({ ...preset.colors, accent: '#123456' }));
+    for (const [key, name] of Object.entries(surfaceNames)) assert.equal(vars[name], preset.surfaces[key], `${id} ${name}`);
+  }
+  const editedDark = byName(themeCssVarEntries({ ...THEME_PRESETS.find(p => p.id === 'dark').colors, bg: '#101112' }));
+  for (const name of Object.values(surfaceNames)) assert.equal(editedDark[name], null, name);
+});
+
+test('every preset is a full palette of valid hex for every interface key', () => {
   for (const preset of THEME_PRESETS) {
     assert.ok(preset.id, 'preset missing id');
     assert.deepEqual(Object.keys(preset.colors).sort(), [...INTERFACE_COLOR_KEYS].sort(), `${preset.id} is not a full palette`);
@@ -158,9 +197,9 @@ test('every preset is a full palette of valid hex for all four keys', () => {
   }
 });
 
-test('the default preset is first and equals the documented defaults', () => {
-  assert.equal(THEME_PRESETS[0].id, 'default');
-  assert.deepEqual(THEME_PRESETS[0].colors, DEFAULT_THEME);
+test('presets list Light, Dark, then Classic with the documented defaults', () => {
+  assert.deepEqual(THEME_PRESETS.map(p => p.id), ['light', 'dark', 'default']);
+  assert.deepEqual(THEME_PRESETS.find(p => p.id === 'default').colors, DEFAULT_THEME);
 });
 
 test('isValidHex / normalizeHex', () => {
@@ -190,7 +229,7 @@ test('mergeThemeColors layers valid overrides on defaults', () => {
 });
 
 test('TM1 theme codes round-trip the four interface colours in a stable order', () => {
-  assert.equal(THEME_CODE_VERSION, 'TM1');
+  assert.equal(THEME_CODE_VERSION, 'TM2');
   const code = encodeThemeCode({
     accent: '#112233',
     bg: '#445566',
@@ -216,8 +255,43 @@ test('TM1 theme codes normalize input and reject malformed or future versions', 
     'TM1-B7EAD4-303438-EEF5FB-A3ADBB'
   );
   assert.deepEqual(decodeThemeCode('TM1-not-a-theme'), { ok: false, reason: 'invalid' });
-  assert.deepEqual(decodeThemeCode('TM2-B7EAD4-303438-EEF5FB-A3ADBB'), { ok: false, reason: 'unsupportedVersion' });
+  assert.deepEqual(decodeThemeCode('TM3-B7EAD4-303438-EEF5FB-A3ADBB'), { ok: false, reason: 'unsupportedVersion' });
   assert.deepEqual(decodeThemeCode(''), { ok: false, reason: 'invalid' });
+});
+
+test('TM2 shares the chart colour without changing the legacy field order', () => {
+  const colors = { accent: '#112233', bg: '#445566', text: '#aabbcc', muted: '#778899', chart: '#cc8844' };
+  const code = 'TM2-112233-445566-AABBCC-778899-CC8844';
+  assert.equal(encodeThemeCode(colors), code);
+  assert.deepEqual(decodeThemeCode(`  ${code.toLowerCase()}  `), { ok: true, code, colors });
+  assert.deepEqual(decodeThemeCode('TM2-112233-445566-AABBCC-778899'), { ok: false, reason: 'invalid' });
+  assert.deepEqual(decodeThemeCode(`${code}-FFFFFF`), { ok: false, reason: 'invalid' });
+  assert.deepEqual(decodeThemeCode('TM2-112233-445566-AABBCC-778899-ZZZZZZ'), { ok: false, reason: 'invalid' });
+  const legacy = decodeThemeCode('TM1-112233-445566-AABBCC-778899');
+  assert.equal(mergeThemeColors(legacy.colors).chart, DEFAULT_THEME.chart);
+  assert.equal(encodeThemeCode({ ...colors, chart: DEFAULT_THEME.chart }), legacy.code);
+});
+
+test('chart preview, invalid input and reset share one isolated palette mapping', () => {
+  const entries = (colors) => Object.fromEntries(themeCssVarEntries(colors).map(({ name, value }) => [name, value]));
+  const custom = entries({ chart: '#CC8844', accent: '#112233' });
+  assert.equal(custom['--chart-color'], '#cc8844');
+  assert.equal(custom['--chart-rgb'], '204, 136, 68');
+  assert.equal(custom['--chart-bar'], '#cc8844');
+  assert.equal(custom['--chart-heat-1-rgb'], '204, 136, 68');
+  assert.equal(custom['--chart-heat-4-rgb'], '232, 200, 169');
+  for (let level = 1; level <= 4; level += 1) {
+    assert.equal(custom[`--chart-heat-bright-${level}-rgb`], custom[`--chart-heat-${level}-rgb`]);
+  }
+  assert.equal(custom['--accent'], '#112233');
+  assert.ok(!('--blue' in custom));
+  assert.ok(!('--blue-rgb' in custom));
+  assert.equal(custom['--success'], null);
+  const chartKeys = Object.keys(custom).filter((key) => key.startsWith('--chart-'));
+  for (const colors of [{}, { chart: 'invalid' }, { chart: DEFAULT_THEME.chart }]) {
+    const reset = entries(colors);
+    for (const key of chartKeys) assert.equal(reset[key], null, `${key} restores its stylesheet default`);
+  }
 });
 
 test('mergeVendorColors overrides brand defaults, ignoring junk', () => {

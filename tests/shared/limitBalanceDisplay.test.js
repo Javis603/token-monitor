@@ -11,7 +11,7 @@ const {
   formatMoney,
   isCreditsWindow,
   spendWindow
-} = require('../../src/shared/limitBalanceDisplay');
+} = require('../../src/shared/limits/balanceDisplay');
 
 test('isCreditsWindow keys off the metric tag only', () => {
   assert.equal(isCreditsWindow({ metric: 'credits' }), true);
@@ -36,6 +36,21 @@ test('creditsCurrency falls back through window, balance, then USD', () => {
 test('creditsMeterPercent uses the window percent when the provider reports one', () => {
   assert.equal(creditsMeterPercent({}, { usedPercent: 77 }), 23);
   assert.equal(creditsMeterPercent({}, { remainingPercent: 99 }), 99);
+});
+
+test('creditsMeterPercent can explicitly disable inference for a wallet', () => {
+  for (const remaining of [0, 18.25]) {
+    assert.equal(creditsMeterPercent({ balance: { monthSpend: 4.5 } }, { remaining, showMeter: false }, { inferBalance: false }), null);
+  }
+});
+
+test('Sub2API keeps its display-only balance percentage despite a meterless adapter window', () => {
+  const { THIRD_PARTY_ADAPTERS } = require('../../src/shared/providers/thirdparty/limits');
+  const quota = THIRD_PARTY_ADAPTERS.sub2api.quota({ code: 0, data: { id: 7, balance: 4 } }, null, null, null, {
+    month: { code: 0, data: { total_actual_cost: 6 } }
+  });
+  assert.equal(quota.window.showMeter, false);
+  assert.equal(creditsMeterPercent(quota, quota.window), 40);
 });
 
 test('creditsMeterPercent derives the percent from month spend when no percent exists', () => {
@@ -80,6 +95,15 @@ test('formatCompactMoney only abbreviates at or above 100k', () => {
   assert.equal(formatCompactMoney(1_250_000, 'USD'), '$1.25M');
   assert.equal(formatCompactMoney(1_250_000, 'CREDITS'), '1.25M');
   assert.equal(formatCompactMoney(null, 'USD'), '');
+});
+
+test('formatCompactMoney follows the localized token unit system', () => {
+  assert.equal(formatCompactMoney(1_250_000, 'USD', 'localized', 'zh-TW'), '$125萬');
+  assert.equal(formatCompactMoney(123_456_789, 'USD', 'localized', 'zh-TW'), '$1.23億');
+  assert.equal(formatCompactMoney(1_250_000, 'CREDITS', 'localized', 'zh-TW'), '125萬');
+  assert.equal(formatCompactMoney(12.5, 'USD', 'localized', 'zh-TW'), '$12.50');
+  // A locale without localized units keeps the western reading even when asked.
+  assert.equal(formatCompactMoney(1_250_000, 'USD', 'localized', 'en'), '$1.25M');
 });
 
 test('spendWindow finds the usage-credit meter by its metric', () => {

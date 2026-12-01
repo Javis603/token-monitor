@@ -1,29 +1,23 @@
 'use strict';
 
 (function exposeTrayProviderIcons(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('../../shared/vendorPresentation') : root?.TokenMonitorVendorPresentation);
+  if (node) module.exports = api;
   if (root) root.TokenMonitorTrayProviderIcons = api;
-})(typeof window !== 'undefined' ? window : null, function createTrayProviderIconsApi() {
-  const SPECIAL_ICON_SOURCES = {
-    claude: '../../../assets/icons/tray-claude.svg',
-    'claude-brand': '../../../assets/icons/claude.svg',
-    codex: '../../../assets/icons/tray-codex.svg',
-    chatgpt: '../../../assets/icons/codex.svg',
-    hermes: '../../../assets/icons/hermes-agent.svg',
-    factory: '../../../assets/icons/droid.svg',
-    kimi: '../../../assets/icons/kimi.svg',
-    mimo: '../../../assets/icons/xiaomi.svg',
-    grok: '../../../assets/icons/grok.svg',
-    micode: '../../../assets/icons/xiaomi.svg',
-    zcode: '../../../assets/icons/zai.svg',
-    zaiteam: '../../../assets/icons/zai.svg'
+})(typeof window !== 'undefined' ? window : null, function createTrayProviderIconsApi(vendorPresentation) {
+  // Tray-only picker variants: alternative artwork for a provider that already
+  // has a mark, so they are not vendors of their own.
+  const VARIANT_ICON_FILES = {
+    'claude-brand': 'claude',
+    chatgpt: 'codex'
   };
 
   function trayProviderIconSources(clientIds) {
     const sources = {};
     for (const id of clientIds || []) {
-      sources[id] = SPECIAL_ICON_SOURCES[id] || `../../../assets/icons/${id}.svg`;
+      const file = VARIANT_ICON_FILES[id] || vendorPresentation.trayIconFile(id);
+      sources[id] = `../../../assets/icons/${file}.svg`;
     }
     return sources;
   }
@@ -106,6 +100,31 @@
     return providerId === 'claude' ? 1 : TRAY_PROVIDER_OPTICAL_RATIO;
   }
 
+  // The tray, bubble and notch pick from reported usage, limits, recent local
+  // activity and explicit layout choices. A provider that first reports data
+  // while the window is hibernated shows the app icon until the window wakes,
+  // the same fallback a system theme change uses.
+  function trayProviderIconDemand({ stats, layouts = [] } = {}) {
+    const ids = new Set();
+    const add = (value) => {
+      const id = String(value || '').trim().toLowerCase();
+      if (id && id !== 'auto' && id !== 'app') ids.add(id);
+    };
+    add(stats?.localRecentUsageActivity?.provider);
+    for (const period of Object.values(stats?.periods || {})) {
+      for (const id of Object.keys(period?.clients || {})) add(id);
+      for (const id of Object.keys(period?.clientCosts || {})) add(id);
+    }
+    for (const provider of stats?.limits?.providers || []) add(provider?.provider);
+    for (const layout of layouts) {
+      for (const item of layout?.items || []) {
+        add(item?.source?.provider);
+        for (const row of item?.rows || []) add(row?.provider);
+      }
+    }
+    return ids;
+  }
+
   function createTrayProviderIconDeliveryGuard() {
     let latestDeliveryId = 0;
     return {
@@ -122,6 +141,7 @@
   return {
     createTrayProviderIconDeliveryGuard,
     isFlatInkPixels,
+    trayProviderIconDemand,
     trayProviderIconSources,
     trayProviderBadgeLayout,
     trayProviderOpticalLayout,

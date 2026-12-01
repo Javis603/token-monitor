@@ -7,10 +7,12 @@ const {
   createModelAliasResolver
 } = require('./renderer/modelAliases');
 const { historyRevision, num } = require('../shared/history');
+const { isGrokBotSession } = require('./renderer/sessionRows');
 
 const MODEL_MAP_FIELDS = [
   'models',
   'modelCosts',
+  'modelUnpricedTokens',
   'modelCacheReads',
   'modelCacheWrites',
   'modelOutputs',
@@ -29,11 +31,10 @@ function mapValues(value, project) {
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const row = value[key];
-    const projected = project(row);
+    const projected = project(row, key);
     if (result !== value) { result[key] = projected; continue; }
     if (projected === row) continue;
-    result = {};
-    for (let seen = 0; seen < i; seen += 1) result[keys[seen]] = value[keys[seen]];
+    result = { ...value };
     result[key] = projected;
   }
   return result;
@@ -69,8 +70,10 @@ function addClientModelIds(modelIds, value) {
 function collectUsageModelIds(value, modelIds = new Set()) {
   if (!value || typeof value !== 'object') return modelIds;
   addModelId(modelIds, value.model);
+  addModelId(modelIds, value.latestModel);
   for (const field of MODEL_MAP_FIELDS) addModelMapIds(modelIds, value[field]);
-  for (const field of ['clientModels', 'clientModelCosts']) addClientModelIds(modelIds, value[field]);
+  addModelMapIds(modelIds, value.modelThroughput);
+  for (const field of ['clientModels', 'clientModelCosts', 'clientModelUnpricedTokens']) addClientModelIds(modelIds, value[field]);
   for (const field of ['sessions', 'projects']) {
     for (const row of Object.values(value[field] || {})) collectUsageModelIds(row, modelIds);
   }
@@ -105,7 +108,6 @@ function collectStatsModelIds(stats) {
     collectHistoryModelIds(device?.history, modelIds);
     collectHistoryModelIds(device?.historyPreview, modelIds);
   }
-  for (const row of Object.values(stats.allTimeSessionsView || {})) collectUsageModelIds(row, modelIds);
   for (const field of ['nativeSessions', 'nativeProjects']) {
     for (const period of Object.values(stats[field] || {})) {
       for (const row of Object.values(period || {})) collectUsageModelIds(row, modelIds);
@@ -132,6 +134,20 @@ function foldClientModelMaps(map, resolve) {
   return mapValues(map, (row) => foldModelMap(row, resolve));
 }
 
+function foldModelThroughput(value, resolve) {
+  if (!value || typeof value !== 'object') return value;
+  const keys = Object.keys(value);
+  if (!keys.some((model) => resolve(model) !== model)) return value;
+  const result = new Map();
+  for (const model of keys) {
+    const key = resolve(model);
+    const target = result.get(key) || { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
+    for (const field of Object.keys(target)) target[field] += num(value[model]?.[field]);
+    result.set(key, target);
+  }
+  return Object.fromEntries(result);
+}
+
 function projectNestedUsage(map, resolve) {
   return mapValues(map, (row) => projectUsage(row, resolve));
 }
@@ -141,8 +157,10 @@ function projectNestedUsage(map, resolve) {
 // project of every period of every device.
 const USAGE_PROJECTIONS = [
   ...MODEL_MAP_FIELDS.map((field) => [field, foldModelMap]),
+  ['modelThroughput', foldModelThroughput],
   ['clientModels', foldClientModelMaps],
   ['clientModelCosts', foldClientModelMaps],
+  ['clientModelUnpricedTokens', foldClientModelMaps],
   ['sessions', projectNestedUsage],
   ['projects', projectNestedUsage]
 ];
@@ -150,11 +168,12 @@ const USAGE_PROJECTIONS = [
 function projectUsage(value, resolve) {
   if (!value || typeof value !== 'object') return value;
   let result = value;
-  if (typeof value.model === 'string') {
-    const model = resolve(value.model);
-    if (model !== value.model) {
-      result = { ...value };
-      result.model = model;
+  for (const field of ['model', 'latestModel']) {
+    if (typeof value[field] !== 'string') continue;
+    const model = resolve(value[field]);
+    if (model !== value[field]) {
+      if (result === value) result = { ...value };
+      result[field] = model;
     }
   }
   for (let i = 0; i < USAGE_PROJECTIONS.length; i += 1) {
@@ -165,6 +184,11 @@ function projectUsage(value, resolve) {
     if (projected === map) continue;
     if (result === value) result = { ...value };
     result[field] = projected;
+  }
+  // Keep source classification when a display alias erases the bot model id.
+  // This flag belongs only to the Electron projection, never the wire record.
+  if (isGrokBotSession(value) !== isGrokBotSession(result)) {
+    result = { ...result, grokBotSession: isGrokBotSession(value) };
   }
   return result;
 }
@@ -250,8 +274,8 @@ function groupedLeader(rows, resolve) {
 //  - 'device': a posted device record. That is normalizeHistory() — ranked over the
 //    UNCAPPED contribution set, i.e. `monthly` — for a device with a single graph
 //    source, but mergeHistories() (capped `daily`) for a device that merges several,
-//    which collector.js does whenever proma/qoderCn sit alongside tokscale. Not
-//    decidable here, so re-rank only when both windows agree on the grouped leader
+//    which agents did while proma/qoderCn were parsed outside tokscale, and those
+//    records can still arrive from older agents. Not decidable here, so re-rank only when both windows agree on the grouped leader
 //    and otherwise keep the stored leader.
 //  - 'preview': historyPreview() strips per-model attribution, so there is nothing
 //    to re-rank. Rename the stored leader into its group and stop — notably do NOT
@@ -322,11 +346,21 @@ function projectHistory(history, resolve, semantics) {
 function aliasPlan(modelIds, aliases, grouping) {
   const explicit = normalizeModelAliases(aliases);
   const automatic = inferModelAliases(modelIds, grouping);
+  const resolve = createModelAliasResolver(explicit, modelIds, grouping);
+  // Session/model maps repeat the same names throughout a projection. Discard
+  // these results with the plan so every new snapshot/settings gets a fresh one.
+  const resolved = new Map();
   return {
     explicit,
     automatic,
     active: Object.keys(explicit).length > 0 || Object.keys(automatic).length > 0,
-    resolve: createModelAliasResolver(explicit, modelIds, grouping)
+    resolve(model) {
+      const hit = resolved.get(model);
+      if (hit !== undefined) return hit;
+      const result = resolve(model);
+      resolved.set(model, result);
+      return result;
+    }
   };
 }
 
@@ -342,8 +376,10 @@ function projectModelAliasHistory(history, aliases, options = {}) {
 function projectModelAliasStats(stats, aliases, options = {}) {
   if (!stats || typeof stats !== 'object') return stats;
   const grouping = normalizeModelAliasGrouping(options.grouping);
-  const plan = aliasPlan(grouping === 'off' ? [] : [...collectStatsModelIds(stats)], aliases, grouping);
-  if (!plan.active) return stats;
+  const modelIds = grouping === 'off' ? [] : [...collectStatsModelIds(stats)];
+  const plan = aliasPlan(modelIds, aliases, grouping);
+  const projectModelIds = Object.keys(stats.allTimeProjectRevisions || {}).length ? modelIds : null;
+  if (!plan.active) return projectModelIds ? { ...stats, projectModelIds } : stats;
 
   const projectRecord = (record) => {
     let result = record;
@@ -352,7 +388,15 @@ function projectModelAliasStats(stats, aliases, options = {}) {
       if (result === record) result = { ...record };
       result[field] = projected;
     };
-    if (record.periods) set('periods', mapValues(record.periods, (period) => projectUsage(period, plan.resolve)));
+    if (record.periods) set('periods', mapValues(record.periods, (period, key) => {
+      const projected = projectUsage(period, plan.resolve);
+      if (key !== 'allTime' || !projectModelIds || projected.projects === period.projects) return projected;
+      const projects = mapValues(projected.projects, (row, id) => {
+        const raw = period.projects[id].models;
+        return raw && raw !== row.models ? { ...row, rawProjectModels: raw } : row;
+      });
+      return { ...projected, projects };
+    }));
     for (const field of ['today', 'month', 'allTime']) {
       if (record[field]) set(field, projectUsage(record[field], plan.resolve));
     }
@@ -373,11 +417,9 @@ function projectModelAliasStats(stats, aliases, options = {}) {
     addModelMapIds(pricingSourceIds, stats[period]?.models);
   }
   result.modelAliasSourceIds = [...pricingSourceIds].sort();
+  if (projectModelIds) result.projectModelIds = projectModelIds;
 
   if (Array.isArray(stats.devices)) result.devices = mapRows(stats.devices, projectRecord);
-  if (stats.allTimeSessionsView) {
-    result.allTimeSessionsView = mapValues(stats.allTimeSessionsView, (session) => projectUsage(session, plan.resolve));
-  }
   for (const field of ['nativeSessions', 'nativeProjects']) {
     if (stats[field]) {
       result[field] = mapValues(stats[field], (period) => mapValues(period, (row) => projectUsage(row, plan.resolve)));
@@ -402,11 +444,28 @@ function projectModelAliasStats(stats, aliases, options = {}) {
   return result;
 }
 
+// The renderer pulls the all-time session list apart from the stats it belongs
+// to, so its plan is read off both: the ids that shaped those stats' projection
+// and the sessions' own.
+function projectModelAliasSessions(stats, sessions, aliases, options = {}) {
+  if (!sessions || typeof sessions !== 'object') return sessions;
+  const grouping = normalizeModelAliasGrouping(options.grouping);
+  let modelIds = [];
+  if (grouping !== 'off') {
+    const ids = collectStatsModelIds(stats);
+    for (const session of Object.values(sessions)) collectUsageModelIds(session, ids);
+    modelIds = [...ids];
+  }
+  const plan = aliasPlan(modelIds, aliases, grouping);
+  return plan.active ? mapValues(sessions, (session) => projectUsage(session, plan.resolve)) : sessions;
+}
+
 module.exports = {
   normalizeModelAliases,
   normalizeModelAliasGrouping,
   inferModelAliases,
   createModelAliasResolver,
   projectModelAliasStats,
+  projectModelAliasSessions,
   projectModelAliasHistory
 };

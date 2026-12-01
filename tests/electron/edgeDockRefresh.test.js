@@ -1,0 +1,843 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { runManualDeviceRefresh } = require('../../src/electron/deviceRuntimeCoordinator');
+const { createStatsPublicationBatcher } = require('../../src/electron/statsPublisher');
+
+const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+const refreshSource = main.slice(main.indexOf('let manualStatsRefreshInFlight ='), main.indexOf('function managedPricingSidecarPath('));
+const dockSource = main.slice(main.indexOf('function configuredDockItemLists('), main.indexOf('function edgeDockShowsLiveRate('))
+  + main.slice(main.indexOf('// Only ranges without a matching local snapshot'), main.indexOf('// Hand cells to the controller'));
+const pushSource = main.slice(main.indexOf('function sendPush('), main.indexOf('function statsHistoryRevision('));
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function fixture() {
+  const usage = deferred();
+  const limits = deferred();
+  const history = deferred();
+  const calls = [];
+  const context = {
+    AbortSignal,
+    setTimeout,
+    clearTimeout,
+    deviceRuntimeHandle: {
+      refreshLimits: (...args) => { calls.push(['limits', ...args]); return limits.promise; },
+      tick: (...args) => { calls.push(['usage', ...args]); return usage.promise; }
+    },
+    hubModeGeneration: 1,
+    statsPushRevision: 0,
+    latestStatsMatchCurrentSource: () => true,
+    settings: { hubMode: 'local', limitsEnabled: false, limitProviders: [] },
+    mode: 'local',
+    localStats: { updatedAt: '2026-10-07T00:00:00Z' },
+    currentHubStatsIdentity: () => 'local',
+    ownsUsageRuntime: () => Boolean(context.deviceRuntimeHandle),
+    runManualDeviceRefresh,
+    electronPresentationStats: (stats) => stats,
+    desktopQuotaStats: stats => stats,
+    syncPluginQuotaSurfaceDemand() {},
+    edgeDockController: { isRunning: () => true },
+    notchController: null,
+    pushEdgeDockCells: (cells) => { context.dockStats = cells.stats; context.dockPeriods = cells.derivedPeriods; },
+    buildEdgeDockCells: (stats, options) => ({ stats, derivedPeriods: options.derivedPeriods }),
+    EDGE_DOCK_DERIVED_PERIODS: ['yesterday', 'week', 'last7', 'last30'],
+    fixedPeriodRangesApi: {
+      ...require('../../src/electron/renderer/fixedPeriodRanges'),
+      localDayKey: () => '2026-10-07',
+      deviceInventorySignature: () => 'devices',
+      joinDeviceHistorySources: (_, devices) => devices,
+      fixedPeriodSnapshotFromDevices: (_, devices) => ({ status: 'ready', period: devices[0] })
+    },
+    getDashboardHistory: () => history.promise,
+    collectorCalendarLocale: () => 'en-GB',
+    SYNC_WEEK_STARTS_ON: 1,
+    app: { getLocale: () => 'en' },
+    resolveRegionalLocale: () => 'en',
+    trayMenuLocale: () => 'en',
+    syncCodexPresentationActiveAccount() {},
+    syncProvenanceActive: () => true,
+    codexAccountsForRenderer: () => [],
+    codexPresentationPendingAccountId: '',
+    codexPresentationActiveAccountId: '',
+    edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => null,
+    statsHistoryRevision: (stats) => stats?.historyRevision,
+    injectLocalDeviceStatus: (stats) => stats,
+    getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
+    getSyncContentRuntime: () => ({ notifyStats() {} }),
+    getLimitsHistoryStore: () => ({ record: (...args) => calls.push(['history', ...args]) }),
+    limitsHistoryController: null,
+    migrateCodexAdditionalLimits() {},
+    rendererSnapshots: { stamp: (_, stats) => stats },
+    rendererStats: (stats) => stats,
+    buildStatsDelta: () => ({ delta: null, fingerprint: null }),
+    fingerprintStats: () => null,
+    lastRendererStatsFingerprint: null,
+    scheduleMacWidgetSnapshot() {},
+    pluginRuntime: null,
+    updateTrayDisplay() {},
+    mainWindow: null,
+    mainWindowStatsPushWanted: () => true,
+    dashboardWindow: null,
+    maybeAdoptSharedSubscriptionRevision() {},
+    console: { log() {}, warn() {} }
+  };
+  vm.runInNewContext(`${refreshSource}\n${dockSource}\n${pushSource}`, context);
+  return { context, usage, limits, history, calls };
+}
+
+for (const first of ['App', 'Edge Dock']) {
+  test(`${first} and the other refresh button share the existing App refresh`, async () => {
+    const { context, usage, limits, calls } = fixture();
+    let completed = false;
+    const app = () => context.refreshManualStats();
+    const dock = () => context.refreshStatsFromEdgeDock();
+    const requests = first === 'App' ? [app(), dock()] : [dock(), app()];
+    const both = Promise.all(requests).then((values) => { completed = true; return values; });
+    assert.equal(JSON.stringify(calls), JSON.stringify([
+      ['limits', { all: true }, 'manual'],
+      ['usage', 'manual', { todayOnly: true, refreshTodayHistory: true, refreshWsl: true, forceHistory: false, forceSelfSync: false }]
+    ]));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(completed, false);
+    usage.resolve(true);
+    const values = await both;
+    assert.equal(completed, true, 'background limits must not hold either button open');
+    assert.equal(JSON.stringify(values[first === 'App' ? 1 : 0]), JSON.stringify({ ok: true }));
+    assert.equal(values[first === 'App' ? 0 : 1], context.localStats);
+    assert.equal(context.dockStats, context.localStats);
+    limits.reject(new Error('background quota failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.length, 2, 'each producer was dispatched only once');
+  });
+}
+
+test('a rejected shared refresh releases both callers and permits retry', async () => {
+  const { context, usage, limits, calls } = fixture();
+  const error = new Error('usage transport failed');
+  const observed = Promise.allSettled([context.refreshManualStats(), context.refreshStatsFromEdgeDock()]);
+  usage.reject(error);
+  const results = await observed;
+  assert.ok(results.every((result) => result.status === 'rejected' && result.reason === error));
+  context.deviceRuntimeHandle.tick = async () => true;
+  await context.refreshManualStats();
+  assert.equal(calls.filter(([source]) => source === 'limits').length, 2);
+  limits.resolve();
+});
+
+test('runtime or mode replacement does not join an obsolete refresh', async () => {
+  const { context, usage, limits } = fixture();
+  const old = context.refreshManualStats();
+  const nextUsage = deferred();
+  let ticks = 0;
+  context.hubModeGeneration += 1;
+  context.deviceRuntimeHandle = {
+    refreshLimits: async () => {},
+    tick: () => { ticks += 1; return nextUsage.promise; }
+  };
+  const next = context.refreshManualStats();
+  assert.notEqual(old, next);
+  usage.resolve(true);
+  await old;
+  assert.equal(context.dockStats, undefined, 'an obsolete request must not update the replacement dock source');
+  assert.equal(context.refreshManualStats(), next, 'old cleanup must not clear the new request');
+  assert.equal(ticks, 1);
+  nextUsage.resolve(true);
+  await next;
+  limits.resolve();
+});
+
+test('Edge Dock refresh is available without local collection or limits', async () => {
+  const { context, usage, limits } = fixture();
+  assert.equal(context.canRefreshEdgeDockStats(), true);
+  usage.resolve(true);
+  assert.equal(JSON.stringify(await context.refreshStatsFromEdgeDock()), JSON.stringify({ ok: true }));
+  limits.resolve();
+  context.deviceRuntimeHandle = null;
+  assert.equal(context.canRefreshEdgeDockStats(), true);
+  assert.equal((await context.refreshStatsFromEdgeDock()).ok, true);
+});
+
+test('Client manual refresh paints the fresh Hub response without a stats push or local runtime', async () => {
+  const { context } = fixture();
+  const old = { updatedAt: 'old' };
+  const fresh = { updatedAt: 'fresh' };
+  const requests = [];
+  context.deviceRuntimeHandle = null;
+  context.mode = 'client';
+  context.settings.hubMode = 'client';
+  context.latestStats = old;
+  context.dockStats = old;
+  context.effectiveHubConfig = () => ({ url: 'https://hub.example', secret: 'test' });
+  context.fetchFromHub = async (url) => { requests.push(url); return { ok: true, json: async () => fresh }; };
+  context.hubModeRequestIsCurrent = () => true;
+  context.setLatestHubStatsCache = () => {};
+  context.composeLocalSyncSummary = (stats) => stats;
+  context.injectLocalDeviceStatus = (stats) => stats;
+  context.lastCollectedDevice = null;
+  assert.equal(context.canRefreshEdgeDockStats(), true);
+  assert.equal((await context.refreshStatsFromEdgeDock()).ok, true);
+  assert.deepEqual(requests, ['https://hub.example/api/stats']);
+  assert.equal(context.dockStats, fresh);
+  assert.equal(context.latestStats, old, 'a manual read must not become latestStats');
+});
+
+test('Edge Dock uses all four matching local scan ranges with History off and discards them at rollover', () => {
+  const { context } = fixture();
+  const ranges = context.fixedPeriodRangesApi;
+  const selections = context.EDGE_DOCK_DERIVED_PERIODS;
+  context.settings.edgeDockItems = selections.map(metric => ({ type: 'stat', metric }));
+  context.settings.historyEnabled = false;
+  context.getDashboardHistory = () => assert.fail('native ranges do not need History');
+  let todayKey = '2026-10-07';
+  ranges.localDayKey = () => todayKey;
+  let rollover;
+  context.setTimeout = callback => {
+    rollover = callback;
+    return { unref() {} };
+  };
+  context.clearTimeout = () => {};
+  const periods = Object.fromEntries(selections.map((metric, index) => [metric, { totalTokens: index + 1, costUsd: 2.5 }]));
+  context.latestStats = {
+    periods,
+    nativeRangeWindows: Object.fromEntries(selections.map(metric => [metric, ranges.rangeForSelection(metric, { todayKey, locale: 'en-GB' })]))
+  };
+
+  context.repaintDockSurfaces();
+  assert.deepEqual({ ...context.dockPeriods }, periods);
+  todayKey = '2026-10-08';
+  rollover();
+  assert.deepEqual({ ...context.dockPeriods }, {});
+});
+
+test('Edge Dock prefers synchronized ranges and reads History only for unresolved selections', async () => {
+  const { context } = fixture();
+  context.mode = 'sync';
+  context.settings.edgeDockItems = ['yesterday', 'week'].map(metric => ({ type: 'stat', metric }));
+  const device = { deviceId: 'here', totalTokens: 10 };
+  const stats = { fixedRangeRevisions: { here: 'rev1' }, devices: [device] };
+  context.latestStats = stats;
+  context.electronPresentationStats = source => ({ ...source });
+  context.resolveSyncedPeriodForStats = async (source, generation, selection) => {
+    assert.equal(source, stats, 'reuse the captured stats rather than a presentation copy');
+    assert.equal(generation, context.hubModeGeneration);
+    return selection === 'yesterday' ? { status: 'ready', period: { totalTokens: 100 } } : null;
+  };
+  const fallbackSelections = [];
+  context.getDashboardHistory = async () => ({ fixedPeriods: { historyTransportAvailable: true } });
+  context.fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices = (selection, devices) => {
+    fallbackSelections.push(selection);
+    return { status: 'ready', period: devices[0] };
+  };
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  assert.deepEqual(fallbackSelections, ['week']);
+  assert.equal(context.dockPeriods.yesterday.totalTokens, 100);
+  assert.equal(context.dockPeriods.week.totalTokens, 10);
+});
+
+test('a late synchronized range cannot replace a newer revision with History off', async () => {
+  const { context } = fixture();
+  context.mode = 'sync';
+  context.settings.historyEnabled = false;
+  context.settings.edgeDockItems = [{ type: 'stat', metric: 'yesterday' }];
+  context.getDashboardHistory = () => assert.fail('History is off');
+  const previous = deferred();
+  const calls = [];
+  context.resolveSyncedPeriodForStats = async source => {
+    const revision = source.fixedRangeRevisions.here;
+    calls.push(revision);
+    return revision === 'old' ? previous.promise : { status: 'ready', period: { totalTokens: 200 } };
+  };
+  context.latestStats = { fixedRangeRevisions: { here: 'old' } };
+  context.repaintDockSurfaces();
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  context.latestStats = { fixedRangeRevisions: { here: 'new' } };
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  assert.equal(context.dockPeriods.yesterday.totalTokens, 200);
+  previous.resolve({ status: 'ready', period: { totalTokens: 100 } });
+  await new Promise(setImmediate);
+  assert.equal(context.dockPeriods.yesterday.totalTokens, 200);
+  assert.deepEqual(calls, ['old', 'new']);
+});
+
+test('Edge Dock discards a previous Hub snapshot until the replacement source publishes', async () => {
+  const { context } = fixture();
+  context.mode = 'sync';
+  context.settings.edgeDockItems = [{ type: 'stat', metric: 'yesterday' }];
+  let currentSource = true;
+  context.latestStatsMatchCurrentSource = () => currentSource;
+  const previous = deferred();
+  const calls = [];
+  context.resolveSyncedPeriodForStats = async (stats, generation) => {
+    calls.push([stats.fixedRangeRevisions.here, generation]);
+    return generation === 1 ? previous.promise : { status: 'ready', period: { totalTokens: 222 } };
+  };
+  context.latestStats = { fixedRangeRevisions: { here: 'old' } };
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  context.hubModeGeneration++;
+  currentSource = false;
+  context.repaintDockSurfaces();
+  previous.resolve({ status: 'ready', period: { totalTokens: 111 } });
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...context.dockPeriods }, {});
+  assert.deepEqual(calls, [['old', 1]]);
+
+  context.latestStats = { fixedRangeRevisions: { here: 'new' } };
+  currentSource = true;
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['old', 1], ['new', 2]]);
+  assert.equal(context.dockPeriods.yesterday.totalTokens, 222);
+});
+
+test('an exact period repaints while another waits and a failed range retries at the same revision', async () => {
+  const { context } = fixture();
+  context.mode = 'sync';
+  context.settings.historyEnabled = false;
+  context.settings.edgeDockItems = ['yesterday', 'week'].map(metric => ({ type: 'stat', metric }));
+  context.latestStats = { fixedRangeRevisions: { here: 'rev' } };
+  const week = deferred();
+  const retries = [];
+  let weekReads = 0;
+  context.setTimeout = (callback, delay) => {
+    if (delay === 5000) retries.push(callback);
+    return { unref() {} };
+  };
+  context.clearTimeout = () => {};
+  context.resolveSyncedPeriodForStats = async (_stats, _generation, selection, { onRangeReadMiss }) => {
+    if (selection === 'yesterday') return { status: 'ready', period: { totalTokens: 7 } };
+    if (++weekReads !== 1) return { status: 'ready', period: { totalTokens: 70 } };
+    await week.promise;
+    onRangeReadMiss();
+    return { status: 'ready', detailsAvailable: true, period: { totalTokens: 0 } };
+  };
+  context.repaintDockSurfaces();
+  await new Promise(setImmediate);
+  assert.equal(context.dockPeriods.yesterday.totalTokens, 7);
+  assert.equal(context.dockPeriods.week, undefined);
+  week.resolve(null);
+  await new Promise(setImmediate);
+  assert.equal(retries.length, 1);
+  retries[0]();
+  await new Promise(setImmediate);
+  assert.equal(weekReads, 2);
+  assert.equal(context.dockPeriods.week.totalTokens, 70);
+  assert.equal(retries.length, 1);
+});
+
+test('a later repaint retries exhausted History reads at the same revision after cooldown', async () => {
+  const { context } = fixture();
+  context.settings.edgeDockItems = [{ type: 'stat', metric: 'yesterday' }];
+  const device = { deviceId: 'local', totalTokens: 42 };
+  context.latestStats = { historyRevision: 'same', devices: [device] };
+  let now = 0;
+  context.Date = class extends Date { static now() { return now; } };
+  context.clearTimeout = () => {};
+  const retries = [];
+  context.setTimeout = (callback, delay) => {
+    if (delay === 5000) retries.push(callback);
+    return { unref() {} };
+  };
+  let historyReads = 0;
+  context.getDashboardHistory = async () => {
+    if (++historyReads <= 3) return null;
+    return { fixedPeriods: { historyTransportAvailable: true } };
+  };
+  const flush = () => new Promise(setImmediate);
+  context.repaintDockSurfaces();
+  await flush();
+  retries.shift()();
+  await flush();
+  retries.shift()();
+  await flush();
+  assert.equal(historyReads, 3);
+  assert.equal(context.dockPeriods.yesterday, undefined);
+
+  context.repaintDockSurfaces();
+  await flush();
+  assert.equal(historyReads, 3);
+  now += 30_000;
+  context.repaintDockSurfaces();
+  await flush();
+  assert.equal(historyReads, 4);
+  assert.equal(context.dockPeriods.yesterday, device);
+});
+
+test('a delayed derived-period repaint retains the manually refreshed snapshot until a stats push replaces it', async () => {
+  const { context, history } = fixture();
+  const old = { historyRevision: '1', devices: [{ today: 'old' }] };
+  const fresh = { historyRevision: '2', devices: [{ today: 'fresh' }] };
+  context.latestStats = old;
+  Object.assign(context, {
+    deviceRuntimeHandle: null,
+    mode: 'client',
+    effectiveHubConfig: () => ({ url: 'https://hub.example' }),
+    fetchFromHub: async () => ({ ok: true, json: async () => fresh }),
+    hubModeRequestIsCurrent: () => true,
+    setLatestHubStatsCache() {},
+    composeLocalSyncSummary: (stats) => stats,
+    lastCollectedDevice: null
+  });
+  context.settings.hubMode = 'client';
+  context.settings.edgeDockItems = [{ type: 'stat', metric: 'week' }];
+  await context.refreshStatsFromEdgeDock();
+  assert.equal(context.dockStats, fresh);
+  history.resolve({ fixedPeriods: { historyTransportAvailable: true } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.dockStats, fresh, 'history completion must not repaint the old push snapshot');
+  assert.equal(context.dockPeriods.week, fresh.devices[0]);
+  assert.equal(context.latestStats, old, 'manual reads must not change the shared push snapshot');
+  const pushed = { historyRevision: '3', devices: [{ today: 'pushed' }] };
+  context.sendPush({ event: 'stats', data: { stats: pushed } });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.repaintDockSurfaces();
+  assert.equal(context.dockStats, pushed, 'a new push must replace the manually refreshed source');
+  assert.equal(context.dockPeriods.week, pushed.devices[0]);
+});
+
+test('dock re-projections keep manual stats through settings updates but never across a mode generation', async () => {
+  const { context, usage, limits } = fixture();
+  const old = { updatedAt: 'old' };
+  context.latestStats = old;
+  usage.resolve(true);
+  await context.refreshStatsFromEdgeDock();
+  const fresh = context.localStats;
+  const syncSource = main.slice(main.indexOf('function syncDockSurfaces('), main.indexOf('function refreshLimitStatsPresentation('));
+  Object.assign(context, {
+    screenUiSuspended: false,
+    canUseEdgeDock: () => true,
+    syncNotch() {},
+    ensureEdgeDockController: () => ({ setAppearance() {}, sync() {} }),
+    edgeDockAppearance: () => ({}),
+    scheduleSessionExpiry() {}
+  });
+  vm.runInNewContext(syncSource, context);
+  context.syncDockSurfaces({});
+  assert.equal(context.dockStats, fresh, 'settings must re-project the manual snapshot');
+  context.hubModeGeneration += 1;
+  context.repaintDockSurfaces();
+  assert.equal(context.dockStats, old, 'a different mode must not reuse the manual snapshot');
+  limits.resolve();
+});
+
+test('forecast completion and session expiry re-project the manually refreshed dock source', async () => {
+  const { context, usage, limits } = fixture();
+  const forecast = deferred();
+  const timers = [];
+  context.latestStats = { updatedAt: 'old' };
+  context.settings.codexResetForecastEnabled = true;
+  context.codexResetForecastClient = { getForecast: () => forecast.promise };
+  usage.resolve(true);
+  await context.refreshStatsFromEdgeDock();
+  forecast.resolve({ status: 'ready' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.dockStats, context.localStats, 'forecast completion must retain the manual snapshot');
+  Object.assign(context, {
+    Date,
+    edgeDockSessionExpiryTimer: null,
+    edgeDockLastCells: [{ metric: 'sessions', runningExpiresAt: Date.now() + 1000 }],
+    EDGE_DOCK_EXPIRY_FLOOR_MS: 20,
+    setTimeout: (callback) => { timers.push(callback); return timers.length; },
+    clearTimeout() {}
+  });
+  const schedulerSource = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
+  vm.runInNewContext(schedulerSource, context);
+  context.scheduleSessionExpiry();
+  assert.equal(timers.length, 1);
+  timers[0]();
+  assert.equal(context.dockStats, context.localStats, 'session expiry must retain the manual snapshot');
+  limits.resolve();
+});
+
+test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
+  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(options\)/);
+});
+
+for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
+  const { context, usage, limits } = fixture();
+  const quota = deferred(), logs = [];
+  let pluginCalls = 0, handler;
+  context.pluginRuntime = { refreshLimits: () => { pluginCalls++; return quota.promise; }, manager: { surfaceCatalog: () => [] }, publishStats() {} };
+  context.console.log = message => logs.push(message);
+  context.statsPushSource = null; context.latestStats = null;
+  context.ipcMain = { handle: (_name, fn) => { handler = fn; } };
+  const start = main.indexOf("  ipcMain.handle('stats:get',");
+  vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
+  const app = () => handler({}, { force: true, feedback: true });
+  const native = () => context.refreshStatsFromEdgeDock();
+  const pending = [first === 'App' ? app() : native()];
+  assert.equal(pluginCalls, 1, 'the initiating entry point refreshes plugin quotas');
+  pending.push(first === 'App' ? native() : app());
+  assert.equal(pluginCalls, 1, 'both actual entry points join one plugin refresh');
+  usage.resolve(true); await Promise.all(pending);
+  quota.reject(Error('synthetic quota failure')); await new Promise(setImmediate);
+  assert.ok(logs.some(message => message.includes('[plugins] Limits refresh failed: synthetic quota failure')));
+  context.pluginRuntime.refreshLimits = async () => { pluginCalls++; };
+  await native(); assert.equal(pluginCalls, 2, 'a later manual action can retry');
+  limits.resolve();
+});
+
+function clientFixture() {
+  const fixtureResult = fixture();
+  const { context } = fixtureResult;
+  const response = deferred();
+  Object.assign(context, {
+    deviceRuntimeHandle: null,
+    mode: 'client',
+    effectiveHubConfig: () => ({ url: 'https://hub.example' }),
+    fetchFromHub: async () => ({ ok: true, json: () => response.promise }),
+    hubModeRequestIsCurrent: () => true,
+    setLatestHubStatsCache() {},
+    composeLocalSyncSummary: (stats) => stats,
+    lastCollectedDevice: null
+  });
+  context.settings.hubMode = 'client';
+  const old = { updatedAt: 'old' };
+  context.latestStats = old;
+  context.dockStats = old;
+  return { ...fixtureResult, response, old };
+}
+
+test('App-only Client refresh updates the dock and replaces its previous manual snapshot', async () => {
+  const { context, response, old } = clientFixture();
+  const fresh = { updatedAt: 'fresh' };
+  const request = context.refreshManualStats();
+  response.resolve(fresh);
+  assert.equal(await request, fresh);
+  assert.equal(context.dockStats, fresh);
+  assert.equal(context.latestStats, old);
+  const newer = { updatedAt: 'newer' };
+  context.fetchFromHub = async () => ({ ok: true, json: async () => newer });
+  assert.equal(await context.refreshManualStats(), newer);
+  context.repaintDockSurfaces();
+  assert.equal(context.dockStats, newer);
+});
+
+for (const entry of ['App', 'Edge Dock']) {
+  test(`${entry} pending manual read cannot overwrite a stats push that arrives before it completes`, async () => {
+    const { context, response } = clientFixture();
+    const pushed = { historyRevision: '3', devices: [{ today: 'pushed' }] };
+    const freshRead = { historyRevision: '2', devices: [{ today: 'read' }] };
+    const request = entry === 'App' ? context.refreshManualStats() : context.refreshStatsFromEdgeDock();
+    context.sendPush({ event: 'stats', data: { stats: pushed } });
+    assert.equal(context.dockStats, pushed);
+    response.resolve(freshRead);
+    await request;
+    assert.equal(context.dockStats, pushed, 'late manual completion must not repaint over the push');
+    context.repaintDockSurfaces();
+    assert.equal(context.dockStats, pushed, 'late manual completion must not retain an override');
+  });
+}
+
+test('runtime replacement without a mode change invalidates the dock manual source and pending completion', async () => {
+  const { context, usage, limits } = fixture();
+  const old = { updatedAt: 'pushed' };
+  context.latestStats = old;
+  usage.resolve(true);
+  await context.refreshManualStats();
+  assert.equal(context.dockStats, context.localStats);
+  const nextUsage = deferred();
+  context.deviceRuntimeHandle.tick = () => nextUsage.promise;
+  const pending = context.refreshManualStats();
+  context.deviceRuntimeHandle = null;
+  context.repaintDockSurfaces();
+  assert.equal(context.dockStats, old);
+  nextUsage.resolve(true);
+  await pending;
+  assert.equal(context.dockStats, old);
+  limits.resolve();
+});
+
+test('Settings gets completed local quotas before Host, iCloud, or cold Client stats', () => {
+  const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
+  const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
+  const app = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
+  const scope = { provider: 'antigravity', account: null };
+  const reading = { provider: 'antigravity', status: 'ok' };
+  const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading] };
+  const oldLimits = { updatedAt: result.updatedAt, providers: [] };
+
+  for (const hubMode of ['host', 'icloud', 'client']) {
+    const trace = [];
+    const publishedLimits = hubMode === 'icloud' ? { providers: [] } : oldLimits;
+    const previousStats = hubMode === 'client' ? null : { devices: [{ deviceId: 'here', limits: publishedLimits }] };
+    const state = { settings: { deviceId: 'here' }, stats: previousStats };
+    const renderer = vm.createContext({
+      state, accountIdentityApi, settingsLocalLimits: null, limitProbes: [],
+      localDeviceLimitsProviders: () => accountIdentityApi.localDeviceLimitsProviders(state.stats, 'here'),
+      isSettingsSurfaceVisible: () => true, preserveSettingsPanelScroll: paint => paint(),
+      limitWindowsView: { syncLimitRefreshButtons() {} },
+      accountSlotPanels: new Map(), automaticAccountPanels: new Map(), legacyAccountOwners: {
+        antigravity: { refreshReadings() {
+          trace.push(accountStatus({ enabled: true }, renderer.localProviderStatuses('antigravity')[0],
+            true, renderer.limitProbes.some(probe => probe.provider === 'antigravity')));
+        } }
+      }
+    });
+    vm.runInContext(app.slice(app.indexOf('function settingsLocalDeviceLimitsProviders('), app.indexOf('function renderWorkbuddyStatus(')), renderer);
+    vm.runInContext(app.slice(app.indexOf('function setLimitProbes('), app.indexOf('let limitProbesPushed')), renderer);
+    const microtasks = [];
+    const mainContext = vm.createContext({
+      settings: { deviceId: 'here', hubMode }, edgeDockController: null,
+      mainWindow: { isDestroyed: () => false, webContents: { send(_channel, { probes, local }) {
+        renderer.setLimitProbes(probes, local);
+      } } },
+      queueMicrotask: (callback) => microtasks.push(callback)
+    });
+    vm.runInContext(main.slice(main.indexOf('let limitProbes = [];'), main.indexOf('let copilotLoginController')), mainContext);
+    mainContext.publishLimitProbes([scope]);
+    mainContext.updateSettingsLocalLimits(result);
+    mainContext.publishLimitProbes([]);
+    microtasks.shift()();
+    assert.deepEqual(trace, ['checking', 'connected'], hubMode);
+    assert.deepEqual(renderer.localProviderStatuses('antigravity'), [reading], hubMode);
+    assert.equal(state.stats, previousStats, 'the usage/sync snapshot has not arrived');
+
+    state.stats = { devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }] } }] };
+    assert.equal(renderer.localProviderStatuses('antigravity')[0].stale, true, 'return to published presentation once it catches up');
+    mainContext.clearSettingsLimitState();
+    state.stats = previousStats;
+    mainContext.publishLimitProbes([scope]);
+    mainContext.updateSettingsLocalLimits({ ...result, providers: [] });
+    mainContext.publishLimitProbes([]);
+    microtasks.shift()();
+    assert.deepEqual(trace.slice(-2), ['checking', 'unavailable'], 'a finished check with no reading remains unavailable');
+  }
+});
+
+for (const entry of ['App', 'Edge Dock']) {
+  test(`${entry} Client refresh adopts fresh Hub stats after its pending local publication batch`, async () => {
+    const { context, response } = clientFixture();
+    const timers = [];
+    Object.assign(context, {
+      mode: 'sync',
+      latestHubStats: { remote: 'old' },
+      lastCollectedDevice: { local: 'fresh' },
+      composeLocalSyncSummary: (hub, local) => ({ ...hub, ...local }),
+      setLatestHubStatsCache: (stats) => { context.latestHubStats = stats; },
+      updateDiscordRpcDisplay() {},
+      createStatsPublicationBatcher: (options) => createStatsPublicationBatcher({
+        ...options,
+        setTimeout: (callback) => { timers.push(callback); return timers.length; },
+        clearTimeout() {}
+      })
+    });
+    const batchSource = main.slice(main.indexOf('const SYNC_STATS_PUBLISH_WINDOW_MS ='), main.indexOf('function startSyncCollector('));
+    vm.runInNewContext(batchSource, context);
+    const request = entry === 'App' ? context.refreshManualStats() : context.refreshStatsFromEdgeDock();
+    context.requestSyncDisplayStats({ reason: 'local', generation: context.hubModeGeneration });
+    assert.equal(timers.length, 1);
+    timers[0]();
+    assert.equal(context.dockStats.remote, 'old');
+    assert.equal(context.dockStats.local, 'fresh');
+    response.resolve({ remote: 'fresh' });
+    await request;
+    assert.equal(context.dockStats.remote, 'fresh');
+    assert.equal(context.dockStats.local, 'fresh');
+    context.repaintDockSurfaces();
+    assert.equal(context.dockStats.remote, 'fresh');
+  });
+}
+
+
+test('manual App refresh feeds an independently enabled Notch through the same snapshot source', async () => {
+  const { context, usage, limits } = fixture();
+  context.edgeDockController = null;
+  context.notchController = { isRunning: () => true };
+  let topStats;
+  context.pushNotchCells = (stats) => { topStats = stats; };
+  const refreshed = context.refreshManualStats();
+  usage.resolve(true);
+  await refreshed;
+  assert.equal(topStats, context.localStats);
+  limits.resolve();
+});
+
+test('generic settings/account refresh waits for new limits without dispatching usage', async () => {
+  const { context, limits, calls } = fixture();
+  let completed = false;
+  const request = context.fetchStats({ force: true }).then((stats) => { completed = true; return stats; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(completed, false, 'do not return the previous limits snapshot');
+  assert.equal(JSON.stringify(calls), JSON.stringify([['limits', { all: true }, 'manual']]));
+  context.localStats = { limits: 'fresh' };
+  limits.resolve();
+  assert.equal(await request, context.localStats);
+});
+
+for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async () => {
+  const { startCollector, localTodayKey } = require('../../src/shared/collector');
+  const { context } = fixture();
+  const calls = [];
+  let imported = false;
+  let reportGate, graphGate;
+  const graphs = [];
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2024-01-01', deviceId: 'manual-history-test',
+    intervalMs: 3600000, watchEnabled: false, wslScanEnabled: false,
+    historyEnabled, historyIntervalMs: 3600000,
+    dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
+    sessionUsageArchiveEnabled: false, sessionActivityPolling: false,
+    codexLocalUsageEnabled: false, projectsEnabled: false, limitsEnabled: false,
+    runTokscale: async ({ flags }) => {
+      calls.push(flags);
+      await reportGate?.(flags);
+      const input = flags.includes('--today') ? 10 : imported ? 150 : 100;
+      return { entries: [{ client: 'claude', sessionId: 's1', model: 'test', input, output: 0, cost: 0 }] };
+    },
+    runGraph: async ({ day }) => {
+      graphs.push(day || 'full');
+      await graphGate?.();
+      return { contributions: [{ date: localTodayKey(new Date(Date.now() - 86400000)), clients: [
+        { client: 'claude', modelId: 'test', tokens: { input: imported ? 140 : 90 }, cost: 0 }
+      ] }] };
+    },
+    onUpdate: (summary) => { context.localStats = summary; }
+  });
+  try {
+    await runtime.whenIdle();
+    assert.equal(context.localStats.month.totalTokens, 100);
+    imported = true;
+    context.settings.historyEnabled = historyEnabled;
+    context.deviceRuntimeHandle = {
+      refreshLimits: async () => {}, tick: (...args) => runtime.tick(...args),
+      getDiagnostics: () => ({ usage: runtime.getDiagnostics() })
+    };
+    calls.length = 0;
+    const recent = await context.refreshManualStats();
+    assert.equal(recent.month.totalTokens, 100);
+    assert.equal(recent.allTime.totalTokens, 100);
+    assert.equal(recent.history?.daily[0].tokens, historyEnabled ? 90 : undefined);
+    assert.deepEqual(calls, [['--today']]);
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey()] : []);
+    calls.length = 0;
+    assert.equal(await context.scanFullUsage(), 'done');
+    const stats = context.localStats;
+    assert.equal(stats.today.totalTokens, 10);
+    assert.equal(stats.month.totalTokens, 150);
+    assert.equal(stats.allTime.totalTokens, 150);
+    assert.equal(stats.history?.daily[0].tokens, historyEnabled ? 140 : undefined);
+    assert.equal(JSON.stringify(calls), JSON.stringify([['--today'], ['--month'], ['--since', '2024-01-01']]));
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey(), 'full'] : []);
+
+    for (const firstFailed of historyEnabled ? [false, true] : []) {
+      const entered = deferred();
+      const release = deferred();
+      let pass = 0;
+      graphGate = async () => {
+        if (++pass === 1) {
+          entered.resolve();
+          await release.promise;
+          if (firstFailed) throw new Error('first graph failed');
+        } else if (!firstFailed) {
+          throw new Error('second graph failed');
+        }
+      };
+      const scan = context.scanFullUsage();
+      await entered.promise;
+      const queued = runtime.tick('manual', { forceHistory: true });
+      release.resolve();
+      assert.equal(await scan, firstFailed ? 'historyFailed' : 'done');
+      assert.equal(await queued, true);
+      assert.equal(pass, 2);
+      assert.equal(Boolean(runtime.getDiagnostics().lastHistoryFailureCode), !firstFailed);
+    }
+    graphGate = undefined;
+
+    for (const first of ['full', 'today']) {
+      const entered = deferred();
+      const release = deferred();
+      reportGate = async (flags) => {
+        if (calls.length === 1) {
+          entered.resolve();
+          await release.promise;
+        }
+        if (flags.includes('--month')) throw new Error('full usage scan failed');
+      };
+      calls.length = 0;
+      const background = runtime.tick('watch', { todayOnly: true });
+      await entered.promise;
+      const todayFirst = first === 'today' ? context.refreshManualStats() : null;
+      const scan = context.scanFullUsage();
+      const ordinary = todayFirst || context.refreshManualStats();
+      release.resolve();
+      assert.equal(await scan, 'failed');
+      await ordinary;
+      assert.equal(await background, true);
+      assert.deepEqual(calls, [['--today'], ['--today'], ['--month'], ['--today']], first);
+    }
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('Settings full scan works with the tray and History disabled', async () => {
+  const { context, usage, limits, calls } = fixture();
+  Object.assign(context.settings, { showTrayIcon: false, historyEnabled: false });
+  const request = context.scanFullUsage();
+  assert.equal(JSON.stringify(calls), JSON.stringify([
+    ['limits', { all: true }, 'manual'],
+    ['usage', 'manual', { forceHistory: true, reportHistoryOutcome: true, forceSelfSync: true }]
+  ]));
+  usage.resolve({ ok: true, historyFailed: false });
+  limits.resolve();
+  assert.equal(await request, 'done');
+});
+
+test('full scan reports unavailable collection and a rejected tick', async () => {
+  const { context, usage, limits, calls } = fixture();
+  context.ownsUsageRuntime = () => false;
+  assert.equal(await context.scanFullUsage(), 'unavailable');
+  assert.equal(calls.length, 0);
+
+  context.ownsUsageRuntime = () => true;
+  const request = context.scanFullUsage();
+  usage.resolve(false);
+  limits.resolve();
+  assert.equal(await request, 'failed');
+});
+
+
+test('full scan reports local History failure without reading an offline Hub', async () => {
+  const { context, usage, limits } = fixture();
+  context.mode = 'client';
+  context.settings.hubMode = 'client';
+  context.fetchFromHub = () => assert.fail('Settings scan must not fetch remote stats');
+  const request = context.scanFullUsage();
+  usage.resolve({ ok: true, historyFailed: true });
+  limits.resolve();
+  assert.equal(await request, 'historyFailed');
+});
+
+test('an ordinary refresh requested during a full scan uses its own Today tick', async () => {
+  const { context, limits } = fixture();
+  const full = deferred();
+  const ordinary = deferred();
+  const options = [];
+  context.deviceRuntimeHandle.tick = (_reason, value) => {
+    options.push(value);
+    return value.forceHistory ? full.promise : ordinary.promise;
+  };
+  const fullScan = context.scanFullUsage();
+  const refresh = context.refreshManualStats();
+  assert.equal(options.length, 2);
+  assert.equal(options[1].todayOnly, true);
+  full.resolve(false);
+  ordinary.resolve(true);
+  limits.resolve();
+  assert.equal(await fullScan, 'failed');
+  assert.equal(await refresh, context.localStats);
+});

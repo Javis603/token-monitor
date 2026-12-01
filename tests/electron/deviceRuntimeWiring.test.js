@@ -36,15 +36,20 @@ test('targeted rescans stay strict while Cursor credential refresh is best effor
   // Login and logout must both request a refresh; future credential actions may
   // legitimately add more best-effort call sites without weakening this policy.
   assert.ok(
-    (main.match(/bestEffortTrackedUsageRefresh\('cursor', \{ forceSync: true \}\)/g) || []).length >= 2
+    (fs.readFileSync(path.join(__dirname, '../../src/electron/providers/cursor/accountService.js'), 'utf8').match(/refreshUsage\(\)/g) || []).length >= 2
+    && /refreshUsage: \(\) => bestEffortTrackedUsageRefresh\('cursor', \{ forceSync: true \}\)/.test(main)
   );
   assert.match(
     main,
-    /function bestEffortTrackedUsageRefresh[\s\S]*!canRefreshUsageRuntime\(mode, isExternalAgentActive\)/
+    /function bestEffortTrackedUsageRefresh[\s\S]*settings\?\.hubMode !== 'icloud'[\s\S]*!canRefreshUsageRuntime\(mode, isExternalAgentActive\)/
   );
   assert.match(
     main,
-    /function drainPendingUsageClientRefreshes[\s\S]*enabled: canRefreshUsageRuntime\(mode, isExternalAgentActive\)/
+    /function drainPendingUsageClientRefreshes[\s\S]*enabled: settings\?\.hubMode === 'icloud' \|\| canRefreshUsageRuntime\(mode, isExternalAgentActive\)/
+  );
+  assert.match(
+    main,
+    /function ownsUsageRuntime[\s\S]*settings\?\.hubMode === 'icloud'[\s\S]*canRefreshUsageRuntime\(mode, isExternalAgentActive\)/
   );
 });
 
@@ -164,6 +169,18 @@ test('only an opted-in manual refresh forces the self-synced clients', async () 
   await runManualDeviceRefresh(runtime, { forceSelfSync: true });
 
   assert.deepEqual(ticks.map((options) => options.forceSelfSync), [false, true]);
+});
+
+test('settings refresh can update limits without scanning usage', async () => {
+  const calls = [];
+  const runtime = {
+    refreshLimits: async (scope, reason) => { calls.push(['limits', scope, reason]); },
+    tick: async () => { calls.push(['usage']); }
+  };
+
+  await runManualDeviceRefresh(runtime, { refreshUsage: false });
+
+  assert.deepEqual(calls, [['limits', { all: true }, 'manual']]);
 });
 
 test('manual refresh reports a late limits failure without rejecting completed usage', async () => {
@@ -308,4 +325,87 @@ test('limit invalidation can clear without scheduling a refresh', async () => {
 
   assert.deepEqual(calls, [['clear', scope, 'settings-change']]);
   assert.deepEqual(result, { cleared: true });
+});
+
+test('limits-only refresh waits for completion and reports errors without scanning usage', async () => {
+  let finish;
+  let completed = false;
+  const errors = [];
+  const request = runManualDeviceRefresh({
+    refreshLimits: () => new Promise((resolve, reject) => { finish = reject; }),
+    tick: () => { throw new Error('unexpected usage scan'); }
+  }, { refreshUsage: false, onLimitsError: (error) => errors.push(error.message) })
+    .then(() => { completed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(completed, false);
+  finish(new Error('quota offline'));
+  await request;
+  assert.equal(completed, true);
+  assert.deepEqual(errors, ['quota offline']);
+});
+
+test('changing only Claude CLI fallback retains last-good quota after a transient failure', async (t) => {
+  const { classifySettingsChange, limitsConfigFromSettings } = require('../../src/electron/runtimeConfig');
+  for (const status of ['sourceRateLimited', 'unavailable']) {
+    const before = { limitProviders: 'claude', claudeCliFallbackEnabled: true };
+    const after = { ...before, claudeCliFallbackEnabled: false };
+    const runtime = createLimitsRuntime(limitsConfigFromSettings(before), {
+      autoStart: false, autoRetry: false, cleanupGraceMs: 0,
+      probeProvider: async (_provider, config) => [
+        { provider: 'claude', accountKey: 'oauth', source: 'oauth', status: config.claudeCliFallbackEnabled ? 'ok' : status,
+          updatedAt: '2026-11-04T00:00:00Z', windows: config.claudeCliFallbackEnabled ? [{ kind: 'session', usedPercent: 25 }] : [] },
+        { provider: 'claude', accountKey: 'web', source: 'web', status: 'ok',
+          updatedAt: '2026-11-04T00:00:00Z', windows: [{ kind: 'session', usedPercent: 50 }] }
+      ]
+    });
+    t.after(() => runtime.stop());
+    await runtime.refresh({ provider: 'claude' }, 'startup');
+    const original = runtime.getSnapshot().providers;
+    runtime.reconfigure(limitsConfigFromSettings(after));
+    const plan = settingsLimitInvalidationPlan(classifySettingsChange(before, after));
+    assert.equal(plan[0].options.clear, false);
+    for (const entry of plan) await runLimitInvalidation({ clearLimits: runtime.clear, refreshLimits: runtime.refresh }, entry.scope, entry.reason, entry.options);
+    const rows = runtime.getSnapshot().providers;
+    const oauth = rows.find(row => row.accountKey === 'oauth');
+    assert.equal(oauth.status, status);
+    assert.deepEqual(oauth.windows, original.find(row => row.accountKey === 'oauth').windows);
+    assert.deepEqual(rows.find(row => row.accountKey === 'web').windows, original.find(row => row.accountKey === 'web').windows);
+  }
+});
+
+test('Claude credential changes still clear readings when fallback also changes', () => {
+  const { classifySettingsChange } = require('../../src/electron/runtimeConfig');
+  for (const key of ['claudeWebCookie', 'claudeWebOrganizationId']) {
+    const before = { claudeCliFallbackEnabled: true, [key]: 'old' };
+    const after = { claudeCliFallbackEnabled: false, [key]: 'new' };
+    const plan = settingsLimitInvalidationPlan(classifySettingsChange(before, after));
+    assert.deepEqual(plan, [{ scope: { provider: 'claude' }, reason: 'settings-change', options: { clear: true } }]);
+  }
+});
+
+test('a pending Claude fallback refresh cannot discard an earlier credential clear', () => {
+  const vm = require('node:vm');
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('function limitInvalidationKey('), main.indexOf('function queueLimitInvalidation('));
+  for (const priorScope of [{ provider: 'claude' }, { provider: 'claude', accountKey: 'old-account' }]) {
+    const pending = new Map();
+    const context = { pendingLimitInvalidations: pending };
+    vm.runInNewContext(source, context);
+    context.rememberPendingLimitInvalidation(priorScope, 'credential-change', { clear: true });
+    context.rememberPendingLimitInvalidation({ provider: 'claude' }, 'settings-change', { clear: false });
+    assert.equal(pending.size, 1);
+    assert.equal(pending.get('claude:*').clear, true);
+  }
+});
+
+test('MiniMax key settings and unchanged credential saves clear only API readings', () => {
+  const { classifySettingsChange } = require('../../src/electron/runtimeConfig');
+  const previous = { minimaxApiKey: 'key-A', minimaxBillingMode: 'api', minimaxApiRegion: 'cn' };
+  for (const patch of [{}, { minimaxApiKey: 'key-B' }, { minimaxBillingMode: 'token-plan' },
+    { minimaxApiRegion: 'intl' }, { minimaxApiProfiles: { saved: { apiKey: 'key-B' } } }]) {
+    const change = classifySettingsChange(previous, { ...previous, ...patch });
+    assert.deepEqual(settingsLimitInvalidationPlan(change, 'minimax'), [
+      { scope: { provider: 'minimax', source: 'api' }, reason: 'settings-change', options: { clear: true } }
+    ]);
+  }
 });

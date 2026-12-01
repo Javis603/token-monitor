@@ -1,6 +1,9 @@
 'use strict';
 
-const { LIMIT_PROVIDER_IDS } = require('../limitProviders');
+const { accountSlotJobs } = require('./accountSlotFetcher');
+const { mergedOwnerAccounts } = require('./ownerAccountSlots');
+const { LIMIT_PROVIDER_IDS } = require('./providers');
+const { LIMIT_PROVIDER_FETCHERS, limitProviderEntry } = require('./registry');
 const {
   DEFAULT_LIMITS_REFRESH_MS,
   normalizeLimitProvider,
@@ -29,6 +32,8 @@ const alibabaLimits = require('../providers/alibaba/limits');
 const { volcengineCredentials, fetchVolcengineLimits } = volcengineLimits;
 const qoderLimits = require('../providers/qoder/limits');
 const { qoderCookie, fetchQoderLimits } = qoderLimits;
+const devinLimits = require('../providers/devin/limits');
+const { devinBearerToken, fetchDevinLimits } = devinLimits;
 const commandcodeLimits = require('../providers/commandcode/limits');
 const { commandcodeCookie, fetchCommandcodeLimits } = commandcodeLimits;
 const ollamaLimits = require('../providers/ollama/limits');
@@ -38,6 +43,7 @@ const { kimiToken, kimiWebToken, fetchKimiLimits } = kimiLimits;
 const workbuddyLimits = require('../providers/workbuddy/limits');
 const traeLimits = require('../providers/trae/limits');
 const zedLimits = require('../providers/zed/limits');
+const typesafeLimits = require('../providers/typesafe/limits');
 const {
   grokCredential,
   readAuthJson,
@@ -84,6 +90,8 @@ const { fetchAntigravityLimits } = require('../providers/antigravity/limits');
 const { fetchOpenCodeLimits, fetchOpenCodeProfile } = require('../providers/opencode/limits');
 const { deepseekToken, fetchDeepSeekLimits, selectFundedRow } = require('../providers/deepseek/limits');
 const { fetchCursorLimits } = require('../providers/cursor/limits');
+const clineLimits = require('../providers/cline/limits');
+const { fetchClineLimits } = clineLimits;
 
 const DEFAULT_PROVIDER_PHYSICAL_BOUND_MS = 120_000;
 const PROVIDER_CLEANUP_GRACE_MS = 5_000;
@@ -123,31 +131,7 @@ function statusProvider(provider, status, updatedAt) {
 
 function providerFetchers(deps = {}) {
   return {
-    claude: (providerOptions, probeDeps) => fetchClaudeLimits(providerOptions, probeDeps),
-    codex: (providerOptions, probeDeps) => fetchCodexLimits(providerOptions, probeDeps),
-    opencode: (providerOptions, probeDeps) => fetchOpenCodeLimits(providerOptions, probeDeps),
-    cursor: (providerOptions, probeDeps) => fetchCursorLimits(providerOptions, probeDeps),
-    antigravity: (providerOptions, probeDeps) => fetchAntigravityLimits(providerOptions, probeDeps),
-    factory: (providerOptions, probeDeps) => fetchFactoryLimits(providerOptions, probeDeps),
-    kimi: (providerOptions, probeDeps) => kimiLimits.fetchKimiLimits(providerOptions, probeDeps),
-    grok: (providerOptions, probeDeps) => grokLimits.fetchGrokLimits(providerOptions, probeDeps),
-    copilot: (providerOptions, probeDeps) => copilotLimits.fetchCopilotLimits(providerOptions, probeDeps),
-    zed: (providerOptions, probeDeps) => zedLimits.fetchZedLimits(providerOptions, probeDeps),
-    commandcode: (providerOptions, probeDeps) => commandcodeLimits.fetchCommandcodeLimits(providerOptions, probeDeps),
-    mimo: (providerOptions, probeDeps) => fetchMimoLimits(providerOptions, probeDeps),
-    zai: (providerOptions, probeDeps) => zaiLimits.fetchZaiLimits(providerOptions, probeDeps),
-    zaiteam: (providerOptions, probeDeps) => zaiTeamLimits.fetchZaiTeamLimits(providerOptions, probeDeps),
-    kiro: (providerOptions, probeDeps) => kiroLimits.fetchKiroLimits(providerOptions, probeDeps),
-    workbuddy: (providerOptions, probeDeps) => workbuddyLimits.fetchWorkbuddyLimits(providerOptions, probeDeps),
-    qoder: (providerOptions, probeDeps) => qoderLimits.fetchQoderLimits(providerOptions, probeDeps),
-    deepseek: (providerOptions, probeDeps) => fetchDeepSeekLimits(providerOptions, probeDeps),
-    openrouter: (providerOptions, probeDeps) => openrouterLimits.fetchOpenRouterLimits(providerOptions, probeDeps),
-    minimax: (providerOptions, probeDeps) => minimaxLimits.fetchMinimaxLimits(providerOptions, probeDeps),
-    volcengine: (providerOptions, probeDeps) => volcengineLimits.fetchVolcengineLimits(providerOptions, probeDeps),
-    ollama: (providerOptions, probeDeps) => ollamaLimits.fetchOllamaLimits(providerOptions, probeDeps),
-    trae: (providerOptions, probeDeps) => traeLimits.fetchTraeLimits(providerOptions, probeDeps),
-    alibaba: (providerOptions, probeDeps) => alibabaLimits.fetchAlibabaLimits(providerOptions, probeDeps),
-    thirdparty: (providerOptions, probeDeps) => thirdPartyLimits.fetchThirdPartyLimits(providerOptions, probeDeps),
+    ...LIMIT_PROVIDER_FETCHERS,
     ...(deps.providerFetchers || {})
   };
 }
@@ -158,6 +142,10 @@ function providerPhysicalBoundMs(provider, options = {}, deps = {}) {
     ? configured
     : DEFAULT_PROVIDER_PHYSICAL_BOUND_MS;
   let jobs = 1;
+  if (provider === 'claude') {
+    jobs = claudeLimits.normalizeClaudeManagedAccounts(mergedOwnerAccounts(options, 'claude', options.claudeManagedAccounts || [])).filter((account) => account.enabled).length
+      + (claudeWebCookie(deps.env || process.env, options) ? 1 : 0) + 1;
+  }
   if (provider === 'codex') {
     const managed = normalizeCodexManagedAccounts(options.codexManagedAccounts || deps.codexManagedAccounts);
     jobs = options.limitRefreshScope?.provider === 'codex' && [
@@ -173,12 +161,9 @@ function providerPhysicalBoundMs(provider, options = {}, deps = {}) {
     ].some((key) => String(options.limitRefreshScope[key] || '').trim())
       ? 1
       : Math.max(1, managed.length + 1);
-  } else if (provider === 'mimo') {
-    const managed = Array.isArray(options.mimoManagedAccounts || deps.mimoManagedAccounts)
-      ? (options.mimoManagedAccounts || deps.mimoManagedAccounts)
-      : [];
-    jobs = options.limitRefreshScope?.provider === 'mimo' ? 1 : Math.max(1, managed.length);
   }
+  const entry = limitProviderEntry(provider);
+  if (entry?.accountSlots && provider !== 'claude') jobs = accountSlotJobs(entry, options, deps);
   return base * jobs;
 }
 
@@ -186,11 +171,20 @@ function createProbeFetch(fetchFn, context = {}, deps = {}) {
   return async (url, init = {}) => {
     const signals = [context.signal, init.signal].filter(Boolean);
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-    const response = await fetchFn(url, {
-      ...init,
-      ...(signal ? { signal } : {})
-    });
+    let response;
+    try {
+      response = await fetchFn(url, {
+        ...init,
+        ...(signal ? { signal } : {})
+      });
+    } catch (error) {
+      // Observed here because a provider often rethrows its own error without
+      // the transport cause; the diagnostic report keeps only network codes.
+      context.onTransportError?.(error);
+      throw error;
+    }
     if (Number(response?.status) >= 400) {
+      context.onHttpStatus?.(Number(response.status));
       const retryAfterMs = parseRetryAfterHeader(
         response?.headers?.get?.('retry-after'),
         (deps.now || Date.now)()
@@ -203,8 +197,9 @@ function createProbeFetch(fetchFn, context = {}, deps = {}) {
 
 function resolveProviderFetch(provider, deps = {}) {
   if (typeof deps.fetch === 'function') return deps.fetch;
-  if (provider === 'workbuddy' && typeof deps.workbuddyFetch === 'function') return deps.workbuddyFetch;
-  if (provider === 'grok') return grokLimits.resolveGrokFetch(deps);
+  const entry = limitProviderEntry(provider);
+  if (entry?.fetchDep && typeof deps[entry.fetchDep] === 'function') return deps[entry.fetchDep];
+  if (entry?.resolveFetch) return entry.resolveFetch(deps);
   return fetch;
 }
 
@@ -217,10 +212,20 @@ async function probeLimitProvider(provider, options = {}, context = {}, deps = {
     const result = await fetcher(options, {
       ...deps,
       fetch: createProbeFetch(resolveProviderFetch(provider, deps), { ...context, signal }, deps),
-      signal
+      signal,
+      // Diagnostic-only: a provider that turns a caught failure into a row
+      // (one account of several, a fallback source) reports the cause here.
+      ...(context.onFailure ? { noteLimitFailure: context.onFailure } : {})
     });
-    return (Array.isArray(result) ? result : [result]).filter(Boolean);
+    const entry = limitProviderEntry(provider);
+    const products = [...new Set((entry?.sources || []).flatMap(source => source.products))];
+    return (Array.isArray(result) ? result : [result]).filter(Boolean).map(row => ({
+      ...row,
+      ...(Array.isArray(row.windows) ? { windows: row.windows.map(window => ({ ...window,
+        ...(!window.productId && products.length === 1 ? { productId: products[0] } : {}) })) } : {})
+    }));
   } catch (error) {
+    context.onFailure?.(error);
     return [statusProvider(provider, providerStatusFromError(error), nowIso(nowMs))];
   }
 }
@@ -236,7 +241,11 @@ async function collectLimitsOnce(options = {}, deps = {}) {
   const selectedProviders = parseLimitProviders(options.limitProviders ?? options.providers)
     .filter((provider) => !scope?.provider || provider === scope.provider);
   for (const provider of selectedProviders) {
-    providers.push(...await probeLimitProvider(provider, options, {}, deps));
+    // Runtime-only identity removals are consumed by LimitsRuntime. A one-shot
+    // normalized snapshot has no previous identity state to remove and must not
+    // publish the marker as provider data.
+    providers.push(...(await probeLimitProvider(provider, options, {}, deps))
+      .filter((row) => row?.removed !== true));
   }
   return normalizeLimitsSummary({ updatedAt: nowIso(nowMs), refreshMs, providers });
 }
@@ -296,6 +305,9 @@ module.exports = {
   fetchClaudeLimits,
   fetchCodexLimits,
   fetchCursorLimits,
+  fetchClineLimits,
+  clineApiKey: clineLimits.clineApiKey,
+  resolveClineAutomaticCredential: clineLimits.resolveClineAutomaticCredential,
   fetchDeepSeekLimits,
   fetchMimoLimits,
   readCodexRpcWithCommand,
@@ -335,7 +347,10 @@ module.exports = {
   fetchAlibabaLimits: alibabaLimits.fetchAlibabaLimits,
   qoderCookie,
   fetchQoderLimits,
+  devinBearerToken,
+  fetchDevinLimits,
   traeAccessToken: traeLimits.traeAccessToken,
+  traeCookie: traeLimits.traeCookie,
   traeDeviceId: traeLimits.traeDeviceId,
   fetchTraeLimits: traeLimits.fetchTraeLimits,
   fetchWorkbuddyLimits: workbuddyLimits.fetchWorkbuddyLimits,
@@ -347,6 +362,7 @@ module.exports = {
   kimiWebToken,
   fetchKimiLimits,
   zedCookie: zedLimits.zedCookie,
+  typesafeCookie: typesafeLimits.typesafeCookie,
   normalizeZedCookieHeader: zedLimits.normalizeZedCookieHeader,
   fetchZedLimits: zedLimits.fetchZedLimits,
   mapClaudeCliUsageToProvider,

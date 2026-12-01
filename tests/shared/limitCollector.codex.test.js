@@ -16,12 +16,14 @@ function dirent(name, directory = true) {
 
 test('Codex command candidates include legacy and ChatGPT-bundled macOS apps', () => {
   const legacy = '/Applications/Codex.app/Contents/Resources/codex';
+  const currentChatgpt = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
   const chatgpt = '/Applications/ChatGPT.app/Contents/Resources/codex';
   const candidates = codexCommandCandidates({}, 'darwin');
 
-  assert.deepEqual(candidates.slice(0, 2), [legacy, chatgpt]);
+  assert.deepEqual(candidates.slice(0, 3), [legacy, currentChatgpt, chatgpt]);
   assert.equal(candidates.at(-1), 'codex');
   assert.equal(codexCommandSourceDetail(legacy, 'darwin'), 'app');
+  assert.equal(codexCommandSourceDetail(currentChatgpt, 'darwin'), 'app');
   assert.equal(codexCommandSourceDetail(chatgpt, 'darwin'), 'app');
 });
 
@@ -639,7 +641,7 @@ test('fetchCodexLimits surfaces a named additional OAuth bucket without promotin
 
   assert.equal(provider.status, 'ok');
   assert.equal(provider.source, 'oauth');
-  assert.equal(provider.accountLabel, 'Pro 20x');
+  assert.equal(provider.accountLabel, 'Pro 200');
   assert.equal(provider.windows.length, 1);
   assert.equal(provider.windows[0].kind, 'weekly');
   assert.equal(provider.windows[0].label, 'Codex Other');
@@ -1746,7 +1748,7 @@ test('fetchCodexLimits retries the next command after a Codex stdin transport fa
 
   assert.deepEqual(commands, [
     '/Applications/Codex.app/Contents/Resources/codex',
-    '/Applications/ChatGPT.app/Contents/Resources/codex'
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
   ]);
   assert.deepEqual(accountReadParams, [{ refreshToken: false }]);
   assert.equal(providers.status, 'ok');
@@ -1808,7 +1810,7 @@ test('fetchCodexLimits retries another command when optional account read loses 
 
   assert.deepEqual(commands, [
     '/Applications/Codex.app/Contents/Resources/codex',
-    '/Applications/ChatGPT.app/Contents/Resources/codex'
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
   ]);
   assert.equal(providers.status, 'ok');
   assert.equal(providers.accountEmail, 'fallback@example.com');
@@ -2178,4 +2180,26 @@ test('LimitsRuntime compatibility snapshot probes initially and reuses the confi
   await collector.snapshot();
   assert.equal(calls, 2);
   collector.stop();
+});
+
+test('a scoped refresh of one live Codex row never returns the account signed in now', async () => {
+  // The row was read through RPC while account A was signed in; B has signed in
+  // since. A refresh scoped to A must not hand back B, which the runtime would
+  // file under A's identity.
+  const liveDeps = (email) => ({
+    env: { PATH: '/usr/bin' },
+    readFileSync: () => JSON.stringify({ tokens: { access_token: 'access-token', account_id: `ws-${email}`,
+      id_token: makeIdToken({ email, 'https://api.openai.com/auth': { chatgpt_account_id: `ws-${email}` } }) } }),
+    readCodexUsage: async () => ({ rate_limit: { primary_window: { used_percent: 10, reset_at: 1_770_000_000, limit_window_seconds: 18_000 } } }),
+    readCodexResetCredits: async () => null
+  });
+  const signedInNow = await fetchCodexLimits({}, liveDeps('b@example.com'));
+  const scope = (fields) => ({ provider: 'codex', sourceDetail: 'cli', ...fields });
+  // Nothing comes back instead: a retryable status would back off the whole
+  // provider for an account that is gone.
+  assert.deepEqual(await fetchCodexLimits({ limitRefreshScope: scope({ accountKey: 'key-for-a' }) }, liveDeps('b@example.com')), []);
+  // A keyless scope naming A by email gets nothing rather than B's reading.
+  assert.deepEqual(await fetchCodexLimits({ limitRefreshScope: scope({ accountEmail: 'a@example.com' }) }, liveDeps('b@example.com')), []);
+  const same = await fetchCodexLimits({ limitRefreshScope: scope({ accountKey: signedInNow.accountKey }) }, liveDeps('b@example.com'));
+  assert.equal(same.accountKey, signedInNow.accountKey);
 });

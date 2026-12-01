@@ -1,11 +1,13 @@
 'use strict';
 
+
 // Cursor limits provider: per-account billing and on-demand windows, using the
 // session/auth helpers in this folder. Reached through providerFetchers() in
 // src/shared/limits/collector.js.
 
 const cursorAuth = require('./auth');
 const cursorProbe = require('./probe');
+const { isCursorDetectedAccountCurrent } = require('./account');
 const { hashKey } = require('../../hashKey');
 const {
   cleanPlanText,
@@ -26,6 +28,7 @@ function formatCursorMembership(type) {
   const raw = type.trim().toLowerCase();
   if (!raw) return '';
   if (raw === 'pro+' || raw === 'pro_plus') return 'Pro+';
+  if (raw === 'unified_ultra') return 'Ultra';
   return displayPlanText(cleanPlanText(raw, []), Infinity);
 }
 
@@ -52,6 +55,48 @@ function cursorBillingWindow(label, fields = {}) {
     label,
     ...fields
   };
+}
+
+// The X Subscription (Plus, Premium, Super, unified Ultra) replaces the two model
+// pools with one included pool shared with Grok and Grok Bot, so the separate
+// Grok Bot allowance would count the same pool twice.
+// Plan info is authoritative, as in Cursor's own settings; the sand status's
+// unified flag only stands in when plan info is unavailable.
+function cursorPlanType(usage) {
+  if (usage.planInfo) return usage.planInfo.isMerged === true ? 'unified' : 'legacy';
+  if (usage.grokBot) return usage.grokBot.isUnified === true ? 'unified' : 'legacy';
+  // A failed lookup is not a proto3 response with an omitted false flag.
+  return 'unknown';
+}
+
+function cursorIncludedWindow(usage, billingResetsAt) {
+  if (finiteNumber(usage.planPercent) === null) return null;
+  // Unified pools default to weekly; only an explicit monthly period may use
+  // the billing reset. Missing weekly reset dates stay unknown.
+  const weekly = usage.planInfo?.includedUsagePeriod !== 'monthly';
+  return {
+    kind: weekly ? 'weekly' : 'billing',
+    label: 'Included usage',
+    usedPercent: usage.planPercent,
+    resetsAt: weekly ? usage.planInfo?.includedUsageResetsAt || null : billingResetsAt,
+    windowMinutes: weekly ? 7 * 24 * 60 : null,
+    resetDescription: '',
+    showMeter: true
+  };
+}
+
+function cursorPrepaidWindow(usage) {
+  const available = finiteNumber(usage.prepaid?.availableUsd);
+  if (available === null || available <= 0) return null;
+  return cursorBillingWindow('Prepaid balance', {
+    metric: 'credits',
+    currency: 'USD',
+    remaining: available,
+    resetsAt: null,
+    windowMinutes: null,
+    resetDescription: '',
+    showMeter: false
+  });
 }
 
 function cursorOnDemandWindow(usage, resetsAt) {
@@ -125,13 +170,19 @@ async function fetchCursorAccountLimits(account, deps = {}) {
   }
 
   const { usage } = result;
-  const resetsAt = cursorResetIso(usage);
+  const resetsAt = cursorResetIso(usage) || usage.planInfo?.billingCycleEnd || null;
+  const planType = cursorPlanType(usage);
+  const unified = planType === 'unified';
+  const legacy = planType === 'legacy';
   const hasRequestUsage = finiteNumber(usage.requestsUsed) !== null
     && finiteNumber(usage.requestsLimit) !== null
     && usage.requestsLimit > 0;
   const windows = [];
 
-  if (hasRequestUsage) {
+  if (unified) {
+    const includedWindow = cursorIncludedWindow(usage, resetsAt);
+    if (includedWindow) windows.push(includedWindow);
+  } else if (legacy && hasRequestUsage) {
     windows.push(cursorBillingWindow('Requests', {
       usedPercent: percentFromUsedLimit(usage.requestsUsed, usage.requestsLimit),
       used: usage.requestsUsed,
@@ -141,7 +192,7 @@ async function fetchCursorAccountLimits(account, deps = {}) {
       windowMinutes: null,
       resetDescription: usage.membershipType ? `Cursor ${usage.membershipType}` : ''
     }));
-  } else if (finiteNumber(usage.autoPercent) !== null || finiteNumber(usage.apiPercent) !== null) {
+  } else if (legacy && (finiteNumber(usage.autoPercent) !== null || finiteNumber(usage.apiPercent) !== null)) {
     if (finiteNumber(usage.autoPercent) !== null) windows.push(cursorBillingWindow('Cursor Models', {
       usedPercent: usage.autoPercent,
       resetsAt,
@@ -152,7 +203,7 @@ async function fetchCursorAccountLimits(account, deps = {}) {
       resetsAt,
       windowMinutes: null
     }));
-  } else if (usage.hasOverallUsage && finiteNumber(usage.planPercent) !== null) {
+  } else if (legacy && usage.hasOverallUsage && finiteNumber(usage.planPercent) !== null) {
     windows.push(cursorBillingWindow('Overall', {
       usedPercent: usage.planPercent,
       used: usage.planUsedUsd,
@@ -163,7 +214,7 @@ async function fetchCursorAccountLimits(account, deps = {}) {
     }));
   }
 
-  if (usage.grokBot?.hasNonZeroIncludedLimit === true && finiteNumber(usage.grokBot.usedPercent) !== null) {
+  if (!unified && usage.grokBot?.hasNonZeroIncludedLimit === true && finiteNumber(usage.grokBot.usedPercent) !== null) {
     windows.push({
       kind: 'weekly',
       label: 'Grok Bot',
@@ -191,7 +242,10 @@ async function fetchCursorAccountLimits(account, deps = {}) {
     }));
   }
 
-  const onDemandWindow = cursorOnDemandWindow(usage, resetsAt);
+  const prepaidWindow = unified ? cursorPrepaidWindow(usage) : null;
+  if (prepaidWindow) windows.push(prepaidWindow);
+
+  const onDemandWindow = unified ? null : cursorOnDemandWindow(usage, resetsAt);
   if (onDemandWindow) windows.push(onDemandWindow);
 
   return {
@@ -199,8 +253,12 @@ async function fetchCursorAccountLimits(account, deps = {}) {
     accountKey: hashCursorAccountKey(account, result.user?.sub),
     accountLabel: result.user?.email || account.label || formatCursorMembership(usage.membershipType) || '',
     accountEmail: result.user?.email || '',
-    planLabel: formatCursorMembership(usage.membershipType),
-    status: 'ok',
+    planLabel: formatCursorMembership(usage.membershipType) || (unified ? usage.planInfo?.planName || '' : ''),
+    status: planType === 'unknown' && windows.length === 0 ? 'unavailable' : 'ok',
+    // Runtime-only: these legacy seat quotas are untrusted even in lastGood.
+    ...(planType === 'unknown' ? {
+      invalidateCachedWindowLabels: ['Requests', 'Cursor Models', 'Other Models', 'Overall']
+    } : {}),
     source: 'web',
     updatedAt,
     windows
@@ -224,8 +282,30 @@ async function fetchCursorLimits(options = {}, deps = {}) {
     .filter(Boolean));
   const enabledAccounts = accounts.filter((account) => !disabled.has(account.id));
   if (enabledAccounts.length === 0) return fetchCursorAccountLimits(null, deps);
-  const providers = await Promise.all(enabledAccounts.map((account) => fetchCursorAccountLimits(account, deps)));
-  return providers.length === 1 ? providers[0] : providers;
+  // Electron supplies manual ownership; headless callers without that metadata
+  // retain their existing saved-account behavior.
+  const manual = Array.isArray(options.cursorManualAccountIds) ? new Set(options.cursorManualAccountIds) : null;
+  const current = (account, unauthorized = false) => !manual || manual.has(account.id)
+      || isCursorDetectedAccountCurrent({
+        desktop: (deps.readCursorDesktopSignIn || cursorAuth.readCursorDesktopSignIn)(),
+        userId: cursorAuth.canonicalCursorUserId(account.userId || account.id),
+        unauthorized
+      });
+  // Omission would leave a retained LimitsRuntime identity behind. The marker
+  // retires only its quota row, never the stored credential or usage history.
+  const removed = account => ({ provider: 'cursor', accountKey: hashCursorAccountKey(account), removed: true });
+  const providers = await Promise.all(enabledAccounts.map(account => current(account)
+    ? fetchCursorAccountLimits(account, deps) : removed(account)));
+  // Recheck after every probe settles: even a completed account can become stale
+  // while a slower sibling is still fetching.
+  const rows = providers.map((provider, index) => provider.removed
+    || current(enabledAccounts[index], provider.status === 'unauthorized')
+    ? provider : removed(enabledAccounts[index]));
+  // Two stored tokens can resolve to one identity. A stale token must not
+  // retire a row still collected through the current ownership lane.
+  const collectedKeys = new Set(rows.filter(row => !row.removed).map(row => row.accountKey));
+  const retainedRows = rows.filter(row => !row.removed || !collectedKeys.has(row.accountKey));
+  return retainedRows.length === 1 ? retainedRows[0] : retainedRows;
 }
 
 module.exports = {

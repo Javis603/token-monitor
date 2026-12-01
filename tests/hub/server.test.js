@@ -8,14 +8,15 @@ const fs = require('node:fs');
 const http = require('node:http');
 
 const { createHub, resolveBindHost } = require('../../src/hub/server');
+const { MAX_JSON_BODY_BYTES } = require('../../src/shared/http');
 const { codexAccountKey } = require('../../src/shared/providers/codex/auth');
 
 function waitFor(predicate, timeoutMs = 1000) {
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     const check = () => {
       if (predicate()) return resolve();
-      if (Date.now() >= deadline) return reject(new Error('timed out waiting for SSE event'));
+      if (performance.now() >= deadline) return reject(new Error('timed out waiting for SSE event'));
       setTimeout(check, 10);
     };
     check();
@@ -84,9 +85,74 @@ test('a hub without a secret binds to localhost only even when asked to bind eve
   }
 });
 
-test('health exposes the Node Hub build identity without authentication', async () => {
+test('a configured secret is accepted from headers, not from the query string', async () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const base = `http://127.0.0.1:${port}/api/stats`;
+    assert.equal((await fetch(`${base}?secret=shh`)).status, 401);
+    assert.equal((await fetch(base)).status, 401);
+    assert.equal((await fetch(base, { headers: { authorization: 'Bearer shh' } })).status, 200);
+    assert.equal((await fetch(base, { headers: { authorization: 'bearer shh' } })).status, 200);
+    assert.equal((await fetch(base, { headers: { authorization: 'Bearer  shh  ' } })).status, 200);
+    assert.equal((await fetch(base, { headers: { 'x-token-monitor-secret': 'shh' } })).status, 200);
+    assert.equal((await fetch(base, { headers: { 'X-Token-Monitor-Secret': '  shh  ' } })).status, 200);
+    assert.equal((await fetch(base, { headers: { authorization: 'Bearer nope' } })).status, 401);
+    assert.equal((await fetch(base, { headers: { authorization: 'Bearer sh' } })).status, 401);
+    assert.equal((await fetch(`${base}?secret=shh`, { headers: { authorization: 'Bearer nope' } })).status, 401);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('ingest, devices, and history share the same header gate', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const origin = `http://127.0.0.1:${port}`;
+    const ingestBody = JSON.stringify({ deviceId: 'dev-a', today: { totalTokens: 3 } });
+    const post = (url, headers = {}) => fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: ingestBody
+    });
+
+    assert.equal((await fetch(`${origin}/api/health`)).status, 200);
+    assert.equal((await post(`${origin}/api/ingest`)).status, 401);
+    assert.equal((await post(`${origin}/api/ingest?secret=shh`)).status, 401);
+    assert.equal((await post(`${origin}/api/ingest`, { authorization: 'Bearer nope' })).status, 401);
+    const accepted = await post(`${origin}/api/ingest`, { authorization: 'Bearer shh' });
+    assert.equal(accepted.status, 200);
+    assert.equal((await accepted.json()).deviceId, 'dev-a');
+
+    const viaHeader = await post(`${origin}/api/ingest`, { 'x-token-monitor-secret': 'shh' });
+    assert.equal(viaHeader.status, 200);
+
+    assert.equal((await fetch(`${origin}/api/devices`)).status, 401);
+    assert.equal((await fetch(`${origin}/api/devices?secret=shh`)).status, 401);
+    const devices = await fetch(`${origin}/api/devices`, { headers: { authorization: 'Bearer shh' } });
+    assert.equal(devices.status, 200);
+    assert.equal((await devices.json()).devices[0].deviceId, 'dev-a');
+
+    assert.equal((await fetch(`${origin}/api/history`)).status, 401);
+    assert.equal((await fetch(`${origin}/api/history`, { headers: { authorization: 'Bearer shh' } })).status, 200);
+    assert.equal((await fetch(`${origin}/api/subscriptions`)).status, 401);
+    assert.equal((await fetch(`${origin}/api/subscriptions`, { headers: { authorization: 'Bearer shh' } })).status, 200);
+    assert.equal((await fetch(`${origin}/api/stats`, { headers: { authorization: 'Bearer shh' } })).status, 200);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('health exposes the Node Hub build identity and App deployment without authentication', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', deployment: 'app', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
   await hub.start();
   try {
     const { port } = hub.server.address();
@@ -94,6 +160,7 @@ test('health exposes the Node Hub build identity without authentication', async 
     const health = await response.json();
     assert.equal(response.status, 200);
     assert.equal(health.runtime, 'node-hub');
+    assert.equal(health.deployment, 'app');
     assert.equal(health.hubBuild.runtime, 'node-hub');
     assert.match(health.hubBuild.coreBuildId, /^sha256:[a-f0-9]{64}$/);
     assert.match(health.hubBuild.runtimeBuildId, /^sha256:[a-f0-9]{64}$/);
@@ -277,7 +344,7 @@ test('oversized ingest returns 413 without storing the device', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/api/ingest`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId: 'oversized', padding: '🚀'.repeat(270_000) })
+      body: JSON.stringify({ deviceId: 'oversized', padding: '🚀'.repeat(Math.ceil((MAX_JSON_BODY_BYTES + 1) / 4)) })
     });
 
     assert.equal(response.status, 413);
@@ -494,17 +561,17 @@ test('a currency the app carries no rate for is refused, not rewritten', async (
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
     });
-    // Coercing EUR to USD reports an amount the user never entered, and the
+    // Coercing ZAR to USD reports an amount the user never entered, and the
     // endpoint documents this as validation.
     const refused = await put({
-      subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', amountMinor: 10000, currency: 'EUR' }],
+      subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', amountMinor: 10000, currency: 'ZAR' }],
       baseUpdatedAt: ''
     });
     assert.equal(refused.status, 400);
-    assert.match((await refused.json()).message, /EUR/);
+    assert.match((await refused.json()).message, /ZAR/);
     assert.deepEqual(hub.getSubscriptions().subscriptions, []);
 
-    for (const code of ['USD', 'TWD', 'HKD', 'CNY']) {
+    for (const code of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TWD']) {
       const ok = await put({
         subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', currency: code }],
         baseUpdatedAt: hub.getSubscriptions().updatedAt
@@ -549,7 +616,10 @@ test('official senders can request a minimal ingest acknowledgement while legacy
   }
 });
 
-test('the stats stream coalesces bursts and negotiates timestamp-only freshness events', async () => {
+test('the stats stream coalesces bursts and negotiates timestamp-only freshness events', async (t) => {
+  // Lease observations must be in the past regardless of the runner's wall clock.
+  // Only Date is mocked; SSE timers and monotonic wait deadlines remain real.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 28, 12) });
   const dataFile = tempDataFile();
   const hub = createHub({
     port: 0,
@@ -566,28 +636,50 @@ test('the stats stream coalesces bursts and negotiates timestamp-only freshness 
     const initialAt = utcTodayAt('10:00:00.000');
     const refreshedAt = utcTodayAt('10:01:00.000');
     const changedAt = utcTodayAt('10:02:00.000');
+    // Live observations must be in the past even when CI runs before 10:00 UTC.
+    const activityAt = new Date(Date.now() - 2000).toISOString();
+    const renewedActivityAt = new Date(Date.now() - 1000).toISOString();
     const base = {
       deviceId: 'dev-a',
       updatedAt: initialAt,
-      today: { totalTokens: 1, sessions: { a: { totalTokens: 1, lastUsedAt: initialAt } } }
+      today: { totalTokens: 1, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 1, lastUsedAt: initialAt, liveActivity: { state: 'waiting', observedAt: activityAt } } } },
+      clientHealth: {
+        version: 1,
+        clients: { codex: { source: { checkedCount: 1, detectedCount: 1 }, collection: { state: 'direct' }, data: { liveTokens: 1 } } },
+        observedAt: initialAt
+      }
     };
     hub.ingest(base);
     const { port } = hub.server.address();
     const streamUrl = `http://127.0.0.1:${port}/api/stats/stream`;
-    modern = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
-    legacy = await openSse(streamUrl, { authorization: 'Bearer shh' });
+    modern = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
+    legacy = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
     await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
     assert.equal(modern.events[0].event, 'snapshot');
     assert.equal(legacy.events[0].event, 'snapshot');
     modern.events.length = 0;
     legacy.events.length = 0;
 
-    hub.ingest({ ...base, updatedAt: refreshedAt });
+    hub.ingest({ ...base, updatedAt: refreshedAt, clientHealth: { ...base.clientHealth, observedAt: refreshedAt } });
     await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
     assert.equal(modern.events[0].event, 'freshness');
     assert.equal(modern.events[0].data.stats.devices[0].updatedAt, refreshedAt);
+    assert.equal(modern.events[0].data.stats.devices[0].clientHealthObservedAt, refreshedAt);
     assert.equal(legacy.events[0].event, 'stats');
     assert.equal(legacy.events[0].data.stats.devices[0].updatedAt, refreshedAt);
+    modern.events.length = 0;
+    legacy.events.length = 0;
+
+    // A session-only lease renewal must not resend accounting detail.
+    hub.ingest({ ...base, today: { ...base.today, sessions: { a: {
+      ...base.today.sessions.a, liveActivity: { state: 'waiting', observedAt: renewedActivityAt }
+    } } } });
+    await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
+    assert.equal(modern.events[0].event, 'freshness');
+    assert.equal(Object.values(modern.events[0].data.stats.sessionActivityObservedAt.today)[0], renewedActivityAt);
+    assert.equal(Object.values(modern.events[0].data.stats.devices[0].sessionActivityObservedAt.today)[0], renewedActivityAt);
+    assert.equal(legacy.events[0].event, 'stats');
+    assert.equal(Object.values(legacy.events[0].data.stats.periods.today.sessions)[0].liveActivity.observedAt, renewedActivityAt);
     modern.events.length = 0;
     legacy.events.length = 0;
 
@@ -614,6 +706,204 @@ test('the stats stream coalesces bursts and negotiates timestamp-only freshness 
   } finally {
     modern?.close();
     legacy?.close();
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('SSE fan-out serializes the stats payload once for every subscriber', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({
+    port: 0,
+    host: '127.0.0.1',
+    secret: 'shh',
+    broadcastDelayMs: 20,
+    dataFile,
+    logger: { error() {} }
+  });
+  await hub.start();
+  const clients = [];
+  const original = JSON.stringify;
+  const ingestPayloads = [];
+  try {
+    const initialAt = utcTodayAt('10:00:00.000');
+    const changedAt = utcTodayAt('10:03:00.000');
+    const base = {
+      deviceId: 'dev-a',
+      updatedAt: initialAt,
+      today: { totalTokens: 1, sessions: { a: { totalTokens: 1, lastUsedAt: initialAt } } }
+    };
+    hub.ingest(base);
+    const { port } = hub.server.address();
+    const streamUrl = `http://127.0.0.1:${port}/api/stats/stream`;
+    for (let index = 0; index < 3; index += 1) {
+      clients.push(await openSse(streamUrl, { authorization: 'Bearer shh' }));
+    }
+    await waitFor(() => clients.every((client) => client.events.length === 1));
+    for (const client of clients) client.events.length = 0;
+
+    JSON.stringify = (value, replacer, space) => {
+      if (value && value.type === 'stats' && value.reason === 'ingest') ingestPayloads.push(value);
+      return original(value, replacer, space);
+    };
+    hub.ingest({
+      ...base,
+      updatedAt: changedAt,
+      today: { ...base.today, totalTokens: 4 }
+    });
+    await waitFor(() => clients.every((client) => client.events.length === 1));
+    assert.equal(ingestPayloads.length, 1);
+    assert.equal(clients[0].events[0].data.stats.periods.today.totalTokens, 4);
+    assert.equal(clients[2].events[0].data.stats.periods.today.totalTokens, 4);
+  } finally {
+    JSON.stringify = original;
+    for (const client of clients) client.close();
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+function spyTypedStringify() {
+  const original = JSON.stringify;
+  const typed = [];
+  JSON.stringify = (value, replacer, space) => {
+    if (value && typeof value === 'object' && value.type) {
+      typed.push({ type: value.type, reason: value.reason });
+    }
+    return original(value, replacer, space);
+  };
+  return {
+    typed,
+    restore() { JSON.stringify = original; }
+  };
+}
+
+test('SSE subscribers receive identical frames and delete/subscription writes stay full stats', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({
+    port: 0,
+    host: '127.0.0.1',
+    secret: 'shh',
+    broadcastDelayMs: 20,
+    dataFile,
+    logger: { error() {} }
+  });
+  await hub.start();
+  let modernA;
+  let modernB;
+  let legacy;
+  try {
+    const initialAt = utcTodayAt('10:00:00.000');
+    const refreshedAt = utcTodayAt('10:01:00.000');
+    const base = {
+      deviceId: 'dev-a',
+      updatedAt: initialAt,
+      today: { totalTokens: 1, sessions: { a: { totalTokens: 1, lastUsedAt: initialAt } } }
+    };
+    hub.ingest(base);
+    const { port } = hub.server.address();
+    const streamUrl = `http://127.0.0.1:${port}/api/stats/stream`;
+    modernA = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
+    modernB = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
+    legacy = await openSse(streamUrl, { authorization: 'Bearer shh' });
+    await waitFor(() => modernA.events.length === 1 && modernB.events.length === 1 && legacy.events.length === 1);
+    assert.deepEqual(modernA.events[0].data.stats.periods, modernB.events[0].data.stats.periods);
+    assert.deepEqual(modernA.events[0].data.stats.periods, legacy.events[0].data.stats.periods);
+    for (const client of [modernA, modernB, legacy]) client.events.length = 0;
+
+    hub.ingest({ ...base, updatedAt: refreshedAt });
+    await waitFor(() => modernA.events.length === 1 && modernB.events.length === 1 && legacy.events.length === 1);
+    assert.equal(modernA.events[0].event, 'freshness');
+    assert.equal(modernB.events[0].event, 'freshness');
+    assert.deepEqual(modernA.events[0].data, modernB.events[0].data);
+    assert.equal(legacy.events[0].event, 'stats');
+    for (const client of [modernA, modernB, legacy]) client.events.length = 0;
+
+    const deleteSpy = spyTypedStringify();
+    try {
+      hub.deleteDevice('dev-a');
+      await waitFor(() => modernA.events.length === 1 && modernB.events.length === 1 && legacy.events.length === 1);
+      assert.deepEqual(deleteSpy.typed.filter((entry) => entry.reason === 'delete'), [
+        { type: 'stats', reason: 'delete' }
+      ]);
+    } finally {
+      deleteSpy.restore();
+    }
+    assert.equal(modernA.events[0].event, 'stats');
+    assert.equal(modernB.events[0].event, 'stats');
+    assert.equal(legacy.events[0].event, 'stats');
+    assert.equal(modernA.events[0].data.reason, 'delete');
+    assert.deepEqual(modernA.events[0].data.stats.devices, []);
+    assert.deepEqual(modernA.events[0].data, modernB.events[0].data);
+    assert.deepEqual(modernA.events[0].data.stats.devices, legacy.events[0].data.stats.devices);
+    for (const client of [modernA, modernB, legacy]) client.events.length = 0;
+
+    const record = { id: 'sub_1', provider: 'codex', planName: 'Plus', amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31' };
+    const subSpy = spyTypedStringify();
+    let written;
+    try {
+      written = hub.setSubscriptions([record], '');
+      await waitFor(() => modernA.events.length === 1 && modernB.events.length === 1 && legacy.events.length === 1);
+      assert.deepEqual(subSpy.typed.filter((entry) => entry.reason === 'subscriptions'), [
+        { type: 'stats', reason: 'subscriptions' }
+      ]);
+    } finally {
+      subSpy.restore();
+    }
+    assert.equal(modernA.events[0].event, 'stats');
+    assert.equal(legacy.events[0].event, 'stats');
+    assert.equal(modernA.events[0].data.reason, 'subscriptions');
+    assert.equal(modernA.events[0].data.stats.subscriptionsUpdatedAt, written.updatedAt);
+    assert.equal('subscriptions' in modernA.events[0].data.stats, false);
+    assert.deepEqual(modernA.events[0].data, modernB.events[0].data);
+  } finally {
+    modernA?.close();
+    modernB?.close();
+    legacy?.close();
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('SSE skips empty fan-out and isolates a throwing response from later clients', async () => {
+  const { EventEmitter } = require('node:events');
+  const dataFile = tempDataFile();
+  const hub = createHub({ dataFile, logger: { error() {} } });
+  const responses = [];
+  const spy = spyTypedStringify();
+  try {
+    hub.ingest({ deviceId: 'dev-a', today: { totalTokens: 1 } });
+    hub.deleteDevice('missing');
+    assert.deepEqual(spy.typed, []);
+
+    for (const freshnessEvents of [true, true, false]) {
+      const res = new EventEmitter();
+      res.frames = [];
+      res.writeHead = () => {};
+      res.write = (frame) => { res.frames.push(frame); return true; };
+      res.end = () => res.emit('close');
+      responses.push(res);
+      hub.server.emit('request', {
+        method: 'GET', url: '/api/stats/stream',
+        headers: freshnessEvents ? { 'x-token-monitor-stream': '3' } : {}
+      }, res);
+      assert.equal(res.frames.length, 1);
+      res.frames.length = 0;
+    }
+    let failedWrites = 0;
+    responses[0].write = () => { failedWrites += 1; throw new Error('closed response'); };
+    for (let count = 1; count <= 2; count += 1) {
+      hub.deleteDevice('missing');
+      assert.equal(failedWrites, 1);
+      for (const res of responses.slice(1)) {
+        assert.equal(res.frames.length, count);
+        assert.match(res.frames[count - 1], /^event: stats\n/);
+      }
+      assert.equal(responses[1].frames[count - 1], responses[2].frames[count - 1]);
+    }
+  } finally {
+    spy.restore();
+    for (const res of responses) res.emit('close');
     await hub.stop();
     fs.rmSync(dataFile, { force: true });
   }

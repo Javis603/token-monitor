@@ -1,10 +1,9 @@
 'use strict';
 
-// The collector's default watch host is a worker thread, because chokidar's
-// close() is synchronous and superlinear in watched-directory count and would
-// otherwise freeze the UI thread on every tracked-client change.
+// The collector's default watch host is a child process, keeping watcher
+// descriptors and native allocations out of the collector's own process.
 //
-// A worker has its own module registry, so the `chokidar.watch` stubs these
+// A child process has its own module registry, so the `chokidar.watch` stubs these
 // tests install cannot reach it — an unpinned test would silently watch the
 // real filesystem and hold the process open. What those tests actually cover is
 // the collector's reaction to watch events (debounce, targeted scope, self-sync

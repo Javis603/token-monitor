@@ -6,9 +6,10 @@ const {
   indexDshSessionHeaders,
   preferredDshSessionFileInDirectory,
   readDshSessionHeader,
-  readDshSessionTitle,
+  readDshSessionState,
   resolveDshSessionsRoot
 } = require('./sessionFiles');
+const { shouldReadSessionContext } = require('../../sessionContext');
 
 // This cache intentionally outlives one collection tick. The resolved sessions
 // root is part of the key because one process decorates the native home and
@@ -26,7 +27,7 @@ function directoryStatFingerprint(dir) {
 }
 
 function resolveSessionMetadata(sessionIds, context) {
-  const { deps, home, isoFromDate } = context;
+  const { deps, home, isoFromDate, resolveProjects, projectIdentity } = context;
   const result = new Map();
   const fileCache = deps.dshSessionFileCache || sessionFileCache;
   // Windows directory timestamps can remain unchanged across a create observed
@@ -58,7 +59,7 @@ function resolveSessionMetadata(sessionIds, context) {
       if (preferredPath && preferredPath !== indexedEntry.filePath) {
         const preferredHeader = readDshSessionHeader(preferredPath);
         if (preferredHeader?.id === sessionId) {
-          entry = { filePath: preferredPath, createdAt: preferredHeader.createdAt };
+          entry = { filePath: preferredPath, createdAt: preferredHeader.createdAt, cwd: preferredHeader.cwd };
         }
       }
       let statFingerprint = '';
@@ -86,9 +87,10 @@ function resolveSessionMetadata(sessionIds, context) {
           entry = {
             filePath: preferredPath,
             createdAt: preferredHeader.createdAt,
+            cwd: preferredHeader.cwd,
             statFingerprint: '',
             directoryFingerprint,
-            titleState: undefined
+            sessionState: undefined
           };
           fileCache.set(key, entry);
         }
@@ -110,25 +112,43 @@ function resolveSessionMetadata(sessionIds, context) {
     // createdAt values are immutable in DSH's append-only log and need no retry.
     if (entry.createdAt === undefined && statFingerprint && statFingerprint !== entry.statFingerprint) {
       const refreshed = readDshSessionHeader(entry.filePath);
-      if (refreshed) {
-        entry = { ...entry, createdAt: refreshed.createdAt, statFingerprint };
+      if (refreshed?.id === sessionId) {
+        entry = { ...entry, createdAt: refreshed.createdAt, cwd: refreshed.cwd, statFingerprint };
       } else {
         entry.statFingerprint = statFingerprint;
       }
       fileCache.set(key, entry);
     }
-    const readTitle = deps.readDshSessionTitle || readDshSessionTitle;
-    const titleState = readTitle(entry.filePath, entry.titleState);
-    if (titleState !== entry.titleState) {
-      entry = { ...entry, titleState };
+    const readState = deps.readDshSessionState || readDshSessionState;
+    const sessionState = readState(entry.filePath, entry.sessionState);
+    if (sessionState !== entry.sessionState) {
+      entry = { ...entry, sessionState };
       fileCache.set(key, entry);
     }
     const startedAt = isoFromDate(Number(entry.createdAt));
     if (!startedAt && !lastUsedAt) continue;
+    // The context window and its occupancy come out of the same incremental
+    // fold as the title, so nothing is re-read to obtain them — the recency
+    // gate here only decides whether a reading is still describing something
+    // current enough to report, and is shared with the providers whose
+    // readings do cost a file read.
+    const live = shouldReadSessionContext(lastUsedAt || startedAt, context.now);
+    // The turn boundary comes out of the same fold as the title and the context
+    // pair, so no extra read is spent on it. It is reported for every session,
+    // not only a recent one: whether the transcript said the turn finished is
+    // what stops a session reading as running, and the recency window would
+    // otherwise keep it green for its whole length.
     result.set(sessionId, {
+      // The directory bucket is opaque; only the transcript's workspace path
+      // can join DSH usage to the same project as other tracked tools.
+      ...(resolveProjects && typeof entry.cwd === 'string' ? projectIdentity(entry.cwd) : {}),
       startedAt: startedAt || lastUsedAt,
       lastUsedAt: lastUsedAt || startedAt,
-      ...(titleState?.title ? { title: titleState.title } : {})
+      ...(sessionState?.title ? { title: sessionState.title } : {}),
+      // Forwarded in both directions, as with the other readers: `false`
+      // records an open turn and has to clear a `true` from an earlier tick.
+      ...(typeof sessionState?.turnEnded === 'boolean' ? { turnEnded: sessionState.turnEnded } : {}),
+      ...(live ? { contextWindow: sessionState?.contextWindow, contextTokens: sessionState?.contextTokens } : {})
     });
   }
   return result;

@@ -39,6 +39,61 @@ test('session normalization preserves bounded titles and recognized background-r
   assert.equal(period.sessions['codex:unknown'].sessionKind, '');
 });
 
+test('a parent link is carried only when present, survives Hub ingress and merges first-wins', () => {
+  const period = normalizePeriod({ sessions: {
+    'codex:child': { client: 'codex', sessionId: 'child', totalTokens: 10, parentSessionId: ' parent ' },
+    'codex:self': { client: 'codex', sessionId: 'self', totalTokens: 5, parentSessionId: 'self' },
+    'codex:top': { client: 'codex', sessionId: 'top', totalTokens: 5 }
+  } });
+  assert.equal(period.sessions['codex:child'].parentSessionId, 'parent');
+  assert.equal(Object.hasOwn(period.sessions['codex:self'], 'parentSessionId'), false);
+  assert.equal(Object.hasOwn(period.sessions['codex:top'], 'parentSessionId'), false);
+
+  const stripped = stripSessionTextFromDeviceRecord({ today: period });
+  assert.equal(stripped.today.sessions['codex:child'].parentSessionId, 'parent');
+
+  const merged = mergePeriods(
+    { sessions: { 'codex:child': { client: 'codex', sessionId: 'child', totalTokens: 1 } } },
+    period,
+    { sessions: { 'codex:child': { client: 'codex', sessionId: 'child', totalTokens: 2, parentSessionId: 'other' } } }
+  );
+  assert.equal(merged.sessions['codex:child'].parentSessionId, 'parent');
+  assert.equal(merged.sessions['codex:child'].totalTokens, 13);
+});
+
+test('unpriced attribution maps stay within period and per-client token allowances', () => {
+  const total = (map) => Object.values(map || {}).reduce((sum, value) => sum + value, 0);
+  const input = {
+    totalTokens: 50,
+    unpricedTokens: 50,
+    clientUnpricedTokens: { codex: 20, claude: 30 },
+    modelUnpricedTokens: { 'model-a': 40, 'model-b': 40 },
+    clientModelUnpricedTokens: {
+      codex: { 'model-a': 15, 'model-b': 15 },
+      claude: { 'model-c': 30 }
+    }
+  };
+  const period = normalizePeriod(input);
+  const clientModelTotal = (maps) => Object.values(maps || {}).reduce((sum, models) => sum + total(models), 0);
+
+  assert.equal(total(period.clientUnpricedTokens), period.unpricedTokens);
+  assert.equal(total(period.modelUnpricedTokens), period.unpricedTokens);
+  assert.equal(clientModelTotal(period.clientModelUnpricedTokens), period.unpricedTokens);
+  for (const [client, models] of Object.entries(period.clientModelUnpricedTokens)) {
+    assert.ok(total(models) <= period.clientUnpricedTokens[client]);
+  }
+  assert.deepEqual(normalizePeriod(period), period);
+
+  const merged = mergePeriods(period, period);
+  assert.equal(merged.unpricedTokens, 100);
+  assert.equal(total(merged.clientUnpricedTokens), merged.unpricedTokens);
+  assert.equal(total(merged.modelUnpricedTokens), merged.unpricedTokens);
+  assert.equal(clientModelTotal(merged.clientModelUnpricedTokens), merged.unpricedTokens);
+  for (const [client, models] of Object.entries(merged.clientModelUnpricedTokens)) {
+    assert.ok(total(models) <= merged.clientUnpricedTokens[client]);
+  }
+});
+
 test('Hub ingress projection strips session text without mutating local records', () => {
   const record = {
     deviceId: 'macbook',
@@ -618,8 +673,34 @@ test('mergeDeviceRecord preserves usage for clients omitted by the active tracke
     label: 'Shared App',
     tokens: 175,
     costUsd: 1.75,
-    clients: { codex: 75, hermes: 100 }
+    clients: { codex: 75, hermes: 100 },
+    models: { 'gpt-5': 75, 'claude-3-5-sonnet': 100 }
   });
+});
+
+test('preserved missing-price maps cannot exceed the untracked client token contribution', () => {
+  const merged = mergeDeviceRecord({
+    deviceId: 'fixture',
+    allTime: {
+      totalTokens: 100, unpricedTokens: 80,
+      clients: { codex: 20, claude: 80 },
+      clientUnpricedTokens: { codex: 80 },
+      models: { unknown: 100 }, modelUnpricedTokens: { unknown: 80 },
+      clientModels: { codex: { unknown: 20 }, claude: { unknown: 80 } },
+      clientModelUnpricedTokens: { codex: { unknown: 80 } }
+    }
+  }, {
+    deviceId: 'fixture', trackedClients: ['claude'],
+    allTime: {
+      totalTokens: 10, unpricedTokens: 10, clients: { claude: 10 }
+    }
+  });
+  const period = merged.periods.allTime;
+  assert.equal(period.totalTokens, 30);
+  assert.equal(period.unpricedTokens, 30);
+  assert.equal(period.clientUnpricedTokens.codex, 20);
+  assert.equal(period.modelUnpricedTokens.unknown, 20);
+  assert.equal(period.clientModelUnpricedTokens.codex.unknown, 20);
 });
 
 test('mergeDeviceRecord marks unrecoverable all-time project attribution incomplete', () => {
@@ -870,21 +951,30 @@ test('extractUsageFromTokscale normalizes Pi, Zed, and Kilo, keeping Copilot dis
   assert.equal(period.clients.kilo, 19);
 });
 
-test('extractUsageFromTokscale normalizes MiMo Code and ZCode client ids', () => {
+test('extractUsageFromTokscale normalizes MiMo and ZCode client ids', () => {
+  // `micode` is tokscale's id for MiMo — a fossil of the path typo upstream
+  // fixed in its PR #784, which left the id behind. Token Monitor's id is
+  // `mimo`, shared with the limits provider for the same product, so both
+  // upstream spellings have to land there.
   const period = extractUsageFromTokscale([
     { client: 'micode', model: 'mimo-v2.5-pro', totalTokens: 23 },
+    { client: 'micode-desktop', model: 'mimo-v2.5-pro', totalTokens: 5 },
     { client: 'ZCode', model: 'glm-4.7', totalTokens: 29 }
   ]);
 
-  assert.equal(period.clients.micode, 23);
+  assert.equal(period.clients.mimo, 28);
+  assert.equal(period.clients.micode, undefined);
   assert.equal(period.clients.zcode, 29);
 });
 
-test('extractUsageFromTokscale passes zcode input straight through (tokscale normalizes cache upstream)', () => {
+test('extractUsageFromTokscale passes zcode input straight through and folds disjoint reasoning into output', () => {
   // tokscale >= 4.0.11 emits zcode rows whose `input` already excludes cache
   // overlap (junhoyeo/tokscale#825), so zcode is aggregated like any other
   // client with no local subtraction. If the removed workaround still ran it
   // would subtract cache a second time (200 - 800 clamped to 0) and under-count.
+  // tokscale 4.17.0 also emits zcode `reasoning` as a disjoint bucket subtracted
+  // out of `output`, so it is added back into the reasoning-inclusive output
+  // family: output 50 + reasoning 10 = 60, total 200 + 60 + 800 = 1060 (#797).
   const period = extractUsageFromTokscale({
     groupBy: 'client,session,model',
     entries: [
@@ -905,19 +995,19 @@ test('extractUsageFromTokscale passes zcode input straight through (tokscale nor
     ]
   });
 
-  assert.equal(period.clients.zcode, 1050);
-  assert.equal(period.totalTokens, 1050);
+  assert.equal(period.clients.zcode, 1060);
+  assert.equal(period.totalTokens, 1060);
   assert.equal(period.cacheReadTokens, 800);
   assert.equal(period.clientCacheReads.zcode, 800);
-  assert.equal(period.clientOutputs.zcode, 50);
+  assert.equal(period.clientOutputs.zcode, 60);
 
   const session = period.sessions['zcode:sess-z1'];
-  assert.equal(session.totalTokens, 1050);
+  assert.equal(session.totalTokens, 1060);
   assert.equal(session.inputTokens, 200);
   assert.equal(session.cacheReadTokens, 800);
-  assert.equal(session.outputTokens, 50);
+  assert.equal(session.outputTokens, 60);
   assert.equal(session.reasoningTokens, 10);
-  assert.equal(session.models['glm-5.2'], 1050);
+  assert.equal(session.models['glm-5.2'], 1060);
 });
 
 test('extractUsageFromTokscale normalizes Kiro client ids', () => {
@@ -947,7 +1037,7 @@ test('extractUsageFromTokscale keeps the canonical Command Code client id', () =
   assert.equal(period.clients.commandcode, 19);
 });
 
-test('normalizeClientName folds both Kilo sources together and maps both Oh My Pi ids to pi', () => {
+test('normalizeClientName folds both Kilo sources together and keeps Oh My Pi separate from Pi', () => {
   const period = extractUsageFromTokscale([
     { client: 'kilo', model: 'x', totalTokens: 5 },
     { client: 'kilocode', model: 'x', totalTokens: 13 },
@@ -956,14 +1046,120 @@ test('normalizeClientName folds both Kilo sources together and maps both Oh My P
   ]);
 
   assert.equal(period.clients.kilo, 18);
-  assert.equal(period.clients.pi, 18);
+  // Oh My Pi and Pi are two products with two roots. Both of its spellings
+  // resolve to the `omp` id, which must stay distinct from `pi` so the two rows
+  // do not silently re-merge on the way to the dashboard.
+  assert.equal(period.clients.omp, 18);
+  assert.equal(period.clients.pi, undefined);
   assert.ok(!('kilocode' in period.clients));
+  assert.equal(normalizeClientName('senpi'), 'senpi');
+  assert.equal(normalizeClientName('OmO Native'), 'senpi');
+  assert.equal(normalizeClientName('Senpi (OmO Native)'), 'senpi');
+  assert.notEqual(normalizeClientName('senpi'), 'pi');
+});
+
+test('normalizeClientName trims edge dashes without slowing down on long dash runs', () => {
+  assert.equal(normalizeClientName(' --My Tool!-- '), 'my-tool');
+  assert.equal(normalizeClientName('a--b'), 'a--b');
+  assert.equal(normalizeClientName('---'), null);
+  const started = process.hrtime.bigint();
+  assert.equal(normalizeClientName(`a${'-'.repeat(100_000)}a!`), `a${'-'.repeat(100_000)}a`);
+  assert.ok(process.hrtime.bigint() - started < 1_000_000_000n);
 });
 
 test('normalizeClientName keeps Qoder CN distinct from international Qoder', () => {
   assert.equal(normalizeClientName('Qoder CN'), 'qodercn');
   assert.equal(normalizeClientName('qoder-cn'), 'qodercn');
   assert.equal(normalizeClientName('Qoder'), 'qoder');
+});
+
+test('Muse scan rows and display names share the tracked client id', () => {
+  assert.equal(normalizeClientName('muse'), 'muse');
+  assert.equal(normalizeClientName('Muse Code'), 'muse');
+  const period = extractUsageFromTokscale([{ client: 'muse', model: 'muse-spark', totalTokens: 12 }]);
+  assert.equal(period.clients.muse, 12);
+});
+
+test('Muse rows fold Tokscale disjoint reasoning into output and totals', () => {
+  // Tokscale splits a Responses-shaped usage record: 379 output includes 278
+  // reasoning at the source, but its JSON row reports output 101 and reasoning
+  // 278 as additive buckets, with no explicit total.
+  const period = extractUsageFromTokscale({
+    groupBy: 'client,session,model',
+    entries: [{
+      client: 'muse', sessionId: 'muse-session', model: 'muse-spark-1.3-contributor',
+      input: 21859, output: 101, cacheRead: 5105, cacheWrite: 0,
+      reasoning: 278, messageCount: 1, cost: 0.1,
+      timestamp: '2026-09-28T00:00:00.000Z'
+    }]
+  });
+  assert.equal(period.totalTokens, 27343);
+  assert.equal(period.clients.muse, 27343);
+  assert.equal(period.clientOutputs.muse, 379);
+  const session = period.sessions['muse:muse-session'];
+  assert.equal(session.totalTokens, 27343);
+  assert.equal(session.outputTokens, 379);
+  assert.equal(session.reasoningTokens, 278);
+});
+
+test('Hermes disjoint reasoning closes the public token buckets without changing cost', () => {
+  const row = {
+    client: 'hermes', sessionId: 'hermes-contract', model: 'claude-sonnet-4-5',
+    input: 1000, output: 250, cacheRead: 200, cacheWrite: 50, reasoning: 150,
+    messageCount: 1, cost: 1.25
+  };
+  for (const entry of [row, { ...row, totalTokens: 1650 }]) {
+    const period = extractUsageFromTokscale({ entries: [entry] });
+    assert.equal(period.totalTokens, 1650);
+    assert.equal(period.clients.hermes, 1650);
+    assert.equal(period.clientOutputs.hermes, 400);
+    assert.equal(period.costUsd, 1.25);
+    const session = period.sessions['hermes:hermes-contract'];
+    assert.equal(session.totalTokens, 1650);
+    assert.equal(session.outputTokens, 400);
+    assert.equal(session.reasoningTokens, 150);
+    assert.equal(session.costUsd, 1.25);
+    assert.equal(session.inputTokens + session.outputTokens + session.cacheReadTokens + session.cacheWriteTokens, session.totalTokens);
+    assert.deepEqual(normalizePeriod(period), period);
+  }
+});
+
+test('fx scan rows and the display name share the tracked client id', () => {
+  assert.equal(normalizeClientName('fx'), 'fx');
+  assert.equal(normalizeClientName('Fx'), 'fx');
+  const period = extractUsageFromTokscale([{ client: 'fx', model: 'glm-5.2', totalTokens: 12 }]);
+  assert.equal(period.clients.fx, 12);
+});
+
+test('fx rows keep Tokscale reasoning inside the output bucket', () => {
+  // fx's snapshot already counts reasoning inside output_tokens (the wire
+  // schema rejects reasoning > output) and the parser emits both buckets
+  // verbatim — so unlike muse/dsh nothing is added back here.
+  const period = extractUsageFromTokscale({
+    groupBy: 'client,session,model',
+    entries: [{
+      client: 'fx', sessionId: 'fx-session', model: 'glm-5.2',
+      input: 1200, output: 340, cacheRead: 500, cacheWrite: 80,
+      reasoning: 60, messageCount: 4, cost: 0.0314,
+      timestamp: '2026-09-29T00:00:00.000Z'
+    }]
+  });
+  assert.equal(period.totalTokens, 2120);
+  assert.equal(period.clients.fx, 2120);
+  assert.equal(period.clientOutputs.fx, 340);
+  const session = period.sessions['fx:fx-session'];
+  assert.equal(session.totalTokens, 2120);
+  assert.equal(session.outputTokens, 340);
+  assert.equal(session.reasoningTokens, 60);
+});
+
+test('MiniMax Code rows keep the tracked id apart from the MiniMax vendor', () => {
+  assert.equal(normalizeClientName('mcode'), 'mcode');
+  assert.equal(normalizeClientName('MiniMax Code'), 'mcode');
+  assert.equal(normalizeClientName('minimax-code'), 'mcode');
+  assert.equal(normalizeClientName('minimax'), 'minimax');
+  const period = extractUsageFromTokscale([{ client: 'mcode', model: 'MiniMax-M2.5', totalTokens: 12 }]);
+  assert.equal(period.clients.mcode, 12);
 });
 
 test('extractUsageFromTokscale keeps model usage grouped by client', () => {
@@ -993,6 +1189,24 @@ test('extractUsageBundleFromTokscale partitions every aggregate field exactly by
   assert.deepEqual(
     mergePeriods(bundle.byClient.claude, bundle.byClient.codex),
     bundle.period
+  );
+});
+
+test('extractUsageBundleFromTokscale can skip partitions without changing the aggregate', () => {
+  const json = {
+    entries: [
+      { client: 'Claude', sessionId: 'c1', model: 'shared', totalTokens: 10, cacheRead: 4, cacheWrite: 2, output: 3, costUsd: 0.1 },
+      { client: 'Codex', sessionId: 'x1', model: 'shared', totalTokens: 20, cacheRead: 8, cacheWrite: 1, output: 5, costUsd: 0.2 },
+      { model: 'unknown', totalTokens: 7, costUsd: 0.07 }
+    ]
+  };
+  const full = extractUsageBundleFromTokscale(json);
+  const lean = extractUsageBundleFromTokscale(json, { partitions: false });
+  assert.equal(lean.byClient, undefined);
+  assert.deepEqual(lean.period, full.period);
+  assert.deepEqual(
+    extractUsageBundleFromTokscale({}, { partitions: false }).period,
+    extractUsageBundleFromTokscale({}).period
   );
 });
 
@@ -1060,6 +1274,82 @@ test('extractUsageFromTokscale folds disjoint Codex reasoning into the public ou
   assert.equal(codex.models['gpt-4o'], 5);
   assert.equal(codex.providers.openai, 122);
   assert.equal(period.sessions['cursor:cursor-active'].models['cursor-auto'], 3);
+});
+
+test('extractUsageFromTokscale maps Cursor `default` to cursor-auto without touching other clients', () => {
+  // tokscale's JSON usage cache renames Cursor Auto requests from `auto` to
+  // `default`; both must fold onto cursor-auto so history is not split in two.
+  // The rename stays scoped to Cursor: a `default` model on any other client
+  // is a real (if generic) label and passes through unchanged (#842).
+  const period = extractUsageFromTokscale({
+    groupBy: 'client,session,model',
+    entries: [
+      { client: 'Cursor', sessionId: 'c-default', model: 'default', provider: 'cursor', input: 1, output: 2, cost: 0.01 },
+      { client: 'Cursor', sessionId: 'c-auto', model: 'auto', provider: 'cursor', input: 3, output: 4, cost: 0.02 },
+      { client: 'claude', sessionId: 'x-default', model: 'default', provider: 'anthropic', input: 5, output: 6, cost: 0.03 }
+    ]
+  });
+
+  assert.equal(period.sessions['cursor:c-default'].models['cursor-auto'], 3);
+  assert.equal(period.sessions['cursor:c-default'].models.default, undefined);
+  assert.equal(period.sessions['cursor:c-auto'].models['cursor-auto'], 7);
+  assert.equal(period.sessions['claude:x-default'].models.default, 11);
+  assert.equal(period.sessions['claude:x-default'].models['cursor-auto'], undefined);
+  assert.equal(period.models['cursor-auto'], 10);
+  assert.equal(period.models.default, 11);
+});
+
+test('normalizePeriod reconciles old Cursor default global models using client attribution', () => {
+  const old = {
+    totalTokens: 10,
+    clients: { cursor: 7, claude: 3 },
+    models: { default: 10 },
+    modelCosts: { default: 1 },
+    modelCacheReads: { default: 4 },
+    modelOutputs: { default: 6 },
+    clientModels: { cursor: { default: 7 }, claude: { default: 3 } },
+    clientModelCosts: { cursor: { default: 0.7 }, claude: { default: 0.3 } }
+  };
+  const mixed = normalizePeriod(old);
+  assert.deepEqual({ ...mixed.models }, { default: 3, 'cursor-auto': 7 });
+  assert.equal(mixed.modelCosts['cursor-auto'], 0.7);
+  assert.ok(Math.abs(mixed.modelCosts.default - 0.3) < 1e-9);
+  assert.equal(mixed.modelUnclassifiedTokens.default, 3);
+  assert.equal(mixed.modelUnclassifiedTokens['cursor-auto'], 7);
+  assert.equal(mixed.capabilities.tokenComponents, false);
+  assert.deepEqual(normalizePeriod(mixed), mixed);
+
+  const cursorOnly = normalizePeriod({
+    ...old,
+    totalTokens: 7,
+    unpricedTokens: 4,
+    clients: { cursor: 7 },
+    models: { default: 7 },
+    modelCosts: { default: 0.7 },
+    clientUnpricedTokens: { cursor: 4 },
+    modelUnpricedTokens: { default: 4 },
+    clientModelUnpricedTokens: { cursor: { default: 4 } },
+    clientModels: { cursor: { default: 7 } },
+    clientModelCosts: { cursor: { default: 0.7 } }
+  });
+  assert.equal(cursorOnly.models.default, undefined);
+  assert.equal(cursorOnly.modelCacheReads['cursor-auto'], 4);
+  assert.equal(cursorOnly.modelOutputs['cursor-auto'], 6);
+  assert.equal(cursorOnly.modelUnpricedTokens.default, undefined);
+  assert.equal(cursorOnly.modelUnpricedTokens['cursor-auto'], 4);
+  assert.equal(cursorOnly.clientModelUnpricedTokens.cursor.default, undefined);
+  assert.equal(cursorOnly.clientModelUnpricedTokens.cursor['cursor-auto'], 4);
+  assert.deepEqual(normalizePeriod(cursorOnly), cursorOnly);
+
+  const cursorOnlyWithoutUnpriced = normalizePeriod({
+    totalTokens: 7,
+    models: { default: 7 },
+    clientModels: { cursor: { default: 7 } }
+  });
+  assert.equal(cursorOnlyWithoutUnpriced.models.default, undefined);
+  assert.equal(cursorOnlyWithoutUnpriced.models['cursor-auto'], 7);
+  assert.equal(cursorOnlyWithoutUnpriced.modelUnpricedTokens, undefined);
+  assert.deepEqual(normalizePeriod(cursorOnlyWithoutUnpriced), cursorOnlyWithoutUnpriced);
 });
 
 test('extractUsageFromTokscale folds disjoint DSH reasoning into totals and output', () => {
@@ -1152,6 +1442,82 @@ test('aggregateDevices keeps a zero-usage live session unarchived in either merg
   assert.equal(aggregateDevices([archived, live], 0).periods.allTime.sessions['codex:s1'].archived, undefined);
 });
 
+// aggregateDevices() adds each device's periods exactly as normalizeDeviceRecord()
+// left them. It used to normalize them a second time with default options, so
+// this is the property that makes dropping that pass output-preserving.
+test('normalizePeriod is idempotent, including under default options on a second pass', () => {
+  const legacyAndRich = {
+    total_tokens: 1000.6,
+    cost_usd: 1.25,
+    cache_read_tokens: 400,
+    cache_write_tokens: 100,
+    output_tokens: 300,
+    unclassified_tokens: 101,
+    timed_tokens: 200,
+    timed_output_tokens: 900,
+    timed_duration_ms: 4000,
+    clients: { 'Claude Code': 600, codex: 400.4, '': 5 },
+    clientCacheReads: { 'Claude Code': 300 },
+    clientOutputs: { codex: 150 },
+    clientCosts: { 'Claude Code': 1, codex: 0.25 },
+    models: { 'GPT-5': 400, 'claude-sonnet-4': 600 },
+    modelCacheReads: { 'claude-sonnet-4': 300 },
+    modelCosts: { 'GPT-5': 0.25 },
+    clientModels: { codex: { 'GPT-5': 400 } },
+    clientModelCosts: { codex: { 'GPT-5': 0.25 } },
+    projects: { '/work/app': { label: ' app ', tokens: 700, costUsd: 1, clients: { codex: 400 } } },
+    sessions: {
+      'codex:live': {
+        client: 'codex',
+        session_id: 'live',
+        total_tokens: 400,
+        input_tokens: 100,
+        output_tokens: 150,
+        cache_read_tokens: 150,
+        cost_usd: 0.25,
+        startedAt: '2026-05-30T00:00:00Z',
+        lastUsedAt: '2026-05-30T01:00:00Z',
+        contextTokens: 50000,
+        contextWindow: 200000,
+        turnEnded: true,
+        projectLabel: 'app',
+        title: '  Fix   the build  ',
+        models: { 'GPT-5': 400 },
+        providers: { OpenAI: 400 }
+      },
+      'claude:gone': {
+        client: 'Claude Code',
+        sessionId: 'gone',
+        totalTokens: 600,
+        archived: true,
+        turnEnded: false,
+        projectLabel: 'app'
+      },
+      'claude:gone-again': { client: 'claude', sessionId: 'gone', totalTokens: 1, deleted: true }
+    }
+  };
+  const aggregateOnly = { totalTokens: 50, costUsd: 0.1, unclassifiedTokens: 50, capabilities: { tokenComponents: false, throughput: false } };
+
+  for (const input of [legacyAndRich, aggregateOnly, undefined]) {
+    for (const options of [{}, { projectsEnabled: true }, { projectsEnabled: false }]) {
+      const once = normalizePeriod(input, options);
+      assert.deepEqual(normalizePeriod(once, options), once);
+      assert.deepEqual(normalizePeriod(once), once);
+    }
+  }
+  // The fixture has to exercise what normalization actually changes, or the
+  // equalities above hold trivially.
+  const once = normalizePeriod(legacyAndRich);
+  assert.equal(once.capabilities.tokenComponents, false);
+  assert.equal(once.capabilities.throughput, true);
+  assert.equal(once.timedOutputTokens, 300);
+  assert.ok(once.models['gpt-5']);
+  assert.equal(once.sessions['codex:live'].title, 'Fix the build');
+  assert.equal(once.sessions['claude:gone'].archived, true);
+  assert.ok(Object.keys(once.projects).length > 0);
+  assert.equal(Object.keys(normalizePeriod(legacyAndRich, { projectsEnabled: false }).projects).length, 0);
+});
+
 const { normalizeDeviceRecord, aggregateHistory, carryDeviceHistory } = require('../../src/shared/usage');
 
 test('normalizeDeviceRecord carries a history field when present', () => {
@@ -1202,7 +1568,7 @@ test('aggregateHistory retains stored history from stale devices', () => {
     history: { daily: [{ date: '2026-06-07', tokens: 999, cost: 99, perClient: {}, perModel: {} }],
       monthly: [{ month: '2026-06', tokens: 999, cost: 99, perClient: {}, perModel: {} }], summary: {} }
   };
-  const merged = aggregateHistory([fresh, stale]);
+  const merged = aggregateHistory([fresh, stale], { todayKey: '2026-06-08' });
   assert.equal(merged.daily.length, 1);
   assert.equal(merged.daily[0].tokens, 1009);
   assert.equal(merged.summary.totalTokens, 1009);
@@ -1211,6 +1577,52 @@ test('aggregateHistory retains stored history from stale devices', () => {
 test('aggregateHistory tolerates devices without history', () => {
   const merged = aggregateHistory([{ deviceId: 'm1', receivedAt: new Date().toISOString() }]);
   assert.deepEqual(merged.daily, []);
+});
+
+test('aggregateHistory fails closed when a usage-contributing device has no history', () => {
+  const merged = aggregateHistory([
+    {
+      deviceId: 'new-agent',
+      allTime: { totalTokens: 10 },
+      history: {
+        daily: [{ date: '2026-06-07', tokens: 10, cost: 1, perClient: {}, perModel: {} }],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10, cost: 1, activeTimeMs: 0 }],
+        monthly: [],
+        summary: { activeDaysComplete: true }
+      }
+    },
+    {
+      deviceId: 'old-agent',
+      allTime: { totalTokens: 20 }
+    }
+  ]);
+
+  assert.equal(merged.summary.activeDaysComplete, false);
+  assert.equal('dailyTotals' in merged, false);
+});
+
+test('aggregateHistory fails closed when a usage-contributing device explicitly disables history', () => {
+  const merged = aggregateHistory([
+    {
+      deviceId: 'new-agent',
+      allTime: { totalTokens: 10 },
+      history: {
+        daily: [{ date: '2026-06-07', tokens: 10, cost: 1, perClient: {}, perModel: {} }],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10, cost: 1, activeTimeMs: 0 }],
+        monthly: [],
+        summary: { activeDaysComplete: true }
+      }
+    },
+    {
+      deviceId: 'old-agent',
+      historyAvailable: false,
+      history: null,
+      allTime: { totalTokens: 20 }
+    }
+  ]);
+
+  assert.equal(merged.summary.activeDaysComplete, false);
+  assert.equal('dailyTotals' in merged, false);
 });
 
 test('carryDeviceHistory carries prior history forward when the incoming snapshot omits it', () => {
@@ -1251,7 +1663,7 @@ test('a history-less local tick keeps the trends dashboard populated', () => {
       monthly: [{ month: '2026-06', tokens: 5, cost: 1, perClient: {}, perModel: {} }], summary: {} }
   };
   const second = carryDeviceHistory(first, { deviceId: 'm1', receivedAt: '2026-06-08T00:05:00.000Z' });
-  const agg = aggregateHistory([second]);
+  const agg = aggregateHistory([second], { todayKey: '2026-06-08' });
   assert.equal(agg.daily.length, 1);
   assert.equal(agg.daily[0].tokens, 5);
 });
@@ -1359,4 +1771,231 @@ test('aggregateDevices falls back to UTC-day compare for old agents without peri
     today: { totalTokens: 7 }
   }], 10 * 60 * 1000, Date.parse('2026-06-26T06:00:00.000Z'));
   assert.equal(kept.periods.today.totalTokens, 7);
+});
+
+test('a session carries its context occupancy through the device record', () => {
+  const record = normalizeDeviceRecord({
+    deviceId: 'm1',
+    updatedAt: '2026-09-18T06:00:00.000Z',
+    today: {
+      totalTokens: 10,
+      sessions: {
+        'codex:live': {
+          client: 'codex',
+          sessionId: 'rollout-2026-09-18T05-00-00-019e76fc-aaaa-bbbb-cccc-111111111111',
+          totalTokens: 10,
+          contextTokens: 190_867,
+          contextWindow: 950_000
+        }
+      }
+    }
+  });
+  const session = record.periods.today.sessions['codex:rollout-2026-09-18T05-00-00-019e76fc-aaaa-bbbb-cccc-111111111111'];
+  assert.equal(session.contextTokens, 190_867);
+  assert.equal(session.contextWindow, 950_000);
+});
+
+test('merging a session keeps one source occupancy rather than summing two', () => {
+  const session = (contextTokens, contextWindow) => ({
+    client: 'codex',
+    sessionId: 'rollout-2026-09-18T05-00-00-019e76fc-aaaa-bbbb-cccc-111111111111',
+    totalTokens: 5,
+    ...(contextWindow ? { contextTokens, contextWindow } : {})
+  });
+  const merged = normalizeDeviceRecord({
+    deviceId: 'm1',
+    today: { totalTokens: 10, sessions: { a: session(100, 200_000), b: session(140, 200_000) } }
+  });
+  const key = 'codex:rollout-2026-09-18T05-00-00-019e76fc-aaaa-bbbb-cccc-111111111111';
+  assert.equal(merged.periods.today.sessions[key].contextTokens, 140);
+  assert.equal(merged.periods.today.sessions[key].contextWindow, 200_000);
+
+  // A partition with no reading leaves the one that has it alone, instead of
+  // zeroing a live session every time it is merged with a period that only
+  // carries totals.
+  const partial = normalizeDeviceRecord({
+    deviceId: 'm1',
+    today: { totalTokens: 10, sessions: { a: session(100, 200_000), b: session(0, 0) } }
+  });
+  assert.equal(partial.periods.today.sessions[key].contextTokens, 100);
+  assert.equal(partial.periods.today.sessions[key].contextWindow, 200_000);
+
+  // A snapshot is freshest-wins, not last-merge-wins. The same session arrives
+  // from several periods and synced devices; without this the older reading won
+  // whenever it happened to be merged last, which made the gauge depend on
+  // iteration order. Here the stale reading is merged after the fresh one and
+  // must still lose.
+  const timed = (contextTokens, contextWindow, lastUsedAt) => ({
+    client: 'codex',
+    sessionId: 'rollout-2026-09-18T05-00-00-019e76fc-aaaa-bbbb-cccc-111111111111',
+    totalTokens: 5,
+    contextTokens,
+    contextWindow,
+    lastUsedAt
+  });
+  const fresh = timed(140, 200_000, '2026-09-18T05:10:00.000Z');
+  const stale = timed(20, 200_000, '2026-09-18T05:00:00.000Z');
+  const ordered = normalizeDeviceRecord({
+    deviceId: 'm1',
+    today: { totalTokens: 10, sessions: { a: fresh, b: stale } }
+  });
+  assert.equal(ordered.periods.today.sessions[key].contextTokens, 140, 'a stale snapshot merged last must not win');
+
+  // A device that never read a transcript has no reading at all, which is not
+  // the same as an empty one, so it must not block a real reading either way.
+  const unknown = normalizeDeviceRecord({
+    deviceId: 'm1',
+    today: { totalTokens: 10, sessions: { a: session(0, 0), b: fresh } }
+  });
+  assert.equal(unknown.periods.today.sessions[key].contextTokens, 140);
+  assert.equal(unknown.periods.today.sessions[key].contextWindow, 200_000);
+});
+
+test('aggregateDevices folds a pre-rename micode device into the mimo row', () => {
+  // The tracked-client id was renamed from tokscale's `micode` to `mimo`. A hub
+  // outlives any single device update, so it holds records posted by agents on
+  // both sides of that rename — and aggregateDevices normalizes on *read*, not
+  // only on ingest, so a record already sitting in data/devices.json folds too.
+  // Without that the same tool would show as two rows until every device
+  // upgraded.
+  const now = Date.parse('2026-09-23T00:00:00.000Z');
+  const deviceAt = (deviceId, client, tokens, cost) => ({
+    deviceId,
+    hostname: deviceId,
+    updatedAt: '2026-09-23T00:00:00.000Z',
+    receivedAt: '2026-09-23T00:00:00.000Z',
+    today: { totalTokens: tokens, costUsd: cost, clients: { [client]: tokens }, clientCosts: { [client]: cost } }
+  });
+
+  const aggregate = aggregateDevices(
+    [deviceAt('old-agent', 'micode', 100, 1.5), deviceAt('new-agent', 'mimo', 40, 0.5)],
+    0,
+    now
+  );
+
+  assert.equal(aggregate.periods.today.clients.mimo, 140);
+  assert.equal(aggregate.periods.today.clients.micode, undefined);
+  assert.equal(aggregate.periods.today.clientCosts.mimo, 2);
+});
+
+test('aggregateHistory ignores only confirmed empty legacy devices when computing completeness', () => {
+  const complete = {
+    deviceId: 'complete', allTime: { totalTokens: 30 },
+    history: {
+      daily: [{ date: '2026-06-07', tokens: 20 }],
+      dailyTotals: [{ date: '2024-01-01', tokens: 10 }, { date: '2026-06-07', tokens: 20 }],
+      monthly: [], summary: { activeDays: 2, activeDaysComplete: true }
+    }
+  };
+  for (const aggregate of [aggregateHistory, require('../../worker/src/shared/usage').aggregateHistory]) {
+    const emptyCurrent = aggregate([{ allTime: { totalTokens: 0 }, history: {
+      daily: [], monthly: [], dailyTotals: [], summary: { activeDaysComplete: true }
+    } }]);
+    assert.equal(emptyCurrent.summary.activeDaysComplete, true);
+    for (const allTime of [{ totalTokens: 0 }, { total_tokens: '0' }]) {
+      const legacy = { deviceId: 'empty', periods: { allTime }, history: { daily: [], monthly: [], summary: {} } };
+      const merged = aggregate([complete, legacy], { todayKey: '2026-06-07' });
+      assert.equal(merged.summary.activeDaysComplete, true);
+      assert.equal(merged.summary.activeDays, 2);
+    }
+    for (const legacy of [
+      {},
+      { history: null },
+      { allTime: { totalTokens: 10 }, history: { daily: [], monthly: [], summary: {} } },
+      { history: { daily: [], monthly: [], summary: {} } },
+      { allTime: { totalTokens: 0 }, history: { summary: { activeDays: 1 } } },
+      { allTime: { totalTokens: 0 }, history: { summary: { totalTokens: 10 } } },
+      { allTime: { totalTokens: 0 }, history: { monthly: [{ month: '2024-01', tokens: 10 }] } },
+      { allTime: { totalTokens: 0 }, history: { daily: [{ date: '2024-01-01', tokens: 10 }] } },
+      { allTime: { totalTokens: 0 }, history: { dailyTotalsOmitted: 500, summary: { activeDaysComplete: false } } }
+    ]) {
+      const merged = aggregate([complete, { deviceId: 'legacy', ...legacy }], { todayKey: '2026-06-07' });
+      assert.equal(merged.summary.activeDaysComplete, false, JSON.stringify(legacy));
+    }
+  }
+});
+
+test('aggregateHistory checks usage counters without traversing unrelated device detail', () => {
+  const unrelated = () => { throw new Error('History aggregation must not normalize unrelated detail'); };
+  for (const aggregate of [aggregateHistory, require('../../worker/src/shared/usage').aggregateHistory]) {
+    for (const nested of [false, true]) {
+      for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+        const allTime = { total_tokens: '20' };
+        Object.defineProperty(allTime, 'sessions', { get: unrelated });
+        Object.defineProperty(allTime, 'projects', { get: unrelated });
+        const record = { deviceId: 'legacy', history, ...(nested ? { periods: { allTime } } : { allTime }) };
+        Object.defineProperty(record, 'limits', { get: unrelated });
+        Object.defineProperty(record, 'today', { get: unrelated });
+        const merged = aggregate([record]);
+        assert.equal(merged.summary.activeDaysComplete, false);
+      }
+    }
+  }
+});
+
+test('ingress retains missing lifetime counter provenance across storage and limits-only updates', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'complete', allTime: { totalTokens: 10 }, history: {
+      daily: [], monthly: [], dailyTotals: [{ date: '2024-01-01', tokens: 10 }],
+      summary: { activeDaysComplete: true }
+    } };
+    for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+      let record = api.mergeSyncDeviceRecord(null, { deviceId: 'partial', today: { totalTokens: 5 }, history });
+      record = api.normalizeDeviceRecord(JSON.parse(JSON.stringify(record)));
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', limitsOnly: true, limits: { providers: [] } });
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', allTime: { totalTokens: 0 }, history: null });
+      assert.equal(record.allTimeTokensUnavailable, undefined);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', limitsOnly: true, limits: { providers: [] } });
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, true);
+    }
+  }
+});
+
+test('lifetime completeness rejects malformed counters and contradictory stored zeros', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'complete', allTime: { totalTokens: 10 }, history: {
+      daily: [], monthly: [], dailyTotals: [{ date: '2024-01-01', tokens: 10 }],
+      summary: { activeDaysComplete: true }
+    } };
+    for (const value of ['unknown', '', ' ', {}, [], false, Infinity]) {
+      const record = api.mergeSyncDeviceRecord(null, { deviceId: 'malformed', allTime: { totalTokens: value } });
+      assert.equal(record.allTimeTokensUnavailable, true, String(value));
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+    }
+    for (const value of [0, '0', '0.0', '1,000', 20]) {
+      const record = api.normalizeDeviceRecord({ allTime: { totalTokens: value } });
+      assert.equal(record.allTimeTokensUnavailable, undefined, String(value));
+    }
+    for (const period of ['today', 'month']) {
+      for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+        const stored = { deviceId: 'stored-legacy', periods: { allTime: { totalTokens: 0 }, [period]: { totalTokens: 5 } }, history };
+        assert.equal(api.aggregateHistory([complete, stored]).summary.activeDaysComplete, false);
+      }
+    }
+    const empty = api.normalizeDeviceRecord({ allTime: { totalTokens: '0.0' } });
+    assert.equal(api.aggregateHistory([complete, empty]).summary.activeDaysComplete, true);
+  }
+});
+
+test('disabled retained History stays incomplete after re-enabling until a fresh History arrives', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'switch-history', allTime: { totalTokens: 10 }, historyAvailable: true,
+      history: { daily: [{ date: '2026-06-07', tokens: 10 }], monthly: [],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10 }], summary: { activeDaysComplete: true } } };
+    const original = api.mergeSyncDeviceRecord(null, complete);
+    const disabled = api.mergeSyncDeviceRecord(original, {
+      deviceId: complete.deviceId, allTime: { totalTokens: 20 }, historyAvailable: false
+    });
+    assert.equal(disabled.history.summary.activeDaysComplete, false);
+    assert.equal(original.history.summary.activeDaysComplete, true, 'do not mutate the prior snapshot');
+    assert.deepEqual(disabled.history.daily, original.history.daily);
+    let retained = JSON.parse(JSON.stringify(disabled));
+    retained = api.mergeSyncDeviceRecord(retained, { deviceId: complete.deviceId, allTime: { totalTokens: 20 }, historyAvailable: true });
+    assert.equal(api.aggregateHistory([retained]).summary.activeDaysComplete, false);
+    assert.equal(api.aggregateHistory([{ ...original, historyAvailable: false }]).summary.activeDaysComplete, false, 'old persisted records also fail closed');
+    const refreshed = api.mergeSyncDeviceRecord(retained, complete);
+    assert.equal(api.aggregateHistory([refreshed]).summary.activeDaysComplete, true);
+  }
 });

@@ -10,6 +10,8 @@ const {
   trayShowsTitle
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
+const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
+const { normalizeNotchHoverAction } = require('./notch/controller');
 const { translate: translateMessage } = require('./renderer/i18n');
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');
@@ -214,6 +216,7 @@ function buildTrayIcon(options = {}) {
 
 function trayUsagePeriod(contentMode) {
   if (contentMode === 'tokensAll' || contentMode === 'costAll' || contentMode === 'bothAll') return 'allTime';
+  if (contentMode === 'tokensMonth' || contentMode === 'costMonth' || contentMode === 'bothMonth') return 'month';
   if (contentMode === 'tokens' || contentMode === 'cost' || contentMode === 'both') return 'today';
   return null;
 }
@@ -221,7 +224,7 @@ function trayUsagePeriod(contentMode) {
 function pickUsageTrayIconId(stats, contentMode = 'tokens', availableIconIds = []) {
   const periodKey = trayUsagePeriod(contentMode);
   if (!periodKey) return null;
-  const metric = contentMode === 'cost' || contentMode === 'costAll' ? 'cost' : 'tokens';
+  const metric = contentMode === 'cost' || contentMode === 'costMonth' || contentMode === 'costAll' ? 'cost' : 'tokens';
   return pickUsageProviderId(stats, metric, periodKey, availableIconIds);
 }
 
@@ -256,6 +259,9 @@ const TRAY_CONTENT_MENU_ITEMS = [
   ['tokens', 'trayMenu.content.todayTokens'],
   ['cost', 'trayMenu.content.todayCost'],
   ['both', 'trayMenu.content.todayBoth'],
+  ['tokensMonth', 'trayMenu.content.tokensMonth'],
+  ['costMonth', 'trayMenu.content.costMonth'],
+  ['bothMonth', 'trayMenu.content.bothMonth'],
   ['tokensAll', 'trayMenu.content.totalTokens'],
   ['costAll', 'trayMenu.content.totalCost'],
   ['bothAll', 'trayMenu.content.totalBoth'],
@@ -319,6 +325,62 @@ function buildTrayMenuTemplate(options = {}) {
       }))
     };
   })() : null;
+  // Edge dock quick controls. Offered only where the dock itself is supported;
+  // mode and edge stay usable while the dock is off so it opens the way the
+  // user wants when switched on.
+  const edgeDockItem = state.edgeDockSupported ? (() => {
+    const setDock = callback('onSetEdgeDock');
+    const mode = normalizeEdgeDockMode(state.edgeDockMode);
+    const side = state.edgeDockSide === 'left' ? 'left' : 'right';
+    return {
+      label: t('trayMenu.edgeDock'),
+      submenu: [
+        {
+          label: t('trayMenu.edgeDockShow'),
+          type: 'checkbox',
+          checked: state.edgeDockEnabled === true,
+          click: () => setDock({ edgeDockEnabled: state.edgeDockEnabled !== true })
+        },
+        { type: 'separator' },
+        ...EDGE_DOCK_MODES.map((value) => [value, `settings.edgeDock.mode.${value}`]).map(([value, labelKey]) => ({
+          label: t(labelKey),
+          type: 'radio',
+          checked: mode === value,
+          click: () => setDock({ edgeDockMode: value })
+        })),
+        { type: 'separator' },
+        ...[['left', 'settings.edgeDockSide.left'], ['right', 'settings.edgeDockSide.right']].map(([value, labelKey]) => ({
+          label: t(labelKey),
+          type: 'radio',
+          checked: side === value,
+          click: () => setDock({ edgeDockSide: value })
+        }))
+      ]
+    };
+  })() : null;
+  const notchItem = platform === 'darwin' && state.notchSupported ? (() => {
+    const setNotch = callback('onSetNotch');
+    const toggle = (key, labelKey, fallback = true) => {
+      const checked = typeof state[key] === 'boolean' ? state[key] : fallback;
+      return { label: t(labelKey), type: 'checkbox', checked, click: () => setNotch({ [key]: !checked }) };
+    };
+    return {
+      label: t('settings.notch.title'),
+      submenu: [
+        toggle('notchEnabled', 'trayMenu.notchShow', false),
+        { type: 'separator' },
+        ...[['peek', 'trayMenu.notchHoverPeek'], ['open', 'trayMenu.notchHoverOpen']].map(([value, labelKey]) => ({
+          label: t(labelKey), type: 'radio', checked: normalizeNotchHoverAction(state.notchHoverAction) === value,
+          click: () => setNotch({ notchHoverAction: value })
+        })),
+        { type: 'separator' },
+        toggle('notchSummaryEnabled', 'settings.notch.showSummary'),
+        toggle('notchHideSummaryInFullScreen', 'settings.notch.hideSummaryInFullScreen'),
+        { type: 'separator' },
+        { label: t('trayMenu.settings'), click: () => callback('onOpenSettings')('notch') }
+      ]
+    };
+  })() : null;
   return [
     {
       label: t(state.refreshing ? 'trayMenu.refreshing' : 'trayMenu.refreshNow'),
@@ -353,9 +415,13 @@ function buildTrayMenuTemplate(options = {}) {
         click: () => callback('onSetWindowPresentation')(value)
       }))
     },
+    ...(edgeDockItem ? [edgeDockItem] : []),
+    ...(notchItem ? [notchItem] : []),
+    ...(state.pluginMenu || []).map(item => ({ label: `${item.pluginName}: ${item.label}`, click: () => callback('onPluginMenu')(item.pluginId, item.id) })),
     { type: 'separator' },
     { label: t('trayMenu.version', { version: state.appVersion || '' }), enabled: false },
     { label: t('trayMenu.settings'), click: callback('onOpenSettings') },
+    { label: t('plugins.trusted.safeMode'), click: callback('onRestartPluginsSafe') },
     {
       label: t('trayMenu.quit'),
       // macOS draws a menu item's shortcut from `accelerator` as that item's key
@@ -392,25 +458,34 @@ function createTray({
   electron = require('electron'),
   getMenuState,
   onOpenSettings,
+  onRestartPluginsSafe,
+  onPluginMenu,
   onOpenView,
   onQuit,
   onRefresh,
   onSetTrayContent,
   onSetWindowPresentation,
+  onSetEdgeDock,
+  onSetNotch,
   onSwitchCodexAccount,
   onToggle,
+  getWindowVisible,
+  onMouseDown,
+  onCancelMouseDown,
   platform = process.platform,
   translateMenu
 }) {
   const { Tray, Menu, nativeImage } = electron;
   const tray = new Tray(buildTrayIcon({ platform, nativeImage }));
-  tray.setToolTip('Token Monitor');
+  tray.setToolTip('');
 
   const menuState = () => (typeof getMenuState === 'function' ? getMenuState() : {});
   const buildMenu = (state = menuState()) => Menu.buildFromTemplate(buildTrayMenuTemplate({
     state,
     platform,
     onOpenSettings,
+    onRestartPluginsSafe,
+    onPluginMenu,
     onOpenView,
     onQuit,
     onRefresh,
@@ -426,6 +501,14 @@ function createTray({
         refreshContextMenu();
       }
     },
+    onSetEdgeDock: (patch) => {
+      try {
+        return typeof onSetEdgeDock === 'function' ? onSetEdgeDock(patch) : undefined;
+      } finally {
+        refreshContextMenu();
+      }
+    },
+    onSetNotch,
     onSwitchCodexAccount,
     translate: translateMenu
   }));
@@ -445,8 +528,66 @@ function createTray({
   };
   refreshContextMenu();
 
-  tray.on('click', () => onToggle(tray));
+  // On macOS the event position is window-relative, while the screen cursor is
+  // in the coordinates popoverBounds uses. Read it while handling the click.
+  // A menu-bar press can blur and hide the popover before Cocoa emits click.
+  // Remember the state at mouse-down so that same click still closes it.
+  let press = null;
+  let releasedPress = null;
+  if (platform === 'darwin') {
+    let pointerOverIcon = false;
+    // The hover event follows the icon across displays, where getBounds() can
+    // still describe the primary display. Bounds cover a missed hover event.
+    tray.isPointerOverIcon = (point) => pointerOverIcon || pointInside(point, tray.getBounds?.());
+    tray.on('mouse-enter', () => { pointerOverIcon = true; });
+    tray.on('mouse-down', (_event, position) => {
+      pointerOverIcon = true;
+      releasedPress = null;
+      press = {
+        visible: typeof getWindowVisible === 'function' ? getWindowVisible() : null,
+        matchedBlur: onMouseDown?.(pointerPoint(position, electron, platform)) === true,
+        canceled: false
+      };
+    });
+    tray.on('mouse-up', () => {
+      releasedPress = press;
+      press = null;
+      onCancelMouseDown?.();
+      const completed = releasedPress;
+      // Cocoa emits click/double-click synchronously after mouse-up. Expire
+      // any unused release at the event-loop boundary (e.g. clickCount > 2),
+      // so a later accessibility activation cannot consume it.
+      setImmediate(() => {
+        if (releasedPress === completed) releasedPress = null;
+      });
+    });
+    tray.on('mouse-leave', () => {
+      pointerOverIcon = false;
+      // Cocoa still emits click on mouse-up after leaving the icon. Preserve
+      // cancellation until that click is consumed, or a fresh press starts.
+      if (press) press.canceled = true;
+      if (releasedPress) releasedPress.canceled = true;
+      onCancelMouseDown?.();
+    });
+  }
+  tray.on('click', (_event, _bounds, position) => {
+    // VoiceOver emits click then mouse-down, without mouse-up. Its activation
+    // must use current visibility, never an unpaired down from a previous one.
+    const completedPress = releasedPress;
+    press = null;
+    releasedPress = null;
+    if (completedPress?.canceled) return;
+    onToggle(tray, pointerPoint(position, electron, platform), completedPress?.visible ?? null, completedPress?.matchedBlur === true, Boolean(completedPress));
+  });
+  tray.on('double-click', () => {
+    press = null;
+    releasedPress = null;
+    onCancelMouseDown?.();
+  });
   tray.on('right-click', () => {
+    press = null;
+    releasedPress = null;
+    onCancelMouseDown?.();
     tray.popUpContextMenu(buildMenu());
   });
 
@@ -455,26 +596,81 @@ function createTray({
   return tray;
 }
 
-function popoverBounds(tray, popoverWidth, popoverHeight) {
-  const { screen } = require('electron');
+// Cocoa derives the tray click position from event.locationInWindow. Converting
+// that point without the tray window's origin cannot yield a screen location.
+// If the cursor is unavailable, return null so the popover uses its existing
+// tray-rectangle lookup instead of treating local coordinates as global ones.
+function pointerPoint(position, electron = require('electron'), platform = process.platform) {
+  if (platform !== 'darwin' && position && Number.isFinite(Number(position.x)) && Number.isFinite(Number(position.y))) {
+    return { x: Number(position.x), y: Number(position.y) };
+  }
+  try {
+    const cursor = electron?.screen?.getCursorScreenPoint?.();
+    if (cursor && Number.isFinite(Number(cursor.x)) && Number.isFinite(Number(cursor.y))) {
+      return { x: Number(cursor.x), y: Number(cursor.y) };
+    }
+  } catch (_) { /* no usable point */ }
+  return null;
+}
+
+function pointInside(point, area) {
+  return Boolean(point && area) &&
+    point.x >= area.x && point.x < area.x + area.width &&
+    point.y >= area.y && point.y < area.y + area.height;
+}
+
+// Where on the chosen display to hang the popover from.
+//
+// The tray rectangle is still the better horizontal anchor when it genuinely sits
+// on the display we chose, so it is used there and ignored otherwise. `onTray`
+// tells the caller which case it got, since the vertical placement differs: a
+// usable rectangle gives the icon's bottom edge, a fallback gives the menu bar.
+function popoverAnchor({ trayBounds, cursor, display }) {
+  const icon = trayBounds && trayBounds.width > 0
+    ? { x: trayBounds.x + trayBounds.width / 2, y: trayBounds.y }
+    : null;
+  if (icon && pointInside(icon, display.bounds)) {
+    return { x: icon.x, top: trayBounds.y + (trayBounds.height || 0), onTray: true };
+  }
+  return { x: cursor.x, top: cursor.y, onTray: false };
+}
+
+function popoverBounds(tray, popoverWidth, popoverHeight, options = {}) {
+  const {
+    screen = require('electron').screen,
+    clickPoint = null,
+    platform = process.platform
+  } = options;
   const trayBounds = tray?.getBounds?.() || { x: 0, y: 0, width: 0, height: 0 };
-  const cursor = screen.getCursorScreenPoint();
-  const anchor = trayBounds.width > 0
-    ? { x: trayBounds.x + trayBounds.width / 2, y: trayBounds.y, height: trayBounds.height }
-    : { x: cursor.x, y: cursor.y, height: 0 };
-  const display = screen.getDisplayNearestPoint({ x: anchor.x, y: anchor.y });
+  const cursor = clickPoint || screen.getCursorScreenPoint();
+  // On a real click the pointer decides the display: on macOS Tray.getBounds()
+  // resolves `[status_item_view_ window].frame` — one view inside one window,
+  // with no display parameter — so it can describe the primary display's menu
+  // bar even when the icon was clicked on another screen. Without a click
+  // (keyboard shortcut, VoiceOver) keep the pre-fix lookup from the tray
+  // rectangle, falling back to the cursor only when there is no rectangle.
+  const displayPoint = clickPoint || (
+    trayBounds.width > 0
+      ? { x: trayBounds.x + trayBounds.width / 2, y: trayBounds.y }
+      : cursor
+  );
+  const display = screen.getDisplayNearestPoint(displayPoint);
   const wa = display.workArea;
+  const anchor = popoverAnchor({ trayBounds, cursor, display });
 
   let x = Math.round(anchor.x - popoverWidth / 2);
   x = Math.max(wa.x + 4, Math.min(x, wa.x + wa.width - popoverWidth - 4));
 
   let y;
-  if (process.platform === 'darwin') {
-    y = Math.round(anchor.y + (anchor.height || 0) + 4);
+  if (platform === 'darwin') {
+    // Every display runs its own menu bar on macOS, so workArea.y is the lower
+    // edge of this display's menu bar whether or not the tray rectangle was
+    // usable as an anchor.
+    y = Math.round((anchor.onTray ? anchor.top : wa.y) + 4);
   } else {
     // Windows / Linux: tray icon usually sits near the bottom; open above.
-    y = Math.round(anchor.y - popoverHeight - 8);
-    if (y < wa.y + 4) y = Math.round(anchor.y + (anchor.height || 0) + 8);
+    y = Math.round(anchor.top - popoverHeight - 8);
+    if (y < wa.y + 4) y = Math.round(anchor.top + 8);
   }
   y = Math.max(wa.y + 4, Math.min(y, wa.y + wa.height - popoverHeight - 4));
 
@@ -493,6 +689,9 @@ module.exports = {
   isBarsTrayIconMode,
   pickUsageTrayIconId,
   pickWorstLimit,
+  pointInside,
+  pointerPoint,
+  popoverAnchor,
   popoverBounds,
   prepareTrayIconForPlatform,
   primaryDisplayScaleFactor,

@@ -21,6 +21,7 @@ const {
   createSubprocessTermination,
   terminationUnconfirmedError
 } = require('../../subprocessTermination');
+const { lowerSubprocessPriority } = require('../../subprocessPriority');
 const { tokscaleConfigDir } = require('../../tokscaleConfig');
 
 // tokscale's antigravity sync reads the IDE's native session roots under
@@ -159,7 +160,6 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
     if (!antigravityDataPresent(home)) return;
     if (!selfSyncThrottle.claim('antigravity', options.minIntervalMs)) return;
     const attempt = selfSyncThrottle.beginAttempt('antigravity');
-    try { options.onAttempt?.('antigravity'); } catch (_) {}
     if (typeof options.run === 'function') {
       const cancelAttempt = () => selfSyncThrottle.cancelAttempt('antigravity', attempt);
       options.signal?.addEventListener('abort', cancelAttempt, { once: true });
@@ -194,6 +194,7 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
     await new Promise((resolve) => {
       const childStartedAt = Date.now();
       const child = childProcess.spawn(bin, [...prefixArgs, 'antigravity', 'sync'], { env, windowsHide: true });
+      lowerSubprocessPriority(child);
       const termination = createSubprocessTermination(child, {
         ...(options.terminationOptions || {}),
         onUnconfirmed() {

@@ -1,18 +1,22 @@
 'use strict';
+const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 
 // Claude limits provider: OAuth and Web session credentials, the CLI fallback,
 // identity/prepaid caches, and the usage → provider-window mapping. Reached
 // through providerFetchers() in src/shared/limits/collector.js, which re-exports
 // the handful of names the widget and the tests use.
 
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { BROWSER_USER_AGENT } = require('../../browserUserAgent');
-const { normalizeLimitProvider } = require('../../limits/core');
-const { abortError } = require('../../probeDeadline');
+const { aggregateLimits, normalizeLimitProvider } = require('../../limits/core');
+const { abortError, runWithProbeDeadline } = require('../../probeDeadline');
+const { claudeWebAccountMetadata, normalizeClaudeManagedAccounts } = require('./webAccounts');
 const { hashKey } = require('../../hashKey');
+const { listRunningWslDistros } = require('../../wslUsage');
+const { CLAUDE_PROBE_ARGS, prepareClaudeProbeDir } = require('./probe');
 const {
   PLAN_LABEL_ALIASES,
   TOKEN_MONITOR_USER_AGENT,
@@ -25,12 +29,24 @@ const {
   pathApiForPlatform,
   pathDelimiterForPlatform,
   planLabelFromParts,
+  requestTimeoutError,
   runProcessText,
   uniqueStrings
 } = require('../../limits/providerHelpers');
+const { limitStage } = require('../../limits/failureDetail');
 
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const CLAUDE_PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
+// `cedar_ember` is Anthropic's codename for usage-limit reset grants — the
+// "reset coupon" issued for promos such as a model launch. Both usage
+// endpoints carry the block only when asked, so every usage request takes the
+// same flag; without it the key is present but null.
+const CLAUDE_RESET_GRANTS_QUERY = 'cedar_ember=1';
+// Anthropic gates `cedar_ember` on the client surface: the OAuth usage
+// endpoint answers `eligible: false, ineligible_reason: "surface"` — no
+// grants — unless the request presents as Claude Code. The credential is a
+// Claude Code OAuth token, so the usage call identifies as that CLI.
+const CLAUDE_CLI_USER_AGENT = 'claude-cli/2.1.280 (external, cli)';
 const CLAUDE_WEB_BASE_URL = 'https://claude.ai';
 const CLAUDE_OAUTH_TOKEN_URL = 'https://console.anthropic.com/v1/oauth/token';
 const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
@@ -109,19 +125,10 @@ function normalizeExpiresAt(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function listWslDistros(deps = {}) {
-  const readdirSync = deps.readdirSync || fs.readdirSync;
-  try {
-    return readdirSync('\\\\wsl$').filter((name) => name && !name.startsWith('.') && !name.includes('$'));
-  } catch (_) {
-    return [];
-  }
-}
-
 function wslClaudeCredentialPaths(deps = {}) {
   const readdirSync = deps.readdirSync || fs.readdirSync;
   const paths = [];
-  for (const distro of listWslDistros(deps)) {
+  for (const distro of listRunningWslDistros(deps)) {
     const homeDir = `\\\\wsl$\\${distro}\\home`;
     let users;
     try { users = readdirSync(homeDir); } catch (_) { continue; }
@@ -173,8 +180,13 @@ function claudeRateLimitTierLabel(rateLimitTier) {
 function claudePlanLabelFromParts(subscriptionType, rateLimitTier) {
   const subscriptionLabel = planLabelFromParts(subscriptionType);
   const tierLabel = claudeRateLimitTierLabel(rateLimitTier);
-  if (subscriptionLabel === 'Max' && /^Max\s+(?:5x|20x)$/i.test(tierLabel)) return tierLabel;
-  return subscriptionLabel || tierLabel;
+  const label = subscriptionLabel === 'Max' && /^Max\s+(?:5x|20x)$/i.test(tierLabel)
+    ? tierLabel
+    : subscriptionLabel || tierLabel;
+  // Legacy API tiers keep their identifiers after the public plan rename.
+  if (label === 'Max 5x') return 'Max';
+  if (label === 'Max 20x') return 'Ultra';
+  return label;
 }
 
 function extractClaudeOauth(credentials) {
@@ -499,6 +511,48 @@ function claudeUsageCreditsWindow(usage) {
   };
 }
 
+// Usage-limit reset grants live in the `cedar_ember` block (see
+// CLAUDE_RESET_GRANTS_QUERY). Each grant is one coupon: a label saying why it
+// was issued, how many resets it still holds, the windows it clears, and when
+// it lapses. Grants with nothing left or already past `ends_at` are spent —
+// counting them would promise a reset the account can no longer use.
+function claudeResetCredits(usage, now) {
+  const block = usage?.cedar_ember;
+  if (!block || typeof block !== 'object') return null;
+  const nowMs = Number.isFinite(now) ? now : (typeof now === 'function' ? now() : Date.now());
+  const grants = (Array.isArray(block.grants) ? block.grants : [])
+    .filter((grant) => grant && Number(grant.resets_left) > 0)
+    .filter((grant) => {
+      const endsAt = Date.parse(grant.ends_at || '');
+      return !Number.isFinite(endsAt) || endsAt > nowMs;
+    });
+  if (grants.length === 0) return null;
+  const expirations = grants
+    .map((grant) => grant.ends_at)
+    .filter((value) => value && Number.isFinite(Date.parse(value)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  return {
+    availableCount: grants.reduce((sum, grant) => sum + Math.floor(Number(grant.resets_left)), 0),
+    nextExpiresAt: expirations[0] || null,
+    expirations,
+    // Per-grant detail rides inside the same field so the renderer can show why
+    // each reset exists and what it covers — Codex credits are anonymous, these
+    // are not.
+    grants: grants.map((grant) => ({
+      id: grant.id,
+      label: grant.label,
+      resetsLeft: grant.resets_left,
+      resetsTotal: grant.resets_total,
+      startsAt: grant.starts_at,
+      endsAt: grant.ends_at,
+      clears: grant.clears,
+      usableNow: grant.usable_now,
+      useRequiresLimit: grant.use_requires_limit,
+      paused: grant.paused
+    }))
+  };
+}
+
 function mapClaudeUsageToProvider(usage, meta = {}) {
   const windows = [];
   const session = valueFromAliases(usage, ['five_hour', 'fiveHour']);
@@ -530,7 +584,8 @@ function mapClaudeUsageToProvider(usage, meta = {}) {
     source: meta.source || 'oauth',
     status: 'ok',
     updatedAt: meta.updatedAt,
-    windows
+    windows,
+    resetCredits: claudeResetCredits(usage, meta.now)
   });
 }
 
@@ -560,7 +615,9 @@ async function refreshClaudeAccessToken(refreshToken, deps = {}) {
     if (!response.ok) {
       const status = response.status === 400 || response.status === 401 ? 'unauthorized'
         : response.status === 429 ? 'sourceRateLimited' : 'unavailable';
-      throw errorWithStatus(status, `oauth/token returned ${response.status}`);
+      const error = errorWithStatus(status, `oauth/token returned ${response.status}`);
+      error.httpStatus = response.status;
+      throw error;
     }
     const json = await response.json();
     const nowMs = (deps.now || Date.now)();
@@ -571,7 +628,7 @@ async function refreshClaudeAccessToken(refreshToken, deps = {}) {
       expiresAt: nowMs + lifetimeSec * 1000
     };
   } catch (error) {
-    if (error?.name === 'AbortError') throw errorWithStatus('unavailable', 'oauth/token timed out');
+    if (error?.name === 'AbortError') throw requestTimeoutError('oauth/token timed out');
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
@@ -609,12 +666,12 @@ async function persistClaudeRefresh(credentials, refreshed, deps = {}) {
 }
 
 function callClaudeUsage(accessToken, deps = {}) {
-  return fetchJson(CLAUDE_USAGE_URL, {
+  return fetchJson(`${CLAUDE_USAGE_URL}?${CLAUDE_RESET_GRANTS_QUERY}`, {
     accept: 'application/json',
     authorization: `Bearer ${accessToken}`,
     'anthropic-beta': 'oauth-2025-04-20',
-    'user-agent': TOKEN_MONITOR_USER_AGENT
-  }, deps);
+    'user-agent': CLAUDE_CLI_USER_AGENT
+  }, deps).catch(limitStage('oauth-usage'));
 }
 
 function callClaudeProfile(accessToken, deps = {}) {
@@ -622,7 +679,7 @@ function callClaudeProfile(accessToken, deps = {}) {
     accept: 'application/json',
     authorization: `Bearer ${accessToken}`,
     'user-agent': TOKEN_MONITOR_USER_AGENT
-  }, deps);
+  }, deps).catch(limitStage('oauth-profile'));
 }
 
 function claudeWebOrganizations(body) {
@@ -634,6 +691,16 @@ function claudeWebOrganizations(body) {
 
 function claudeWebOrganizationId(organization) {
   return String(organization?.uuid || organization?.id || organization?.organization_uuid || '').trim();
+}
+
+function normalizeClaudeWebOrganizationId(value) {
+  const id = String(value || '').trim();
+  if (id && (id.length > 128 || !/^[\w-]+$/.test(id))) {
+    const error = new Error('Invalid Claude Web organization ID');
+    error.code = 'INVALID_CLAUDE_WEB_ORGANIZATION_ID';
+    throw error;
+  }
+  return id;
 }
 
 function claudeWebOrganizationCapabilities(organization) {
@@ -679,19 +746,39 @@ function claudeSeatTier(membership) {
   return PLAN_LABEL_ALIASES[plan] ? plan : '';
 }
 
-function selectClaudeWebOrganization(organizations) {
+function claudeWebEligibleOrganizations(organizations) {
   const candidates = organizations.filter((candidate) => claudeWebOrganizationId(candidate));
-  const hasChatCapability = (candidate) => (
-    claudeWebOrganizationCapabilities(candidate).has('chat')
-  );
-  const isApiOnly = (candidate) => {
+  const chat = candidates.filter((candidate) => claudeWebOrganizationCapabilities(candidate).has('chat'));
+  if (chat.length) return chat;
+  const nonApiOnly = candidates.filter((candidate) => {
     const capabilities = claudeWebOrganizationCapabilities(candidate);
-    return capabilities.size === 1 && capabilities.has('api');
-  };
-  return candidates.find(hasChatCapability)
-    || candidates.find((candidate) => !isApiOnly(candidate))
-    || candidates[0]
-    || null;
+    return capabilities.size !== 1 || !capabilities.has('api');
+  });
+  return nonApiOnly.length ? nonApiOnly : candidates;
+}
+
+function claudeWebOrganizationChoices(organizations) {
+  return claudeWebEligibleOrganizations(organizations).map((candidate) => ({
+    id: claudeWebOrganizationId(candidate),
+    name: String(candidate.name || candidate.display_name || '').trim(),
+    plan: claudeCapabilityPlan(claudeWebOrganizationCapabilities(candidate), candidate)
+  }));
+}
+
+function selectClaudeWebOrganization(organizations, selectedId = '') {
+  const eligible = claudeWebEligibleOrganizations(organizations);
+  if (selectedId) {
+    const selected = eligible.find((candidate) => claudeWebOrganizationId(candidate) === selectedId);
+    if (selected) return selected;
+    const error = errorWithStatus('unavailable', 'Selected Claude Web organization is no longer available');
+    error.code = 'CLAUDE_WEB_ORGANIZATION_NOT_FOUND';
+    throw error;
+  }
+  if (eligible.length <= 1) return eligible[0] || null;
+  const error = errorWithStatus('unavailable', 'Choose a Claude Web organization');
+  error.code = 'CLAUDE_WEB_ORGANIZATION_SELECTION_REQUIRED';
+  error.organizationChoices = claudeWebOrganizationChoices(organizations);
+  throw error;
 }
 
 // Exact matches only. Everything read off a membership is scoped to its own
@@ -715,6 +802,7 @@ function claudeWebMembership(accountBody, organizationId) {
 }
 
 function claudeStableIdentity(accountId, organizationId, accountEmail) {
+  if (accountId && organizationId) return `account:${accountId}:organization:${organizationId}`;
   if (accountId) return `account:${accountId}`;
   if (organizationId) return `organization:${organizationId}`;
   return accountEmail;
@@ -806,7 +894,9 @@ function cacheClaudeIdentity(fingerprint, entry, deps = {}) {
     ...entry,
     identity: {
       ...entry.identity,
-      ...(previous?.identity?.accountKey ? { accountKey: previous.identity.accountKey } : {})
+      ...(previous?.organizationId && previous.organizationId === entry.organizationId && previous.identity?.accountKey
+        ? { accountKey: previous.identity.accountKey }
+        : {})
     },
     resolvedAt: (deps.now || Date.now)()
   };
@@ -868,6 +958,24 @@ function createClaudeWebSession(cookie) {
     },
     initialCookie
   };
+}
+
+async function listClaudeWebOrganizations(cookie, deps = {}) {
+  const session = createClaudeWebSession(cookie);
+  const baseUrl = String(deps.claudeWebBaseUrl || CLAUDE_WEB_BASE_URL).replace(/\/$/, '');
+  const body = await fetchClaudeWebJson(`${baseUrl}/api/organizations`, session.headers(), deps, {
+    onResponse: async (response) => {
+      session.observe(response);
+      if (session.cookie() !== session.initialCookie) {
+        try {
+          await deps.onClaudeWebCookieRenewed?.({ previousCookie: session.initialCookie, cookie: session.cookie() });
+        } catch (error) {
+          deps.logger?.(`[limits] Claude Web session renewal could not be persisted: ${error.message}`);
+        }
+      }
+    }
+  });
+  return claudeWebOrganizationChoices(claudeWebOrganizations(body));
 }
 
 function claudeOauthIdentityFingerprint(credentials) {
@@ -1049,41 +1157,47 @@ async function fetchClaudeWebLimits(cookie, deps = {}, options = {}) {
       deps.logger?.(`[limits] Claude Web session renewal could not be persisted: ${error.message}`);
     }
   };
-  const fetchWebJson = (url) => fetchClaudeWebJson(url, session.headers(), deps, {
+  const fetchWebJson = (url, stage) => fetchClaudeWebJson(url, session.headers(), deps, {
     onResponse: observeResponse
-  });
+  }).catch(limitStage(stage));
   const fingerprint = claudeWebIdentityFingerprint(cookie);
+  const selectedId = normalizeClaudeWebOrganizationId(options.claudeWebOrganizationId);
   let context = claudeCachedIdentity(fingerprint, deps);
+  if (context && context.selectedOrganizationId !== selectedId) context = null;
   let usage;
   if (!context) {
     const stale = claudeCachedIdentity(fingerprint, deps, { allowStale: true });
-    const organizationsBody = await fetchWebJson(`${baseUrl}/api/organizations`);
+    const organizationsBody = await fetchWebJson(`${baseUrl}/api/organizations`, 'web-organizations');
     const organizations = claudeWebOrganizations(organizationsBody);
-    const organization = selectClaudeWebOrganization(organizations);
+    const organization = selectClaudeWebOrganization(organizations, selectedId);
     const organizationId = claudeWebOrganizationId(organization);
     if (!organizationId) throw errorWithStatus('unavailable', 'Claude Web organization not found');
     usage = await fetchWebJson(
-      `${baseUrl}/api/organizations/${encodeURIComponent(organizationId)}/usage`
+      `${baseUrl}/api/organizations/${encodeURIComponent(organizationId)}/usage?${CLAUDE_RESET_GRANTS_QUERY}`,
+      'web-usage'
     );
     try {
-      const accountBody = await fetchWebJson(`${baseUrl}/api/account`);
+      const accountBody = await fetchWebJson(`${baseUrl}/api/account`, 'web-account');
       context = cacheClaudeIdentity(fingerprint, {
         organizationId,
+        selectedOrganizationId: selectedId,
         identity: claudeWebAccountIdentity(accountBody, organization)
       }, deps);
     } catch (error) {
-      if (!stale) {
+      if (!stale || stale.organizationId !== organizationId) {
         throw claudeIdentityUnavailable('Claude Web usage is available, but stable account identity could not be resolved', error);
       }
       context = {
         organizationId,
+        selectedOrganizationId: selectedId,
         identity: stale.identity,
         resolvedAt: stale.resolvedAt
       };
     }
   } else {
     usage = await fetchWebJson(
-      `${baseUrl}/api/organizations/${encodeURIComponent(context.organizationId)}/usage`
+      `${baseUrl}/api/organizations/${encodeURIComponent(context.organizationId)}/usage?${CLAUDE_RESET_GRANTS_QUERY}`,
+      'web-usage'
     );
   }
   const renewedCookie = session.cookie();
@@ -1107,7 +1221,8 @@ async function fetchClaudeWebLimits(cookie, deps = {}, options = {}) {
   if (wantsPrepaid && !cachedPrepaid) {
     try {
       const prepaid = await fetchWebJson(
-        `${baseUrl}/api/organizations/${encodeURIComponent(context.organizationId)}/prepaid/credits`
+        `${baseUrl}/api/organizations/${encodeURIComponent(context.organizationId)}/prepaid/credits`,
+        'web-prepaid'
       );
       balance = cacheClaudePrepaid(prepaidKey, claudePrepaidBalance(prepaid), deps);
     } catch (error) {
@@ -1132,6 +1247,9 @@ async function fetchClaudeWebLimits(cookie, deps = {}, options = {}) {
   const provider = mapClaudeUsageToProvider(usage, {
     ...context.identity,
     updatedAt: nowIso(nowMs),
+    // Pass the clock itself, not nowMs: the request is awaited between them,
+    // and a grant that lapses mid-flight must not still count as available.
+    now: deps.now,
     source: 'web'
   });
   if (!balance) return provider;
@@ -1211,28 +1329,164 @@ async function resolveClaudeOauthIdentity(credentials, deps = {}) {
   }
 }
 
-async function delegatedClaudeRefresh(currentCredentials, deps = {}) {
+async function delegatedClaudeRefresh(currentCredentials, deps = {}, options = {}) {
   // Spawn `claude /status` in a PTY and let Claude Code itself refresh the token.
   // Matches CodexBar's strategy — Claude Code is a native Anthropic application,
   // so OAuth credential use stays within sanctioned channels. Best-effort: if the
   // probe fails we still re-read in case Claude Code touched the credentials.
-  await touchClaudeAuthPath(deps).catch(() => null);
+  if (options.claudeCliFallbackEnabled !== false) await touchClaudeAuthPath(deps).catch(() => null);
   const fresh = await readClaudeCredentials(deps);
   if (!fresh.accessToken || fresh.accessToken === currentCredentials.accessToken) {
+    if (options.claudeCliFallbackEnabled === false) {
+      throw errorWithStatus('unavailable', 'Claude CLI credential refresh is disabled');
+    }
     throw errorWithStatus('unauthorized', 'Claude Code did not refresh the OAuth token');
   }
   return fresh;
 }
 
-async function refreshClaudeCredentials(currentCredentials, deps = {}) {
+async function refreshClaudeCredentials(currentCredentials, deps = {}, options = {}) {
   const platform = deps.platform || process.platform;
-  if (platform === 'darwin') return delegatedClaudeRefresh(currentCredentials, deps);
+  if (platform === 'darwin') {
+    return delegatedClaudeRefresh(currentCredentials, deps, options).catch(limitStage('oauth-refresh'));
+  }
   if (!currentCredentials.refreshToken) {
     throw errorWithStatus('unauthorized', 'No refresh token available');
   }
-  const refreshed = await refreshClaudeAccessToken(currentCredentials.refreshToken, deps);
+  const refreshed = await refreshClaudeAccessToken(currentCredentials.refreshToken, deps)
+    .catch(limitStage('oauth-refresh'));
   await persistClaudeRefresh(currentCredentials, refreshed, deps);
   return { ...currentCredentials, ...refreshed };
+}
+
+// The single-credential probe remains the save-time validator. Runtime fans out
+// the saved Web sessions alongside the automatic OAuth/CLI lane.
+async function fetchClaudeAccountsLimits(options = {}, deps = {}) {
+  options = { ...options, claudeManagedAccounts: mergedOwnerAccounts(options, 'claude', options.claudeManagedAccounts || []) };
+  if (deps.probe === true) return fetchClaudeLimits(options, deps);
+  const accounts = normalizeClaudeManagedAccounts(options.claudeManagedAccounts).filter((account) => account.enabled);
+  const legacyCookie = claudeWebCookie(deps.env || process.env, options);
+  const web = [...accounts, ...(legacyCookie ? [{
+    id: 'legacy', cookie: legacyCookie, organizationId: options.claudeWebOrganizationId || ''
+  }] : [])];
+  const scope = options.limitRefreshScope;
+  const scopeId = String(scope?.accountId || scope?.managedAccountId || '');
+  const scopeField = ['accountKey', 'accountEmail', 'accountName'].find((key) => scope?.[key]);
+  const matchesScope = (row) => !scopeField
+    || String(row?.[scopeField] || '').toLowerCase() === String(scope[scopeField]).toLowerCase();
+  if (!scopeField && !scopeId && !web.length && !options.previousLimits?.providers?.some((row) => row.provider === 'claude')) {
+    // This lane is the OAuth/CLI one, so a cold-start failure belongs to it.
+    return fetchClaudeLimits({ ...options, claudeWebCookie: '' }, deps).catch((error) => {
+      deps.noteLimitFailure?.(error, { source: 'oauth' });
+      throw error;
+    });
+  }
+  const rows = [];
+  const retainedCreditKeys = new Set();
+  let unidentifiedWebFailure = false;
+  const renewedCookies = new Map();
+  for (const account of web) {
+    if (scopeId && account.id !== scopeId) continue;
+    if (scopeField && account[scopeField] && !matchesScope(account)) continue;
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    let row;
+    try {
+      const credential = account.id === 'legacy' ? account.cookie : (deps.resolveClaudeWebCredential ? await deps.resolveClaudeWebCredential(account) : options.claudeAccountSlots?.find(slot => slot.id === account.id)?.owner?.credential);
+      if (!credential) throw errorWithStatus('notConfigured', 'Claude Web login is not configured');
+      const cookie = renewedCookies.get(credential) || credential;
+      account.cookie = cookie;
+      row = await runWithProbeDeadline(({ signal }) => fetchClaudeLimits({
+          ...options, claudeWebCookie: cookie, claudeWebOrganizationId: account.organizationId
+        }, {
+          ...deps, signal,
+          onClaudeWebCookieRenewed: async (renewal) => {
+            if (signal.aborted) return false;
+            for (const [old, current] of renewedCookies) {
+              if (current === renewal.previousCookie) renewedCookies.set(old, renewal.cookie);
+            }
+            renewedCookies.set(renewal.previousCookie, renewal.cookie);
+            return deps.onClaudeWebCookieRenewed?.({ ...renewal, ...(account.id !== 'legacy' ? { accountId: account.id } : {}) });
+          }
+        }), { signal: deps.signal, deadlineMs: deps.claudeAccountTimeoutMs || 45000 });
+    } catch (error) {
+      if (deps.signal?.aborted) throw abortError(deps.signal);
+      deps.noteLimitFailure?.(error, { source: 'web' });
+      const cached = claudeCachedIdentity(claudeWebIdentityFingerprint(renewedCookies.get(account.cookie) || account.cookie), deps, { allowStale: true });
+      const identity = cached?.selectedOrganizationId === account.organizationId ? cached.identity : null;
+      row = normalizeLimitProvider({
+        provider: 'claude', ...claudeWebAccountMetadata(account), source: 'web',
+        ...identity,
+        status: error?.status || 'unavailable', updatedAt: nowIso((deps.now || Date.now)()), windows: []
+      });
+      if (!row.accountKey) unidentifiedWebFailure = true;
+      // Only a transient loss of a still-configured Web source may retain its
+      // last credits, bounded by the existing prepaid cache's read deadline.
+      if (['timeout', 'unavailable', 'rateLimited', 'sourceRateLimited', 'error'].includes(row.status)
+        && claudePrepaidBalanceEnabled(deps.env || process.env, options)) {
+        const context = { identity: { accountKey: row.accountKey }, organizationId: cached?.organizationId || account.organizationId };
+        if (claudeCachedPrepaid(claudePrepaidKey(context), deps, options, true)?.balance) retainedCreditKeys.add(row.accountKey);
+      }
+    }
+    rows.push(row);
+    if (!deps.signal?.aborted) {
+      try {
+        await deps.onClaudeWebAccountResolved?.({ id: account.id, organizationId: account.organizationId,
+          cookie: renewedCookies.get(account.cookie) || account.cookie, provider: row,
+          scopedById: Boolean(scopeId && !scopeField) });
+      } catch (_) {
+        deps.logger?.('[limits] Claude account observation could not be recorded');
+      }
+    }
+  }
+  let local;
+  try {
+    if (!scopeId && (scope?.reconcileSources || !scopeField || !rows.some((row) => row.status === 'ok' && matchesScope(row)))) {
+      local = await runWithProbeDeadline(({ signal }) => fetchClaudeLimits({ ...options, claudeWebCookie: '' }, { ...deps, signal }), {
+        signal: deps.signal, deadlineMs: deps.claudeLocalAccountTimeoutMs || 120000
+      });
+      rows.push(local);
+    }
+  } catch (error) {
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    deps.noteLimitFailure?.(error, { source: 'oauth' });
+    local = { provider: 'claude', status: error?.status || 'unavailable', windows: [] };
+    rows.push(local);
+  }
+  const localIdentityMissing = local?.status === 'notConfigured';
+  const represented = new Set(rows.map((row) => row.accountKey).filter(Boolean));
+  for (const previous of options.previousLimits?.providers || []) {
+    if (scopeField || scopeId) break;
+    if (previous.provider !== 'claude' || !previous.accountKey || represented.has(previous.accountKey)) continue;
+    const retired = previous.source === 'web' ? !unidentifiedWebFailure
+      : local?.status === 'ok' || localIdentityMissing;
+    if (retired) rows.push({ provider: 'claude', accountKey: previous.accountKey, removed: true });
+  }
+  // Anonymous failures cannot stand in for every saved account in the runtime.
+  // Missing known rows already get last-good retention there.
+  let result = rows.some((row) => row.accountKey && !row.removed)
+    ? rows.filter((row) => row.accountKey)
+    : [...rows.filter((row) => row.removed), rows.find((row) => !row.removed)];
+  if (scopeField) {
+    result = result.filter(matchesScope);
+    if (!result.length) result.push({ provider: 'claude', [scopeField]: scope[scopeField],
+      ...(!unidentifiedWebFailure && (local?.status === 'ok' || localIdentityMissing)
+        ? { removed: true } : { status: 'unavailable', windows: [] }) });
+  }
+  // Reuse the account aggregator before the runtime's one-row-per-key commit:
+  // Web-only credits survive an OAuth reading of the same subscription, and a
+  // failed credential cannot replace that account's healthy observation.
+  const removals = result.filter((row) => row?.removed);
+  const providers = aggregateLimits([{ limits: { providers: result.filter((row) => row && !row.removed) } }], 0, (deps.now || Date.now)()).providers;
+  return [...providers.map((provider) => {
+    const row = normalizeLimitProvider(provider);
+    const previous = options.previousLimits?.providers?.find((entry) => entry.provider === 'claude' && entry.accountKey === row.accountKey);
+    // Reuse runtime partial-window retention: current OAuth usage replaces
+    // quota, while credits retain their old timestamp and unavailable status.
+    return row.status === 'ok' && !row.balance && retainedCreditKeys.has(row.accountKey)
+      && previous?.balance && previous.windows?.some((window) => window.metric === 'credits')
+      ? { ...row, invalidateCachedWindowLabels: previous.windows.filter((window) => window.metric !== 'credits').map((window) => window.label) }
+      : row;
+  }), ...removals];
 }
 
 async function fetchClaudeLimits(options = {}, deps = {}) {
@@ -1242,7 +1496,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
   if (webCookie) return fetchClaudeWebLimits(webCookie, deps, options);
   let oauthIdentity = null;
   try {
-    let credentials = await readClaudeCredentials(deps);
+    let credentials = await readClaudeCredentials(deps).catch(limitStage('credentials'));
     oauthIdentity = claudeCachedIdentity(
       claudeOauthIdentityFingerprint(credentials),
       deps,
@@ -1255,7 +1509,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
       && credentials.expiresAt - nowMs < CLAUDE_REFRESH_LEEWAY_MS) {
       try {
         const previousCredentials = credentials;
-        credentials = await refreshClaudeCredentials(credentials, deps);
+        credentials = await refreshClaudeCredentials(credentials, deps, options);
         carryClaudeCachedIdentity(previousCredentials, credentials, deps);
       } catch (_) { /* fall through; reactive retry below may still succeed */ }
     }
@@ -1266,7 +1520,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
     } catch (error) {
       if (error?.status !== 'unauthorized') throw error;
       const previousCredentials = credentials;
-      credentials = await refreshClaudeCredentials(credentials, deps);
+      credentials = await refreshClaudeCredentials(credentials, deps, options);
       carryClaudeCachedIdentity(previousCredentials, credentials, deps);
       usage = await callClaudeUsage(credentials.accessToken, deps);
     }
@@ -1276,7 +1530,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
     } catch (error) {
       if (error?.cause?.status !== 'unauthorized') throw error;
       const previousCredentials = credentials;
-      credentials = await refreshClaudeCredentials(credentials, deps);
+      credentials = await refreshClaudeCredentials(credentials, deps, options);
       carryClaudeCachedIdentity(previousCredentials, credentials, deps);
       oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps);
     }
@@ -1284,6 +1538,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
       ...oauthIdentity,
       accountLabel: credentials.accountLabel,
       updatedAt: nowIso(nowMs),
+      now: deps.now,
       source: 'oauth'
     });
     return provider;
@@ -1292,7 +1547,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
     // create a new row keyed by credential storage location or a different
     // fallback source. Let LimitsRuntime retain the previous account row.
     if (error?.code === 'CLAUDE_IDENTITY_UNAVAILABLE') throw error;
-    if (!shouldTryClaudeCliFallback(error)) throw error;
+    if (options.claudeCliFallbackEnabled === false || !shouldTryClaudeCliFallback(error)) throw error;
     try {
       if (!await isClaudeCliAuthenticated(deps)) throw error;
       const text = await runClaudeUsageCli(deps);
@@ -1307,10 +1562,21 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
         accountEmail: oauthIdentity.accountEmail,
         accountName: oauthIdentity.accountName
       };
-    } catch (_) {
+    } catch (fallbackError) {
+      // The OAuth error stays the published one; the CLI's own failure is
+      // otherwise invisible, and it is the half a Windows report needs.
+      if (fallbackError !== error) deps.noteLimitFailure?.(claudeCliFailure(fallbackError), { source: 'cli', stage: 'cli-usage' });
       throw error;
     }
   }
+}
+
+// execFile reports its own timeout as a killed child with no code, so the
+// diagnostic would only see a bare `error`. Name the fact here; the published
+// status is unaffected.
+function claudeCliFailure(error) {
+  if (error && typeof error === 'object' && error.killed === true && !error.code) error.code = 'REQUEST_TIMEOUT';
+  return error;
 }
 
 function stripAnsiCodes(text) {
@@ -1476,8 +1742,10 @@ function parseClaudeCliUsageText(text, now = new Date()) {
   }
   const accountEmail = (clean.match(/(?:Account|Email):\s*([^\s@]+@[^\s@]+)/i) || [])[1] || '';
   const accountOrganization = ((clean.match(/(?:Org|Organization):\s*(.+)/i) || [])[1] || '').trim();
-  const accountLabel = planLabelFromParts((clean.match(/(?:Plan|Subscription):\s*([A-Za-z][A-Za-z0-9 _-]{0,30})/i) || [])[1] || '');
-  if (sessionPercentLeft === null) throw errorWithStatus('unavailable', 'Claude CLI usage missing current session');
+  const accountLabel = claudePlanLabelFromParts((clean.match(/(?:Plan|Subscription):\s*([A-Za-z][A-Za-z0-9 _-]{0,30})/i) || [])[1] || '');
+  if (sessionPercentLeft === null && weeklyPercentLeft === null) {
+    throw errorWithStatus('unavailable', 'Claude CLI usage missing quota');
+  }
   return {
     sessionPercentLeft,
     weeklyPercentLeft,
@@ -1590,32 +1858,55 @@ function withClaudePathHints(env = process.env, platform = process.platform) {
   return {
     ...env,
     [pathKey]: uniqueStrings([...hints, ...currentPath.split(delimiter)]).join(delimiter),
-    DISABLE_AUTOUPDATER: '1'
+    DISABLE_AUTOUPDATER: '1',
+    CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1'
   };
 }
 
 function claudePtyPythonScript() {
   return `
-import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+import errno, fcntl, json, os, pty, re, select, signal, stat, struct, subprocess, sys, termios, time
 cmd = os.environ.get("TOKEN_MONITOR_CLAUDE_COMMAND_PATH", "claude")
 cwd = os.environ.get("TOKEN_MONITOR_CLAUDE_PROBE_DIR") or os.getcwd()
 timeout = float(os.environ.get("TOKEN_MONITOR_CLAUDE_CLI_TIMEOUT", "35"))
 slash_command = os.environ.get("TOKEN_MONITOR_CLAUDE_SLASH_COMMAND", "/usage")
 exit_marker = os.environ.get("TOKEN_MONITOR_CLAUDE_EXIT_MARKER_REGEX", "currentsession.*?[0-9]{1,3}(?:\\\\.[0-9]+)?%")
 exit_pattern = re.compile(exit_marker) if exit_marker else None
-os.makedirs(os.path.join(cwd, ".claude"), exist_ok=True)
-settings_path = os.path.join(cwd, ".claude", "settings.local.json")
-if not os.path.exists(settings_path):
-    open(settings_path, "w").write('{"disableDeepLinkRegistration":"disable"}\\n')
+# Check and pin the prepared cwd before allowing any workspace trust response.
+try:
+    directory = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(directory)
+    if (info.st_uid != os.getuid() or (stat.S_IMODE(info.st_mode) & 0o777) != 0o700
+            or str(info.st_dev) != os.environ["TOKEN_MONITOR_CLAUDE_PROBE_DEV"]
+            or str(info.st_ino) != os.environ["TOKEN_MONITOR_CLAUDE_PROBE_INO"]):
+        raise RuntimeError("Claude probe directory changed before launch")
+    os.fchdir(directory)
+    os.close(directory)
+except (OSError, RuntimeError):
+    sys.stderr.write("TOKEN_MONITOR_UNSAFE_PROBE: Claude probe directory changed before launch")
+    sys.exit(78)
+# Version and printed usage share the same isolated interpreter and cwd pin.
+# exec preserves the CLI exit status and pipes, without opening a terminal.
+if os.environ.get("TOKEN_MONITOR_CLAUDE_NONINTERACTIVE") == "1":
+    # execFile has no detached option: isolate ordinary wrapper descendants here.
+    os.setsid()
+    os.execvp(cmd, [cmd] + json.loads(os.environ["TOKEN_MONITOR_CLAUDE_PROBE_ARGS"]))
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
-proc = subprocess.Popen([cmd, "--allowed-tools", ""], stdin=slave, stdout=slave, stderr=slave, cwd=cwd, close_fds=True, start_new_session=True)
+proc = subprocess.Popen([cmd] + json.loads(os.environ["TOKEN_MONITOR_CLAUDE_PROBE_ARGS"]), stdin=slave, stdout=slave, stderr=slave, cwd=".", close_fds=True, start_new_session=True)
 os.close(slave)
 fcntl.fcntl(master, fcntl.F_SETFL, os.O_NONBLOCK)
 ansi = re.compile(rb"\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b[()][A-Za-z0-9]|\\x1b[78=>][^\\x1b]*")
 def compact(data):
     text = ansi.sub(b"", data).decode("utf-8", "ignore").lower()
     return re.sub(r"[^a-z0-9%]+", "", text)
+def menu_text(data):
+    # Ink can position words by column rather than outputting literal spaces.
+    return ansi.sub(b"", re.sub(rb"\\x1b\\[[0-9]+[GC]", b" ", data)).decode("utf-8", "ignore")
+def input_prompt(data):
+    text = menu_text(data)
+    return (re.search(r"Claude\\s+Code\\s+v[0-9]", text)
+            and re.search(r"(?:^|[\\r\\n])\\s*[❯›>][ \\t\\u00a0]*(?:[\\r\\n]|$)", text))
 def write_master(data):
     try:
         os.write(master, data)
@@ -1629,10 +1920,16 @@ sent_cmd = False
 matched_at = None
 handled_prompts = set()
 prompt_tokens = [
-    "quicksafetycheck", "yesitrustthisfolder", "pressentertocontinue",
-    "readytocodehere", "showplanusage", "showplan"
+    "pressentertocontinue", "showplanusage", "showplan"
 ]
+# Trust is a menu, not a press-Enter prompt. Wait for its complete rendering,
+# observe the affirmative selection, then wait for the normal input prompt.
+trust_state = "unseen"
+trust_ready_at = None
+trust_selection_end = 0
+trust_confirm_end = 0
 slash_bytes = (slash_command + "\\r").encode("utf-8")
+pty_closed = False
 try:
     while time.time() - start < timeout:
         io_closed = False
@@ -1640,18 +1937,53 @@ try:
         if readable:
             try:
                 chunk = os.read(master, 8192)
-                if chunk:
-                    buf += chunk
-                    if b"\\x1b[6n" in buf[-32:] and not write_master(b"\\x1b[1;1R"):
-                        io_closed = True
+                if not chunk:
+                    pty_closed = True
+                    break
+                buf += chunk
+                if b"\\x1b[6n" in buf[-32:] and not write_master(b"\\x1b[1;1R"):
+                    io_closed = True
             except BlockingIOError:
                 pass
-            except OSError:
+            except OSError as error:
+                pty_closed = error.errno == errno.EIO
                 break
         if io_closed:
             break
         scan = compact(buf[-20000:])
         now = time.time()
+        if trust_state == "unseen" and any(token in scan for token in ("quicksafetycheck", "readytocodehere", "yesitrustthisfolder")):
+            trust_state = "menu"
+        if trust_state in ("menu", "selection", "confirmed"):
+            text = menu_text(buf)
+            if trust_state == "confirmed":
+                if input_prompt(buf[trust_confirm_end:]):
+                    trust_state = "done"
+            elif ("yesitrustthisfolder" in scan and ("noexit" in scan or "nocontinuewithoutthesepermissions" in scan)
+                    and ("entertoconfirm" in scan or "entertoselect" in scan)):
+                # Claude 2.1.309 refuses confirmation for 150 ms after mount.
+                # Allow the complete menu to settle without blocking PTY reads.
+                if trust_ready_at is None:
+                    trust_ready_at = now
+                if now - trust_ready_at < 0.25:
+                    continue
+                choices = list(re.finditer(r"[❯›>] *(?:[0-9]+\\. *)?(Yes, I trust this folder|No, exit|No, continue without these permissions)", text))
+                if choices:
+                    choice = choices[-1]
+                    if choice.group(1) == "Yes, I trust this folder" and (trust_state == "menu" or choice.end() > trust_selection_end):
+                        if not write_master(b"\\r"):
+                            break
+                        trust_state = "confirmed"
+                        trust_confirm_end = len(buf)
+                    elif trust_state == "menu":
+                        # Use the displayed order, never assume Yes is the default.
+                        direction = b"\\x1b[B" if text.rfind("Yes, I trust this folder") > choice.start() else b"\\x1b[A"
+                        if not write_master(direction):
+                            break
+                        trust_state = "selection"
+                        trust_selection_end = choice.end()
+            if trust_state != "done":
+                continue
         prompt_token = next(
             (
                 token for token in sorted(prompt_tokens, key=len, reverse=True)
@@ -1670,10 +2002,11 @@ try:
                 last_enter = now
         if io_closed:
             break
-        if not sent_cmd and now - start > 5:
+        if not sent_cmd and now - start > 5 and input_prompt(buf):
             if not write_master(slash_bytes):
                 break
             sent_cmd = True
+            last_enter = now
         if sent_cmd and now - last_enter > 0.8:
             if not write_master(b"\\r"):
                 break
@@ -1684,15 +2017,38 @@ try:
             break
     sys.stdout.buffer.write(buf)
 finally:
+    # Only propagate a failure that happened before our intentional shutdown.
+    # Claude handles SIGTERM by exiting 143 even after a successful /usage.
+    early_exit_code = proc.poll()
+    # PTY EOF or EIO may precede a waitable child exit. Collect
+    # that exit before sending SIGTERM; marker/timeout shutdown keeps using poll.
+    if pty_closed and early_exit_code is None:
+        try:
+            early_exit_code = proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
     write_master(b"/exit\\r")
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except Exception:
         pass
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+# A signal observed before our cleanup is a failure, not an intentional stop.
+if early_exit_code is not None and early_exit_code < 0:
+    early_exit_code = 128 - early_exit_code
+if trust_state in ("menu", "selection", "confirmed") and not early_exit_code:
+    raise RuntimeError("Claude workspace trust did not complete")
+if not sent_cmd and early_exit_code is None:
+    raise RuntimeError("Claude input prompt did not become ready")
+sys.exit(early_exit_code if early_exit_code is not None else 0)
 `.trim();
 }
 
-async function runClaudePtyProbe(slashCommand, exitMarkerRegex, deps = {}) {
+async function runClaudePosixProbe(slashCommand, exitMarkerRegex, deps = {}, directArgs = null) {
   if ((deps.platform || process.platform) === 'win32') {
     throw errorWithStatus('unavailable', 'Claude CLI PTY probe is not available on Windows yet');
   }
@@ -1700,27 +2056,39 @@ async function runClaudePtyProbe(slashCommand, exitMarkerRegex, deps = {}) {
   const platform = deps.platform || process.platform;
   const command = existingClaudeCommandCandidates(claudeCommandCandidates(env, platform), deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
-  const probeDir = deps.claudeProbeDir || path.join(os.tmpdir(), 'token-monitor-claude-probe');
-  fs.mkdirSync(probeDir, { recursive: true });
+  const { dir: probeDir, identity } = await prepareClaudeProbeDir(deps);
   const runEnv = {
     ...env,
     DISABLE_AUTOUPDATER: '1',
+    // Interactive /usage and /status probes must not become saved conversations.
+    CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
     TERM: env.TERM && env.TERM !== 'dumb' ? env.TERM : 'xterm-256color',
     COLORTERM: env.COLORTERM || 'truecolor',
+    ...(!directArgs ? { FORCE_COLOR: '1' } : {}),
     TOKEN_MONITOR_CLAUDE_COMMAND_PATH: command,
     TOKEN_MONITOR_CLAUDE_PROBE_DIR: probeDir,
+    TOKEN_MONITOR_CLAUDE_PROBE_DEV: identity.dev,
+    TOKEN_MONITOR_CLAUDE_PROBE_INO: identity.ino,
+    TOKEN_MONITOR_CLAUDE_PROBE_ARGS: JSON.stringify(directArgs || CLAUDE_PROBE_ARGS),
+    TOKEN_MONITOR_CLAUDE_NONINTERACTIVE: directArgs ? '1' : '0',
     TOKEN_MONITOR_CLAUDE_CLI_TIMEOUT: String(deps.claudeCliTimeoutSeconds || 35),
     TOKEN_MONITOR_CLAUDE_SLASH_COMMAND: slashCommand,
     TOKEN_MONITOR_CLAUDE_EXIT_MARKER_REGEX: exitMarkerRegex || ''
   };
+  // Unstyled Ink redraws only the marker; styled output also redraws the
+  // selected label required by the trust handshake. This PTY is not user UI.
+  if (!directArgs) delete runEnv.NO_COLOR;
   const pythonCandidates = deps.pythonCommand ? [deps.pythonCommand] : ['python3', 'python'];
   let lastError = null;
   for (const python of pythonCandidates) {
     try {
-      return await runProcessText(python, ['-c', claudePtyPythonScript()], {
+      // Imports must not read cwd/PYTHONPATH before the directory identity check.
+      const run = directArgs ? runClaudeCapturedCommand : runProcessText;
+      return await run(python, ['-I', '-c', claudePtyPythonScript()], {
         ...deps,
         env: runEnv,
         cwd: probeDir,
+        closeStdin: Boolean(directArgs),
         timeoutMs: Number(deps.claudeCliTimeoutMs || 45000)
       });
     } catch (error) {
@@ -1735,7 +2103,12 @@ function claudeDirectInvocation(command, args, platform, env) {
   if (platform !== 'win32' || /\.exe$/i.test(command)) return { command, args };
   const commandShell = envValue(env, 'ComSpec') || 'cmd.exe';
   const quotedCommand = `"${String(command).replace(/"/g, '""')}"`;
-  const commandLine = `"${[quotedCommand, ...args].join(' ')}"`;
+  // cmd shims forward to a native executable via %*: retain empty arguments and
+  // escape embedded JSON quotes for its Windows argv parser. Probe args are
+  // fixed literals, never user-provided shell fragments.
+  const quotedArgs = args.map((arg) => arg && !/[\s"]/u.test(arg)
+    ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`);
+  const commandLine = `"${[quotedCommand, ...quotedArgs].join(' ')}"`;
   return {
     command: commandShell,
     args: ['/d', '/s', '/c', commandLine],
@@ -1743,19 +2116,118 @@ function claudeDirectInvocation(command, args, platform, env) {
   };
 }
 
-function runClaudeDirectCommand(args, deps = {}, timeoutMs = 12000) {
+function runClaudeDirectCommand(args, deps = {}, timeoutMs = 12000, captured = false) {
   const platform = deps.platform || process.platform;
   const env = deps.env || process.env;
   const command = existingClaudeCommandCandidates(claudeCommandCandidates(env, platform), deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
   const invocation = claudeDirectInvocation(command, args, platform, env);
-  return runProcessText(invocation.command, invocation.args, {
+  const run = captured ? runClaudeCapturedCommand : runProcessText;
+  return run(invocation.command, invocation.args, {
     ...deps,
     env: withClaudePathHints(env, platform),
     closeStdin: true,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     timeoutMs
   });
+}
+
+// execFile bounds capture and waits for close after its timeout kill. A timed-out
+// print must be gone before fallback; SIGTERM can be ignored by the child.
+function runClaudeCapturedCommand(command, args, options) {
+  if (options.signal?.aborted) return Promise.reject(abortError(options.signal));
+  return new Promise((resolve, reject) => {
+    const execute = options.execFile || execFile;
+    const platform = options.platform || process.platform;
+    let cleanup = Promise.resolve(null);
+    // Node's execFile abort callback can precede exit and uses SIGTERM. Own the
+    // cancellation so the same hard/tree kill runs, and settle only on close.
+    const onAbort = () => child.kill('SIGKILL');
+    const child = execute(command, args, {
+      cwd: options.cwd, env: options.env, encoding: 'utf8', windowsHide: true,
+      windowsVerbatimArguments: options.windowsVerbatimArguments,
+      timeout: options.timeoutMs, killSignal: 'SIGKILL', maxBuffer: 256 * 1024
+    }, async (error, stdout = '', stderr = '') => {
+      options.signal?.removeEventListener('abort', onAbort);
+      // cmd.exe may close while taskkill is still working. Both must finish
+      // before allowing fallback, including when cleanup eventually fails.
+      const cleanupError = await cleanup;
+      if (cleanupError) { reject(cleanupError); return; }
+      if (options.signal?.aborted) { reject(abortError(options.signal)); return; }
+      // Preserve stdout too: some CLI builds report rejected flags there.
+      const failure = errorWithStatus('unavailable', [stderr, stdout].filter(Boolean).join('\n') || 'Claude printed no output');
+      if (error?.code) failure.code = error.code;
+      if (claudeProbeMustStop(failure, options)) reject(failure);
+      else if (error) reject(failure);
+      else if (stdout.trim()) resolve(stdout);
+      else reject(failure);
+    });
+    if (child.pid) {
+      const kill = child.kill.bind(child);
+      if (platform !== 'win32') {
+        child.kill = signal => {
+          // The isolated group includes ordinary shell-wrapper descendants.
+          try { process.kill(-child.pid, signal); }
+          catch (error) {
+            if (error.code !== 'ESRCH') {
+              const failure = errorWithStatus('unavailable', 'Claude probe process group could not be stopped');
+              failure.code = 'CLAUDE_PROBE_CLEANUP_FAILED';
+              cleanup = Promise.resolve(failure);
+            }
+          }
+          return kill(signal);
+        };
+      } else if (options.windowsVerbatimArguments) {
+        // A .cmd shim owns another process: terminating cmd.exe alone leaves it alive.
+        let stopping = false;
+        child.kill = signal => {
+          if (stopping) return true;
+          stopping = true;
+          let complete;
+          cleanup = new Promise(resolve => { complete = resolve; });
+          const root = envValue(options.env, 'SystemRoot') || 'C:\\Windows';
+          const finished = error => {
+            const failure = error && errorWithStatus('unavailable', 'Claude probe process tree could not be stopped');
+            if (failure) failure.code = 'CLAUDE_PROBE_CLEANUP_FAILED';
+            complete(failure || null);
+            kill(signal);
+          };
+          try {
+            execute(path.win32.join(root, 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'],
+              { windowsHide: true, timeout: 2000, killSignal: 'SIGKILL' }, finished);
+          } catch (error) { finished(error); }
+          return true;
+        };
+      }
+    }
+    child.stdin?.end();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (options.signal?.aborted) onAbort();
+  });
+}
+
+function claudeProbeMustStop(error, deps) {
+  return deps.signal?.aborted || error?.name === 'AbortError'
+    || ['CLAUDE_UNSAFE_PROBE_DIR', 'CLAUDE_PROBE_CLEANUP_FAILED', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(error?.code)
+    || /TOKEN_MONITOR_UNSAFE_PROBE|(?:unknown option|unrecognized arguments?|unsupported|invalid option)[^\n]*(?:--allowed-tools|--allowedTools|--setting-sources|--settings|--strict-mcp-config|--tools|--no-session-persistence)/i.test(error?.message || '');
+}
+
+async function runClaudeNoninteractive(args, deps, timeoutMs) {
+  const restricted = [...CLAUDE_PROBE_ARGS, ...args];
+  if ((deps.platform || process.platform) !== 'win32') {
+    return runClaudePosixProbe('', '', { ...deps, claudeCliTimeoutMs: timeoutMs }, restricted);
+  }
+  const { dir } = await prepareClaudeProbeDir(deps);
+  return runClaudeDirectCommand(restricted, { ...deps, cwd: dir }, timeoutMs, true);
+}
+
+function supportsClaudePrintedUsage(text) {
+  // 2.1.178 is a conservative application gate, not the first implementation.
+  // Unknown or prerelease builds retain the established interactive path.
+  const match = String(text).trim().match(/^(\d+)\.(\d+)\.(\d+)(?: \(Claude Code\))?$/);
+  if (!match) return false;
+  const [, major, minor, patch] = match.map(Number);
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 178)));
 }
 
 function runClaudeAuthStatus(deps = {}) {
@@ -1785,14 +2257,34 @@ async function isClaudeCliAuthenticated(deps = {}) {
 
 async function runClaudeUsageCli(deps = {}) {
   if (deps.runClaudeUsageCli) return deps.runClaudeUsageCli();
+  try {
+    const version = deps.runClaudeVersion
+      ? await deps.runClaudeVersion()
+      : await runClaudeNoninteractive(['--version'], deps, 5000);
+    if (supportsClaudePrintedUsage(version)) {
+      const text = await runClaudeNoninteractive(
+        ['--tools', '', '--no-session-persistence', '-p', '--', '/usage'], deps,
+        Number(deps.claudePrintedCliTimeoutMs || 30000)
+      );
+      // Cost/token accounting, subscription notices and exit zero alone are not quota.
+      parseClaudeCliUsageText(text);
+      return text;
+    }
+  } catch (error) {
+    if (claudeProbeMustStop(error, deps)) throw error;
+    // Old/unknown CLI or no usable printed quota: one original-path attempt.
+    // Preparation and cwd pinning run again, never with weaker security flags.
+  }
   if ((deps.platform || process.platform) === 'win32') return runClaudeDirectUsageCli(deps);
-  return runClaudePtyProbe('/usage', 'currentsession.*?[0-9]{1,3}(?:\\.[0-9]+)?%', deps);
+  return runClaudePosixProbe('/usage', '(?:currentsession.*?|currentweek(?:allmodels)?)[0-9]{1,3}(?:\\.[0-9]+)?%', deps);
 }
 
-function runClaudeDirectUsageCli(deps = {}) {
+async function runClaudeDirectUsageCli(deps = {}) {
+  const { dir: probeDir } = await prepareClaudeProbeDir(deps);
   return runClaudeDirectCommand(
-    ['/usage'],
-    deps,
+    // Keep /usage positional even alongside variadic --allowed-tools.
+    [...CLAUDE_PROBE_ARGS, '--', '/usage'],
+    { ...deps, cwd: probeDir },
     Number(deps.claudeDirectCliTimeoutMs || 12000)
   );
 }
@@ -1803,7 +2295,7 @@ async function touchClaudeAuthPath(deps = {}) {
   // and refresh the OAuth token if needed. We don't parse output — the side-effect
   // (mutated credentials file / Keychain entry) is the signal. Permissive exit
   // marker matches common /status output tokens so we exit promptly on success.
-  return runClaudePtyProbe('/status', '(?:loggedin|subscription|account|model|version|email|organization)', {
+  return runClaudePosixProbe('/status', '(?:loggedin|subscription|account|model|version|email|organization)', {
     ...deps,
     claudeCliTimeoutSeconds: deps.claudeStatusTimeoutSeconds || 20,
     claudeCliTimeoutMs: deps.claudeStatusTimeoutMs || 25000
@@ -1811,14 +2303,19 @@ async function touchClaudeAuthPath(deps = {}) {
 }
 
 module.exports = {
+  claudeWebAccountMetadata,
+  normalizeClaudeManagedAccounts,
+  fetchClaudeAccountsLimits,
   claudeCommandCandidates,
   claudeWebCookie,
   delegatedClaudeRefresh,
   fetchClaudeLimits,
+  listClaudeWebOrganizations,
   isClaudeCliAuthenticated,
   mapClaudeCliUsageToProvider,
   mapClaudeUsageToProvider,
   normalizeClaudeWebCookieInput,
+  normalizeClaudeWebOrganizationId,
   parseClaudeCliUsageText,
   rankClaudeCredentialFiles,
   refreshClaudeAccessToken,

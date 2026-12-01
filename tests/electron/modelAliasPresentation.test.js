@@ -2,9 +2,111 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { normalizeModelAliases, createModelAliasResolver, projectModelAliasStats, projectModelAliasHistory } = require('../../src/electron/modelAliasPresentation');
+const {
+  normalizeModelAliases,
+  createModelAliasResolver,
+  projectModelAliasStats,
+  projectModelAliasSessions,
+  projectModelAliasHistory
+} = require('../../src/electron/modelAliasPresentation');
 
 const aliases = { 'anthropic/claude-opus-5': 'claude-opus-5' };
+
+test('projection results follow each alias policy without retaining another plan', () => {
+  const model = 'vendor/GPT.X';
+  const stats = { periods: { today: { models: { [model]: 10 } } } };
+  const sessions = { one: { model, models: { [model]: 10 } } };
+  const history = { daily: [{ date: '2026-10-31', perModel: { [model]: { tokens: 10 } } }] };
+  const before = JSON.stringify([stats, sessions, history]);
+  const project = [
+    (aliases, grouping) => projectModelAliasStats(stats, aliases, { grouping }).periods.today.models,
+    (aliases, grouping) => projectModelAliasSessions(stats, sessions, aliases, { grouping }).one.models,
+    (aliases, grouping) => projectModelAliasHistory(history, aliases, { grouping }).daily[0].perModel
+  ];
+  const policies = [
+    [{ [model]: 'first' }, 'off', 'first'],
+    [{ [model]: 'second' }, 'off', 'second'],
+    [{}, 'off', model],
+    [{}, 'prefix', 'GPT.X'],
+    [{}, 'off', model],
+    [{ [model]: 'first' }, 'off', 'first']
+  ];
+  for (const projection of project) {
+    for (const [aliases, grouping, expected] of policies) {
+      assert.deepEqual(Object.keys(projection(aliases, grouping)), [expected]);
+    }
+  }
+  assert.equal(JSON.stringify([stats, sessions, history]), before);
+});
+
+for (const labels of [['__proto__', 'app'], ['app', '__proto__']]) {
+  for (const aliasedProject of labels) {
+    test(`project aliases retain reserved rollup keys with ${labels.join(', ')} and ${aliasedProject} aliased`, () => {
+      const { projectRollupFromSessions } = require('../../src/shared/usage');
+      const { projectRowsForPeriod } = require('../../src/electron/renderer/projectRows');
+      const sessions = Object.fromEntries(labels.map((label, index) => [`session-${index}`, {
+        client: 'codex', projectLabel: label, totalTokens: 100, costUsd: 1,
+        models: { [label === aliasedProject ? 'anthropic/claude-opus-5' : 'gpt-5']: 100 }
+      }]));
+      const projects = projectRollupFromSessions(sessions);
+      const stats = { periods: { allTime: { totalTokens: 200, costUsd: 2, projects } } };
+      const before = JSON.stringify(stats);
+      const projected = projectModelAliasStats(stats, aliases).periods.allTime;
+
+      assert.equal(Object.hasOwn(projected.projects, '__proto__'), true);
+      assert.deepEqual(Object.keys(projected.projects), labels);
+      assert.deepEqual(projected.projects[aliasedProject].models, { 'claude-opus-5': 100 });
+      const rows = projectRowsForPeriod(projected, { shareBy: 'model' });
+      assert.deepEqual(rows.map(row => row.name).sort(), [...labels].sort());
+      assert.equal(rows.reduce((sum, row) => sum + row.value, 0), 200);
+      assert.equal(rows.reduce((sum, row) => sum + row.cost, 0), 2);
+      assert.equal(JSON.stringify(stats), before, 'alias projection leaves the source rollup intact');
+      assert.strictEqual(projectModelAliasStats(stats, { absent: 'other' }).periods.allTime.projects, projects);
+    });
+  }
+}
+
+test('bot conversation grouping survives model aliases in stats and pulled session lists', () => {
+  const { groupSessionRows, sessionRowsForPeriod } = require('../../src/electron/renderer/sessionRows');
+  const sessions = {
+    'cursor:bot': { client: 'cursor', sessionId: 'bot', totalTokens: 40, costUsd: 2,
+      models: { 'grok-bot-default': 30, 'claude-opus-5-5-medium': 10 } },
+    'cursor:ordinary': { client: 'cursor', sessionId: 'ordinary', totalTokens: 20,
+      models: { 'claude-opus-5-5-medium': 20 } }
+  };
+  const before = structuredClone(sessions);
+  const aliases = { 'grok-bot-default': 'My Model' };
+  const today = { sessions };
+  const projected = projectModelAliasStats({ periods: { today }, devices: [{ periods: { today } }] }, aliases);
+  for (const list of [projected.periods.today.sessions, projected.devices[0].periods.today.sessions,
+    projectModelAliasSessions({}, sessions, aliases)]) {
+    const grouped = groupSessionRows(sessionRowsForPeriod({ sessions: list }));
+    const bot = grouped.find(row => row.sessionGroup === 'cursor-grok-bot');
+    assert.equal(bot.value, 40);
+    assert.equal(bot.groupRows.length, 1);
+    assert.equal(list['cursor:bot'].grokBotSession, true);
+    assert.deepEqual(list['cursor:bot'].models, { 'My Model': 30, 'claude-opus-5-5-medium': 10 });
+    assert.equal(grouped.find(row => row.key === 'session:cursor:ordinary').value, 20);
+  }
+  const misleadingAlias = projectModelAliasSessions({}, sessions, { 'claude-opus-5-5-medium': 'grok-bot-user-label' });
+  const ordinary = sessionRowsForPeriod({ sessions: misleadingAlias }).find(row => row.key === 'session:cursor:ordinary');
+  assert.equal(ordinary.grokBot, undefined, 'a display alias must not invent bot provenance');
+  assert.deepEqual(sessions, before);
+});
+
+test('model aliases keep unpriced attribution attached to the displayed model', () => {
+  const today = {
+    totalTokens: 100, costUsd: 0, unpricedTokens: 100,
+    models: { 'anthropic/claude-opus-5': 40, 'claude-opus-5': 60 },
+    modelUnpricedTokens: { 'anthropic/claude-opus-5': 40, 'claude-opus-5': 60 },
+    clientModelUnpricedTokens: { codex: { 'anthropic/claude-opus-5': 40, 'claude-opus-5': 60 } }
+  };
+  const projected = projectModelAliasStats({ periods: { today } }, aliases).periods.today;
+  assert.deepEqual(projected.modelUnpricedTokens, { 'claude-opus-5': 100 });
+  assert.deepEqual(projected.clientModelUnpricedTokens, { codex: { 'claude-opus-5': 100 } });
+  assert.equal(projected.unpricedTokens, 100);
+  assert.equal(today.modelUnpricedTokens['anthropic/claude-opus-5'], 40, 'presentation does not mutate source attribution');
+});
 const period = {
   totalTokens: 100, costUsd: 7, clients: { claude: 60, opencode: 40 }, clientCosts: { claude: 3, opencode: 4 },
   models: { 'anthropic/claude-opus-5': 40, 'claude-opus-5': 30, 'gpt-5.5-pro': 30 },
@@ -18,6 +120,27 @@ const period = {
   sessions: { s1: { client: 'claude', sessionId: 's1', totalTokens: 40, costUsd: 2, models: { 'anthropic/claude-opus-5': 40 }, modelCosts: { 'anthropic/claude-opus-5': 2 } } },
   projects: { p1: { projectId: 'p1', models: { 'anthropic/claude-opus-5': 40, 'claude-opus-5': 30 } } }
 };
+
+test('model throughput aliases sum matched raw counters for each device and preserve no-op identity', () => {
+  const modelThroughput = { 'anthropic/claude-opus-5': { timedTokens: 100, timedOutputTokens: 40, timedDurationMs: 1000 },
+    'claude-opus-5': { timedTokens: 200, timedOutputTokens: 20, timedDurationMs: 2000 } };
+  const today = { modelThroughput };
+  const stats = { periods: { today }, devices: [{ deviceId: 'a', periods: { today } }] };
+  const before = structuredClone(stats);
+  for (const [settings, options] of [[aliases, {}], [{}, { grouping: 'duplicates' }]]) {
+    const projected = projectModelAliasStats(stats, settings, options);
+    for (const value of [projected.periods.today, projected.devices[0].periods.today]) {
+      assert.deepEqual(value.modelThroughput, { 'claude-opus-5': { timedTokens: 300, timedOutputTokens: 60, timedDurationMs: 3000 } });
+      const { tokenRatePerSecond } = require('../../src/electron/renderer/tokenRatePresentation');
+      assert.equal(tokenRatePerSecond(value.modelThroughput['claude-opus-5']), 20, 'sum counters before dividing');
+    }
+  }
+  assert.deepEqual(stats, before);
+  assert.strictEqual(projectModelAliasStats(stats, {}).periods.today, today);
+  const noMatch = projectModelAliasStats(stats, { absent: 'other' });
+  assert.strictEqual(noMatch.periods.today.modelThroughput, modelThroughput);
+  assert.strictEqual(noMatch.devices, stats.devices);
+});
 
 test('empty or malformed alias settings are a no-op until automatic grouping is on', () => {
   const stats = { periods: { today: period } };
@@ -43,7 +166,7 @@ test('explicit aliases match case and separators once, without stripping version
 });
 
 test('projection conserves priced totals and components in every period, client, session and device', () => {
-  const stats = { periods: { today: period, month: period, allTime: period }, devices: [{ deviceId: 'one', periods: { today: period } }], allTimeSessionsView: period.sessions, nativeSessions: { today: period.sessions }, nativeProjects: { today: period.projects }, limits: { providers: [{ provider: 'anthropic', model: 'anthropic/claude-opus-5' }] } };
+  const stats = { periods: { today: period, month: period, allTime: period }, devices: [{ deviceId: 'one', periods: { today: period } }], nativeSessions: { today: period.sessions }, nativeProjects: { today: period.projects }, limits: { providers: [{ provider: 'anthropic', model: 'anthropic/claude-opus-5' }] } };
   const before = structuredClone(stats);
   const projected = projectModelAliasStats(stats, aliases);
   for (const row of [...Object.values(projected.periods), projected.devices[0].periods.today]) {
@@ -56,13 +179,25 @@ test('projection conserves priced totals and components in every period, client,
     assert.deepEqual(row.projects.p1.models, { 'claude-opus-5': 70 });
     assert.deepEqual([row.totalTokens, row.costUsd, row.clients, row.clientCosts], [100, 7, period.clients, period.clientCosts]);
   }
-  assert.deepEqual(projected.allTimeSessionsView.s1.models, { 'claude-opus-5': 40 });
   assert.deepEqual(projected.nativeSessions.today.s1.models, { 'claude-opus-5': 40 });
   assert.deepEqual(projected.nativeProjects.today.p1.models, { 'claude-opus-5': 70 });
   assert.deepEqual(projected.limits, stats.limits);
   assert.deepEqual(stats, before);
   assert.deepEqual(projectModelAliasStats(stats, {}, { grouping: 'duplicates' }).periods.today.models, { 'claude-opus-5': 70, 'gpt-5.5-pro': 30 });
   assert.deepEqual(projectModelAliasStats(stats, { 'anthropic/claude-opus-5': 'separate' }).periods.today.models, { separate: 40, 'claude-opus-5': 30, 'gpt-5.5-pro': 30 });
+});
+
+test('a pulled session list is grouped by the same plan as the stats it belongs to', () => {
+  const sessions = structuredClone(period.sessions);
+  const before = structuredClone(sessions);
+  assert.deepEqual(projectModelAliasSessions({}, sessions, aliases).s1.models, { 'claude-opus-5': 40 });
+  assert.deepEqual(sessions, before);
+  assert.strictEqual(projectModelAliasSessions({}, sessions, undefined), sessions);
+  // Only the stats hold the second spelling, so grouping the list alone would
+  // leave its provider-qualified name standing.
+  const stats = { periods: { allTime: { models: { 'claude-opus-5': 30 } } } };
+  assert.deepEqual(projectModelAliasSessions(stats, sessions, {}, { grouping: 'duplicates' }).s1.models, { 'claude-opus-5': 40 });
+  assert.strictEqual(projectModelAliasSessions({}, sessions, {}, { grouping: 'duplicates' }), sessions);
 });
 
 test('historical daily/monthly/device buckets and favorite model are regrouped without repricing', () => {
@@ -178,18 +313,39 @@ test('an alias that matches nothing in the payload copies no part of the stats t
   const stats = {
     periods: { today: unaliased, allTime: unaliased },
     devices: [{ deviceId: 'one', periods: { today: unaliased }, history }],
-    allTimeSessionsView: { s1: { models: { 'gpt-5.5-pro': 10 } } },
     nativeSessions: { today: { s1: { models: { 'gpt-5.5-pro': 10 } } } },
     historyRevision: 'raw'
   };
   const projected = projectModelAliasStats(stats, { 'anthropic/claude-opus-5': 'claude-opus-5' });
   assert.strictEqual(projected.periods, stats.periods);
   assert.strictEqual(projected.devices, stats.devices);
-  assert.strictEqual(projected.allTimeSessionsView, stats.allTimeSessionsView);
   assert.strictEqual(projected.nativeSessions, stats.nativeSessions);
   // The root is the one object the projection must rebuild: it carries the
   // pricing-picker inventory and the decorated revision.
   assert.notStrictEqual(projected, stats);
   assert.deepEqual(projected.modelAliasSourceIds, ['gpt-5.5-pro']);
   assert.ok(projected.historyRevision.startsWith('raw:aliases:'));
+});
+
+
+test('latest session models share aliases and discovery with usage and pre-token models', () => {
+  const { sessionModelLabel, sessionModelTooltipEntries } = require('../../src/electron/renderer/sessionRows');
+  const sessions = { s: { client: 'codex', sessionId: 's', totalTokens: 100,
+    latestModel: 'raw', models: { raw: 90, other: 10 } } };
+  const before = structuredClone(sessions);
+  const stats = { periods: { today: { sessions } }, nativeSessions: { today: sessions } };
+  const projected = projectModelAliasStats(stats, { raw: 'canonical' });
+  for (const list of [projected.periods.today.sessions, projected.nativeSessions.today,
+    projectModelAliasSessions({}, sessions, { raw: 'canonical' })]) {
+    assert.equal(sessionModelLabel(list.s), 'canonical +1');
+    assert.deepEqual(sessionModelTooltipEntries(list.s).slice(0, 2), [
+      { full: 'Last used: canonical' }, ['canonical', '90', '90%']
+    ]);
+  }
+  const native = { s: { latestModel: 'anthropic/claude-opus-5', models: {} } };
+  for (const list of [projectModelAliasStats({ nativeSessions: { today: native } }, {}, { grouping: 'prefix' }).nativeSessions.today,
+    projectModelAliasSessions({}, native, {}, { grouping: 'prefix' })]) {
+    assert.equal(list.s.latestModel, 'claude-opus-5', 'model discovery includes pre-token latest models');
+  }
+  assert.deepEqual(sessions, before);
 });

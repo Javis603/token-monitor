@@ -50,6 +50,27 @@ test('enabling reduced motion settles active row counters immediately', () => {
   assert.match(app, /el\.dataset\.motionTarget = String\(to\)/);
 });
 
+test('settling motion leaves a headline at rest, including an unknown total', () => {
+  const vm = require('node:vm');
+  const app = read('app.js');
+  const start = app.indexOf('function settleMotionAnimations() {');
+  const settle = (moving) => {
+    const totalTokens = { textContent: '—' };
+    const context = {
+      state: { currentTotal: 0 }, els: { totalTokens, limitsPanel: {} },
+      numberAnimHandle: moving ? 7 : 0, settleNumberRoll: null, numberAnimValue: 0,
+      cancelTokenRateBoost() {}, cancelNumberAnimation() { context.numberAnimHandle = 0; },
+      formatNumber: String, updateTotalCompact() {}, settleRowNumberAnimations() {},
+      limitResetAnimator: { settle() {} }, homeLimitMotion: { settle() {} },
+      document: {}, rowBarAnimations: new Map()
+    };
+    vm.runInNewContext(`${app.slice(start, app.indexOf('\n}\n', start) + 2)}\nsettleMotionAnimations();`, context);
+    return totalTokens.textContent;
+  };
+  assert.equal(settle(false), '—', 'a resting "—" is not replaced by the initial zero');
+  assert.equal(settle(true), '0', 'a count in flight settles onto its total');
+});
+
 test('system reduced motion receives the same catch-all CSS as explicit On', () => {
   const css = read('styles.css');
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?:root:not\(\[data-reduce-motion="off"\]\) \*[\s\S]*?animation-duration: 0\.01ms !important[\s\S]*?transition-delay: 0s !important/);
@@ -58,11 +79,11 @@ test('system reduced motion receives the same catch-all CSS as explicit On', () 
 
 test('main window and dashboard load the shared preference before their renderer', () => {
   const index = read('index.html');
-  const dashboard = read('dashboard.html');
+  const dashboard = read('dashboard/dashboard.html');
 
   const indexMotion = index.indexOf('../motionPreference.js');
   const indexApp = index.indexOf('app.js');
-  const dashboardMotion = dashboard.indexOf('../motionPreference.js');
+  const dashboardMotion = dashboard.indexOf('../../motionPreference.js');
   const dashboardApp = dashboard.indexOf('dashboard.js');
   assert.notEqual(indexMotion, -1, 'main window should load the shared motion preference');
   assert.notEqual(indexApp, -1, 'main window should load app.js');
@@ -84,4 +105,15 @@ test('motion preference labels exist in every bundled locale', () => {
   for (const [locale, messages] of Object.entries(MESSAGES)) {
     for (const key of keys) assert.ok(messages[key], `${locale} should define ${key}`);
   }
+});
+
+// The dock animates its own windows from the main process, so its reading of the
+// system setting comes from Electron rather than from the renderer's media query.
+// Windows reports the same setting through that API, so a darwin-only gate left
+// every dock fade running for a Windows user who had asked the OS to reduce motion.
+test('the dock fades read the system reduce-motion setting on every platform it runs on', () => {
+  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
+  const start = main.indexOf('function ensureEdgeDockController()');
+  const dock = main.slice(start, main.indexOf('applyShapeMask: (win, commands', start));
+  assert.match(dock, /edgeDockSupported\(process\.platform\) && systemPreferences\?\.getAnimationSettings\?\.\(\)\.prefersReducedMotion === true/);
 });

@@ -5,8 +5,12 @@ const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { sharedDataDir, writeJsonAtomic } = require('./config');
 const {
-  normalizeTokscaleClientName, num, sumOutputTokens, sumTokens
+  normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
+  normalizeTokscaleModelComponentSummary, num, sumOutputTokens, sumTokens
 } = require('./history');
+const {
+  CLIENT_IDENTITY_GENERATION, CLIENT_IDENTITY_SPLITS, isPreSplitEntry
+} = require('./clientIdentitySplits');
 
 const ARCHIVE_VERSION = 1;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -14,14 +18,14 @@ const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 function observationKey(value) {
   return JSON.stringify([
     normalizeTokscaleClientName(value?.client) || 'unknown',
-    String(value?.modelId || value?.model || value?.model_id || 'unknown')
+    normalizeTokscaleModelNameForClient(value?.modelId || value?.model || value?.model_id || 'unknown', value?.client)
   ]);
 }
 
 function normalizeObservation(value) {
   if (!value || typeof value !== 'object') return null;
   const client = normalizeTokscaleClientName(value.client) || 'unknown';
-  const modelId = String(value.modelId || value.model || value.model_id || 'unknown');
+  const modelId = normalizeTokscaleModelNameForClient(value.modelId || value.model || value.model_id || 'unknown', client);
   const tokens = Math.max(0, Math.round(num(value.tokens)));
   const cost = Math.max(0, num(value.cost));
   const messages = Math.max(0, Math.round(num(value.messages)));
@@ -59,6 +63,7 @@ function normalizeObservation(value) {
     tokens,
     cost,
     messages,
+    ...(typeof value.pricingRevision === 'string' ? { pricingRevision: value.pricingRevision } : {}),
     ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {}),
     ...(tokenComponentsAvailable ? {
       tokenComponentsAvailable: true,
@@ -135,7 +140,25 @@ function normalizeComponentSummary(value, observations) {
     }
     return result;
   };
-  const perClient = normalizeMap(value.perClient, tokenMaps.perClient);
+  const foldComponentMapByClient = (map) => {
+    if (!map || typeof map !== 'object') return map;
+    const folded = {};
+    for (const [rawClient, comp] of Object.entries(map)) {
+      const client = normalizeTokscaleClientName(rawClient) || rawClient;
+      if (!folded[client]) {
+        folded[client] = { ...comp };
+      } else {
+        folded[client] = {
+          cacheReadTokens: num(folded[client].cacheReadTokens) + num(comp?.cacheReadTokens),
+          cacheWriteTokens: num(folded[client].cacheWriteTokens) + num(comp?.cacheWriteTokens),
+          outputTokens: num(folded[client].outputTokens) + num(comp?.outputTokens),
+          unclassifiedTokens: num(folded[client].unclassifiedTokens) + num(comp?.unclassifiedTokens)
+        };
+      }
+    }
+    return folded;
+  };
+  const perClient = normalizeMap(foldComponentMapByClient(value.perClient), tokenMaps.perClient);
   const perModel = normalizeMap(value.perModel, tokenMaps.perModel);
   if (!perClient || !perModel) return null;
   return {
@@ -163,17 +186,28 @@ function normalizeDay(value, fallbackDate = '') {
     observations[key] = addObservation(observations[key], observation);
   }
   if (Object.keys(observations).length === 0 && num(value?.activeTimeMs) <= 0) return null;
-  const componentSummary = normalizeComponentSummary(value?.componentSummary, observations);
+  const componentSummary = normalizeComponentSummary(
+    normalizeTokscaleModelComponentSummary(value?.componentSummary, source), observations
+  );
   return {
     date,
     activeTimeMs: Math.max(0, Math.round(num(value?.activeTimeMs))),
+    // Provenance travels with the day. An archive written before the split has
+    // no marker, which is what makes it recognizable as merged-era; a day this
+    // version writes carries the current generation and is taken at face value.
+    ...(value?.clientIdentityGeneration !== undefined
+      ? { clientIdentityGeneration: num(value.clientIdentityGeneration) }
+      : {}),
     observations,
     ...(componentSummary ? { componentSummary } : {})
   };
 }
 
-function normalizeDailyHistoryArchive(value) {
+function normalizeDailyHistoryArchive(value, includeCalendars = true) {
   const normalized = { version: ARCHIVE_VERSION, days: {} };
+  if (typeof value?.pricingRevision === 'string') normalized.pricingRevision = value.pricingRevision;
+  if (includeCalendars && typeof value?.activeCalendar === 'string') normalized.activeCalendar = value.activeCalendar;
+  if (includeCalendars && value?.selectedCalendars) normalized.selectedCalendars = { ...value.selectedCalendars };
   const source = value?.days && typeof value.days === 'object' ? value.days : {};
   for (const [date, rawDay] of Object.entries(source)) {
     const day = normalizeDay(rawDay, date);
@@ -186,14 +220,73 @@ function normalizeDailyHistoryArchive(value) {
     if (day) liveDays[day.date] = day;
   }
   if (Object.keys(liveDays).length > 0) normalized.liveDays = liveDays;
+  if (includeCalendars && value?.calendars) {
+    normalized.calendars = Object.fromEntries(Object.entries(value.calendars).map(([zone, scope]) => [zone, {
+      ...normalizeDailyHistoryArchive(scope, false),
+      since: scope.since
+    }]));
+  }
   return normalized;
+}
+
+// Keep unknown legacy data unchanged. New observations only compete with
+// captures from the same named calendar; a timezone switch is not usage growth.
+function captureCalendar(existing, options, capture) {
+  const archive = normalizeDailyHistoryArchive(existing);
+  const savedScope = archive.calendars?.[options.timeZone];
+  // Upgrade continuity is a one-time handoff, not a timezone conversion. The
+  // legacy archive has no calendar provenance, so keep its cutover-day maximum
+  // in the first calendar only. Sources may already be deleted. Past dates stay
+  // in the untouched legacy section; later calendars start independently.
+  const firstCalendar = Object.keys(archive.calendars || {}).length === 0;
+  const date = options.todayKey;
+  const scope = {
+    days: firstCalendar && archive.days[date] ? { [date]: archive.days[date] } : {},
+    liveDays: firstCalendar && archive.liveDays?.[date] ? { [date]: archive.liveDays[date] } : {},
+    ...(firstCalendar && archive.pricingRevision ? { pricingRevision: archive.pricingRevision } : {}),
+    ...savedScope,
+    since: archive.activeCalendar === options.timeZone ? savedScope.since : date
+  };
+  archive.activeCalendar = options.timeZone;
+  const next = capture(mergeLiveDaysIntoArchive(scope, options.liveDays), scope.since, archive);
+  archive.calendars = {
+    ...archive.calendars,
+    [options.timeZone]: { ...next, since: scope.since }
+  };
+  const selectedCalendars = { ...archive.selectedCalendars };
+  for (const date of new Set([...Object.keys(next.days), ...Object.keys(next.liveDays || {})])) {
+    if (date >= scope.since || !Object.hasOwn(selectedCalendars, date)) selectedCalendars[date] = options.timeZone;
+  }
+  archive.selectedCalendars = selectedCalendars;
+  return archive;
 }
 
 function graphsArray(graphs) {
   return (Array.isArray(graphs) ? graphs : [graphs]).filter((graph) => graph && typeof graph === 'object');
 }
 
-function observationsFromGraphs(graphs) {
+// A day that was first observed while two clients shared one row keeps that
+// merged identity: the archived row already contains both products' usage, so
+// replaying a post-split scan of the same day as two rows would count the split
+// client twice. Folding is decided by the day's own provenance rather than by
+// its current contents, because "holds the merged id and not the split id" is a
+// legal post-split state: a day whose first scan sees only Pi looks exactly like
+// a merged-era day, and folding it would permanently absorb Oh My Pi into Pi for
+// every later scan of that day. A day with no generation marker predates the
+// split and is the only kind that may be folded; a day this version wrote carries
+// the current generation and is taken at face value.
+function foldClientForDate(client, date, options = {}) {
+  if (!client) return client;
+  const day = options.archive?.days?.[date];
+  if (!day || !isPreSplitEntry(day)) return client;
+  for (const { merged, split } of CLIENT_IDENTITY_SPLITS) {
+    if (client !== split) continue;
+    return merged;
+  }
+  return client;
+}
+
+function observationsFromGraphs(graphs, options = {}) {
   const days = new Map();
   for (const graph of graphsArray(graphs)) {
     for (const row of (Array.isArray(graph.contributions) ? graph.contributions : [])) {
@@ -202,7 +295,7 @@ function observationsFromGraphs(graphs) {
       const day = days.get(date) || { date, activeTimeMs: 0, observations: {} };
       day.activeTimeMs += Math.max(0, Math.round(num(row.activeTimeMs ?? row.active_time_ms)));
       for (const raw of (Array.isArray(row?.clients) ? row.clients : [])) {
-        const client = normalizeTokscaleClientName(raw?.client) || 'unknown';
+        const client = foldClientForDate(normalizeTokscaleClientName(raw?.client), date, options) || 'unknown';
         const candidate = normalizeObservation({
           ...raw,
           client,
@@ -233,17 +326,53 @@ function shouldReplaceObservation(previous, incoming) {
 }
 
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
+  if (options.timeZone) {
+    return captureCalendar(existingArchive, options, (scope, since, archive) => {
+      // Preserve prior calendars' recorded dates, but still retain a newly
+      // discovered historical day before its source transcript disappears.
+      const retainedDates = new Set([archive, ...Object.values(archive.calendars || {})]
+        .flatMap(retained => [...Object.keys(retained.days), ...Object.keys(retained.liveDays || {})]));
+      const incoming = graphsArray(graphs).map(graph => ({
+        ...graph,
+        contributions: (graph.contributions || []).filter(row => row.date >= since
+          || scope.days[row.date] || scope.liveDays?.[row.date] || !retainedDates.has(row.date))
+      }));
+      return captureDailyHistoryArchive(scope, incoming, { ...options, timeZone: undefined });
+    });
+  }
   const archive = normalizeDailyHistoryArchive(existingArchive);
+  const reprice = options.reprice === true;
+  if (typeof options.pricingRevision === 'string') {
+    // Stamp each retained observation before adopting the new revision. A
+    // source absent from this scan must still be repriced when it reappears.
+    const previousRevision = archive.pricingRevision ?? 'legacy';
+    for (const day of Object.values(archive.liveDays || {})) {
+      for (const observation of Object.values(day.observations)) {
+        observation.pricingRevision ??= previousRevision;
+      }
+    }
+  }
   const todayKey = String(options.todayKey || '').slice(0, 10);
   const hasTodayKey = DAY_KEY_RE.test(todayKey);
-  const incomingDays = observationsFromGraphs(graphs);
+  const incomingDays = observationsFromGraphs(graphs, { archive });
+  // A failed/empty graph did not confirm any current prices. Keep the old
+  // revision so a later successful scan still reconciles retained live costs.
+  if (incomingDays.size > 0 && typeof options.pricingRevision === 'string') archive.pricingRevision = options.pricingRevision;
 
   for (const [date, incoming] of incomingDays) {
     if (hasTodayKey && date > todayKey) continue;
-    const previous = archive.days[date] || { date, activeTimeMs: 0, observations: {} };
+    const existing = archive.days[date] || null;
+    const previous = existing || { date, activeTimeMs: 0, observations: {} };
+    // A day already stored without a marker predates the split, so it keeps that
+    // status: its observations genuinely span both products and must keep folding.
+    // Anything else is written at the current generation, which is what stops a
+    // post-split day from being absorbed into the merged id when Pi happens to be
+    // scanned first.
+    const legacy = existing !== null && isPreSplitEntry(existing);
     const next = {
       date,
       activeTimeMs: Math.max(previous.activeTimeMs, incoming.activeTimeMs),
+      ...(legacy ? {} : { clientIdentityGeneration: CLIENT_IDENTITY_GENERATION }),
       observations: { ...previous.observations }
     };
     for (const [key, observation] of Object.entries(incoming.observations)) {
@@ -253,6 +382,13 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     }
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
+    // When the collector rescans with current pricing, matching source usage
+    // owns its price (including explicit zero). Keep archive-only usage and
+    // richer live metadata, but do not let an older live cost undo repricing.
+    const liveDay = archive.liveDays?.[date];
+    if (liveDay && (reprice || typeof options.pricingRevision === 'string')) {
+      archive.liveDays[date] = withReconciledGraphCosts(liveDay, incoming, liveDay, reprice, options.pricingRevision);
+    }
   }
 
   // Presentation and sync windows are intentionally applied later by
@@ -398,6 +534,37 @@ function liveDayIsGreater(incoming, previous) {
   return dayCost(incoming) !== dayCost(previous);
 }
 
+// A changed pricing revision makes matching graph usage authoritative, even
+// when its new cost is zero. Otherwise preserve live prices, with Cursor's
+// existing positive-graph-price preference and live fallback for missing cost.
+function withReconciledGraphCosts(day, graphDay, liveDay, reprice = false, pricingRevision) {
+  let changed = false;
+  const observations = Object.fromEntries(Object.entries(day.observations).map(([key, observation]) => {
+    const graphObservation = graphDay.observations[key];
+    const liveObservation = liveDay.observations[key];
+    const revisionChanged = typeof pricingRevision === 'string'
+      && liveObservation?.pricingRevision !== pricingRevision;
+    const useGraphPrice = reprice || revisionChanged;
+    const isCursor = normalizeTokscaleClientName(observation.client) === 'cursor';
+    if ((!useGraphPrice && typeof pricingRevision !== 'string' && !isCursor)
+      || !graphObservation
+      || !liveObservation
+      || num(graphObservation.tokens) !== num(liveObservation.tokens)) {
+      return [key, observation];
+    }
+    const cost = useGraphPrice || (isCursor && num(graphObservation.cost) > 0)
+      ? graphObservation.cost : liveObservation.cost;
+    if (num(cost) === num(observation.cost)
+      && (typeof pricingRevision !== 'string' || observation.pricingRevision === pricingRevision)) return [key, observation];
+    changed = true;
+    return [key, {
+      ...observation, cost,
+      ...(typeof pricingRevision === 'string' ? { pricingRevision } : {})
+    }];
+  }));
+  return changed ? { ...day, observations } : day;
+}
+
 function mergeLiveDayMetadata(liveDay, previousDay) {
   if (!previousDay) return liveDay;
   const observations = Object.fromEntries(Object.entries(liveDay.observations).map(([key, observation]) => {
@@ -427,8 +594,8 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
         cacheWriteTokens: num(previous.cacheWriteTokens),
         outputTokens: num(previous.outputTokens)
       } : {}),
-      ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {}),
-      ...(unclassifiedTokens === 0 ? { tokenComponentsAvailable: true } : {}),
+      unclassifiedTokens,
+      tokenComponentsAvailable: unclassifiedTokens === 0,
       ...(Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) > 0
         ? { reasoningTokens: Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) }
         : {})
@@ -441,7 +608,65 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
+// The live-day half of captureLiveDailyHistory, without the archive read or
+// normalization. A watch tick that may not write only needs the in-memory live
+// maximum; keeping this pure lets that path avoid a synchronous read, parse and
+// two normalizations every few seconds.
+function captureLiveDay(previous, period, options = {}) {
+  const date = String(options.todayKey || '').slice(0, 10);
+  const incoming = periodLiveDay(period, date);
+  if (!incoming) return previous || null;
+  if (typeof options.pricingRevision === 'string') {
+    for (const observation of Object.values(incoming.observations)) {
+      observation.pricingRevision = options.pricingRevision;
+    }
+  }
+  if (!previous) return incoming;
+  const equalUsage = dayTokens(incoming) === dayTokens(previous);
+  // Revision provenance comes from the retained rows, not a missing model key.
+  // Equal totals can also be reattributed by a parser correction independently
+  // of pricing. Keep the incoming identities and merge only matching metadata.
+  const revisionChanged = equalUsage && typeof options.pricingRevision === 'string'
+    && Object.values(previous.observations).some(observation => (
+      observation.pricingRevision !== options.pricingRevision
+    ));
+  const attributionChanged = equalUsage && (
+    Object.keys(incoming.observations).length !== Object.keys(previous.observations).length
+    || Object.entries(incoming.observations).some(([key, observation]) => (
+      observation.tokens !== previous.observations[key]?.tokens
+    ))
+  );
+  if (!liveDayIsGreater(incoming, previous) && !revisionChanged && !attributionChanged) {
+    return previous;
+  }
+  let selected = incoming;
+  if (equalUsage && dayComponentQuality(incoming) < dayComponentQuality(previous)) {
+    selected = mergeLiveDayMetadata(incoming, previous);
+    // A whole-day component summary is reusable only for identical attribution.
+    if (!attributionChanged && previous.componentSummary) {
+      selected.componentSummary = previous.componentSummary;
+    }
+  }
+  return selected;
+}
+
+function captureLiveDays(liveDays, period, options = {}) {
+  const date = String(options.todayKey || '').slice(0, 10);
+  const next = { ...(liveDays || {}) };
+  if (DAY_KEY_RE.test(date)) {
+    for (const liveDate of Object.keys(next)) {
+      if (liveDate > date) delete next[liveDate];
+    }
+  }
+  const selected = captureLiveDay(next[date], period, options);
+  if (selected) next[date] = selected;
+  return next;
+}
+
 function captureLiveDailyHistory(existingArchive, period, options = {}) {
+  if (options.timeZone) {
+    return captureCalendar(existingArchive, options, scope => captureLiveDailyHistory(scope, period, { ...options, timeZone: undefined }));
+  }
   const archive = normalizeDailyHistoryArchive(existingArchive);
   const date = String(options.todayKey || '').slice(0, 10);
   if (DAY_KEY_RE.test(date) && archive.liveDays) {
@@ -449,11 +674,10 @@ function captureLiveDailyHistory(existingArchive, period, options = {}) {
       if (liveDate > date) delete archive.liveDays[liveDate];
     }
   }
-  const incoming = periodLiveDay(period, date);
-  if (!incoming) return archive;
   const previous = archive.liveDays?.[date];
-  if (!previous || liveDayIsGreater(incoming, previous)) {
-    archive.liveDays = { ...(archive.liveDays || {}), [date]: incoming };
+  const selected = captureLiveDay(previous, period, options);
+  if (selected && selected !== previous) {
+    archive.liveDays = { ...(archive.liveDays || {}), [date]: selected };
   }
   return archive;
 }
@@ -473,8 +697,30 @@ function graphTimeMetrics(graphs, activeTimeMs) {
 }
 
 function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
-  const currentDays = observationsFromGraphs(graphs);
+  if (options.timeZone) {
+    const normalized = normalizeDailyHistoryArchive(archive);
+    const scope = normalized.calendars?.[options.timeZone];
+    const since = scope?.since || options.todayKey;
+    const plainOptions = { ...options, timeZone: undefined };
+    const visible = graphFromDailyHistoryArchive(graphs, scope, plainOptions);
+    const days = new Map(visible.contributions.map(row => [row.date, row]));
+    // Past observations remain as recorded. Their selection belongs to the
+    // date's capture, not to a calendar's most recent activation.
+    for (const row of graphFromDailyHistoryArchive([], normalized, plainOptions).contributions) {
+      if (row.date < since) days.set(row.date, row);
+    }
+    for (const [zone, retained] of Object.entries(normalized.calendars || {})) {
+      for (const row of graphFromDailyHistoryArchive([], retained, plainOptions).contributions) {
+        if (row.date < since && normalized.selectedCalendars?.[row.date] === zone) days.set(row.date, row);
+      }
+    }
+    const contributions = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const activeTimeMs = contributions.reduce((sum, day) => sum + num(day.activeTimeMs), 0);
+    const timeMetrics = graphTimeMetrics(graphs, activeTimeMs);
+    return { ...visible, contributions, ...(timeMetrics ? { timeMetrics } : {}) };
+  }
   const normalizedArchive = normalizeDailyHistoryArchive(archive);
+  const currentDays = observationsFromGraphs(graphs, { archive: normalizedArchive });
   const todayKey = String(options.todayKey || '').slice(0, 10);
   const hasTodayKey = DAY_KEY_RE.test(todayKey);
 
@@ -485,8 +731,11 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   for (const [date, liveDay] of Object.entries(normalizedArchive.liveDays || {})) {
     if (hasTodayKey && date > todayKey) continue;
     const previous = currentDays.get(date);
-    if (!previous || liveDayIsGreater(liveDay, previous)) {
-      currentDays.set(date, mergeLiveDayMetadata(liveDay, previous));
+    if (!previous) {
+      currentDays.set(date, liveDay);
+    } else {
+      const selected = liveDayIsGreater(liveDay, previous) ? mergeLiveDayMetadata(liveDay, previous) : previous;
+      currentDays.set(date, withReconciledGraphCosts(selected, previous, liveDay, options.reprice === true));
     }
   }
 
@@ -528,17 +777,36 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
 }
 
 function dailyHistoryArchivePath(options = {}) {
-  return options.path || path.join(sharedDataDir(options), 'daily-history-archive.json');
+  return options.path || path.join(sharedDataDir(options), options.timeZone
+    ? 'daily-history-calendars.json' : 'daily-history-archive.json');
 }
 
 function validateDailyHistoryArchiveDocument(value, filePath) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`Could not parse JSON in ${filePath}: archive root must be an object`);
   }
-  for (const key of ['days', 'liveDays']) {
+  for (const key of ['days', 'liveDays', 'calendars', 'selectedCalendars']) {
     if (Object.prototype.hasOwnProperty.call(value, key)
       && (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key]))) {
       throw new Error(`Could not parse JSON in ${filePath}: ${key} must be an object`);
+    }
+  }
+  if (value.activeCalendar !== undefined && (typeof value.activeCalendar !== 'string'
+    || !Object.hasOwn(value.calendars || {}, value.activeCalendar))) {
+    throw new Error(`Could not parse JSON in ${filePath}: active calendar is missing`);
+  }
+  for (const [date, zone] of Object.entries(value.selectedCalendars || {})) {
+    if (!DAY_KEY_RE.test(date) || typeof zone !== 'string' || !Object.hasOwn(value.calendars || {}, zone)) {
+      throw new Error(`Could not parse JSON in ${filePath}: invalid calendar selection ${date}`);
+    }
+  }
+  for (const [zone, scope] of Object.entries(value.calendars || {})) {
+    if (!scope || !DAY_KEY_RE.test(scope.since) || scope.calendars) {
+      throw new Error(`Could not parse JSON in ${filePath}: invalid calendar scope ${zone}`);
+    }
+    validateDailyHistoryArchiveDocument(scope, filePath);
+    try { new Intl.DateTimeFormat('en', { timeZone: zone }); } catch (cause) {
+      throw new Error(`Could not parse JSON in ${filePath}: invalid calendar timezone ${zone}`, { cause });
     }
   }
   return value;
@@ -555,7 +823,13 @@ function readDailyHistoryArchive(options = {}) {
   try {
     content = fs.readFileSync(filePath, 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') return normalizeDailyHistoryArchive({});
+    if (error?.code === 'ENOENT') {
+      // The legacy file stays untouched, including when an older agent owns it.
+      // Import its observations verbatim on the first calendar-aware capture.
+      return options.timeZone && !options.path
+        ? readDailyHistoryArchive({ ...options, timeZone: undefined })
+        : normalizeDailyHistoryArchive({});
+    }
     throw error;
   }
   if (!content.trim()) {
@@ -579,13 +853,19 @@ function writeDailyHistoryArchive(archive, options = {}) {
 
 function clearDailyHistoryArchive(options = {}) {
   const unlink = options.unlinkSync || fs.unlinkSync;
-  try {
-    unlink(dailyHistoryArchivePath(options));
-    return true;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return false;
-    throw error;
+  const paths = options.path
+    ? [options.path]
+    : [dailyHistoryArchivePath({ ...options, timeZone: undefined }), dailyHistoryArchivePath({ ...options, timeZone: 'UTC' })];
+  let removed = false;
+  for (const file of paths) {
+    try {
+      unlink(file);
+      removed = true;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
   }
+  return removed;
 }
 
 function mergeLiveDaysIntoArchive(existingArchive, liveDays) {
@@ -609,7 +889,7 @@ function archiveWriteEnabled(options = {}) {
 function retainDailyHistory(graphs, options = {}) {
   const previous = readDailyHistoryArchive(options);
   const capture = (archive) => captureDailyHistoryArchive(
-    mergeLiveDaysIntoArchive(archive, options.liveDays),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     graphs,
     options
   );
@@ -631,9 +911,23 @@ function retainDailyHistory(graphs, options = {}) {
 }
 
 function retainLiveDailyHistory(period, options = {}) {
+  // Watch ticks may update the in-memory live maximum but must not write. Once
+  // the collector holds that maximum, they need not read either: the archive
+  // already holds every older live day and the next writing tick rebases on it.
+  // The first tick still reads so an empty in-memory map is populated exactly
+  // as the writing path would.
+  const knownLiveDays = options.liveDays || {};
+  if (!archiveWriteEnabled(options) && Object.keys(knownLiveDays).length > 0) {
+    const liveDays = captureLiveDays(knownLiveDays, period, options);
+    // Write-disabled callers must read only liveDays from this result; it is
+    // not a complete archive. The next writing tick rebases on the stored one.
+    return options.timeZone
+      ? { calendars: { [options.timeZone]: { liveDays } } }
+      : { liveDays };
+  }
   const previous = readDailyHistoryArchive(options);
   const capture = (archive) => captureLiveDailyHistory(
-    mergeLiveDaysIntoArchive(archive, options.liveDays),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     period,
     options
   );

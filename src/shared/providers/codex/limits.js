@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { appVersion } = require('../../appVersion');
 const { normalizeLimitProvider } = require('../../limits/core');
+const { rowMatchesScope } = require('../../limits/accountScope');
 const { abortError } = require('../../probeDeadline');
 const {
   codexAccountKey,
@@ -54,12 +55,18 @@ function codexAuthPath(env = process.env) {
 function codexPlanLabelFromParts(...parts) {
   const text = parts.map((part) => String(part || '').trim()).find(Boolean) || '';
   if (!text || text.includes('@')) return '';
+  // Codex's status view names the three Pro tiers by their monthly price
+  // (codex-rs/tui/src/subscription.rs), not by a usage multiplier.
   const exact = {
-    pro: 'Pro 20x',
-    prolite: 'Pro 5x',
-    pro_lite: 'Pro 5x',
-    'pro-lite': 'Pro 5x',
-    'pro lite': 'Pro 5x'
+    pro: 'Pro 200',
+    prolite: 'Pro 100',
+    pro_lite: 'Pro 100',
+    'pro-lite': 'Pro 100',
+    'pro lite': 'Pro 100',
+    promax: 'Pro 500',
+    pro_max: 'Pro 500',
+    'pro-max': 'Pro 500',
+    'pro max': 'Pro 500'
   };
   const raw = text.toLowerCase();
   if (exact[raw]) return exact[raw];
@@ -886,6 +893,7 @@ function codexCommandCandidates(env = process.env, platform = process.platform, 
   if (platform === 'darwin') {
     candidates.push(
       '/Applications/Codex.app/Contents/Resources/codex',
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
       '/Applications/ChatGPT.app/Contents/Resources/codex'
     );
   } else if (platform === 'win32') {
@@ -914,6 +922,8 @@ function codexCommandSourceDetail(command, platform = process.platform) {
   if (platform === 'win32') {
     if (
       normalized.includes('/programs/codex/') ||
+      normalized.includes('/program files/codex/') ||
+      normalized.includes('/program files (x86)/codex/') ||
       normalized.includes('/openai/codex/bin/') ||
       normalized.includes('/packages/openai.codex_') ||
       normalized.includes('/windowsapps/openai.codex_') ||
@@ -1394,10 +1404,19 @@ async function fetchCodexLimits(options = {}, deps = {}) {
       includeLiveAccount = includeLiveAccount && readLiveCodexIdentity(deps).accountKey === scope.accountKey;
     }
   }
+  // A scoped refresh of the live row reads whichever account is signed in now.
+  // If that is no longer the account the scope names, its reading belongs to
+  // another identity, and the runtime would file it under the scoped one, so
+  // it is dropped. Nothing is returned in its place: a retryable status here
+  // would put the whole provider into backoff, retrying an account that is
+  // gone. The next provider-wide poll marks the missing identity unavailable.
+  const liveInScope = (live) => !scope || rowMatchesScope(live, scope);
   // Single live account: keep the original single-provider shape (and error
   // propagation) so a signed-out/not-configured state surfaces as before.
   if (managedAccounts.length === 0) {
-    return includeLiveAccount ? fetchLiveCodexAccount(deps, nowMs) : [];
+    if (!includeLiveAccount) return [];
+    const live = await fetchLiveCodexAccount(deps, nowMs);
+    return liveInScope(live) ? live : [];
   }
 
   const providers = [];
@@ -1418,8 +1437,10 @@ async function fetchCodexLimits(options = {}, deps = {}) {
   if (includeLiveAccount) {
     try {
       const live = await fetchLiveCodexAccount(deps, nowMs, managedAccounts);
-      providers.push(live);
-      markSeen(live);
+      if (liveInScope(live)) {
+        providers.push(live);
+        markSeen(live);
+      }
     } catch (_) {}
   }
   for (const account of managedAccounts) {

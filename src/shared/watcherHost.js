@@ -2,30 +2,96 @@
 
 // Where the file watcher physically runs.
 //
-// chokidar's close() is synchronous on the calling thread and superlinear in
-// watched-directory count (measured on a real tree: ~1.1s for 548 dirs, ~12s
-// for 1820). Every tracked-client change rewrites the watch roots, so on the
-// owning thread that teardown froze the widget for about a second per toggle.
+// A forked child keeps watcher descriptors and native allocations out of the
+// collector's process. Recycling that child on root replacement releases its
+// allocation high-water as well as the old watcher, without blocking the owner.
 //
 // One worker at a time per coordinator. A collector restart terminates that
 // worker and waits for its exit before applying the latest replacement config.
-// This preserves the invariant the synchronous close used to provide — the old
-// watcher is fully gone before a new one starts — while also releasing the
+// This keeps the old watcher fully gone before a new one starts, releasing the
 // worker's V8/libuv/native allocation high-water. Spawning the replacement
 // before exit would overlap two descriptor sets, and on Linux the inotify budget
 // is per-user and shared with editors, so the overlap could trip the exhaustion
 // fallback, which is deliberately sticky for the process.
 //
-// unwatch() is not an alternative for incremental root edits: it stops event
-// delivery but retains the descriptors (verified: 2613 fds before and after).
-//
 // The in-process implementation is a real fallback, not dead code. A worker can
-// fail asynchronously (a Worker constructor does not throw on a missing or
-// broken module; it emits 'error' and exits afterwards), and watching on this
-// thread is worse for latency but still correct. It is also what the collector's
-// watch-behaviour tests drive, since the reaction logic is identical on both.
+// fail asynchronously (a missing or broken module only surfaces as 'error' and
+// 'exit' after the spawn returned), and watching on this thread is worse for
+// latency but still correct. It is also what the collector's watch-behaviour
+// tests drive, since the reaction logic is identical on both.
+
+const { fork } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 
 const WORKER_PATH = require.resolve('./watcherWorker');
+
+// SIGKILL cannot be caught, so this only trips when the OS never reports the
+// exit. The coordinator then treats the descriptors as unreleased.
+const TERMINATE_CONFIRM_MS = 10000;
+
+// Worker-shaped wrapper around the forked child, so the coordinator's exit
+// barrier, failure fallback and latest-wins restore do not depend on which
+// isolation boundary hosts the watcher.
+class WatcherProcess extends EventEmitter {
+  constructor(modulePath) {
+    super();
+    const env = { ...process.env };
+    // Under Electron, fork runs the app's own binary (its Helper on macOS, so
+    // no Dock icon); this makes it plain Node, as the tokscale fallback does.
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+    this.exited = false;
+    this.child = fork(modulePath, [], {
+      env,
+      // The owner's execArgv can carry --inspect or Electron switches; a second
+      // process inheriting --inspect would fail to bind the same port.
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      windowsHide: true
+    });
+    this.child.on('message', (message) => this.emit('message', message));
+    this.child.on('error', (error) => {
+      this.emit('error', error);
+      // A spawn that failed never produced a process, and Node does not
+      // promise an 'exit' after it. The coordinator falls back on 'exit'.
+      if (this.child.pid === undefined) this.reportExit(1);
+    });
+    this.child.once('exit', (code, signal) => this.reportExit(code ?? signal));
+  }
+
+  reportExit(code) {
+    if (this.exited) return;
+    this.exited = true;
+    this.emit('exit', code);
+  }
+
+  postMessage(message) {
+    if (!this.child.connected) return;
+    // A send racing the child's exit fails here; the exit itself is reported
+    // through 'exit', so the error needs no handling of its own.
+    this.child.send(message, () => {});
+  }
+
+  terminate() {
+    if (this.exited) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('watch process did not confirm its exit')), TERMINATE_CONFIRM_MS);
+      timer.unref?.();
+      this.once('exit', () => { clearTimeout(timer); resolve(); });
+      // Nothing in the watcher needs flushing, and the kernel releases every
+      // descriptor with the process, which is the release the barrier waits on.
+      try { this.child.kill('SIGKILL'); } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  }
+
+  unref() {
+    this.child.unref();
+    this.child.channel?.unref?.();
+  }
+}
+
 function inProcessRequested(env = process.env) {
   const raw = String(env.TOKEN_MONITOR_WATCH_IN_PROCESS ?? '').trim().toLowerCase();
   if (!raw) return false;
@@ -35,15 +101,24 @@ function inProcessRequested(env = process.env) {
 function createInProcessWatcherHost(config = {}, handlers = {}) {
   // Required lazily so a worker-hosted run never loads chokidar on the owning
   // thread, and so the collector's tests can still swap chokidar.watch.
-  const chokidar = require('chokidar');
-  const { watcherOptions, watchIgnoreMatcher } = require('./collector');
-  const watcher = chokidar.watch(
-    config.dirs,
-    watcherOptions(config.usePolling === true, watchIgnoreMatcher(config.clients, {
-      customScanPaths: config.customScanPaths
-    }))
-  );
-  watcher.on('all', (event, filePath) => handlers.onEvent?.(event, filePath));
+  const chokidar = require('./fileWatcher');
+  const { openWatch, WATCH_REFUSAL_CODES } = require('./watchPolicy');
+  let watcher;
+  try {
+    watcher = openWatch(chokidar, config, handlers.onEvent);
+  } catch (error) {
+    // A refused watch (polling over the limit, or polling required and
+    // forbidden) is an outcome for the owner to act on, not a failure to build
+    // the host, so it arrives the way chokidar's own errors do: on the handler,
+    // after this host has been returned.
+    if (!WATCH_REFUSAL_CODES.has(error?.code)) throw error;
+    // A host replaced before this fires must not report into its successor.
+    let closed = false;
+    setImmediate(() => {
+      if (!closed) handlers.onError?.(error);
+    });
+    return { kind: 'in-process', close() { closed = true; } };
+  }
   watcher.on('error', (error) => handlers.onError?.(error));
   watcher.on('ready', () => handlers.onReady?.());
   return {
@@ -59,12 +134,11 @@ function createInProcessWatcherHost(config = {}, handlers = {}) {
 // concurrently and a future second collector in one process must not share this
 // state. Production uses the default instance below.
 function createWatcherCoordinator(deps = {}) {
-  const WorkerClass = deps.Worker || require('node:worker_threads').Worker;
+  const WorkerClass = deps.Worker || WatcherProcess;
   const workerPath = deps.workerPath || WORKER_PATH;
-  // A worker thread keeps its V8/libuv/native allocator inside the Electron
-  // browser process. Reusing it after closing a large chokidar tree leaves that
-  // tree's allocation high-water charged to the app even though its descriptors
-  // are gone, so every real owner change recycles the isolation boundary.
+  // Reusing one worker after closing a large chokidar tree would keep that
+  // tree's native allocation high-water even though its descriptors are gone,
+  // so every real owner change recycles the isolation boundary.
 
   let worker = null;
   let workerDisabled = false;
@@ -75,14 +149,14 @@ function createWatcherCoordinator(deps = {}) {
   // Per instance rather than one coordinator-wide flag: a flag would let a
   // terminate we asked for mask a genuine failure of the worker that replaced it.
   const expectedExits = new WeakSet();
-  // Why the failure is remembered rather than acted on: 'error' says the thread
+  // Why the failure is remembered rather than acted on: 'error' says the worker
   // threw and is being torn down, 'exit' says it has actually stopped. Only the
   // second proves its descriptors are gone, and starting a replacement watcher
   // in between is the overlap the normal and watchdog paths both avoid.
   const workerFailures = new WeakMap();
   let revision = 0;
-  // Set while a thread is on its way out. `worker = null` happens synchronously
-  // but terminate() only settles once the thread has actually exited, so this
+  // Set while a worker is on its way out. `worker = null` happens synchronously
+  // but terminate() only settles once the worker has actually exited, so this
   // gate, not the null, is what keeps a replacement from starting inside that
   // window and putting two descriptor sets back in flight.
   let terminating = null;
@@ -90,7 +164,7 @@ function createWatcherCoordinator(deps = {}) {
   let inProcessHost = null;
 
   function fallbackConfig(config) {
-    return forcePollingFallback ? { ...config, usePolling: true } : config;
+    return forcePollingFallback ? { ...config, usePolling: true, requirePolling: true } : config;
   }
 
   function restoreCurrentWatcher() {
@@ -120,9 +194,9 @@ function createWatcherCoordinator(deps = {}) {
       (error) => {
         if (terminating !== gate) return;
         terminating = null;
-        // The thread never confirmed it exited, so its descriptors cannot be
+        // The worker never confirmed it exited, so its descriptors cannot be
         // assumed released. Watching on this thread is worse for latency but
-        // it is the one path that does not depend on that thread.
+        // it is the one path that does not depend on that worker.
         if (restore) {
           forcePollingFallback = true;
           fallBackToInProcess(error);
@@ -141,7 +215,7 @@ function createWatcherCoordinator(deps = {}) {
     worker = null;
     workerDisabled = true;
     if (!current) return;
-    current.handlers.onHostFallback?.(error);
+    current.handlers.onHostFallback?.(error, { usePolling: fallbackConfig(current.config).usePolling === true });
     // A rejected terminate does not prove the old worker released its native
     // descriptors. Polling is the only safe fallback on that path; ordinary
     // startup/crash failures still retain the configured native mode because
@@ -157,7 +231,7 @@ function createWatcherCoordinator(deps = {}) {
     if (message?.revision !== undefined && message.revision !== owner.revision) return;
     const handlers = owner.handlers;
     if (message?.type === 'event') {
-      handlers.onEvent?.(message.event, message.filePath);
+      handlers.onEvent?.(message.event, message.filePath, message.unlinkedExporter);
       return;
     }
     if (message?.type === 'ready') {
@@ -177,8 +251,8 @@ function createWatcherCoordinator(deps = {}) {
     if (worker || workerDisabled) return worker;
     try {
       const spawned = new WorkerClass(workerPath, {});
-      // Listeners first, then unref: attaching a 'message' listener refs the
-      // underlying MessagePort, so unref'ing before this would be undone and
+      // Listeners first, then unref: attaching a 'message' listener can re-ref
+      // the underlying channel, so unref'ing before this would be undone and
       // the watcher would keep the process alive.
       spawned.on('message', onMessage);
       spawned.on('error', (error) => {
@@ -189,7 +263,7 @@ function createWatcherCoordinator(deps = {}) {
         if (expectedExits.has(spawned)) return;
         // An exit we did not ask for means the watcher is gone; a Worker that
         // fails to load its module lands here rather than throwing above, and
-        // a thread that threw arrives carrying the error it reported first.
+        // a worker that threw arrives carrying the error it reported first.
         const cause = workerFailures.get(spawned)
           || new Error(`watch worker exited unexpectedly (code ${code})`);
         workerFailures.delete(spawned);
@@ -217,7 +291,7 @@ function createWatcherCoordinator(deps = {}) {
     }
 
     if (terminating) {
-      // A thread is still exiting. `current` is already updated and the gate
+      // A worker is still exiting. `current` is already updated and the gate
       // applies the newest owner when it clears, so this stays latest-wins
       // rather than queueing a spawn behind every intervening change.
       return makeHandle(owned, 'worker');
@@ -244,11 +318,11 @@ function createWatcherCoordinator(deps = {}) {
         if (!worker) return;
         if (skipClose) {
           // Quit path: descriptors go with the process, so skip the slow
-          // teardown rather than waiting for a thread we are about to lose.
+          // teardown rather than waiting for a worker we are about to lose.
           forceTerminate();
           return;
         }
-        // Confirm the old thread has exited before restoreCurrentWatcher()
+        // Confirm the old worker has exited before restoreCurrentWatcher()
         // applies whichever owner is newest by then. This both bounds native
         // watcher memory and preserves the no-overlapping-descriptors invariant.
         forceTerminate({ restore: true });

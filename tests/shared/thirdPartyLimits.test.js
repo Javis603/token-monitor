@@ -10,6 +10,7 @@ const {
   CUSTOM_BALANCE_ADAPTER,
   NEWAPI_ACCOUNT_ADAPTER,
   NEWAPI_ACCOUNT_PATH,
+  NEWAPI_DATA_PATH,
   NEWAPI_STATUS_PATH,
   NEWAPI_TOKEN_ADAPTER,
   NEWAPI_TOKEN_USAGE_PATH,
@@ -23,10 +24,12 @@ const {
   THIRD_PARTY_ENV_ACCOUNT_NAME,
   configuredAccounts,
   customBalanceQuota,
+  fetchThirdPartyAccount,
   fetchThirdPartyLimits,
   newapiAccessToken,
   newapiApiKey,
   newapiBaseUrl,
+  newapiAccountQuota,
   newapiUserId,
   normalizeThirdPartyBaseUrl,
   normalizeCustomAuthMode,
@@ -50,13 +53,49 @@ function response(status, body) {
   };
 }
 
+function errorResponse(status, code, declaredLength = true) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ success: false, code, message: 'rejected' }));
+  let sent = false;
+  return {
+    ok: false,
+    status,
+    headers: {
+      get: (name) => (declaredLength && name === 'content-length' ? String(bytes.byteLength) : null)
+    },
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (sent) return { done: true };
+          sent = true;
+          return { done: false, value: bytes };
+        },
+        cancel: async () => {}
+      })
+    }
+  };
+}
+
+function streamedErrorResponse(status, code) {
+  return errorResponse(status, code, false);
+}
+
+function fixtureTimezone(t, zone = 'UTC') {
+  const previousZone = process.env.TZ;
+  process.env.TZ = zone;
+  t.after(() => { if (previousZone === undefined) delete process.env.TZ; else process.env.TZ = previousZone; });
+}
+
 function apiFetch(accounts, defaultStatusBody = { quota_per_unit: DEFAULT_QUOTA_PER_UNIT }) {
   return async (url, init) => {
     assert.equal(init.method, 'GET');
     assert.equal(init.redirect, 'error');
     const parsed = new URL(url);
-    const matchedPath = [NEWAPI_STATUS_PATH, NEWAPI_ACCOUNT_PATH, NEWAPI_TOKEN_USAGE_PATH]
-      .find((path) => parsed.pathname.endsWith(path));
+    const matchedPath = [
+      NEWAPI_STATUS_PATH,
+      NEWAPI_ACCOUNT_PATH,
+      NEWAPI_DATA_PATH,
+      NEWAPI_TOKEN_USAGE_PATH
+    ].find((path) => parsed.pathname.endsWith(path));
     assert.ok(matchedPath, `unexpected third-party API path: ${parsed.pathname}`);
     const originAndPrefix = `${parsed.origin}${parsed.pathname.slice(0, -matchedPath.length)}`;
     const account = accounts[originAndPrefix];
@@ -75,6 +114,26 @@ function apiFetch(accounts, defaultStatusBody = { quota_per_unit: DEFAULT_QUOTA_
       return response(account.quotaStatus || 200, {
         success: account.quotaSuccess ?? true,
         data: account.accountBody
+      });
+    }
+    if (matchedPath === NEWAPI_DATA_PATH) {
+      assert.equal(init.headers.Authorization, `Bearer ${account.accessToken}`);
+      assert.equal(init.headers['New-Api-User'], account.userId);
+      assert.equal(parsed.searchParams.get('default_time'), 'day');
+      const start = Number(parsed.searchParams.get('start_timestamp'));
+      const end = Number(parsed.searchParams.get('end_timestamp'));
+      assert.ok(Number.isInteger(start) && Number.isInteger(end) && end >= start);
+      // The fixture date keeps the three windows disjoint: today spans under
+      // a day, the rolling week seven, the month the rest.
+      const span = end - start;
+      const rows = span < 2 * 86_400
+        ? account.usageTodayRows
+        : span < 8 * 86_400
+          ? account.usageWeekRows
+          : account.usageMonthRows;
+      return response(account.usageStatus || 200, {
+        success: (account.usageStatus || 200) < 300,
+        data: rows || []
       });
     }
     assert.equal(init.headers.Authorization, `Bearer ${account.apiKey}`);
@@ -192,7 +251,8 @@ test('quota conversion uses the instance setting and falls back to the default o
   assert.equal(quotaPerUnit({ data: { quota_per_unit: 0 } }), DEFAULT_QUOTA_PER_UNIT);
 });
 
-test('New API account adapter exposes whole-account balance and cumulative usage', async () => {
+test('New API account adapter exposes whole-account balance and cumulative usage', async (t) => {
+  fixtureTimezone(t);
   const [provider] = await fetchThirdPartyLimits({
     thirdPartyProfiles: {
       production: {
@@ -226,9 +286,10 @@ test('New API account adapter exposes whole-account balance and cumulative usage
   assert.equal(provider.status, 'ok');
   assert.equal(provider.balance.amount, 50);
   assert.equal(provider.balance.currency, 'USD');
-  assert.equal(provider.balance.todaySpend, null);
-  assert.equal(provider.balance.weekSpend, null);
-  assert.equal(provider.balance.monthSpend, null);
+  // An empty dashboard range is a real zero: the account spent nothing yet.
+  assert.equal(provider.balance.todaySpend, 0);
+  assert.equal(provider.balance.weekSpend, 0);
+  assert.equal(provider.balance.monthSpend, 0);
   assert.equal(provider.balance.allTimeSpend, 10);
   assert.equal(provider.balance.requestCount, 12_345);
   assert.equal(provider.balance.quotaGroup, 'default');
@@ -282,6 +343,229 @@ test('New API-compatible account adapter omits the user header when no ID is con
   assert.equal(provider.planLabel, 'Account');
   assert.equal(provider.balance.amount, 5);
   assert.equal(provider.balance.allTimeSpend, 1);
+});
+
+test('New API account adapter reads Today and Month spend from the usage dashboard', async (t) => {
+  fixtureTimezone(t);
+  const [provider] = await fetchThirdPartyLimits({
+    thirdPartyProfiles: {
+      production: {
+        adapter: NEWAPI_ACCOUNT_ADAPTER,
+        baseUrl: 'https://dashboard.example',
+        accessToken: 'system-access',
+        userId: '42'
+      }
+    }
+  }, {
+    env: {},
+    now: () => Date.parse('2026-07-24T08:00:00Z'),
+    fetch: apiFetch({
+      'https://dashboard.example': {
+        accessToken: 'system-access',
+        userId: '42',
+        accountBody: { group: 'default', quota: 25_000_000, used_quota: 5_000_000 },
+        usageTodayRows: [{ quota: 250_000 }, { quota: 250_000 }],
+        usageWeekRows: [{ quota: 500_000 }, { quota: 250_000 }],
+        usageMonthRows: [{ quota: 1_000_000 }, { quota: 500_000 }, { quota: 500_000 }]
+      }
+    }, { quota_per_unit: 1_000_000 })
+  });
+
+  assert.equal(provider.status, 'ok');
+  assert.equal(provider.balance.amount, 25);
+  assert.equal(provider.balance.todaySpend, 0.5);
+  assert.equal(provider.balance.weekSpend, 0.75);
+  assert.equal(provider.balance.monthSpend, 2);
+  assert.equal(provider.balance.allTimeSpend, 5);
+});
+
+test('New API account adapter keeps the all-time spend when the usage dashboard is missing', async () => {
+  const [provider] = await fetchThirdPartyLimits({
+    thirdPartyProfiles: {
+      fork: {
+        adapter: NEWAPI_ACCOUNT_ADAPTER,
+        baseUrl: 'https://fork.example',
+        accessToken: 'fork-access',
+        userId: '9'
+      }
+    }
+  }, {
+    env: {},
+    now: () => Date.parse('2026-07-24T08:00:00Z'),
+    fetch: apiFetch({
+      'https://fork.example': {
+        accessToken: 'fork-access',
+        userId: '9',
+        accountBody: { quota: 2_500_000, used_quota: 1_000_000 },
+        usageStatus: 404
+      }
+    })
+  });
+
+  assert.equal(provider.status, 'ok');
+  assert.equal(provider.balance.amount, 5);
+  assert.equal(provider.balance.todaySpend, null);
+  assert.equal(provider.balance.weekSpend, null);
+  assert.equal(provider.balance.monthSpend, null);
+  assert.equal(provider.balance.allTimeSpend, 2);
+});
+
+for (const flag of [false, true, undefined]) {
+  for (const staleRows of [false, true]) {
+    test(`New API export flag ${String(flag)} with ${staleRows ? 'existing' : 'empty'} dashboard rows`, async (t) => {
+      fixtureTimezone(t);
+      const statusBody = {
+        quota_per_unit: DEFAULT_QUOTA_PER_UNIT,
+        ...(flag !== undefined ? { enable_data_export: flag } : {})
+      };
+      const rows = staleRows ? [{ quota: 500_000 }] : [];
+      const [provider] = await fetchThirdPartyLimits({
+        thirdPartyProfiles: { work: {
+          adapter: NEWAPI_ACCOUNT_ADAPTER, baseUrl: 'https://export.example', accessToken: 'fixture'
+        } }
+      }, {
+        env: {}, now: () => Date.parse('2026-07-24T08:00:00Z'),
+        fetch: apiFetch({ 'https://export.example': {
+          accessToken: 'fixture', statusBody,
+          accountBody: { quota: 2_500_000, used_quota: 1_000_000 },
+          usageTodayRows: rows, usageWeekRows: rows, usageMonthRows: rows
+        } })
+      });
+      assert.equal(provider.status, 'ok');
+      assert.equal(provider.balance.amount, 5);
+      assert.equal(provider.balance.allTimeSpend, 2);
+      const expected = flag === false ? null : staleRows ? 1 : 0;
+      assert.deepEqual([
+        provider.balance.todaySpend, provider.balance.weekSpend, provider.balance.monthSpend
+      ], [expected, expected, expected]);
+    });
+  }
+}
+
+test('New API spend rejects malformed periods without publishing zero or partial totals', () => {
+  const account = { quota: 2_500_000, used_quota: 1_000_000 };
+  const malformed = [
+    [{}], [null], [{ quota: null }], [{ quota: '' }], [{ quota: 'bad' }],
+    [{ quota: true }], [{ quota: -1 }], [{ quota: Infinity }],
+    [{ quota: 500_000 }, {}],
+    [{ quota: Number.MAX_VALUE }, { quota: Number.MAX_VALUE }],
+    // GPTNB returns a different dashboard schema; it is not a zero-quota row.
+    [{ date: '2026-10-20', sumQuota: 500_000, sumUsd: 1 }]
+  ];
+  for (const rows of malformed) {
+    const result = newapiAccountQuota(account, DEFAULT_QUOTA_PER_UNIT, {
+      today: { success: true, data: rows },
+      week: { success: true, data: [] },
+      month: { success: true, data: [{ quota: '500000' }, { quota: 0 }] }
+    });
+    assert.equal(result.balance.todaySpend ?? null, null, `malformed rows: ${JSON.stringify(rows)}`);
+    assert.equal(result.balance.weekSpend, 0);
+    assert.equal(result.balance.monthSpend, 1);
+    assert.equal(result.balance.amount, 5);
+    assert.equal(result.balance.allTimeSpend, 2);
+  }
+  assert.equal(newapiAccountQuota({ quota: 0, used_quota: 0 }, Number.MIN_VALUE, {
+    today: { data: [{ quota: 1 }] }
+  }).balance.todaySpend ?? null, null, 'a finite sum must not overflow during conversion');
+});
+
+const spendProfile = {
+  thirdPartyProfiles: { work: {
+    adapter: NEWAPI_ACCOUNT_ADAPTER, baseUrl: 'https://spend.example', accessToken: 'fixture'
+  } }
+};
+
+for (const zone of ['UTC', 'Asia/Kathmandu', 'Asia/Kolkata', 'America/New_York', 'Australia/Lord_Howe']) {
+  test(`New API hourly buckets preserve exact local periods in ${zone}`, async (t) => {
+    fixtureTimezone(t, zone);
+    const now = Date.parse(zone === 'America/New_York' ? '2026-11-02T08:00:00Z' : '2026-10-20T08:00:00Z');
+    const date = new Date(now);
+    const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const week = new Date(day); week.setDate(week.getDate() - 6);
+    const month = new Date(date.getFullYear(), date.getMonth(), 1);
+    const starts = [day, week, month].map(Number);
+    // Include transactions on BOTH sides of each midnight. The upstream stores
+    // floor(transaction timestamp / 3600), then filters those stored timestamps.
+    const transactions = starts.flatMap((start) => [start - 5 * 60_000, start + 5 * 60_000]);
+    const rows = transactions.map((at) => ({ created_at: Math.floor(at / 3_600_000) * 3600, quota: 500_000 }));
+    const requestedStarts = [];
+    const [provider] = await fetchThirdPartyLimits(spendProfile, {
+      env: {}, now: () => now,
+      fetch: async (url) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === NEWAPI_STATUS_PATH) return response(200, { data: { quota_per_unit: 500_000 } });
+        if (parsed.pathname === NEWAPI_ACCOUNT_PATH) return response(200, { data: { quota: 5_000_000, used_quota: 3_000_000 } });
+        const start = Number(parsed.searchParams.get('start_timestamp'));
+        const end = Number(parsed.searchParams.get('end_timestamp'));
+        requestedStarts.push(start * 1000);
+        return response(200, { success: true, data: rows.filter((row) => row.created_at >= start && row.created_at <= end) });
+      }
+    });
+    for (const [index, key] of ['todaySpend', 'weekSpend', 'monthSpend'].entries()) {
+      const start = starts[index];
+      const aligned = start % 3_600_000 === 0;
+      assert.equal(provider.balance[key], aligned ? transactions.filter((at) => at >= start && at <= now).length : null, key);
+      assert.equal(requestedStarts.includes(start), aligned, 'do not query an ambiguous boundary or round it down');
+    }
+    assert.equal(provider.balance.amount, 10);
+    assert.equal(provider.balance.allTimeSpend, 6);
+  });
+}
+
+test('New API enrichment keeps a five-second response and drops hung reads at ten seconds', async (t) => {
+  fixtureTimezone(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = [];
+  const pending = fetchThirdPartyLimits(spendProfile, {
+    env: {}, now: () => Date.parse('2026-07-24T08:00:00Z'),
+    fetch: async (url, init) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === NEWAPI_STATUS_PATH) return response(200, { data: { quota_per_unit: 500_000 } });
+      if (parsed.pathname === NEWAPI_ACCOUNT_PATH) return response(200, { data: { quota: 5_000_000, used_quota: 3_000_000 } });
+      signals.push(init.signal);
+      // Keep one response body pending too: the deadline must cover JSON reads.
+      if (signals.length === 1) return { ok: true, json: () => new Promise(() => {}) };
+      if (signals.length === 2) return new Promise(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      return response(200, { data: [{ quota: 500_000 }] });
+    }
+  });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5000);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(4999);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  t.mock.timers.tick(1);
+  const [provider] = await pending;
+  assert.equal(provider.status, 'ok');
+  assert.equal(provider.balance.amount, 10);
+  assert.equal(provider.balance.allTimeSpend, 6);
+  assert.equal(provider.balance.todaySpend, null);
+  assert.equal(provider.balance.weekSpend, null);
+  assert.equal(provider.balance.monthSpend, 1);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, true);
+});
+
+test('New API enrichment propagates external cancellation even when transport ignores abort', async (t) => {
+  fixtureTimezone(t);
+  const controller = new AbortController();
+  const signals = [];
+  const pending = fetchThirdPartyLimits(spendProfile, {
+    env: {}, signal: controller.signal,
+    fetch: async (url, init) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === NEWAPI_STATUS_PATH) return response(200, { data: { quota_per_unit: 500_000 } });
+      if (pathname === NEWAPI_ACCOUNT_PATH) return response(200, { data: { quota: 5_000_000 } });
+      signals.push(init.signal);
+      return new Promise(() => {});
+    }
+  });
+  await new Promise(setImmediate);
+  controller.abort(new Error('cancelled by owner'));
+  await assert.rejects(pending, /cancelled by owner/);
+  assert.ok(signals.every((signal) => signal.aborted));
 });
 
 test('New API token adapter exposes only that token quota', async () => {
@@ -412,6 +696,8 @@ test('Sub2API adapter attaches rolling-month and all-time spend and survives sta
   assert.deepEqual(enriched.usageSummary, {
     period: 'month',
     requests: 21,
+    todayTokens: null,
+    weekTokens: null,
     inputTokens: 1234,
     outputTokens: 456,
     cacheReadTokens: 200,
@@ -1081,6 +1367,199 @@ test('invalid or unauthorized adapter responses fail closed', async () => {
     { data: { remaining: [12] } },
     { divisor: 1, remainingPath: 'data.remaining' }
   ), null);
+});
+
+test('New API save probes surface retired legacy tokens and missing scopes', async () => {
+  const failureFor = async (status, code, errorBody = errorResponse) => {
+    try {
+      await fetchThirdPartyAccount({
+        name: 'production',
+        adapter: NEWAPI_ACCOUNT_ADAPTER,
+        baseUrl: 'https://api.example.com',
+        accessToken: 'nap_token',
+        enabled: true
+      }, {
+        env: {},
+        surfaceAccessTokenErrors: true,
+        now: () => Date.parse('2026-07-24T08:00:00Z'),
+        fetch: async (url) => {
+          const parsed = new URL(url);
+          if (parsed.pathname.endsWith(NEWAPI_STATUS_PATH)) {
+            return response(200, { data: { quota_per_unit: DEFAULT_QUOTA_PER_UNIT } });
+          }
+          if (parsed.pathname.endsWith(NEWAPI_ACCOUNT_PATH)) return errorBody(status, code);
+          return response(200, { data: [] });
+        }
+      });
+    } catch (error) {
+      return error;
+    }
+    assert.fail('expected the New API quota error to be rethrown');
+  };
+
+  const retired = await failureFor(401, 'ACCESS_TOKEN_LEGACY_RETIRED');
+  assert.equal(retired.status, 'unauthorized');
+  assert.equal(retired.code, 'ACCESS_TOKEN_LEGACY_RETIRED');
+
+  const denied = await failureFor(403, 'ACCESS_TOKEN_SCOPE_DENIED');
+  assert.equal(denied.status, 'unauthorized');
+  assert.equal(denied.code, 'ACCESS_TOKEN_SCOPE_DENIED');
+
+  // A reverse proxy can drop Content-Length while keeping the same envelope.
+  const chunked = await failureFor(401, 'ACCESS_TOKEN_LEGACY_RETIRED', streamedErrorResponse);
+  assert.equal(chunked.code, 'ACCESS_TOKEN_LEGACY_RETIRED');
+});
+
+test('New API save probes warn about a token that cannot read the usage dashboard', async (t) => {
+  fixtureTimezone(t);
+  const account = {
+    name: 'production',
+    adapter: NEWAPI_ACCOUNT_ADAPTER,
+    baseUrl: 'https://api.example.com',
+    accessToken: 'nap_token',
+    enabled: true
+  };
+  const fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith(NEWAPI_STATUS_PATH)) {
+      return response(200, { data: { quota_per_unit: DEFAULT_QUOTA_PER_UNIT } });
+    }
+    if (parsed.pathname.endsWith(NEWAPI_ACCOUNT_PATH)) {
+      return response(200, {
+        success: true,
+        data: { quota: 25_000_000, used_quota: 5_000_000, request_count: 12 }
+      });
+    }
+    return errorResponse(403, 'ACCESS_TOKEN_SCOPE_DENIED');
+  };
+  const now = () => Date.parse('2026-07-24T08:00:00Z');
+  const enrichmentErrors = [];
+
+  const saved = await fetchThirdPartyAccount(account, {
+    env: {},
+    now,
+    fetch,
+    surfaceAccessTokenErrors: true,
+    onEnrichmentAccessTokenError: (error) => enrichmentErrors.push(error)
+  });
+  assert.equal(saved.status, 'ok');
+  assert.equal(saved.balance.amount, 50);
+  assert.equal(saved.balance.todaySpend, null);
+  assert.ok(enrichmentErrors.length > 0);
+  assert.ok(enrichmentErrors.every((error) => error.code === 'ACCESS_TOKEN_SCOPE_DENIED'));
+
+  // Normal collection keeps the balance and treats every period as optional.
+  const [provider] = await fetchThirdPartyLimits({ thirdPartyProfiles: { production: account } }, {
+    env: {},
+    now,
+    fetch
+  });
+  assert.equal(provider.status, 'ok');
+  assert.equal(provider.balance.amount, 50);
+  assert.equal(provider.balance.todaySpend, null);
+});
+
+test('New API error bodies cannot consume the save budget when the stream stalls', async () => {
+  const stalled = {
+    ok: false,
+    status: 401,
+    headers: { get: (name) => (name === 'content-length' ? '64' : null) },
+    body: {
+      getReader: () => ({ read: () => new Promise(() => {}), cancel: async () => {} })
+    }
+  };
+  const [provider] = await fetchThirdPartyLimits({
+    thirdPartyProfiles: {
+      production: {
+        adapter: NEWAPI_ACCOUNT_ADAPTER,
+        baseUrl: 'https://api.example.com',
+        accessToken: 'nap_token'
+      }
+    }
+  }, {
+    env: {},
+    signal: AbortSignal.timeout(5000),
+    fetch: async (url) => (new URL(url).pathname.endsWith(NEWAPI_STATUS_PATH)
+      ? response(200, { data: { quota_per_unit: DEFAULT_QUOTA_PER_UNIT } })
+      : stalled)
+  });
+
+  assert.equal(provider.status, 'unauthorized');
+});
+
+test('a stalled error-body cancel does not block the refusal', async () => {
+  const stalled = {
+    ok: false,
+    status: 401,
+    headers: { get: (name) => (name === 'content-length' ? '64' : null) },
+    body: {
+      getReader: () => ({
+        read: () => new Promise(() => {}),
+        cancel: () => new Promise(() => {})
+      })
+    }
+  };
+  let timer;
+  try {
+    const provider = await Promise.race([
+      fetchThirdPartyLimits({
+        thirdPartyProfiles: {
+          production: {
+            adapter: NEWAPI_ACCOUNT_ADAPTER,
+            baseUrl: 'https://api.example.com',
+            accessToken: 'nap_token'
+          }
+        }
+      }, {
+        env: {},
+        signal: AbortSignal.timeout(5000),
+        fetch: async (url) => (new URL(url).pathname.endsWith(NEWAPI_STATUS_PATH)
+          ? response(200, { data: { quota_per_unit: DEFAULT_QUOTA_PER_UNIT } })
+          : stalled)
+      }).then(([row]) => row),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('error-body cancel blocked the refusal')), 4000);
+      })
+    ]);
+    assert.equal(provider.status, 'unauthorized');
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('New API save probes keep a token refusal when the status request stalls', async () => {
+  const signal = AbortSignal.timeout(500);
+  await assert.rejects(
+    fetchThirdPartyAccount({
+      name: 'production',
+      adapter: NEWAPI_ACCOUNT_ADAPTER,
+      baseUrl: 'https://api.example.com',
+      accessToken: 'nap_token',
+      enabled: true
+    }, {
+      env: {},
+      signal,
+      surfaceAccessTokenErrors: true,
+      fetch: async (url) => {
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(NEWAPI_STATUS_PATH)) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: () => new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            })
+          };
+        }
+        if (parsed.pathname.endsWith(NEWAPI_ACCOUNT_PATH)) {
+          return errorResponse(401, 'ACCESS_TOKEN_LEGACY_RETIRED');
+        }
+        return response(200, { data: [] });
+      }
+    }),
+    (error) => error.code === 'ACCESS_TOKEN_LEGACY_RETIRED'
+  );
 });
 
 test('configured accounts deduplicate exact adapter identities but keep distinct modes', () => {

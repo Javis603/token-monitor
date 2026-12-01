@@ -66,7 +66,7 @@ function createDragHarness(config = {}) {
         removeProperty: (key) => styles.delete(key)
       },
       classList: { add: (value) => classes.add(value), remove: (value) => classes.delete(value) },
-      getBoundingClientRect: () => ({ top, height: 40, bottom: top + 40 }),
+      getBoundingClientRect: () => ({ top, left: top, width: 40, right: top + 40, height: 40, bottom: top + 40 }),
       contains: () => true,
       addEventListener: (type, listener) => rowListeners.push({ type, listener }),
       removeEventListener: (type, listener) => {
@@ -79,7 +79,7 @@ function createDragHarness(config = {}) {
     };
   };
   const rows = [makeRow('a', 0), makeRow('b', 40), makeRow('c', 80)];
-  const panel = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 500 }) };
+  const panel = { scrollTop: 0, scrollLeft: 0, getBoundingClientRect: () => ({ top: 0, bottom: 500, left: 0, right: 500 }) };
   const listClasses = new Set();
   const list = {
     classes: listClasses,
@@ -105,6 +105,7 @@ function createDragHarness(config = {}) {
     frames,
     timers,
     rows,
+    panel,
     list,
     captured,
     expandedNow: () => expanded,
@@ -112,6 +113,7 @@ function createDragHarness(config = {}) {
       button: 0,
       pointerId: 1,
       clientY,
+      clientX: clientY,
       currentTarget: rows[0],
       target
     }, 'a'),
@@ -132,6 +134,28 @@ function createDragHarness(config = {}) {
     }
   };
 }
+
+test('horizontal provider strips reorder on X and release their transforms on drop or cancellation', () => {
+  const orders = [];
+  const f = createDragHarness({ axis: 'x', applyOrder: order => orders.push([...order]) });
+  f.press(20);
+  f.dispatch('pointermove', { clientX: 22, clientY: 200 });
+  assert.equal(f.captured.size, 0, 'vertical movement does not start a horizontal drag');
+  f.dispatch('pointermove', { clientX: 110, clientY: 20 });
+  assert.equal(f.rows[0].styles.get('--drag-x'), '90px');
+  assert.equal(f.rows[0].styles.has('--drag-y'), false);
+  assert.equal(f.rows[1].styles.get('--drag-shift'), '-40px');
+  f.dispatch('pointerup');
+  assert.deepEqual(orders, [['b', 'c', 'a']]);
+  assert.equal(f.rows[0].styles.has('--drag-x'), false);
+  assert.equal(f.captured.size, 0);
+  f.press(20);
+  f.dispatch('pointermove', { clientX: 110 });
+  f.dispatch('pointercancel');
+  assert.equal(orders.length, 1, 'cancellation does not commit');
+  assert.equal(f.rows[0].styles.has('--drag-x'), false);
+  assert.equal(f.rows[1].styles.has('--drag-shift'), false);
+});
 
 test('limit provider expansion goes through one shared helper', () => {
   const app = readRendererFile('app.js');
@@ -201,7 +225,7 @@ test('the limits section tells the user rows can be dragged', () => {
     'the reorder note should introduce the list rather than follow it'
   );
   const i18n = readRendererFile('i18n.js');
-  assert.equal((i18n.match(/'settings\.limits\.reorderNote':/g) || []).length, 5, 'one entry per bundled locale');
+  assert.equal((i18n.match(/'settings\.limits\.reorderNote':/g) || []).length, 6, 'one entry per bundled locale');
 });
 
 test('the renderer loads the drag modules', () => {
@@ -236,7 +260,7 @@ test('the four Main Screen lists keep the drag handle as an affordance', () => {
   assert.match(app, /function createPreferenceOrderHandle\(\{ kind, id, label, count \}\)/);
   const handleCalls = app.match(/createPreferenceOrderHandle\(\{/g) || [];
   assert.equal(handleCalls.length, 5, 'one definition plus four remaining call sites');
-  const handleBody = app.slice(app.indexOf('function createPreferenceOrderHandle('), app.indexOf('const VIEW_PREFERENCE_SUBGROUPS'));
+  const handleBody = app.slice(app.indexOf('function createPreferenceOrderHandle('), app.indexOf('const HOME_MODULE_SUBGROUPS'));
   assert.doesNotMatch(handleBody, /pointerdown/);
   assert.match(handleBody, /aria-keyshortcuts/);
 });
@@ -270,11 +294,30 @@ test('the drop mirrors the new order locally before anything can repaint', () =>
   // onPreferenceOrderCommit compares against the value just mirrored, so it
   // would treat the write as a no-op.
   const app = readRendererFile('app.js');
-  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('function renderViewPreferences('));
+  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('const MAIN_VIEW_SETTINGS = '));
   // The controller hands over ids; the comma-joined setting is this list's own
   // storage format and stays in the wiring.
-  assert.match(wiring, /mirrorOrder: \(order\) => \{ state\.settings = \{ \.\.\.state\.settings, limitProviderOrder: order\.join\(','\) \}; \}/);
-  assert.match(wiring, /persistOrder: \(order\) => void saveSettings\(\{ limitProviderOrder: order\.join\(','\) \}\)/);
+  let config;
+  const inactive = 'plugin:disabled-plugin:quota';
+  const state = { settings: { limitProviderOrder: `claude,cursor,${inactive},codex` } };
+  const saves = [];
+  const helper = app.slice(app.indexOf('function limitProviderOrderWithEnabled('), app.indexOf('function enabledLimitProviderOrder('));
+  vm.runInNewContext(`${helper}\n${wiring}`, {
+    state, rowDragControllerApi: { createRowDragController: value => { config = value; } },
+    verticalDragSortApi: {}, els: {}, LIMIT_PROVIDER_DRAG_EXCLUDED: '',
+    setLimitProviderSettingsExpanded() {}, preserveSettingsPanelScroll() {},
+    limitProviderOrderApi: require('../../src/electron/renderer/limits/providerOrder'),
+    settingsListFilterApi: require('../../src/electron/renderer/settingsListFilter'),
+    desktopLimitProviders: () => [{ id: 'claude' }, { id: 'cursor' }, { id: 'codex' }],
+    saveSettings: value => saves.push(value)
+  });
+  // Only the enabled group is dragged; the disabled provider keeps its slot.
+  const visibleOrder = ['codex', 'claude'];
+  const mirrored = config.mirrorOrder(visibleOrder);
+  assert.equal(mirrored, `codex,cursor,${inactive},claude`);
+  assert.equal(state.settings.limitProviderOrder, mirrored, 'inactive and disabled slots survive the immediate mirror');
+  config.persistOrder(visibleOrder, 'codex', mirrored);
+  assert.equal(saves[0].limitProviderOrder, mirrored, 'save uses the preserved value returned before repaint');
   assert.doesNotMatch(wiring, /onPreferenceOrderCommit\(/);
   const controllerSource = readRendererFile('rowDragController.js');
   assert.doesNotMatch(controllerSource, /join\(','\)/, 'serialization belongs to the caller');
@@ -375,7 +418,7 @@ test('the drop preserves settings scroll across the DOM reorder and deferred rep
 
   // The limits list supplies the settings panel guard.
   const app = readRendererFile('app.js');
-  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('function renderViewPreferences('));
+  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('const MAIN_VIEW_SETTINGS = '));
   assert.match(wiring, /preserveScroll: preserveSettingsPanelScroll,/);
   assert.match(wiring, /applyOrder: \(order\) => applyPreferenceOrder\('provider', order\),/);
   assert.match(wiring, /requestRender: \(\) => renderLimitProviderCheckboxes\(\)/);

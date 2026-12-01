@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const childProcess = require('node:child_process');
 const test = require('node:test');
 
 const {
@@ -9,12 +10,14 @@ const {
   emptyWslBundle,
   wslUsageHomes,
   homeHasData,
+  detectWslClientsAsync,
   collectWslUsage
 } = require('../../src/shared/wslUsage');
 
 test('homeHasData returns the client ids whose markers are present', () => {
   const home = '\\\\wsl$\\Ubuntu\\home\\u';
   const present = new Set([
+    `${home}\\.local\\share\\goose\\sessions\\sessions.db`,
     `${home}\\.codex\\sessions`,
     `${home}\\.hermes`,
     `${home}\\.local\\share\\opencode`,
@@ -22,7 +25,65 @@ test('homeHasData returns the client ids whose markers are present', () => {
   ]);
   const existsSync = (p) => present.has(p);
   const ids = homeHasData(home, existsSync);
-  assert.deepEqual([...ids].sort(), ['codex', 'hermes', 'opencode', 'zcode']);
+  assert.deepEqual([...ids].sort(), ['codex', 'goose', 'hermes', 'opencode', 'zcode']);
+});
+
+test('each shared host directory discovers and attributes a WSL-only home', async () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\alice';
+  const entries = [
+    ['.factory/sessions', 'droid'],
+    ['.qwen/projects', 'qwen'],
+    ['.pi/agent/sessions', 'pi'],
+    ['.omp/agent/sessions', 'omp'],
+    ['.omo/agent/sessions', 'senpi'],
+    ['.senpi/agent/sessions', 'senpi'],
+    ['.omo/senpi-task', 'senpi'],
+    ['.commandcode/projects', 'commandcode']
+  ];
+  for (const [marker, client] of entries) {
+    const markerPath = `${home}\\${marker.replace(/\//g, '\\')}`;
+    const deps = {
+      platform: 'win32',
+      exec: (cmd) => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+      readdirSync: (dir) => dir === '\\\\wsl$\\Ubuntu\\home' ? ['alice'] : [],
+      existsSync: (value) => value === markerPath
+    };
+    assert.deepEqual(homeHasData(home, deps.existsSync, deps.readdirSync), [client]);
+    assert.deepEqual(wslUsageHomes(deps), [home]);
+    const { detected } = await collectWslUsage({ clients: client, runTokscale: async () => ({ entries: [] }) }, deps);
+    assert.deepEqual(detected, [client]);
+  }
+});
+
+test('native-only Copilot WSL home is discovered and its usage is collected', async () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\alice';
+  const marker = require('node:path').win32.join(home, '.copilot', 'session-state');
+  const deps = {
+    platform: 'win32',
+    exec: (cmd) => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+    readdirSync: (dir) => dir === '\\\\wsl$\\Ubuntu\\home' ? ['alice'] : [],
+    existsSync: (value) => value === marker
+  };
+  assert.deepEqual(homeHasData(home, deps.existsSync, deps.readdirSync), ['copilot']);
+  assert.deepEqual(wslUsageHomes(deps), [home]);
+  const calls = [];
+  const { bundle, detected } = await collectWslUsage({
+    clients: 'copilot',
+    commandTimeoutMs: 120000,
+    allTimeTimeoutMs: 1800000,
+    runTokscale: async (args) => {
+      calls.push(args);
+      return { entries: [{ client: 'copilot', model: 'gpt-5', inputTokens: 75, outputTokens: 25 }] };
+    }
+  }, deps);
+  assert.deepEqual(detected, ['copilot']);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(call => call.commandTimeoutMs), [120000, 120000, 1800000]);
+  assert.ok(calls.every(args => args.clients === 'copilot' && args.flags.includes(home)));
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(bundle[period].totalTokens, 100);
+    assert.equal(bundle[period].clients.copilot, 100);
+  }
 });
 
 test('homeHasData maps an alternate-root marker to its client id', () => {
@@ -30,6 +91,37 @@ test('homeHasData maps an alternate-root marker to its client id', () => {
   const present = new Set([`${home}\\.kimi-code\\sessions`]);
   const ids = homeHasData(home, (p) => present.has(p));
   assert.deepEqual([...ids], ['kimi']);
+});
+
+test('homeHasData detects Muse sessions in a WSL home', () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\u';
+  const marker = `${home}\\.local\\share\\muse\\sessions`;
+  assert.deepEqual(homeHasData(home, (path) => path === marker), ['muse']);
+});
+
+test('homeHasData detects fx sessions in a WSL home', () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\u';
+  const marker = `${home}\\.fx\\sessions`;
+  assert.deepEqual(homeHasData(home, (path) => path === marker), ['fx']);
+});
+
+test('homeHasData detects MiniMax Code runtime stores in a WSL home', () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\u';
+  for (const dir of ['.minimax', '.mavis']) {
+    const marker = `${home}\\${dir}\\v2\\sessions`;
+    assert.deepEqual(homeHasData(home, (path) => path === marker), ['mcode']);
+  }
+});
+
+test('homeHasData detects a WSL home that only has a MiniMax Code profile', () => {
+  const home = '\\\\wsl$\\Ubuntu\\home\\u';
+  for (const dir of ['.minimax-work', '.mavis-team']) {
+    const marker = `${home}\\${dir}\\v2\\sessions`;
+    const readdirSync = (p) => (p === home ? ['.bashrc', '.minimax-', dir] : []);
+    assert.deepEqual(homeHasData(home, (path) => path === marker, readdirSync), ['mcode']);
+  }
+  // A profile-looking name without a session store does not mark the home.
+  assert.deepEqual(homeHasData(home, () => false, (p) => (p === home ? ['.minimax-work'] : [])), []);
 });
 
 test('homeHasData attributes Kilo CLI and extension markers to one client', () => {
@@ -158,11 +250,11 @@ test('wslUsageHomes returns [] when no distro is running', () => {
 });
 
 // A WSL home that only holds a new A-class client's data (pi, Oh My Pi, zed,
-// Kilo, Command Code, DSH, micode, zcode, kiro, LM Studio) must still be discovered — mirroring the sync
-// point each new tracked client adds (see AGENTS.md "Tracked-client list must
-// stay in sync"). Zed's marker is the threads.db file, not the directory
+// Kilo, Command Code, DSH, mimo, zcode, kiro, LM Studio) must still be discovered — mirroring the sync
+// point each new tracked client adds (see docs/providers/README.md "Adding a tracked
+// client"). Zed's marker is the threads.db file, not the directory
 // (tokscale checks is_file()).
-test('wslUsageHomes keeps a home whose only tracked-client data is pi, zed, Kilo, Command Code, DSH, micode, zcode, kiro, or LM Studio', () => {
+test('wslUsageHomes keeps a home whose only tracked-client data is pi, zed, Kilo, Command Code, DSH, mimo, zcode, kiro, or LM Studio', () => {
   function homesFor(markerRel) {
     return wslUsageHomes({
       platform: 'win32',
@@ -234,6 +326,48 @@ test('wslUsageHomes keeps a home whose only data is an alternate root', () => {
     assert.deepEqual(homesFor(rel), ['\\\\wsl$\\Ubuntu\\home\\alice'], `alt root not discovered: ${rel}`);
   }
 });
+
+for (const encoding of ['utf16le', 'utf8']) {
+  test(`WSL usage and Settings discover homes from ${encoding} command output`, async (t) => {
+    const distro = 'Ubuntu-開發';
+    const homeRoot = `\\\\wsl$\\${distro}\\home`;
+    const home = `${homeRoot}\\alice`;
+    const output = Buffer.from(`Debian\r\n${distro}\r\n`, encoding);
+    function stdout(cmd, args, options) {
+      assert.equal(options.encoding, 'buffer');
+      if (cmd === 'reg') return Buffer.from('Lxss');
+      assert.equal(cmd, 'wsl.exe');
+      assert.deepEqual(args, ['--list', '--quiet', '--running']);
+      return output;
+    }
+    t.mock.method(childProcess, 'execFileSync', stdout);
+    t.mock.method(childProcess, 'execFile', (cmd, args, options, callback) => {
+      const bytes = stdout(cmd, args, options);
+      queueMicrotask(() => callback(null, bytes));
+      return {};
+    });
+    const readdirSync = (dir) => dir === homeRoot ? ['alice'] : [];
+    const existsSync = (file) => file === `${home}\\.claude\\projects`;
+    const deps = { platform: 'win32', readdirSync, existsSync };
+
+    assert.deepEqual(listRunningWslDistros(deps), ['Debian', distro]);
+    const { bundle, detected } = await collectWslUsage({
+      clients: 'claude',
+      allTimeSince: '2025-01-01',
+      runTokscale: ({ flags }) => {
+        assert.equal(flags[flags.indexOf('--home') + 1], home);
+        return entriesJson(10);
+      }
+    }, deps);
+    assert.deepEqual(detected, ['claude']);
+    assert.equal(bundle.today.totalTokens, 10);
+    assert.equal(bundle.month.totalTokens, 10);
+    assert.equal(bundle.allTime.totalTokens, 10);
+    assert.deepEqual(await detectWslClientsAsync({
+      platform: 'win32', clients: ['claude'], readdir: readdirSync, exists: existsSync
+    }), ['claude']);
+  });
+}
 
 function entriesJson(tokens) {
   return { entries: [{ client: 'claude', sessionId: 's1', model: 'claude-opus-4-8', input: tokens, output: 0, cost: 0 }] };
@@ -348,24 +482,18 @@ test('collectWslUsage does not report detected clients the user is not tracking'
   assert.deepEqual(detected, ['codex']); // openclaw marker present but untracked -> excluded
 });
 
-test('collectWslUsage parses Proma-only WSL homes without calling tokscale', async () => {
+test('collectWslUsage scans a Proma-only WSL home through tokscale --home', async () => {
   const home = '\\\\wsl$\\Ubuntu\\home\\u';
-  const now = new Date('2026-07-10T08:00:00.000Z');
-  let promaOptions = null;
+  const calls = [];
   const { bundle, detected } = await collectWslUsage(
     {
-      clients: '',
+      clients: 'proma',
       trackedClients: 'proma',
       allTimeSince: '2025-01-01',
       commandTimeoutMs: 1000,
-      now,
-      buildPromaPeriods: (options) => {
-        promaOptions = options;
-        return {
-          today: { entries: [{ client: 'proma', model: 'm', input: 9, output: 1 }] },
-          month: { entries: [{ client: 'proma', model: 'm', input: 20 }] },
-          allTime: { entries: [{ client: 'proma', model: 'm', input: 30 }] }
-        };
+      runTokscale: async ({ clients, flags }) => {
+        calls.push({ clients, flags });
+        return { entries: [{ client: 'proma', model: 'm', input: 9, output: 1 }] };
       }
     },
     {
@@ -376,41 +504,34 @@ test('collectWslUsage parses Proma-only WSL homes without calling tokscale', asy
     }
   );
   assert.deepEqual(detected, ['proma']);
-  assert.deepEqual(promaOptions, {
-    now,
-    allTimeSince: '2025-01-01',
-    roots: [`${home}\\.proma\\agent-sessions`]
-  });
+  assert.deepEqual(calls.map(({ clients }) => clients), ['proma', 'proma', 'proma']);
+  assert.ok(calls.every(({ flags }) => flags[flags.indexOf('--home') + 1] === home));
   assert.equal(bundle.today.clients.proma, 10);
-  assert.equal(bundle.month.clients.proma, 20);
-  assert.equal(bundle.allTime.clients.proma, 30);
 });
 
-test('collectWslUsage applies the cached Proma price to WSL rows', async () => {
+test('collectWslUsage includes JSONL-only Qoder CN but excludes CatPaw', async () => {
   const home = '\\\\wsl$\\Ubuntu\\home\\u';
-  let pricingRows = null;
-  let buildOptions = null;
-  await collectWslUsage(
+  const seen = [];
+  const { detected } = await collectWslUsage(
     {
-      clients: '', trackedClients: 'proma', allTimeSince: '2025-01-01', now: new Date('2026-07-10T08:00:00.000Z'),
-      collectPromaRows: () => [{ model: 'gpt-5', input: 10 }],
-      resolvePromaPricing: async (rows) => {
-        pricingRows = rows;
-        return { 'gpt-5': { inputCostPerToken: 0.000001 } };
-      },
-      buildPromaPeriods: (options) => {
-        buildOptions = options;
-        return { today: { entries: [] }, month: { entries: [] }, allTime: { entries: [] } };
+      clients: 'claude,catpaw,qodercn',
+      trackedClients: 'claude,catpaw,qodercn',
+      allTimeSince: '2025-01-01',
+      commandTimeoutMs: 1000,
+      runTokscale: async ({ clients }) => {
+        seen.push(clients);
+        return { entries: [] };
       }
     },
     {
-      platform: 'win32', exec: (cmd) => (cmd === 'reg' ? 'Lxss' : 'Ubuntu\n'), readdirSync: () => ['u'],
-      existsSync: (p) => p === `${home}\\.proma\\agent-sessions`
+      platform: 'win32',
+      exec: (cmd) => (cmd === 'reg' ? 'Lxss' : 'Ubuntu\n'),
+      readdirSync: () => ['u'],
+      existsSync: (p) => p === `${home}\\.claude\\projects` || p === `${home}\\.qoder-cn\\projects`
     }
   );
-  assert.deepEqual(pricingRows, [{ model: 'gpt-5', input: 10 }]);
-  assert.deepEqual(buildOptions.rows, pricingRows);
-  assert.deepEqual(buildOptions.pricingByModel, { 'gpt-5': { inputCostPerToken: 0.000001 } });
+  assert.deepEqual(detected, ['claude', 'qodercn']);
+  assert.deepEqual(seen, ['claude,qodercn', 'claude,qodercn', 'claude,qodercn']);
 });
 
 test('collectWslUsage returns empty bundle when no homes', async () => {
@@ -441,4 +562,32 @@ test('collectWslUsage logs and skips a home that throws, keeps others', async ()
   assert.equal(bundle.today.totalTokens, 7); // Ubuntu counted, Debian skipped
   assert.equal(logs.length, 1);
   assert.match(logs[0], /Debian/);
+});
+
+test('detectWslClientsAsync probes requested clients asynchronously in a single pass', async () => {
+  assert.deepEqual(await detectWslClientsAsync({ platform: 'darwin' }), []);
+  const order = [];
+  const checkedPaths = [];
+  const probe = detectWslClientsAsync({
+    platform: 'win32',
+    clients: ['hermes', 'codex'],
+    exec: async (cmd) => {
+      if (cmd === 'wsl.exe') await new Promise((resolve) => setTimeout(resolve, 40));
+      return cmd === 'reg' ? 'Lxss' : 'Ubuntu\n';
+    },
+    readdir: async () => ['alice'],
+    exists: async (target) => {
+      checkedPaths.push(target);
+      return target === '\\\\wsl$\\Ubuntu\\home\\alice\\.hermes';
+    }
+  }).then((result) => {
+    order.push('probe');
+    return result;
+  });
+  await new Promise((resolve) => setTimeout(() => { order.push('timer'); resolve(); }, 10));
+  const detected = await probe;
+  assert.deepEqual(order, ['timer', 'probe']);
+  assert.deepEqual(detected, ['hermes']);
+  assert.equal(checkedPaths.filter((p) => p.endsWith('\\.hermes')).length, 1);
+  assert.equal(checkedPaths.some((p) => p.includes('\\.claude\\')), false);
 });

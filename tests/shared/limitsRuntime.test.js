@@ -1,10 +1,19 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { performance } = require('node:perf_hooks');
 const test = require('node:test');
 
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+
+// These cases reach the MiMo provider, whose console ledger defaults to the
+// app's own data directory; a test must never write there. The same isolation
+// the archive tests make with this variable, for the whole file (node runs each
+// test file in its own process).
+const testDataDir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mimo-ledger-tests-'));
+process.env.TOKEN_MONITOR_SHARED_DIR = testDataDir;
+test.after(() => fs.rmSync(testDataDir, { recursive: true, force: true }));
 
 function deferred() {
   let resolve;
@@ -162,6 +171,27 @@ test('different account scopes stay independent inside one provider lane', async
   runtime.stop();
 });
 
+test('probe events list every probe in flight by the account it is for', async () => {
+  const events = [];
+  const runtime = createLimitsRuntime({ limitProviders: ['kimi'] }, runtimeDeps({
+    onEvent: (event) => events.push(event),
+    probeProvider: async () => [providerRow('kimi', 'account', 'Kimi')]
+  }));
+
+  await runtime.refresh({ provider: 'kimi', accountKey: 'Key-1', credential: 'secret-cookie' }, 'credential-edit');
+  await runtime.refresh({ provider: 'kimi' }, 'manual');
+
+  const probes = events.map((event) => [event.type, event.probes]);
+  assert.deepEqual(probes, [
+    ['probe-start', [{ provider: 'kimi', account: { field: 'accountKey', value: 'key-1' } }]],
+    ['probe-finish', []],
+    ['probe-start', [{ provider: 'kimi', account: null }]],
+    ['probe-finish', []]
+  ]);
+  assert.ok(!JSON.stringify(events).includes('secret-cookie'));
+  runtime.stop();
+});
+
 test('diagnostic events expose queue state without leaking scoped credentials', async () => {
   const events = [];
   const runtime = createLimitsRuntime({ limitProviders: ['kimi'] }, runtimeDeps({
@@ -191,7 +221,8 @@ test('diagnostic events expose queue state without leaking scoped credentials', 
     retryAt: null,
     lastAttemptAt: diagnostics.providers[0].lastAttemptAt,
     lastSuccessAt: '2026-07-21T00:00:00.000Z',
-    lastFailureCode: null
+    lastFailureCode: null,
+    lastFailureDetail: null
   });
   assert.match(diagnostics.providers[0].lastAttemptAt, /^\d{4}-\d{2}-\d{2}T/);
   runtime.stop();
@@ -347,6 +378,42 @@ test('a fast provider publishes before a slower provider finishes', async () => 
   runtime.stop();
 });
 
+test('a quota row refresh during a cooldown or a failed probe reports why nothing new is coming', async () => {
+  const { limitRefreshOutcome } = require('../../src/electron/deviceRuntimeCoordinator');
+  const clock = fakeClock(10_000);
+  let mode = 'rate-limited';
+  const runtime = createLimitsRuntime({ limitProviders: ['kimi'] }, runtimeDeps({
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    random: () => 0,
+    probeProvider: async (_provider, _config, context) => {
+      if (mode === 'throws') throw new Error('socket hang up');
+      if (mode === 'rate-limited') {
+        context.onRetryAfter(30_000);
+        return [{ provider: 'kimi', status: 'sourceRateLimited', windows: [] }];
+      }
+      return [providerRow('kimi', 'account', 'Kimi')];
+    }
+  }));
+
+  await runtime.refresh({ provider: 'kimi' }, 'interval');
+  // The row button's reason does not bypass a provider's Retry-After.
+  assert.deepEqual(limitRefreshOutcome(await runtime.refresh({ provider: 'kimi', accountKey: 'account' }, 'account-panel')), {
+    ok: false, reason: 'cooldown', retryAt: new Date(40_000).toISOString()
+  });
+  clock.advance(30_000);
+  mode = 'ok';
+  await waitFor(() => runtime.getSnapshot().providers.some((row) => row.status === 'ok'), 'cooldown retry');
+  assert.deepEqual(limitRefreshOutcome(await runtime.refresh({ provider: 'kimi', accountKey: 'account' }, 'account-panel')), { ok: true });
+  mode = 'throws';
+  const failed = limitRefreshOutcome(await runtime.refresh({ provider: 'kimi', accountKey: 'account' }, 'account-panel'));
+  assert.equal(failed.ok, false);
+  assert.equal(failed.reason, 'failed');
+  runtime.stop();
+  assert.deepEqual(limitRefreshOutcome(false), { ok: false, reason: 'unavailable' });
+});
+
 test('Retry-After defers the provider retry and manual refresh does not bypass it', async () => {
   const clock = fakeClock(10_000);
   const calls = [];
@@ -459,6 +526,26 @@ test('a transient failure retains matching lastGood windows with the latest stat
   runtime.stop();
 });
 
+test('a generic cache invalidation cannot clear known accounts in a provider lane', async (t) => {
+  const seed = providerRow('cursor', 'account', 'Cursor', {
+    windows: [{ kind: 'billing', label: 'Cursor Models', usedPercent: 0 }]
+  });
+  const runtime = createLimitsRuntime({
+    limitProviders: ['cursor'], previousLimits: { providers: [seed] }
+  }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async () => [{
+      provider: 'cursor', status: 'unavailable', windows: [],
+      invalidateCachedWindowLabels: ['Cursor Models']
+    }]
+  }));
+  t.after(() => runtime.stop());
+  const before = runtime.getSnapshot().providers[0];
+  await runtime.refresh({ provider: 'cursor' }, 'interval');
+  assert.equal(runtime.getSnapshot().providers[0].status, 'unavailable');
+  assert.deepEqual(runtime.getSnapshot().providers[0].windows, before.windows);
+});
+
 test('a Codex source-rate-limited response retains the last known quota windows', async () => {
   const results = [
     [providerRow('codex', 'account', 'Plus', { updatedAt: '2026-07-21T00:00:00.000Z' })],
@@ -499,6 +586,63 @@ test('a mixed full result marks an expected missing identity unavailable without
   runtime.stop();
 });
 
+test('an explicit identity removal drops a disappeared automatic account without publishing a marker', async () => {
+  const results = [
+    [providerRow('mimo', 'A', 'Account A'), providerRow('mimo', 'B', 'Account B')],
+    [providerRow('mimo', 'A', 'Account A'), { provider: 'mimo', accountKey: 'B', removed: true }]
+  ];
+  const runtime = createLimitsRuntime({ limitProviders: ['mimo'] }, runtimeDeps({
+    probeProvider: async () => results.shift()
+  }));
+
+  await runtime.refresh({ provider: 'mimo' }, 'startup');
+  await runtime.refresh({ provider: 'mimo' }, 'interval');
+  assert.deepEqual(runtime.getSnapshot().providers.map((row) => row.accountKey), ['A']);
+  assert.equal(JSON.stringify(runtime.getSnapshot()).includes('removed'), false);
+  runtime.stop();
+});
+
+test('a superseded Ollama identity lookup cannot consume the accepted account removal', async (t) => {
+  const { hashKey } = require('../../src/shared/hashKey');
+  let at = Date.parse('2026-10-25T00:00:00Z');
+  let identityPending = false;
+  const key = 'fixture-ollama-superseded-identity';
+  const runtime = createLimitsRuntime({ limitProviders: ['ollama'], ollamaApiKey: key }, runtimeDeps({
+    autoRetry: false,
+    env: {},
+    now: () => at,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/api/balance')) {
+        return { ok: true, status: 200, json: async () => ({ included: { balance_usd: 40, allowance_usd: 60 } }) };
+      }
+      if (at === Date.parse('2026-10-25T00:00:00Z')) {
+        return { ok: true, status: 200, json: async () => ({ Email: 'fixture@example.com', Plan: 'pro' }) };
+      }
+      identityPending = true;
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(Object.assign(new Error('superseded'), { name: 'AbortError' })), { once: true });
+      });
+    }
+  }));
+  t.after(() => runtime.stop());
+
+  await runtime.refresh({ provider: 'ollama' }, 'manual');
+  assert.equal(runtime.getSnapshot().providers[0].accountKey, hashKey('ollama', 'fixture@example.com'));
+  at += 6 * 60 * 60 * 1000 + 1;
+  const superseded = runtime.refresh({ provider: 'ollama' }, 'manual');
+  await waitFor(() => identityPending, 'expired identity lookup');
+  const trailing = runtime.refresh({ provider: 'ollama' }, 'manual');
+  assert.equal((await superseded).superseded, true);
+  await trailing;
+
+  const rows = runtime.getSnapshot().providers;
+  assert.equal(rows.length, 1, 'the last accepted email identity must be retired even after a discarded lookup');
+  assert.equal(rows[0].accountKey, hashKey('ollama', `api-key:${key}`));
+  assert.equal(rows[0].status, 'ok');
+  assert.equal(rows[0].windows[0].remaining, 40);
+  assert.equal(JSON.stringify(rows).includes('removed'), false, 'control rows never enter the snapshot');
+});
+
 test('a new identity failure never retains the removed identity windows', async () => {
   const results = [
     [providerRow('mimo', 'A', 'Account A')],
@@ -530,6 +674,22 @@ test('clearing an identity removes old windows synchronously and blocks late com
   job.resolve([providerRow('mimo', 'A', 'Old account')]);
   assert.equal((await pending).superseded, true);
   assert.deepEqual(runtime.getSnapshot().providers, []);
+  runtime.stop();
+});
+
+test('replacing a MiMo membership clears only that member, not the console balance', () => {
+  const member = providerRow('mimo', 'member-A', 'Membership');
+  const consoleAccount = providerRow('mimo', 'console-B', 'Pay-as-you-go', {
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 9, currency: 'CNY' }]
+  });
+  const runtime = createLimitsRuntime({
+    limitProviders: ['mimo'],
+    previousLimits: { providers: [member, consoleAccount] }
+  }, runtimeDeps());
+
+  runtime.clear({ provider: 'mimo', accountKey: 'member-A' }, 'credential-save');
+  assert.deepEqual(runtime.getSnapshot().providers.map((row) => row.accountKey), ['console-B']);
+  assert.equal(runtime.getSnapshot().providers[0].windows[0].remaining, 9);
   runtime.stop();
 });
 
@@ -810,6 +970,51 @@ test('a retained row from a failed probe never becomes the burn-rate baseline', 
     // so the successful row is the first baseline and no rate exists yet. Only
     // the base interval stays armed.
     assert.deepEqual(clock.delays(), [240_000]);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('partial cached quotas retry without becoming a burn-rate baseline', async () => {
+  const clock = fakeClock(1_000);
+  const calls = [];
+  const events = [];
+  const included = (usedPercent) => ({ kind: 'weekly', label: 'Included usage', usedPercent });
+  const team = (usedPercent) => ({ kind: 'billing', label: 'Team pool', usedPercent });
+  const previous = providerRow('cursor', 'acct', 'Account', { windows: [included(30), team(10)] });
+  const runtime = createLimitsRuntime({
+    limitProviders: ['cursor'], limitsRefreshMode: 'adaptive', previousLimits: { providers: [previous] }
+  }, runtimeDeps({
+    autoStart: true,
+    now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+    retryBaseMs: 60_000, random: () => 0.5,
+    onEvent: (event) => events.push(event),
+    probeProvider: async (provider, _config, context) => {
+      calls.push(context.reason);
+      const partial = calls.length === 1;
+      return [{
+        ...providerRow(provider, 'acct', 'Account', {
+          updatedAt: new Date(clock.now()).toISOString(),
+          windows: partial ? [team(75)] : [included(88), team(90)]
+        }),
+        ...(partial ? { invalidateCachedWindowLabels: ['Cursor Models', 'Other Models'] } : {})
+      }];
+    }
+  }));
+  try {
+    await waitFor(() => events.some((event) => event.type === 'retry-scheduled'), 'partial-result retry');
+    const partial = runtime.getSnapshot().providers[0];
+    assert.equal(partial.status, 'unavailable');
+    assert.equal(partial.updatedAt, previous.updatedAt);
+    assert.deepEqual(partial.windows.map((window) => [window.label, window.usedPercent]), [['Included usage', 30], ['Team pool', 75]]);
+    clock.advance(60_000);
+    await waitFor(() => runtime.getSnapshot().providers[0]?.status === 'ok', 'retry recovery');
+    assert.deepEqual(calls, ['startup', 'retry']);
+    // Neither the persisted included quota nor the partially refreshed team
+    // quota is a fresh baseline. Recovery starts sampling, without an early
+    // urgency refresh inferred from the gap before it.
+    assert.deepEqual(clock.delays(), [240_000]);
+    assert.equal(runtime.getSnapshot().providers[0].updatedAt, new Date(clock.now()).toISOString());
   } finally {
     runtime.stop();
   }
@@ -1222,4 +1427,250 @@ test('a retained transient previous row seeds lastGood windows after restart', (
   assert.equal(row.windows.length, 1);
   assert.equal(row.windows[0].usedPercent, 20);
   runtime.stop();
+});
+
+test('unauthorized status clears lastGood so UI shows fresh failure state', async () => {
+  const results = [
+    [providerRow('antigravity', 'account', 'Account', { status: 'ok' })],
+    { error: new Error('unauthorized'), errorStatus: 'unauthorized' }
+  ];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, runtimeDeps({
+    probeProvider: async () => {
+      const next = results.shift();
+      if (next.error) {
+        const err = next.error;
+        err.status = next.errorStatus;
+        throw err;
+      }
+      return next;
+    }
+  }));
+
+  await runtime.refresh({ provider: 'antigravity' }, 'startup');
+  let row = runtime.getSnapshot().providers[0];
+  assert.equal(row.status, 'ok');
+  assert.equal(row.windows.length, 1);
+
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  row = runtime.getSnapshot().providers[0];
+  assert.equal(row.status, 'unauthorized');
+  assert.equal(row.windows.length, 0);
+  runtime.stop();
+});
+
+test('transient status (unavailable) preserves lastGood windows so stale data is visible', async () => {
+  const results = [
+    [providerRow('antigravity', 'account', 'Account', { status: 'ok' })],
+    { error: new Error('unavailable'), errorStatus: 'unavailable' }
+  ];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, runtimeDeps({
+    probeProvider: async () => {
+      const next = results.shift();
+      if (next.error) {
+        const err = next.error;
+        err.status = next.errorStatus;
+        throw err;
+      }
+      return next;
+    }
+  }));
+
+  await runtime.refresh({ provider: 'antigravity' }, 'startup');
+  let row = runtime.getSnapshot().providers[0];
+  assert.equal(row.status, 'ok');
+  assert.equal(row.windows.length, 1);
+  assert.equal(row.windows[0].usedPercent, 20);
+
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  row = runtime.getSnapshot().providers[0];
+  assert.equal(row.status, 'unavailable');
+  assert.equal(row.windows.length, 1);
+  assert.equal(row.windows[0].usedPercent, 20);
+  runtime.stop();
+});
+
+test('MiniMax API-only dispatch reaches the collector without changing other probe scopes', async () => {
+  const seen = [];
+  const runtime = createLimitsRuntime({ limitProviders: ['minimax', 'claude'] }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async (provider, config) => {
+      seen.push([provider, config.limitRefreshScope]);
+      return [];
+    }
+  }));
+  try {
+    await runtime.refresh({ provider: 'minimax' }, 'manual');
+    await runtime.refresh({ provider: 'minimax', source: 'api' }, 'settings-change');
+    await runtime.refresh({ provider: 'claude', source: 'web' }, 'manual');
+    await runtime.refresh({ provider: 'claude', accountKey: 'work' }, 'account-state');
+    assert.deepEqual(seen, [
+      ['minimax', undefined],
+      ['minimax', { provider: 'minimax', source: 'api' }],
+      ['claude', undefined],
+      ['claude', { provider: 'claude', accountKey: 'work' }]
+    ]);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('MiniMax API-only refresh leaves Code identities unchanged across outcomes', async () => {
+  const code = { ...providerRow('minimax', 'code-A', 'MiniMax Code'), source: 'oauth' };
+  const api = providerRow('minimax', 'api-A', 'Pay-as-you-go');
+  for (const outcome of ['throw', 'api-only', 'not-configured', 'transient']) {
+    const runtime = createLimitsRuntime({ limitProviders: ['minimax'] }, runtimeDeps({
+      autoRetry: false,
+      probeProvider: async (_provider, _config, context) => {
+        if (context.scope.source !== 'api') return [code, api];
+        if (outcome === 'throw') {
+          const error = new Error('API offline');
+          error.status = 'unavailable';
+          throw error;
+        }
+        if (outcome === 'api-only') return [api];
+        return [{ provider: 'minimax', source: 'api', status: outcome === 'transient'
+          ? 'unavailable' : 'notConfigured', windows: [] }];
+      }
+    }));
+    try {
+      await runtime.refresh({ provider: 'minimax' }, 'manual');
+      await runtime.refresh({ provider: 'minimax', source: 'api' }, 'settings-change');
+      for (const afterClear of [false, true]) {
+        if (afterClear) runtime.clear({ provider: 'minimax', source: 'api' }, 'settings-change');
+        const retained = runtime.getSnapshot().providers.find(row => row.accountKey === 'code-A');
+        assert.equal(retained?.status, 'ok', `${outcome} / clear=${afterClear}`);
+        assert.equal(retained?.source, 'oauth', outcome);
+        assert.equal(retained?.windows[0]?.usedPercent, 20, outcome);
+      }
+    } finally {
+      runtime.stop();
+    }
+  }
+});
+
+test('clearing MiniMax API preserves a Code lane whose last good result was API', async () => {
+  const row = providerRow('minimax', 'shared', 'MiniMax Code', { windows: [] });
+  const runtime = createLimitsRuntime({ limitProviders: ['minimax'] }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async (_provider, _config, context) => {
+      if (context.scope.source === 'oauth') {
+        const error = new Error('offline');
+        error.status = 'unavailable';
+        throw error;
+      }
+      return [row];
+    }
+  }));
+  await runtime.refresh({ provider: 'minimax', accountKey: 'shared', source: 'api' }, 'manual');
+  await runtime.refresh({ provider: 'minimax', accountKey: 'shared', source: 'oauth' }, 'login');
+  runtime.clear({ provider: 'minimax', source: 'api' }, 'settings-change');
+  const [retained] = runtime.getSnapshot().providers;
+  assert.equal(retained.accountKey, 'shared');
+  assert.equal(retained.status, 'unavailable');
+  runtime.stop();
+});
+
+test('a MiniMax API placeholder that hides itself clears the previous failure detail', async () => {
+  let apiOutcome = 'error';
+  const runtime = createLimitsRuntime({ limitProviders: ['minimax'] }, runtimeDeps({
+    probeProvider: async (_provider, _config, context) => {
+      if (context.scope.source === 'oauth') {
+        return [{ ...providerRow('minimax', 'shared', 'MiniMax Code', { windows: [] }), source: 'oauth' }];
+      }
+      if (apiOutcome === 'error') {
+        const error = new Error('api offline');
+        error.status = 'unavailable';
+        throw error;
+      }
+      return [{ provider: 'minimax', status: 'notConfigured' }];
+    }
+  }));
+  try {
+    await runtime.refresh({ provider: 'minimax', accountKey: 'shared', source: 'oauth' }, 'login');
+    await runtime.refresh({ provider: 'minimax', source: 'api' }, 'settings-change');
+    assert.ok(runtime.getDiagnostics().providers[0].lastFailureDetail, 'the API outage is on record');
+
+    apiOutcome = 'placeholder';
+    await runtime.refresh({ provider: 'minimax', source: 'api' }, 'settings-change');
+    assert.equal(runtime.getDiagnostics().providers[0].lastFailureDetail, null);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('Muse anonymous source reset refreshes stay provider-wide without duplicate or retained identities', async () => {
+  for (const sources of [['web'], ['cli', 'web']]) {
+    const clock = fakeClock(Date.parse('2026-11-01T00:00:00Z'));
+    const reset = new Date(clock.now() + 1000).toISOString();
+    const calls = [];
+    let hasWeb = true;
+    const runtime = createLimitsRuntime({ limitProviders: ['muse'], limitsRefreshMs: 60_000 }, runtimeDeps({
+      autoStart: true, now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+      probeProvider: async (_provider, _config, context) => {
+        calls.push(context);
+        return sources.map((source) => source === 'web' && !hasWeb
+          ? { provider: 'muse', source, removed: true }
+          : { provider: 'muse', source, status: 'ok', accountLabel: source === 'web' ? 'Muse (Meta)' : '',
+            updatedAt: new Date(clock.now()).toISOString(), windows: [{ kind: 'weekly', usedPercent: calls.length, resetsAt: reset }] });
+      }
+    }));
+    try {
+      await waitFor(() => runtime.getSnapshot().providers.length === sources.length, 'Muse startup');
+      clock.advance(31_000);
+      await waitFor(() => calls.length >= 2, 'Muse reset dispatch');
+      await waitFor(() => runtime.getSnapshot().providers.some((row) => row.updatedAt === new Date(clock.now()).toISOString()), 'Muse reset commit');
+      assert.equal(runtime.getSnapshot().providers.length, sources.length);
+      assert.deepEqual(calls[1].scope, { provider: 'muse' });
+      assert.equal(calls.length, 2, 'simultaneous anonymous boundaries need one full-provider refresh');
+      await runtime.refresh({ provider: 'muse', accountLabel: 'Muse (Meta)' }, 'manual');
+      assert.equal(runtime.getSnapshot().providers.length, sources.length);
+      hasWeb = false;
+      await runtime.refresh({ provider: 'muse' }, 'credential-save');
+      assert.deepEqual(runtime.getSnapshot().providers.map((row) => row.source), sources.filter((source) => source !== 'web'));
+    } finally {
+      runtime.stop();
+    }
+  }
+});
+
+test('anonymous removal markers cannot erase provider-wide state on failed or account-scoped probes', async () => {
+  for (const accountScoped of [false, true]) {
+    const runtime = createLimitsRuntime({ limitProviders: ['kimi'], previousLimits: { providers: [{
+      provider: 'kimi', source: 'api', status: 'unavailable', updatedAt: new Date().toISOString(), windows: []
+    }] } }, runtimeDeps({
+      probeProvider: async () => [
+        providerRow('kimi', 'A', 'Account A', { status: accountScoped ? 'ok' : 'unavailable' }),
+        { provider: 'kimi', removed: true }
+      ]
+    }));
+    try {
+      await runtime.refresh(accountScoped ? { provider: 'kimi', accountKey: 'A' } : { provider: 'kimi' }, 'manual');
+      const rows = runtime.getSnapshot().providers;
+      assert.equal(rows.length, 2);
+      assert.ok(rows.some(row => !row.accountKey && row.status === 'unavailable'));
+      assert.equal(JSON.stringify(rows).includes('removed'), false);
+    } finally { runtime.stop(); }
+  }
+});
+
+
+test('anonymous quota remains when its successful replacement was cleared during the probe', async () => {
+  const job = deferred();
+  let started = false;
+  const runtime = createLimitsRuntime({ limitProviders: ['kimi'], previousLimits: { providers: [{
+    provider: 'kimi', source: 'api', status: 'ok', updatedAt: new Date().toISOString(),
+    windows: [{ kind: 'session', usedPercent: 25 }]
+  }] } }, runtimeDeps({ probeProvider: async () => { started = true; return job.promise; } }));
+  try {
+    const pending = runtime.refresh({ provider: 'kimi' }, 'manual');
+    await waitFor(() => started);
+    runtime.clear({ provider: 'kimi', accountKey: 'A' });
+    job.resolve([providerRow('kimi', 'A', 'Account A'), { provider: 'kimi', removed: true }]);
+    await pending;
+    const rows = runtime.getSnapshot().providers;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].accountKey, '');
+    assert.equal(rows[0].status, 'unavailable');
+    assert.equal(rows[0].windows[0].usedPercent, 25);
+  } finally { runtime.stop(); }
 });

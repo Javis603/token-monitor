@@ -1,10 +1,11 @@
 'use strict';
 
 (function exposeUsageCharts(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('../../shared/vendorPresentation') : root?.TokenMonitorVendorPresentation);
+  if (node) module.exports = api;
   if (root) root.TokenMonitorUsageCharts = api;
-})(typeof window !== 'undefined' ? window : null, function createUsageChartsApi() {
+})(typeof window !== 'undefined' ? window : null, function createUsageChartsApi(vendorPresentation) {
   function n(value) {
     const x = Number(value);
     return Number.isFinite(x) ? x : 0;
@@ -14,6 +15,54 @@
     let total = 0;
     for (const v of Object.values(map || {})) total += n(v && v[metric]);
     return total;
+  }
+
+  // Fold Tokscale's per-client alias into the canonical identity, so a legacy
+  // row that still carries `antigravity-cli` cannot render as a second tool
+  // beside `antigravity`. This runs where the chart reads `perClient`, which is
+  // also where the legend's keys and segments come from, so both stay in sync
+  // without a second folding site.
+  //
+  // Deliberately the same single alias the other renderer paths fold
+  // (`dashboard.js` breakdown, `fixedPeriodRanges.js`): `coerceHistory()` does
+  // not canonicalize a wire payload, so folding a wider set here would make the
+  // chart and the breakdown under it disagree about the very same day. Other
+  // raw ids (`omp`, `kilocode`) are left unfolded on every renderer path alike;
+  // widening that belongs to one shared canonicalizer, not to this chart.
+  const CLIENT_ALIASES = Object.freeze({
+    'antigravity-cli': 'antigravity'
+  });
+
+  function canonicalClientKey(key) {
+    const raw = String(key == null ? '' : key);
+    return CLIENT_ALIASES[raw] || raw;
+  }
+
+  // Sum a `perClient` map by canonical key. Returns undefined for a non-object so
+  // callers can keep treating a missing map as "no data".
+  function foldClientMap(map) {
+    if (!map || typeof map !== 'object') return undefined;
+    const folded = {};
+    for (const [key, value] of Object.entries(map)) {
+      const client = canonicalClientKey(key);
+      const existing = Object.prototype.hasOwnProperty.call(folded, client);
+      if (!existing) {
+        folded[client] = { ...value };
+      } else {
+        const target = folded[client];
+        for (const [metric, metricValue] of Object.entries(value || {})) {
+          target[metric] = n(target[metric]) + n(metricValue);
+        }
+      }
+    }
+    return folded;
+  }
+
+  // The `perClient` map a chart stacks, folded when it is the client axis. The
+  // model axis keeps its own key space, so it is returned as-is.
+  function stackedClientField(entry, field) {
+    if (field !== 'perClient') return entry[field];
+    return foldClientMap(entry[field]);
   }
 
   // Wall-clock "today" as a LOCAL day key. Day cells and the live period totals
@@ -82,23 +131,32 @@
       { width: 600, height: 180, padTop: 8, padRight: 8, padBottom: 20, padLeft: 40, gap: 0.2, stackBy: 'client', metric: 'tokens', labelKey: 'date' },
       options || {}
     );
-    const field = o.stackBy === 'model' ? 'perModel' : 'perClient';
-    const entries = Array.isArray(series) ? series : [];
+  const field = o.stackBy === 'model' ? 'perModel' : 'perClient';
+  const entries = Array.isArray(series) ? series : [];
 
-    const keyTotals = {};
-    for (const e of entries) {
-      for (const [k, v] of Object.entries(e[field] || {})) keyTotals[k] = (keyTotals[k] || 0) + n(v && v[o.metric]);
-    }
-    const keys = Object.keys(keyTotals).sort((a, b) => keyTotals[b] - keyTotals[a] || a.localeCompare(b));
+  // Read the stacked map through the alias fold so a legacy key cannot become a
+  // second series. `keys` and each bar's `segments` are both derived from the
+  // folded map, which is why folding here covers the chart and the legend at
+  // once; the legend is built from `model.keys` / `bar.segments` downstream.
+  const foldedEntries = entries.map((entry) => {
+    const stacked = stackedClientField(entry || {}, field);
+    return stacked === entry?.[field] ? entry : { ...entry, [field]: stacked };
+  });
 
-    const totals = entries.map((e) => sumMetric(e[field], o.metric));
-    const maxTotal = Math.max(1, ...totals);
-    const innerW = o.width - o.padLeft - o.padRight;
-    const innerH = o.height - o.padTop - o.padBottom;
-    const slot = entries.length ? innerW / entries.length : innerW;
-    const barWidth = slot * (1 - o.gap);
+  const keyTotals = {};
+  for (const e of foldedEntries) {
+    for (const [k, v] of Object.entries(e[field] || {})) keyTotals[k] = (keyTotals[k] || 0) + n(v && v[o.metric]);
+  }
+  const keys = Object.keys(keyTotals).sort((a, b) => keyTotals[b] - keyTotals[a] || a.localeCompare(b));
 
-    const bars = entries.map((e, i) => {
+  const totals = foldedEntries.map((e) => sumMetric(e[field], o.metric));
+  const maxTotal = Math.max(1, ...totals);
+  const innerW = o.width - o.padLeft - o.padRight;
+  const innerH = o.height - o.padTop - o.padBottom;
+  const slot = foldedEntries.length ? innerW / foldedEntries.length : innerW;
+  const barWidth = slot * (1 - o.gap);
+
+  const bars = foldedEntries.map((e, i) => {
       const x = o.padLeft + i * slot + (slot - barWidth) / 2;
       const source = e[field] || {};
       let cum = 0;
@@ -110,16 +168,16 @@
         cum += height;
         segments.push({ key: k, value, x, width: barWidth, y: o.padTop + innerH - cum, height });
       }
-      return { label: e[o.labelKey], index: i, x, width: barWidth, total: totals[i], segments };
+      return { label: e[o.labelKey], index: i, x, width: barWidth, total: totals[i], segments, hasRecord: e.hasRecord !== false };
     });
 
     return { width: o.width, height: o.height, plot: { x: o.padLeft, y: o.padTop, w: innerW, h: innerH }, maxTotal, keys, bars };
   }
 
   // Candlesticks from a daily-total series. Each candle aggregates `bucketDays`
-  // consecutive calendar days into one OHLC bar — open = first day, close = last day,
-  // high/low = busiest/quietest day in the bucket — so the high/low can protrude past
-  // the body as a real wick (needs ≥3 days in the bucket to show). Buckets are anchored
+  // consecutive calendar days into one OHLC bar. Open, close, high, and low use the
+  // first, last, busiest, and quietest recorded day. High and low can protrude past
+  // the body as a real wick. Buckets are anchored
   // to the most recent day and grouped backwards, so the latest data always lands on a
   // full bucket and gaps in sparse data still fall into the right calendar bucket.
   function candleChart(daily, options) {
@@ -128,7 +186,7 @@
       options || {}
     );
     const days = (Array.isArray(daily) ? daily : [])
-      .map((d) => ({ date: String(d.date).slice(0, 10), value: n(d[o.metric]) }))
+      .map((d) => ({ date: String(d.date).slice(0, 10), value: n(d[o.metric]), hasRecord: d.hasRecord !== false }))
       .sort((a, b) => a.date.localeCompare(b.date));
     const bucketDays = Math.max(1, Math.round(o.bucketDays));
 
@@ -144,16 +202,22 @@
       }
       base = [...groups.keys()].sort((a, b) => b - a).map((idx) => {
         const ds = groups.get(idx); // days inherit the global sort, so earliest..latest
-        const values = ds.map((d) => d.value);
+        // Missing days keep their calendar slots. Only observed values, including
+        // a recorded zero, contribute to OHLC.
+        const recorded = ds.filter((d) => d.hasRecord);
+        const values = recorded.length ? recorded.map((d) => d.value) : [0];
+        const open = values[0];
+        const close = values[values.length - 1];
         return {
           key: ds[0].date,
           endKey: ds[ds.length - 1].date,
           days: ds.length,
-          open: ds[0].value,
-          close: ds[ds.length - 1].value,
+          hasRecord: recorded.length > 0,
+          open,
+          close,
           high: Math.max(...values),
           low: Math.min(...values),
-          up: ds[ds.length - 1].value >= ds[0].value
+          up: close >= open
         };
       });
     }
@@ -173,6 +237,7 @@
       return {
         key: c.key, endKey: c.endKey, days: c.days,
         open: c.open, high: c.high, low: c.low, close: c.close, up: c.up,
+        hasRecord: c.hasRecord,
         x, width: bodyW, wickX: x + bodyW / 2,
         yHigh: yOf(c.high), yLow: yOf(c.low),
         bodyY, bodyHeight: Math.max(1, yOf(bottom) - bodyY)
@@ -362,13 +427,20 @@
     return result;
   }
 
-  const clientColors = {
-    claude: '#cc7c5e', codex: '#49a3b0', opencode: '#000000', hermes: '#d4af37', openclaw: '#ff4d4d', cursor: '#000000', antigravity: '#4285f4', cline: '#323B43',
-    amp: '#F34E3F', droid: '#000000', kimi: '#16191e', qwen: '#615ced', grok: '#000000', copilot: '#000000', pi: '#000', zed: '#4173e7', kilo: '#F8F676', commandcode: '#8C4EDD', micode: '#000000', zcode: '#000000', kiro: '#9046FF', codebuddy: '#6C4DFF', workbuddy: '#0DC8A5', proma: '#000000', qodercn: '#2ADB5C', reasonix: '#4d6bfe', dsh: '#4d6bfe', cherrystudio: '#EA5E5D', lmstudio: '#6C5CE7', unsloth: '#40B85A',
-    openrouter: '#6566F1', gemini: '#4285f4', qoder: '#2ADB5C', deepseek: '#4d6bfe', xai: '#000000', meta: '#1d65c1', mistral: '#fa520f', moonshot: '#16191e', zai: '#000000', zaiteam: '#000000', cohere: '#39594d', xiaomi: '#ff6700', minimax: '#f23f5d', doubao: '#1E37FC', hunyuan: '#0053E0', volcengine: '#006EFF', trae: '#32F08C', ollama: '#888888', alibaba: '#615CED', thirdparty: '#8090A6',
-    default: '#6ab4f0'
-  };
-  // Kept distinct from every named provider color above — sharing a hex with a real
+  // Brand colours come from the vendor presentation table. One shared, mutable
+  // object: the renderers apply the user's vendor-colour overrides onto it.
+  const modelColors = vendorPresentation.vendorColors();
+  const clientColors = { ...modelColors };
+
+  function applyVendorColors(colors) {
+    Object.assign(modelColors, colors);
+    Object.assign(clientColors, colors);
+    for (const [client, style] of Object.entries(vendorPresentation.CLIENT_PRESENTATION)) {
+      clientColors[client] = style.color;
+    }
+  }
+  applyVendorColors(modelColors);
+  // Kept distinct from every named vendor colour in the table — sharing a hex with a real
   // vendor (as '#cc7c5e'/'#49a3b0' used to, colliding with claude/codex) makes an
   // unrelated unrecognized model look like it belongs to that vendor.
   const fallbackModelColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
@@ -381,23 +453,37 @@
     if (/gemini|gemma|google/.test(name)) return 'gemini';
     if (/grok|xai/.test(name)) return 'xai';
     if (/deepseek/.test(name)) return 'deepseek';
-    if (/llama|meta|muse-spark(?:-|$)/.test(name)) return 'meta';
+    if (/nemotron|nvidia/.test(name)) return 'nvidia';
+    if (/llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)/.test(name)) return 'meta';
     if (/mistral|mixtral|codestral/.test(name)) return 'mistral';
-    if (/qwen|qwq|qvq/.test(name)) return 'qwen';
-    if (/kimi|moonshot|k2d6-agent|k3-agent/.test(name)) return 'kimi';
+    if (/qwen|qwq|qvq|qmodel/.test(name)) return 'qwen';
+    // Kimi's coding-plan catalog also serves bare `k2`/`k3` ids with no `kimi`
+    // prefix (`k3`, `k3-256k`), which the name alternatives cannot see. The
+    // delimited-token alternative mirrors Tokscale's provider identity, and the
+    // two `-agent` ids stay explicit because their suffix is alphanumeric.
+    // Kept inside the same pattern — the widget copies these regexes verbatim
+    // (tests/electron/widgetVendorParity.test.js), so a `||` second test would
+    // drift the two resolvers apart.
+    if (/kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)/.test(name)) return 'kimi';
     if (/chatglm|\bglm-|\bzai\b|z\.ai|zhipu/.test(name)) return 'zai';
     if (/cohere|command-r/.test(name)) return 'cohere';
     if (/mimo|xiaomi/.test(name)) return 'xiaomi';
     if (/minimax|\babab/.test(name)) return 'minimax';
     if (/doubao|\bseed(?:-|$)/.test(name)) return 'doubao';
+    if (/stepfun|step-/.test(name)) return 'stepfun';
     if (/hy\d|hunyuan/.test(name)) return 'hunyuan';
+    if (/^swe[-_]|devin|cognition/.test(name)) return 'devin';
+    // Inkling (Thinking Machines Lab): bare ids like `inkling-2-small`, plus the
+    // OpenRouter vendor prefix. `thinking[ -]?machines` cannot catch `-thinking`
+    // model suffixes — it requires "machines" to follow.
+    if (/inkling|thinking[ -]?machines/.test(name)) return 'thinkingmachines';
     if (/^big-pickle$/.test(name)) return 'opencode'; // OpenCode Zen stealth model — no vendor hint in the name
     return null;
   }
 
   function modelColor(model) {
     const vendor = modelVendorFor(model);
-    if (vendor && clientColors[vendor]) return clientColors[vendor];
+    if (vendor && modelColors[vendor]) return modelColors[vendor];
     const name = String(model || '').toLowerCase();
     let hash = 0;
     for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
@@ -408,6 +494,39 @@
     const arr = Array.isArray(daily) ? daily : [];
     const num = Number(range);
     return Number.isFinite(num) && num > 0 ? arr.slice(-num) : arr;
+  }
+
+  function isCalendarDayKey(key) {
+    const time = Date.parse(`${key}T00:00:00Z`);
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === key;
+  }
+
+  // History can omit days with no records. Fill the selected calendar range
+  // through today, marking the gaps so charts can distinguish them from zero.
+  function dailyWindow(daily, options) {
+    const o = Object.assign({ days: 0, todayKey: localDayKey() }, options || {});
+    const rows = (Array.isArray(daily) ? daily : [])
+      .map((row) => ({ row, key: String(row?.date || '').slice(0, 10) }))
+      .filter(({ key }) => isCalendarDayKey(key))
+      .sort((a, b) => a.key.localeCompare(b.key));
+    if (!rows.length) return [];
+    const today = isCalendarDayKey(o.todayKey) ? o.todayKey : localDayKey();
+    // A device in a timezone ahead of ours can record a "today" later than ours;
+    // anchor on the later date so those rows are not cut off.
+    const end = rows[rows.length - 1].key > today ? rows[rows.length - 1].key : today;
+    const count = Math.max(0, Math.floor(n(o.days)));
+    const start = count > 0 ? addDaysUTC(end, -(count - 1)) : rows[0].key;
+    const byDate = new Map(rows.map(({ row, key }) => [key, row]));
+    const points = [];
+    for (let key = start; key <= end; key = addDaysUTC(key, 1)) {
+      const existing = byDate.get(key);
+      if (existing) {
+        points.push({ ...existing, date: key, hasRecord: true });
+      } else {
+        points.push({ date: key, tokens: 0, cost: 0, hasRecord: false });
+      }
+    }
+    return points;
   }
 
   function svgRound(v) {
@@ -422,7 +541,7 @@
     const o = Object.assign({ radius: 1, titles: null, showZeroMarkers: false }, options || {});
     const titles = Array.isArray(o.titles) ? o.titles : null;
     const bars = Array.isArray(model?.bars) ? model.bars : [];
-    const titleOf = (index) => titles && titles[index] ? `<title>${escapeXml(titles[index])}</title>` : '';
+    const titleOf = (index) => titles && titles[index] ? `<desc>${escapeXml(titles[index])}</desc>` : '';
     const zeroMarkers = o.showZeroMarkers
       ? bars.map((b, i) => {
         if (b.value !== 0) return '';
@@ -478,7 +597,9 @@
     const o = Object.assign({ colorFor: () => '#6ab4f0', titleOf: () => '', axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v), radius: 3 }, options || {});
     const p = model.plot;
     const grid = yAxisSvg(p, model.maxTotal, o.yTicks, o.formatTick);
-    const parts = (model.bars || []).map((bar) => {
+    const bars = model.bars || [];
+    const slot = p.w / Math.max(1, bars.length);
+    const parts = bars.map((bar, index) => {
       const segs = bar.segments || [];
       const top = segs.length - 1;
       const drawn = segs.map((s, i) => {
@@ -489,8 +610,11 @@
         return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="bar-seg"></rect>`;
       }).join('');
       const tip = o.titleOf(bar);
-      const title = tip ? `<title>${escapeXml(tip)}</title>` : '';
-      const hover = `<rect data-i="${bar.index}" x="${svgRound(bar.x)}" y="${svgRound(p.y)}" width="${svgRound(bar.width)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
+      const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
+      // Make narrow days hoverable across the entire slot, including the visual gap.
+      const start = svgRound(p.x + index * slot);
+      const end = svgRound(p.x + (index + 1) * slot);
+      const hover = `<rect data-i="${bar.index}" x="${start}" y="${svgRound(p.y)}" width="${svgRound(end - start)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
       const label = axisText(o.axisLabel(bar, bar.index, model.bars), bar.x + bar.width / 2, model.height - 4);
       const stack = `<g class="bar-stack" data-motion-key="${encodeURIComponent(String(bar.label))}">${drawn}</g>`;
       return stack + hover + label;
@@ -507,11 +631,13 @@
       const cls = c.up ? 'candle-up' : 'candle-down';
       const bodyHeight = Math.max(1, c.bodyHeight);
       const bodyMid = c.bodyY + bodyHeight / 2;
-      const wick = `<line class="candle-wick candle-wick-high ${cls}" x1="${svgRound(c.wickX)}" y1="${svgRound(bodyMid)}" x2="${svgRound(c.wickX)}" y2="${svgRound(c.yHigh)}"></line>`
+      // A bucket with no recorded usage keeps its slot on the axis and its hover
+      // target, but draws no mark: a zero-height candle would read as real data.
+      const wick = c.hasRecord === false ? '' : `<line class="candle-wick candle-wick-high ${cls}" x1="${svgRound(c.wickX)}" y1="${svgRound(bodyMid)}" x2="${svgRound(c.wickX)}" y2="${svgRound(c.yHigh)}"></line>`
         + `<line class="candle-wick candle-wick-low ${cls}" x1="${svgRound(c.wickX)}" y1="${svgRound(bodyMid)}" x2="${svgRound(c.wickX)}" y2="${svgRound(c.yLow)}"></line>`;
-      const body = `<rect class="candle-body ${cls}" x="${svgRound(c.x)}" y="${svgRound(c.bodyY)}" width="${svgRound(c.width)}" height="${svgRound(bodyHeight)}" rx="1"></rect>`;
+      const body = c.hasRecord === false ? '' : `<rect class="candle-body ${cls}" x="${svgRound(c.x)}" y="${svgRound(c.bodyY)}" width="${svgRound(c.width)}" height="${svgRound(bodyHeight)}" rx="1"></rect>`;
       const tip = o.titleOf(c);
-      const title = tip ? `<title>${escapeXml(tip)}</title>` : '';
+      const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
       const hover = `<rect data-i="${i}" x="${svgRound(c.x)}" y="${svgRound(p.y)}" width="${svgRound(c.width)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
       const label = axisText(o.axisLabel(c, i, model.candles), c.wickX, model.height - 4);
       const candle = `<g class="candle-stack" data-motion-key="${encodeURIComponent(String(c.key))}">${wick}${body}</g>`;
@@ -535,7 +661,7 @@
     const radius = svgRound(Math.max(1, Number(o.spotlightRadius) || 86));
     const defsParts = [];
     if (glowFilterId) {
-      defsParts.push(`<filter id="${escapeXml(glowFilterId)}" x="-80%" y="-80%" width="260%" height="260%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="2.1" flood-color="rgb(120, 190, 255)" flood-opacity="0.95"></feDropShadow><feDropShadow dx="0" dy="0" stdDeviation="4.2" flood-color="rgb(120, 190, 255)" flood-opacity="0.42"></feDropShadow></filter>`);
+      defsParts.push(`<filter id="${escapeXml(glowFilterId)}" x="-80%" y="-80%" width="260%" height="260%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="2.1" flood-color="rgb(var(--chart-heat-2-rgb, 120, 190, 255))" flood-opacity="0.95"></feDropShadow><feDropShadow dx="0" dy="0" stdDeviation="4.2" flood-color="rgb(var(--chart-heat-2-rgb, 120, 190, 255))" flood-opacity="0.42"></feDropShadow></filter>`);
     }
     if (spotlightId) {
       defsParts.push(`<radialGradient id="${escapeXml(spotlightGradientId)}" gradientUnits="userSpaceOnUse" cx="-200" cy="-200" r="${radius}"><stop offset="0" stop-color="white" stop-opacity="1"></stop><stop offset="0.35" stop-color="white" stop-opacity="0.62"></stop><stop offset="0.75" stop-color="white" stop-opacity="0"></stop></radialGradient><mask id="${escapeXml(spotlightMaskId)}"><rect x="0" y="0" width="${svgRound(modelWidth)}" height="${svgRound(modelHeight)}" fill="url(#${escapeXml(spotlightGradientId)})"></rect></mask>`);
@@ -544,7 +670,7 @@
     const initialVisibility = o.initialHidden ? ' data-motion-hidden="true" opacity="0"' : '';
     const cellAttrs = (c) => `class="heat lvl-${c.intensity}" data-d="${escapeXml(c.date)}" data-t="${svgRound(c.tokens || 0)}" data-cost="${svgRound(c.cost || 0)}" x="${svgRound(c.x)}" y="${svgRound(c.y)}" width="${svgRound(c.size)}" height="${svgRound(c.size)}" rx="${svgRound(Math.max(0, Number(o.radius) || 0))}"${initialVisibility}`;
     const cells = (model.cells || []).map((c) =>
-      `<rect ${cellAttrs(c)}>${o.titleOf(c) ? `<title>${escapeXml(o.titleOf(c))}</title>` : ''}</rect>`
+      `<rect ${cellAttrs(c)}>${o.titleOf(c) ? `<desc>${escapeXml(o.titleOf(c))}</desc>` : ''}</rect>`
     ).join('');
     const brightCells = spotlightId
       ? (model.cells || []).map((c) =>
@@ -567,7 +693,7 @@
   function statsCardsHtml(cards, options) {
     const o = Object.assign({ label: (k) => k, format: (c) => String(c.value) }, options || {});
     return (Array.isArray(cards) ? cards : []).map((c) =>
-      `<div class="dash-card"><span class="dash-card-v">${escapeXml(o.format(c))}</span><span class="dash-card-k">${escapeXml(o.label(c.key))}</span></div>`
+      `<div class="dash-card" data-stat="${escapeXml(c.key)}"><span class="dash-card-v">${escapeXml(o.format(c))}</span><span class="dash-card-k">${escapeXml(o.label(c.key))}</span></div>`
     ).join('');
   }
 
@@ -616,7 +742,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily,
+    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

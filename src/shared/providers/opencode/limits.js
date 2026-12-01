@@ -4,7 +4,7 @@
 // local Go ledger in ./goLimits.js and the profile store in ./profiles.js.
 // Reached through providerFetchers() in src/shared/limits/collector.js.
 
-const crypto = require('node:crypto');
+const { openCodeCookieAccountKey } = require('./identity');
 const opencodeGoApi = require('./goApi');
 const opencodeLimits = require('./goLimits');
 const opencodeProfiles = require('./profiles');
@@ -33,14 +33,15 @@ function openCodeWebIdentity(goWeb, zen, cookie) {
       accountKey: hashKey('opencode', `workspace:${workspaceId}`),
       aliases: [
         hashKey('opencode', `go:${workspaceId}`),
-        hashKey('opencode', `zen:${workspaceId}`)
+        hashKey('opencode', `zen:${workspaceId}`),
+        // This response resolves this exact cookie, never another session.
+        openCodeCookieAccountKey(cookie)
       ],
       includeZen
     };
   }
   if (cookie && hasSuccessfulWebProbe) {
-    const cookieHash = crypto.createHash('sha256').update(cookie).digest('hex').slice(0, 12);
-    return { accountKey: hashKey('opencode', `cookie:${cookieHash}`), aliases: [], includeZen };
+    return { accountKey: openCodeCookieAccountKey(cookie), aliases: [], includeZen };
   }
   return { accountKey: '', aliases: [], includeZen };
 }
@@ -67,6 +68,29 @@ const OPENCODE_AMBIENT_ACCOUNT_NAME = 'Auto-detected';
 // rather than against one candidate source: Go quota resolves api → web → local,
 // so naming a single source there leaves the other two unguarded and the account
 // reports one window kind twice, from two sources and with two different numbers.
+// Zen's prepaid balance as a window, alongside the `balanceUsd` field it has
+// always shipped in. The field stays for hubs and renderers that predate this;
+// the window is what the surfaces other than the Limits view read, since none
+// of them know a provider-level balance exists — it is why the edge dock had no
+// Balance row for OpenCode while every other balance provider had one.
+//
+// Appended last, and only ever as a `credits` window: a `billing` window is how
+// the Go monthly grant is spelled, and a renderer picking "the billing window"
+// off the front of the list would otherwise meter the money as a quota.
+function openCodeZenBalanceWindow(balanceUsd) {
+  if (typeof balanceUsd !== 'number' || !Number.isFinite(balanceUsd)) return null;
+  return {
+    kind: 'billing',
+    metric: 'credits',
+    productId: 'zen',
+    label: 'Balance',
+    remaining: balanceUsd,
+    currency: 'USD',
+    // No fixed denominator: Zen tops up rather than granting a monthly pool.
+    showMeter: false
+  };
+}
+
 function openCodeSupplementalZenWindows(takenWindows, zen) {
   const takenKeys = new Set(
     (Array.isArray(takenWindows) ? takenWindows : [])
@@ -162,6 +186,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     // workspace identity wins below, so the result would publish one account's
     // quota — and merge it across devices — under the other's identity.
     const primaryApiKey = primary.apiKey || '';
+    const webDeps = opencodeWeb.createProbeDeps({ now: () => nowMs, fetch: deps.fetch, signal: deps.signal, env: deps.env });
     const [goApi, goWeb, zen] = await Promise.all([
       collectGoApi({
         env: deps.env || process.env,
@@ -170,8 +195,8 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
         signal: deps.signal,
         apiKey: primaryApiKey
       }),
-      cookie ? fetchGoWeb(cookie, { now: () => nowMs, fetch: deps.fetch }) : null,
-      cookie ? fetchZen(cookie, { now: () => nowMs, workspaceId: '', fetch: deps.fetch }) : null
+      cookie ? opencodeWeb.probeWebSource(fetchGoWeb, cookie, webDeps) : null,
+      cookie ? opencodeWeb.probeWebSource(fetchZen, cookie, webDeps) : null
     ]);
     const webIdentity = openCodeWebIdentity(goWeb, zen, cookie);
     const webAccountKey = webIdentity.accountKey;
@@ -196,28 +221,26 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     // truth from opencode.ai — and the finer provenance rides on the
     // provider-level source below.
     if (goApi.status === 'ok' && goApi.windows.length > 0) {
-      windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web' })));
+      windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok'; source = 'api'; accountLabel = 'Go';
       accountKey = hashKey('opencode', goApi.identity || 'go-api');
     } else if (goWeb && goWeb.status === 'ok' && goWeb.windows.length > 0) {
-      windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web' })));
+      windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok'; source = 'web'; accountLabel = 'Go';
       accountKey = hashKey('opencode', `go:${goWeb.workspaceId || ''}`);
-    } else if (goLocal.status === 'ok' && goApi.entitled !== false) {
-      // `entitled === false` is the server saying this account has no Go plan,
-      // which the local estimate cannot know: it would keep deriving quota from
-      // rows a cancelled subscription left behind. Only an absent or failed API
-      // answer leaves room for the estimate.
-      windows.push(...goLocal.windows.map((window) => ({ ...window, source: 'local' })));
+    } else if (goLocal.status === 'ok' && goApi.entitled !== false && goWeb?.entitled !== false) {
+      // An explicit API or Console no-subscription answer outranks old local
+      // rows: the estimate cannot know whether their Go plan has since ended.
+      windows.push(...goLocal.windows.map((window) => ({ ...window, source: 'local', productId: 'go' })));
       status = 'ok'; accountLabel = 'Go';
       accountKey = hashKey('opencode', goLocal.identity || 'go');
-    } else if (goLocal.status === 'unavailable' && goApi.entitled !== false) {
+    } else if (goLocal.status === 'unavailable' && goApi.entitled !== false && goWeb?.entitled !== false) {
       status = 'unavailable';
     }
 
     if (zen && webIdentity.includeZen) {
       const supplemental = openCodeSupplementalZenWindows(windows, zen)
-        .map((window) => ({ ...window, source: 'web' }));
+        .map((window) => ({ ...window, source: 'web', productId: 'zen' }));
       windows.push(...supplemental);
       status = 'ok';
       // The provider-level source is the compatibility envelope used by Hubs
@@ -228,6 +251,8 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
       // that stronger claim instead of being flattened to 'web' by a Zen window.
       if (source !== 'api' && !windows.some((window) => window.source === 'local')) source = 'web';
       if (typeof zen.balanceUsd === 'number' && Number.isFinite(zen.balanceUsd)) balanceUsd = zen.balanceUsd;
+      const balanceWindow = openCodeZenBalanceWindow(balanceUsd);
+      if (balanceWindow) windows.push({ ...balanceWindow, source: 'web' });
       if (!accountLabel) accountLabel = 'Zen';
       if (!accountKey) accountKey = hashKey('opencode', `zen:${zen.workspaceId || ''}`);
     } else if (status !== 'ok') {
@@ -313,9 +338,10 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
   try {
     const result = await Promise.race([
       (async () => {
+        const webDeps = opencodeWeb.createProbeDeps({ now: () => nowMs, fetch: api.deps?.fetch, signal: api.deps?.signal, env: api.deps?.env });
         const [goWeb, zen, goApi] = await Promise.all([
-          cookie ? fetchGoWeb(cookie, { now: () => nowMs, fetch: api.deps?.fetch }) : null,
-          cookie ? fetchZen(cookie, { now: () => nowMs, workspaceId: '', fetch: api.deps?.fetch }) : null,
+          cookie ? opencodeWeb.probeWebSource(fetchGoWeb, cookie, webDeps) : null,
+          cookie ? opencodeWeb.probeWebSource(fetchZen, cookie, webDeps) : null,
           api.apiKey
             ? api.collectGoApi({
               env: api.deps?.env || process.env,
@@ -342,12 +368,12 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
     let source = 'web';
 
     if (goApi && goApi.status === 'ok' && goApi.windows.length > 0) {
-      windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web' })));
+      windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok';
       planLabel = 'Go';
       source = 'api';
     } else if (goWeb && goWeb.status === 'ok' && goWeb.windows.length > 0) {
-      windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web' })));
+      windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok';
       planLabel = 'Go';
     }
@@ -355,30 +381,22 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
     const webIdentity = openCodeWebIdentity(goWeb, zen, cookie);
     if (zen && webIdentity.includeZen) {
       const supplemental = openCodeSupplementalZenWindows(windows, zen)
-        .map((window) => ({ ...window, source: 'web' }));
+        .map((window) => ({ ...window, source: 'web', productId: 'zen' }));
       windows.push(...supplemental);
       status = 'ok';
       if (!planLabel) planLabel = 'Zen';
       if (typeof zen.balanceUsd === 'number' && Number.isFinite(zen.balanceUsd)) balanceUsd = zen.balanceUsd;
+      const balanceWindow = openCodeZenBalanceWindow(balanceUsd);
+      if (balanceWindow) windows.push({ ...balanceWindow, source: 'web' });
     }
 
     if (status !== 'ok') {
-      // `notConfigured` from the API means "this account has no Go subscription",
-      // which is a fallback condition rather than a failure. Letting it win here
-      // would hide the cookie's own `unauthorized` and tell the user nothing is
-      // configured when what actually happened is that their cookie expired.
-      // The API's own `notConfigured` is ranked last rather than dropped: it
-      // must not outrank an expired cookie, but on an account with no cookie at
-      // all it is the true answer, and falling through to the literal would
-      // report "sign in again" for a workspace that simply has no Go plan.
-      //
-      // Provenance travels with the status, as it does on the single-account
-      // path and in the timeout branch below. Left behind, the `web` default
-      // stood while the status came from the key, so one expired API key read
-      // as an `API` failure on a machine with a single account and as a `Web`
-      // failure the moment a second account existed. How many accounts are
-      // configured cannot change which credential failed.
+      // Real remote failures outrank missing subscriptions across all sources,
+      // just as in single-account mode. Keep provenance with the chosen status;
+      // an API-only account with no plan still falls through to notConfigured.
       const failure = (OPENCODE_REMOTE_FAIL_STATUSES.includes(goApi?.status) && { status: goApi.status, source: 'api' })
+        || (OPENCODE_REMOTE_FAIL_STATUSES.includes(goWeb?.status) && { status: goWeb.status, source: 'web' })
+        || (OPENCODE_REMOTE_FAIL_STATUSES.includes(zen?.status) && { status: zen.status, source: 'web' })
         || (goWeb && { status: goWeb.status, source: 'web' })
         || (zen && { status: zen.status, source: 'web' })
         || (goApi && { status: goApi.status, source: 'api' })
@@ -401,8 +419,7 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
     // while a cookie is per-browser-session.
     let accountKey = webIdentity.accountKey || keyIdentity;
     if (!accountKey && cookie) {
-      const cookieHash = crypto.createHash('sha256').update(cookie).digest('hex').slice(0, 12);
-      accountKey = hashKey('opencode', `cookie:${cookieHash}`);
+      accountKey = openCodeCookieAccountKey(cookie);
     }
     const boundKeyAlias = accountKey === keyIdentity ? '' : keyIdentity;
 
@@ -438,8 +455,7 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
     // account a different accountKey than the one already on the Hub.
     let accountKey = api.apiKey ? hashKey('opencode', opencodeGoApi.goApiIdentity(api.apiKey)) : '';
     if (!accountKey && cookie) {
-      const cookieHash = crypto.createHash('sha256').update(cookie).digest('hex').slice(0, 12);
-      accountKey = hashKey('opencode', `cookie:${cookieHash}`);
+      accountKey = openCodeCookieAccountKey(cookie);
     }
     return normalizeLimitProvider({
       // No webAccountKey: this row probed nothing, so it has no workspace

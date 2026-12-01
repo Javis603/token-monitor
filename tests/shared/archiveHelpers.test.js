@@ -7,6 +7,7 @@ const test = require('node:test');
 
 const {
   cloneJson,
+  cloneSummaryWithSharedSessions,
   hasSummaryPeriod,
   localDay,
   localMonth,
@@ -79,6 +80,23 @@ test('cloneJson detaches nested values from the source', () => {
   assert.deepEqual(cloneJson(null), {});
 });
 
+test('canonical projection shares read-only rows while isolating mutable maps and partial periods', () => {
+  const row = Object.freeze({ client: 'codex', sessionId: 'one', totalTokens: 7 });
+  const period = Object.freeze({ totalTokens: 7, clients: Object.freeze({ codex: 7 }), sessions: Object.freeze({ 'codex:one': row }) });
+  for (const nested of [false, true]) {
+    const source = Object.freeze(nested ? { periods: Object.freeze({ today: period }) } : { today: period });
+    const copy = cloneSummaryWithSharedSessions(source);
+    const periods = nested ? copy.periods : copy;
+    assert.deepEqual(JSON.parse(JSON.stringify(copy)), cloneJson(source));
+    assert.equal(periods.today.sessions['codex:one'], row);
+    assert.equal(Object.hasOwn(periods, 'month'), false);
+    periods.today.clients.codex = 99;
+    periods.today.sessions['codex:other'] = { totalTokens: 1 };
+    assert.equal(period.clients.codex, 7);
+    assert.deepEqual(Object.keys(period.sessions), ['codex:one']);
+  }
+});
+
 test('targetPeriod normalizes in place for both summary shapes', () => {
   const flat = { today: { totalTokens: 5 } };
   const flatPeriod = targetPeriod(flat, 'today');
@@ -98,11 +116,11 @@ test('targetPeriod normalizes in place for both summary shapes', () => {
 // shows up as archived usage that stops restoring.
 test('neither usage archive re-declares a helper this module owns', () => {
   const owned = ['cloneJson', 'hasSummaryPeriod', 'localDay', 'localMonth', 'numberValue', 'periodFor', 'targetPeriod', 'toDate', 'pad2'];
-  const shared = path.join(__dirname, '..', '..', 'src', 'shared');
+  const usageDir = path.join(__dirname, '..', '..', 'src', 'shared', 'usage');
 
   for (const file of ['clientUsageArchive.js', 'sessionUsageArchive.js']) {
-    const source = fs.readFileSync(path.join(shared, file), 'utf8');
-    assert.match(source, /require\('\.\/archiveHelpers'\)/, `${file} must take the helpers from archiveHelpers.js`);
+    const source = fs.readFileSync(path.join(usageDir, file), 'utf8');
+    assert.match(source, /require\('\.\.\/archiveHelpers'\)/, `${file} must take the helpers from archiveHelpers.js`);
     const redeclared = owned.filter((name) => new RegExp(`function\\s+${name}\\s*\\(`).test(source));
     assert.deepEqual(redeclared, [], `${file} re-declares ${redeclared.join(', ')} instead of importing it`);
   }

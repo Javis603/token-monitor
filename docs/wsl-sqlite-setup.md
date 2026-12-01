@@ -1,12 +1,14 @@
-# WSL SQLite usage setup
+<p align="right">
+   <strong>EN</strong> | <a href="./wsl-sqlite-setup.zh-CN.md">简</a> | <a href="./wsl-sqlite-setup.zh-TW.md">繁</a>
+</p>
 
-[简体中文](wsl-sqlite-setup.zh-CN.md)
+# WSL SQLite usage setup
 
 ## When this setup is needed
 
-On Windows, Token Monitor normally scans supported tools inside every running WSL distribution through `\\wsl$` and merges their usage about every five minutes. File-based sources such as Codex JSONL sessions work well with this path.
+On Windows, WSL scanning is off by default. Enable **Settings → Collection → Scan tools inside WSL** to scan supported tools inside running WSL distributions through `\\wsl$` and merge their usage about every five minutes. Scanning may increase WSL memory use. Previously saved on/off choices are preserved. File-based sources such as Codex JSONL sessions work well with this path.
 
-SQLite-backed tools such as OpenCode, Hermes, and ZCode store current usage in SQLite databases. A Windows process can discover those databases through `\\wsl$` while SQLite still cannot reliably coordinate locks or an active WAL across the WSL 9P boundary. Token Monitor may therefore show the tool under **Settings → Collection → WSL detection** with no usage.
+SQLite-backed tools such as OpenCode, Hermes, ZCode, and Antigravity store current usage in SQLite databases. A Windows process can discover those databases through `\\wsl$` while SQLite still cannot reliably coordinate locks or an active WAL across the WSL 9P boundary. Token Monitor may therefore show the tool under **Settings → Collection → WSL detection** with no usage.
 
 Do not copy a live `.db` file as a workaround. Recent transactions may still be in `-wal`, and copying the database and sidecars separately does not guarantee a consistent snapshot.
 
@@ -26,7 +28,7 @@ Keep the hub on a trusted network and retain the generated secret. If WSL cannot
 
 ## 2. Install the headless agent in WSL
 
-Token Monitor requires Node.js 22.15.0 or newer. Verify Node.js and npm inside WSL before installing; upgrade Node.js first if the reported version is older.
+Token Monitor requires Node.js 22.22.0 or newer. Verify Node.js and npm inside WSL before installing; upgrade Node.js first if the reported version is older.
 
 ```bash
 node --version
@@ -42,7 +44,7 @@ Create `token-monitor/.env`:
 TOKEN_MONITOR_HUB_URL=http://WINDOWS_HOST_IP:17321
 TOKEN_MONITOR_SECRET=YOUR_SHARED_SECRET
 TOKEN_MONITOR_DEVICE_ID=wsl-agent
-TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode
+TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 ```
 
 `TOKEN_MONITOR_DEVICE_ID` must differ from the Windows widget device ID. The hub treats matching IDs as the same device, so a duplicate ID would make the latest post replace the previous record.
@@ -51,7 +53,7 @@ TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode
 
 The hub adds device totals; it does not deduplicate the same session across devices. Choose one of these configurations:
 
-- Recommended: keep Windows WSL scanning enabled and restrict the WSL agent to SQLite-backed tools that Windows cannot read reliably, for example `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode`.
+- Recommended: keep Windows WSL scanning enabled and restrict the WSL agent to SQLite-backed tools that Windows cannot read reliably, for example `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`.
 - Alternative: let the WSL agent collect every WSL tool, then turn off **Settings → Collection → Scan tools inside WSL** in the Windows widget.
 
 Do not let both collectors report the same Codex, Claude Code, or other file-based sessions.
@@ -70,7 +72,7 @@ Confirm that a second device appears in Token Monitor and that the SQLite-backed
 npm run agent
 ```
 
-For unattended use, run that command from your normal WSL service manager or login startup. Keep its working directory set to the Token Monitor checkout so `.env` is loaded.
+For unattended use, start it from a service manager as described in [Run continuously](headless-agent.md#run-continuously).
 
 ## Troubleshooting
 

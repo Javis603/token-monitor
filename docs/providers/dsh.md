@@ -1,5 +1,6 @@
 ---
 summary: "DeepSeek Harness (dsh) provider notes: where the harness stores transcripts, how usage, session metadata and Session Detail read them, and why usage totals still come from tokscale."
+ids: [dsh]
 read_when:
   - Changing or debugging DeepSeek Harness (dsh) session discovery, titles or Session Detail
   - Investigating DSH usage that is missing from the widget
@@ -13,7 +14,7 @@ DSH has three data planes, and they are deliberately separate:
 | Data plane | Read by | Source |
 | --- | --- | --- |
 | Token usage (periods, dashboard, history) | the shared usage collector, through `tokscale` | DSH session transcripts, parsed by tokscale's `dsh.rs` |
-| Local session metadata (timestamps, persisted title) | collector metadata enrichment in `collector.js`, through `providers/dsh/sessionFiles.js` | transcript header, file metadata and the latest `session/title`, parsed locally |
+| Local session metadata (timestamps, project, persisted title) | collector metadata enrichment in `collector.js`, through `providers/dsh/sessionFiles.js` | transcript header, file metadata and the latest `session/title`, parsed locally |
 | Session Detail (per-turn breakdown, prompts) | `providers/dsh/sessionDetail.js`, on demand | the same transcripts, parsed locally |
 
 ## Where the data lives
@@ -57,6 +58,13 @@ accounting. It takes the session start from the transcript header, last activity
 mtime, and folds the latest durable `session/title` event as the conversation title. It never
 derives a title from `user/message` or `session/title-llm-request` content.
 
+Project attribution uses the preferred transcript header's `cwd`, retained with the
+header cache across ticks and transcript upgrades. When project tracking is enabled,
+the collector converts that path through the shared `projectIdentity()` helper so
+DSH tokens and models join the existing project rollup. A missing or unreadable
+workspace leaves usage unattributed; the opaque directory bucket is never used as
+a project path. This enrichment does not add or recalculate usage totals.
+
 Title reads retain complete plain-JSONL or zstd-frame boundaries for incremental refreshes. Before
 reusing an append offset, `sessionFiles.js` verifies the file identity and a bounded head/tail
 fingerprint; a rewrite or generation change resets the fold, while an unfinished tail is replayed
@@ -79,6 +87,23 @@ record rules shared by every DSH reader:
   a fork cut.
 - dsh's writer can replay an already-flushed line; a replayed record is deduped on message
   identity + time + routing + token signature, matching tokscale's own guard.
+
+Detail lookup and parsing run asynchronously inside the session-detail worker. The
+reader uses 64 KiB chunks for plain JSONL and Node's streaming Zstd decoder for
+compressed transcripts, including a single frame whose decoded output is larger
+than the V8 string limit. It retains only prompt, usage and lineage fields, not
+raw tool output or attachments. Parsed events and deduplication state still grow
+with the number of relevant records; streaming does not bound the complete result.
+
+Each decoded JSONL record is limited to 16 MiB, matching Claude/Codex detail
+loading. Oversized records and filesystem read errors discard the entire detail
+and use the existing error messages; `ENOENT` remains a missing result eligible
+for WSL fallback. Complete Zstd frames are committed only after successful
+decoding, so a checksum-corrupt frame cannot contribute usage or resurrect later
+frames. A torn final frame retains its recoverable records, matching the existing
+DSH decoder's prefix-recovery behavior. Header lookup retains only the first
+non-empty record, verifies its compressed frame before trusting the id, and keeps
+the directory-name fallback without decoding the remaining frames.
 
 `usageTokens()` passes `outputTokens` through unmodified: dsh's reasoning is a subset of output,
 and tokscale subtracts then re-adds reasoning, so the net total is reasoning-inclusive output.

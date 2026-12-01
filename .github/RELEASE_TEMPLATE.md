@@ -4,31 +4,36 @@
 
 <!-- app-update-notes:en:start -->
 ### Added
-- **Amp usage:** Tracks token usage from Amp sessions. (#694)
-- **Factory Droid limits:** Reads Factory Droid plan quotas and the Extra Usage balance from an automatically detected API key. (#685)
-- **Model aliases:** Merges different names for the same model into one row, with optional automatic duplicate or prefix grouping. (#661)
-- **Native macOS Widgets:** Adds Summary, Activity, Breakdown, Quota, and Dashboard Widgets for macOS 14+. (#642, #689)
+- **Follow system.** Match the desktop’s light or dark appearance on macOS, Windows and Linux as it changes. Each mode remembers its own custom colors. (#1601, #1758)
+- **macOS desktop widgets.** Choose Automatic, Light or Dark for each widget in Edit Widget. (#1601)
+- **Model search.** Filter the Models list by name while keeping the totals for the selected period in view. (#1750)
+- **Codex account switching.** Switch between enabled local accounts directly in Codex settings and see which account this device is using. (#1744)
+
+### Changed
+- **Interface themes.** Neutral Light and Dark replace Porcelain and Obsidian in the picker. Existing custom colors are preserved, and color resets restore the selected theme’s colors. (#1758)
+- **Glass defaults.** Widgets on new installations start with zero glass depth. Default glass opacity is lower on macOS and Windows. (#1758)
 
 ### Improved
-- **Sessions:** Pages long session lists. (#693)
+- **Widget graphics.** Reduce GPU work while animations play in the widget and its collapsed bubble. (#1756)
+- **History refresh.** Routine refreshes update today’s usage. Earlier days are refreshed on startup, at day rollover, periodically and on manual refresh. (#1748)
+- **Session status.** Running sessions show a spinning ring that closes into a check mark when the turn finishes. (#1749)
 
 ### Fixed
-- **Live token rate:** Includes Kimi Code responses in the generation speed. (#695)
-- **Antigravity CLI sessions:** Dates each turn from its own timestamp so it lands on the correct day. (#695)
-- **Cline sessions:** Shows the model that answered each request instead of an unresolved model name. (#695)
-- **OpenRouter costs:** Corrects estimated costs that used the wrong service tier or missed a differently spelled model name. (#695)
-- **WorkBuddy 5.5 usage:** Counts sessions created by WorkBuddy 5.5. (#695)
-- **Session history:** Prevents the app from freezing once the preserved archive grows large. (#693)
-- **Codex sessions in T3 Code:** Shows the session title instead of the first user message. (#692)
+- **Mistral Vibe usage.** Restore token tracking for Vibe 3.x unified sessions, including cached input. (#1757)
+- **New API spend.** Give slower Today, Week and Month requests up to 10 seconds to return their totals. (#1181)
+- **Edge Dock spend details.** Long Third-party APIs spend details open in a popup when they would be clipped by the card. (#1747)
+- **Live Neural Flow.** Device-to-workspace connections show the colors of every active tool in that workspace. (#1745)
+- **Claude Desktop session status.** Local slash commands and interrupted turns no longer leave sessions showing as running. (#1457)
+- **GitHub Copilot sign-in.** Keep the device code visible and copyable while waiting for GitHub authorization. (#1656)
+- **Edge Dock provider status.** Keep the provider name and account status visible when none of its accounts report limits. (#1742)
 <!-- app-update-notes:en:end -->
-
 ## Download
 
-- **macOS Apple Silicon** — [Token-Monitor-0.58.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.58.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-x64.dmg)
-- **Windows Installer** — [Token-Monitor-Setup-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-Setup-0.58.0.exe) (recommended)
-- **Windows Portable** — [Token-Monitor-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.exe) (no install required)
-- **Linux x64** — [Token-Monitor-0.58.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.102.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.102.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-x64.dmg)
+- **Windows Installer** — [Token-Monitor-Setup-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-Setup-0.102.0.exe) (recommended)
+- **Windows Portable** — [Token-Monitor-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.exe) (no install required)
+- **Linux x64** — [Token-Monitor-0.102.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.AppImage)
 
 <details>
 <summary><strong>First launch and other notes</strong></summary>
@@ -42,8 +47,8 @@
 **Linux:** mark the AppImage executable, then run it:
 
 ```bash
-chmod +x "Token Monitor"*.AppImage
-./"Token Monitor"*.AppImage
+chmod +x Token-Monitor-*.AppImage
+./Token-Monitor-*.AppImage
 ```
 
 ### Other notes
@@ -52,9 +57,7 @@ Other platforms are not pre-built — run from source per the [README](https://g
 
 ### tokscale dependency
 
-Tokscale is bundled with this app. See **Settings → Tokscale** for the exact version
-and the option to download a newer version directly from npm. Tokscale is MIT,
-open-source: https://github.com/junhoyeo/tokscale
+Tokscale is bundled with this app and updated through Token Monitor releases. See **Settings → General → Advanced → Tokscale** for the version and fork build identifier. Tokscale is MIT, open-source: https://github.com/junhoyeo/tokscale
 
 </details>
 
@@ -66,31 +69,37 @@ open-source: https://github.com/junhoyeo/tokscale
 
 <!-- app-update-notes:zh:start -->
 ### 新增
-- **Amp 用量：** 新增 Amp 会话的 Token 用量统计。（#694）
-- **Factory Droid 额度：** 支持自动检测 API 密钥，读取 Factory Droid 方案额度与 Extra Usage 余额。（#685）
-- **模型别名：** 可将同一模型的不同名称合并为一行显示，支持自动合并重复或移除前缀。（#661）
-- **原生 macOS 小部件：** 新增摘要、活动、明细、额度和仪表盘小部件，支持 macOS 14+。（#642, #689）
+- **跟随系统。** macOS、Windows 和 Linux 上的桌面界面随系统切换浅色和深色，两种模式分别记住自定义配色。 （#1601、#1758）
+- **macOS 桌面小组件。** 在编辑小组件时，可为每个小组件单独选择自动、浅色或深色。 （#1601）
+- **模型搜索。** 按名称筛选模型列表，顶部总量仍显示所选时段的完整统计。 （#1750）
+- **Codex 账号切换。** 可在 Codex 设置中直接切换已启用的本机账号，并查看本机正在使用的账号。 （#1744）
+
+### 变更
+- **界面主题。** 中性色的浅色和深色主题取代原有的「瓷白」和「黑曜」主题。已保存的自定义配色会保留，重置颜色时会恢复所选主题的配色。 （#1758）
+- **玻璃效果默认值。** 全新安装时，小组件的玻璃深度默认为 0，macOS 和 Windows 上的玻璃不透明度默认值也有所降低。 （#1758）
 
 ### 改进
-- **会话列表：** 较长时改为分页显示。（#693）
+- **Widget 渲染。** 降低 Widget 及其收起后的悬浮气泡播放动画时的 GPU 开销。 （#1756）
+- **历史记录刷新。** 日常刷新只更新当天用量。启动、跨日、定期刷新及手动刷新时会重新统计往日数据。 （#1748）
+- **会话状态。** 运行中的会话显示旋转圆环，本轮结束时圆环收拢并显示对勾。 （#1749）
 
 ### 修复
-- **实时 Token 速率：** 生成速度现在也包含 Kimi Code 的响应。（#695）
-- **Antigravity CLI 会话：** 按每轮自身的时间标记归属日期，会话会归入正确的一天。（#695）
-- **Cline 会话：** 显示每次请求实际使用的模型，不再显示无法识别的模型名称。（#695）
-- **OpenRouter 成本：** 修正可能取用错误服务档位价格，或因模型名称写法不同而无法匹配的问题。（#695）
-- **WorkBuddy 5.5 用量：** 统计 WorkBuddy 5.5 创建的会话。（#695）
-- **会话历史：** 保留的历史累积变大后，应用不再卡顿。（#693）
-- **T3 Code 中的 Codex 会话：** 显示会话标题，不再显示首条消息。（#692）
+- **Mistral Vibe 用量。** 恢复 Vibe 3.x 统一会话的 Token 统计，包括缓存输入。 （#1757）
+- **New API 费用。** 今日、本周和本月的费用请求最多等待 10 秒，以便较慢的响应也能返回统计。 （#1181）
+- **Edge Dock 费用明细。** 第三方 API 的费用明细放不下时，会在卡片外的弹窗中完整显示。 （#1747）
+- **实时流向拓扑。** 设备与工作区之间的连线会显示该工作区内每个活跃工具的颜色。 （#1745）
+- **Claude Desktop 会话状态。** 执行本地斜杠命令或中断本轮后，会话不再一直显示为运行中。 （#1457）
+- **GitHub Copilot 登录。** 等待 GitHub 授权期间，设备验证码会一直显示并可复制。 （#1656）
+- **Edge Dock 提供商状态。** 提供商的账号均无法报告额度时，仍会显示提供商名称和账号状态。 （#1742）
 <!-- app-update-notes:zh:end -->
 
 ## 下载
 
-- **macOS Apple Silicon** — [Token-Monitor-0.58.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.58.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-x64.dmg)
-- **Windows 安装版** — [Token-Monitor-Setup-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-Setup-0.58.0.exe)（推荐）
-- **Windows 便携版** — [Token-Monitor-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.exe)（免安装）
-- **Linux x64** — [Token-Monitor-0.58.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.102.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.102.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-x64.dmg)
+- **Windows 安装版** — [Token-Monitor-Setup-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-Setup-0.102.0.exe)（推荐）
+- **Windows 便携版** — [Token-Monitor-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.exe)（免安装）
+- **Linux x64** — [Token-Monitor-0.102.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.AppImage)
 
 <details>
 <summary><strong>首次启动与其他说明</strong></summary>
@@ -104,8 +113,8 @@ open-source: https://github.com/junhoyeo/tokscale
 **Linux：** 先给 AppImage 执行权限，然后运行：
 
 ```bash
-chmod +x "Token Monitor"*.AppImage
-./"Token Monitor"*.AppImage
+chmod +x Token-Monitor-*.AppImage
+./Token-Monitor-*.AppImage
 ```
 
 ### 其他说明
@@ -114,16 +123,14 @@ chmod +x "Token Monitor"*.AppImage
 
 ### tokscale 依赖
 
-Tokscale 已随应用内置。你可以在 **设置 → Tokscale** 查看确切版本，
-也可以直接从 npm 下载更新版本。Tokscale 是 MIT 开源项目：
-https://github.com/junhoyeo/tokscale
+Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你可以在 **设置 → 常规 → 高级 → Tokscale** 查看版本和 fork 构建标识。Tokscale 是 MIT 开源项目：https://github.com/junhoyeo/tokscale
 
 </details>
 
 ---
 
 <details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.57.0...v0.58.0">v0.57.0...v0.58.0</a></summary>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.101.0...v0.102.0">v0.101.0...v0.102.0</a></summary>
 
 <!-- github-generated-release-notes -->
 
@@ -141,31 +148,37 @@ https://github.com/junhoyeo/tokscale
 
 <!-- app-update-notes:zh-TW:start -->
 ### 新增
-- **Amp 用量：** 新增 Amp 會話的 Token 用量統計。（#694）
-- **Factory Droid 額度：** 支援自動偵測 API 金鑰，讀取 Factory Droid 方案額度與 Extra Usage 餘額。（#685）
-- **模型別名：** 可將同一模型的不同名稱合併為一列顯示，支援自動合併重複或移除前綴。（#661）
-- **原生 macOS 小工具：** 新增摘要、活動、明細、額度與儀表板小工具，支援 macOS 14+。（#642, #689）
+- **跟隨系統。** macOS、Windows 和 Linux 的桌面介面可隨系統切換淺色與深色，兩種模式各自記住自訂配色。 （#1601、#1758）
+- **macOS 桌面小工具。** 編輯小工具時，可為每個小工具個別選擇自動、淺色或深色。 （#1601）
+- **模型搜尋。** 按名稱篩選模型清單，頂端總計仍涵蓋所選期間。 （#1750）
+- **Codex 帳號切換。** 在 Codex 設定直接切換已啟用的本機帳號，並查看本機正在使用的帳號。 （#1744）
+
+### 變更
+- **介面主題。** 淺色與深色主題改用中性配色，取代原有的「瓷白」與「黑曜」。已儲存的自訂配色會保留，重設顏色時會還原所選主題的配色。 （#1758）
+- **玻璃效果預設值。** 全新安裝時，Widget 的玻璃深度預設為 0，macOS 和 Windows 上的玻璃不透明度預設值也調低了。 （#1758）
 
 ### 改進
-- **會話列表：** 較長時改為分頁顯示。（#693）
+- **Widget 渲染。** 減少 Widget及其收合後的浮動氣泡播放動畫時的 GPU 負載。 （#1756）
+- **歷史記錄重新整理。** 平時只更新當日用量，啟動、跨日、定期及手動重新整理時會重新統計以往的用量。 （#1748）
+- **工作階段狀態。** 執行中的工作階段以旋轉圓環表示，這一輪結束時圓環會閉合並顯示勾號。 （#1749）
 
 ### 修復
-- **即時 Token 速率：** 生成速度現在也包含 Kimi Code 的回應。（#695）
-- **Antigravity CLI 會話：** 依每輪自身時間標記歸屬日期，歸入正確的一天。（#695）
-- **Cline 會話：** 顯示每次請求實際使用的模型，不再顯示無法辨識的模型名稱。（#695）
-- **OpenRouter 成本：** 修正可能取用錯誤服務層級價格，或因模型名稱寫法不同而無法匹配的問題。（#695）
-- **WorkBuddy 5.5 用量：** 統計 WorkBuddy 5.5 建立的會話。（#695）
-- **會話記錄：** 保留的歷史累積變大後，應用不再卡頓。（#693）
-- **T3 Code 中的 Codex 會話：** 顯示會話標題，不再顯示首則訊息。（#692）
+- **Mistral Vibe 用量。** 恢復 Vibe 3.x 統一工作階段的 Token 統計，包括快取輸入。 （#1757）
+- **New API 費用。** 今日、本週和本月的費用查詢最多等待 10 秒，讓較慢的回應也能顯示統計。 （#1181）
+- **Edge Dock 費用明細。** 第三方 API 的費用明細若超出卡片範圍，會在彈出視窗完整顯示。 （#1747）
+- **即時流向拓撲。** 裝置與工作區之間的連線會顯示該工作區內每個活躍工具的顏色。 （#1745）
+- **Claude Desktop 工作階段狀態。** 執行本機斜線指令或中斷這一輪後，工作階段不會再一直顯示為執行中。 （#1457）
+- **GitHub Copilot 登入。** 等待 GitHub 授權期間，裝置驗證碼會持續顯示，亦可複製。 （#1656）
+- **Edge Dock 提供者狀態。** 提供者的帳號都無法回報額度時，仍會顯示提供者名稱與帳號狀態。 （#1742）
 <!-- app-update-notes:zh-TW:end -->
 
 ## 下載
 
-- **macOS Apple Silicon** — [Token-Monitor-0.58.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.58.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-x64.dmg)
-- **Windows 安裝版** — [Token-Monitor-Setup-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-Setup-0.58.0.exe)（推薦）
-- **Windows 便攜版** — [Token-Monitor-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.exe)（免安裝）
-- **Linux x64** — [Token-Monitor-0.58.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.102.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.102.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-x64.dmg)
+- **Windows 安裝版** — [Token-Monitor-Setup-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-Setup-0.102.0.exe)（推薦）
+- **Windows 便攜版** — [Token-Monitor-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.exe)（免安裝）
+- **Linux x64** — [Token-Monitor-0.102.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.AppImage)
 
 </details>
 
@@ -178,31 +191,37 @@ https://github.com/junhoyeo/tokscale
 
 <!-- app-update-notes:ko:start -->
 ### 추가
-- **Amp 사용량:** Amp 세션의 토큰 사용량을 추적합니다. (#694)
-- **Factory Droid 할당량:** API 키를 자동으로 감지해 Factory Droid 플랜 할당량과 Extra Usage 잔액을 읽습니다. (#685)
-- **모델 별칭:** 같은 모델의 서로 다른 이름을 한 줄로 묶어 표시하며, 중복 병합이나 접두사 제거를 선택할 수 있습니다. (#661)
-- **네이티브 macOS 위젯:** 요약, 활동, 분석, 할당량, 대시보드 위젯을 macOS 14+에 추가합니다. (#642, #689)
+- **시스템 설정 따르기.** macOS, Windows, Linux의 시스템 설정에 맞춰 데스크톱 화면을 라이트와 다크 모드로 전환합니다. 사용자 지정 색상은 모드별로 저장됩니다. (#1601, #1758)
+- **macOS 데스크톱 위젯.** 위젯 편집에서 위젯마다 자동, 라이트, 다크 중 하나를 선택할 수 있습니다. (#1601)
+- **모델 검색.** 이름으로 모델 목록을 좁힐 수 있습니다. 상단 합계에는 선택한 기간 전체의 사용량이 표시됩니다. (#1750)
+- **Codex 계정 전환.** Codex 설정에서 이 기기가 사용 중인 계정을 확인하고 활성화된 다른 로컬 계정으로 전환할 수 있습니다. (#1744)
+
+### 변경
+- **인터페이스 테마.** 기존 도자기와 흑요석을 중성 색조의 라이트와 다크로 바꿨습니다. 저장한 사용자 지정 색상은 유지되며, 색상을 초기화하면 선택한 테마의 색으로 돌아갑니다. (#1758)
+- **글래스 기본값.** 새로 설치하면 위젯의 글래스 깊이가 0으로 설정됩니다. macOS와 Windows에서는 기본 불투명도도 낮아졌습니다. (#1758)
 
 ### 개선
-- **세션 목록:** 세션이 많으면 페이지로 나누어 표시합니다. (#693)
+- **위젯 렌더링.** 위젯과 접힌 상태의 플로팅 버블에서 애니메이션이 재생될 때 GPU 부하를 줄였습니다. (#1756)
+- **기록 새로 고침.** 평소에는 오늘 사용량만 갱신합니다. 시작 시, 날짜가 바뀔 때, 정기 갱신 시, 수동으로 새로 고칠 때는 이전 날짜도 다시 집계합니다. (#1748)
+- **세션 상태.** 실행 중에는 열린 원이 회전하고, 응답이 끝나면 원이 닫히며 체크 표시가 나타납니다. (#1749)
 
 ### 수정
-- **실시간 토큰 속도:** 생성 속도에 Kimi Code 응답도 포함합니다. (#695)
-- **Antigravity CLI 세션:** 각 턴의 자체 시간을 기준으로 날짜를 판단해 올바른 날에 표시합니다. (#695)
-- **Cline 세션:** 각 요청을 실제로 처리한 모델을 표시하고, 확인되지 않은 모델 이름을 표시하지 않습니다. (#695)
-- **OpenRouter 비용:** 잘못된 서비스 등급 가격을 사용하거나 모델 이름 표기가 달라 매칭되지 않던 문제를 수정했습니다. (#695)
-- **WorkBuddy 5.5 사용량:** WorkBuddy 5.5에서 만든 세션을 집계합니다. (#695)
-- **세션 기록:** 보관된 기록이 커져도 앱이 멈추지 않습니다. (#693)
-- **T3 Code의 Codex 세션:** 첫 메시지 대신 세션 제목을 표시합니다. (#692)
+- **Mistral Vibe 사용량.** Vibe 3.x의 통합 세션에서 캐시 입력을 포함한 토큰 사용량을 다시 집계합니다. (#1757)
+- **New API 비용.** 오늘, 이번 주, 이번 달의 비용 요청을 최대 10초까지 기다려 느린 응답도 표시할 수 있습니다. (#1181)
+- **Edge Dock 비용 상세 정보.** 서드파티 API의 비용 상세 정보가 카드에 다 들어가지 않으면 팝업으로 표시합니다. (#1747)
+- **실시간 플로우.** 기기와 작업 공간 사이 연결선에 해당 작업 공간에서 실행 중인 모든 도구의 색을 표시합니다. (#1745)
+- **Claude Desktop 세션 상태.** 로컬 슬래시 명령을 실행하거나 응답을 중단한 뒤에도 세션이 실행 중으로 남던 문제를 수정했습니다. (#1457)
+- **GitHub Copilot 로그인.** GitHub 승인을 기다리는 동안 기기 코드를 계속 확인하고 복사할 수 있습니다. (#1656)
+- **Edge Dock 제공자 상태.** 한도를 보고하는 계정이 없어도 제공자 이름과 계정 상태를 표시합니다. (#1742)
 <!-- app-update-notes:ko:end -->
 
 ## 다운로드
 
-- **macOS Apple Silicon** — [Token-Monitor-0.58.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.58.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-x64.dmg)
-- **Windows 설치 버전** — [Token-Monitor-Setup-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-Setup-0.58.0.exe) (권장)
-- **Windows 포터블 버전** — [Token-Monitor-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.exe) (설치 필요 없음)
-- **Linux x64** — [Token-Monitor-0.58.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.102.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.102.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-x64.dmg)
+- **Windows 설치 버전** — [Token-Monitor-Setup-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-Setup-0.102.0.exe) (권장)
+- **Windows 포터블 버전** — [Token-Monitor-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.exe) (설치 필요 없음)
+- **Linux x64** — [Token-Monitor-0.102.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.AppImage)
 
 </details>
 
@@ -215,31 +234,37 @@ https://github.com/junhoyeo/tokscale
 
 <!-- app-update-notes:ja:start -->
 ### 追加
-- **Amp の使用量：** Amp セッションのトークン使用量を集計します。（#694）
-- **Factory Droid のクォータ：** API キーを自動検出し、Factory Droid のプランクォータと Extra Usage 残高を読み取ります。（#685）
-- **モデルの別名：** 同じモデルの異なる名前を 1 行にまとめて表示し、重複の統合や接頭辞の削除を選べます。（#661）
-- **ネイティブ macOS ウィジェット：** サマリー、アクティビティ、内訳、クォータ、ダッシュボードのウィジェットを macOS 14 以降に追加します。（#642, #689）
+- **システムに合わせる。** macOS、Windows、Linux の外観に合わせてデスクトップ画面をライトとダークに切り替えます。カスタム配色はモードごとに保存されます。 （#1601、#1758）
+- **macOS デスクトップウィジェット。** ウィジェットの編集画面で、ウィジェットごとに自動、ライト、ダークを選べます。 （#1601）
+- **モデル検索。** モデル一覧を名前で絞り込めます。上部の合計には、選択した期間全体の使用量が表示されます。 （#1750）
+- **Codex アカウント切替。** Codex の設定でこの端末が使用中のアカウントを確認し、有効な別のローカルアカウントに切り替えられます。 （#1744）
+
+### 変更
+- **インターフェーステーマ。** 磁器と黒曜石を、色味を抑えたライトとダークに置き換えました。保存したカスタム配色は維持され、色をリセットすると選択したテーマの配色に戻ります。 （#1758）
+- **ガラス効果の初期値。** 新規インストールではウィジェットのガラスの深さが 0 になります。macOS と Windows では不透明度の初期値も下がります。 （#1758）
 
 ### 改善
-- **セッション一覧：** セッションが多い場合はページに分けて表示します。（#693）
+- **ウィジェットの描画。** ウィジェットと折りたたみ時のフローティングバブルで、アニメーション再生中の GPU 負荷を減らしました。 （#1756）
+- **履歴の更新。** 通常は当日の使用量だけを更新します。起動時、日付が変わったとき、定期更新時、手動更新時には過去の分も再集計します。 （#1748）
+- **セッションの状態表示。** 実行中は開いたリングが回転し、ターンが終わるとリングが閉じてチェックマークが表示されます。 （#1749）
 
 ### 修正
-- **ライブ Token レート：** 生成速度に Kimi Code の応答も含めます。（#695）
-- **Antigravity CLI のセッション：** 各ターン自身の時刻で日付を判定し、正しい日に表示します。（#695）
-- **Cline のセッション：** 各リクエストを実際に処理したモデルを表示し、判別できないモデル名を表示しません。（#695）
-- **OpenRouter のコスト：** 誤ったサービス階層の価格を使ったり、モデル名の表記違いで一致しなかったりする問題を修正しました。（#695）
-- **WorkBuddy 5.5 の使用量：** WorkBuddy 5.5 が作成したセッションを集計します。（#695）
-- **セッション履歴：** 保持した履歴が大きくなってもアプリが固まりません。（#693）
-- **T3 Code の Codex セッション：** 最初のメッセージではなくセッションタイトルを表示します。（#692）
+- **Mistral Vibe の使用量。** Vibe 3.x の統合セッションで、キャッシュ入力を含むトークン使用量を再び集計します。 （#1757）
+- **New API の費用。** 今日、今週、今月の費用取得は最大 10 秒まで待つため、応答の遅い環境でも集計を表示できます。 （#1181）
+- **Edge Dock の費用明細。** サードパーティ API の費用明細がカードに収まらない場合は、ポップアップで表示します。 （#1747）
+- **ライブトポロジー。** デバイスからワークスペースへの接続線に、そのワークスペースで稼働中のすべてのツールの色を表示します。 （#1745）
+- **Claude Desktop のセッション状態。** ローカルのスラッシュコマンドを実行したりターンを中断したりした後も、実行中と表示され続ける問題を修正しました。 （#1457）
+- **GitHub Copilot のサインイン。** GitHub の認証を待つ間も、デバイスコードを確認してコピーできます。 （#1656）
+- **Edge Dock のプロバイダー状態。** 上限データを取得できるアカウントがなくても、プロバイダー名とアカウントの状態を表示します。 （#1742）
 <!-- app-update-notes:ja:end -->
 
 ## ダウンロード
 
-- **macOS Apple Silicon** — [Token-Monitor-0.58.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.58.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0-x64.dmg)
-- **Windows インストーラー** — [Token-Monitor-Setup-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-Setup-0.58.0.exe)（推奨）
-- **Windows ポータブル版** — [Token-Monitor-0.58.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.exe)（インストール不要）
-- **Linux x64** — [Token-Monitor-0.58.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.58.0/Token-Monitor-0.58.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.102.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.102.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0-x64.dmg)
+- **Windows インストーラー** — [Token-Monitor-Setup-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-Setup-0.102.0.exe)（推奨）
+- **Windows ポータブル版** — [Token-Monitor-0.102.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.exe)（インストール不要）
+- **Linux x64** — [Token-Monitor-0.102.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.102.0/Token-Monitor-0.102.0.AppImage)
 
 </details>
 

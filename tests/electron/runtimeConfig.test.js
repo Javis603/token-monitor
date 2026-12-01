@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
   USAGE_STRUCTURAL_KEYS,
@@ -17,6 +18,7 @@ const {
   usageConfigFromSettings
 } = require('../../src/electron/runtimeConfig');
 const { alibabaVariant } = require('../../src/shared/providers/alibaba/limits');
+const { clineApiKey } = require('../../src/shared/providers/cline/limits');
 
 const BASE_USAGE_SETTINGS = Object.freeze({
   clients: 'claude',
@@ -31,11 +33,37 @@ const BASE_USAGE_SETTINGS = Object.freeze({
   wslScanEnabled: true
 });
 
+test('startup Antigravity self-sync deferral is opt-in', () => {
+  assert.equal(usageConfigFromSettings({}).deferAntigravityStartupSync, false);
+  assert.equal(usageConfigFromSettings({}, { deferAntigravityStartupSync: true }).deferAntigravityStartupSync, true);
+});
+
 test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () => {
   assert.deepEqual(
     normalizeCursorAccountIds([' work ', 'work', '', 'personal', 'x'.repeat(257)]),
     ['work', 'personal']
   );
+});
+
+test('WSL scanning defaults off and preserves explicit saved choices', () => {
+  assert.equal(usageConfigFromSettings({}).wslScanEnabled, false);
+  assert.equal(usageConfigFromSettings({ wslScanEnabled: false }).wslScanEnabled, false);
+  assert.equal(usageConfigFromSettings({ wslScanEnabled: true }).wslScanEnabled, true);
+});
+
+test('the headless agent defaults WSL scanning off and honors env and CLI opt-in', () => {
+  const agent = fs.readFileSync(path.resolve(__dirname, '../../src/agent/agent.js'), 'utf8');
+  const declaration = agent.match(/^const wslScanEnabled = .+;$/m)?.[0];
+  assert.ok(declaration, 'agent entry point must resolve the WSL usage option');
+  const { parseArgs } = require('../../src/shared/config');
+  const { parseBoolean } = require('../../src/shared/limits/providerHelpers');
+  const resolve = (argv, env = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
+    args: parseArgs(argv), process: { env }, parseBoolean
+  });
+  assert.equal(resolve([]), false);
+  assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '1' }), true);
+  assert.equal(resolve(['--wslScan=true'], { TOKEN_MONITOR_WSL_SCAN: '0' }), true);
+  assert.equal(resolve(['--wslScan=false'], { TOKEN_MONITOR_WSL_SCAN: '1' }), false);
 });
 
 function fingerprintContext(settings) {
@@ -107,13 +135,13 @@ test('usage config fingerprint dedupes raw settings with the same effective runt
     historyEnabled: true,
     sessionUsageArchiveEnabled: true,
     projectsEnabled: true,
-    wslScanEnabled: true
+    wslScanEnabled: false
   }, smartContext);
 
   assert.equal(
     usageConfigFingerprint(omittedDefaults),
     usageConfigFingerprint(explicitDefaults),
-    'smart mode ignores raw intervals and explicit true defaults'
+    'smart mode ignores raw intervals and explicit defaults'
   );
   assert.notEqual(
     usageConfigFingerprint(explicitDefaults),
@@ -124,6 +152,7 @@ test('usage config fingerprint dedupes raw settings with the same effective runt
 test('every usage structural setting maps to an effective fingerprint change', () => {
   const cases = {
     clients: { clients: 'claude,codex' },
+    codexDotsEnabled: { codexDotsEnabled: true },
     customScanPaths: { customScanPaths: { claude: [path.resolve('tmp', 'claude-sessions')] } },
     allTimeSince: { allTimeSince: '2025-01-01' },
     collectionIntervalMs: {
@@ -174,9 +203,22 @@ test('diagnostic configuration projects effective normalized values without cred
     wslScanEnabled: false,
     syncUploadIntervalMs: 20 * 60 * 1000,
     limitsRefreshMode: 'fixed',
-    limitsRefreshMs: 5 * 60 * 1000
+    limitsRefreshMs: 5 * 60 * 1000,
+    networkProxySource: 'system',
+    claudeCliFallbackEnabled: true
   });
   assert.equal(JSON.stringify(configuration).includes('secret'), false);
+});
+
+test('diagnostic configuration names the proxy source without its URL', () => {
+  const context = { limits: { env: { HTTPS_PROXY: 'http://user:env-secret@proxy.example:8080' } } };
+  const fromEnv = diagnosticConfigurationFromSettings({ claudeCliFallbackEnabled: false }, context);
+  assert.equal(fromEnv.networkProxySource, 'environment');
+  assert.equal(fromEnv.claudeCliFallbackEnabled, false);
+  const fromSetting = diagnosticConfigurationFromSettings({ proxyUrl: 'http://proxy.example:3128' }, context);
+  assert.equal(fromSetting.networkProxySource, 'setting');
+  assert.equal(JSON.stringify([fromEnv, fromSetting]).includes('secret'), false);
+  assert.equal(JSON.stringify([fromEnv, fromSetting]).includes('proxy.example'), false);
 });
 
 test('diagnostic configuration preserves a custom all-time date and false flags', () => {
@@ -206,9 +248,10 @@ test('runtime config keeps usage, limits credentials, and envelope in separate i
     collectionIntervalMs: 300000,
     limitsRefreshMs: 60000,
     cursorDisabledAccountIds: [' work ', 'work', '', 'personal'],
+    cursorManualAccountIds: [' manual ', 'manual', ''],
     claudeWebCookie: 'sessionKey=settings-secret',
     kimiApiKey: 'secret',
-    openrouterProfiles: { work: { apiKey: 'openrouter-secret', enabled: true } },
+    openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'openrouter-secret' }, enabled: true }],
     thirdPartyProfiles: {
       relay: {
         adapter: 'newapi-account',
@@ -234,7 +277,9 @@ test('runtime config keeps usage, limits credentials, and envelope in separate i
   assert.equal(limits.claudeWebCookie, 'sessionKey=settings-secret');
   assert.equal(limits.kimiApiKey, 'secret');
   assert.deepEqual(limits.cursorDisabledAccountIds, ['work', 'personal']);
-  assert.deepEqual(limits.openrouterProfiles, { work: { apiKey: 'openrouter-secret', enabled: true } });
+  assert.deepEqual(limits.cursorManualAccountIds, ['manual']);
+  assert.equal(limits.openrouterProfiles, undefined);
+  assert.equal(limits.openrouterAccountSlots[0].values.openrouterApiKey, 'openrouter-secret');
   assert.deepEqual(limits.thirdPartyProfiles, {
     relay: {
       adapter: 'newapi-account',
@@ -250,6 +295,24 @@ test('runtime config keeps usage, limits credentials, and envelope in separate i
     agentVersion: '1.2.3',
     agentRuntime: 'electron-widget'
   });
+});
+
+// Cline is key-only on a machine that runs neither Cline Desktop nor its CLI: the
+// saved key is the whole credential lane, and nothing else populates it. Field
+// wiring that keeps a credential out of the limits config therefore drops the key
+// on the floor — the provider then reads only CLINE_API_KEY / CLINEPASS_API_KEY or
+// the discovered sign-in, and a configured key silently collects nothing.
+test('a saved Cline API key reaches the limits config and outranks the environment', () => {
+  const saved = limitsConfigFromSettings({ clineApiKey: 'sk-cline-saved' }, { env: {} });
+  assert.equal(saved.clineApiKey, 'sk-cline-saved');
+  assert.equal(clineApiKey({}, saved), 'sk-cline-saved');
+
+  const fromEnv = limitsConfigFromSettings({}, { env: { CLINE_API_KEY: 'sk-cline-env' } });
+  assert.equal(clineApiKey({ CLINE_API_KEY: 'sk-cline-env' }, fromEnv), 'sk-cline-env');
+  assert.equal(
+    clineApiKey({ CLINE_API_KEY: 'sk-cline-env' }, limitsConfigFromSettings({ clineApiKey: 'sk-cline-saved' }, { env: {} })),
+    'sk-cline-saved'
+  );
 });
 
 test('runtime config scopes Trae credentials and prefers saved settings over env', () => {
@@ -334,6 +397,27 @@ test('desktop WorkBuddy Local App monitoring resolves session metadata when its 
   assert.equal(limits.workbuddyAccessToken, '');
 });
 
+test('desktop WorkBuddy Local App monitoring carries the session read reason', () => {
+  const sealed = limitsConfigFromSettings({}, {
+    env: {},
+    workbuddyDesktopSessionOnly: true,
+    workbuddyDesktopSessionEnabled: true,
+    workbuddyLocalSession: { authenticated: false, reason: 'encrypted' }
+  });
+  assert.equal(sealed.workbuddyLocalSessionReason, 'encrypted');
+
+  const readable = limitsConfigFromSettings({}, {
+    env: {},
+    workbuddyDesktopSessionOnly: true,
+    workbuddyDesktopSessionEnabled: true,
+    workbuddyLocalSession: { userId: 'local-user', accountType: 'personal' }
+  });
+  assert.equal(readable.workbuddyLocalSessionReason, '');
+
+  const inactive = limitsConfigFromSettings({}, { env: {}, workbuddyDesktopSessionOnly: true });
+  assert.equal(inactive.workbuddyLocalSessionReason, '');
+});
+
 test('desktop WorkBuddy auth reads can be disabled without enabling fallback credentials', () => {
   const limits = limitsConfigFromSettings({
     workbuddyAccessToken: 'legacy-settings-token',
@@ -405,10 +489,19 @@ test('display-only settings do not restart producers or probe providers', () => 
   assert.deepEqual(classification.limitScopes, []);
 });
 
-test('OpenRouter profile changes invalidate only the OpenRouter limits lane', () => {
+test('Dots visibility changes projection without replacing the observer runtime', () => {
+  const previous = { codexDotsEnabled: true, codexDotsVisible: true };
+  const next = { ...previous, codexDotsVisible: false };
+  assert.equal(classifySettingsChange(previous, next).usageStructural, false);
+  assert.equal(usageConfigFingerprint(usageConfigFromSettings(previous)),
+    usageConfigFingerprint(usageConfigFromSettings(next)));
+  assert.equal(usageConfigFromSettings(next).codexDotsVisible, false);
+});
+
+test('OpenRouter slot changes invalidate only the OpenRouter limits lane', () => {
   const classification = classifySettingsChange(
-    { openrouterProfiles: { work: { apiKey: 'old', enabled: true } } },
-    { openrouterProfiles: { work: { apiKey: 'new', enabled: true } } }
+    { openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'old' }, enabled: true }] },
+    { openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'new' }, enabled: true }] }
   );
   assert.deepEqual(classification.limitScopes, [{ provider: 'openrouter' }]);
 });
@@ -420,6 +513,14 @@ test('Cursor account selection reconfigures limits and invalidates only the Curs
   );
   assert.equal(classification.limitsReconfigure, true);
   assert.deepEqual(classification.limitScopes, [{ provider: 'cursor' }]);
+});
+
+test('Cursor ownership metadata distinguishes desktop discovery from headless saved accounts', () => {
+  assert.equal(limitsConfigFromSettings({}, { env: {} }).cursorManualAccountIds, undefined);
+  assert.deepEqual(limitsConfigFromSettings({ cursorManualAccountIds: [] }, { env: {} }).cursorManualAccountIds, []);
+  assert.equal(classifySettingsChange(
+    { cursorManualAccountIds: [] }, { cursorManualAccountIds: ['user_MANUAL'] }
+  ).limitsReconfigure, true);
 });
 
 test('WorkBuddy provider selection reconfigures the limits runtime', () => {
@@ -525,4 +626,70 @@ test('an unset Alibaba variant leaves the env var reachable by the collector', (
 
   // With neither, the provider falls back to mainland Team.
   assert.equal(alibabaVariant(limitsConfigFromSettings({}, { env: {} }), {}), 'cn');
+});
+
+test('WorkBuddy managed metadata overrides settings while desktop sessions ignore blank/legacy env credentials', () => {
+  const managed = [{ id: 'managed', realm: 'cn', userId: 'user', accountKey: 'stable-key' }];
+  const sessions = [{ realm: 'ai', authenticated: true, userId: 'ai-user', domain: 'www.workbuddy.ai' }];
+  const config = limitsConfigFromSettings({ workbuddyManagedAccounts: [{ id: 'stale' }], workbuddyAccessToken: 'legacy' }, {
+    env: { WORKBUDDY_ACCESS_TOKEN: 'env-token', WORKBUDDY_USER_ID: '' },
+    workbuddyDesktopSessionOnly: true, workbuddyDesktopSessionEnabled: true,
+    workbuddyManagedAccounts: managed, workbuddyLocalSessions: sessions, workbuddyLocalSession: sessions[0]
+  });
+  assert.deepEqual(config.workbuddyManagedAccounts, managed);
+  assert.deepEqual(config.workbuddyLocalSessions, sessions);
+  assert.equal(config.workbuddyAccessToken, '');
+  assert.equal(config.workbuddyUserId, 'ai-user');
+  assert.equal(config.workbuddyRealm, 'ai');
+  assert.deepEqual(limitsConfigFromSettings({}, { env: {}, workbuddyManagedAccounts: [] }).workbuddyManagedAccounts, []);
+  const headless = limitsConfigFromSettings({}, { env: { WORKBUDDY_ACCESS_TOKEN: 'headless-token' },
+    workbuddyLocalSessions: sessions });
+  assert.equal(headless.workbuddyAccessToken, 'headless-token');
+  assert.equal(headless.workbuddyRealm, 'cn');
+  assert.equal(headless.workbuddyLocalSessions, undefined);
+});
+
+test('WorkBuddy managed field is private and owned by the managed service', () => {
+  const { normalizeAccountPatch, initialAccountSettings, rendererOmittedAccountKeys } = require('../../src/electron/limits/accountSettings');
+  const { limitAccountField } = require('../../src/shared/limits/accounts');
+  const field = limitAccountField('workbuddy', 'workbuddyManagedAccounts');
+  assert.equal(field.kind, 'managed');
+  assert.equal(field.contextOverride, true);
+  assert.equal(field.persist, 'never');
+  assert.equal(field.watch, false);
+  assert.equal(field.rendererOmit, true);
+  assert.deepEqual(initialAccountSettings({}).workbuddyManagedAccounts, []);
+  const patch = { workbuddyManagedAccounts: [{ accessToken: 'untrusted' }] };
+  const normalized = { ...patch };
+  normalizeAccountPatch(patch, normalized);
+  assert.equal(Object.hasOwn(normalized, 'workbuddyManagedAccounts'), false);
+  assert.ok(rendererOmittedAccountKeys().includes('workbuddyManagedAccounts'));
+  assert.equal(require('../../src/electron/runtimeConfig').LIMIT_PROVIDER_SETTING_KEYS.workbuddy.includes('workbuddyManagedAccounts'), false);
+});
+
+
+test('Claude CLI fallback defaults on and toggling it reconfigures only Claude limits', () => {
+  assert.equal(limitsConfigFromSettings({}).claudeCliFallbackEnabled, true);
+  for (const enabled of [false, true]) {
+    const settings = { claudeCliFallbackEnabled: enabled };
+    assert.equal(limitsConfigFromSettings(settings).claudeCliFallbackEnabled, enabled);
+    const change = classifySettingsChange({ claudeCliFallbackEnabled: !enabled }, settings);
+    assert.equal(change.limitsReconfigure, true);
+    assert.deepEqual(change.limitScopes, [{ provider: 'claude', preserveReadings: true }]);
+    assert.equal(change.usageStructural, false);
+    assert.equal(change.modeStructural, false);
+  }
+});
+
+test('Antigravity local detection defaults on and toggling it refreshes only Antigravity limits', () => {
+  assert.equal(limitsConfigFromSettings({}).antigravityLocalLimitsEnabled, true);
+  for (const enabled of [false, true]) {
+    const settings = { antigravityLocalLimitsEnabled: enabled };
+    assert.equal(limitsConfigFromSettings(settings).antigravityLocalLimitsEnabled, enabled);
+    const change = classifySettingsChange({ antigravityLocalLimitsEnabled: !enabled }, settings);
+    assert.equal(change.limitsReconfigure, true);
+    assert.deepEqual(change.limitScopes, [{ provider: 'antigravity', preserveReadings: true }]);
+    assert.equal(change.usageStructural, false);
+    assert.equal(change.modeStructural, false);
+  }
 });

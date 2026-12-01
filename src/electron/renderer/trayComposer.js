@@ -82,6 +82,18 @@
     return el;
   }
 
+  function pickerIcon(src) {
+    const className = 'tray-composer-picker-icon';
+    if (!src.startsWith('../../../assets/icons/') || !src.endsWith('.svg')) return image(src, className);
+    // The Settings picker uses the theme's text ink for provider marks.
+    const el = document.createElement('span');
+    el.className = className;
+    el.setAttribute('aria-hidden', 'true');
+    el.style.backgroundColor = 'var(--text)';
+    el.style.mask = `url(${JSON.stringify(src)}) center / contain no-repeat`;
+    return el;
+  }
+
   function sourceForItem(item, rowIndex = 0) {
     if (Array.isArray(item?.rows)) return item.rows[rowIndex] || {};
     return item?.source || {};
@@ -129,7 +141,7 @@
     const current = layoutApi.normalizeTrayLayout(currentLayout);
     const item = current.items.find((entry) => entry.id === itemId);
     if (!item || current.items.length >= layoutApi.MAX_ITEMS) return current;
-    const appended = layoutApi.appendTrayLayoutItem(current, item.style, options);
+    const appended = layoutApi.appendTrayLayoutItem(current, item.style, item.type === 'plugin' ? { ...options, ref: item.ref } : options);
     const appendedItem = appended.items[current.items.length];
     if (!appendedItem) return current;
     return layoutApi.replaceTrayLayoutItem(appended, appendedItem.id, {
@@ -163,9 +175,11 @@
 
   function syncTrayComposerSurfaces(surfaces, composers, createComposer) {
     for (const surface of surfaces) {
-      surface.root?.classList.toggle('hidden', !surface.visible);
+      const visibilityRoot = surface.visibilityRoot || surface.root;
+      visibilityRoot?.classList.toggle('hidden', !surface.visible);
+      if (surface.visibilityRoot) visibilityRoot.inert = !surface.visible;
       if (!surface.visible && composers[surface.id]) {
-        composers[surface.id].destroy();
+        composers[surface.id].destroy({ preserveContent: Boolean(surface.visibilityRoot) });
         delete composers[surface.id];
       } else if (surface.visible && !composers[surface.id]) {
         composers[surface.id] = createComposer(surface.id);
@@ -187,6 +201,7 @@
       isEditable,
       onCustomize,
       onLayoutChange,
+      pluginChoices = () => [],
       providerChoices,
       accountChoices,
       windowChoices,
@@ -245,7 +260,7 @@
     }
 
     function itemTitle(item) {
-      return styleTitle(item.style);
+      return item.type === 'plugin' ? pluginChoices().find(view => view.ref === item.ref)?.title || item.ref : styleTitle(item.style);
     }
 
     function closePopover(popover) {
@@ -356,6 +371,27 @@
         section.append(heading, grid);
         popover.append(section);
       }
+      const plugins = pluginChoices();
+      if (plugins.length) {
+        const section = document.createElement('section');
+        section.className = 'tray-composer-gallery-group';
+        const heading = document.createElement('h4');
+        heading.textContent = l('settings.plugins.title', 'Plugins');
+        const grid = document.createElement('div');
+        grid.className = 'tray-composer-gallery-grid';
+        for (const view of plugins) {
+          const choice = button('tray-composer-gallery-choice', view.title, () => {
+            const next = layoutApi.appendTrayLayoutItem(layout(), 'plugin', { ref: view.ref });
+            selectedId = next.items.at(-1)?.id || '';
+            emit(next, true);
+            closePopover(popover);
+          });
+          choice.dataset.pluginRef = view.ref;
+          grid.append(choice);
+        }
+        section.append(heading, grid);
+        popover.append(section);
+      }
       showPopover(popover, anchor);
     }
 
@@ -431,7 +467,7 @@
           option.setAttribute('role', 'option');
           option.setAttribute('aria-selected', String(choice.value) === String(selectedValue) ? 'true' : 'false');
           option.disabled = Boolean(choice.disabled);
-          if (choice.icon) option.append(image(choice.icon, 'tray-composer-picker-icon'));
+          if (choice.icon) option.append(pickerIcon(choice.icon));
           if (choice.preview) option.append(image(choice.preview, 'tray-composer-picker-preview'));
           const copy = document.createElement('span');
           copy.className = 'tray-composer-picker-option-copy';
@@ -548,14 +584,14 @@
       const trigger = button('tray-composer-picker', '');
       trigger.setAttribute('aria-haspopup', 'listbox');
       trigger.setAttribute('aria-expanded', 'false');
-      if (current?.icon) trigger.append(image(current.icon, 'tray-composer-picker-icon'));
+      if (current?.icon) trigger.append(pickerIcon(current.icon));
       if (current?.preview) trigger.append(image(current.preview, 'tray-composer-picker-preview'));
       const value = document.createElement('span');
       value.className = 'tray-composer-picker-value';
       value.textContent = current?.label || String(currentValue || '');
       const chevron = document.createElement('span');
       chevron.className = 'tray-composer-picker-chevron';
-      chevron.textContent = '⌄';
+      chevron.setAttribute('aria-hidden', 'true');
       trigger.append(value, chevron);
       trigger.addEventListener('click', () => {
         openPickerMenu(
@@ -1363,7 +1399,7 @@
         current.items.forEach((item) => {
           const itemEl = button('tray-composer-item', '');
           itemEl.dataset.itemId = item.id;
-          itemEl.title = itemTitle(item);
+          itemEl.setAttribute('aria-label', itemTitle(item));
           itemEl.setAttribute('aria-label', `${itemTitle(item)}. ${l('trayComposer.itemHint', 'Drag to reorder; click to configure.')}`);
           itemEl.classList.toggle('selected', selectedId === item.id);
           itemEl.classList.toggle('is-spacer', item.type === 'spacer');
@@ -1388,15 +1424,22 @@
       root.classList.toggle('is-empty', editable && current.items.length === 0);
     }
 
-    function refresh() {
+    function refresh({ refreshOpenPreview = false } = {}) {
       // Do not replace controls underneath an active pointer gesture or open
       // picker/popover. Periodic stats/reset refreshes may update the real tray,
       // but an editor the user is operating must keep stable DOM and focus.
-      if (drag || addPopover || itemPopover) return;
+      if (drag || addPopover) return;
+      if (itemPopover) {
+        if (refreshOpenPreview) {
+          const item = layout().items.find((entry) => entry.id === itemPopoverId);
+          if (item) reflectItemPreview(item);
+        }
+        return;
+      }
       render();
     }
 
-    function destroy() {
+    function destroy({ preserveContent = false } = {}) {
       clearTimeout(textCommitTimer);
       textCommitTimer = null;
       endDrag(null, false);
@@ -1404,7 +1447,9 @@
       removePopover(addPopover);
       removePopover(itemPopover);
       window.removeEventListener('resize', repositionOpenPopovers);
-      root.replaceChildren();
+      // Animated disclosures retain their last frame while collapsing.
+      // The next render replaces it; listeners and popovers are released now.
+      if (!preserveContent) root.replaceChildren();
     }
 
     function repositionOpenPopovers() {

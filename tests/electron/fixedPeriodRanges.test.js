@@ -5,7 +5,25 @@ const test = require('node:test');
 
 const ranges = require('../../src/electron/renderer/fixedPeriodRanges');
 const { resolveRegionalLocale } = require('../../src/electron/renderer/i18n');
-const { extractUsageFromTokscale, normalizePeriod } = require('../../src/shared/usage');
+const { aggregateHistory, extractUsageFromTokscale, normalizePeriod } = require('../../src/shared/usage');
+
+test('offline device day boundaries follow its own zone through DST', () => {
+  const source = { periodWindows: { timeZone: 'America/New_York', today: { endsAt: '2026-03-07T05:00:00Z' } } };
+  assert.equal(ranges.nextDeviceDayBoundary(source, Date.parse('2026-03-07T04:59:59Z')), Date.parse('2026-03-07T05:00:00Z'));
+  assert.equal(ranges.nextDeviceDayBoundary(source, Date.parse('2026-03-07T05:00:00Z')), Date.parse('2026-03-08T05:00:00Z'));
+  assert.equal(ranges.nextDeviceDayBoundary(source, Date.parse('2026-03-08T05:00:00Z')), Date.parse('2026-03-09T04:00:00Z'));
+  assert.equal(ranges.nextDeviceDayBoundary(source, Date.parse('2026-11-01T04:00:00Z')), Date.parse('2026-11-02T05:00:00Z'));
+});
+
+test('custom period tabs keep a unique supported order or fall back to the legacy layout', () => {
+  assert.deepEqual(ranges.normalizePeriodTabOrder(undefined), []);
+  assert.deepEqual(ranges.normalizePeriodTabOrder(['today', 'today', 'month', 'invalid']), []);
+  assert.deepEqual(ranges.normalizePeriodTabOrder(['week', 'week', 'invalid', 'last7', 'yesterday']),
+    ['week', 'last7', 'yesterday']);
+  assert.deepEqual(ranges.normalizePeriodTabOrder(['allTime', 'month', 'week', 'today', 'last30', 'last7', 'yesterday']),
+    ['allTime', 'month', 'week', 'today', 'last30', 'last7']);
+  assert.deepEqual(ranges.PERIOD_TAB_OPTIONS.map(ranges.displayLabel), ['DAY', 'YDAY', 'WEEK', '7D', 'MONTH', '30D', 'TOTAL']);
+});
 
 function day(date, tokens, client = 'claude', model = 'opus') {
   return {
@@ -43,6 +61,32 @@ function deviceSource({
     }
   };
 }
+
+test('fixed ranges preserve missing-price counts across live today and multiple devices', () => {
+  const source = deviceSource({ deviceId: 'a', todayTokens: 100 });
+  source.periods.today = {
+    totalTokens: 100, costUsd: 0, unpricedTokens: 100,
+    clients: { codex: 100 }, models: { unknown: 100 },
+    clientUnpricedTokens: { codex: 100 }, modelUnpricedTokens: { unknown: 100 }
+  };
+  source.history.daily = [{
+    ...day('2026-08-11', 50, 'codex', 'unknown'),
+    cost: 0, unpricedTokens: 50,
+    perClient: { codex: { tokens: 50, cost: 0, unpricedTokens: 50 } },
+    perModel: { unknown: { tokens: 50, cost: 0, unpricedTokens: 50 } }
+  }];
+  const snapshot = ranges.fixedPeriodSnapshotFromDevices('last7', [source, { ...source, deviceId: 'b' }], {
+    todayKey: '2026-08-12', now: Date.parse('2026-08-12T12:00:00Z'), historyAvailable: true
+  });
+  assert.equal(snapshot.status, 'ready');
+  assert.equal(snapshot.period.unpricedTokens, 300);
+  assert.equal(snapshot.period.clientUnpricedTokens.codex, 300);
+  assert.equal(snapshot.period.modelUnpricedTokens.unknown, 300);
+  assert.equal(snapshot.devices[0].period.unpricedTokens, 150);
+  const priced = ranges.dailyForRange([{ ...day('2026-08-12', 100), unpricedTokens: 100 }],
+    { start: '2026-08-12', end: '2026-08-12' }, { todayKey: '2026-08-12', todayPeriod: { totalTokens: 100, costUsd: 1 } });
+  assert.equal(priced[0].unpricedTokens, undefined, 'live repricing clears a previous missing-price count');
+});
 
 test('fixed period slots keep the existing three-button layout', () => {
   assert.equal(ranges.slotForSelection('today'), 'today');
@@ -211,17 +255,19 @@ test('fixed ranges expose exact History token components only when every selecte
       }
     }
   };
+  const history = aggregateHistory([{ history: { daily: [exactDay] } }], { todayKey: '2026-08-12' });
   const exact = ranges.fixedPeriodSnapshot('last7', {
     historyAvailable: true,
     historyEnabled: true,
     todayKey: '2026-08-12',
-    daily: [exactDay]
+    daily: history.daily
   });
   assert.equal(exact.period.capabilities.tokenComponents, true);
   assert.equal(exact.period.cacheReadTokens, 60);
   assert.equal(exact.period.cacheWriteTokens, 10);
   assert.equal(exact.period.outputTokens, 20);
   assert.equal(exact.period.clientCacheReads.claude, 60);
+  assert.equal(exact.period.clientUnclassifiedTokens.claude, 0);
   assert.equal(exact.period.modelOutputs.opus, 20);
 
   const mixed = ranges.fixedPeriodSnapshot('last7', {
@@ -651,8 +697,8 @@ test('fixed periods fail closed without History and for unsupported detail views
   }).reason, 'historyDisabled');
   assert.equal(ranges.supportsBreakdown('last7', 'session'), false);
   assert.equal(ranges.supportsBreakdown('last7', 'project'), false);
-  assert.equal(ranges.supportsBreakdown('last7', 'device', { deviceHistoriesAvailable: true }), true);
-  assert.equal(ranges.supportsBreakdown('last7', 'device', { deviceHistoriesAvailable: false }), false);
+  assert.equal(ranges.supportsBreakdown('last7', 'device', { deviceRowsAvailable: true }), true);
+  assert.equal(ranges.supportsBreakdown('last7', 'device', { deviceRowsAvailable: false }), false);
   assert.equal(ranges.supportsBreakdown('last7', 'model'), true);
 });
 
@@ -715,4 +761,19 @@ test('latest request coordinator catches up revisions and upgrades a background 
   await Promise.resolve();
   assert.deepEqual(settled, [{ render: true }]);
   assert.equal(coordinator.active(), false);
+});
+
+test('a ready native range gives its local device the headline period before History loads', () => {
+  const period = { totalTokens: 70, clients: { claude: 70 } };
+  const localDevice = { deviceId: 'mac', hostname: 'Mac', periods: { today: { totalTokens: 10 } } };
+  for (const selection of ['yesterday', 'week', 'last7', 'last30']) {
+    const snapshot = { status: 'ready', selection, native: true, period };
+    const [device] = ranges.devicesForReadySnapshot(snapshot, selection, localDevice);
+    assert.equal(device.deviceId, 'mac');
+    assert.equal(device.hostname, 'Mac');
+    assert.equal(device.periods[selection], period);
+    assert.deepEqual(localDevice.periods, { today: { totalTokens: 10 } });
+    assert.deepEqual(ranges.devicesForReadySnapshot(snapshot, selection), []);
+    assert.deepEqual(ranges.devicesForReadySnapshot({ ...snapshot, native: false }, selection, localDevice), []);
+  }
 });

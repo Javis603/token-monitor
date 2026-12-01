@@ -74,7 +74,7 @@ const {
   MAC_APP_MIN_VERSION,
   MAC_WIDGET_MIN_VERSION
 } = require('../../src/shared/macSystemRequirements');
-const { projectLimitStatsForDisplay } = require('../../src/electron/limitStatsPresentation');
+const { projectLimitStatsForDisplay } = require('../../src/electron/limits/statsPresentation');
 
 function functionSource(name, nextName) {
   const start = mainSource.indexOf(`function ${name}(`);
@@ -98,7 +98,7 @@ test('publishes projected stats to the macOS Widget on collection and presentati
   const end = mainSource.indexOf('\nfunction statsHistoryRevision', start);
   assert.ok(start >= 0 && end > start, 'sendPush function should exist');
   const sendPush = mainSource.slice(start, end);
-  assert.match(sendPush, /latestStats = payload\.data\.stats;\s+const visibleStats = electronPresentationStats\(latestStats\);/);
+  assert.match(sendPush, /latestStats = payload\.data\.stats;[\s\S]*?const visibleStats = electronPresentationStats\(latestStats\);/);
   assert.match(sendPush, /scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\);/);
   assert.equal((mainSource.match(/scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\)/g) || []).length, 1);
   const refreshStart = mainSource.indexOf('function refreshLimitStatsPresentation()');
@@ -111,27 +111,43 @@ test('publishes projected stats to the macOS Widget on collection and presentati
   assert.match(mainSource, /compactTokenUnits: settings\?\.compactTokenUnits/);
 });
 
+function mainFunctionSource(signature) {
+  const start = mainSource.indexOf(signature);
+  const end = mainSource.indexOf('\nfunction ', start + signature.length);
+  assert.ok(start >= 0, `${signature} should exist`);
+  return mainSource.slice(start, end === -1 ? mainSource.length : end);
+}
+
 test('Widget producers carry lifetime ownership through the sendPush outlet', () => {
   for (const signature of [
-    'function startSyncCollector()',
     'function startHostStats()',
     'function startLocalCollector()',
-    'async function startStatsStream(options = {})',
-    'async function refreshFromTray()'
+    'async function refreshFromTray('
   ]) {
-    const start = mainSource.indexOf(signature);
-    const end = mainSource.indexOf('\nfunction ', start + signature.length);
-    assert.ok(start >= 0, `${signature} should exist`);
-    const source = mainSource.slice(start, end === -1 ? mainSource.length : end);
+    const source = mainFunctionSource(signature);
     assert.match(source, /const widgetProducerOwner = captureMacWidgetProducerOwner\(\);/);
     assert.match(source, /sendPush\([\s\S]*\{ widgetProducerOwner \}\)/);
   }
+  // Client mode batches its publications, so its producers hand the owner to the
+  // batch and the publisher passes it on to sendPush.
+  for (const signature of [
+    'function startSyncCollector()',
+    'async function startStatsStream(options = {})'
+  ]) {
+    const source = mainFunctionSource(signature);
+    assert.match(source, /const widgetProducerOwner = captureMacWidgetProducerOwner\(\);/);
+    assert.match(source, /requestSyncDisplayStats\(\{[\s\S]*widgetProducerOwner\s*\}\)/);
+  }
+  assert.match(
+    mainFunctionSource('function publishSyncDisplayStats('),
+    /sendPush\([\s\S]*\{ widgetProducerOwner \}\)/
+  );
 });
 
 test('Widget ownership advances producer lifetime only for mode transitions', () => {
   assert.match(
-    mainSource,
-    /function startMode\(\) \{\s*hubModeGeneration \+= 1;\s*advanceMacWidgetProducerAndSourceEpoch\(\);/
+    mainFunctionSource('function startMode()'),
+    /hubModeGeneration \+= 1;\s*advanceMacWidgetProducerAndSourceEpoch\(\);/
   );
   assert.match(
     mainSource,
@@ -173,7 +189,7 @@ function executeMacWidgetDemandWiring() {
   const {
     WIDGET_DEMAND_MARKER,
     WIDGET_DEMAND_PROVISIONAL_MARKER
-  } = require('../../src/electron/macWidgetDemand');
+  } = require('../../src/electron/macWidget/demand');
   const context = vm.createContext({
     process: { platform: 'darwin' },
     path: path.posix,
@@ -267,14 +283,14 @@ test('starts the runtime immediately and holds only Widget publication until hos
   const recoveryStartIndex = readySource.indexOf('const widgetRecovery = widgetRuntimeSupported');
   const windowIndex = readySource.indexOf('createWindow();');
   const modeIndex = readySource.indexOf('startMode();');
-  const recoveryCompletionIndex = readySource.indexOf('void widgetRecovery.finally(() => {');
+  const recoveryCompletionIndex = readySource.indexOf('void widgetRecovery.then((result) => {');
   assert.ok(settingsIndex >= 0 && supportIndex > settingsIndex && recoveryStartIndex > supportIndex);
   assert.ok(windowIndex > recoveryStartIndex);
   assert.ok(modeIndex > windowIndex && recoveryCompletionIndex > modeIndex);
   assert.doesNotMatch(readySource, /await widgetRecovery/);
   assert.match(
     readySource,
-    /startMode\(\);\s*void widgetRecovery\.finally\(\(\) => \{\s*if \(widgetRecoveryAbort\) app\.removeListener\('before-quit', abortWidgetRecovery\);\s*if \(!widgetRecoveryAbort\?\.signal\.aborted\) \{\s*macWidgetPublicationReady = true;\s*macWidgetSnapshotController\?\.resume\(\);\s*\}\s*\}\);/
+    /startMode\(\);[\s\S]*?\.finally\(\(\) => \{\s*if \(widgetRecoveryAbort\) app\.removeListener\('before-quit', abortWidgetRecovery\);\s*if \(!widgetRecoveryAbort\?\.signal\.aborted\) \{\s*macWidgetPublicationReady = true;\s*macWidgetSnapshotController\?\.resume\(\);\s*\}\s*\}\);/
   );
   assert.match(mainSource, /let macWidgetPublicationReady = false;/);
   assert.match(
@@ -292,14 +308,14 @@ function executeMacWidgetRecoveryWiring(runtimeSupported = true) {
   const bootstrapStart = mainSource.indexOf('const widgetRuntime = macWidgetRuntimeSupport({');
   const recoveryCallEnd = mainSource.indexOf('\n  session.defaultSession', bootstrapStart);
   assert.ok(bootstrapStart >= 0 && recoveryCallEnd > bootstrapStart, 'recovery bootstrap should exist');
-  const finallyStart = mainSource.indexOf('void widgetRecovery.finally(() => {');
-  const finallyEnd = mainSource.indexOf('\n  });', finallyStart) + '\n  });'.length;
+  const finallyStart = mainSource.indexOf('void widgetRecovery.then((result) => {');
+  const finallyEnd = mainSource.indexOf('\n  void hydrateCodexManagedWorkspaceLabels', finallyStart);
   assert.ok(finallyStart >= 0 && finallyEnd > finallyStart, 'recovery settle should exist');
   const script = `${mainSource.slice(bootstrapStart, recoveryCallEnd)}\n${mainSource.slice(finallyStart, finallyEnd)}`;
 
   let resolveRecovery;
   const recoveryPromise = new Promise((resolve) => { resolveRecovery = resolve; });
-  const calls = { once: [], removeListener: [], resumed: 0 };
+  const calls = { once: [], removeListener: [], resumed: 0, reloads: [] };
   let beforeQuitHandler;
   const context = vm.createContext({
     AbortController,
@@ -321,6 +337,9 @@ function executeMacWidgetRecoveryWiring(runtimeSupported = true) {
       supported: runtimeSupported,
       reason: runtimeSupported ? null : 'unsupported-os'
     }),
+    macWidgetConfiguration: () => ({ widgetKind: 'com.tokenmonitor.dashboard' }),
+    macWidgetDemand: { isInstalled: () => true },
+    requestMacWidgetReload: (options) => { calls.reloads.push(options); },
     macWidgetPublicationReady: false,
     macWidgetSnapshotController: { resume: () => { calls.resumed += 1; } }
   });
@@ -359,6 +378,11 @@ test('main wiring resumes Widget publication when host registration settles on a
     assert.equal(execution.context.macWidgetPublicationReady, true, `${outcome.status} settle should unblock Widget publication`);
     assert.equal(execution.calls.resumed, 1, `${outcome.status} settle should resume the snapshot controller`);
     assert.deepEqual(execution.calls.removeListener, ['before-quit']);
+    assert.equal(execution.calls.reloads.length, outcome.status === 'completed' ? 1 : 0);
+    if (execution.calls.reloads.length) {
+      assert.equal(execution.calls.reloads[0].widgetKind, 'com.tokenmonitor.dashboard');
+      assert.equal(execution.calls.reloads[0].isCurrent(), true);
+    }
   }
 });
 
@@ -372,6 +396,24 @@ test('main wiring does not initialize Widget recovery below macOS 14', async () 
   assert.deepEqual(execution.calls.removeListener, []);
 });
 
+test('registration recovery reloads even when the Widget demand heartbeat is stale', async () => {
+  const execution = executeMacWidgetRecoveryWiring();
+  execution.context.macWidgetDemand = { isInstalled: () => false };
+  execution.resolveRecovery({ status: 'completed' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(execution.calls.resumed, 1);
+  assert.equal(execution.calls.reloads.length, 1);
+});
+
+test('registration recovery skips reload without a configured snapshot container', async () => {
+  const execution = executeMacWidgetRecoveryWiring();
+  execution.context.macWidgetConfiguration = () => null;
+  execution.resolveRecovery({ status: 'completed' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(execution.calls.resumed, 1);
+  assert.equal(execution.calls.reloads.length, 0);
+});
+
 test('main wiring holds Widget publication when the app quits before registration settles', async () => {
   const execution = executeMacWidgetRecoveryWiring();
   execution.fireBeforeQuit();
@@ -379,6 +421,7 @@ test('main wiring holds Widget publication when the app quits before registratio
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(execution.context.macWidgetPublicationReady, false);
   assert.equal(execution.calls.resumed, 0);
+  assert.equal(execution.calls.reloads.length, 0);
   assert.deepEqual(execution.calls.removeListener, ['before-quit']);
 });
 
@@ -394,7 +437,7 @@ test('Widget demand lease marker contract stays aligned between Swift and Electr
   const {
     WIDGET_DEMAND_MARKER,
     WIDGET_DEMAND_PROVISIONAL_MARKER
-  } = require('../../src/electron/macWidgetDemand');
+  } = require('../../src/electron/macWidget/demand');
 
   // The marker filenames are the one cross-process contract: Electron lstat's
   // them from the app group container and the extension writes them. They may
@@ -430,7 +473,7 @@ test('Widget demand lease marker contract stays aligned between Swift and Electr
 
 test('LaunchServices recovery delegates current-host registration to the public native API', () => {
   const recoverySource = fs.readFileSync(
-    path.join(root, 'src', 'electron', 'macWidgetLaunchServicesRecovery.js'),
+    path.join(root, 'src', 'electron', 'macWidget', 'launchServicesRecovery.js'),
     'utf8'
   );
   assert.match(recoverySource, /const REGISTER_HOST_ARGUMENTS = Object\.freeze\(\['--mode', 'register-host'\]\);/);
@@ -639,7 +682,7 @@ test('uses AppIntent configuration and in-place refresh interactions', () => {
   assert.match(widgetIntentSource, /struct RefreshWidgetIntent: AppIntent/);
   assert.match(widgetIntentSource, /static var openAppWhenRun: Bool \{ false \}/);
   assert.match(widgetIntentSource, /WidgetCenter\.shared\.reloadAllTimelines\(\)/);
-  assert.match(widgetSource, /StaticConfiguration\(kind: TokenMonitorWidgetConfiguration\.activityKind/);
+  assert.match(widgetSource, /AppIntentConfiguration\(kind: TokenMonitorWidgetConfiguration\.activityKind, intent: ActivityWidgetIntent\.self/);
   assert.match(widgetSource, /AppIntentConfiguration\(kind: TokenMonitorWidgetConfiguration\.quotaKind, intent: QuotaWidgetIntent\.self/);
   assert.doesNotMatch(widgetBundleSource, /TokenMonitorLegacyQuotaWidget/);
   assert.match(widgetBundleSource, /TokenMonitorQuotaWidget\(\)/);
@@ -785,6 +828,20 @@ test('each Widget family has a purpose-built composition', () => {
   assert.match(widgetDashboardSource, /\(width\|height\)=\["'\]1em\["'\]/);
 });
 
+test('macOS Widget model vendor marks cover the Kimi coding-plan ids', () => {
+  // The widget classifies raw model names itself (the snapshot ships display
+  // names), so its Kimi rule has to stay in step with the renderer's
+  // modelVendorFor — the `k2d6-agent`/`k3-agent` forms whose suffix is
+  // alphanumeric, plus the bare `k2`/`k3` coding-plan ids behind a delimited
+  // token alternative. widgetVendorParity.test.js already locks the pattern to
+  // the renderer's verbatim; this pins that the delimited rule is in it.
+  assert.ok(
+    widgetDashboardSource.includes(
+      'if matches("kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)") { return "kimi" }'
+    )
+  );
+});
+
 test('macOS Widget packaging keeps the canonical Token Monitor app identity', () => {
   assert.equal(packageJson.scripts['mac:local'], undefined);
   assert.equal(packageJson.scripts['mac:local:open'], undefined);
@@ -804,7 +861,7 @@ test('Widget build provenance fields are injected into the extension Info.plist'
   }
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_KIND = com\.tokenmonitor\.dashboard;/);
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_GIT_REVISION = unknown;/);
-  assert.match(widgetBuildSource, /const WIDGET_UI_VERSION = 47;/);
+  assert.match(widgetBuildSource, /const WIDGET_UI_VERSION = 49;/);
   assert.match(widgetBuildSource, /const WIDGET_SCHEMA_VERSION = 10;/);
   assert.match(widgetDevSource, /fs\.rmSync\(extension, \{ recursive: true, force: true \}\)/);
   assert.match(widgetDevSource, /`TOKEN_MONITOR_MARKETING_VERSION=\$\{targetMarketingVersion\}`/);
@@ -909,7 +966,7 @@ test('maps the Electron target architecture to both Widget build products', () =
   assert.match(widgetBuildSource, /assertWidgetArchitecture\(stagedExtension, helperBinary, architecture\)/);
 });
 
-test('Widget user-facing strings are localized in five languages', () => {
+test('Widget user-facing strings are localized in every supported language', () => {
   const swiftSources = [widgetSource, widgetIntentSource, widgetViewModelSource, widgetDashboardSource, widgetActivitySource];
   const snapshotSource = fs.readFileSync(
     path.join(root, 'native', 'macos', 'TokenMonitorWidget', 'WidgetSnapshot.swift'),
@@ -921,8 +978,20 @@ test('Widget user-facing strings are localized in five languages', () => {
   for (const [key, entry] of Object.entries(widgetLocalization.strings)) {
     assert.deepEqual(
       Object.keys(entry.localizations).sort(),
-      ['en', 'ja', 'ko', 'zh-Hans', 'zh-Hant'],
+      ['en', 'es', 'ja', 'ko', 'pt-BR', 'zh-Hans', 'zh-Hant'],
       `missing localization for ${key}`
+    );
+    const formatSpecifiers = (value) => [...value.matchAll(/%(?:\d+\$)?(@|lld|%)/g)]
+      .map((match) => match[1]).sort();
+    assert.deepEqual(
+      formatSpecifiers(entry.localizations['pt-BR'].stringUnit.value),
+      formatSpecifiers(entry.localizations.en.stringUnit.value),
+      `Portuguese format specifiers differ for ${key}`
+    );
+    assert.deepEqual(
+      formatSpecifiers(entry.localizations.es.stringUnit.value),
+      formatSpecifiers(entry.localizations.en.stringUnit.value),
+      `Spanish format specifiers differ for ${key}`
     );
     assert.ok(Object.values(entry.localizations).every((localization) => (
       localization.stringUnit?.state === 'translated' && localization.stringUnit.value
@@ -948,6 +1017,9 @@ test('Widget user-facing strings are localized in five languages', () => {
   for (const key of [
     'Breakdown',
     'Quota Mode',
+    'Appearance',
+    'Light',
+    'Dark',
     'Automatic',
     'Custom',
     'Quota 1',
@@ -981,6 +1053,17 @@ test('Widget layout uses system margins without retaining the superseded scaffol
   assert.match(widgetInfo, /<key>TMWidgetSchemaVersion<\/key>\s*<string>\$\(TOKEN_MONITOR_WIDGET_SCHEMA_VERSION\)<\/string>/);
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_KIND = com\.tokenmonitor\.dashboard;/);
 })
+
+test('all five Widget editors expose a per-instance appearance and allow WidgetKit to replace the background', () => {
+  for (const name of ['UsageSummary', 'Activity', 'Breakdown', 'Quota', 'Dashboard']) {
+    const start = widgetIntentSource.indexOf(`struct ${name}WidgetIntent: WidgetConfigurationIntent {`);
+    assert.notEqual(start, -1, name);
+    const intent = widgetIntentSource.slice(start, widgetIntentSource.indexOf('\n}', start));
+    assert.match(intent, /@Parameter\(title: "Appearance", default: \.automatic\)\s+var appearance: WidgetAppearance/);
+  }
+  assert.match(widgetSource, /\.containerBackground\(for: \.widget\)/);
+  assert.doesNotMatch(widgetSource, /\.containerBackgroundRemovable\(false\)/);
+});
 
 test('registered Widget families stay fixed to their purpose-built sizes', () => {
   assert.match(widgetSource, /TokenMonitorSummaryWidget[\s\S]*\.supportedFamilies\(\[\.systemSmall\]\)/);

@@ -17,6 +17,11 @@ const MAX_REMOTE_GROUPS_IN_REPORT = 16;
 const MAX_JOURNAL_EVENTS_IN_REPORT = 20;
 const MAX_SOURCE_CHECKS_IN_REPORT = 8;
 const MAX_TEXT_LENGTH = 256;
+const MAX_LIMIT_FAILURE_ENTRIES = 4;
+const LIMIT_FAILURE_KINDS = new Set([
+  'http', 'challenge', 'timeout', 'network', 'response', 'error', 'not-returned', 'stale-windows'
+]);
+const NETWORK_PROXY_SOURCES = new Set(['setting', 'environment', 'system', 'invalid']);
 
 const CLIENT_STATES = new Set(['healthy', 'waiting', 'attention', 'unavailable', 'unknown']);
 const COLLECTION_STATES = new Set(['direct', 'idle', 'pending', 'ok', 'failed', 'unknown']);
@@ -29,6 +34,7 @@ const FINDING_CODES = new Set([
   'limits-provider-failed',
   'storage-archive-write-failed',
   'stream-disconnected',
+  'watcher-interval-fallback',
   'watcher-polling-fallback',
   'watcher-rebuild-failed'
 ]);
@@ -324,10 +330,45 @@ function projectLimitsDiagnostics(diagnostics = {}) {
         retryAt: isoTimestamp(provider?.retryAt) || 'none',
         lastAttemptAt: isoTimestamp(provider?.lastAttemptAt),
         lastSuccessAt,
-        failureCode: failure || 'none'
+        failureCode: failure || 'none',
+        ...(failure ? { failureDetail: sanitizeLimitFailureDetail(provider?.lastFailureDetail) } : {})
       };
     })
   };
+}
+
+// The runtime builds these from enums, HTTP statuses and platform error codes;
+// they are re-validated here because the report is the redaction boundary.
+function sanitizeLimitFailureDetail(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const list = (value, sanitize) => (Array.isArray(value) ? value : [])
+    .slice(0, MAX_LIMIT_FAILURE_ENTRIES).map(sanitize).filter((entry) => entry !== null);
+  return {
+    at: isoTimestamp(detail.at),
+    failures: list(detail.failures, (entry) => {
+      const kind = LIMIT_FAILURE_KINDS.has(entry?.kind) ? entry.kind : null;
+      if (!kind) return null;
+      const httpStatus = httpErrorStatus(entry.httpStatus);
+      const code = platformErrorCode(entry.code);
+      return {
+        ...(entry.source ? { source: identifier(entry.source) } : {}),
+        ...(entry.stage ? { stage: identifier(entry.stage) } : {}),
+        kind,
+        ...(httpStatus ? { httpStatus } : {}),
+        ...(code ? { code } : {})
+      };
+    }),
+    httpStatuses: list(detail.httpStatuses, (value) => httpErrorStatus(value)),
+    networkCodes: list(detail.networkCodes, (value) => platformErrorCode(value))
+  };
+}
+
+function httpErrorStatus(value) {
+  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+}
+
+function platformErrorCode(value) {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(value) ? value : null;
 }
 
 function isNotConfiguredFailure(value) {
@@ -397,7 +438,7 @@ function sanitizeCollector(collector = {}, platform) {
     intervalMs: boundedNumber(collector.intervalMs),
     watchDebounceMs: boundedNumber(collector.watchDebounceMs),
     watchEnabled: collector.watchEnabled === true,
-    watchMode: safeChoice(collector.watchMode, new Set(['native', 'polling', 'disabled'])),
+    watchMode: safeChoice(collector.watchMode, new Set(['native', 'polling', 'interval', 'disabled'])),
     watchFallbackCode: collector.watchFallbackCode ? identifier(collector.watchFallbackCode) : 'none',
     lastWatchFailureCode: collector.lastWatchFailureCode ? identifier(collector.lastWatchFailureCode) : 'none',
     tickInFlight: collector.tickInFlight === true,
@@ -483,7 +524,7 @@ function sanitizeHubDevices(devices = {}) {
     })
     : [];
   return {
-    summarySource: safeChoice(devices.summarySource, new Set(['cached-hub-stats', 'same-process-hub-cache', 'same-process-hub', 'not-applicable'])),
+    summarySource: safeChoice(devices.summarySource, new Set(['cached-hub-stats', 'same-process-hub-cache', 'same-process-hub', 'icloud-sync-cache', 'not-applicable'])),
     summaryAvailable: devices.summaryAvailable === true,
     notApplicable: devices.notApplicable === true || devices.summarySource === 'not-applicable',
     deviceCount: boundedCount(devices.deviceCount),
@@ -506,7 +547,7 @@ function sanitizeJournal(journal = {}) {
         ...(event?.scope ? { scope: identifier(event.scope) } : {}),
         ...(event?.client ? { client: identifier(event.client) } : {}),
         ...(event?.provider ? { provider: identifier(event.provider) } : {}),
-        ...(event?.modeAtEvent ? { modeAtEvent: safeChoice(event.modeAtEvent, new Set(['local', 'client', 'host'])) } : {}),
+        ...(event?.modeAtEvent ? { modeAtEvent: safeChoice(event.modeAtEvent, new Set(['local', 'client', 'host', 'icloud'])) } : {}),
         ...(event?.durationMs !== undefined ? { durationMs: boundedNumber(event.durationMs) } : {})
       }))
     : [];
@@ -597,6 +638,41 @@ function sanitizeStorage(storage = {}) {
   };
 }
 
+function safeIcloudRoot(value) {
+  const raw = String(value || '').trim();
+  // Only a tilde-relative path is safe to print. Any injected absolute path
+  // (including a username-bearing /Users/... path) is replaced before the
+  // report crosses the renderer boundary.
+  if (/^~\/(?:[^\u0000-\u001f\u007f/]+\/)*Token Monitor\/sync-v1$/.test(raw)) return raw;
+  return '[redacted]/Token Monitor/sync-v1';
+}
+
+function safeIcloudRevision(value) {
+  const match = /^(\d+):/.exec(String(value || '').trim());
+  return match ? `${match[1]}:[redacted]` : null;
+}
+
+function sanitizeIcloud(value = {}) {
+  return {
+    state: safeChoice(value.state, new Set(['available', 'unavailable', 'initializing', 'waiting', 'error', 'stopped', 'unsupported', 'starting'])),
+    availability: safeChoice(value.availability, new Set(['available', 'unavailable', 'unknown'])),
+    supported: value.supported === true,
+    reason: value.reason ? identifier(value.reason) : null,
+    root: safeIcloudRoot(value.root),
+    deviceCount: boundedCount(value.deviceCount),
+    lastSuccessfulReconciliation: isoTimestamp(value.lastSuccessfulReconciliation),
+    lastWriteAt: isoTimestamp(value.lastWriteAt),
+    lastErrorCategory: value.lastErrorCategory ? identifier(value.lastErrorCategory) : null,
+    lastReconcileErrorCategory: value.lastReconcileErrorCategory ? identifier(value.lastReconcileErrorCategory) : null,
+    lastSubscriptionReconcileErrorCategory: value.lastSubscriptionReconcileErrorCategory
+      ? identifier(value.lastSubscriptionReconcileErrorCategory)
+      : null,
+    watcher: safeChoice(value.watcher, new Set(['active', 'starting', 'unavailable', 'inactive'])),
+    reconciliation: safeChoice(value.reconciliation, new Set(['idle', 'running'])),
+    subscriptionRevision: safeIcloudRevision(value.subscriptionRevision)
+  };
+}
+
 function deriveDiagnosticFindings(snapshot, nowMs = Date.now()) {
   const findings = [];
   const usage = snapshot.usage || {};
@@ -616,6 +692,12 @@ function deriveDiagnosticFindings(snapshot, nowMs = Date.now()) {
     if (collector.watchMode === 'polling' && collector.watchFallbackCode && !isNoFailureCode(collector.watchFallbackCode)) {
       add({ code: 'watcher-polling-fallback', detailCode: collector.watchFallbackCode });
     }
+    if (collector.watchMode === 'interval') {
+      add({
+        code: 'watcher-interval-fallback',
+        ...(isNoFailureCode(collector.watchFallbackCode) ? {} : { detailCode: collector.watchFallbackCode })
+      });
+    }
     if (collector.lastWatchFailureCode && !isNoFailureCode(collector.lastWatchFailureCode)) add({ code: 'watcher-rebuild-failed' });
   }
   if (topology.streamState === 'disconnected') add({ code: 'stream-disconnected', detailCode: topology.lastStreamFailureCode });
@@ -633,7 +715,12 @@ function deriveDiagnosticFindings(snapshot, nowMs = Date.now()) {
   for (const provider of limits.providers || []) {
     const failureCode = provider.failureCode || provider.lastFailureCode;
     if (!isNoFailureCode(failureCode) && !isNotConfiguredFailure(failureCode)) {
-      add({ code: 'limits-provider-failed', provider: provider.provider });
+      const detailCode = limitFailureKind(provider.lastFailureDetail || provider.failureDetail);
+      add({
+        code: 'limits-provider-failed',
+        provider: provider.provider,
+        ...(detailCode ? { detailCode } : {})
+      });
     }
   }
   if (workload.sessionArchiveEnabled !== false
@@ -642,6 +729,13 @@ function deriveDiagnosticFindings(snapshot, nowMs = Date.now()) {
     add({ code: 'storage-archive-write-failed', detailCode: workload.lastSessionArchiveFailureCode });
   }
   return findings;
+}
+
+// The finding says which provider failed; the kind is what tells a challenge
+// from an outage at a glance. Stages and statuses stay in the provider block.
+function limitFailureKind(detail) {
+  const entries = Array.isArray(detail?.failures) ? detail.failures : [];
+  return entries.map((entry) => entry?.kind).find((kind) => LIMIT_FAILURE_KINDS.has(kind)) || null;
 }
 
 function sanitizeDiagnosticSnapshot(input = {}) {
@@ -679,6 +773,7 @@ function sanitizeDiagnosticSnapshot(input = {}) {
       chromiumVersion: text(environment.chromiumVersion),
       tokscaleVersion: text(environment.tokscaleVersion),
       tokscaleSource: text(environment.tokscaleSource),
+      tokscaleBundledBuild: text(environment.tokscaleBundledBuild, 'none'),
       packaged: environment.packaged === true,
       platform: text(environment.platform),
       osName: text(environment.osName),
@@ -697,13 +792,19 @@ function sanitizeDiagnosticSnapshot(input = {}) {
       wslScanEnabled: booleanOrUnknown(configuration.wslScanEnabled),
       syncUploadIntervalMs: integer(configuration.syncUploadIntervalMs, null),
       limitsRefreshMode: text(configuration.limitsRefreshMode, 'unknown', 16),
-      limitsRefreshMs: integer(configuration.limitsRefreshMs, null)
+      limitsRefreshMs: integer(configuration.limitsRefreshMs, null),
+      // Where provider traffic is routed from, never the proxy URL itself.
+      networkProxySource: NETWORK_PROXY_SOURCES.has(configuration.networkProxySource)
+        ? configuration.networkProxySource
+        : 'unknown',
+      claudeCliFallbackEnabled: booleanOrUnknown(configuration.claudeCliFallbackEnabled)
     },
     topology: {
       hubMode: text(topology.hubMode),
       hubTarget: text(topology.hubTarget),
       hubTransport: text(topology.hubTransport),
       externalAgentAlive: topology.externalAgentAlive === true,
+      icloudWidgetProducerActive: topology.icloudWidgetProducerActive === true,
       usageOwner: text(topology.usageOwner),
       limitsOwner: text(topology.limitsOwner),
       streamState: text(topology.streamState),
@@ -727,6 +828,7 @@ function sanitizeDiagnosticSnapshot(input = {}) {
       },
       devices: sanitizeHubDevices(input.hub?.devices || {})
     },
+    icloud: sanitizeIcloud(input.icloud || {}),
     usage: {
       usageOwner: text(usage.usageOwner),
       localUsageRuntimePresent: usage.localUsageRuntimePresent === true,
@@ -825,8 +927,26 @@ function formatProvider(provider) {
     line('retryAt', provider.retryAt, '    '),
     line('lastAttemptAt', provider.lastAttemptAt, '    '),
     line('lastSuccessAt', provider.lastSuccessAt, '    '),
-    line('failureCode', provider.failureCode, '    ')
+    line('failureCode', provider.failureCode, '    '),
+    ...formatLimitFailureDetail(provider.failureDetail)
   ].join('\n');
+}
+
+function formatLimitFailureDetail(detail) {
+  if (!detail) return [];
+  const lines = [line('failureDetailAt', detail.at, '    ')];
+  if (detail.failures.length) {
+    lines.push('    failures:');
+    for (const entry of detail.failures) {
+      lines.push(`      - ${['source', 'stage', 'kind', 'httpStatus', 'code']
+        .filter((key) => entry[key] !== undefined)
+        .map((key) => `${key}=${entry[key]}`)
+        .join(' ')}`);
+    }
+  }
+  if (detail.httpStatuses.length) lines.push(line('observedHttpErrors', detail.httpStatuses.join(', '), '    '));
+  if (detail.networkCodes.length) lines.push(line('observedNetworkErrors', detail.networkCodes.join(', '), '    '));
+  return lines;
 }
 
 function formatRemoteGroup(group) {
@@ -891,6 +1011,7 @@ function renderReport(snapshot, selected) {
 
   lines.push(section('Environment', Object.entries(snapshot.environment).map(([key, value]) => line(key, value)).join('\n').split('\n')));
   lines.push(section('Configuration', Object.entries(snapshot.configuration).map(([key, value]) => line(key, value)).join('\n').split('\n')));
+  lines.push(section('iCloud Sync', Object.entries(snapshot.icloud).map(([key, value]) => line(key, value)).join('\n').split('\n')));
   lines.push(section('Hub Runtime', Object.entries(snapshot.hub.runtime).map(([key, value]) => line(key, value)).join('\n').split('\n')));
   const hubDevices = snapshot.hub.devices;
   const hubDeviceLines = hubDevices.notApplicable
@@ -913,7 +1034,10 @@ function renderReport(snapshot, selected) {
   }
   lines.push(section('Hub Devices', hubDeviceLines));
 
-  const usageLines = Object.entries(snapshot.usage).map(([key, value]) => line(key, value));
+  const usageLines = [
+    line('icloudWidgetProducerActive', snapshot.topology.icloudWidgetProducerActive),
+    ...Object.entries(snapshot.usage).map(([key, value]) => line(key, value))
+  ];
   lines.push(section('Usage and Limits Topology', usageLines));
   const collectorLines = Object.entries(snapshot.collector)
     .filter(([key]) => key !== 'wslStatus')
@@ -947,7 +1071,7 @@ function renderReport(snapshot, selected) {
   lines.push(section('Limits', limitLines));
 
   const findingLines = snapshot.findings.length > 0
-    ? snapshot.findings.map((finding) => `- ${finding.code}${finding.client ? ` client=${finding.client}` : ''}${finding.provider ? ` provider=${finding.provider}` : ''}`)
+    ? snapshot.findings.map((finding) => `- ${finding.code}${finding.client ? ` client=${finding.client}` : ''}${finding.provider ? ` provider=${finding.provider}` : ''}${finding.detailCode ? ` detail=${finding.detailCode}` : ''}`)
     : ['- none'];
   lines.push(section('Findings', findingLines));
 

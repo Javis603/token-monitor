@@ -14,6 +14,8 @@ const {
 const { collectLimitsOnce } = require('../../src/shared/limits/collector');
 const { codexAccountKey } = require('../../src/shared/providers/codex/auth');
 const { hashKey } = require('../../src/shared/hashKey');
+const { aggregateDevices: aggregateNodeDevices } = require('../../src/shared/usage');
+const { aggregateDevices: aggregateWorkerDevices } = require('../../worker/src/shared/usage');
 
 function codexProvider(accountKey, accountEmail, remainingPercent, updatedAt) {
   return {
@@ -826,6 +828,48 @@ test('publicLimits strips Codex account identity fields', () => {
   assert.equal(Object.hasOwn(payload.providers[0], 'workspaceKind'), false);
 });
 
+test('MiniMax peer links survive sync without merging identities or leaking through public stats', () => {
+  const codeKey = `sha256:${'a'.repeat(64)}`;
+  const apiKey = `sha256:${'b'.repeat(64)}`;
+  const limits = { providers: [
+    { provider: 'minimax', accountKey: codeKey, source: 'oauth', status: 'ok', region: 'cn', windows: [] },
+    { provider: 'minimax', accountKey: apiKey, relatedAccountKey: codeKey, source: 'api', status: 'ok', region: 'cn', windows: [] }
+  ] };
+  assert.equal(syncLimits(limits).providers[1].relatedAccountKey, codeKey);
+  assert.equal(Object.hasOwn(publicLimits(limits).providers[1], 'relatedAccountKey'), false);
+  const aggregate = aggregateLimits([{ deviceId: 'mini', limits, receivedAt: new Date().toISOString() }]);
+  assert.equal(aggregate.providers.length, 2);
+  assert.deepEqual(new Set(aggregate.providers.map(row => row.accountKey)), new Set([codeKey, apiKey]));
+  assert.equal(aggregate.providers.find(row => row.source === 'api').relatedAccountKey, codeKey);
+
+  // A fresher unlinked observation of the same identity must not erase the link.
+  const later = new Date(Date.now() + 1000).toISOString();
+  const crossDevice = aggregateLimits([
+    { deviceId: 'mini', limits },
+    { deviceId: 'win', limits: { providers: [
+      { provider: 'minimax', accountKey: apiKey, source: 'api', status: 'ok', region: 'cn', updatedAt: later,
+        windows: [{ kind: 'weekly', usedPercent: 40 }] }
+    ] } }
+  ], 0, Date.parse(later) + 1);
+  const crossApi = crossDevice.providers.find(row => row.accountKey === apiKey);
+  assert.equal(crossApi.sourceDeviceId, 'win');
+  assert.equal(crossApi.relatedAccountKey, codeKey);
+  assert.equal(crossDevice.providers.some(row => row.accountKey === codeKey), true);
+});
+
+test('aggregateLimits drops a stale keyless MiniMax sentinel once a keyed identity exists', () => {
+  const apiKey = `sha256:${'c'.repeat(64)}`;
+  const rows = aggregateLimits([
+    { deviceId: 'mini', limits: { providers: [
+      { provider: 'minimax', source: 'api', accountKey: apiKey, status: 'ok', region: 'cn', windows: [] }
+    ] } },
+    { deviceId: 'win', limits: { providers: [
+      { provider: 'minimax', status: 'unavailable', windows: [] }
+    ] } }
+  ]).providers;
+  assert.deepEqual(rows.map(row => row.accountKey), [apiKey]);
+});
+
 test('OpenCode sync keeps the legacy profile label and explicit plan while public stats scrub both', () => {
   const limits = {
     providers: [{
@@ -1076,7 +1120,8 @@ test('collectLimitsOnce flattens multiple providers returned by a provider fetch
     providerFetchers: {
       codex: async () => [
         codexProvider('sha256:codex-a', 'a@example.com', 18, '2026-06-14T10:00:00.000Z'),
-        codexProvider('sha256:codex-b', 'b@example.com', 72, '2026-06-14T10:01:00.000Z')
+        codexProvider('sha256:codex-b', 'b@example.com', 72, '2026-06-14T10:01:00.000Z'),
+        { provider: 'codex', accountKey: 'sha256:removed', removed: true }
       ]
     }
   });
@@ -1086,6 +1131,7 @@ test('collectLimitsOnce flattens multiple providers returned by a provider fetch
     new Set(summary.providers.map((provider) => provider.accountKey)),
     new Set(['sha256:codex-a', 'sha256:codex-b'])
   );
+  assert.equal(JSON.stringify(summary).includes('removed'), false, 'runtime removals never enter a one-shot wire snapshot');
 });
 
 test('aggregateLimits preserves distinct Cursor accounts and deduplicates the same account across devices', () => {
@@ -1212,6 +1258,70 @@ test('aggregateLimits keeps anonymous Antigravity RPC fallback identities device
     new Set(antigravityRows.map((provider) => provider.windows[0].remainingPercent)),
     new Set([40, 70])
   );
+});
+
+test('aggregateLimits keeps Muse rows device-scoped because the CLI exposes no account identity', () => {
+  const museProvider = (remainingPercent, updatedAt) => ({
+    provider: 'muse',
+    accountKey: '',
+    status: 'ok',
+    source: 'cli',
+    updatedAt,
+    windows: [{
+      kind: 'session',
+      label: 'Session',
+      usedPercent: 100 - remainingPercent,
+      remainingPercent
+    }]
+  });
+  const aggregate = aggregateLimits([
+    {
+      deviceId: 'device-a',
+      limits: { providers: [museProvider(40, '2026-08-31T10:00:00.000Z')] }
+    },
+    {
+      deviceId: 'device-b',
+      limits: { providers: [museProvider(70, '2026-08-31T10:02:00.000Z')] }
+    }
+  ], 0, Date.parse('2026-08-31T10:03:00.000Z'));
+
+  const museRows = aggregate.providers.filter((provider) => provider.provider === 'muse');
+  assert.equal(museRows.length, 2);
+  assert.deepEqual(
+    new Set(museRows.map((provider) => provider.sourceDeviceId)),
+    new Set(['device-a', 'device-b'])
+  );
+  assert.deepEqual(
+    new Set(museRows.map((provider) => provider.windows[0].remainingPercent)),
+    new Set([40, 70])
+  );
+});
+
+test('Muse web selects one cross-device reading using shared ranking while CLI stays device-scoped', () => {
+  const now = Date.parse('2026-11-01T10:03:00.000Z');
+  const row = (source, usedPercent, updatedAt, status = 'ok') => ({
+    provider: 'muse', source, status, updatedAt,
+    windows: [{ kind: 'weekly', usedPercent }]
+  });
+  const devices = [
+    { deviceId: 'a', limits: { providers: [
+      row('cli', 40, '2026-11-01T10:00:00.000Z'),
+      row('web', 20, '2026-11-01T10:02:00.000Z')
+    ] } },
+    { deviceId: 'b', limits: { providers: [
+      row('cli', 70, '2026-11-01T10:02:00.000Z'),
+      row('web', 10, '2026-11-01T10:00:00.000Z')
+    ] } },
+    { deviceId: 'failed', limits: { providers: [row('web', 90, '2026-11-01T10:03:00.000Z', 'unauthorized')] } },
+    { deviceId: 'stale', stale: true, limits: { providers: [row('web', 99, '2026-11-01T10:04:00.000Z')] } }
+  ];
+  for (const input of [devices, [...devices].reverse()]) {
+    const aggregate = aggregateLimits(input, 0, now);
+    const cli = aggregate.providers.filter(p => p.source === 'cli');
+    assert.deepEqual(cli.map(p => p.sourceDeviceId).sort(), ['a', 'b']);
+    assert.deepEqual(aggregate.providers.filter(p => p.source === 'web').map(p => [p.sourceDeviceId, p.windows[0].usedPercent]), [['a', 20]]);
+    assert.deepEqual(require('../../worker/src/shared/limits/core').aggregateLimits(input, 0, now).providers, aggregate.providers);
+  }
 });
 
 test('aggregateLimits does not merge anonymous Antigravity RPC with managed OAuth', () => {
@@ -1367,13 +1477,74 @@ test('aggregateLimits keeps two Alibaba accounts apart and merges one across dev
   );
 });
 
-// Regression guard for the renderer's localProviderStatus(): a sync-mode account
-// card (DeepSeek/Minimax/Grok) must read the local device's RAW limits from
-// stats.devices, not stats.limits.providers. This test pins the root cause:
-// aggregateLimits collapses a local `unauthorized` row out in favor of a remote
-// `ok`, so the local row is GONE from the aggregate. If the card read the
-// aggregate, an invalid local key would be validated by the remote ok and the
-// UI would falsely report "Linked".
+// Exercise both Hub entry points so a stale Worker mirror cannot hide behind
+// passing canonical-core tests. Multiple rows in an envelope are a wire fixture,
+// not a claim that the Cline collector discovers a local pool of keys.
+for (const [runtime, aggregate, provider] of [
+  ['Node Hub', aggregateNodeDevices, 'cline'],
+  ['Node Hub', aggregateNodeDevices, 'minimax'],
+  ['Worker', aggregateWorkerDevices, 'cline'],
+  ['Worker', aggregateWorkerDevices, 'minimax']
+]) {
+  test(`${runtime} keeps ${provider} credential identities apart and merges matching identities`, () => {
+    const now = '2026-06-24T10:00:00.000Z';
+    const nowMs = Date.parse('2026-06-24T10:02:00.000Z');
+    const accountRow = (accountKey, accountEmail, source = 'api') => ({
+      provider,
+      accountKey,
+      accountLabel: '',
+      accountEmail,
+      status: 'ok',
+      source,
+      updatedAt: now,
+      windows: [{ kind: 'weekly', used: 1, limit: 10 }]
+    });
+    const device = (deviceId, ...providers) => ({ deviceId, updatedAt: now, limits: { updatedAt: now, providers } });
+    const rows = (devices) => aggregate(devices, 0, nowMs).limits.providers
+      .filter((row) => row.provider === provider)
+      .map(({ accountKey, accountEmail, source }) => ({ accountKey, accountEmail, source }))
+      .sort((a, b) => a.accountKey.localeCompare(b.accountKey));
+    const keyA = hashKey(provider, 'key-a');
+    const keyB = hashKey(provider, 'key-b');
+    const signInKey = hashKey(provider, 'usr-account-a');
+
+    assert.deepEqual(
+      rows([device('sg', accountRow(keyA, 'a@example.com'), accountRow(keyB, 'b@example.com'))]),
+      [
+        { accountKey: keyA, accountEmail: 'a@example.com', source: 'api' },
+        { accountKey: keyB, accountEmail: 'b@example.com', source: 'api' }
+      ].sort((a, b) => a.accountKey.localeCompare(b.accountKey))
+    );
+
+    // Each identity is portable within its own lane.
+    for (const [accountKey, source] of [[keyA, 'api'], [signInKey, 'oauth']]) {
+      assert.deepEqual(
+        rows([
+          device('mac', accountRow(accountKey, 'a@example.com', source)),
+          device('sg', accountRow(accountKey, 'a@example.com', source))
+        ]),
+        [{ accountKey, accountEmail: 'a@example.com', source }]
+      );
+    }
+
+    // Display email cannot join an API-key identity to a sign-in identity.
+    assert.deepEqual(
+      rows([
+        device('mac', accountRow(keyA, 'a@example.com')),
+        device('sg', accountRow(signInKey, 'a@example.com', 'oauth'))
+      ]),
+      [
+        { accountKey: keyA, accountEmail: 'a@example.com', source: 'api' },
+        { accountKey: signInKey, accountEmail: 'a@example.com', source: 'oauth' }
+      ].sort((a, b) => a.accountKey.localeCompare(b.accountKey))
+    );
+  });
+}
+
+
+// Settings status must still use this device's raw rows: legacy providers can
+// collapse by name, while multi-account providers retain each credential's own
+// failure instead of treating a healthy sibling as evidence that it is linked.
 function apikeyProvider(name, accountKey, status, updatedAt) {
   return {
     provider: name,
@@ -1385,32 +1556,6 @@ function apikeyProvider(name, accountKey, status, updatedAt) {
     windows: []
   };
 }
-
-test('aggregateLimits drops a local unauthorized row when a remote device has ok (deepseek/minimax/grok collapse by name)', () => {
-  const aggregate = aggregateLimits([
-    {
-      deviceId: 'this-mac',
-      limits: {
-        updatedAt: '2026-06-24T10:00:00.000Z',
-        providers: [apikeyProvider('minimax', 'sha256:local-bad-key', 'unauthorized', '2026-06-24T10:00:00.000Z')]
-      }
-    },
-    {
-      deviceId: 'office-pc',
-      limits: {
-        updatedAt: '2026-06-24T10:01:00.000Z',
-        providers: [apikeyProvider('minimax', 'sha256:remote-good-key', 'ok', '2026-06-24T10:01:00.000Z')]
-      }
-    }
-  ], 0, Date.parse('2026-06-24T10:02:00.000Z'));
-
-  const minimaxRows = aggregate.providers.filter((provider) => provider.provider === 'minimax');
-  assert.equal(minimaxRows.length, 1);
-  // The local unauthorized row is gone; only the remote ok survives.
-  assert.equal(minimaxRows[0].status, 'ok');
-  assert.equal(minimaxRows[0].sourceDeviceId, 'office-pc');
-  assert.equal(minimaxRows[0].accountKey, 'sha256:remote-good-key');
-});
 
 test('the local device raw limits still carry the unauthorized row the aggregate dropped', () => {
   // This is the data the renderer's localDeviceLimitsProviders() reads. It proves
@@ -1482,6 +1627,17 @@ test('normalizeLimitProvider preserves only the bounded account action hint', ()
 
   assert.equal(actionable.actionRequired, 'accountVerification');
   assert.equal(Object.hasOwn(unknown, 'actionRequired'), false);
+});
+
+test('normalizeLimitProvider keeps the WorkBuddy app-session action hint', () => {
+  const sealed = normalizeLimitProvider({
+    provider: 'workbuddy',
+    status: 'notConfigured',
+    actionRequired: 'appSessionEncrypted',
+    windows: []
+  });
+
+  assert.equal(sealed.actionRequired, 'appSessionEncrypted');
 });
 
 test('normalizeLimitProvider keeps canonical Codex lanes ahead of named additional windows', () => {
@@ -1688,7 +1844,7 @@ test('balance without tranches omits the field entirely', () => {
   assert.equal('tranches' in provider.balance, false);
 });
 
-test('public limits drop per-grant balance tranches but keep the amount', () => {
+test('public limits drop per-grant balance tranches and console tool fees but keep the amount', () => {
   const summary = publicLimits({
     providers: [{
       provider: 'claude',
@@ -1700,7 +1856,9 @@ test('public limits drop per-grant balance tranches but keep the amount', () => 
         amount: 113.44,
         currency: 'USD',
         quotaGroup: 'default',
-        tranches: [{ amount: 13.43, currency: 'USD', expiresAt: '2026-08-09T00:00:00Z' }]
+        tranches: [{ amount: 13.43, currency: 'USD', expiresAt: '2026-08-09T00:00:00Z' }],
+        searchSpend: 0.1,
+        fetchSpend: 0.2
       }
     }]
   });
@@ -1709,6 +1867,8 @@ test('public limits drop per-grant balance tranches but keep the amount', () => 
   assert.equal(balance.currency, 'USD');
   assert.equal(Object.hasOwn(balance, 'tranches'), false, 'per-grant expiry detail must stay private');
   assert.equal(Object.hasOwn(balance, 'quotaGroup'), false);
+  assert.equal(Object.hasOwn(balance, 'searchSpend'), false);
+  assert.equal(Object.hasOwn(balance, 'fetchSpend'), false);
 });
 
 function claudeDeviceRecord({ deviceId, source, agoMs, balance, nowMs }) {
@@ -1925,4 +2085,47 @@ test('aggregateLimits never labels a merged OpenCode row Web while a local windo
   const provider = aggregate.providers.find((entry) => entry.provider === 'opencode');
   assert.equal(provider.windows.length, 2);
   assert.equal(provider.source, 'local');
+});
+
+test('Muse CLI and Web retain stale last-good independently when the other source refreshes', () => {
+  const now = Date.parse('2026-11-01T10:30:00Z');
+  for (const failedSource of ['cli', 'web']) {
+    const devices = [{ deviceId: 'a', limits: { refreshMs: 60_000, providers: ['cli', 'web'].map(source => ({
+      provider: 'muse', source, status: source === failedSource ? 'unavailable' : 'ok',
+      updatedAt: new Date(now - (source === failedSource ? 600_000 : 0)).toISOString(),
+      windows: [{ kind: 'weekly', usedPercent: source === failedSource ? 35 : 70 }]
+    })) } }];
+    for (const aggregate of [aggregateLimits, require('../../worker/src/shared/limits/core').aggregateLimits]) {
+      const rows = aggregate(devices, 0, now).providers;
+      assert.equal(rows.length, 2, `${failedSource} last-good survives its fresh sibling`);
+      const retained = rows.find(row => row.source === failedSource);
+      assert.equal(retained.stale, true);
+      assert.equal(retained.status, 'unavailable');
+      assert.equal(retained.windows[0].usedPercent, 35);
+    }
+  }
+});
+
+test('MiniMax sync retains stale accounts independently of refreshed sources and siblings', () => {
+  const now = Date.parse('2026-11-01T10:30:00Z');
+  for (const [staleSource, freshSource] of [['api', 'oauth'], ['oauth', 'api'], ['api', 'api'], ['oauth', 'oauth']]) {
+    for (const freshStatus of ['ok', 'notConfigured']) {
+      // Each device still has just one configured credential per source.
+      const devices = [staleSource, freshSource].map((source, index) => ({ deviceId: String(index), limits: { refreshMs: 60_000, providers: [{
+        provider: 'minimax', source, status: index === 0 ? 'unavailable' : freshStatus,
+        accountKey: index === 1 && freshStatus === 'notConfigured' ? '' : hashKey('minimax', String(index)),
+        updatedAt: new Date(now - (index === 0 ? 600_000 : 0)).toISOString(),
+        windows: index === 1 && freshStatus === 'notConfigured' ? [] : [{ kind: 'weekly', usedPercent: 35 }]
+      }] } }));
+      for (const aggregate of [aggregateLimits, require('../../worker/src/shared/limits/core').aggregateLimits]) {
+        const rows = aggregate(devices, 0, now).providers;
+        const retained = rows.find(row => row.sourceDeviceId === '0');
+        assert.ok(retained, `${staleSource} quota survives a fresh ${freshStatus} sibling`);
+        assert.equal(retained.stale, true);
+        assert.equal(retained.status, 'unavailable');
+        assert.equal(retained.windows[0].usedPercent, 35);
+        assert.equal(rows.length, staleSource === freshSource && freshStatus === 'notConfigured' ? 1 : 2);
+      }
+    }
+  }
 });

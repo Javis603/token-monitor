@@ -12,10 +12,13 @@ const {
 } = require('../../subprocessTermination');
 const { classifyClientSyncDetailCode } = require('../../clientHealth');
 const { withCursorLifecycle } = require('./lifecycle');
+const { cursorDesktopStateCandidates } = require('./desktopState');
 
 const MAX_SYNC_EXIT_CODE = 2 ** 31 - 1;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
-const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 150_000;
+const CURSOR_BACKGROUND_SYNC_TIMEOUT_MS = 150_000;
+// Upstream explicit sync has a dynamic budget capped at 1800 seconds.
+const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 1_830_000;
 const CURSOR_DESKTOP_TOKEN_KEY = 'cursorAuth/accessToken';
 
 function annotateSyncError(error, failureStage, exitCode = null) {
@@ -30,20 +33,6 @@ function annotateSyncError(error, failureStage, exitCode = null) {
 
 function credentialsPath(home = os.homedir()) {
   return path.join(home, '.config', 'tokscale', 'cursor-credentials.json');
-}
-
-function cursorDesktopStateCandidates({ home = os.homedir(), platform = process.platform, env = process.env } = {}) {
-  if (platform === 'darwin') {
-    return [path.join(home, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb')];
-  }
-  if (platform === 'win32') {
-    const candidates = [];
-    const appData = String(env?.APPDATA || '').trim();
-    if (appData) candidates.push(path.join(appData, 'Cursor', 'User', 'globalStorage', 'state.vscdb'));
-    candidates.push(path.join(home, 'AppData', 'Roaming', 'Cursor', 'User', 'globalStorage', 'state.vscdb'));
-    return candidates;
-  }
-  return [path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb')];
 }
 
 function readCursorDesktopAccessToken(options = {}) {
@@ -348,6 +337,22 @@ async function runCursorLogin(token, {
   });
 }
 
+// The Cursor desktop sign-in, for deciding which desktop-detected accounts are
+// current. 'unknown' when Cursor desktop has no state file here or it cannot be
+// read, so callers keep their accounts instead of hiding them.
+function readCursorDesktopSignIn(options = {}) {
+  const fsApi = options.fs || fs;
+  const hasState = cursorDesktopStateCandidates(options).some((candidate) => {
+    try { return fsApi.statSync(candidate).isFile(); } catch (_) { return false; }
+  });
+  if (!hasState) return { state: 'unknown' };
+  let accessToken;
+  try { accessToken = readCursorDesktopAccessToken(options); } catch (_) { return { state: 'unknown' }; }
+  if (!accessToken) return { state: 'signed-out' };
+  const userId = canonicalCursorUserId(extractUserId(normalizeCursorSessionToken(accessToken) || ''));
+  return userId ? { state: 'signed-in', userId } : { state: 'unknown' };
+}
+
 async function runCursorDiscover(options = {}) {
   const accessToken = readCursorDesktopAccessToken(options);
   if (!accessToken) return { discovered: false, reason: 'not-signed-in' };
@@ -417,12 +422,15 @@ function runCursorStatus(options = {}) {
 
 module.exports = {
   CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
+  CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
   canonicalCursorUserId,
   credentialsPath,
+  cursorDesktopStateCandidates,
   listAccounts,
   normalizeCursorSessionToken,
   readActiveAccount,
   readCursorDesktopAccessToken,
+  readCursorDesktopSignIn,
   runCursorDiscover,
   runCursorLogin,
   runCursorLogout,

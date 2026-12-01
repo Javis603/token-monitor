@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
 const probe = require('../../src/shared/providers/antigravity/probe');
@@ -139,6 +142,117 @@ function fakeSpawn(stdout, { exitCode = 0, stderr = '' } = {}) {
   };
 }
 
+test('desktop daemon discovery matches the live process and only uses its declared HTTP listener', async (t) => {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antigravity-daemon-'));
+  t.after(() => fs.rm(homeDir, { recursive: true, force: true }));
+  const dir = path.join(homeDir, '.gemini', 'antigravity', 'daemon');
+  await fs.mkdir(dir, { recursive: true });
+  const csrfToken = 'ea1dbb2a-65a8-4766-a155-8e70f032f4ac';
+  await fs.writeFile(path.join(dir, 'hub_4242.json'), JSON.stringify({ pid: 123, httpPort: 4242, csrfToken }));
+  await fs.writeFile(path.join(dir, 'hub_4243.json'), JSON.stringify({ pid: 456, httpPort: 4244, csrfToken }));
+  const command = '/Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity --read_host_bridge_token_from_stdin';
+  const infos = await probe.detectProcessInfos({
+    platform: 'darwin',
+    homeDir,
+    spawn: fakeSpawn(`123 ${command}\n456 ${command}\n789 ${command}`)
+  });
+  assert.deepEqual(infos.map(({ pid }) => pid), [123]);
+  assert.deepEqual(probe._endpointCandidates(infos[0], [4242, 9000]), [{ scheme: 'http', port: 4242, csrfToken, desktopPid: 123 }]);
+  assert.deepEqual(probe._endpointCandidates(infos[0], [9000]), []);
+});
+
+for (const platform of ['darwin', 'win32']) {
+  test(`desktop RPC retries the same socket and sends credentials after verification (${platform})`, async (t) => {
+    const http = require('node:http');
+    const { once } = require('node:events');
+    const pid = process.pid;
+    let checks = 0;
+    let peer;
+    let connections = 0;
+    let received = 0;
+    let token;
+    const server = http.createServer((req, res) => {
+      token = req.headers['x-codeium-csrf-token'];
+      req.resume();
+      res.end('{"verified":true}');
+    });
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    server.on('connection', (socket) => {
+      peer = socket;
+      connections++;
+      socket.on('data', (chunk) => { received += chunk.length; });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = server.address().port;
+    const result = await probe.callLs({
+      scheme: 'http', port, desktopPid: pid, csrfToken: 'fixture-token',
+      method: 'Heartbeat', timeoutMs: 3000
+    }, {
+      platform,
+      spawn(command, args) {
+        assert.equal(received, 0);
+        checks++;
+        if (platform === 'win32') {
+          assert.equal(command, 'powershell');
+          assert.match(args.at(-1), new RegExp(`-OwningProcess ${pid} .*-LocalPort ${port} `));
+          if (checks === 1) return fakeSpawn('')();
+          assert.match(args.at(-1), new RegExp(`-RemotePort ${peer.remotePort} `));
+          return fakeSpawn(`${pid}\r\n`)();
+        }
+        assert.equal(command, 'lsof');
+        assert.ok(args.includes(String(pid)));
+        if (checks === 1) return fakeSpawn('', { exitCode: 1 })();
+        return fakeSpawn(`n127.0.0.1:${port}->127.0.0.1:${peer.remotePort}\n`)();
+      }
+    });
+    assert.deepEqual(result, { verified: true });
+    assert.equal(token, 'fixture-token');
+    assert.equal(checks, 2);
+    assert.equal(connections, 1);
+  });
+}
+
+test('desktop RPC sends no bytes when the connected peer does not belong to the descriptor PID', async (t) => {
+  const net = require('node:net');
+  const { once } = require('node:events');
+  let received = 0;
+  let closePeer;
+  const closed = new Promise((resolve) => { closePeer = resolve; });
+  const server = net.createServer((socket) => {
+    socket.on('data', (chunk) => { received += chunk.length; });
+    socket.once('close', closePeer);
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  await assert.rejects(probe.callLs({
+    scheme: 'http',
+    port: server.address().port,
+    desktopPid: 2147483647,
+    csrfToken: 'fixture-token',
+    method: 'Heartbeat',
+    timeoutMs: 3000
+  }));
+  await closed;
+  assert.equal(received, 0);
+});
+
+test('desktop daemon port discovery requires an exact TCP IPv4 loopback listener', async () => {
+  const stdout = [
+    'server 123 user 3u IPv6 TCP [::1]:4242 (LISTEN)',
+    'server 123 user 4u IPv4 TCP 192.0.2.1:4242 (LISTEN)',
+    'server 123 user 5u IPv4 TCP 127.0.0.1:4321 (LISTEN)',
+    'server 123 user 6u IPv4 TCP 127.0.0.1:4300->127.0.0.1:4242 (ESTABLISHED)'
+  ].join('\n');
+  const ports = await probe.listeningPorts(123, {
+    platform: 'darwin',
+    ipv4LoopbackOnly: true,
+    spawn: fakeSpawn(stdout)
+  });
+  assert.deepEqual(ports, [4321]);
+});
+
 test('detectProcessInfo (posix) returns the highest-priority Antigravity source', async () => {
   const stdout = [
     '111 /bin/bash --login',
@@ -224,6 +338,14 @@ test('detectProcessInfo (win32) reports unavailable for a quoted desktop LS with
   const err = await probe.detectProcessInfo({ platform: 'win32', spawn: fakeSpawn(stdout) })
     .catch((e) => e);
   assert.equal(err.status, 'unavailable');
+});
+
+test('detectProcessInfo (win32) reports missing CSRF for a tokenless agy hub', async () => {
+  const stdout = '9001 C:\\Users\\j\\.antigravity\\agy.exe --hub --hub-port=55555 --app_data_dir=antigravity\n';
+  const err = await probe.detectProcessInfo({ platform: 'win32', spawn: fakeSpawn(stdout) })
+    .catch((e) => e);
+  assert.equal(err.status, 'unavailable');
+  assert.match(err.message, /missing --csrf_token/);
 });
 
 test('listeningPorts (posix) extracts ports from lsof output', async () => {
@@ -316,17 +438,31 @@ test('callLs throws unavailable on 500', async () => {
   }
 });
 
-test('_modelsFromConfigs filters blacklist and entries without quotaInfo', () => {
-  const configs = [
-    { label: 'Gemini 3 Pro (High)',  modelOrAlias: { model: 'MODEL_GEMINI_3_PRO_HIGH' },  quotaInfo: { remainingFraction: 0.7, resetTime: '2026-06-03T03:00:00Z' } },
-    { label: 'Blacklisted',          modelOrAlias: { model: 'MODEL_PLACEHOLDER_M9' },     quotaInfo: { remainingFraction: 1.0, resetTime: '2026-06-03T03:00:00Z' } },
-    { label: 'Missing quota',        modelOrAlias: { model: 'MODEL_NO_QUOTA' } },
-    { label: 'GPT-OSS 120B (Medium)', modelOrAlias: { model: 'MODEL_OPENAI_GPT_OSS_120B_MEDIUM' }, quotaInfo: { remainingFraction: 0.9, resetTime: null } }
-  ];
-  const out = probe._modelsFromConfigs(configs);
-  assert.equal(out.length, 2);
-  assert.equal(out[0].modelId, 'MODEL_GEMINI_3_PRO_HIGH');
-  assert.equal(out[1].modelId, 'MODEL_OPENAI_GPT_OSS_120B_MEDIUM');
+test('callLs classifies a CSRF-mentioning error body as unauthorized even on a non-401/403 status', async () => {
+  const { port, close } = await startStubHttpServer((req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'invalid_argument', message: 'missing CSRF token' }));
+  });
+  try {
+    const err = await probe.callLs({ scheme: 'http', port, csrfToken: '', method: 'RetrieveUserQuotaSummary', body: {} }).catch((e) => e);
+    assert.equal(err.status, 'unauthorized');
+    assert.equal(err.httpStatus, 400);
+  } finally {
+    await close();
+  }
+});
+
+test('callLs falls back to statusFromHttpCode when a non-200 body does not mention csrf', async () => {
+  const { port, close } = await startStubHttpServer((req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'invalid_argument', message: 'bad request' }));
+  });
+  try {
+    const err = await probe.callLs({ scheme: 'http', port, csrfToken: 'tok', method: 'GetUserStatus', body: {} }).catch((e) => e);
+    assert.equal(err.status, 'unavailable');
+  } finally {
+    await close();
+  }
 });
 
 test('_collapsePools maps Gemini Pro / Gemini Flash / Claude pools by lowest remainingFraction', () => {
@@ -349,6 +485,63 @@ test('_collapsePools omits pools that have no model in the response', () => {
   const models = [{ label: 'Claude Opus', modelId: 'X', remainingFraction: 0.5, resetTime: null }];
   const pools = probe._collapsePools(models);
   assert.deepEqual(pools.map((p) => p.name), ['Claude']);
+});
+
+test('_collapsePools keeps Gemini 4 Argon separate from Claude and preserves finite fractions over null', () => {
+  const models = [
+    { label: 'Gemini 3.8 Flash (High)', modelId: 'gemini-3.8-flash-high', remainingFraction: 0.99, resetTime: '2026-10-16T05:33:58Z' },
+    { label: 'Claude Opus 5.5 (Low)', modelId: 'claude-opus-5-5-low', remainingFraction: null, resetTime: '2026-10-17T10:01:00Z' },
+    { label: 'Claude Sonnet 5.5 (Low)', modelId: 'claude-sonnet-5-5-low', remainingFraction: 0.25, resetTime: '2026-10-17T10:01:00Z' },
+    { label: 'Gemini 4 Argon (High)', modelId: 'gemini-4-argon-high', remainingFraction: 0.8, resetTime: '2026-10-23T00:33:37Z' },
+    { label: 'Gemini 4 Argon (Medium)', modelId: 'gemini-4-argon-medium', remainingFraction: 0.68, resetTime: '2026-10-23T00:33:37Z' }
+  ];
+  const pools = probe._collapsePools(models);
+  assert.deepEqual(pools.map((p) => [p.name, p.remainingFraction]), [
+    ['Gemini Flash', 0.99],
+    ['Claude', 0.25],
+    ['Gemini 4 Argon', 0.68]
+  ]);
+});
+
+test('_quotaSummaryWindows keeps Gemini 4 Argon distinct from Gemini Models and orders it after Gemini', () => {
+  const windows = probe._quotaSummaryWindows({
+    groups: [
+      {
+        displayName: 'Gemini 4 Argon',
+        buckets: [
+          {
+            bucketId: 'gemini-argon-wtu-weekly',
+            displayName: 'Gemini 4 Argon Weekly Limit',
+            window: 'weekly',
+            remainingFraction: 0.74,
+            resetTime: '2026-10-23T00:33:37Z'
+          }
+        ]
+      },
+      {
+        displayName: 'Claude and GPT models',
+        buckets: [
+          { bucketId: '3p-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0 },
+          { bucketId: '3p-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 1, disabled: true }
+        ]
+      },
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.99 },
+          { bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.98 }
+        ]
+      }
+    ]
+  });
+
+  assert.deepEqual(windows.map((window) => [window.name, window.kind, window.remainingFraction, window.showMeter]), [
+    ['Gemini 5-hour', 'session', 0.98, true],
+    ['Gemini weekly', 'weekly', 0.99, true],
+    ['Gemini 4 Argon weekly', 'weekly', 0.74, true],
+    ['Claude/GPT 5-hour', 'session', null, false],
+    ['Claude/GPT weekly', 'weekly', 0, true]
+  ]);
 });
 
 test('_quotaSummaryWindows maps two model groups to session and weekly windows', () => {
@@ -458,7 +651,31 @@ test('parent cancellation during optional grouped identity lookup rejects the pr
   await assert.rejects(pending, /grouped lookup cancelled/);
 });
 
-test('probe checks every endpoint for grouped quota before accepting a legacy response', async () => {
+test('probe keeps quota when optional identity lookup reaches the internal deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const probeTimeoutMs = 100;
+  const result = await probe.probe({
+    probeTimeoutMs,
+    detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', desktopRpcPort: 54733 }),
+    listeningPorts: async () => [54733],
+    callLs: async ({ method }) => {
+      if (method === 'RetrieveUserQuotaSummary') {
+        const buckets = [{ window: 'weekly', remainingFraction: 0.6 }];
+        return { groups: [{ displayName: 'Gemini Models', buckets }] };
+      }
+      if (method === 'GetUserStatus') {
+        t.mock.timers.tick(probeTimeoutMs);
+        return new Promise(() => {});
+      }
+      return {};
+    }
+  });
+
+  assert.equal(result.accountEmail, null);
+  assert.equal(result.windows[0].remainingFraction, 0.6);
+});
+
+test('probe tries the next endpoint when a grouped response is unusable', async () => {
   const calls = [];
   const result = await probe.probe({
     detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
@@ -477,15 +694,7 @@ test('probe checks every endpoint for grouped quota before accepting a legacy re
       if (scheme === 'http' && method === 'GetUserStatus') {
         return { userStatus: { email: 'rich@example.com', planStatus: { planInfo: { planName: 'Pro' } } } };
       }
-      return {
-        userStatus: {
-          cascadeModelConfigData: {
-            clientModelConfigs: [
-              { label: 'Gemini 3 Pro', modelOrAlias: { model: 'MA' }, quotaInfo: { remainingFraction: 0.9 } }
-            ]
-          }
-        }
-      };
+      return {};
     }
   });
 
@@ -511,7 +720,11 @@ test('probe follows app, CLI, then IDE source priority and stops after success',
     listeningPorts: async (pid) => [pid],
     callLs: async ({ port, method }) => {
       calls.push(`${port}:${method}`);
-      if (port === 10) throw probe._errorWithStatus('unavailable', 'app unavailable');
+      if (port === 10 && method === 'RetrieveUserQuotaSummary') {
+        return { groups: [{ displayName: 'Gemini Models', buckets: [
+          { window: 'weekly', remainingFraction: 0.5, disabled: true }
+        ] }] };
+      }
       if (port === 20 && method === 'RetrieveUserQuotaSummary') {
         return {
           groups: [{
@@ -528,43 +741,11 @@ test('probe follows app, CLI, then IDE source priority and stops after success',
   assert.equal(result.accountEmail, 'cli@example.com');
   assert.ok(calls.some((call) => call.startsWith('10:')));
   assert.ok(calls.some((call) => call.startsWith('20:')));
+  assert.ok(!calls.includes('10:GetUserStatus'));
   assert.ok(calls.every((call) => !call.startsWith('30:')));
 });
 
-test('probe accepts a valid app legacy response before lower-priority grouped sources', async () => {
-  const calledPorts = [];
-  const result = await probe.probe({
-    detectProcessInfos: async () => [
-      { pid: 20, kind: 'cli', csrfToken: '' },
-      { pid: 10, kind: 'app', csrfToken: 'app' }
-    ],
-    listeningPorts: async (pid) => [pid],
-    callLs: async ({ port, method }) => {
-      calledPorts.push(port);
-      if (port === 10 && method === 'RetrieveUserQuotaSummary') return { groups: [] };
-      if (port === 10 && method === 'GetUserStatus') {
-        return {
-          userStatus: {
-            email: 'app@example.com',
-            cascadeModelConfigData: {
-              clientModelConfigs: [
-                { label: 'Gemini 3 Pro', modelOrAlias: { model: 'APP' }, quotaInfo: { remainingFraction: 0.5 } }
-              ]
-            }
-          }
-        };
-      }
-      throw new Error('lower-priority CLI should not be called');
-    }
-  });
-
-  assert.equal(result.sourceDetail, 'app');
-  assert.equal(result.accountEmail, 'app@example.com');
-  assert.deepEqual(result.pools.map((pool) => pool.name), ['Gemini Pro']);
-  assert.ok(calledPorts.every((port) => port === 10));
-});
-
-test('probe exhausts grouped quota across same-source processes before legacy fallback', async () => {
+test('probe tries grouped quota across same-source processes', async () => {
   const calls = [];
   const result = await probe.probe({
     detectProcessInfos: async () => [
@@ -631,6 +812,40 @@ test('probe resolves same-source process endpoints concurrently', async () => {
   assert.equal(result.sourceDetail, 'app');
 });
 
+test('probe returns a same-source grouped success without waiting for sibling discovery', async () => {
+  let siblingDiscoveryStarted = false;
+  const result = await probe.probe({
+    probeTimeoutMs: 500,
+    detectProcessInfos: async () => [
+      { pid: 10, kind: 'cli', csrfToken: 'hub-token', hubPort: 55555, extensionPort: null },
+      { pid: 20, kind: 'cli', csrfToken: '', hubPort: null, extensionPort: null }
+    ],
+    listeningPorts: (pid) => {
+      if (pid === 10) return Promise.resolve([]);
+      siblingDiscoveryStarted = true;
+      return new Promise(() => {});
+    },
+    callLs: async ({ port, method }) => {
+      if (port !== 55555) throw probe._errorWithStatus('unavailable', 'unexpected port');
+      if (method === 'GetUnleashData') return {};
+      if (method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.4 }]
+          }]
+        };
+      }
+      if (method === 'GetUserStatus') return { userStatus: { email: 'hub@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'unexpected method');
+    }
+  });
+
+  assert.equal(siblingDiscoveryStarted, true);
+  assert.equal(result.sourceDetail, 'cli');
+  assert.equal(result.accountEmail, 'hub@example.com');
+});
+
 test('probe enforces one provider-wide deadline and abort signal', async () => {
   let sawAbort = false;
   const startedAt = Date.now();
@@ -678,91 +893,21 @@ test('probe selects a reachable endpoint before requesting quota', async () => {
   assert.equal(result.accountEmail, 'resolved@example.com');
 });
 
-test('probe returns plan + 3 pools when GetUserStatus succeeds', async () => {
-  const result = await probe.probe({
-    detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
-    listeningPorts: async () => [54733],
-    callLs: async ({ method }) => {
-      assert.equal(method, 'GetUserStatus');
-      return {
-        userStatus: {
-          planStatus: { planInfo: { planName: 'Pro' } },
-          cascadeModelConfigData: {
-            clientModelConfigs: [
-              { label: 'Gemini 3 Pro (High)',   modelOrAlias: { model: 'MA' }, quotaInfo: { remainingFraction: 0.5, resetTime: '2026-06-03T02:00:00Z' } },
-              { label: 'Gemini 3 Flash',        modelOrAlias: { model: 'MB' }, quotaInfo: { remainingFraction: 0.9, resetTime: '2026-06-03T01:00:00Z' } },
-              { label: 'Claude Opus',           modelOrAlias: { model: 'MC' }, quotaInfo: { remainingFraction: 0.7, resetTime: '2026-06-03T04:00:00Z' } }
-            ]
-          }
-        }
-      };
-    }
-  });
-  assert.equal(result.accountPlan, 'Pro');
-  assert.deepEqual(result.pools.map((p) => p.name), ['Gemini Pro', 'Gemini Flash', 'Claude']);
-});
-
 test('probe prefers userTier name and richer planInfo display fields', async () => {
-  const withUserTier = await probe.probe({
-    detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
-    listeningPorts: async () => [54733],
-    callLs: async () => ({
-      userStatus: {
-        userTier: { name: 'Google AI Ultra' },
-        planStatus: { planInfo: { planDisplayName: 'Google AI Pro', planName: 'Pro' } },
-        cascadeModelConfigData: {
-          clientModelConfigs: [
-            { label: 'Gemini 3 Pro', modelOrAlias: { model: 'MA' }, quotaInfo: { remainingFraction: 0.5, resetTime: null } }
-          ]
+  const planStatus = { planInfo: { planDisplayName: 'Google AI Pro', planName: 'Pro' } };
+  for (const [userTier, expectedPlan] of [[{ name: 'Google AI Ultra' }, 'Google AI Ultra'], [undefined, 'Google AI Pro']]) {
+    const result = await probe.probe({
+      detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
+      listeningPorts: async () => [54733],
+      callLs: async ({ method }) => {
+        if (method === 'RetrieveUserQuotaSummary') {
+          return { groups: [{ displayName: 'Gemini Models', buckets: [{ window: 'weekly', remainingFraction: 0.5 }] }] };
         }
+        return method === 'GetUserStatus' ? { userStatus: { userTier, planStatus } } : {};
       }
-    })
-  });
-  assert.equal(withUserTier.accountPlan, 'Google AI Ultra');
-
-  const withPlanInfoDisplay = await probe.probe({
-    detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
-    listeningPorts: async () => [54733],
-    callLs: async () => ({
-      userStatus: {
-        planStatus: { planInfo: { planDisplayName: 'Google AI Pro', planName: 'Pro' } },
-        cascadeModelConfigData: {
-          clientModelConfigs: [
-            { label: 'Gemini 3 Pro', modelOrAlias: { model: 'MA' }, quotaInfo: { remainingFraction: 0.5, resetTime: null } }
-          ]
-        }
-      }
-    })
-  });
-  assert.equal(withPlanInfoDisplay.accountPlan, 'Google AI Pro');
-});
-
-test('probe falls back to GetCommandModelConfigs when GetUserStatus has no userStatus', async () => {
-  const methods = [];
-  const result = await probe.probe({
-    detectProcessInfo: async () => ({ pid: 1, csrfToken: 'csrf', extensionPort: null }),
-    listeningPorts: async () => [54733],
-    callLs: async ({ method }) => {
-      methods.push(method);
-      if (method === 'GetUserStatus') return { code: 7 };
-      if (method === 'GetUnleashData') return { ok: true };
-      return {
-        clientModelConfigs: [
-          { label: 'Claude Sonnet', modelOrAlias: { model: 'MX' }, quotaInfo: { remainingFraction: 0.3, resetTime: '2026-06-03T05:00:00Z' } }
-        ]
-      };
-    }
-  });
-  assert.deepEqual(methods, [
-    'GetUnleashData',
-    'RetrieveUserQuotaSummary',
-    'RetrieveUserQuotaSummary',
-    'GetUserStatus',
-    'GetUserStatus',
-    'GetCommandModelConfigs'
-  ]);
-  assert.equal(result.accountPlan, null);
-  assert.deepEqual(result.pools.map((p) => p.name), ['Claude']);
+    });
+    assert.equal(result.accountPlan, expectedPlan);
+  }
 });
 
 test('probe rethrows the last error when every endpoint fails', async () => {
@@ -779,4 +924,448 @@ test('probe surfaces notConfigured from detectProcessInfo', async () => {
     detectProcessInfo: async () => { throw probe._errorWithStatus('notConfigured', 'not running'); }
   }).catch((e) => e);
   assert.equal(err.status, 'notConfigured');
+});
+
+test('parseProcessLine requires --csrf_token for agy.exe in hub mode without token', () => {
+  const line = '9001 C:\\Users\\j\\.antigravity\\agy.exe --hub --hub-port=55555 --app_data_dir=antigravity';
+  assert.equal(probe._parseProcessLine(line), null);
+});
+
+test('parseProcessLine extracts --hub-port and requires CSRF for hub-mode CLI with token', () => {
+  const line = '9001 C:\\Users\\j\\.antigravity\\agy.exe --hub --hub-port=55555 --csrf_token=abc123 --app_data_dir=antigravity';
+  const info = probe._parseProcessLine(line);
+  assert.equal(info.pid, 9001);
+  assert.equal(info.kind, 'cli');
+  assert.equal(info.hubPort, 55555);
+  assert.equal(info.csrfToken, 'abc123');
+});
+
+test('parseProcessLine allows bare agy CLI without hub flag and without CSRF (legacy behavior)', () => {
+  const line = '60123 /Users/example/.antigravity/bin/agy language-server --stdio';
+  const info = probe._parseProcessLine(line);
+  assert.equal(info.pid, 60123);
+  assert.equal(info.kind, 'cli');
+  assert.equal(info.csrfToken, '');
+  assert.equal(info.hubPort, null);
+});
+
+test('parseProcessLine returns null for interactive agy agent sessions', () => {
+  const line = '28668 "C:\\Users\\yuwell\\AppData\\Local\\agy\\bin\\agy.exe" --mode=accept-edits --dangerously-skip-permissions';
+  assert.equal(probe._parseProcessLine(line), null);
+});
+
+// Port discovery is a fallback, not a gate: it fails for reasons that say
+// nothing about the process (permission-blocked lsof/Get-NetTCPConnection, a
+// missing binary, or no listener yet). When the command line already named an
+// explicit --hub-port, that endpoint must still be probed.
+test('probe still tries an explicit --hub-port when port discovery throws', async () => {
+  const calledPorts = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => { throw new Error('lsof failed: operation not permitted'); },
+    callLs: async ({ port, method }) => {
+      calledPorts.push(port);
+      if (port === 55555 && method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.4 }]
+          }]
+        };
+      }
+      if (port === 55555 && method === 'GetUserStatus') return { userStatus: { email: 'hub@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'hub endpoint unavailable');
+    }
+  });
+
+  assert.ok(calledPorts.includes(55555), 'the explicit hub port must be probed');
+  assert.equal(result.sourceDetail, 'cli');
+  assert.equal(result.accountEmail, 'hub@example.com');
+});
+
+// The ordering matters, not just the candidate order. Port discovery shares the
+// provider-wide deadline, so a slow or hanging lsof/Get-NetTCPConnection can
+// consume all of it; awaiting discovery before probing would then leave the
+// explicit hub port untried even though the deadline guard is satisfied by the
+// rejection. This is the case the immediate-throw test above does not reach.
+test('probe reaches a reachable explicit --hub-port while port discovery is still hanging', async () => {
+  const calledPorts = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    // Never settles: the process-wide deadline is the only thing that ends it.
+    listeningPorts: () => new Promise(() => {}),
+    callLs: async ({ port, method }) => {
+      calledPorts.push(port);
+      if (port !== 55555) throw probe._errorWithStatus('unavailable', 'unexpected port');
+      if (method === 'GetUnleashData') return {};
+      if (method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.4 }]
+          }]
+        };
+      }
+      if (method === 'GetUserStatus') return { userStatus: { email: 'hub@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'hub endpoint unavailable');
+    },
+    probeTimeoutMs: 1500
+  });
+
+  assert.ok(calledPorts.includes(55555), 'the explicit hub port must be probed before discovery settles');
+  assert.equal(result.sourceDetail, 'cli');
+  assert.equal(result.accountEmail, 'hub@example.com');
+});
+
+test('probe starts reachable hub quota before hanging discovery consumes its budget', async () => {
+  let hubPreflightCalls = 0;
+  let hubQuotaCalls = 0;
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: () => new Promise(() => {}),
+    callLs: async ({ port, method }) => {
+      if (port !== 55555) throw probe._errorWithStatus('unavailable', 'unexpected port');
+      if (method === 'GetUnleashData') {
+        hubPreflightCalls += 1;
+        return {};
+      }
+      if (method === 'RetrieveUserQuotaSummary') {
+        hubQuotaCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.4 }]
+          }]
+        };
+      }
+      if (method === 'GetUserStatus') return { userStatus: { email: 'hub@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'hub endpoint unavailable');
+    },
+    probeTimeoutMs: 1500
+  });
+
+  assert.equal(hubPreflightCalls, 1, 'a resolved hub is not preflighted again');
+  assert.equal(hubQuotaCalls, 1);
+  assert.equal(result.accountEmail, 'hub@example.com');
+});
+
+// Discovery stays the fallback: a dead explicit hub port must not stop the
+// discovered listener from being probed.
+test('probe falls back to discovered ports when the explicit hub port is unreachable', async () => {
+  const calledPorts = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => [60000],
+    callLs: async ({ port, method }) => {
+      calledPorts.push(port);
+      if (port === 55555) throw probe._errorWithStatus('unavailable', 'hub port closed');
+      if (port === 60000 && method === 'GetUnleashData') return {};
+      if (port === 60000 && method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.3 }]
+          }]
+        };
+      }
+      if (port === 60000 && method === 'GetUserStatus') return { userStatus: { email: 'discovered@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'endpoint unavailable');
+    },
+    probeTimeoutMs: 2000
+  });
+
+  assert.ok(calledPorts.includes(55555), 'the explicit hub port is tried first');
+  assert.ok(calledPorts.includes(60000), 'the discovered port is still used as fallback');
+  assert.equal(result.accountEmail, 'discovered@example.com');
+});
+
+// resolveWorkingEndpoint() treats any HTTP response to GetUnleashData as
+// reachability success, deliberately, because the lightweight RPC may simply be
+// unsupported. That is not proof the quota RPCs work, so a hub port that answers
+// the preflight must not remove the discovered candidates from the quota stage.
+test('probe still tries discovered ports when the hub port answers the preflight but cannot serve quota', async () => {
+  const calledPorts = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => [60000],
+    callLs: async ({ port, method }) => {
+      calledPorts.push(port);
+      if (port === 55555) {
+        // Reachable, but the lightweight RPC is unsupported.
+        if (method === 'GetUnleashData') {
+          const error = probe._errorWithStatus('unavailable', 'unsupported');
+          error.httpStatus = 404;
+          throw error;
+        }
+        throw probe._errorWithStatus('unavailable', 'quota unavailable');
+      }
+      if (port === 60000 && method === 'GetUnleashData') return {};
+      if (port === 60000 && method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.25 }]
+          }]
+        };
+      }
+      if (port === 60000 && method === 'GetUserStatus') return { userStatus: { email: 'discovered@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'endpoint unavailable');
+    },
+    probeTimeoutMs: 2000
+  });
+
+  assert.ok(calledPorts.includes(60000), 'the discovered port must still be reached once the hub cannot serve quota');
+  assert.equal(result.accountEmail, 'discovered@example.com');
+});
+
+// A failed lightweight preflight lowers the explicit hub's priority, but it is
+// not proof that the quota RPC is unavailable. Keep it after resolved discovered
+// listeners so quota retrieval can still use it as a last resort.
+test('probe keeps a failed-preflight hub as a last-resort quota candidate', async () => {
+  const calls = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => [60000],
+    callLs: async ({ port, method }) => {
+      calls.push(`${port}:${method}`);
+      if (port === 55555) {
+        if (method === 'GetUnleashData') {
+          throw probe._errorWithStatus('unavailable', 'lightweight preflight unavailable');
+        }
+        if (method === 'RetrieveUserQuotaSummary') {
+          return {
+            groups: [{
+              displayName: 'Gemini Models',
+              buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.3 }]
+            }]
+          };
+        }
+        if (method === 'GetUserStatus') return { userStatus: { email: 'hub-quota@example.com' } };
+      }
+      if (port === 60000 && method === 'GetUnleashData') return {};
+      throw probe._errorWithStatus('unavailable', 'discovered quota unavailable');
+    },
+    probeTimeoutMs: 2000
+  });
+
+  assert.ok(
+    calls.includes('55555:RetrieveUserQuotaSummary'),
+    'the failed-preflight hub remains available to the quota stage'
+  );
+  assert.equal(result.accountEmail, 'hub-quota@example.com');
+});
+
+// The mirror of the discovery-hang case: a hub port that blackholes (stale entry,
+// firewall drop) must not consume the whole provider deadline and lock out a
+// healthy discovered listener.
+test('probe still reaches a discovered port when the explicit hub port never responds', async () => {
+  const calledPorts = [];
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => [60000],
+    callLs: async ({ port, method }) => {
+      calledPorts.push(port);
+      if (port === 55555) return new Promise(() => {}); // firewall blackhole
+      if (port === 60000 && method === 'GetUnleashData') return {};
+      if (port === 60000 && method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.25 }]
+          }]
+        };
+      }
+      if (port === 60000 && method === 'GetUserStatus') return { userStatus: { email: 'healthy@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'endpoint unavailable');
+    },
+    probeTimeoutMs: 1200
+  });
+
+  assert.ok(calledPorts.includes(60000), 'the healthy discovered port must still be probed');
+  assert.equal(result.accountEmail, 'healthy@example.com');
+});
+
+// The dead hub port must be preflighted at most once. Re-resolving it after
+// discovery spends the same resolution budget twice and starves the healthy
+// discovered listener, so a realistic quota round-trip (not the instant reply
+// the test above uses) starts timing out.
+test('probe does not re-resolve a dead hub port ahead of a healthy discovered listener', async () => {
+  const probeTimeoutMs = 1200;
+  const quotaDelayMs = 200;
+  const hubAttempts = [];
+
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 9001, kind: 'cli', csrfToken: 'abc', hubPort: 55555, extensionPort: null }
+    ],
+    listeningPorts: async () => [60000],
+    callLs: async ({ port, method }) => {
+      if (port === 55555) {
+        hubAttempts.push(method);
+        return new Promise(() => {}); // firewall blackhole
+      }
+      if (method === 'GetUnleashData') return {};
+      if (method === 'RetrieveUserQuotaSummary') {
+        await new Promise((resolve) => setTimeout(resolve, quotaDelayMs));
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.3 }]
+          }]
+        };
+      }
+      if (method === 'GetUserStatus') return { userStatus: { email: 'healthy@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'endpoint unavailable');
+    },
+    probeTimeoutMs
+  });
+
+  assert.equal(result.accountEmail, 'healthy@example.com');
+  assert.ok(
+    hubAttempts.length <= 2,
+    `the dead hub port is preflighted once, not once per resolution pass (got ${hubAttempts.length})`
+  );
+});
+
+test('probe keeps reporting the discovery failure for a tokenless CLI with no hub port', async () => {
+  const calledPorts = [];
+  const err = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 60123, kind: 'cli', csrfToken: '', hubPort: null, extensionPort: null }
+    ],
+    listeningPorts: async () => { throw new Error('lsof failed: operation not permitted'); },
+    callLs: async ({ port }) => { calledPorts.push(port); throw probe._errorWithStatus('unavailable', 'nope'); }
+  }).catch((error) => error);
+
+  assert.equal(calledPorts.length, 0, 'nothing is probeable without a hub port or discovered ports');
+  assert.match(String(err.status || err.message), /lsof failed/);
+});
+
+// The split budget exists only because an explicit hub port competes for the
+// same provider deadline. Without one, discovery must keep the full remaining
+// deadline: listeningPorts() itself allows up to 6s, so halving it silently
+// turns a slow-but-legal lsof/Get-NetTCPConnection into a false unavailable.
+test('probe keeps the full discovery budget when there is no explicit hub port', async () => {
+  const probeTimeoutMs = 800;
+  const discoveryDelayMs = 600; // >50% of the deadline, <100%
+  let discoveryResolved = false;
+
+  const result = await probe.probe({
+    detectProcessInfos: async () => [
+      { pid: 60123, kind: 'cli', csrfToken: '', hubPort: null, extensionPort: null }
+    ],
+    listeningPorts: () => new Promise((resolve) => {
+      setTimeout(() => { discoveryResolved = true; resolve([60000]); }, discoveryDelayMs);
+    }),
+    callLs: async ({ port, method }) => {
+      if (port !== 60000) throw probe._errorWithStatus('unavailable', 'unexpected port');
+      if (method === 'GetUnleashData') return {};
+      if (method === 'RetrieveUserQuotaSummary') {
+        return {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.3 }]
+          }]
+        };
+      }
+      if (method === 'GetUserStatus') return { userStatus: { email: 'nohub@example.com' } };
+      throw probe._errorWithStatus('unavailable', 'endpoint unavailable');
+    },
+    probeTimeoutMs
+  });
+
+  assert.equal(discoveryResolved, true, 'discovery must be allowed to finish after half the deadline');
+  assert.equal(result.accountEmail, 'nohub@example.com');
+});
+
+test('listeningPorts (win32) uses windowsTcpTable without spawning PowerShell', async () => {
+  const spawn = () => assert.fail('unexpected PowerShell lookup');
+  const ports = await probe.listeningPorts(64252, {
+    platform: 'win32',
+    ipv4LoopbackOnly: true,
+    spawn,
+    windowsTcpTable: {
+      readWindowsListeningPorts(pid, options) {
+        assert.equal(pid, 64252);
+        assert.equal(options.ipv4LoopbackOnly, true);
+        return [49931];
+      }
+    }
+  });
+  assert.deepEqual(ports, [49931]);
+
+  const emptyErr = await probe.listeningPorts(64252, {
+    platform: 'win32',
+    spawn,
+    windowsTcpTable: { readWindowsListeningPorts: () => [] }
+  }).catch((error) => error);
+  assert.equal(emptyErr.status, 'unavailable');
+});
+
+test('listeningPorts (win32) falls back to PowerShell when the native table is unavailable', async (t) => {
+  const readWindowsListeningPorts = t.mock.fn(() => null);
+  const spawn = t.mock.fn(fakeSpawn('51153\r\n49931\r\n51153\r\n'));
+  const ports = await probe.listeningPorts(64252, {
+    platform: 'win32',
+    ipv4LoopbackOnly: true,
+    windowsTcpTable: { readWindowsListeningPorts },
+    spawn
+  });
+  assert.equal(readWindowsListeningPorts.mock.callCount(), 1);
+  assert.equal(spawn.mock.callCount(), 1);
+  const [command, args] = spawn.mock.calls[0].arguments;
+  assert.equal(command, 'powershell');
+  assert.match(args.at(-1), /Get-NetTCPConnection -OwningProcess 64252 -State Listen\b/);
+  assert.match(args.at(-1), /Where-Object LocalAddress -eq '127\.0\.0\.1'/);
+  assert.deepEqual(ports, [49931, 51153]);
+});
+
+test('desktop RPC uses windowsTcpTable on win32 without spawning PowerShell', async (t) => {
+  const { port, close } = await startStubHttpServer((req, res) => {
+    assert.equal(req.headers['x-codeium-csrf-token'], 'native-token');
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"native":true}');
+  });
+  t.after(close);
+
+  let ownershipChecks = 0;
+  const result = await probe.callLs({
+    scheme: 'http',
+    port,
+    desktopPid: process.pid,
+    csrfToken: 'native-token',
+    method: 'Heartbeat',
+    timeoutMs: 2000
+  }, {
+    platform: 'win32',
+    spawn: () => assert.fail('unexpected PowerShell lookup'),
+    windowsTcpTable: {
+      isWindowsLoopbackTcpSocketOwned({ localPort, remotePort, owningPid }) {
+        ownershipChecks += 1;
+        assert.equal(localPort, port);
+        assert.ok(Number.isInteger(remotePort) && remotePort > 0);
+        assert.equal(owningPid, process.pid);
+        return ownershipChecks >= 2;
+      }
+    }
+  });
+
+  assert.deepEqual(result, { native: true });
+  assert.equal(ownershipChecks, 2);
 });
