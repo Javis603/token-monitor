@@ -108,7 +108,14 @@ function assertNonUtcCheckZone() {
   if (!zoneOffsetIsNonZero(CHECK_ZONE)) throw new Error(`timezone check zone must have a non-zero UTC offset: ${CHECK_ZONE}`);
 }
 
+function assertLinuxWritePlatform(platform = process.platform) {
+  if (platform !== 'linux') {
+    throw new Error(`timezone exemption manifests must be generated on linux, not ${platform}: exemptions are platform-dependent and macOS generation misses Linux-only paths`);
+  }
+}
+
 function writeManifest() {
+  assertLinuxWritePlatform();
   assertNonUtcCheckZone();
   const files = collectTestFiles();
   const zones = [CHECK_ZONE, 'UTC'];
@@ -198,4 +205,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { collectTestFiles, sensitiveFiles, readProbeRecords };
+module.exports = { collectTestFiles, sensitiveFiles, readProbeRecords, assertLinuxWritePlatform };

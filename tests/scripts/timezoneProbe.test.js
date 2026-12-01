@@ -132,6 +132,7 @@ test('Date parsing treats local legacy strings, including numeric zero, as sensi
     new Date('2026');
     new Date('2026-10');
     new Date('2026-10-23');
+    new Date('+002026-10-23');
     new Date('2026-10-23T00:00:00Z');
     new Date('2026-10-23T00:00:00+05:45');
     new Date('2026-10-23T00:00:00.123Z');
@@ -144,15 +145,29 @@ test('Date parsing treats local legacy strings, including numeric zero, as sensi
   assertCleanRun(negative);
   assert.equal(negative.reasons.size, 0, [...negative.reasons].join(', '));
 
-  for (const text of ['Session 3', 'key-1', 'key-1234']) {
+  for (const text of ['Session 3', 'key-1', 'key-1234', '+275760-09-13T12:00:00', '-2026', '20260-01', 's5']) {
     const legacyLocal = runFixture(t, `Date.parse(${JSON.stringify(text)});`, { env: kathmanduEnv });
     assertCleanRun(legacyLocal);
     assert.ok(legacyLocal.reasons.has('date-parse:local-string'), text);
   }
 
+  const vmRangeEdge = runFixture(t, 'require("node:vm").runInNewContext("Date.parse(\'+275760-09-13T12:00:00\')", {});', { env: kathmanduEnv });
+  assertCleanRun(vmRangeEdge);
+  assert.ok(vmRangeEdge.reasons.has('date-parse:local-string'));
+
   const numericParse = runFixture(t, 'Date.parse(0);', { env: kathmanduEnv });
   assertCleanRun(numericParse);
   assert.ok(numericParse.reasons.has('date-parse:local-string'));
+});
+
+test('Date constructor flags functions with coercion hooks', (t) => {
+  const run = runFixture(t, `
+    const coercible = function () {};
+    coercible[Symbol.toPrimitive] = () => '2026-10-23T00:00:00Z';
+    new Date(coercible);
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('date-constructor:coercible-object'));
 });
 
 test('Date replacement preserves identity, subclassing, and prototype relationships', (t) => {
@@ -257,6 +272,15 @@ test('node children with custom env are flagged only when NODE_OPTIONS is droppe
   assert.ok(!negative.reasons.has('child-uninstrumented:node'));
 });
 
+test('node children without explicit env use the effective current env', (t) => {
+  const run = runFixture(t, `
+    delete process.env.NODE_OPTIONS;
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('child-uninstrumented:node'));
+});
+
 test('worker threads run the preload and attribute reasons to the same owner', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
@@ -297,6 +321,9 @@ test('node:sqlite date and time functions are detected regardless of arguments',
     db.exec("SELECT date('2024-01-01'), time('12:00:00'), datetime('2024-01-01T00:00:00Z')");
     db.exec("SELECT strftime('%Y', '2024-01-01'), julianday('2024-01-01')");
     db.prepare('SELECT unixepoch(?)').get('2024-01-01T00:00:00Z');
+    db.prepare('SELECT "datetime"(?, ?)');
+    db.prepare('SELECT datetime/**/(?, ?)');
+    db.prepare('SELECT [julianday] (?)');
     db.close();
   `);
   assertCleanRun(positive);
@@ -316,6 +343,8 @@ test('node:sqlite date and time functions are detected regardless of arguments',
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     db.exec('SELECT 1 + 1');
+    db.exec('CREATE TABLE t(time TEXT)');
+    db.prepare('SELECT time FROM t');
     db.prepare('SELECT ?').get('2024-01-01T00:00:00Z');
     db.close();
   `);
@@ -491,4 +520,12 @@ test('default-include sensitive listing uses injected file lists', () => {
   const files = ['tests/a.test.js', 'tests/b.test.js', 'tests/new.test.js'];
   const exempt = ['tests/a.test.js'];
   assert.deepEqual(manifest.sensitiveFiles(files, exempt), ['tests/b.test.js', 'tests/new.test.js']);
+});
+
+test('timezone manifest write is restricted to Linux', () => {
+  assert.throws(
+    () => manifest.assertLinuxWritePlatform('darwin'),
+    /must be generated on linux, not darwin.*macOS generation misses Linux-only paths/
+  );
+  assert.doesNotThrow(() => manifest.assertLinuxWritePlatform('linux'));
 });

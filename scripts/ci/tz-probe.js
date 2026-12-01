@@ -10,6 +10,7 @@ const path = require('node:path');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const reasons = new Set();
 const probeDir = process.env.TZ_PROBE_DIR || '';
+const realProcessEnvironment = process.env;
 
 function normalizeOwner(file) {
   if (!file) return 'unknown';
@@ -53,16 +54,20 @@ function writeRecord() {
 process.once('exit', writeRecord);
 writeRecord();
 
-// A parsed string depends on the zone only if it is a valid date read as local
-// time. ISO date-only forms and strings with an explicit offset are UTC or
-// fixed. Anything else is compared with the same text forced to UTC: in a
+// ISO date-only forms and strings with an explicit offset are UTC or fixed.
+// Other valid dates are compared with the same text forced to UTC: in a
 // non-UTC zone (the manifest and --check always include Asia/Kathmandu) a
-// local reading differs, and text that cannot be forced counts as local.
+// local reading differs. Digit-bearing text that this runtime cannot parse is
+// still sensitive because another zone may be able to parse it near the
+// representable range limits.
 function parsedStringIsTzSensitive(text, originalParse) {
-  if (Number.isNaN(originalParse(text))) return false;
-  if (/^[+-]?\d{4,6}(?:-\d{2}(?:-\d{2})?)?$/.test(text) || /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text)) return false;
+  const parsed = originalParse(text);
+  const isoDateOnly = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/.test(text) && !/^-000000(?:-\d{2}(?:-\d{2})?)?$/.test(text);
+  const explicitZone = /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text);
+  if (isoDateOnly || explicitZone) return false;
+  if (Number.isNaN(parsed)) return /[0-9]/.test(text);
   const forced = originalParse(`${text} UTC`);
-  return Number.isNaN(forced) || forced !== originalParse(text);
+  return Number.isNaN(forced) || forced !== parsed;
 }
 
 function installDateAndIntl(recordReason) {
@@ -99,7 +104,7 @@ function installDateAndIntl(recordReason) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
       else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0], OriginalDate.parse)) recordReason('date-constructor:local-string');
-      else if (args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !(args[0] instanceof OriginalDate)) {
+      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !(args[0] instanceof OriginalDate)) {
         recordReason('date-constructor:coercible-object');
       }
       return Reflect.construct(OriginalDate, args, new.target);
@@ -207,9 +212,9 @@ function inspectChild(kind, command, args) {
     return;
   }
   const options = args.find((value) => value && typeof value === 'object' && !Array.isArray(value));
-  if (!options || !Object.prototype.hasOwnProperty.call(options, 'env')) return;
+  const effectiveEnv = options && Object.prototype.hasOwnProperty.call(options, 'env') ? options.env : realProcessEnvironment;
   withoutEnvReadRecording(() => {
-    if (!envHasNodeOptions(options.env) || !envHasProbeOutput(options.env)) record('child-uninstrumented:node');
+    if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv)) record('child-uninstrumented:node');
   });
 }
 
@@ -245,8 +250,8 @@ try {
     function inspectWorker(options) {
       const opts = options && typeof options === 'object' ? options : {};
       const envSpecified = Object.prototype.hasOwnProperty.call(opts, 'env');
-      let env = envSpecified ? opts.env : process.env;
-      if (env === workerThreads.SHARE_ENV) env = process.env;
+      let env = envSpecified ? opts.env : realProcessEnvironment;
+      if (env === workerThreads.SHARE_ENV) env = realProcessEnvironment;
       const execArgv = Object.prototype.hasOwnProperty.call(opts, 'execArgv') ? opts.execArgv : process.execArgv;
       withoutEnvReadRecording(() => {
         const outputVisible = envHasProbeOutput(env);
@@ -315,10 +320,13 @@ function installVmProbes(globalObject, recordReason) {
     'toString', 'toDateString', 'toTimeString'
   ];
   const parsedStringIsTzSensitive = (text) => {
-    if (Number.isNaN(OriginalDate.parse(text))) return false;
-    if (/^[+-]?\d{4,6}(?:-\d{2}(?:-\d{2})?)?$/.test(text) || /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text)) return false;
+    const parsed = OriginalDate.parse(text);
+    const isoDateOnly = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/.test(text) && !/^-000000(?:-\d{2}(?:-\d{2})?)?$/.test(text);
+    const explicitZone = /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text);
+    if (isoDateOnly || explicitZone) return false;
+    if (Number.isNaN(parsed)) return /[0-9]/.test(text);
     const forced = OriginalDate.parse(`${text} UTC`);
-    return Number.isNaN(forced) || forced !== OriginalDate.parse(text);
+    return Number.isNaN(forced) || forced !== parsed;
   };
   for (const name of localMethods) {
     const original = originalProto[name];
@@ -338,7 +346,7 @@ function installVmProbes(globalObject, recordReason) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
       else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
-      else if (args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !(args[0] instanceof OriginalDate)) {
+      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !(args[0] instanceof OriginalDate)) {
         recordReason('date-constructor:coercible-object');
       }
       return Reflect.construct(OriginalDate, args, new.target);
@@ -447,7 +455,10 @@ try {
   const sqlite = require('node:sqlite');
   const proto = sqlite.DatabaseSync?.prototype;
   const sensitiveSql = (sql) => {
-    const text = String(sql || '');
+    const text = String(sql || '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/--[^\n]*(?:\n|$)/g, '')
+      .replace(/["`[\]]/g, '');
     return /\blocaltime\b/i.test(text) || /\b(?:date|time|datetime|strftime|julianday|unixepoch)\s*\(/i.test(text);
   };
   for (const name of ['exec', 'prepare']) {
