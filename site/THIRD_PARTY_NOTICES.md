@@ -1,10 +1,9 @@
 # Third-party notices
 
-## React Bits Side Rays and Dark Veil
+## React Bits Side Rays
 
-The Side Rays and Dark Veil WebGL effects in `scripts/islands.jsx` and
-`scripts/darkVeil.jsx` are adapted from the corresponding React Bits
-components:
+The Side Rays WebGL effect in `scripts/components/SideRays.jsx` is adapted
+from the React Bits component:
 
 - Copyright (c) 2026 David Haz
 - Source: https://github.com/DavidHDev/react-bits

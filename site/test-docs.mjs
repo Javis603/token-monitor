@@ -3,6 +3,9 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
+import { demoStats } from "./app-demo/demoFleet.js";
+import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import historyModel from "../src/electron/renderer/limits/historyModel.js";
 
 const root = new URL("../", import.meta.url);
 test("reference rendering keeps code literal, escapes raw HTML and rejects executable links", () => {
@@ -382,4 +385,37 @@ test("six-language plugin guides use the first API and packageable manifest exam
       assert.throws(() => parsePackage(Buffer.from(JSON.stringify({ format: 2, manifest: { ...manifest, tmApi: 2 }, files }))), /incompatible-plugin-api/);
     }
   }
+});
+
+test("demo quota histories are continuous, current and fully attributed", () => {
+  const now = new Date();
+  const { stats } = demoStats(now);
+  const windows = stats.limits.providers.flatMap(provider => (provider.windows || []).map(window => ({ provider, window })));
+  assert.ok(windows.length >= 10);
+  for (const { provider, window } of windows) {
+    const name = `${provider.provider}/${window.kind}`;
+    const generated = demoUsageHistory(window, provider.provider, now.getTime());
+    const bounds = historyModel.trendBounds(window, now.getTime(), provider.provider);
+    const shown = generated.points.filter(point => point.at >= bounds.start && point.at <= bounds.end);
+    assert.equal(historyModel.segments(shown).length, 1, name);
+    const currentUsed = typeof window.usedPercent === 'number' ? window.usedPercent : 100 - window.remainingPercent;
+    assert.equal(generated.points.at(-1)?.value, currentUsed, name);
+    const shownDistribution = historyModel.distribution(shown, { now: now.getTime() });
+    assert.ok(shownDistribution.buckets.every(bucket => bucket.uncertain !== true), name);
+    assert.ok(generated.distribution.buckets.every(bucket => bucket.uncertain !== true), name);
+  }
+});
+
+test("overnight demo totals follow live throughput without changing yesterday's history", () => {
+  const now = new Date(2026, 11, 2, 1, 0);
+  const before = demoStats(now);
+  const after = demoStats(new Date(now.getTime() + 4000));
+  const timedDelta = after.stats.periods.today.timedTokens - before.stats.periods.today.timedTokens;
+  assert.ok(timedDelta > 0);
+  for (const name of ["today", "month", "allTime"]) {
+    const delta = after.stats.periods[name].totalTokens - before.stats.periods[name].totalTokens;
+    // Each period rounds its client and model allocations to whole tokens.
+    assert.ok(Math.abs(delta - timedDelta) < 10, name);
+  }
+  assert.deepEqual(after.history.daily.at(-2), before.history.daily.at(-2));
 });
