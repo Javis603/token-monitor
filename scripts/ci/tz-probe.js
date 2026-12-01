@@ -455,11 +455,14 @@ try {
   const sqlite = require('node:sqlite');
   const proto = sqlite.DatabaseSync?.prototype;
   const sensitiveSql = (sql) => {
-    const text = String(sql || '')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/--[^\n]*(?:\n|$)/g, '')
-      .replace(/["`[\]]/g, '');
-    return /\blocaltime\b/i.test(text) || /\b(?:date|time|datetime|strftime|julianday|unixepoch)\s*\(/i.test(text);
+    // Match both the raw text and a comment-free spelling (comments become
+    // whitespace), so a "--" inside a string literal cannot hide a call.
+    const raw = String(sql || '');
+    const uncommented = raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+    return [raw, uncommented].some((form) => {
+      const text = form.replace(/["`[\]]/g, '');
+      return /\blocaltime\b/i.test(text) || /\b(?:date|time|datetime|strftime|julianday|unixepoch)\s*\(/i.test(text);
+    });
   };
   for (const name of ['exec', 'prepare']) {
     const original = proto?.[name];
