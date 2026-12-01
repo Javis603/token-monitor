@@ -523,7 +523,6 @@
   "tests/shared/verifyVendoredTokscaleClients.test.js",
   "tests/shared/verifyVendoredTokscaleRelease.test.js",
   "tests/shared/volcengineArkcli.test.js",
-  "tests/shared/volcengineLimits.test.js",
   "tests/shared/watchPolicyBoundary.test.js",
   "tests/shared/watchTickPeriodUpdate.test.js",
   "tests/shared/watcherNativeEvents.test.js",
