@@ -96,7 +96,6 @@ function mergeUsagePart(previous, incoming, ownsSummary) {
 
 function createDeviceState(options = {}) {
   const epoch = options.epoch ?? 0;
-  const shareImmutableRecords = options.shareImmutableRecords === true;
   const envelope = normalizedEnvelope(options.envelope);
   const onRecord = typeof options.onRecord === 'function' ? options.onRecord : null;
   const onColdPreview = typeof options.onColdPreview === 'function' ? options.onColdPreview : null;
@@ -107,9 +106,7 @@ function createDeviceState(options = {}) {
   // archive capture, uploads): a Today-only part there reads as a device whose
   // month and all-time are zero.
   let coldUsagePart = null;
-  let limitsPart = hasOwn(options, 'initialLimits')
-    ? (shareImmutableRecords ? options.initialLimits : cloneValue(options.initialLimits))
-    : undefined;
+  let limitsPart = hasOwn(options, 'initialLimits') ? cloneValue(options.initialLimits) : undefined;
   // The parts as of the last publish. The parts are never mutated in place, so
   // holding them is enough to rebuild that record on demand.
   let published = null;
@@ -123,24 +120,15 @@ function createDeviceState(options = {}) {
   }
 
   function recordFrom(parts) {
-    const usage = materializeActivity(parts.usagePart);
-    if (shareImmutableRecords) {
-      const record = { ...usage, ...envelope };
-      if (parts.limitsPart !== undefined) record.limits = parts.limitsPart;
-      return record;
-    }
-    const record = { ...cloneValue(usage), ...cloneValue(envelope) };
+    const record = { ...cloneValue(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
     if (parts.limitsPart !== undefined) record.limits = cloneValue(parts.limitsPart);
     return record;
   }
 
-  // One copy per publish by default. Every tick lands here, limits-only updates
-  // included, and on a long history the record runs to megabytes, so each extra
+  // One copy per publish. Every tick lands here, limits-only updates included,
+  // and on a long history the record runs to megabytes, so each extra
   // defensive copy was a measurable stall on the main process. The observer and
   // the caller share that one copy; neither can reach the parts behind it.
-  // When `shareImmutableRecords` is enabled (main-process runtimes whose
-  // consumers never mutate emitted records), nested usage, history and limits
-  // objects are shared read-only without cloning.
   function publish(source, reason) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };
@@ -172,7 +160,7 @@ function createDeviceState(options = {}) {
 
   function updateLimits(limits, reason = 'limits', meta = {}) {
     if (!accepts(meta)) return null;
-    limitsPart = shareImmutableRecords ? limits : cloneValue(limits);
+    limitsPart = cloneValue(limits);
     // Limits often land long before the first complete usage. They cannot ride
     // a record yet, but the cold-preview observer can show them.
     if (!hasCompleteUsageBaseline && onColdPreview) {

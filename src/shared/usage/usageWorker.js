@@ -50,25 +50,21 @@ const transform = createUsageTransform({
 
 // Return dead heap to the OS after publishing.
 //
-// Checking committed heapTotal (with a 64 MiB floor and 16 MiB post-GC headroom)
-// catches post-scan page retention while keeping active collection above the
-// steady live floor; the 60-second idle release forces collection below 64 MiB.
-// The 10-second minimum interval bounds collection frequency during watch-tick
-// bursts, and a collection that reclaims little raises the threshold above
-// committed memory instead of repeating every tick.
+// On a large corpus, a full scan left about 44 MiB live, but the 96 MiB threshold
+// with 32 MiB of post-GC headroom left about 93 MiB committed. A 64 MiB threshold
+// with 16 MiB of headroom collects after that scan and keeps the isolate near its
+// live set. The 10-second minimum interval bounds collection frequency during
+// watch-tick bursts, and a collection that reclaims little still raises the
+// next threshold above the live set.
 const GC_THRESHOLD_BYTES = 64 * 1024 * 1024;
 const GC_MIN_INTERVAL_MS = 10_000;
 let gcThresholdBytes = GC_THRESHOLD_BYTES;
 let lastGcAt = 0;
 
-function collectDeadHeap({ force = false } = {}) {
+function collectDeadHeap() {
   const startedAt = Date.now();
-  if (!force) {
-    if (startedAt - lastGcAt < GC_MIN_INTERVAL_MS) return;
-    const usage = process.memoryUsage();
-    const committed = usage.heapTotal ?? usage.heapUsed;
-    if (committed < gcThresholdBytes) return;
-  }
+  if (startedAt - lastGcAt < GC_MIN_INTERVAL_MS) return;
+  if (process.memoryUsage().heapUsed < gcThresholdBytes) return;
   lastGcAt = startedAt;
   // Let the tick and postMessage serialization finish. A local inspector session
   // collects this worker's isolate without changing V8 flags or opening a port.
@@ -79,9 +75,7 @@ function collectDeadHeap({ force = false } = {}) {
       session = new Session();
       session.connect();
       await session.post('HeapProfiler.collectGarbage');
-      const after = process.memoryUsage();
-      const committedAfter = after.heapTotal ?? after.heapUsed;
-      gcThresholdBytes = Math.max(GC_THRESHOLD_BYTES, committedAfter + 16 * 1024 * 1024);
+      gcThresholdBytes = Math.max(GC_THRESHOLD_BYTES, process.memoryUsage().heapUsed + 16 * 1024 * 1024);
     } catch (_) {
       // GC is best effort; inspector failure must not stop usage publication.
     } finally {
@@ -93,31 +87,8 @@ function collectDeadHeap({ force = false } = {}) {
 function transformed(type, summary, reason) {
   const visible = transform.transform(summary, reason, { preview: type === 'preview' });
   post({ type, summary: visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
-  scheduleArchiveIdleRelease();
   collectDeadHeap();
   return visible;
-}
-
-const ARCHIVE_IDLE_RELEASE_MS = config.archiveIdleReleaseMs ?? config.options?.archiveIdleReleaseMs ?? 60_000;
-let archiveIdleTimer = null;
-
-function clearArchiveIdleTimer() {
-  if (archiveIdleTimer !== null) {
-    clearTimeout(archiveIdleTimer);
-    archiveIdleTimer = null;
-  }
-}
-
-function scheduleArchiveIdleRelease() {
-  clearArchiveIdleTimer();
-  if (!(ARCHIVE_IDLE_RELEASE_MS > 0)) return;
-  archiveIdleTimer = setTimeout(() => {
-    archiveIdleTimer = null;
-    transform.releaseIdle();
-    post({ type: 'archive', archive: transform.getState() });
-    collectDeadHeap({ force: true });
-  }, ARCHIVE_IDLE_RELEASE_MS);
-  archiveIdleTimer.unref?.();
 }
 
 collector = startCollector({
@@ -164,7 +135,6 @@ function call(message) {
 }
 
 async function stop(options) {
-  clearArchiveIdleTimer();
   // A throwing stop must still close the store and report back; the owner
   // would otherwise only learn of the exit from its grace timer.
   try { collector.stop(options); } catch (_) {}

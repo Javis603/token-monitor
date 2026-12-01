@@ -35,7 +35,6 @@ function createHistoryDatabase(filePath, { onError = () => {} } = {}) {
       if (version !== 0 && version !== 1) throw new Error('Unsupported quota history database');
       db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;
         PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA auto_vacuum = INCREMENTAL;
-        PRAGMA cache_size = -512; PRAGMA temp_store = FILE;
         CREATE TABLE IF NOT EXISTS streams (
           id TEXT PRIMARY KEY, account TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
           guarded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0
@@ -369,7 +368,6 @@ function createHistoryDatabase(filePath, { onError = () => {} } = {}) {
       rememberInterruptions(actions, mappings, now);
     }, now);
     saveFailed = adoptionFailed;
-    try { database.exec('PRAGMA shrink_memory'); } catch (_) {}
     return { persistent: persistent && !saveFailed };
   }
   // Old IDs were one-way hashes of backend + account + quota. The caller
@@ -543,7 +541,7 @@ function createHistoryDatabase(filePath, { onError = () => {} } = {}) {
     const anchor = new Date(`${range.day}T23:59:59.999`).getTime();
     const viewNow = Math.min(now, anchor);
     const detailSince = retentionStart(now, 180);
-    const result = { persistent: persistent && !saveFailed, range, detailSince, since: retentionStart(now, 730), windows: windows.map(entry => {
+    return { persistent: persistent && !saveFailed, range, detailSince, since: retentionStart(now, 730), windows: windows.map(entry => {
       const options = { grain: range.grain, day: range.day, now: viewNow };
       let result;
       if (range.grain === 'hour') {
@@ -566,8 +564,6 @@ function createHistoryDatabase(filePath, { onError = () => {} } = {}) {
       return { key: entry.key, window: entry.window, ...(entry.unit ? { unit: entry.unit, balance: entry.balance } : {}), points: points(entry.id, Math.max(detailSince, trendStart), now),
         distribution: result, summaryOnly: new Date(`${range.day}T00:00:00`).getTime() < detailSince };
     }) };
-    try { database.exec('PRAGMA shrink_memory'); } catch (_) {}
-    return result;
   }
   return { record, query, adopt, close() { database.close(); } };
 }

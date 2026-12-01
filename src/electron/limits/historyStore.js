@@ -41,10 +41,7 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
   function rpc(method, args) {
     if (closed) return Promise.reject(new Error('Quota history is closed'));
     if (!worker) {
-      worker = new Worker(path.join(__dirname, 'historyWorker.js'), {
-        workerData: { filePath },
-        resourceLimits: { maxYoungGenerationSizeMb: 4 }
-      });
+      worker = new Worker(path.join(__dirname, 'historyWorker.js'), { workerData: { filePath } });
       worker.on('message', message => {
         if (!message.id) { onError(new Error(message.error)); return; }
         const entry = pending.get(message.id);

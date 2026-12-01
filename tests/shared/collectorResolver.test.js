@@ -19,8 +19,8 @@ test('bundled build describes the manifest rather than executable bytes', () => 
 });
 
 test('status keeps runtime selection separate from declared bundled build', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/shared/collectorAnchor.js'), 'utf8');
-  const body = source.slice(source.indexOf('function getTokscaleStatus()'), source.indexOf('const TOKSCALE_BLANK_SENSITIVE_ENV_KEYS'));
+  const source = fs.readFileSync(path.join(__dirname, '../../src/shared/collector.js'), 'utf8');
+  const body = source.slice(source.indexOf('function getTokscaleStatus()'), source.indexOf('// Tokscale reads a few XDG'));
   const current = { source: 'shim', version: null, path: '/tmp/tokscale/bin.js' };
   const build = { commit: 'a'.repeat(40), releaseTag: 'token-monitor-test' };
   const status = vm.runInNewContext(`${body}\ngetTokscaleStatus()`, {

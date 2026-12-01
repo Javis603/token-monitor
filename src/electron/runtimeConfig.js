@@ -1,7 +1,7 @@
 'use strict';
 
 const { clientsCsvForSetting } = require('../shared/clientTracking');
-const { normalizeHistoryIntervalMs } = require('../shared/collectorMeta');
+const { normalizeHistoryIntervalMs } = require('../shared/collector');
 const {
   normalizeLimitsRefreshMode,
   normalizeLimitsRefreshMs,

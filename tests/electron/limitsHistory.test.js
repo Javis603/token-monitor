@@ -979,7 +979,7 @@ test('read-only history rejects date navigation, discards stale reads and closes
   controller.dispose();
 });
 
-function previewFixture(t, { platform = 'win32', nativeRegions = false, idleDestroyMs, setIdleTimer, clearIdleTimer } = {}) {
+function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
   const f = { pointer: { x: 1500, y: 800 }, focused: false, ownerFocused: false, mode: 'hover', timer: null, reads: [], motions: [], materials: [] };
   const owner = new EventEmitter();
   owner.webContents = { getZoomFactor: () => 1, send() {} };
@@ -995,7 +995,6 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false, idleDest
       f.window = this; f.options = options; this.visible = options.show;
       this.webContents = new EventEmitter();
       Object.assign(this.webContents, { focus: () => { throw new Error('preview must not take keyboard focus'); }, isDestroyed: () => false,
-        setBackgroundThrottling: value => (f.throttling ||= []).push(value),
         setWindowOpenHandler() {}, setZoomFactor() {}, getZoomFactor: () => 1, send(channel, payload) {
           if (f.destroyed) throw new Error('renderer already destroyed');
           if (channel === 'limitsHistory:cardMotion') f.motions.push(payload);
@@ -1034,9 +1033,6 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false, idleDest
     getMaterialOptions: () => f.material || { enabled: false },
     syncWindowsMaterial: (_win, options) => f.materials.push(options),
     getOpenMode: () => f.mode, now: () => f.clock || 0, setFrameTimer: fn => { f.frame = fn; return 1; }, clearFrameTimer: () => { f.frame = null; }, setTimer: fn => { f.timer = fn; return 1; }, clearTimer: () => { f.timer = null; },
-    ...(idleDestroyMs !== undefined ? { idleDestroyMs } : {}),
-    ...(setIdleTimer ? { setIdleTimer } : {}),
-    ...(clearIdleTimer ? { clearIdleTimer } : {}),
     isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; } });
   f.shown = () => f.window.visible && !f.window.ignoreMouse;
   f.controller.register();
@@ -3091,68 +3087,4 @@ test('live OpenCode aliases keep their own history', async t => {
   await store.record('local', { providers: [workspace] });
   assert.deepEqual((await store.query('local', workspace)).windows[0].points.map(p => p.value), [21]);
   assert.deepEqual((await store.query('local', apiOnly)).windows[0].points.map(p => p.value), [20]);
-});
-
-test('hidden history preview destroys its renderer after idleDestroyMs and rebuilds cleanly on reopen', async t => {
-  let idleCallback = null;
-  let idleCleared = 0;
-  let idleDelay = null;
-  const f = previewFixture(t, {
-    idleDestroyMs: 60_000,
-    setIdleTimer: (fn, ms) => { idleCallback = fn; idleDelay = ms; return 42; },
-    clearIdleTimer: (id) => { assert.equal(id, 42); idleCallback = null; idleCleared += 1; }
-  });
-  await f.open('a');
-  const firstWindow = f.window;
-  f.fromPanel('close');
-  assert.equal(idleDelay, 60_000);
-  assert.equal(typeof idleCallback, 'function');
-  assert.equal(f.destroyed, undefined);
-
-  idleCallback();
-  assert.equal(f.destroyed, true, 'idle timer destroys hidden window');
-  assert.equal(f.controller.isIdleWindow(firstWindow), false);
-
-  f.destroyed = false;
-  f.loaded = false;
-  await f.open('b');
-  assert.notEqual(f.window, firstWindow, 'reopening after idle destroy creates a fresh window');
-  assert.equal(f.shown(), true);
-  assert.ok(idleCleared >= 0);
-});
-
-test('reopening a hidden history preview before idleDestroyMs cancels idle destruction and reuses the window', async t => {
-  let idleCallback = null;
-  let idleCleared = 0;
-  const f = previewFixture(t, {
-    idleDestroyMs: 60_000,
-    setIdleTimer: (fn) => { idleCallback = fn; return 7; },
-    clearIdleTimer: (id) => { assert.equal(id, 7); idleCallback = null; idleCleared += 1; }
-  });
-  await f.open('a');
-  const firstWindow = f.window;
-  f.fromPanel('close');
-  assert.equal(typeof idleCallback, 'function');
-  await f.open('b');
-  assert.equal(idleCallback, null, 'reopening cancels pending idle destroy');
-  assert.ok(idleCleared >= 1);
-  assert.equal(f.window, firstWindow, 'reuses the still-alive preview window');
-  assert.equal(f.destroyed, undefined);
-});
-
-test('failed or cancelled initial open re-enables background throttling immediately via scheduleIdleDestroy', async t => {
-  let idleCallback = null;
-  const f = previewFixture(t, {
-    idleDestroyMs: 60_000,
-    setIdleTimer: (fn) => { idleCallback = fn; return 9; },
-    clearIdleTimer: () => { idleCallback = null; }
-  });
-  f.pending = Promise.reject(new Error('db failed'));
-  assert.equal(await f.handlers.get('limitsHistory:open')({ sender: f.owner.webContents }, { key: 'a', interactive: false, rect: { x: 0, y: 50, width: 300, height: 100 } }), false);
-  assert.deepEqual(f.throttling, [false, true], 'failed read re-enables background throttling right away');
-  assert.equal(typeof idleCallback, 'function');
-
-  f.pending = Promise.resolve(null);
-  assert.equal(await f.handlers.get('limitsHistory:open')({ sender: f.owner.webContents }, { key: 'b', interactive: false, rect: { x: 0, y: 50, width: 300, height: 100 } }), false);
-  assert.deepEqual(f.throttling, [false, true, false, true], 'empty/cancelled open re-enables background throttling right away');
 });

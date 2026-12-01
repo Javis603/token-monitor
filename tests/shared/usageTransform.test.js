@@ -294,25 +294,3 @@ test('the transform reads no setting outside the ones a worker is handed', () =>
     { clients: 'codex', projectsEnabled: false }
   );
 });
-
-test('releaseIdle drops the archive and SQLite connection while preserving sessionCount', () => {
-  const archive = { version: 1, sessions: { 'codex:s1': { client: 'codex', sessionId: 's1' } } };
-  let released = 0;
-  const store = fakeStore({
-    capture: () => ({ archive }),
-    release: () => { released += 1; }
-  });
-  const transform = createUsageTransform({ store });
-
-  transform.transform(summary());
-  assert.equal(transform.getState().loaded, true);
-  assert.equal(transform.getState().sessionCount, 1);
-
-  transform.releaseIdle();
-  assert.equal(released, 1);
-  assert.equal(transform.getState().loaded, false);
-  assert.equal(transform.getState().sessionCount, 1);
-
-  transform.forget();
-  assert.equal(transform.getState().sessionCount, null);
-});

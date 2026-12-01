@@ -1,12 +1,11 @@
 'use strict';
+const MarkdownIt = require('markdown-it');
 const { MAX_IMAGES, repositoryImageUrl } = require('./catalogImagePolicy');
-let MarkdownItCtor = null;
 // All markup comes from Markdown tokens with raw HTML disabled. Images never
 // receive a remote src in the renderer: only document-scoped indices cross IPC.
 function renderReadme(text, baseUrl, imageBaseUrl, repositoryBaseUrl) {
-  if (!MarkdownItCtor) MarkdownItCtor = require('markdown-it');
   const images = [];
-  const md = new MarkdownItCtor({ html: false, linkify: true });
+  const md = new MarkdownIt({ html: false, linkify: true });
   const resolve = value => {
     try {
       // A root-relative Markdown link means the repository root, not the

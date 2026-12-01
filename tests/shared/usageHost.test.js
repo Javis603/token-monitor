@@ -164,10 +164,6 @@ test('worker reports reach the owner, and summaries are marked as already transf
   assert.equal(events[3][2], 'watch');
   assert.deepEqual(runtime.getDiagnostics(), { state: 'idle', lastTickScope: 'today' });
   assert.deepEqual(runtime.getArchiveState(), { loaded: true, sessionCount: 2 });
-
-  worker.reply({ type: 'archive', archive: { loaded: false, sessionCount: 2 } });
-  assert.deepEqual(events.map(([kind]) => kind), ['preview', 'update', 'diagnostic', 'error', 'log']);
-  assert.deepEqual(runtime.getArchiveState(), { loaded: false, sessionCount: 2 });
 });
 
 test('calls made before the worker starts are delivered once it does', async () => {

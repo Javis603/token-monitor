@@ -4,10 +4,10 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
-const { createPricingCatalogRefresher } = require('./pricingCatalog');
+const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
 const { senpiWatchSources } = require('./providers/senpi/paths');
 const { abortReason, throwIfAborted } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
@@ -21,10 +21,11 @@ const {
   MAX_DIAGNOSTICS_PER_CLIENT,
   deriveClientOverall
 } = require('./clientHealth');
+const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
 const {
   createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
 } = require('./tokscaleCapabilities');
-const { normalizeCustomScanPaths, tokscaleExtraDirsEnv } = require('./customScanPaths');
+const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
   applyPeriodDelta,
@@ -63,9 +64,9 @@ const {
 const { createSessionActivityScheduler } = require('./sessionActivityScheduler');
 const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
 const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
-const { parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
+const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
 const {
-  retainDailyHistory, retainLiveDailyHistory
+  graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
 const {
   createSubprocessTermination,
@@ -75,7 +76,7 @@ const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -92,9 +93,11 @@ const {
 const { kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
 const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessionActivityRegistry');
 const { isSessionActivityClient } = require('./sessionActivityProviders');
+const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
 const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
+const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -113,38 +116,126 @@ const {
   pruneAttemptedResetBoundaries
 } = require('./limits/resetBoundary');
 
-const {
-  HISTORY_CAP_DAYS,
-  NATIVE_RANGE_NAMES,
-  NATIVE_RANGE_PAST_DAYS,
-  TOKSCALE_BIN_JS,
-  antigravityAcpScanPaths,
-  archivedHistory,
-  collectionCalendarKey,
-  collectorAnchorTrust,
-  composeNativeRanges,
-  computePeriodWindows,
-  configFingerprint,
-  dayKeyAddDays,
-  getTokscaleStatus,
-  localTodayKey,
-  locateBundledBinary,
-  matchingNativePastRanges,
-  nativeRangeStart,
-  periodHasUsage,
-  pricingFingerprint,
-  propagateIdentity,
-  propagateTodayProjects,
-  readTokscaleBundledBuild,
-  resolvePlatformBinary,
-  scanSourceFingerprint,
-  sessionHasPeriodUsage,
-  tokscaleEnvWithBlanksDropped
-} = require('./collectorAnchor');
+function toUnpackedPath(p) {
+  // electron-builder asarUnpack stores real files at .../app.asar.unpacked/...
+  // require.resolve() returns the .../app.asar/... path, which spawn() can't read.
+  const asarSeg = `${path.sep}app.asar${path.sep}`;
+  return p && p.includes(asarSeg) ? p.replace(asarSeg, `${path.sep}app.asar.unpacked${path.sep}`) : p;
+}
+
+const TOKSCALE_BIN_JS = toUnpackedPath(require.resolve('tokscale/bin.js'));
+
+function bundledPackageCandidates() {
+  const primary = tokscalePackageNameForPlatform();
+  if (primary) return [primary];
+  if (process.platform === 'linux') {
+    if (process.arch === 'arm64') return ['@tokscale/cli-linux-arm64-gnu', '@tokscale/cli-linux-arm64-musl'];
+    if (process.arch === 'x64') return ['@tokscale/cli-linux-x64-gnu', '@tokscale/cli-linux-x64-musl'];
+  }
+  return [];
+}
+
+function locateBundledBinary() {
+  const binaryName = process.platform === 'win32' ? 'tokscale.exe' : 'tokscale';
+  for (const pkg of bundledPackageCandidates()) {
+    try {
+      const pkgPath = require.resolve(`${pkg}/package.json`);
+      const binPath = toUnpackedPath(path.join(path.dirname(pkgPath), 'bin', binaryName));
+      const pkgJson = readJson(pkgPath, {});
+      if (fs.existsSync(binPath)) {
+        return { source: 'bundled', path: binPath, version: String(pkgJson.version || '0.0.0'), packageName: pkg };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+// The bundled binary is the only native candidate: packaging swaps the pinned
+// fork build into @tokscale/cli-<platform>, and an upstream npm build would
+// silently drop the downstream session/workspace report grouping. A
+// `current.json` pointer left behind by the retired npm updater is ignored.
+function resolvePlatformBinary() {
+  return locateBundledBinary() || { source: 'shim', path: TOKSCALE_BIN_JS, version: null };
+}
+
+// Declared app build metadata, not verification of the executable's bytes.
+function readTokscaleBundledBuild(manifest = readJson(path.join(__dirname, '../../scripts/vendor/tokscale.json'), null)) {
+  if (!manifest || ![undefined, null, 'override'].includes(manifest.mode)) return null;
+  if (typeof manifest.commit !== 'string' || !/^[0-9a-f]{40}$/i.test(manifest.commit)) return null;
+  if (typeof manifest.releaseTag !== 'string' || !manifest.releaseTag) return null;
+  return { releaseTag: manifest.releaseTag, commit: manifest.commit };
+}
+
+function getTokscaleStatus() {
+  if (bundledPackageCandidates().length === 0) return { supported: false };
+  const current = resolvePlatformBinary();
+  return {
+    supported: true,
+    current: { source: current.source, version: current.version, path: current.path },
+    bundledBuild: readTokscaleBundledBuild()
+  };
+}
 
 // Tokscale reads a few XDG environment variables with a bare
 // `std::env::var(...)`, so ANY present value wins — including "" and "   ".
-// Dropping blank keys keeps the collector and watcher aligned with nonBlankEnvPath().
+// Token Monitor resolves those same roots with nonBlankEnvPath(), which treats a
+// blank value as unset (matching the XDG basedir spec, where $XDG_DATA_HOME is
+// "either not set or empty"). A blank value therefore makes the watcher and the
+// health check resolve ~/.local/share while the scan resolves "" or "   " as the
+// root — a directory that is not even absolute — so health can read `detected`
+// while the collector looks somewhere else entirely.
+//
+// Dropping the blank key entirely (rather than rewriting it to another value)
+// is what makes the two agree: tokscale then takes its own fallback, which is
+// the same root Token Monitor already resolved. It also stays correct if
+// tokscale later adopts blank-as-unset itself, and it fixes every client behind
+// the affected roots at once — PathRoot::XdgData (opencode, amp, kilo, crush,
+// goose, zed, micode, devin-cli, hindsight), PathRoot::Config's Linux arm
+// (antigravity, trae, warp, mcode, hindsight) and the codex headless roots.
+//
+// Only these three are listed. TOKSCALE_CONFIG_DIR is deliberately NOT here,
+// because both sides already agree on it: an empty value is unset, while any
+// non-empty value — whitespace included — is an override. Tokscale spells that
+// `!custom.is_empty()` and Token Monitor `override.length > 0`, so there is
+// nothing to reconcile.
+//
+// Blank is the whole predicate, so one case is knowingly left alone: a
+// NON-blank but relative XDG_CONFIG_HOME. Token Monitor rejects it via
+// absoluteEnvPath() (and so does the `dirs` crate behind Tokscale's own
+// fallback) while Tokscale's raw read would accept it, but that is a separate
+// divergence on an invalid-per-spec value, and the Linux-only arm it lives in
+// cannot be exercised from this repo's test matrix. Relative XDG_DATA_HOME is
+// fine as-is: nonBlankEnvPath keeps it, and Tokscale reads it the same way.
+const TOKSCALE_BLANK_SENSITIVE_ENV_KEYS = Object.freeze([
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
+  'TOKSCALE_HEADLESS_DIR'
+]);
+
+// Windows environment names are case-insensitive, and `{ ...process.env }`
+// preserves whatever casing the OS handed Node — a shell can export
+// `Xdg_Data_Home` and a canonical-spelling lookup then misses it entirely,
+// leaving the blank value in the child's environment. Match case-insensitively
+// there so the key we delete is the one that is actually present. POSIX names
+// are case-sensitive, so an exact match stays the narrower correct rule.
+function tokscaleEnvWithBlanksDropped(env, platform = process.platform) {
+  const caseInsensitive = platform === 'win32';
+  const namesFor = (key) => {
+    if (!caseInsensitive) return Object.prototype.hasOwnProperty.call(env, key) ? [key] : [];
+    const lowered = key.toLowerCase();
+    return Object.keys(env).filter((name) => name.toLowerCase() === lowered);
+  };
+  let dropped = null;
+  for (const key of TOKSCALE_BLANK_SENSITIVE_ENV_KEYS) {
+    for (const name of namesFor(key)) {
+      const value = env[name];
+      if (typeof value !== 'string' || value.trim()) continue;
+      if (!dropped) dropped = { ...env };
+      delete dropped[name];
+    }
+  }
+  return dropped || env;
+}
 
 function tokscaleCommand(options = {}) {
   const resolved = resolvePlatformBinary();
@@ -581,6 +672,62 @@ function isTokscaleWindowDay(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key;
 }
 
+// Native date ranges (Week, Last 7 days, Last 30 days) are Today plus the past
+// days in range; Yesterday is its one past day. A full tick reads each of those past days as its own window in
+// the same scan, named `d<YYYY-MM-DD>`, enough for the longest range.
+const NATIVE_RANGE_NAMES = Object.freeze(['yesterday', 'week', 'last7', 'last30']);
+const NATIVE_RANGE_PAST_DAYS = 29;
+
+function dayKeyAddDays(key, delta) {
+  const date = new Date(`${key}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return date.toISOString().slice(0, 10);
+}
+
+// First day of a native range ending today. `weekStartsOn` is 0 (Sunday) to 6
+// and must match the renderer's locale week, which checks the range it gets.
+function nativeRangeStart(name, todayKey, weekStartsOn = 1) {
+  if (name === 'yesterday') return dayKeyAddDays(todayKey, -1);
+  if (name === 'last7') return dayKeyAddDays(todayKey, -6);
+  if (name === 'last30') return dayKeyAddDays(todayKey, -29);
+  const weekday = new Date(`${todayKey}T00:00:00Z`).getUTCDay();
+  return dayKeyAddDays(todayKey, -((weekday - weekStartsOn + 7) % 7));
+}
+
+function matchingNativePastRanges(saved, todayKey, weekStartsOn) {
+  if (saved?.todayKey !== todayKey || saved.weekStartsOn !== weekStartsOn) return null;
+  return NATIVE_RANGE_NAMES.every((name) =>
+    saved.periods?.[name] && typeof saved.periods[name] === 'object'
+    && saved.starts?.[name] === nativeRangeStart(name, todayKey, weekStartsOn)
+  ) ? saved : null;
+}
+
+function composeNativeRanges(pastRanges, today, { allTimeSince, wslAllTime, codexDotsUsage, titleMetadata = {} }) {
+  // WSL and Dots lack day windows. A source bounded by All Time also cannot
+  // establish a range starting before that boundary.
+  if (!pastRanges || String(allTimeSince) > pastRanges.starts.last30
+    || periodHasUsage(wslAllTime) || codexDotsUsage) return null;
+  const nativeRanges = {};
+  const nativeRangeWindows = {};
+  for (const name of NATIVE_RANGE_NAMES) {
+    const start = pastRanges.starts[name];
+    const past = pastRanges.periods[name];
+    const end = name === 'yesterday' ? start : pastRanges.todayKey;
+    // Yesterday does not include Today. Copy its rows because the live
+    // collector decorates the published rows, and the anchor is reused.
+    nativeRanges[name] = name === 'yesterday'
+      ? { ...past, sessions: Object.fromEntries(Object.entries(past.sessions || {}).map(([key, row]) => [key, row && { ...row }])) }
+      : mergeNormalizedPeriods(past, today);
+    nativeRangeWindows[name] = { start, end };
+  }
+  // Current ranges take metadata from Today. Yesterday takes identity only,
+  // so its timestamps and context still describe that closed day.
+  const { yesterday, ...current } = nativeRanges;
+  propagateTodayProjects(today, current, titleMetadata);
+  propagateIdentity(today, { yesterday }, titleMetadata);
+  return { nativeRanges, nativeRangeWindows };
+}
+
 function nativeRangePastDays(todayKey, includeMonth = false) {
   return Array.from({ length: NATIVE_RANGE_PAST_DAYS + Number(includeMonth) }, (_, index) => dayKeyAddDays(todayKey, -(index + 1)));
 }
@@ -670,9 +817,148 @@ function lookupModelPricing(modelId, commandTimeoutMs = 15000) {
   return spawnTokscaleJson(['--offline', 'pricing', id, '--json', '--no-spinner'], commandTimeoutMs);
 }
 
+// The collector's stamp and history.js's window/streak boundary have to be the same
+// calendar day or the aggregate re-keys what the collector wrote, so there is one
+// implementation rather than two formatters free to drift. Kept under the collector's
+// own name: it is exported and reads as the stamping side at its call sites.
+const localTodayKey = localDayKey;
+
+function collectionCalendarKey(now = new Date()) {
+  return `${Intl.DateTimeFormat().resolvedOptions().timeZone}|${now.getTimezoneOffset()}`;
+}
+
 function collectionDate(now) {
   const value = typeof now === 'function' ? now() : now;
   return value == null ? new Date() : new Date(value);
+}
+
+// Stamp each posted snapshot with the UTC instant its today/month windows end
+// (next local midnight / next month start, in this device's timezone). The hub
+// uses these to expire a frozen snapshot once it goes offline past a day/month
+// boundary, instead of counting stale "today" data forever (issue #37).
+function computePeriodWindows(now = new Date()) {
+  const startOfNextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  const startOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, 0);
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  let timeZone = '';
+  try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) {}
+  return {
+    ...(timeZone ? { timeZone } : {}),
+    today: { key: localTodayKey(now), endsAt: startOfNextDay.toISOString() },
+    month: { key: monthKey, endsAt: startOfNextMonth.toISOString() }
+  };
+}
+
+// Copy freshly decorated identities/timestamps from `today` onto the same session
+// in the delta-derived periods. Used on watch ticks, where month/allTime are not
+// re-decorated: a session that started today is absent from the anchor, so its
+// project label would otherwise be missing from the broader-period breakdown.
+function sessionHasPeriodUsage(period, client, sessionId) {
+  return Number(period?.sessions?.[`${client}:${sessionId}`]?.totalTokens) > 0;
+}
+
+function propagateTodayProjects(today, periods, titleMetadata = {}) {
+  for (const [key, session] of Object.entries(today?.sessions || {})) {
+    if (!session) continue;
+    for (const [periodName, period] of Object.entries(periods)) {
+      const target = period?.sessions?.[key];
+      if (!target) continue;
+      const sources = titleMetadata.catalogProjects?.[periodName];
+      const owned = Boolean(sources?.[key] && target.projectId === sources[key]);
+      const meta = titleMetadata.metadataCache?.get(key);
+      if (titleMetadata.projectsFromToday || (session.projectId && (!target.projectId || owned)) || (owned && meta?.catalogProjectResolved)) {
+        if (session.projectId) {
+          target.projectId = session.projectId;
+          target.projectLabel = session.projectLabel;
+        } else {
+          delete target.projectId;
+          delete target.projectLabel;
+        }
+        if (sources) {
+          if (titleMetadata.catalogProjects.today?.[key]) sources[key] = session.projectId;
+          else delete sources[key];
+        }
+      }
+      // The fresh scan's title is authoritative and replaces the anchor's, like
+      // the context pair below: a Cursor rename arrives only through this path
+      // on watch ticks, so gap-filling would leave derived periods showing the
+      // old name until the hourly full scan. An authoritative removal clears
+      // the anchor; a metadata miss or transient reader failure keeps it.
+      if (session.title) target.title = session.title;
+      else if (titleMetadata.scanTitleClears?.has(key)) delete target.title;
+      else if (titleMetadata.invalidatedTitleKeys?.has(key) && target.title === titleMetadata.t3Titles?.[key]) delete target.title;
+      if (session.sessionKind && !target.sessionKind) target.sessionKind = session.sessionKind;
+      // Parent links are resolved per period: a parent's first rollout can fall
+      // outside today's window while the month still holds it, so the fresh
+      // link is not simply copied. A link the derived period can still resolve
+      // stays; one whose parent has no usage left there (its rollout was
+      // deleted, say) yields to the fresh link when that one resolves.
+      if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
+      if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
+      const parentClient = session.parentClient || session.client;
+      const targetParentClient = target.parentClient || target.client;
+      if (session.parentSessionId && ((target.t3ParentLink && !session.t3ParentLink
+        && (parentClient === targetParentClient && session.parentSessionId === target.parentSessionId
+          || sessionHasPeriodUsage(period, parentClient, session.parentSessionId)
+          || !sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)))
+        || ((session.parentSessionId !== target.parentSessionId || parentClient !== targetParentClient)
+          && (!target.parentSessionId || (!sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)
+            && sessionHasPeriodUsage(period, parentClient, session.parentSessionId)))))) {
+        target.parentSessionId = session.parentSessionId;
+        if (session.t3ParentLink) target.t3ParentLink = true;
+        else delete target.t3ParentLink;
+        if (parentClient !== target.client) target.parentClient = parentClient;
+        else delete target.parentClient;
+      }
+      // Context occupancy is replaced rather than gap-filled: the derived
+      // periods carry the last full scan's reading, which is older than this
+      // tick's by construction. The copy is unconditional, including a cleared
+      // pair — the fresh scan is the authority, and a tick that read no valid
+      // pair (a DSH model switch drops the occupancy until the next usage chunk
+      // measures against the new window) must clear the stale one rather than
+      // leave the derived period showing a gauge the fresh scan dropped. The
+      // dock card reads month first, so it was the surface that displayed it.
+      target.contextWindow = Number(session.contextWindow) || 0;
+      target.contextTokens = Number(session.contextTokens) || 0;
+      // Home and Dock prefer month rows; carry the fresh observation (including
+      // an explicit cold reading) through anchored watch updates as well.
+      // An omitted observation is a metadata miss, not evidence of a cold cache.
+      if (Object.prototype.hasOwnProperty.call(session, 'promptCache')) {
+        target.promptCache = session.promptCache;
+      }
+      if ((Date.parse(session.lastUsedAt) || 0) >= (Date.parse(target.lastUsedAt) || 0)) {
+        if (Object.prototype.hasOwnProperty.call(session, 'latestModel')) target.latestModel = session.latestModel;
+        else if (Date.parse(session.lastUsedAt) > Date.parse(target.lastUsedAt)) target.latestModel = null;
+      }
+      if (isSessionReasoningEffortClient(session.client)) {
+        const freshAt = Date.parse(session.lastUsedAt) || 0;
+        const retainedAt = Date.parse(target.lastUsedAt) || 0;
+        if (freshAt >= retainedAt && Object.prototype.hasOwnProperty.call(session, 'reasoningEffort')) {
+          target.reasoningEffort = normalizeReasoningEffort(session.reasoningEffort);
+        } else if (freshAt > retainedAt) target.reasoningEffort = null;
+      }
+      // The turn boundary is copied in all three states, matching what the
+      // fresh scan said: `true` finished, `false` open, absent unknown. Copying
+      // only `true` left a stale `true` in a derived period after its session
+      // picked the next turn back up, and collapsing `false` into "delete" lost the
+      // one value that can clear it — the dock card reads month first, so it kept
+      // showing a finished session while today showed it running.
+      if (session.turnEnded === true || session.turnEnded === false) {
+        target.turnEnded = session.turnEnded;
+      } else {
+        delete target.turnEnded;
+      }
+      if (session.client === 'codex' && typeof session.waitingForInput === 'boolean') {
+        target.waitingForInput = session.waitingForInput;
+      }
+      if (session.startedAt && (!target.startedAt || Date.parse(session.startedAt) < Date.parse(target.startedAt))) {
+        target.startedAt = session.startedAt;
+      }
+      if (session.lastUsedAt && (!target.lastUsedAt || Date.parse(session.lastUsedAt) > Date.parse(target.lastUsedAt))) {
+        target.lastUsedAt = session.lastUsedAt;
+      }
+    }
+  }
 }
 
 function projectRetainedAntigravityTurns(today, periods, turns) {
@@ -685,6 +971,30 @@ function projectRetainedAntigravityTurns(today, periods, turns) {
       const lastUsedAt = turn.inputAt > (Date.parse(row.lastUsedAt) || 0)
         ? new Date(turn.inputAt).toISOString() : row.lastUsedAt;
       period.sessions[key] = { ...row, lastUsedAt, turnEnded: turn.turnEnded };
+    }
+  }
+}
+
+// Yesterday is a closed day: it takes a session's current title, project and
+// links, but its times, context and turn state stay those of that day.
+const PAST_DAY_IDENTITY_FIELDS = Object.freeze([
+  'title', 'projectId', 'projectLabel', 'sessionKind', 'nativeSessionId', 't3ThreadId', 'parentSessionId', 'parentClient', 't3ParentLink'
+]);
+
+function propagateIdentity(source, periods, titleMetadata) {
+  const scratch = Object.fromEntries(Object.entries(periods).map(([name, period]) => [name, {
+    ...period,
+    sessions: Object.fromEntries(Object.entries(period?.sessions || {}).map(([key, row]) => [key, row && { ...row }]))
+  }]));
+  propagateTodayProjects(source, scratch, titleMetadata);
+  for (const [name, period] of Object.entries(periods)) {
+    for (const [key, row] of Object.entries(period?.sessions || {})) {
+      const next = scratch[name].sessions[key];
+      if (!row || !next) continue;
+      for (const field of PAST_DAY_IDENTITY_FIELDS) {
+        if (next[field] === undefined) delete row[field];
+        else row[field] = next[field];
+      }
     }
   }
 }
@@ -776,14 +1086,33 @@ function syncAmpForCollection(options, signal, onTerminationUnconfirmed) {
 const { maybeSyncCursor } = createCursorSelfSync({ selfSyncThrottle });
 const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand });
 
-const {
-  DEFAULT_HISTORY_INTERVAL_MS,
-  HISTORY_INTERVAL_VALUES,
-  normalizeHistoryIntervalMs
-} = require('./collectorMeta');
-
+const HISTORY_CAP_DAYS = 370;
 const HISTORY_TIMEOUT_MS = 60000;
+const DEFAULT_HISTORY_INTERVAL_MS = 15 * 60 * 1000;
 const FULL_HISTORY_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const HISTORY_INTERVAL_VALUES = new Set([5, 10, 15, 30, 60].map((minutes) => minutes * 60 * 1000));
+
+function normalizeHistoryIntervalMs(value) {
+  const parsed = Number(value);
+  return HISTORY_INTERVAL_VALUES.has(parsed) ? parsed : DEFAULT_HISTORY_INTERVAL_MS;
+}
+
+// History as the daily archive's graph gives it. Without a fresh graph the
+// archive cannot vouch for every active day, so the lifetime count is marked
+// incomplete. Null when the archive holds no days.
+function historyFromArchiveGraph(graph, { capDays, todayKey, complete }) {
+  const history = normalizeHistory(parseGraphResult(graph), { capDays, todayKey });
+  if (!complete) history.summary.activeDaysComplete = false;
+  return history.daily.length || history.monthly.length ? history : null;
+}
+
+// The archive alone, read-only, for a cold start to show until the first graph
+// lands. Capturing is the collector's job: a read here is not an observation.
+function archivedHistory({ timeZone, todayKey, capDays = HISTORY_CAP_DAYS, ...archiveOptions } = {}) {
+  const archive = readDailyHistoryArchive({ ...archiveOptions, timeZone });
+  const graph = graphFromDailyHistoryArchive([], archive, { timeZone, todayKey });
+  return historyFromArchiveGraph(graph, { capDays, todayKey, complete: false });
+}
 
 async function collectHistoryOnce(options) {
   throwIfAborted(options.signal);
@@ -1971,6 +2300,13 @@ function mergeTodayPartitions(partitions) {
   return mergePeriods(...Object.values(partitions || {}));
 }
 
+function periodHasUsage(period) {
+  if (!period) return false;
+  return Number(period.totalTokens || 0) > 0
+    || Number(period.costUsd || 0) > 0
+    || Object.keys(period.sessions || {}).length > 0;
+}
+
 function canTargetTodayPartitions(anchor, targetClients) {
   if (!targetClients?.length) return true;
   return Boolean(
@@ -1978,6 +2314,104 @@ function canTargetTodayPartitions(anchor, targetClients) {
     && !periodHasUsage(anchor.todayPartitions[UNATTRIBUTED_USAGE_CLIENT])
     && targetClients.every((client) => Object.prototype.hasOwnProperty.call(anchor.todayPartitions, client))
   );
+}
+
+// Prices affect every scan window. Read the effective file (including entries
+// hand-authored outside the widget), and distinguish fork builds whose npm
+// version is identical. No transcript cache is changed by this fingerprint.
+function pricingFingerprint(options = {}) {
+  const pricingPath = options.pricingPath || customPricingPath({
+    env: tokscaleEnvWithBlanksDropped(process.env)
+  });
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify(catalogRevision({ env: tokscaleEnvWithBlanksDropped(process.env) })));
+  hash.update(pricingPath);
+  try { hash.update(fs.readFileSync(pricingPath)); }
+  catch (error) { hash.update(`|file:${error.code || 'unreadable'}`); }
+  if (options.binaryRevision !== undefined) {
+    hash.update(`|binary:${options.binaryRevision}`);
+  } else {
+    const binary = resolvePlatformBinary();
+    hash.update(JSON.stringify([binary.source, binary.path, binary.version, readTokscaleBundledBuild()]));
+    try {
+      const stat = fs.statSync(binary.path);
+      hash.update(JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs]));
+    } catch (_) { hash.update('|binary:missing'); }
+  }
+  return hash.digest('hex');
+}
+
+function antigravityAcpScanPaths(normalizedClients, options) {
+  return normalizedClients.split(',').includes('antigravity')
+    ? discoverAntigravityAcpPaths({ ...options, env: options.env || options.sessionMetadataDeps?.env })
+    : [];
+}
+
+function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
+  const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
+  return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
+}
+
+function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
+  // Source changes invalidate the persisted anchor before any Today delta.
+  const qoderCnProjectsPart = normalizeClientsCsv(clientsCsv).split(',').includes('qodercn')
+    ? `|qodercnProjects:${clientSourceRoots('qodercn', sourceOptions).qodercn[0].dir}` : '';
+  // Custom scan paths change which files Tokscale reads, so an anchor captured
+  // before a path was added or removed must not be reused. Empty when none are
+  // configured, keeping the fingerprint (and existing anchors) stable for the
+  // common case.
+  const qoderPart = normalizeClientsCsv(clientsCsv).split(',').includes('qoder')
+    ? `|qoder:${clientSourceRoots('qoder', sourceOptions).qoder[0].dir}` : '';
+  const scanKey = customScanPathsFingerprint(customScanPaths);
+  const scanPart = scanKey ? `|scan:${scanKey}` : '';
+  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
+}
+
+// The one place that decides whether a persisted anchor may be reused, shared by
+// startCollector and by the widget's cold-start seed. Two consumers with two
+// copies of these rules is how they drift, and a drifted copy shows the previous
+// configuration's totals as if they were current.
+//
+// Returns null when the anchor is unusable at all. Otherwise `capturedAtMs` is
+// the moment it was written, or null when that moment cannot be trusted: the
+// collector still reuses the periods then and simply forces a full scan, while
+// a seed has nothing to stand on and declines.
+//
+// `allowEarlierDay` is for the seed alone. The collector derives month/allTime
+// by adding a fresh Today to the anchor's, which is only exact on the anchor's
+// own day. A seed is only shown until the first scan of this run replaces it,
+// so yesterday's snapshot still serves it; its periodWindows then let
+// aggregation drop the windows that have since ended.
+//
+// `allowRepricing` is the seed's too. The pricing revision covers the price
+// catalogs and the tokscale binary, which an app update always replaces, so
+// for the collector it rightly forces a rescan. The seed only needs the same
+// clients, sources and windows: the tokens it shows are last-known values, and
+// so are costs at the previous prices, until the first scan reprices them.
+function collectorAnchorTrust(saved, options = {}) {
+  const { clients = '', allTimeSince = '', projectsEnabled = true, customScanPaths = null, now = new Date() } = options;
+  if (!saved || typeof saved.dateKey !== 'string') return null;
+  const todayKey = localTodayKey(now);
+  if (saved.dateKey !== todayKey && !(options.allowEarlierDay === true && saved.dateKey < todayKey)) return null;
+  if (saved.calendarKey !== collectionCalendarKey(now)) return null;
+  if (!saved.today || !saved.month || !saved.allTime) return null;
+  // A flat provenance ledger cannot prove each period's project source.
+  if (Object.keys(saved.catalogProjects || {}).length && !saved.catalogProjects.today) return null;
+  // Old Cursor anchors preserve `default` in their broad-period model maps;
+  // applying a new `cursor-auto` Today delta to them would split one mode.
+  if (normalizeClientsCsv(clients).split(',').includes('cursor') && saved.cursorAutoModelVersion !== 1) return null;
+  const fingerprintAt = (revision) => configFingerprint(clients, allTimeSince, projectsEnabled, customScanPaths, revision, options);
+  if (saved.configFingerprint !== fingerprintAt(options.pricingRevision ?? pricingFingerprint(options))) {
+    if (options.allowRepricing !== true) return null;
+    // configFingerprint ends with the pricing revision, so everything else
+    // matches exactly when the anchor's own revision reproduces it.
+    const anchorPricing = /\|pricing:([0-9a-f]+)$/.exec(String(saved.configFingerprint || ''))?.[1];
+    if (!anchorPricing || saved.configFingerprint !== fingerprintAt(anchorPricing)) return null;
+  }
+  const parsed = Date.parse(saved.fullScanAt || '');
+  const capturedAtMs = Number.isFinite(parsed) && parsed <= now.getTime() ? parsed : null;
+  return { capturedAtMs };
 }
 
 // Force a full scan at least this often even when the anchor is otherwise

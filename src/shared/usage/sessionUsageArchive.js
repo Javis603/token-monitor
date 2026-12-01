@@ -54,50 +54,6 @@ function sessionUsageArchiveDate(deviceRecord, fallback = new Date()) {
 const SESSION_KEY_CACHE_LIMIT = 50000;
 const sessionKeyCache = new Map();
 
-function clearSessionKeyCache() {
-  sessionKeyCache.clear();
-}
-
-function cloneJsonProperty(target, key, value) {
-  const cloned = clonePlainJsonValue(value);
-  if (cloned === undefined) return;
-  if (key === '__proto__') {
-    Object.defineProperty(target, key, { value: cloned, enumerable: true, writable: true, configurable: true });
-  } else {
-    target[key] = cloned;
-  }
-}
-
-function clonePlainJsonValue(value) {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'object') return undefined;
-  if (typeof value.toJSON === 'function') return clonePlainJsonValue(value.toJSON());
-  if (Array.isArray(value)) {
-    const out = [];
-    for (let i = 0; i < value.length; i++) {
-      const item = clonePlainJsonValue(value[i]);
-      out.push(item === undefined ? null : item);
-    }
-    return out;
-  }
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    cloneJsonProperty(out, k, v);
-  }
-  return out;
-}
-
-function cloneArchiveSession(session) {
-  const source = session && typeof session === 'object' ? session : {};
-  const out = {};
-  for (const [k, v] of Object.entries(source)) {
-    if (k === 'liveActivity' || k === 'waitingForInput') continue;
-    cloneJsonProperty(out, k, v);
-  }
-  return out;
-}
-
 function sessionKey(client, sessionId) {
   if (typeof client !== 'string' || typeof sessionId !== 'string') return computeSessionKey(client, sessionId);
   const cacheKey = `${client}\u0000${sessionId}`;
@@ -394,7 +350,9 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       // stored copy would also be equal after the round-trip; one that differs
       // only in what the round-trip drops is caught by the second comparison.
       if (sameWindow && sameJson(entry.periods[periodName], session)) continue;
-      const nextSession = cloneArchiveSession(session);
+      const nextSession = cloneJson(session);
+      delete nextSession.liveActivity;
+      delete nextSession.waitingForInput;
       if (sameWindow && sameJson(entry.periods[periodName], nextSession)) continue;
       entry.client = session.client;
       entry.sessionId = session.sessionId;
@@ -448,7 +406,9 @@ function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sour
       // Nearly every past day is unchanged, so compare before copying, as the
       // period capture does; the second comparison sees what the copy drops.
       if (previous && sameJson(previous.session, observation)) continue;
-      const session = cloneArchiveSession(observation);
+      const session = cloneJson(observation);
+      delete session.liveActivity;
+      delete session.waitingForInput;
       if (previous && sameJson(previous.session, session)) continue;
       const entry = archive.sessions[key] || {
         client: session.client,
@@ -548,7 +508,7 @@ function addArchivedSession(period, session, archiveKey = null) {
   const key = archiveKey || sessionKey(session.client, session.sessionId);
   if (!key || period.sessions[key]) return;
 
-  const archived = { ...clonePlainJsonValue(session || {}), archived: true };
+  const archived = { ...cloneJson(session), archived: true };
   period.sessions[key] = archived;
   const tokens = Math.max(0, Math.round(numberValue(archived.totalTokens)));
   const cost = numberValue(archived.costUsd);
@@ -856,7 +816,6 @@ module.exports = {
   applySessionDayArchive,
   applySessionUsageArchive,
   captureSessionUsageArchive,
-  clearSessionKeyCache,
   clearSessionUsageArchive,
   normalizeSessionUsageArchive,
   readSessionUsageArchive,

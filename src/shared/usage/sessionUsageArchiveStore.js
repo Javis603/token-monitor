@@ -65,7 +65,6 @@ function readMigratedArchiveSnapshot(options = {}) {
   let database = null;
   try {
     database = new Database(databasePath, { readOnly: true });
-    try { database.exec('PRAGMA cache_size = -1024'); } catch (_) {}
     const rows = database.prepare(`
       SELECT key, value
       FROM metadata
@@ -236,8 +235,6 @@ function createSessionUsageArchiveStore(options = {}) {
       // loss; steady-state row updates return to NORMAL below.
       database.exec('PRAGMA synchronous = FULL');
       database.exec('PRAGMA busy_timeout = 5000');
-      database.exec('PRAGMA cache_size = -1024');
-      database.exec('PRAGMA temp_store = FILE');
       database.exec(`
         CREATE TABLE IF NOT EXISTS metadata (
           key TEXT PRIMARY KEY,
@@ -290,7 +287,6 @@ function createSessionUsageArchiveStore(options = {}) {
       revision = loadedRevision;
       archiveSource = 'database';
       reloadRequired = false;
-      try { database.exec('PRAGMA shrink_memory'); } catch (_) {}
     }
     return archive;
   }
@@ -377,7 +373,6 @@ function createSessionUsageArchiveStore(options = {}) {
       }
       database.exec('COMMIT');
       revision = nextRevision;
-      try { database.exec('PRAGMA shrink_memory'); } catch (_) {}
       return result;
     } catch (error) {
       try { database.exec('ROLLBACK'); } catch (_) {}

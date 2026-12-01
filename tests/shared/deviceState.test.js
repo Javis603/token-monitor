@@ -280,29 +280,3 @@ test('rejects stale epoch updates and stops publishing synchronously', () => {
   assert.equal(state.updateUsage(usage(), 'late', { epoch: 4 }), null);
   assert.equal(emitted.length, 1);
 });
-
-test('shareImmutableRecords shares nested period, history and limits references across publishes without deep-cloning', () => {
-  const emitted = [];
-  const state = createDeviceState({
-    shareImmutableRecords: true,
-    onRecord: (record) => emitted.push(record)
-  });
-  const firstUsage = usage();
-  const firstLimits = limits();
-  state.updateUsage(firstUsage, 'interval', { ownsSummary: true });
-  state.updateLimits(firstLimits, 'scheduled');
-
-  const snapshot = state.getSnapshot();
-  assert.equal(emitted.length, 2);
-  assert.strictEqual(emitted[0].today, firstUsage.today);
-  assert.strictEqual(emitted[0].month, firstUsage.month);
-  assert.strictEqual(emitted[0].allTime, firstUsage.allTime);
-  assert.strictEqual(emitted[0].history, firstUsage.history);
-  assert.strictEqual(emitted[1].today, emitted[0].today);
-  assert.strictEqual(emitted[1].month, emitted[0].month);
-  assert.strictEqual(emitted[1].allTime, emitted[0].allTime);
-  assert.strictEqual(emitted[1].history, emitted[0].history);
-  assert.strictEqual(emitted[1].limits, firstLimits);
-  assert.strictEqual(snapshot.today, firstUsage.today);
-  assert.strictEqual(snapshot.limits, firstLimits);
-});

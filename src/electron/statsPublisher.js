@@ -128,8 +128,8 @@ function createRendererSnapshots(options = {}) {
   if (typeof source !== 'function') throw new TypeError('source must be a function');
   // Each addressable snapshot keeps its whole stats tree, and any all-time
   // projection built from it, alive in main. The renderer pulls only for the
-  // snapshot it holds. Retain the last three snapshots so brief bursts of pushes
-  // cannot evict an in-flight IPC read before it resolves.
+  // snapshot it holds. Keep the current one and two predecessors so a pull can
+  // still resolve while newer pushes arrive, without retaining eight trees.
   const limit = Math.max(1, Number(options.limit) || 3);
   const tags = new WeakMap();
   const projections = new WeakMap();

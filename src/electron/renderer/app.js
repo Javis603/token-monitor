@@ -6337,10 +6337,8 @@ function refreshSessionDetailHeading() {
       const holder = rows.find(holds);
       if (holder) {
         state.openSession.returnTo = { kind: 'session-group', period: group.period, summary: holder };
-      } else {
-        const waitingGroupSessions = (typeof allTimeSessionsPending === 'function' && group.period === 'allTime' && allTimeSessionsPending())
-          || (state.settings?.sessionTitlesEnabled !== false && pagedSessionsPending());
-        if (!waitingGroupSessions) state.openSession.returnTo = null;
+      } else if (state.settings?.sessionTitlesEnabled === false || !pagedSessionsPending()) {
+        state.openSession.returnTo = null;
       }
     }
   }
@@ -9474,7 +9472,6 @@ function renderAppContent({ fromSearch = false } = {}) {
     stopHomeSessionRepaint(); stopSessionStatusRepaint(); stopServiceStatusTicker(); hideHomeActivityTooltip(); hideHomeTrendTooltip();
     cancelNumberAnimation();
     state.openSession = null;
-    releaseUnusedAllTimeSessions();
     for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.serviceStatusPanel,
       els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.viewBackRow]) panel?.classList.add('hidden');
     els.shell.classList.remove('home-mode', 'session-mode');
@@ -9488,7 +9485,6 @@ function renderAppContent({ fromSearch = false } = {}) {
   allTimeSessions.ensure();
   stopHomeSessionRepaint();
   stopSessionStatusRepaint();
-  releaseUnusedAllTimeSessions();
   els.toolDetailFooter.classList.add('hidden');
   els.projectBreakdownFooter.classList.add('hidden');
   syncLiveTokenRateFooterState();
@@ -9630,9 +9626,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.breakdown.classList.add('hidden');
     if (state.openSession.kind === 'session-group') {
       const latest = sessionRowsForPeriod(period).find((row) => row.key === state.openSession.summary.key);
-      if (!latest
-        && !(typeof allTimeSessionsPending === 'function' && allTimeSessionsPending())
-        && (state.settings?.sessionTitlesEnabled === false || !pagedSessionsPending())) {
+      if (!latest && (state.settings?.sessionTitlesEnabled === false || !pagedSessionsPending())) {
         closeSessionDetail();
         return;
       }
@@ -10648,7 +10642,6 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   const wasCollapsed = state.floatingBubble.collapsed;
   const side = payload?.collapsed && ['left', 'right'].includes(payload.side) ? payload.side : null;
   state.floatingBubble = { collapsed: Boolean(side), side };
-  if (state.floatingBubble.collapsed && typeof releaseUnusedAllTimeSessions === 'function') releaseUnusedAllTimeSessions();
   syncPluginTrayDemand();
   syncPluginLimitsDemand();
   if (isRendererWindowHidden()) {
@@ -16546,11 +16539,9 @@ function followOpenSessionToPeriod() {
     native: Boolean(currentNativeRangeSnapshot())
   })) {
     if (state.openSession.kind === 'session-group') {
-      if (state.period === 'allTime' && typeof allTimeSessions !== 'undefined') allTimeSessions.ensure();
       const period = state.stats?.periods?.[state.period];
       const summary = sessionRowsForPeriod(period).find((row) => row.key === state.openSession.summary.key);
-      if (summary || pagedSessionsPending()
-        || (typeof allTimeSessionsPending === 'function' && allTimeSessionsPending())) {
+      if (summary || pagedSessionsPending()) {
         state.openSession = { kind: 'session-group', period: state.period, summary: summary || state.openSession.summary };
       } else {
         state.openSession = null;
@@ -18009,15 +18000,12 @@ const statsRenderScheduler = statsRenderSchedulerApi.createStatsRenderScheduler(
   isHidden: isRendererWindowHidden,
   render: renderStatsUpdate
 });
-// Pulled only while TOTAL sessions/projects show it, and released when leaving TOTAL or hiding the window.
+// Pulled once up front, then only while TOTAL sessions/projects show it.
 // Settings' archived count is counted in main (requestArchivedSessionCount), and
 // bot identity arrives in a compact snapshot projection; neither needs the list.
 function allTimeSessionsNeeded() {
-  return (typeof visibleStatsSurface === 'function'
-    ? visibleStatsSurface() === 'main'
-    : (typeof isRendererWindowHidden !== 'function' || !isRendererWindowHidden()) && !state.floatingBubble?.collapsed)
-    && state.period === 'allTime'
-    && (state.breakdown === 'session' || state.breakdown === 'project');
+  if (!allTimeSessions.loaded()) return true;
+  return state.period === 'allTime' && (state.breakdown === 'session' || state.breakdown === 'project');
 }
 const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
   fetchSessions: (snapshotId) => window.tokenMonitor.getAllTimeSessions(snapshotId),
@@ -18032,23 +18020,6 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
   },
   onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
 });
-function allTimeSessionsPending() {
-  return state.period === 'allTime' && Boolean(state.stats?.snapshot) && !allTimeSessions.current() && allTimeSessions.pending?.() === true;
-}
-function releaseUnusedAllTimeSessions() {
-  if (!isRendererWindowHidden() && allTimeSessionsNeeded()) return;
-  const released = allTimeSessions.release();
-  if (typeof readAllTimeProjects === 'function') readAllTimeProjects.clearMemo?.();
-  if (state.stats?.periods?.allTime && Object.prototype.hasOwnProperty.call(state.stats.periods.allTime, 'sessions')) {
-    const { sessions: _dropped, ...restAllTime } = state.stats.periods.allTime;
-    replaceDerivedStats({ ...state.stats, periods: { ...state.stats.periods, allTime: restAllTime } });
-    state.sessionRowsCache = null;
-    if (isRendererWindowHidden()) statsRenderScheduler.request();
-  } else if (released) {
-    state.sessionRowsCache = null;
-    if (isRendererWindowHidden()) statsRenderScheduler.request();
-  }
-}
 function handleWindowVisibilityChange() {
   syncPluginLimitsDemand();
   syncPluginTrayDemand();
@@ -18056,11 +18027,7 @@ function handleWindowVisibilityChange() {
   if (els.syncPanelSignal) els.syncPanelSignal.dataset.windowHidden = String(isRendererWindowHidden());
   if (!statsRenderScheduler.visibilityChanged()) return;
   if (isRendererWindowHidden()) cancelTokenRateBoost();
-  if (isRendererWindowHidden()) releaseUnusedAllTimeSessions();
   else applyFloatingBubbleState(state.floatingBubble, { renderContent: false });
-  if (!isRendererWindowHidden() && state.stats && allTimeSessionsNeeded() && !allTimeSessions.current()) {
-    statsRenderScheduler.request();
-  }
   if (!isRendererWindowHidden() && state.settings?.hubMode === 'client' && hubBuildStatusRefreshDue()) {
     void refreshHubBuildStatus();
   }

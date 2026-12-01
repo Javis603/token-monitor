@@ -30,11 +30,8 @@
 //
 // On by default. TOKEN_MONITOR_USAGE_WORKER=0 pins the in-process collector.
 
+const { startCollector } = require('../collector');
 const { createLiveSubprocessTable, signalLiveSubprocesses } = require('../subprocessTermination');
-
-function startCollectorLazy(options) {
-  return require('../collector').startCollector(options);
-}
 
 const WORKER_PATH = require.resolve('./usageWorker');
 // How long a stopping worker gets to stop its collector (which terminates its
@@ -71,7 +68,7 @@ function rebuildError(reported = {}) {
 function createUsageHostCoordinator(deps = {}) {
   const WorkerClass = deps.Worker || require('node:worker_threads').Worker;
   const workerPath = deps.workerPath || WORKER_PATH;
-  const startInProcess = deps.startCollector || startCollectorLazy;
+  const startInProcess = deps.startCollector || startCollector;
   const stopGraceMs = deps.stopGraceMs ?? STOP_GRACE_MS;
   const killSubprocess = deps.killSubprocess;
   let workerDisabled = false;
@@ -191,9 +188,6 @@ function createUsageHostCoordinator(deps = {}) {
         case 'preview':
           if (message.archive) archiveState = message.archive;
           notify(options.onPreview, message.summary, message.reason, TRANSFORMED);
-          return;
-        case 'archive':
-          if (message.archive) archiveState = message.archive;
           return;
         case 'diagnostic':
           notify(options.onDiagnosticEvent, message.event);
@@ -383,7 +377,7 @@ const defaultCoordinator = createUsageHostCoordinator();
 
 function createUsageHost(options = {}, host = {}, deps = {}) {
   const useWorker = deps.worker ?? usageWorkerRequested(deps.env || process.env);
-  if (!useWorker) return (deps.startCollector || startCollectorLazy)(options);
+  if (!useWorker) return (deps.startCollector || startCollector)(options);
   return (deps.coordinator || defaultCoordinator).create(options, host);
 }
 
