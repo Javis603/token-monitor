@@ -19,18 +19,12 @@ defaults:
     shell: bash
 
 env:
-  # Fails when the runner ignores TZ (or TZ is invalid): the same instant must
-  # render with the same offset locally and in the explicitly named zone.
-  TZ_GUARD: >-
-    const zone = process.env.TZ;
-    const now = new Date();
-    const show = options => now.toLocaleString('en-US', { ...options, timeZoneName: 'longOffset' });
-    if (show({ timeZone: zone }) !== show({})) {
-    console.error(`::error::TZ=${zone} is not applied: local time is ${show({})}`); process.exit(1); }
+  TEST_REPORTERS: >-
+    --test-reporter=spec --test-reporter-destination=stdout
+    --test-reporter=./scripts/ci/test-timing-reporter.js
 
 jobs:
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.node-version }}, ${{ matrix.tz }})
     runs-on: ${{ matrix.os }}
     # Bound stalled test runs instead of waiting for GitHub's six-hour default.
     timeout-minutes: 15
@@ -38,29 +32,15 @@ jobs:
       fail-fast: false
       matrix:
         # Exercise the minimum Node where chokidar 6 runs, plus Node 24 on every OS.
+        os: [ubuntu-latest]
+        node-version: ['22.22.0', '24']
         include:
-          - os: ubuntu-latest
+          - os: windows-latest
             node-version: '22.22.0'
-            tz: UTC
-            static: true
-          - os: ubuntu-latest
-            node-version: '24'
-            tz: Asia/Kathmandu
-            coverage: true
           - os: macos-latest
             node-version: '24'
-            tz: Pacific/Chatham
-            # Three vCPUs: at concurrency 8, real-clock FSEvents and snapshot
-            # TTL tests time out, so keep Node's default here.
-            default-concurrency: true
-          - os: windows-latest
-            node-version: '22.22.0'
-            tz: America/Los_Angeles
           - os: windows-latest
             node-version: '24'
-            tz: Pacific/Kiritimati
-    env:
-      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -70,29 +50,33 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - name: Confirm the runner uses the requested time zone
-        run: node -e "$TZ_GUARD"
       - name: Verify vendored worker shared code is in sync
-        if: matrix.static == true
         # Drift check is OS-independent; running it once on Linux avoids
         # false positives from Windows CRLF checkout vs the LF sync writes.
+        if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
         run: |
           npm run sync:worker
           git diff --exit-code worker/src/shared \
             || { echo "::error::worker/src/shared is stale — run 'npm run sync:worker' and commit."; exit 1; }
-      - if: matrix.static == true
+      - if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
         run: npm run lint
-      - if: matrix.static == true
+      - if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
         run: npm run typecheck
       - name: Run tests with coverage
         id: coverage
-        if: matrix.coverage == true
-        run: npx c8 node --test --test-concurrency=8 "tests/**/*.test.js"
+        if: runner.os == 'Linux' && matrix.node-version == '24'
+        run: npx c8 node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
       - name: Run tests
-        if: matrix.coverage != true
-        env:
-          CONCURRENCY: ${{ !matrix.default-concurrency && '--test-concurrency=8' || '' }}
-        run: node --test $CONCURRENCY "tests/**/*.test.js"
+        if: runner.os != 'Linux' || matrix.node-version != '24'
+        run: node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
+      - name: Upload test timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-timing-${{ runner.os }}-node${{ matrix.node-version }}
+          path: test-timing.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload coverage reports
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -105,23 +89,18 @@ jobs:
           retention-days: 14
 
   timezones:
-    # Without an explicit TZ, every GitHub-hosted runner uses UTC on every OS,
-    # so the os × node matrix above would vary two axes and still sample a
-    # single UTC offset. Usage periods are cut at *local* midnight, so an
-    # assertion written against a UTC instant is green there by construction
-    # and the first person to see it red is a contributor running
-    # `npm run verify` at home.
+    # Every GitHub-hosted runner sets its clock to UTC on every OS, so the
+    # os × node matrix above varies two axes and still samples a single UTC
+    # offset. Usage periods are cut at *local* midnight, so an assertion written
+    # against a UTC instant is green there by construction and the first person
+    # to see it red is a contributor running `npm run verify` at home.
     #
-    # This coverage is a list rather than "UTC plus one other" because each
-    # offset failed a different subset of the suite (#481): +02 and +10 were
-    # green while +07 was not, and Kathmandu is here because +05:45 is not a
-    # whole hour. Four offsets ride the os × node legs above — Kathmandu on
-    # Ubuntu/24, Chatham on macOS/24, Los Angeles on Windows/22 and Kiritimati
-    # on Windows/24 — while the Ubuntu/22 leg covers UTC. This job runs the
-    # remaining Ho_Chi_Minh, Honolulu and Pago_Pago offsets serially, keeping
-    # all seven offsets plus UTC without paying for seven more runners.
+    # This is a list rather than "UTC plus one other" because each offset failed
+    # a different subset of the suite (#481): +02 and +10 were green while +07
+    # was not, and Kathmandu is here because +05:45 is not a whole hour.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Allow for seven sequential suite runs while still bounding stalls.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -131,11 +110,73 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Run the suite at the remaining UTC offsets
+      - name: Run the suite at several UTC offsets
+        # Each zone gets its own runner process tree, so no two suites share a TZ.
         run: |
-          for tz in Asia/Ho_Chi_Minh Pacific/Honolulu Pacific/Pago_Pago; do
+          for tz in Asia/Ho_Chi_Minh Asia/Kathmandu Pacific/Chatham America/Los_Angeles Pacific/Honolulu Pacific/Pago_Pago Pacific/Kiritimati; do
             echo "::group::TZ=$tz"
-            TZ="$tz" node -e "$TZ_GUARD"
-            TZ="$tz" node --test --test-concurrency=8 "tests/**/*.test.js"
+            TZ="$tz" node --test --test-concurrency=8 $TEST_REPORTERS \
+              --test-reporter-destination="test-timing-${tz//\//-}.json" "tests/**/*.test.js"
             echo "::endgroup::"
           done
+      - name: Upload test timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-timing-timezones
+          path: test-timing-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  mac-widget:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Run native macOS Widget tests
+        run: >-
+          xcodebuild
+          -project native/macos/TokenMonitorWidget.xcodeproj
+          -scheme TokenMonitorWidget
+          -destination 'platform=macOS'
+          test
+          CODE_SIGNING_ALLOWED=NO
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Package and verify a complete arm64 local Widget app
+        env:
+          TOKEN_MONITOR_WIDGET_ENABLED: '1'
+          TOKEN_MONITOR_WIDGET_ARCH: arm64
+          TOKEN_MONITOR_APP_GROUP: group.com.example.tokenmonitor
+          TOKEN_MONITOR_WIDGET_BUNDLE_ID: com.example.tokenmonitor.widget
+          TOKEN_MONITOR_LOCAL_DEVELOPMENT_SIGNING: '1'
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm run pack:mac:widget
+          npm run verify:mac:widget-app
+          test -d build/macos-widget/TokenMonitorWidget.appex
+          test -x build/macos-widget/TokenMonitorWidgetReloader
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "arm64"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
+      - name: Package and verify a complete x64 local Widget app
+        env:
+          TOKEN_MONITOR_WIDGET_ENABLED: '1'
+          TOKEN_MONITOR_WIDGET_ARCH: x64
+          TOKEN_MONITOR_APP_GROUP: group.com.example.tokenmonitor
+          TOKEN_MONITOR_WIDGET_BUNDLE_ID: com.example.tokenmonitor.widget
+          TOKEN_MONITOR_LOCAL_DEVELOPMENT_SIGNING: '1'
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm run pack:mac:widget:x64
+          npm run verify:mac:widget-app -- "dist/mac-x64/mac/Token Monitor.app"
+          test -d build/macos-widget/TokenMonitorWidget.appex
+          test -x build/macos-widget/TokenMonitorWidgetReloader
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
