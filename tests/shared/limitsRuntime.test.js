@@ -831,6 +831,37 @@ test('a burning quota gets an early provider-scoped refresh before the base inte
   assert.deepEqual(clock.delays(), []);
 });
 
+test('adaptive Antigravity refresh reads the local CLI again before the base interval', async t => {
+  const clock = fakeClock(1_000);
+  let remainingFraction = 0.32;
+  let cliReads = 0;
+  const events = [];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], limitsRefreshMode: 'adaptive' }, runtimeDeps({
+    autoStart: true,
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    onEvent: event => events.push(event),
+    antigravityCliQuota: async () => {
+      cliReads += 1;
+      return { windows: [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction }] };
+    },
+    antigravityProbe: async () => assert.fail('healthy CLI must skip RPC')
+  }));
+  t.after(() => runtime.stop());
+  const reading = () => runtime.getSnapshot().providers[0];
+  await waitFor(() => reading()?.windows[0]?.remainingPercent === 32, 'initial CLI quota');
+  remainingFraction = 0.12;
+  clock.advance(300_000);
+  await waitFor(() => reading()?.windows[0]?.remainingPercent === 12, 'second CLI quota');
+  assert.deepEqual(clock.delays(), [60_000, 300_000]);
+
+  remainingFraction = 0.08;
+  clock.advance(60_000);
+  await waitFor(() => events.some(event => event.type === 'probe-finish' && event.reason === 'burn-rate'), 'adaptive probe');
+  assert.deepEqual([cliReads, reading()?.source, reading()?.status, reading()?.windows[0]?.remainingPercent], [3, 'cli', 'ok', 8]);
+});
+
 // A provider lane is latest-wins, so scheduling a scope whose probe is still
 // running aborts that probe. A provider slower than the 60s floor would publish
 // nothing at all and only emit cancelled requests, which is worse than the base
