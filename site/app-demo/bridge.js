@@ -26,6 +26,13 @@ if (params.get("embed") === "hero") {
   var heroEmbedStyle = document.createElement("style");
   heroEmbedStyle.textContent = ".dash-stage,.dash-topo-col-scroll,.dash-quotas-list,.dash-legend,.dash-ledger{overflow:hidden!important;}";
   document.head.appendChild(heroEmbedStyle);
+  function enableDashboardScroll() {
+    heroEmbedStyle.remove();
+    document.removeEventListener("pointerdown", enableDashboardScroll, true);
+    document.removeEventListener("keydown", enableDashboardScroll, true);
+  }
+  document.addEventListener("pointerdown", enableDashboardScroll, true);
+  document.addEventListener("keydown", enableDashboardScroll, true);
 }
 
 // The visitor's appearance stands in for macOS's. With the default "follow
@@ -391,6 +398,11 @@ var handlers = {
     scheduleRateBackfill();
     return current.stats;
   },
+  "openDashboard": function () {
+    var url = new URL("dashboard/dashboard.html", window.location.href);
+    url.searchParams.set("lang", settings.language);
+    window.open(url.href, "_blank", "noopener");
+  },
   "getDashboardHistory": function () { return current.history; },
   "getStreamStatus": function () { return { connected: true, mode: "client" }; },
   "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: systemScheme() === "dark" }; },
@@ -445,6 +457,7 @@ function api(path) {
   return new Proxy(function () {}, {
     get: function (_target, key) {
       if (key === "then" || typeof key === "symbol") return undefined;
+      if (path === "limits" && key === "openHistory" && params.get("embed") === "hero-widget") return undefined;
       if (/^on[A-Z]/.test(key)) return subscribe(key);
       return api(path ? path + "." + key : key);
     },

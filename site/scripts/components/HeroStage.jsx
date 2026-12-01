@@ -60,7 +60,7 @@ function DashboardView({ frameWidth }) {
 }
 
 function MainWindowView({ frameWidth }) {
-  var [frameRef, src] = useDemoFrame("app/src/electron/renderer/index.html");
+  var [frameRef, src] = useDemoFrame("app/src/electron/renderer/index.html", "hero-widget");
   var scale = Math.min(1, Math.max(0, frameWidth - 24) / WIDGET.width);
   return (
     <div
