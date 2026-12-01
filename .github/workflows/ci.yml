@@ -98,8 +98,11 @@ jobs:
     # This is a list rather than "UTC plus one other" because each offset failed
     # a different subset of the suite (#481): +02 and +10 were green while +07
     # was not, and Kathmandu is here because +05:45 is not a whole hour.
+    #
+    # Files listed in tests/timezone-exempt.json reach no local-time API at
+    # all (scripts/ci/tz-probe.js), so they run once in the os × node matrix
+    # only. Every other file, including any new one, runs at every offset.
     runs-on: ubuntu-latest
-    # Allow for seven sequential suite runs while still bounding stalls.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -110,13 +113,24 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Run the suite at several UTC offsets
+      - name: Confirm the time-zone guard rejects an unknown zone
+        run: |
+          if TZ=Invalid/Zone node scripts/ci/tz-guard.js; then
+            echo "::error::scripts/ci/tz-guard.js accepted an invalid zone"; exit 1
+          fi
+      - name: Re-prove that exempt files never use local time
+        run: node scripts/ci/timezone-manifest.js --check
+      - name: Run time-zone-sensitive files at several UTC offsets
         # Each zone gets its own runner process tree, so no two suites share a TZ.
         run: |
+          mapfile -t files < <(node scripts/ci/timezone-manifest.js --list-sensitive)
+          echo "${#files[@]} time-zone-sensitive test files"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no time-zone-sensitive files listed"; exit 1; }
           for tz in Asia/Ho_Chi_Minh Asia/Kathmandu Pacific/Chatham America/Los_Angeles Pacific/Honolulu Pacific/Pago_Pago Pacific/Kiritimati; do
             echo "::group::TZ=$tz"
+            TZ="$tz" node scripts/ci/tz-guard.js
             TZ="$tz" node --test --test-concurrency=8 $TEST_REPORTERS \
-              --test-reporter-destination="test-timing-${tz//\//-}.json" "tests/**/*.test.js"
+              --test-reporter-destination="test-timing-${tz//\//-}.json" "${files[@]}"
             echo "::endgroup::"
           done
       - name: Upload test timing
