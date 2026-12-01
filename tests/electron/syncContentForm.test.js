@@ -210,6 +210,7 @@ test('failed title cleanup applies the confirmed off status and keeps the remova
   assert.equal(f.get('sessionTitles').checked, false);
   assert.equal(f.get('sessionTitles').disabled, true);
   assert.equal(f.get('Cleanup').hidden, false);
+  assert.match(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
   assert.equal(f.get('Notice').hidden, true, 'cleanup keeps its dedicated warning without a duplicate notice');
   assert.match(f.get('Status').textContent, /previously shared titles/);
   await f.get('CleanupRetry').click();
@@ -224,6 +225,7 @@ test('cleanup at a previous Hub leaves the current switch usable without showing
   assert.equal(f.get('sessionTitles').disabled, false);
   assert.equal(f.get('Cleanup').hidden, true);
   assert.equal(f.get('Status').hidden, true);
+  assert.doesNotMatch(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
 
   await f.get('sessionTitles').change(true);
   assert.equal(f.get('Dialog').open, true);

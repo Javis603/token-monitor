@@ -87,6 +87,8 @@
       if (el('TitleUnavailable').hidden) closeHelp();
       const cleanupPending = status?.currentTitleCleanupPending;
       el('Cleanup').hidden = !cleanupPending;
+      inputs.sessionTitles.setAttribute('aria-describedby', 'syncContentStatus syncContentTitleUnavailable'
+        + (cleanupPending ? ' syncContentCleanup' : ''));
       el('CleanupRetry').disabled = busy || !available();
       const noticeMessage = message === 'cleanup_pending' && !cleanupPending ? '' : message;
       const syncError = status ? status.error && errorKey(status.error) : 'checking';

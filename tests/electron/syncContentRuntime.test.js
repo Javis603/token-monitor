@@ -54,7 +54,7 @@ function fixture(options = {}) {
     },
     request: async (ctx, path, method, body) => {
       requests.push({ ctx, path, method, body });
-      if (typeof pause === 'function') await pause(path);
+      if (typeof pause === 'function') await pause(path, ctx, body);
       else if (pause) await pause;
       if (unavailable || ctx.url === unavailableHub) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
       if (!supported) return { status: 404 };
@@ -310,6 +310,34 @@ test('an offline previous Hub has pending cleanup without blocking title sync wi
   assert.equal(f.requests.at(-1).ctx.url, previous);
   assert.equal(f.requests.at(-1).body.enabled, false);
   assert.equal(result.status.enabled.sessionTitles, true);
+});
+
+test('a held previous-Hub cleanup does not block discovery or title admission', async () => {
+  const f = fixture();
+  const enable = () => f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  assert.equal((await enable()).ok, true);
+  const previous = f.context().url;
+  f.switch({ url: 'https://different.example', secret: 'different' });
+  const held = Promise.withResolvers();
+  f.pause((path, ctx, body) => ctx.url === previous && body?.enabled === false ? held.promise : undefined);
+
+  try {
+    const admission = (async () => {
+      assert.equal((await f.runtime.refresh()).supported, true);
+      assert.equal((await enable()).ok, true);
+      assert.equal((await f.runtime.prepareUpload()).syncSessionTitles, true);
+      return true;
+    })();
+    assert.equal(await Promise.race([admission, new Promise(resolve => setImmediate(() => resolve(false)))]), true);
+    assert.equal(f.saved.pendingTitleCleanup.length, 1);
+    assert.equal(f.requests.filter(row => row.ctx.url === previous && row.body?.enabled === false).length, 1);
+  } finally {
+    held.resolve();
+  }
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+  assert.equal(f.runtime.status().enabled.sessionTitles, true);
 });
 
 test('first shared-settings enable requires a choice and preserves unknown prices and free rates', async () => {

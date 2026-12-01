@@ -87,6 +87,7 @@ function createSyncContentRuntime({
     return ephemeralIdentity;
   };
   const cleanupContextWritesPending = new Set();
+  const cleanupInFlight = new Map();
   let volatileState = null;
 
   const state = () => {
@@ -121,7 +122,14 @@ function createSyncContentRuntime({
   }
   function hasPendingTitleCleanup(captured, pending) {
     return pending.some(row => row.identity === captured.identity
-      || sameDestination(cleanupContexts.get(row.identity), captured));
+      || sameDestination(cleanupContexts.get(row.identity), captured)
+      || (cleanupInFlight.has(row.identity) && sharesTitlePolicy(cleanupContexts.get(row.identity), captured)));
+  }
+  function sharesTitlePolicy(left, right) {
+    // Credentials can rotate without changing the remote policy. Embedded Hub
+    // generations also reuse the same backing store across port changes.
+    return left && left.deviceId === right.deviceId
+      && (left.url === right.url || (left.mode === 'host' && right.mode === 'host'));
   }
   function status() {
     const current = capture();
@@ -326,9 +334,10 @@ function createSyncContentRuntime({
     if (isCurrent(captured)) titlePolicy = { enabled: false };
   }
   async function retryCleanup() {
+    const previousHubRetries = [];
     recoverStorage();
     const current = invalidate();
-    if (storageBlocked) return;
+    if (storageBlocked) return previousHubRetries;
     // Disk recovery is independent of Hub recovery. Make the off choice and
     // old connection durable even while the server is still unreachable.
     if (volatileState) {
@@ -341,9 +350,18 @@ function createSyncContentRuntime({
         try { saveCleanupContext(target); cleanupContextWritesPending.delete(row.identity); }
         catch (_) { error = 'cleanup_pending'; continue; }
       }
-      try { await revoke(target); } catch (_) { error = 'cleanup_pending'; }
+      let retry = cleanupInFlight.get(row.identity);
+      if (!retry) {
+        retry = revoke(target).catch(() => {
+          if (isCurrent(target)) error = 'cleanup_pending';
+        }).finally(() => cleanupInFlight.delete(row.identity));
+        cleanupInFlight.set(row.identity, retry);
+      }
+      if (sharesTitlePolicy(target, current)) await retry;
+      else previousHubRetries.push(retry);
     }
     if (!state().pendingTitleCleanup.length && !cleanupContexts.size && error === 'cleanup_pending') error = '';
+    return previousHubRetries;
   }
   async function ensureTitlePolicy(captured, enabled, force = false) {
     if (!force && titlePolicy?.enabled === enabled) return titlePolicy;
@@ -632,7 +650,12 @@ function createSyncContentRuntime({
   }
   return { status, refresh, preview, configure, prepareUpload, publishPatch, notifyStats,
     invalidate, beforeDestinationChange, receiverPermissionChanged,
-    retryCleanup: async () => { await enqueue(retryCleanup); emit(); return { ok: !status().pendingTitleCleanup, status: status() }; } };
+    retryCleanup: async () => {
+      const previousHubRetries = await enqueue(retryCleanup);
+      await Promise.all(previousHubRetries);
+      emit();
+      return { ok: !status().pendingTitleCleanup, status: status() };
+    } };
 }
 
 module.exports = { createSyncContentRuntime, normalizeSyncContentState, destinationBinding, sameDestination, destinationLabel };
