@@ -2969,6 +2969,15 @@ function startCollector(options) {
         // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
         // a full scan on the first interval tick (see loop()).
         if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
+        // The row copy is external input too: only bounded values survive, so
+        // an invalid one cannot shadow a valid entry from another window.
+        for (const period of [anchor.today, anchor.month, anchor.allTime]) {
+          for (const row of Object.values(period?.sessions || {})) {
+            if (row?.sessionEntry !== undefined && !normalizeSessionEntry(row.sessionEntry)) {
+              delete row.sessionEntry;
+            }
+          }
+        }
         sessionEntryIndex = rebuildSessionEntryIndex(anchor);
         entryAttributionFallback = sessionEntriesFromState(anchor, sessionEntryIndex);
       }
