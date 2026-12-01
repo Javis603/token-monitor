@@ -132,13 +132,23 @@ test('complements follow the ordered alternatives and join with +', () => {
   const opencode = renderConnection('opencode');
   assert.deepEqual(opencode.items.map(item => item.dataset.kind), ['apiKey', 'file', 'web']);
   assert.deepEqual(opencode.joints, ['›', '+']);
-  assert.deepEqual(renderConnection('antigravity').joints, ['+']);
+  assert.deepEqual(renderConnection('antigravity').joints, ['›', '+']);
+});
+
+test('Antigravity distinguishes CLI quota from RPC served by the CLI', () => {
+  assert.deepEqual(renderConnection('antigravity').names, ['CLI', 'Desktop app', 'OAuth']);
+  assert.deepEqual(renderConnection('antigravity', [{ source: 'cli', sourceDetail: 'cli', status: 'ok' }]).live, ['cli']);
+  assert.deepEqual(renderConnection('antigravity', [
+    { source: 'rpc', sourceDetail: 'cli', status: 'ok' },
+    { source: 'oauth', status: 'ok' }
+  ]).live, ['desktop', 'oauth']);
 });
 
 test('summaries describe ordered, detected, mixed and manual collection', () => {
   assert.equal(renderConnection('ollama').summary, 'Auto · try sources in order');
   assert.equal(renderConnection('kiro').summary, translate('en', 'settings.limits.sources.detectSummary'));
-  for (const id of ['antigravity', 'workbuddy', 'cursor']) assert.equal(renderConnection(id).summary, translate('en', 'settings.limits.sources.mixedSummary'), id);
+  assert.equal(renderConnection('antigravity').summary, translate('en', 'settings.limits.sources.auto'));
+  for (const id of ['workbuddy', 'cursor']) assert.equal(renderConnection(id).summary, translate('en', 'settings.limits.sources.mixedSummary'), id);
   assert.equal(renderConnection('deepseek', [{ source: 'web', status: 'ok' }]).summary, 'Paste an API key');
   assert.ok(JSON.stringify(limitAccountFormsForRenderer().find(entry => entry.id === 'deepseek')).includes('settings.deepseek.webTokenNote'));
 });

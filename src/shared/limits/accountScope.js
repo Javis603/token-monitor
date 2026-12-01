@@ -51,7 +51,7 @@
 
   function scheduledRefreshScope(row) {
     const provider = clean(row?.provider);
-    // CLI discovery follows agy's active sign-in, so refresh the local source.
+    // The Antigravity CLI row has a display key without a Google account identity.
     if (provider === 'antigravity' && row.source === 'cli') return { provider };
     return {
       provider,

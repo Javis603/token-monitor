@@ -96,13 +96,13 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. the installed Antigravity CLI’s status line payload, read through a temporary `statusLine` setting;
+1. the installed Antigravity CLI’s print-mode `/usage` report;
 2. local RPC from a running Antigravity app, CLI, or IDE process;
 3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
 ### Source order
 
-Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first on macOS and Linux when Python 3 is available. It opens a short-lived terminal session with a temporary status line, collects the first usable quota reading and exits without sending terminal input or changing the user's CLI settings. The payload can also identify the account and its plan. If status line collection is unavailable, including on Windows, Token Monitor tries local RPC. If the CLI fails temporarily and RPC supplies no fresh reading, the last CLI quota stays visible as unavailable. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
+Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. If the CLI fails temporarily and RPC supplies no fresh reading, the last CLI quota stays visible as unavailable. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
