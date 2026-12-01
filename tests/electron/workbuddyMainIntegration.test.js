@@ -52,7 +52,7 @@ test('main metadata excludes persisted credential fields and bad realms never op
   assert.equal(h.invalidations.length, 0);
 });
 
-test('main China sign-in uses the Node transport for every login request while international uses the limits transport', async () => {
+test('main China sign-in and refresh use Node while international uses the limits transport', async () => {
   for (const { realm, origin, platform, expectedTransport } of [
     { realm: 'cn', origin: 'https://www.codebuddy.cn', platform: 'workbuddy', expectedTransport: 'node' },
     { realm: 'ai', origin: 'https://www.workbuddy.ai', platform: 'workbuddy-ai', expectedTransport: 'limits' }
@@ -83,6 +83,12 @@ test('main China sign-in uses the Node transport for every login request while i
     assert.equal(result.ok, true);
     const saved = result.accounts.find((account) => account.realm === realm);
     assert.equal(h.context.ordinarySlotPersistence().read(saved.id).accessToken, 'fixture-access');
+    const refreshPath = '/v2/plugin/auth/token/refresh';
+    responses.set(refreshPath, { accessToken: 'rotated-access', refreshToken: 'rotated-refresh' });
+    const service = vm.runInContext('workbuddyAccountService()', h.context);
+    await service.resolveCredential(saved, { forceRefresh: true });
+    assert.deepEqual(requests.at(-1), [expectedTransport, origin, refreshPath]);
+    assert.equal(h.context.ordinarySlotPersistence().read(saved.id).accessToken, 'rotated-access');
   }
 });
 

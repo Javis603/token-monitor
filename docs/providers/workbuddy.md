@@ -47,7 +47,7 @@ Discovered and managed identities form one set. A managed account takes preceden
 
 ### Managed login and refresh
 
-Adding a CN account uses the Node transport for the state, token and account requests because the service rejects Chromium fetches on the sign-in routes. This transport follows the widget's app, environment and system proxy routing.
+CN sign-in and token refresh use the Node transport because the service rejects Chromium fetches on those routes. This transport follows the widget's app, environment and system proxy routing.
 
 The main process starts a realm-specific official login, opens the returned official authorization page, and polls the server-issued state. CN uses `https://www.codebuddy.cn/v2/plugin/auth/state?platform=workbuddy`; international uses `https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai`. The accepted authorization URL must match the initiating realm, platform and state. Token polling treats only code `11217` as pending; account polling treats `12151` as pending. Request deadlines, an overall timeout and cancellation bound the flow. This is the official state/polling protocol, not a loopback authorization-code callback. Settings advertise this login entry point as `Web` alongside automatic desktop discovery; do not label it standard OAuth without a verified protocol contract.
 
