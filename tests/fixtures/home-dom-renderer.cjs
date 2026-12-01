@@ -34,7 +34,7 @@ const formatNumber = n => Number(n).toLocaleString('en-US');
 const currencyApi = require(root + '/src/shared/currency');
 const stableColor = () => '#abcdef', deviceAccent = '#abc', deviceStaleColor = '#888';
 const VIEW_ICON_CLASSES = {};
-const renderBreakdownChange = () => {}, openHomeSettings = () => {}, openTrendSettings = () => {};
+const renderBreakdownChange = () => {}, openHomeSettings = () => {}, openTrendCollectionSettings = () => {};
 const loadHomeHistory = () => {};
 const visibleStatsSurface = () => 'main';
 const prefersReducedMotion = () => false;

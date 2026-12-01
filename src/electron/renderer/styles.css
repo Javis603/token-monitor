@@ -751,7 +751,21 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 }
 .settings-panel .checkbox-label.is-disabled .settings-item-title { color: var(--muted); }
 .settings-group { display: grid; min-width: 0; gap: 8px; }
-.session-archive-settings .session-archive-toggle { color: var(--text); }
+/* Collection cards use spacing to group controls within each card. */
+.settings-panel :is(.usage-collection-settings, .settings-wsl-block) .checkbox-label label.settings-item-title { color: var(--text); }
+.settings-panel .usage-collection-settings .settings-item + .settings-item { border-top: 0; }
+.settings-panel .usage-collection-settings .settings-item {
+  min-height: 34px;
+  padding-block: 3px;
+}
+.usage-collection-settings > .collection-settings-block { margin-top: 0; }
+.settings-panel .usage-collection-settings > .full-usage-scan-setting { margin-top: 8px; }
+.settings-panel .usage-collection-settings :is(select, .select-control-trigger, #fullUsageScanButton) {
+  min-height: 27px;
+  padding-block: 0;
+  font-size: inherit;
+  line-height: 1.25;
+}
 .session-archive-footer {
   display: flex;
   align-items: center;
@@ -760,6 +774,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   min-width: 0;
 }
 .session-archive-footer .settings-note { min-width: 0; }
+.session-archive-settings > .session-archive-footer { margin-top: 0; }
 .session-archive-clear {
   flex: 0 0 auto;
   width: auto;
@@ -780,8 +795,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 }
 .session-archive-clear:focus-visible { outline: 1px solid rgba(244, 119, 136, 0.46); outline-offset: 1px; }
 .session-archive-clear:disabled { opacity: 0.38; cursor: default; }
-.settings-wsl-block { display: grid; gap: 6px; min-width: 0; }
-.wsl-panel { display: grid; gap: 4px; margin-top: 4px; }
+.wsl-panel { display: grid; gap: 4px; }
 .export-auto-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .export-auto-head .export-auto-toggle { flex: 1 1 auto; min-width: 0; }
 .export-status-pill { flex: 0 0 auto; }

@@ -685,8 +685,8 @@
               </div>
               <div id="clientDisplayList" class="tool-preference-list"></div>
             </div>
-            <div class="settings-subgroup session-archive-settings settings-page-card">
-              <div class="settings-group-header"><span data-i18n="settings.collection.captureAndRetention">Collection and retention</span></div>
+            <div class="settings-subgroup usage-collection-settings settings-page-card">
+              <div class="settings-group-header"><span data-i18n="settings.collection.usageCollection">Usage collection</span></div>
               <div class="settings-item">
                 <span class="settings-item-text" data-reset-setting="collectionMode">
                   <label for="collectionCadenceInput" class="settings-item-title" data-i18n="settings.collection.cadence">Collection frequency</label>
@@ -699,7 +699,27 @@
                   <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
                 </select>
               </div>
-              <div class="settings-item">
+              <div class="collection-settings-block">
+                <div class="checkbox-label settings-item">
+                  <span class="settings-item-text">
+                    <label for="trendCollectionInput" class="settings-item-title" data-i18n="settings.collection.collectTrends">Collect trend data</label>
+                  </span>
+                  <input id="trendCollectionInput" type="checkbox" />
+                </div>
+                <div id="trendIntervalRow" class="settings-item hidden">
+                  <span class="settings-item-text" data-reset-setting="historyIntervalMs">
+                    <label for="trendIntervalSelect" class="settings-item-title" data-i18n="settings.collection.trendInterval">Trend scan interval</label>
+                  </span>
+                  <select id="trendIntervalSelect">
+                    <option value="300000">5m</option>
+                    <option value="600000">10m</option>
+                    <option value="900000">15m</option>
+                    <option value="1800000">30m</option>
+                    <option value="3600000">60m</option>
+                  </select>
+                </div>
+              </div>
+              <div class="settings-item full-usage-scan-setting">
                 <span class="settings-item-text">
                   <span class="settings-item-title" data-i18n="settings.fullScan.title">Full scan</span>
                 </span>
@@ -709,16 +729,20 @@
                 <span id="fullUsageScanDesc" class="settings-note settings-item-desc" data-i18n="settings.fullScan.desc">Rescan all usage on this device after importing or correcting older records.</span>
                 <span id="fullUsageScanStatus" class="settings-note settings-item-desc" role="status"></span>
               </div>
-              <div id="wslScanRow" class="settings-wsl-block hidden">
-                <div class="checkbox-label wsl-scan-toggle settings-item">
-                  <span class="settings-item-text">
-                    <label for="wslScanInput" class="settings-item-title" data-i18n="settings.collection.wslScan">Scan tools inside WSL</label>
-                  </span>
-                  <input id="wslScanInput" type="checkbox" aria-describedby="wslScanNote" />
-                  <span id="wslScanNote" class="settings-note settings-item-desc" data-i18n="settings.collection.wslScanDesc">Scans only running WSL distributions and may increase WSL memory use.</span>
-                </div>
-                <div id="wslPanel" class="wsl-panel"></div>
+            </div>
+            <div id="wslScanRow" class="settings-subgroup settings-wsl-block settings-page-card hidden">
+              <div class="settings-group-header"><span>WSL</span></div>
+              <div class="checkbox-label wsl-scan-toggle settings-item">
+                <span class="settings-item-text">
+                  <label for="wslScanInput" class="settings-item-title" data-i18n="settings.collection.wslScan">Scan tools inside WSL</label>
+                </span>
+                <input id="wslScanInput" type="checkbox" aria-describedby="wslScanNote" />
+                <span id="wslScanNote" class="settings-note settings-item-desc" data-i18n="settings.collection.wslScanDesc">Scans only running WSL distributions and may increase WSL memory use.</span>
               </div>
+              <div id="wslPanel" class="wsl-panel"></div>
+            </div>
+            <div class="settings-subgroup session-archive-settings settings-page-card">
+              <div class="settings-group-header"><span data-i18n="settings.collection.dataRetention">Data retention</span></div>
               <label class="checkbox-label session-archive-toggle settings-item">
                 <span class="settings-item-text">
                   <span class="settings-item-title" data-i18n="settings.collection.sessionArchiveToggle">Preserve deleted session usage</span>
