@@ -27,7 +27,10 @@ function limitResetBoundaryEntries(limits) {
       entries.push({
         resetAt,
         key: `${providerKey}:${String(window?.kind || '').trim()}:${new Date(resetAt).toISOString()}`,
-        scope
+        // The CLI reports a local snapshot without a Google account identity.
+        scope: scope.provider === 'antigravity' && provider.source === 'cli'
+          ? { provider: scope.provider }
+          : scope
       });
     }
   }

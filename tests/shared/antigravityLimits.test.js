@@ -5,6 +5,7 @@ const test = require('node:test');
 
 const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBoundary');
 const { _quotaSummaryWindows } = require('../../src/shared/providers/antigravity/probe');
 const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgon.json');
 
@@ -1077,8 +1078,32 @@ test('Antigravity hides RPC cache while CLI is live and preserves it for fallbac
   await refresh();
   cli = true;
   assert.deepEqual((await refresh()).map(row => row.source), ['cli']);
+  const [diagnostics] = runtime.getDiagnostics().providers;
+  assert.equal(diagnostics.lastFailureCode, null);
+  assert.equal(diagnostics.lastFailureDetail, null);
   cli = false;
   assert.deepEqual((await refresh()).map(row => row.accountEmail).sort(), [
     'first@example.com', 'second@example.com'
   ]);
+});
+
+test('Antigravity CLI quota refreshes through the scope generated at reset', async t => {
+  let reads = 0;
+  let now = Date.now();
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
+    autoStart: false, autoRetry: false, now: () => now,
+    antigravityCliQuota: async () => ({
+      windows: [{
+        kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75,
+        resetTime: new Date(now + 60_000 + reads++ * 60_000).toISOString()
+      }]
+    }),
+    antigravityProbe: async () => assert.fail('healthy CLI must skip RPC')
+  });
+  t.after(() => runtime.stop());
+  await runtime.refresh({}, 'manual');
+  const [scope] = nextLimitsResetBoundary(runtime.getSnapshot(), now).scopes;
+  now += 60_000;
+  await runtime.refresh(scope, 'reset-boundary');
+  assert.equal(reads, 2);
 });

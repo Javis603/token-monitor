@@ -858,8 +858,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     }
 
     if (!dispatch.accountScoped && !genericTerminal) {
+      const usedAntigravityCli = lane.provider === 'antigravity'
+        && committedRows.some(row => row.source === 'cli' && row.status === 'ok');
       for (const identityKey of expected) {
         if (represented.has(identityKey) || !accountRevisionStillCurrent(lane, identityKey, dispatch)) continue;
+        const state = lane.identities.get(identityKey);
+        if (usedAntigravityCli && (state?.lastGood || state?.lastAttempt?.row)?.source === 'rpc') continue;
         applyAttempt(lane, identityKey, { provider: lane.provider }, 'unavailable', attemptAt);
         addFailureDetail(dispatch, { kind: 'not-returned' });
       }
@@ -1178,7 +1182,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     const providers = [...configuredProviders].map((provider) => {
       const lane = lanes.get(provider);
       const identities = lane ? [...lane.identities.values()] : [];
+      const hasCliQuota = provider === 'antigravity'
+        && identities.some(({ lastGood, lastAttempt }) => lastGood?.source === 'cli' && lastAttempt?.status === 'ok');
       const attempts = identities
+        .filter(({ lastGood, lastAttempt }) => !hasCliQuota || (lastGood || lastAttempt?.row)?.source !== 'rpc')
         .map((identity) => identity.lastAttempt)
         .filter(Boolean);
       const successful = identities
