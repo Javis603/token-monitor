@@ -196,13 +196,18 @@ function createSyncContentRuntime({
       let next = { ...saved, pendingTitleCleanup: pending };
       const currentCleanup = pending.some(row => row.identity === current.identity
         || sameDestination(cleanupContexts.get(row.identity), current));
-      if (resetConsent || saved.identity !== current.identity || currentCleanup) {
+      const changedDestination = saved.identity !== current.identity;
+      if (resetConsent || changedDestination) {
         // Legacy consent is never reused. If it may have admitted this device,
         // revoke the current context as well as retaining old cleanup journals.
-        if (saved.enabled.sessionTitles && (resetConsent || saved.identity !== current.identity) && current.identity) {
+        if (saved.enabled.sessionTitles && current.identity) {
           next = addCleanup(current, next);
         }
+      }
+      if (changedDestination) {
         next = { ...next, identity: current.identity, enabled: emptySelection() };
+      } else if (resetConsent || currentCleanup) {
+        next.enabled = { ...saved.enabled, sessionTitles: false };
       }
       if (volatileState || JSON.stringify(next) !== JSON.stringify(saved)) persist(next, true);
       recoveryFailed = false;
@@ -241,7 +246,9 @@ function createSyncContentRuntime({
   }
 
   async function api(captured, path, method = 'GET', body) {
-    const response = await request(captured, path, method, body);
+    let response;
+    try { response = await request(captured, path, method, body); }
+    catch (_) { throw syncError('unreachable'); }
     if (!response || typeof response.status !== 'number') throw syncError('unreachable');
     if (response.status === 409) throw Object.assign(syncError('conflict'), { document: response.body });
     if (response.status === 404 || response.status === 405) throw syncError('unsupported');
@@ -351,6 +358,9 @@ function createSyncContentRuntime({
         }
       }
       error = state().pendingTitleCleanup.length ? 'cleanup_pending' : '';
+      // Successful discovery ends this outage. A later outage can retry on
+      // reconnect even if the Hub still reports the same document revisions.
+      if (lastCatchUp.reconnect) lastCatchUp = { identity: '', key: '', at: -Infinity };
     } catch (failure) { if (isCurrent(captured)) error = failure.code || 'unreachable'; }
     emit();
     return status();
@@ -557,15 +567,18 @@ function createSyncContentRuntime({
       }
     });
   }
-  function notifyStats(stats) {
+  function notifyStats(stats, { cached = false } = {}) {
+    if (cached) return;
     const saved = state();
     const revisions = stats?.syncSettingsRevisions;
     const changed = KINDS.some((kind) => saved.enabled[kind] && Number.isSafeInteger(revisions?.[kind])
       && revisions[kind] !== documents[kind]?.revision);
-    const key = JSON.stringify(revisions);
-    if ((changed || saved.pendingTitleCleanup.length)
+    const reconnect = (error === 'unreachable' || error === 'unauthorized')
+      && Object.values(saved.enabled).some(Boolean);
+    const key = JSON.stringify([revisions, reconnect]);
+    if ((changed || reconnect || saved.pendingTitleCleanup.length)
       && (lastCatchUp.identity !== identity || lastCatchUp.key !== key || now() - lastCatchUp.at >= 60_000)) {
-      lastCatchUp = { identity, key, at: now() };
+      lastCatchUp = { identity, key, at: now(), reconnect };
       void refresh();
     }
   }

@@ -40,7 +40,8 @@
     let message = '';
     const text = (key, params) => t(`settings.sync.content.${key}`, params);
     const errorKey = error => ['unsupported', 'unreachable', 'conflict', 'cleanup_pending', 'hub_changed', 'unauthorized'].includes(error) ? error : 'unreachable';
-    const available = () => Boolean(status?.supported && status.identity && !['unreachable', 'unsupported', 'unauthorized', 'hub_changed'].includes(status.error));
+    const connectionErrors = ['unreachable', 'unsupported', 'unauthorized', 'hub_changed'];
+    const available = () => Boolean(status?.supported && status.identity && !connectionErrors.includes(status.error));
 
     function restoreDecisionFocus() {
       const saved = pendingFocus;
@@ -65,6 +66,7 @@
     function render() {
       const mode = settings?.hubMode || 'local';
       const shared = mode === 'host' || mode === 'client';
+      el('Automatic').hidden = !shared;
       el('Options').hidden = !shared;
       el('LocalNote').hidden = shared;
       el('HostRow').hidden = mode !== 'host';
@@ -75,8 +77,7 @@
         inputs[kind].disabled = busy || !status?.identity || (!inputs[kind].checked && (!available()
           || (kind === 'sessionTitles' && (!status.serverTitlesEnabled || status.pendingTitleCleanup))));
       }
-      // The collapsed row says how many optional kinds this device shares, once
-      // the Hub has reported them; local mode has nothing to count.
+      // The count reflects saved selections, including while the Hub is offline.
       const enabledCount = shared && status ? KINDS.filter(kind => status.enabled?.[kind] === true).length : null;
       el('Summary').hidden = enabledCount === null;
       el('Summary').textContent = enabledCount === null ? '' : text('enabledCount', { count: enabledCount, total: KINDS.length });
@@ -87,7 +88,9 @@
       el('Cleanup').hidden = !status?.pendingTitleCleanup;
       el('CleanupRetry').disabled = busy || !available();
       const issue = message || (shared && (!status || status.error) ? (status ? errorKey(status.error) : 'checking') : '');
-      el('Status').textContent = issue ? text(issue) : '';
+      el('EmptyNote').hidden = enabledCount !== 0 || !available() || Boolean(issue);
+      const paused = enabledCount > 0 && connectionErrors.includes(issue);
+      el('Status').textContent = paused ? text('paused', { reason: text(issue) }) : issue ? text(issue) : '';
       el('Status').hidden = !issue;
       el('Notice').hidden = !issue || issue === 'cleanup_pending';
       el('DialogStatus').textContent = message ? text(message) : '';

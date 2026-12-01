@@ -110,13 +110,17 @@ test('the form initializes before the asynchronous settings query has returned',
 test('the collapsed row counts the optional kinds this device shares', async () => {
   const f = fixture();
   assert.equal(f.get('Summary').hidden, true);
+  assert.equal(f.get('Automatic').hidden, false);
   await f.form.refresh();
   assert.equal(f.get('Summary').hidden, false);
   assert.equal(f.get('Summary').textContent, '0/3 on');
+  assert.equal(f.get('EmptyNote').hidden, false);
   f.push(status({ enabled: { sessionTitles: true, modelAliases: false, customPricing: true } }));
   assert.equal(f.get('Summary').textContent, '2/3 on');
+  assert.equal(f.get('EmptyNote').hidden, true);
   f.settings({ hubMode: 'local' });
   assert.equal(f.get('Summary').hidden, true);
+  assert.equal(f.get('Automatic').hidden, true);
 });
 
 test('all optional checkboxes default off and stay disabled until a supported status arrives', async () => {
@@ -330,8 +334,22 @@ test('unreachable and authentication errors disable unavailable controls and off
   assert.equal(f.get('customPricing').disabled, true);
 });
 
+test('a connection failure shows paused sync without undoing any selections', async () => {
+  const enabled = { sessionTitles: true, modelAliases: true, customPricing: true };
+  const f = fixture({ initial: status({ enabled }) });
+  await f.form.refresh();
+  for (const error of ['unreachable', 'unauthorized']) {
+    f.push(status({ enabled, error }));
+    assert.equal(f.get('Summary').textContent, '3/3 on');
+    assert.match(f.get('Status').textContent, /^Additional sync paused\./);
+    for (const kind of Object.keys(enabled)) assert.equal(f.get(kind).checked, true);
+  }
+  f.push(status({ enabled }));
+  assert.equal(f.get('Notice').hidden, true);
+});
+
 test('all bundled locales contain sync content messages and matching parameters', () => {
-  const keys = Object.keys(i18n.MESSAGES.en).filter(key => key.startsWith('settings.sync.content.'));
+  const keys = Object.keys(i18n.MESSAGES.en).filter(key => /^settings\.sync\.(content|automatic)\./.test(key));
   for (const locale of Object.keys(i18n.MESSAGES)) for (const key of keys) {
     assert.ok(Object.hasOwn(i18n.MESSAGES[locale], key), `${locale}: ${key}`);
     assert.ok(i18n.MESSAGES[locale][key].trim());
