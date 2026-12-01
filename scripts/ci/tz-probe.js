@@ -73,6 +73,28 @@ function parsedStringIsTzSensitive(text, originalParse) {
 function installDateAndIntl(recordReason) {
   const OriginalDate = globalThis.Date;
   const originalProto = OriginalDate.prototype;
+  const originalGetTime = originalProto.getTime;
+  const isOriginalDate = (value) => {
+    try {
+      originalGetTime.call(value);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+  const timeZoneIsLocal = (options) => {
+    if (!options) return true;
+    let current = options;
+    while (current && (typeof current === 'object' || typeof current === 'function')) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, 'timeZone');
+      if (descriptor) {
+        if (!Object.prototype.hasOwnProperty.call(descriptor, 'value')) return true;
+        return descriptor.value === undefined;
+      }
+      current = Object.getPrototypeOf(current);
+    }
+    return true;
+  };
   const localMethods = [
     'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
     'getSeconds', 'getYear', 'getTimezoneOffset', 'setFullYear', 'setMonth',
@@ -93,7 +115,7 @@ function installDateAndIntl(recordReason) {
     const original = originalProto[name];
     if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
     const wrapped = function (locales, options, ...rest) {
-      if (!options || options.timeZone === undefined) recordReason(`date-local:${name}`);
+      if (timeZoneIsLocal(options)) recordReason(`date-local:${name}`);
       return original.call(this, locales, options, ...rest);
     };
     Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
@@ -104,7 +126,7 @@ function installDateAndIntl(recordReason) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
       else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0], OriginalDate.parse)) recordReason('date-constructor:local-string');
-      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !(args[0] instanceof OriginalDate)) {
+      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !isOriginalDate(args[0])) {
         recordReason('date-constructor:coercible-object');
       }
       return Reflect.construct(OriginalDate, args, new.target);
@@ -128,7 +150,7 @@ function installDateAndIntl(recordReason) {
     const originalDtfProto = OriginalDateTimeFormat.prototype;
     function DateTimeFormatProbe(...args) {
       const options = args[1];
-      if (!options || options.timeZone === undefined) recordReason('intl:local-timezone');
+      if (timeZoneIsLocal(options)) recordReason('intl:local-timezone');
       if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
       return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
     }
@@ -365,6 +387,28 @@ function installEnvironmentProxy() {
 function installVmProbes(globalObject, recordReason) {
   const OriginalDate = globalObject.Date;
   const originalProto = OriginalDate.prototype;
+  const originalGetTime = originalProto.getTime;
+  const isOriginalDate = (value) => {
+    try {
+      originalGetTime.call(value);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+  const timeZoneIsLocal = (options) => {
+    if (!options) return true;
+    let current = options;
+    while (current && (typeof current === 'object' || typeof current === 'function')) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, 'timeZone');
+      if (descriptor) {
+        if (!Object.prototype.hasOwnProperty.call(descriptor, 'value')) return true;
+        return descriptor.value === undefined;
+      }
+      current = Object.getPrototypeOf(current);
+    }
+    return true;
+  };
   const localMethods = [
     'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
     'getSeconds', 'getYear', 'getTimezoneOffset', 'setFullYear', 'setMonth',
@@ -390,7 +434,7 @@ function installVmProbes(globalObject, recordReason) {
   for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
     const original = originalProto[name];
     originalProto[name] = function (locales, options, ...rest) {
-      if (!options || options.timeZone === undefined) recordReason(`date-local:${name}`);
+      if (timeZoneIsLocal(options)) recordReason(`date-local:${name}`);
       return original.call(this, locales, options, ...rest);
     };
   }
@@ -398,7 +442,7 @@ function installVmProbes(globalObject, recordReason) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
       else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
-      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !(args[0] instanceof OriginalDate)) {
+      else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !isOriginalDate(args[0])) {
         recordReason('date-constructor:coercible-object');
       }
       return Reflect.construct(OriginalDate, args, new.target);
@@ -420,7 +464,7 @@ function installVmProbes(globalObject, recordReason) {
   if (OriginalDateTimeFormat) {
     function DateTimeFormatProbe(...args) {
       const options = args[1];
-      if (!options || options.timeZone === undefined) recordReason('intl:local-timezone');
+      if (timeZoneIsLocal(options)) recordReason('intl:local-timezone');
       if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
       return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
     }
@@ -438,18 +482,22 @@ try {
   const originalRunInContext = vm.runInContext;
   const originalRunInNewContext = vm.runInNewContext;
   const instrumentedContexts = new WeakSet();
-  const bridgeName = '__tokenMonitorTzProbeRecord';
+  const bridgeName = `__tokenMonitorTzProbeRecord_${process.pid}_${Math.random().toString(36).slice(2)}`;
 
   function instrumentContext(context) {
     if (!context || (typeof context !== 'object' && typeof context !== 'function') || instrumentedContexts.has(context)) return;
     instrumentedContexts.add(context);
+    const previous = Object.getOwnPropertyDescriptor(context, bridgeName);
     try {
       Object.defineProperty(context, bridgeName, { value: record, configurable: true });
       originalRunInContext(`(${installVmProbes.toString()})(globalThis, ${bridgeName})`, context);
     } catch (_) {
       record('vm');
     } finally {
-      try { delete context[bridgeName]; } catch (_) {}
+      try {
+        if (previous) Object.defineProperty(context, bridgeName, previous);
+        else delete context[bridgeName];
+      } catch (_) {}
     }
   }
 
@@ -506,13 +554,69 @@ try {
 }
 
 try {
+  require('node:module').syncBuiltinESMExports();
+} catch (_) {
+  record('probe-error:sync-esm');
+}
+
+try {
   const sqlite = require('node:sqlite');
   const proto = sqlite.DatabaseSync?.prototype;
+  const stripSqlComments = (sql) => {
+    const text = String(sql || '');
+    let output = '';
+    let closingQuote = null;
+    let index = 0;
+    while (index < text.length) {
+      const char = text[index];
+      if (closingQuote) {
+        output += char;
+        if (char === closingQuote) {
+          if (text[index + 1] === closingQuote) {
+            output += text[index + 1];
+            index += 2;
+            continue;
+          }
+          closingQuote = null;
+        }
+        index++;
+        continue;
+      }
+      if (char === "'" || char === '"' || char === '`') {
+        closingQuote = char;
+        output += char;
+        index++;
+        continue;
+      }
+      if (char === '[') {
+        closingQuote = ']';
+        output += char;
+        index++;
+        continue;
+      }
+      if (char === '-' && text[index + 1] === '-') {
+        output += ' ';
+        index += 2;
+        while (index < text.length && text[index] !== '\n') index++;
+        continue;
+      }
+      if (char === '/' && text[index + 1] === '*') {
+        output += ' ';
+        index += 2;
+        while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index++;
+        if (index < text.length) index += 2;
+        continue;
+      }
+      output += char;
+      index++;
+    }
+    return output;
+  };
   const sensitiveSql = (sql) => {
-    // Match both the raw text and a comment-free spelling (comments become
-    // whitespace), so a "--" inside a string literal cannot hide a call.
+    // Match both the raw text and a spelling with comments stripped only
+    // outside quoted tokens, so a "--" inside a string literal cannot hide a call.
     const raw = String(sql || '');
-    const uncommented = raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+    const uncommented = stripSqlComments(raw);
     return [raw, uncommented].some((form) => {
       const text = form.replace(/["`[\]]/g, '');
       return /\blocaltime\b/i.test(text) || /\b(?:date|time|datetime|strftime|julianday|unixepoch)\s*\(/i.test(text);

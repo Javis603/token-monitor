@@ -14,7 +14,7 @@ const manifest = require('../../scripts/ci/timezone-manifest.js');
 function runFixture(t, source, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tz-probe-fixture-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const script = path.join(root, 'fixture.js');
+  const script = path.join(root, options.scriptName || 'fixture.js');
   const probeDir = path.join(root, 'records');
   fs.writeFileSync(script, source);
   const env = {
@@ -37,6 +37,10 @@ function runFixture(t, source, options = {}) {
       }
     }
   }
+  assert.ok(
+    entries.some((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'),
+    'probe did not produce a record for the expected owner'
+  );
   const reasons = new Set(entries.flatMap((entry) => entry.reasons));
   return { result, entries, reasons };
 }
@@ -170,6 +174,21 @@ test('Date constructor flags functions with coercion hooks', (t) => {
   assert.ok(run.reasons.has('date-constructor:coercible-object'));
 });
 
+test('Date brand checks do not mistake objects inheriting Date.prototype for dates', (t) => {
+  const run = runFixture(t, `
+    const fake = Object.create(Date.prototype);
+    Object.defineProperty(fake, Symbol.toPrimitive, { value: () => '2026-10-23T00:00:00' });
+    new Date(fake);
+    require('node:vm').runInNewContext(\`
+      const fake = Object.create(Date.prototype);
+      Object.defineProperty(fake, Symbol.toPrimitive, { value: () => '2026-10-23T00:00:00' });
+      new Date(fake);
+    \`, {});
+  `, { env: { TZ: 'Asia/Kathmandu' } });
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('date-constructor:coercible-object'));
+});
+
 test('Date replacement preserves identity, subclassing, and prototype relationships', (t) => {
   const run = runFixture(t, `
     const assert = require('node:assert/strict');
@@ -232,6 +251,39 @@ test('toLocale methods respect explicit timeZone options', (t) => {
   assert.equal(negative.reasons.size, 0);
 });
 
+test('accessor-backed timeZone options count as local in main and vm realms', (t) => {
+  const run = runFixture(t, `
+    const options = {};
+    Object.defineProperty(options, 'timeZone', { get: () => 'UTC' });
+    new Intl.DateTimeFormat('en-US', options);
+    new Date(0).toLocaleString('en-US', options);
+    require('node:vm').runInNewContext(\`
+      const options = {};
+      Object.defineProperty(options, 'timeZone', { get: () => 'UTC' });
+      new Intl.DateTimeFormat('en-US', options);
+      new Date(0).toLocaleString('en-US', options);
+    \`, {});
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('intl:local-timezone'));
+  assert.ok(run.reasons.has('date-local:toLocaleString'));
+});
+
+test('data timeZone properties on the prototype chain remain explicit', (t) => {
+  const run = runFixture(t, `
+    const options = Object.create({ timeZone: 'UTC' });
+    new Intl.DateTimeFormat('en-US', options);
+    new Date(0).toLocaleString('en-US', options);
+    require('node:vm').runInNewContext(\`
+      const options = Object.create({ timeZone: 'UTC' });
+      new Intl.DateTimeFormat('en-US', options);
+      new Date(0).toLocaleString('en-US', options);
+    \`, {});
+  `);
+  assertCleanRun(run);
+  assert.equal(run.reasons.size, 0, [...run.reasons].join(', '));
+});
+
 test('node children inherit owner and NODE_OPTIONS while non-node children are flagged', (t) => {
   const nodeRun = runFixture(t, `
     const { spawnSync } = require('node:child_process');
@@ -239,10 +291,17 @@ test('node children inherit owner and NODE_OPTIONS while non-node children are f
     require('node:fs').writeFileSync(child, '');
     const result = spawnSync(process.execPath, [child], { stdio: 'ignore' });
     if (result.status !== 0) process.exit(1);
+    console.log(process.pid);
   `);
   assertCleanRun(nodeRun);
+  const parentPid = Number(nodeRun.result.stdout.trim().split(/\s+/).pop());
+  assert.ok(Number.isInteger(parentPid), nodeRun.result.stdout);
   assert.ok(nodeRun.entries.length >= 2);
   assert.ok(nodeRun.entries.every((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'));
+  assert.ok(
+    nodeRun.entries.some((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js' && entry.pid !== parentPid),
+    'expected a probe record from the child PID'
+  );
   assert.ok(!nodeRun.reasons.has('child-uninstrumented:node'));
 
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
@@ -270,6 +329,34 @@ test('node children with custom env are flagged only when NODE_OPTIONS is droppe
   `);
   assertCleanRun(negative);
   assert.ok(!negative.reasons.has('child-uninstrumented:node'));
+});
+
+test('NODE_OPTIONS merely mentioning the probe outside --require does not count as coverage', (t) => {
+  const run = runFixture(t, `
+    const env = {
+      ...process.env,
+      NODE_OPTIONS: '--title=' + ${JSON.stringify(probePath)}
+    };
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('child-uninstrumented:node'));
+});
+
+test('NODE_OPTIONS require spellings count as probe coverage', (t) => {
+  const quoted = JSON.stringify(probePath);
+  for (const nodeOptions of [
+    `--require ${quoted}`,
+    `-r ${quoted}`,
+    `--require=${quoted}`
+  ]) {
+    const run = runFixture(t, `
+      const env = { ...process.env, NODE_OPTIONS: ${JSON.stringify(nodeOptions)} };
+      require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+    `);
+    assertCleanRun(run);
+    assert.ok(!run.reasons.has('child-uninstrumented:node'), nodeOptions);
+  }
 });
 
 test('node children without explicit env use the effective current env', (t) => {
@@ -318,6 +405,18 @@ test('worker threads run the preload and attribute reasons to the same owner', (
   assert.ok(!run.reasons.has('worker'));
 });
 
+test('vm probe bridge does not clobber caller sandbox properties', (t) => {
+  const run = runFixture(t, `
+    const assert = require('node:assert/strict');
+    const vm = require('node:vm');
+    const sandbox = { __tokenMonitorTzProbeRecord: 42 };
+    assert.equal(vm.runInNewContext('__tokenMonitorTzProbeRecord', sandbox), 42);
+    assert.equal(sandbox.__tokenMonitorTzProbeRecord, 42);
+  `);
+  assertCleanRun(run);
+  assert.ok(!run.reasons.has('vm'));
+});
+
 test('vm runInNewContext entry points preserve context code-generation options', (t) => {
   const run = runFixture(t, `
     const assert = require('node:assert/strict');
@@ -357,63 +456,37 @@ test('vm runInNewContext and createContext receive probe instrumentation', (t) =
   assert.equal(negative.reasons.size, 0);
 });
 
-test('node:sqlite date and time functions are detected regardless of arguments', (t) => {
-  const positive = runFixture(t, `
+test('node:sqlite date and time spellings are detected in independent fixtures', (t) => {
+  const sqlRun = (method, sql) => runFixture(t, `
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
-    db.exec("SELECT date('2024-01-01'), time('12:00:00'), datetime('2024-01-01T00:00:00Z')");
-    db.exec("SELECT strftime('%Y', '2024-01-01'), julianday('2024-01-01')");
-    db.prepare('SELECT unixepoch(?)').get('2024-01-01T00:00:00Z');
-    db.prepare('SELECT "datetime"(?, ?)');
-    db.prepare('SELECT datetime/**/(?, ?)');
-    db.prepare('SELECT [julianday] (?)');
+    db.${method}(${JSON.stringify(sql)});
     db.close();
   `);
-  assertCleanRun(positive);
-  assert.ok(positive.reasons.has('sqlite:exec'));
-  assert.ok(positive.reasons.has('sqlite:prepare'));
-
-  const localtime = runFixture(t, `
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec("SELECT 'localtime'");
-    db.close();
-  `);
-  assertCleanRun(localtime);
-  assert.ok(localtime.reasons.has('sqlite:exec'));
-
-  const negative = runFixture(t, `
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec('SELECT 1 + 1');
-    db.exec('CREATE TABLE t(time TEXT)');
-    db.prepare('SELECT time FROM t');
-    db.prepare('SELECT ?').get('2024-01-01T00:00:00Z');
-    db.close();
-  `);
-  assertCleanRun(negative);
-  assert.equal(negative.reasons.size, 0);
+  const cases = [
+    ['exec', "SELECT date('2024-01-01')", 'sqlite:exec'],
+    ['exec', "SELECT time('12:00:00')", 'sqlite:exec'],
+    ['exec', "SELECT datetime('2024-01-01T00:00:00Z')", 'sqlite:exec'],
+    ['exec', "SELECT strftime('%Y', '2024-01-01')", 'sqlite:exec'],
+    ['exec', "SELECT julianday('2024-01-01')", 'sqlite:exec'],
+    ['prepare', 'SELECT unixepoch(?)', 'sqlite:prepare'],
+    ['prepare', 'SELECT "datetime"(?, ?)', 'sqlite:prepare'],
+    ['prepare', 'SELECT datetime/**/(?, ?)', 'sqlite:prepare'],
+    ['prepare', 'SELECT [julianday] (?)', 'sqlite:prepare'],
+    ['exec', "SELECT 'localtime'", 'sqlite:exec'],
+    ['prepare', "SELECT/* note */datetime('2026-10-23', ?)", 'sqlite:prepare'],
+    ['prepare', "SELECT '--', datetime(?, ?)", 'sqlite:prepare'],
+    ['prepare', "SELECT '--', datetime/**/(?, ?) AS stamp", 'sqlite:prepare']
+  ];
+  for (const [method, sql, expected] of cases) {
+    const run = sqlRun(method, sql);
+    assertCleanRun(run);
+    assert.ok(run.reasons.has(expected), sql);
+    assert.equal(run.reasons.size, 1, `${sql}: ${[...run.reasons].join(', ')}`);
+  }
 });
 
-test('sqlite probe matches raw and comment-normalized SQL forms independently', (t) => {
-  const commented = runFixture(t, `
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.prepare("SELECT/* note */datetime('2026-10-23', ?)");
-    db.close();
-  `);
-  assertCleanRun(commented);
-  assert.ok(commented.reasons.has('sqlite:prepare'));
-
-  const quotedDash = runFixture(t, `
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.prepare("SELECT '--', datetime(?, ?)");
-    db.close();
-  `);
-  assertCleanRun(quotedDash);
-  assert.ok(quotedDash.reasons.has('sqlite:prepare'));
-
+test('node:sqlite plain columns and parameters stay clean', (t) => {
   const columnOnly = runFixture(t, `
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
@@ -423,6 +496,15 @@ test('sqlite probe matches raw and comment-normalized SQL forms independently', 
   `);
   assertCleanRun(columnOnly);
   assert.equal(columnOnly.reasons.size, 0);
+
+  const parameterOnly = runFixture(t, `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.prepare('SELECT ?').get('2024-01-01T00:00:00Z');
+    db.close();
+  `);
+  assertCleanRun(parameterOnly);
+  assert.equal(parameterOnly.reasons.size, 0);
 });
 
 test('Intl.DateTimeFormat prototype constructor is instrumented in main and vm realms', (t) => {
@@ -476,19 +558,40 @@ test('process.env TZ reads are detected while writes and deletes are not', (t) =
   assertCleanRun(enumerationAndDefaultChild);
 });
 
-test('promisified execFile and exec are inspected before spawning children', (t) => {
+test('ESM named child_process imports use the probe wrappers', (t) => {
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
-  const execCommand = process.platform === 'win32' ? 'cmd.exe /c exit 0' : 'sh -c "exit 0"';
+  const args = process.platform === 'win32' ? ['/c', 'exit 0'] : ['-c', 'exit 0'];
+  const run = runFixture(t, `
+    import { spawnSync } from 'node:child_process';
+    spawnSync(${JSON.stringify(shell)}, ${JSON.stringify(args)}, { stdio: 'ignore' });
+  `, { scriptName: 'fixture.mjs' });
+  assertCleanRun(run);
+  assert.ok(run.reasons.has(`child:${shell}`), [...run.reasons].join(', '));
+});
+
+test('promisified execFile is inspected before spawning children', (t) => {
+  const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
   const args = process.platform === 'win32' ? ['/c', 'exit 0'] : ['-c', 'exit 0'];
   const run = runFixture(t, `
     const { promisify } = require('node:util');
     const childProcess = require('node:child_process');
     const execFile = promisify(childProcess.execFile);
+    execFile(${JSON.stringify(shell)}, ${JSON.stringify(args)})
+      .catch((error) => { console.error(error); process.exit(1); });
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has(`child:${shell}`), [...run.reasons].join(', '));
+});
+
+test('promisified exec is inspected before spawning children', (t) => {
+  const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
+  const execCommand = process.platform === 'win32' ? 'cmd.exe /c exit 0' : 'sh -c "exit 0"';
+  const run = runFixture(t, `
+    const { promisify } = require('node:util');
+    const childProcess = require('node:child_process');
     const exec = promisify(childProcess.exec);
-    (async () => {
-      await execFile(${JSON.stringify(shell)}, ${JSON.stringify(args)});
-      await exec(${JSON.stringify(execCommand)});
-    })().catch((error) => { console.error(error); process.exit(1); });
+    exec(${JSON.stringify(execCommand)})
+      .catch((error) => { console.error(error); process.exit(1); });
   `);
   assertCleanRun(run);
   assert.ok(run.reasons.has(`child:${shell}`), [...run.reasons].join(', '));
@@ -512,28 +615,38 @@ test('node children with explicit env require both probe preload and probe outpu
   assert.ok(!complete.reasons.has('child-uninstrumented:node'));
 });
 
-test('workers are flagged when preload or probe output coverage is not confirmed', (t) => {
-  const positive = runFixture(t, `
+test('workers with explicit env missing probe output are flagged', (t) => {
+  const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
-    const missingOutput = { ...process.env };
-    delete missingOutput.TZ_PROBE_DIR;
-    new Worker('', { eval: true, env: missingOutput });
-    const missingPreload = { ...process.env };
-    delete missingPreload.NODE_OPTIONS;
-    new Worker('', { eval: true, env: missingPreload, execArgv: [] });
+    const env = { ...process.env };
+    delete env.TZ_PROBE_DIR;
+    new Worker('', { eval: true, env });
   `);
-  assertCleanRun(positive);
-  assert.ok(positive.reasons.has('worker-uninstrumented'));
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('worker-uninstrumented'));
+});
 
-  const negative = runFixture(t, `
+test('workers with explicit env missing probe preload are flagged', (t) => {
+  const run = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    new Worker('', { eval: true, env, execArgv: [] });
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('worker-uninstrumented'));
+});
+
+test('workers with inherited env or execArgv preload stay covered', (t) => {
+  const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
     new Worker('', { eval: true, execArgv: [] });
     const env = { ...process.env };
     delete env.NODE_OPTIONS;
     new Worker('', { eval: true, env, execArgv: ['--require', ${JSON.stringify(probePath)}] });
   `);
-  assertCleanRun(negative);
-  assert.ok(!negative.reasons.has('worker-uninstrumented'));
+  assertCleanRun(run);
+  assert.ok(!run.reasons.has('worker-uninstrumented'));
 });
 
 test('workers with explicit env require the probe owner', (t) => {
