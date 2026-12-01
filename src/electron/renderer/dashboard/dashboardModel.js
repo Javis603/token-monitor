@@ -2165,16 +2165,42 @@
    *
    * @param {{ devices: any[], hubs: any[], endpoints: any[], devToHub: any[], hubToEnd: any[] } & Record<string, any>} graph
    * @param {any[]} workspaceCandidates
+   * @param {Map<string, number>} offsets
    */
-  function assignWorkspaceFlowPhases(graph, workspaceCandidates) {
-    // Use all active workspaces in scope so a ranking change at the display cap
-    // cannot retime routes that remain visible.
-    const hubIds = workspaceCandidates
+  function assignWorkspaceFlowPhases(graph, workspaceCandidates, offsets) {
+    // Include active workspaces beyond the display cap so ranking changes cannot move their phases.
+    const activeIds = new Set(workspaceCandidates
       .filter((hub) => hub.activeCount > 0 || hub.activeSessionCount > 0 || hub.raw?.activeDeviceIds?.length > 0)
-      .map((hub) => hub.id)
-      .sort();
-    const slots = Math.max(4, hubIds.length);
-    const hubPhases = new Map(hubIds.map((id, index) => [id, -1 - index / slots]));
+      .map((hub) => hub.id));
+    for (const id of offsets.keys()) {
+      if (!activeIds.has(id)) offsets.delete(id);
+    }
+    const newIds = [...activeIds].filter((id) => !offsets.has(id)).sort();
+    if (offsets.size === 0) {
+      const slots = Math.max(4, newIds.length);
+      newIds.forEach((id, index) => offsets.set(id, index / slots));
+    } else if (newIds.length > 0) {
+      const occupied = [...offsets.values()].sort((a, b) => a - b);
+      for (const id of newIds) {
+        // Split the longest gap on the cycle without changing any existing phase.
+        let widest = 0;
+        let startIndex = 0;
+        for (let index = 0; index < occupied.length; index++) {
+          const end = occupied[index + 1] ?? occupied[0] + 1;
+          const gap = end - occupied[index];
+          if (gap > widest) {
+            widest = gap;
+            startIndex = index;
+          }
+        }
+        const midpoint = occupied[startIndex] + widest / 2;
+        const offset = midpoint % 1;
+        occupied.splice(midpoint >= 1 ? 0 : startIndex + 1, 0, offset);
+        offsets.set(id, offset);
+      }
+    }
+
+    const hubPhases = new Map([...offsets].map(([id, offset]) => [id, -1 - offset]));
     for (const hub of graph.hubs) hub.flowPhase = hubPhases.get(hub.id) ?? 0;
 
     /** @type {Map<string, number | null>} */
@@ -2221,7 +2247,8 @@
    *   maxDevices?: number,
    *   maxHubs?: number,
    *   maxEndpoints?: number,
-   *   flowMode?: 'sync' | 'stagger'
+   *   flowMode?: 'sync' | 'stagger',
+   *   workspaceFlowOffsets?: Map<string, number>
    * }} [options]
    */
   function buildTopologyGraph(overview = {}, options = {}) {
@@ -2232,6 +2259,8 @@
     const models = Array.isArray(overview?.models) ? overview.models : [];
     const sessions = Array.isArray(overview?.sessions) ? overview.sessions : [];
     const workspaces = Array.isArray(overview?.workspaces) ? overview.workspaces : [];
+    const workspaceFlowOffsets = options.workspaceFlowOffsets ?? new Map();
+    if (flowMode === 'sync' || (!sessions.length && !workspaces.length)) workspaceFlowOffsets.clear();
 
     /** @param {unknown} val @param {number} fallback */
     const clampCap = (val, fallback) => {
@@ -2324,6 +2353,7 @@
     };
 
     if (devices.length === 0) {
+      workspaceFlowOffsets.clear();
       return {
         mode: 'sessions',
         devices: [],
@@ -2668,7 +2698,7 @@
           endpoints: Math.max(0, sessions.length - endpoints.length)
         }
       };
-      return flowMode === 'stagger' ? assignWorkspaceFlowPhases(graph, sortedHubs) : graph;
+      return flowMode === 'stagger' ? assignWorkspaceFlowPhases(graph, sortedHubs, workspaceFlowOffsets) : graph;
     }
 
     // Fallback without workspace or session data: Devices -> Tools -> Models.
@@ -2829,7 +2859,7 @@
    *   syncedPagesLoaded?: boolean,
    *   rateMode?: 'speed' | 'burn',
    *   sessionLabels?: any,
-   *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger' },
+   *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger', workspaceFlowOffsets?: Map<string, number> },
    *   nowMs?: number
    * }} options
    */

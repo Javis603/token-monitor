@@ -165,6 +165,7 @@ const state = {
   trendMetric: 'tokens',
   stageView: 'flow',
   flowMode: 'sync',
+  workspaceFlowOffsets: new Map(),
   heatmapView: '3d',
   heatmapMetric: 'cost',
   skylineColorMode: 'heat',
@@ -4206,6 +4207,7 @@ function renderNow() {
     rateSamplesByDevice,
     syncedPagesLoaded: isSyncedSessionPagesLoaded(),
     rateMode: state.rateMode,
+    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets },
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),

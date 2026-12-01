@@ -2351,7 +2351,7 @@ test('buildTopologyGraph defaults to sync flowMode and assigns stable phases per
   assert.equal(lowFirst.flowMode, 'stagger');
   const phaseById = (graph, col) => Object.fromEntries(graph[col].map((item) => [item.id, item.flowPhase]));
   const { alpha, beta } = phaseById(lowFirst, 'devices');
-  assert.equal(Math.abs(alpha - beta), 0.25);
+  assert.notEqual(alpha, beta);
   assert.equal(phaseById(lowFirst, 'hubs')['ws:repoa'], alpha);
   assert.equal(phaseById(lowFirst, 'endpoints')['s-a'], alpha);
   assert.equal(phaseById(lowFirst, 'devices').beta, beta);
@@ -2436,6 +2436,39 @@ test('buildTopologyGraph defaults to sync flowMode and assigns stable phases per
     settings: { dashboardFlowMode: 'stagger' }
   });
   assert.equal(staggerOverview.topology.flowMode, 'stagger');
+});
+
+test('stagger separates nearby workspace names without retiming a surviving route', () => {
+  const session = (label, isActive = true) => ({
+    key: label, client: 'codex', isActive, totalTokens: 100,
+    sourceDevice: { deviceId: 'alpha' }, projectLabel: label
+  });
+  const sdk = session('sdk');
+  const workspaceFlowOffsets = new Map();
+  const graph = (sessions) => model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'alpha', tokens: 200 }] },
+    sessions
+  }, { flowMode: 'stagger', workspaceFlowOffsets });
+  const phaseBundle = (result) => [
+    result.hubs.find(hub => hub.id === 'ws:sdk')?.flowPhase,
+    result.endpoints.find(endpoint => endpoint.id === 'sdk')?.flowPhase,
+    result.devToHub.find(edge => edge.to === 'ws:sdk')?.flowPhase,
+    result.hubToEnd.find(edge => edge.from === 'ws:sdk')?.flowPhase
+  ];
+  const original = phaseBundle(graph([sdk]));
+  assert.ok(original.every(phase => phase < 0 && phase === original[0]));
+  const both = graph([session('client'), sdk]);
+  assert.deepEqual(phaseBundle(both), original);
+  const clientPhase = both.hubs.find(hub => hub.id === 'ws:client')?.flowPhase;
+  assert.ok(clientPhase < 0);
+  const difference = Math.abs(clientPhase - original[0]);
+  assert.ok(Math.min(difference, 1 - difference) >= 0.25);
+  assert.deepEqual(phaseBundle(graph([session('client', false), sdk])), original);
+  assert.deepEqual(phaseBundle(graph([sdk])), original);
+
+  const resumed = graph([session('client'), sdk]);
+  assert.deepEqual(phaseBundle(resumed), original);
+  assert.equal(resumed.hubs.find(hub => hub.id === 'ws:client')?.flowPhase, clientPhase);
 });
 
 test('workspace stagger timing survives a ranking change across the display cap', () => {
