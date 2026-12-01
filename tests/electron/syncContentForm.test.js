@@ -69,7 +69,8 @@ function dom() {
 function status(patch = {}) {
   return { identity: 'hub-one', destination: 'hub.example:17321', supported: true, serverTitlesEnabled: true,
     enabled: { sessionTitles: false, modelAliases: false, customPricing: false },
-    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, error: '', connectionError: '', ...patch };
+    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, currentTitleCleanupPending: false,
+    error: '', connectionError: '', ...patch };
 }
 
 function fixture({ initial = status(), preview = {}, mode = 'client', rejectSave = false } = {}) {
@@ -86,7 +87,11 @@ function fixture({ initial = status(), preview = {}, mode = 'client', rejectSave
       current = { ...current, enabled: { ...current.enabled, [patch.kind]: patch.enabled } };
       return { ok: true, status: current };
     },
-    retrySyncContentCleanup: async () => { calls.cleanup += 1; current = { ...current, pendingTitleCleanup: false, error: '' }; return { ok: true, status: current }; },
+    retrySyncContentCleanup: async () => {
+      calls.cleanup += 1;
+      current = { ...current, pendingTitleCleanup: false, currentTitleCleanupPending: false, error: '' };
+      return { ok: true, status: current };
+    },
     onSyncContentPush: callback => { push = callback; return () => { push = null; }; }
   };
   const form = api.createSyncContentForm({ document, bridge, t: (key, params) => i18n.translate('en', key, params),
@@ -198,16 +203,37 @@ test('identity, destination or saved connection changes invalidate consent', asy
 test('failed title cleanup applies the confirmed off status and keeps the removal warning', async () => {
   const f = fixture({ initial: status({ enabled: { sessionTitles: true } }) });
   await f.form.refresh();
-  f.bridge.configureSyncContent = async patch => ({ ok: false, error: 'cleanup_pending', status: status({ enabled: { sessionTitles: patch.enabled }, pendingTitleCleanup: true, error: 'cleanup_pending' }) });
+  f.bridge.configureSyncContent = async patch => ({ ok: false, error: 'cleanup_pending', status: status({
+    enabled: { sessionTitles: patch.enabled }, pendingTitleCleanup: true, currentTitleCleanupPending: true, error: 'cleanup_pending'
+  }) });
   await f.get('sessionTitles').change(false);
   assert.equal(f.get('sessionTitles').checked, false);
   assert.equal(f.get('sessionTitles').disabled, true);
   assert.equal(f.get('Cleanup').hidden, false);
+  assert.match(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
   assert.equal(f.get('Notice').hidden, true, 'cleanup keeps its dedicated warning without a duplicate notice');
   assert.match(f.get('Status').textContent, /previously shared titles/);
   await f.get('CleanupRetry').click();
   assert.equal(f.calls.cleanup, 1);
   assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('sessionTitles').disabled, false);
+});
+
+test('cleanup at a previous Hub leaves the current switch usable without showing the cleanup prompt', async () => {
+  const f = fixture({ initial: status({ pendingTitleCleanup: true, error: 'cleanup_pending' }) });
+  await f.form.refresh();
+  assert.equal(f.get('sessionTitles').disabled, false);
+  assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('Status').hidden, true);
+  assert.doesNotMatch(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
+
+  await f.get('sessionTitles').change(true);
+  assert.equal(f.get('Dialog').open, true);
+  await f.get('Confirm').click();
+  assert.deepEqual(f.calls.configure, [{ kind: 'sessionTitles', enabled: true, confirmed: true, identity: 'hub-one' }]);
+  assert.equal(f.get('sessionTitles').checked, true);
+  assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('Status').hidden, true);
 });
 
 test('an offline device can revoke title sync immediately without waiting for discovery', async () => {
@@ -217,7 +243,9 @@ test('an offline device can revoke title sync immediately without waiting for di
   f.bridge.getSyncContentStatus = async () => { throw Error('must not delay revocation'); };
   f.bridge.configureSyncContent = async patch => {
     f.calls.configure.push(patch);
-    return { ok: false, error: 'cleanup_pending', status: status({ enabled: { sessionTitles: false }, pendingTitleCleanup: true, error: 'cleanup_pending' }) };
+    return { ok: false, error: 'cleanup_pending', status: status({
+      enabled: { sessionTitles: false }, pendingTitleCleanup: true, currentTitleCleanupPending: true, error: 'cleanup_pending'
+    }) };
   };
   await f.get('sessionTitles').change(false);
   assert.equal(f.calls.configure.length, 1);

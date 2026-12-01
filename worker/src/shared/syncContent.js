@@ -119,7 +119,7 @@ function nextSharedSyncDocument(kind, stored, payload) {
 }
 
 function syncContentCapability(enabled = false) {
-  return { ok: true, version: 1, sessionTitles: { enabled: enabled === true }, sharedSettings: true };
+  return { ok: true, version: 1, sessionTitles: { enabled: enabled === true, scopedCleanup: true }, sharedSettings: true };
 }
 
 function syncSessionTitlesEnabled(value) {
@@ -139,6 +139,37 @@ function nextTitlePolicy(policy, enabled) {
   if (enabled && previous.enabled) return previous;
   if (previous.generation >= Number.MAX_SAFE_INTEGER) throw new Error('session title generation exhausted');
   return { enabled, generation: previous.generation + 1 };
+}
+
+function suspendTitlePolicy(policy) {
+  const next = nextTitlePolicy(policy, false);
+  return validTitleOwner(policy?.owner) ? { ...next, owner: policy.owner } : next;
+}
+
+function validTitleOwner(value) {
+  return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+}
+
+function parseTitlePolicyRequest(payload) {
+  onlyKeys(payload, ['enabled', 'owner', 'claim']);
+  const { enabled, owner, claim } = payload;
+  if (typeof enabled !== 'boolean' || (owner !== undefined && !validTitleOwner(owner))
+    || (claim !== undefined && (claim !== true || !owner || !enabled))) throw badRequest('invalid title policy');
+  return { enabled, owner, claim };
+}
+
+function updateTitlePolicy(previous, enabled, owner, claim) {
+  const current = normalizeTitlePolicy(previous);
+  if (owner && !enabled && previous?.owner !== owner) return { current, changed: false };
+  if (owner && enabled && !claim && previous?.owner !== owner) {
+    const error = new Error('title policy ownership changed');
+    error.code = 'title_owner_changed';
+    throw error;
+  }
+  if (enabled && current.enabled && (!owner || previous?.owner === owner)) return { current: previous, changed: false };
+  // A different admission invalidates uploads carrying the previous generation.
+  const next = nextTitlePolicy({ ...current, enabled: false }, enabled);
+  return { current: owner && enabled ? { ...next, owner } : next, changed: true };
 }
 
 function acceptsSessionTitles(serverEnabled, policy, generation) {
@@ -198,6 +229,6 @@ function createSessionTitleSyncNegotiator({ fetchFn, now = Date.now, refreshMs =
 
 module.exports = {
   SHARED_SYNC_KINDS, normalizeSharedSyncValue, emptySharedSyncDocument, nextSharedSyncDocument,
-  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy,
+  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, validTitleOwner, parseTitlePolicyRequest, updateTitlePolicy,
   acceptsSessionTitles, createSessionTitleSyncNegotiator
 };
