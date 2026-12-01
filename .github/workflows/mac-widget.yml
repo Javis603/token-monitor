@@ -1,0 +1,104 @@
+name: macOS Widget
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - native/macos/**
+      - tests/mac-widget/**
+      - scripts/build-macos-widget.js
+      # electron-builder config names this beforePack hook.
+      - scripts/build-windows-dock.js
+      - scripts/macos-packaging.js
+      - scripts/macos-provisioning.js
+      - scripts/macos-widget-config.js
+      - scripts/sign-macos-with-widget.js
+      - scripts/verify-macos-widget-app.js
+      - scripts/TokenMonitorWidgetReloader.swift
+      - scripts/electron-builder.config.js
+      - scripts/electron-builder-version.js
+      - scripts/ensure-vendored-tokscale.js
+      - scripts/vendoredTokscale.js
+      - scripts/vendor/**
+      - src/shared/macWidgetConfig.js
+      - assets/icon.png
+      - assets/icons/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/mac-widget.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-widget-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  native-tests:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Run native macOS Widget tests
+        run: >-
+          xcodebuild
+          -project native/macos/TokenMonitorWidget.xcodeproj
+          -scheme TokenMonitorWidget
+          -destination 'platform=macOS'
+          test
+          CODE_SIGNING_ALLOWED=NO
+
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Package and verify a complete arm64 local Widget app
+        env:
+          TOKEN_MONITOR_WIDGET_ENABLED: '1'
+          TOKEN_MONITOR_WIDGET_ARCH: arm64
+          TOKEN_MONITOR_APP_GROUP: group.com.example.tokenmonitor
+          TOKEN_MONITOR_WIDGET_BUNDLE_ID: com.example.tokenmonitor.widget
+          TOKEN_MONITOR_LOCAL_DEVELOPMENT_SIGNING: '1'
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm run pack:mac:widget
+          npm run verify:mac:widget-app
+          test -d build/macos-widget/TokenMonitorWidget.appex
+          test -x build/macos-widget/TokenMonitorWidgetReloader
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "arm64"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
+      - name: Package and verify a complete x64 local Widget app
+        env:
+          TOKEN_MONITOR_WIDGET_ENABLED: '1'
+          TOKEN_MONITOR_WIDGET_ARCH: x64
+          TOKEN_MONITOR_APP_GROUP: group.com.example.tokenmonitor
+          TOKEN_MONITOR_WIDGET_BUNDLE_ID: com.example.tokenmonitor.widget
+          TOKEN_MONITOR_LOCAL_DEVELOPMENT_SIGNING: '1'
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm run pack:mac:widget:x64
+          npm run verify:mac:widget-app -- "dist/mac-x64/mac/Token Monitor.app"
+          test -d build/macos-widget/TokenMonitorWidget.appex
+          test -x build/macos-widget/TokenMonitorWidgetReloader
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
+      - name: Check Widget CI diff
+        run: git diff --check
