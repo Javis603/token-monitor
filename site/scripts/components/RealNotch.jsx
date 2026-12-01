@@ -189,7 +189,7 @@ export default function RealNotch({ embedded = false }) {
     }
     animRef.current = requestAnimationFrame(step);
     return function () { cancelAnimationFrame(animRef.current); };
-  }, [ready, expanded, width, shape, content.height, content.slots.left, content.slots.right]);
+  }, [ready, expanded, width, shape, content.height, content.slots.left, content.slots.right, content.slots.iconInset]);
 
   useEffect(function listen() {
     function cancelClose() { window.clearTimeout(closeTimer.current); }
@@ -201,8 +201,9 @@ export default function RealNotch({ embedded = false }) {
       else if (message.event === "notchSize" && Number.isFinite(message.height)) {
         setContent(function (previous) {
           var slots = message.slots || previous.slots;
-          if (previous.height === message.height && JSON.stringify(previous.slots) === JSON.stringify(slots)) return previous;
-          return { height: Math.round(message.height), slots: slots };
+          var height = message.height > 0 ? Math.round(message.height) : previous.height;
+          if (previous.height === height && JSON.stringify(previous.slots) === JSON.stringify(slots)) return previous;
+          return { height, slots };
         });
       } else if (message.event === "pointer") {
         var bounds = progressRef.current > 0.5 ? current.open : current.closed;
@@ -223,12 +224,12 @@ export default function RealNotch({ embedded = false }) {
     }
     window.addEventListener("message", onMessage);
     return function () { window.removeEventListener("message", onMessage); window.clearTimeout(closeTimer.current); };
-  }, [current.open.x, current.open.width, current.closed.x, current.closed.width, current.canvas.x]);
+  }, [current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
 
   useEffect(function followLanguage() {
     var frame = frameRef.current;
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
-  }, [lang]);
+  }, [lang, ready]);
 
   var camera = shape === "auto" ? <span className="mac-camera" aria-hidden="true" style={{ left: (width - CAMERA_GAP) / 2 + "px", width: CAMERA_GAP + "px", height: MENU_BAR + "px" }} /> : null;
   var feather = NotchBlur.NOTCH_BLUR_FEATHER;

@@ -69,7 +69,6 @@ export default function LiveDesktop() {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
     return "app/src/electron/renderer/index.html?presentation=tray&lang=" + encodeURIComponent(language);
   });
-  var [historySrc] = useState("app/src/electron/renderer/limits/history.html");
 
   useEffect(function trackSize() {
     var el = deskRef.current;
@@ -92,7 +91,7 @@ export default function LiveDesktop() {
     [widgetRef.current, historyRef.current].forEach(function (frame) {
       if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
     });
-  }, [lang]);
+  }, [lang, widgetReady]);
 
   var scale = Math.max(0.6, Math.min(1, (size.height - MENU_BAR - 56) / WIDGET.height, (size.width - 24) / WIDGET.width));
   var compact = size.width < 880;
@@ -261,7 +260,7 @@ export default function LiveDesktop() {
         key: key,
         opening: opening,
         layoutWidth: target.logicalWidth,
-        language: String(message.language || lang || "en"),
+        language: lang,
         renderToken: token
       });
     }
@@ -307,7 +306,11 @@ export default function LiveDesktop() {
       else if (event.data.type === "tm-demo-history-leave") scheduleClose();
     }
     var visible = historyStateRef.current;
-    if (visible.open) placeFrame(placement(visible.rowRect || {}, visible.targetHeight), false);
+    if (visible.open) {
+      placeFrame(placement(visible.rowRect || {}, visible.targetHeight), false);
+      var pending = historyPendingRenderRef.current;
+      if (pending && pending.language !== lang) postRender({ ...pending, language: lang });
+    }
     dismissHistoryRef.current = () => { if (historyStateRef.current.open) { closeCard(true); finishHide(); } };
     window.addEventListener("message", onMessage);
     return function () {
@@ -374,7 +377,7 @@ export default function LiveDesktop() {
           ref={historyRef}
           className="history-frame"
           title={t("desktop.historyTitle", "Quota history")}
-          src={historySrc}
+          src={historyCard.token > 0 ? "app/src/electron/renderer/limits/history.html" : undefined}
           width={frameLogicalWidth}
           height={frameLogicalHeight}
           style={{ transform: "scale(" + scale + ")" }}

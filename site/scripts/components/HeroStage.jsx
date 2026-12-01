@@ -1,3 +1,4 @@
+import { useMediaQuery } from "../sharedUi.jsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSiteLang } from "../telemetryStore.js";
 
@@ -9,25 +10,6 @@ function initialFrameWidth() {
   return Math.max(280, Math.min(DASHBOARD.width, window.innerWidth - 48));
 }
 
-function useMediaQuery(query) {
-  var [matches, setMatches] = useState(function () {
-    return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
-  });
-  useEffect(function watch() {
-    if (typeof window.matchMedia !== "function") return undefined;
-    var media = window.matchMedia(query);
-    function update() { setMatches(media.matches); }
-    update();
-    if (typeof media.addEventListener === "function") media.addEventListener("change", update);
-    else media.addListener(update);
-    return function cleanup() {
-      if (typeof media.removeEventListener === "function") media.removeEventListener("change", update);
-      else media.removeListener(update);
-    };
-  }, [query]);
-  return matches;
-}
-
 function useDemoFrame(page, embed) {
   var { lang } = useSiteLang();
   var frameRef = useRef(null);
@@ -35,15 +17,16 @@ function useDemoFrame(page, embed) {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
     return page + "?lang=" + encodeURIComponent(language) + (embed ? "&embed=" + encodeURIComponent(embed) : "");
   });
-  useEffect(function followLanguage() {
+  function syncLanguage() {
     var frame = frameRef.current;
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
-  }, [lang]);
-  return [frameRef, src];
+  }
+  useEffect(syncLanguage, [lang]);
+  return [frameRef, src, syncLanguage];
 }
 
 function DashboardView({ frameWidth }) {
-  var [frameRef, src] = useDemoFrame("app/src/electron/renderer/dashboard/dashboard.html", "hero");
+  var [frameRef, src, syncLanguage] = useDemoFrame("app/src/electron/renderer/dashboard/dashboard.html", "hero");
   var scale = Math.min(1, frameWidth / DASHBOARD.width);
   return (
     <div
@@ -54,13 +37,13 @@ function DashboardView({ frameWidth }) {
         height: Math.round(DASHBOARD.height * scale) + "px"
       }}
     >
-      <iframe ref={frameRef} src={src} title="Token Monitor dashboard, running live in your browser" width={DASHBOARD.width} height={DASHBOARD.height} />
+      <iframe onLoad={syncLanguage} ref={frameRef} src={src} title="Token Monitor dashboard, running live in your browser" width={DASHBOARD.width} height={DASHBOARD.height} />
     </div>
   );
 }
 
 function MainWindowView({ frameWidth }) {
-  var [frameRef, src] = useDemoFrame("app/src/electron/renderer/index.html", "hero-widget");
+  var [frameRef, src, syncLanguage] = useDemoFrame("app/src/electron/renderer/index.html", "hero-widget");
   var scale = Math.min(1, Math.max(0, frameWidth - 24) / WIDGET.width);
   return (
     <div
@@ -71,7 +54,7 @@ function MainWindowView({ frameWidth }) {
         height: Math.round(WIDGET.height * scale) + "px"
       }}
     >
-      <iframe ref={frameRef} src={src} title="Token Monitor, running live in your browser" width={WIDGET.width} height={WIDGET.height} />
+      <iframe onLoad={syncLanguage} ref={frameRef} src={src} title="Token Monitor, running live in your browser" width={WIDGET.width} height={WIDGET.height} />
     </div>
   );
 }

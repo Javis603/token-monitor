@@ -63,23 +63,9 @@ export default function PluginsShowcase() {
   var catalogCopy = CATALOG_COPY[lang] || CATALOG_COPY.en;
 
   var [placement, setPlacement] = useState("notch");
-  var [lowQuotaOn, setLowQuotaOn] = useState(true);
-  var [recoveryOn, setRecoveryOn] = useState(true);
-  var [threshold, setThreshold] = useState(20);
-  var [toastVisible, setToastVisible] = useState(false);
   var [copyStatus, setCopyStatus] = useState("");
   var promptRef = useRef(null);
   var [demoInstalled, setDemoInstalled] = useState(false);
-
-  useEffect(function autoHideToast() {
-    if (!toastVisible) return undefined;
-    var timer = window.setTimeout(function () { setToastVisible(false); }, 3800);
-    return function () { window.clearTimeout(timer); };
-  }, [toastVisible]);
-
-  function triggerTestNotification() {
-    setToastVisible(true);
-  }
 
   async function copyPrompt() {
     try {
@@ -170,9 +156,13 @@ export default function PluginsShowcase() {
                         </div>
                       </div>
                       <div className="settings-actions">
-                        {plugin.installed
+                        {plugin.key !== "quota"
                           ? <span className="plugin-installed-link plugin-installed-check">{catalogCopy.installed}</span>
-                          : <button type="button" onClick={() => setDemoInstalled(true)}>{catalogCopy.install}</button>}
+                          : <button type="button" aria-disabled={demoInstalled} aria-live="polite"
+                              className={demoInstalled ? "plugin-installed-link plugin-installed-check" : undefined}
+                              onClick={() => { if (!demoInstalled) setDemoInstalled(true); }}>
+                              {demoInstalled ? catalogCopy.installed : catalogCopy.install}
+                            </button>}
                       </div>
                     </div>
                     <p className="plugin-description">{plugin.description}</p>
@@ -186,16 +176,6 @@ export default function PluginsShowcase() {
             </div>
           </div>
 
-          {toastVisible ? (
-            <div className="plugins-macos-toast" role="status" aria-live="polite">
-              <img src="assets/app.png" alt="" width="28" height="28" />
-              <div>
-                <strong>Token Monitor · Quota Alert</strong>
-                <p>Codex (l***8@gmail.com) session dropped below {threshold}% (18% remaining).</p>
-              </div>
-              <button type="button" aria-label="Dismiss" onClick={function () { setToastVisible(false); }}>×</button>
-            </div>
-          ) : null}
         </div>
       </div>
 

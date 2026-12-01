@@ -575,7 +575,7 @@ export function demoStats(now) {
   var records = demoPayloads(now, cachedHistory.byDevice).map(function (payload) {
     return usage.mergeSyncDeviceRecord(undefined, Object.assign({}, payload, { receivedAt: now.toISOString() }), { preserveSessionTitles: true });
   });
-  var stats = usage.aggregateDevices(records, 30 * 60000);
+  var stats = usage.aggregateDevices(records, 30 * 60000, now.getTime());
   stats.staleAfterMs = 30 * 60000;
   annotateSessionSources(stats, records);
   if (!cachedHistory.history) {

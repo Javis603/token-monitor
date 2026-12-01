@@ -152,6 +152,9 @@ function WidgetGallery({ snapshot }) {
   var points = period?.trend.points || [];
   var first = points.find(point => point.totalTokens > 0)?.totalTokens;
   var change = first && Math.round((points.at(-1).totalTokens / first - 1) * 100);
+  function periodLabel(key) {
+    return key === "day" ? t("widgets.demo.today") : t("widgets.demo.month");
+  }
   function place(id) {
     var [left, top, width, height] = def.pos[id];
     return { left, top, width, height };
@@ -161,14 +164,14 @@ function WidgetGallery({ snapshot }) {
       <div><h3>{t("widgets.title")}</h3><p>{t("widgets.lede")}</p></div>
       <div className="bento-presets" role="group" aria-label={t("widgets.title")}>
         {["day", "month"].map(key => <button key={key} type="button" aria-pressed={widgetPeriod === key}
-          className={widgetPeriod === key ? "is-active" : ""} onClick={() => setWidgetPeriod(key)}>{key === "day" ? "TODAY" : "MONTH"}</button>)}
+          className={widgetPeriod === key ? "is-active" : ""} onClick={() => setWidgetPeriod(key)}>{periodLabel(key)}</button>)}
       </div>
     </div>
     <div className={"wdg-wall" + (wdgScale.stack ? " is-stack" : "")} ref={wdgWallRef} style={{ height: wdgScale.wallH }}>
       {period && <div className="wdg-scene" style={{ width: def.sceneW, height: def.sceneH, transform: "scale(" + wdgScale.scale + ")" }}>
         <div className="wdg wdg-dash" style={place("dash")}>
           <div className="wdg-dash-head">
-            <div className="wdg-metric"><span className="wdg-period">{widgetPeriod === "day" ? "TODAY" : "MONTH"}</span>
+            <div className="wdg-metric"><span className="wdg-period">{periodLabel(widgetPeriod)}</span>
               <strong className="wdg-metric-num">{formatCompact(period.overview.totalTokens)}</strong>
               <span className="wdg-metric-cost">{formatCurrency(period.overview.costUsd)}</span></div>
             <div className="wdg-trend"><span className="wdg-trend-cap">{first ? (change > 0 ? "+" : "") + change + "%" : "—"}</span><Trend points={points} /></div>
@@ -190,7 +193,7 @@ function WidgetGallery({ snapshot }) {
         {["day", "month"].map(key => {
           var data = snapshot.periods[key];
           return <div key={key} className="wdg wdg-small" style={place(key === "day" ? "small-a" : "small-b")}>
-            <div className="wdg-small-metric"><span className="wdg-period">{key === "day" ? "TODAY" : "MONTH"}</span>
+            <div className="wdg-small-metric"><span className="wdg-period">{periodLabel(key)}</span>
               <strong className="wdg-small-num">{formatCompact(data.overview.totalTokens)}</strong>
               <span className="wdg-small-cost">{formatCurrency(data.overview.costUsd)}</span></div>
             <Trend points={data.trend.points} />

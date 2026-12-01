@@ -25,7 +25,20 @@ function mountAllIslands() {
     var Component = ISLANDS[name];
     if (!Component) return;
     host.dataset.reactMounted = "1";
-    createRoot(host).render(<Component />);
+    function mount() { createRoot(host).render(<Component />); }
+    if (name === "live-desktop" && window.IntersectionObserver) {
+      // The renderer measures its clipped Notch before it can expose a hit target.
+      // Defer the whole desktop using its visible stage as the observer target.
+      var observer = new IntersectionObserver(function (entries) {
+        if (entries.some(entry => entry.isIntersecting)) {
+          observer.disconnect();
+          mount();
+        }
+      }, { rootMargin: "600px" });
+      observer.observe(host.parentElement);
+    } else {
+      mount();
+    }
   });
 }
 

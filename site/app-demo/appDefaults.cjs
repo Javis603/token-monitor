@@ -2,8 +2,8 @@
 // Evaluates the App's own defaultSettings() (src/electron/main.js) so the
 // embedded renderer starts from exactly the settings a fresh install has.
 // main.js is formatted with every top-level statement starting in column 0, so
-// it splits into statements without a parser; the function and the top-level
-// declarations it reaches run in a sandbox with Electron stubbed out.
+// it splits into statements without a parser; the function runs with the
+// declarations it needs, without starting Electron.
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -42,22 +42,22 @@ function topLevelStatements(source) {
 function defaultSettings(repoRoot, { platform = 'darwin' } = {}) {
   const file = path.join(repoRoot, 'src/electron/main.js');
   const statements = topLevelStatements(fs.readFileSync(file, 'utf8'));
-  const byName = new Map();
-  for (const statement of statements) for (const name of statement.names) byName.set(name, statement);
-  const included = new Set();
-  (function include(name) {
-    const statement = byName.get(name);
-    if (!statement || included.has(statement)) return;
-    included.add(statement);
-    for (const [identifier] of statement.text.matchAll(/[A-Za-z_$][\w$]*/g)) include(identifier);
-  })('defaultSettings');
-  const code = statements.filter((statement) => included.has(statement)).map((statement) => statement.text).join('\n')
+  // Include only the declarations read by defaultSettings. A new dependency
+  // fails the site build until it is explicitly added here.
+  const references = new Set([
+    'defaultSettings', 'HUB_DEFAULT_PORT', 'parseBoolean', 'normalizeSyncContentState',
+    'normalizeLiquidGlassTint', 'fontSettingsApi', 'createDefaultTrayLayout', 'pluginPlacements',
+    'defaultDeviceId', 'clientsCsvForSetting', 'defaultViewDisplayPreferences',
+    'defaultHomeModulePreferences', 'normalizeHomeModuleCounts', 'normalizeHistoryIntervalMs',
+    'normalizeSyncUploadIntervalMs', 'parseLimitProviders', 'defaultLimitProviderOrder',
+    'HOME_LIMIT_ACCOUNT_COUNT_DEFAULT', 'normalizeLimitsRefreshMode', 'normalizeLimitsRefreshMs',
+    'normalizeCurrency', 'initialAccountSettings'
+  ]);
+  const code = statements.filter((statement) => [...statement.names].some(name => references.has(name))).map((statement) => statement.text).join('\n')
     + '\nmodule.exports = defaultSettings();';
-  const electron = new Proxy({}, { get: () => new Proxy(function stub() {}, { get: () => stub, apply: () => '' }) });
-  function stub() { return ''; }
   const sandbox = {
     module: { exports: {} },
-    require: (id) => (id === 'electron' ? electron : require(id.startsWith('.') ? path.resolve(path.dirname(file), id) : id)),
+    require: (id) => require(id.startsWith('.') ? path.resolve(path.dirname(file), id) : id),
     process: { platform, arch: 'arm64', env: {}, versions: process.versions, cwd: () => repoRoot },
     __dirname: path.dirname(file),
     __filename: file,

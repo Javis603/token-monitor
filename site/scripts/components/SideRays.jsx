@@ -1,3 +1,4 @@
+import { useMediaQuery } from "../sharedUi.jsx";
 /*!
  * Side Rays adapted from React Bits.
  * Copyright (c) 2026 David Haz.
@@ -92,6 +93,7 @@ function SideRays({
   opacity = 1
 }) {
   var containerRef = useRef(null);
+  var reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   var [visible, setVisible] = useState(true);
 
   useEffect(function observeVisibility() {
@@ -107,7 +109,7 @@ function SideRays({
   useEffect(function renderRays() {
     var container = containerRef.current;
     if (!container || !visible) return undefined;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (reducedMotion) {
       container.classList.add("is-static");
       return undefined;
     }
@@ -126,6 +128,7 @@ function SideRays({
       return undefined;
     }
 
+    container.classList.remove("is-static");
     var gl = renderer.gl;
     gl.canvas.style.display = "block";
     gl.canvas.style.width = "100%";
@@ -188,7 +191,7 @@ function SideRays({
       } catch (error) {}
       container.replaceChildren();
     };
-  }, [visible, speed, rayColor1, rayColor2, intensity, spread, saturation, blend, falloff, opacity]);
+  }, [reducedMotion, visible, speed, rayColor1, rayColor2, intensity, spread, saturation, blend, falloff, opacity]);
 
   return <div className="side-rays-container" ref={containerRef} />;
 }

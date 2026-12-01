@@ -407,20 +407,6 @@
 .plugin-type-automation { color: #8bcab9; }
 .plugin-type-page { color: #bca5d8; }
 .plugin-type-appearance { color: #d6b77d; }
-.plugins-macos-toast {
-  display: flex;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 16px;
-  background: rgba(40, 44, 50, 0.82);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
-  font-size: 13px;
-  animation: pop-in 0.3s var(--ease-spring);
-}
-.plugins-macos-toast p { margin-top: 2px; color: var(--ink-mute); font-size: 12.5px; }
 .plugins-prompt-aside { min-width: 0; }
 .plugins-prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .plugins-prompt-card h3 { font-size: 20px; }

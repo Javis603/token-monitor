@@ -238,7 +238,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     [railRef.current, bubbleRef.current].forEach(function (frame) {
       if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
     });
-  }, [lang]);
+  }, [lang, ready.rail, ready.bubble]);
 
   var railOutline = railShape(rail, side, railMotion.progress);
   var bubbleOutline = bubble && bubbleShape(bubble, side);

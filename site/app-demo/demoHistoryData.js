@@ -109,7 +109,7 @@ export function demoUsageHistory(win, provider, now) {
     if (cycleEnd < now) end -= 1;
     if (end < cycleStart) continue;
     var currentCycle = cycleEnd === reset;
-    var random = mulberry32(hashString(seed + ":" + cycleStart));
+    var random = mulberry32(hashString(seed + ":" + Math.round((reset - cycleEnd) / duration)));
     var finalUsed = currentCycle ? currentUsed : 55 + random() * 40;
     var times = [cycleStart];
     for (var at = cycleStart + interval; at < end; at += interval) times.push(at);

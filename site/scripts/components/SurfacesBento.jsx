@@ -41,7 +41,20 @@ export default function SurfacesBento() {
 
   // Floating bubble state
   var [bubbleMode, setBubbleMode] = useState("bars");
+  var previewHost = useRef(null);
   var previewRef = useRef(null);
+  var [loadRenderer, setLoadRenderer] = useState(false);
+  useEffect(function loadPreviewOnApproach() {
+    if (!window.IntersectionObserver) { setLoadRenderer(true); return; }
+    var observer = new IntersectionObserver(function (entries) {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setLoadRenderer(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "600px" });
+    observer.observe(previewHost.current);
+    return () => observer.disconnect();
+  }, []);
   var [frameReady, setFrameReady] = useState(0);
   var [trayImage, setTrayImage] = useState("");
   var [activity, setActivity] = useState(null);
@@ -95,7 +108,7 @@ export default function SurfacesBento() {
   }
 
   return (
-    <div className="surfaces-bento-stack">
+    <div className="surfaces-bento-stack" ref={previewHost}>
       {/* Row 1: Menu Bar Composer (wide) + Floating Bubble */}
       <div className="surfaces-bento-row-top">
         <article className="bento-card bento-menubar">
@@ -107,9 +120,9 @@ export default function SurfacesBento() {
 
           </div>
 
-          <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
+          {loadRenderer && <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
             src={"app/src/electron/renderer/index.html?lang=" + encodeURIComponent(lang)}
-            onLoad={() => setFrameReady(n => n + 1)} title="Menu bar renderer" />
+            onLoad={() => setFrameReady(n => n + 1)} title="Menu bar renderer" />}
           <div className="surface-mock mb">
             <div className="mac-desktop">
               <div className="mac-menu-bar">
@@ -152,7 +165,7 @@ export default function SurfacesBento() {
             </span>
           </div>
 
-          <div className="bento-presets" role="group" aria-label="Floating bubble display mode">
+          <div className="bento-presets" role="group" aria-label={t("surfaces.bub.mode")}>
             {[
               { id: "bars", labelKey: "surfaces.bub.bars", fallback: "Bars" },
               { id: "tokens", labelKey: "surfaces.bub.tokens", fallback: "Today’s tokens" },

@@ -156,7 +156,7 @@ export default function ToolsDirectory() {
               <button
                 type="button"
                 className="tools-modal-close"
-                aria-label="Close"
+                aria-label={t("tools.close")}
                 onClick={closeModal}
               >×</button>
             </header>
@@ -172,7 +172,7 @@ export default function ToolsDirectory() {
                   placeholder={t("tools.searchPlaceholder", "Search tool, provider, or path...")}
                 />
               </div>
-              <div className="tools-filter-pills" role="group" aria-label="Filter by capability">
+              <div className="tools-filter-pills" role="group" aria-label={t("tools.filter.label")}>
                 <button type="button" aria-pressed={capFilter === "all"} className={capFilter === "all" ? "is-active" : ""} onClick={function () { setCapFilter("all"); }}>
                   {t("tools.filter.all", "All")} ({TOOLS_DIRECTORY.length})
                 </button>

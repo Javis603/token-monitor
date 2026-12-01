@@ -76,7 +76,7 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     const rewrittenBody = body.slice(0, firstBodyScript)
       + `    <script src="${relBundle}/${name}.body.js?v=${assetVersion}"></script>\n`
       + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");
-    const rewrittenHead = head.replace(SCRIPT_TAG, "").replace(/(<head>\n?)/, `$1    <script src="${relBridge}?v=${assetVersion}"></script>\n    <script src="${relBundle}/${name}.head.js?v=${assetVersion}"></script>\n`);
+    const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "").replace(/(<head>\n?)/, `$1    <script src="${relBridge}?v=${assetVersion}"></script>\n    <script src="${relBundle}/${name}.head.js?v=${assetVersion}"></script>\n`);
     await mkdir(path.dirname(path.join(appRoot, page)), { recursive: true });
     await writeFile(path.join(appRoot, page), `${rewrittenHead}</head>${rewrittenBody}`);
   }

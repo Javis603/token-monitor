@@ -21,7 +21,7 @@ var PAYLOAD_FIELDS = [
     labelKey: "privacy.field.usage",
     fallback: "Aggregated Counts & Cost",
     explainKey: "privacy.explain.usage",
-    explainFallback: "Pure numeric token sums and USD cost per tool and model. Zero prompt text or code snippets."
+    explainFallback: "The payload includes usage per tool and model, session identifiers and usage history."
   },
   {
     id: "limits",
@@ -46,8 +46,10 @@ var WIRE_EXAMPLE = [
     "    \"totalTokens\": 204092066,",
     "    \"costUsd\": 208.36,",
     "    \"clients\": { \"claude\": 93882350, \"codex\": 55104857 },",
-    "    \"models\": { \"claude-fable-5-2\": 83677747, \"gpt-6.2-astra\": 48145778 }",
+    "    \"models\": { \"claude-fable-5-2\": 83677747, \"gpt-6.2-astra\": 48145778 },",
+    "    \"sessions\": { \"codex:demo\": { \"client\": \"codex\", \"sessionId\": \"demo\", \"totalTokens\": 1234 } }",
     "  },",
+    "  \"history\": { \"daily\": [{ \"date\": \"2026-07-27\", \"tokens\": 17200000, \"cost\": 17.20 }] },",
     "  \"month\": { /* \u2026 totals, clients, models \u2026 */ },",
     "  \"allTime\": { /* \u2026 totals, clients, models \u2026 */ },"
   ] },
@@ -202,7 +204,7 @@ export default function SyncPrivacySection() {
             <span>{t("privacy.badge", "Verifiable wire contract")}</span>
           </div>
           <h3>{t("privacy.title", "Your code and conversations are not the product.")}</h3>
-          <p>{t("privacy.body", "Token Monitor syncs only the fields needed for totals, costs, breakdowns, and normalized limit status. Session transcripts are read locally on demand.")}</p>
+          <p>{t("privacy.body")}</p>
 
           <div className="privacy-never-box">
             <strong>{t("privacy.never", "Never synced or uploaded")}</strong>

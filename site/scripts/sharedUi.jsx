@@ -1,3 +1,24 @@
+import { useEffect, useState } from "react";
+
+export function useMediaQuery(query) {
+  var [matches, setMatches] = useState(function () {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  });
+  useEffect(function watch() {
+    if (typeof window.matchMedia !== "function") return undefined;
+    var media = window.matchMedia(query);
+    function update() { setMatches(media.matches); }
+    update();
+    if (typeof media.addEventListener === "function") media.addEventListener("change", update);
+    else media.addListener(update);
+    return function cleanup() {
+      if (typeof media.removeEventListener === "function") media.removeEventListener("change", update);
+      else media.removeListener(update);
+    };
+  }, [query]);
+  return matches;
+}
+
 export function prefersReducedMotion() {
   return typeof window !== "undefined"
     && typeof window.matchMedia === "function"

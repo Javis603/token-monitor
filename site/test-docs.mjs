@@ -407,8 +407,21 @@ test("demo quota histories are continuous, current and fully attributed", () => 
   }
 });
 
+test("completed quota curves stay stable between live updates", () => {
+  const now = new Date(2026, 11, 2, 1).getTime();
+  function completedCycles(at) {
+    const window = { kind: "weekly", usedPercent: 45, resetsAt: new Date(at + 86400000).toISOString() };
+    const { points } = demoUsageHistory(window, "claude", at);
+    return points.filter(point => point.at === point.reset - 1).map(point => point.value);
+  }
+  const before = completedCycles(now);
+  assert.ok(before.length > 0);
+  assert.deepEqual(completedCycles(now + 4000), before);
+});
+
 test("overnight demo totals follow live throughput without changing yesterday's history", () => {
-  const now = new Date(2026, 11, 2, 1, 0);
+  // The snapshot must remain valid even after its period has expired on the host.
+  const now = new Date(2024, 11, 2, 1, 0);
   const before = demoStats(now);
   const after = demoStats(new Date(now.getTime() + 4000));
   const timedDelta = after.stats.periods.today.timedTokens - before.stats.periods.today.timedTokens;
