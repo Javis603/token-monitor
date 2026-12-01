@@ -2159,6 +2159,51 @@
   }
 
   /**
+   * Give each active workspace one phase for both legs of its route. Shared
+   * devices and grouped sessions have one card, so keep their accents steady
+   * when their routes run at different phases.
+   *
+   * @param {{ devices: any[], hubs: any[], endpoints: any[], devToHub: any[], hubToEnd: any[] } & Record<string, any>} graph
+   * @param {any[]} workspaceCandidates
+   */
+  function assignWorkspaceFlowPhases(graph, workspaceCandidates) {
+    // Use all active workspaces in scope so a ranking change at the display cap
+    // cannot retime routes that remain visible.
+    const hubIds = workspaceCandidates
+      .filter((hub) => hub.activeCount > 0 || hub.activeSessionCount > 0 || hub.raw?.activeDeviceIds?.length > 0)
+      .map((hub) => hub.id)
+      .sort();
+    const slots = Math.max(4, hubIds.length);
+    const hubPhases = new Map(hubIds.map((id, index) => [id, -1 - index / slots]));
+    for (const hub of graph.hubs) hub.flowPhase = hubPhases.get(hub.id) ?? 0;
+
+    /** @type {Map<string, number | null>} */
+    const devicePhases = new Map();
+    /** @type {Map<string, number | null>} */
+    const endpointPhases = new Map();
+    /** @param {Map<string, number | null>} phases @param {string} id @param {number} phase */
+    const recordPhase = (phases, id, phase) => {
+      const previous = phases.get(id);
+      phases.set(id, previous === undefined || previous === phase ? phase : null);
+    };
+    for (const edge of graph.devToHub) {
+      edge.flowPhase = edge.active ? hubPhases.get(edge.to) : 0;
+      if (edge.active) recordPhase(devicePhases, edge.from, edge.flowPhase);
+    }
+    for (const edge of graph.hubToEnd) {
+      edge.flowPhase = edge.active ? hubPhases.get(edge.from) : 0;
+      if (edge.active) recordPhase(endpointPhases, edge.to, edge.flowPhase);
+    }
+    for (const device of graph.devices) {
+      device.flowPhase = devicePhases.has(device.id) ? devicePhases.get(device.id) : 0;
+    }
+    for (const endpoint of graph.endpoints) {
+      endpoint.flowPhase = endpointPhases.has(endpoint.id) ? endpointPhases.get(endpoint.id) : 0;
+    }
+    return graph;
+  }
+
+  /**
    * Builds a 3-tier Live Neural Flow graph linking Devices -> Workspaces/Tools -> Sessions/Models.
    * Uses workspace/session data when available and falls back to Tools -> Models.
    *
@@ -2623,7 +2668,7 @@
           endpoints: Math.max(0, sessions.length - endpoints.length)
         }
       };
-      return flowMode === 'stagger' ? assignTopologyFlowPhases(graph) : graph;
+      return flowMode === 'stagger' ? assignWorkspaceFlowPhases(graph, sortedHubs) : graph;
     }
 
     // Fallback without workspace or session data: Devices -> Tools -> Models.
