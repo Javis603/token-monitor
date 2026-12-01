@@ -1211,18 +1211,22 @@ test('a failed full reload preserves the prior archive and stays pending for ret
 
 test('caps SQLite page cache, sets temp_store to FILE, and shrinks memory after scans and commits', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-pragma-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let writer = null;
+  let reader = null;
+  t.after(() => {
+    reader?.close();
+    writer?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const events = [];
   const options = {
     env: { TOKEN_MONITOR_SHARED_DIR: dir },
     DatabaseSync: databaseWithExecHook((sql) => events.push(sql.trim()))
   };
-  const writer = createSessionUsageArchiveStore(options);
-  t.after(() => writer.close());
+  writer = createSessionUsageArchiveStore(options);
   writer.capture(summary(100), new Date('2026-09-15T08:00:00.000Z'));
 
-  const reader = createSessionUsageArchiveStore(options);
-  t.after(() => reader.close());
+  reader = createSessionUsageArchiveStore(options);
   reader.read(new Date('2026-09-15T08:01:00.000Z'));
 
   assert.ok(events.includes('PRAGMA cache_size = -1024'));
