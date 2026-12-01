@@ -241,7 +241,7 @@ test('Model settings expose and persist the ranking metric without changing the 
     render: () => { renders++; }
   });
   const start = app.indexOf('function renderModelViewSettingsList()');
-  const end = app.indexOf('function renderTrendSettingsList()', start);
+  const end = app.indexOf('function renderProjectSettingsList()', start);
   vm.runInContext(app.slice(start, end), context);
   const [heading, group] = context.renderModelViewSettingsList().children[0].children;
   const [label] = heading.children;

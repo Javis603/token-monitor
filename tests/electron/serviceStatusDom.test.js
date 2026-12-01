@@ -260,7 +260,7 @@ test('Home limit provider settings stay compact and list only enabled providers'
 test('Home limit provider settings expand with the shared accordion transition', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderTrendSettingsList');
+  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderLimitsViewSettingsList');
   assert.match(app, /limits: \['homeLimitSettingsExpanded', 'homeLimitProviderContainer'\]/);
   assert.match(renderHomeSettingsList, /accordion-animated-container\$\{state\[subgroup\[0\]\] \? '' : ' hidden'\}/);
   assert.match(renderHomeSettingsList, /accordion-animation-inner/);
