@@ -344,6 +344,22 @@ test('switching during scoped admission keeps the old cleanup bound to that admi
   assert.equal((await f.runtime.retryCleanup()).ok, true);
 });
 
+test('repeating scoped consent leaves the active admission available for cleanup on switch', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const identity = f.runtime.status().identity;
+  const previous = f.context();
+  const enable = () => f.runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity });
+  assert.equal((await enable()).ok, true);
+  const owner = f.saved.titleOwner;
+  const requests = f.requests.length;
+  assert.equal((await enable()).ok, true);
+  assert.equal(f.saved.titleOwner, owner);
+  assert.equal(f.requests.slice(requests).some(row => row.body?.claim), false);
+  f.switch({ url: 'https://different.example' });
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+  assert.equal(f.policyFor(previous).enabled, false);
+});
+
 test('retrying a scoped credential write retains ownership in the private journal', async () => {
   const f = fixture({ scopedCleanup: true });
   const identity = f.runtime.status().identity;

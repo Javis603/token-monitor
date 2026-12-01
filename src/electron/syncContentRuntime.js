@@ -468,6 +468,7 @@ function createSyncContentRuntime({
             if (options.confirmed !== true) throw syncError('confirmation_required');
             if (!capabilities.sessionTitles.enabled) throw syncError('titles_not_allowed');
             if (admissionSignal.aborted) throw syncError('hub_changed');
+            if (state().enabled.sessionTitles) return { ok: true, status: status() };
             // A separate random journal ID lets restart distinguish a committed
             // admission from a later OFF journal at this same destination.
             admissionJournal = { ...captured, identity: crypto.randomUUID() };
