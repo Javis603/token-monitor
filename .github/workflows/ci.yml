@@ -18,32 +18,18 @@ defaults:
   run:
     shell: bash
 
-jobs:
-  static:
-    runs-on: ubuntu-latest
-    # Bound stalled runs instead of waiting for GitHub's six-hour default.
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - name: Verify vendored worker shared code is in sync
-        # Drift check is OS-independent; running it once on Linux avoids
-        # false positives from Windows CRLF checkout vs the LF sync writes.
-        run: |
-          npm run sync:worker
-          git diff --exit-code worker/src/shared \
-            || { echo "::error::worker/src/shared is stale — run 'npm run sync:worker' and commit."; exit 1; }
-      - run: npm run lint
-      - run: npm run typecheck
+env:
+  # Fails when the runner ignores TZ (or TZ is invalid): the same instant must
+  # render with the same offset locally and in the explicitly named zone.
+  TZ_GUARD: >-
+    const zone = process.env.TZ;
+    const show = options => new Date().toLocaleString('en-US', { ...options, timeZoneName: 'longOffset' });
+    if (show({ timeZone: zone }) !== show({})) {
+    console.error(`::error::TZ=${zone} is not applied: local time is ${show({})}`); process.exit(1); }
 
+jobs:
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.node-version }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
+    name: test (${{ matrix.os }}, ${{ matrix.node-version }}, ${{ matrix.tz }})
     runs-on: ${{ matrix.os }}
     # Bound stalled test runs instead of waiting for GitHub's six-hour default.
     timeout-minutes: 15
@@ -54,23 +40,23 @@ jobs:
         include:
           - os: ubuntu-latest
             node-version: '22.22.0'
+            tz: UTC
+            static: true
           - os: ubuntu-latest
             node-version: '24'
+            tz: Asia/Kathmandu
             coverage: true
           - os: macos-latest
             node-version: '24'
+            tz: Pacific/Chatham
           - os: windows-latest
             node-version: '22.22.0'
-            shard: '1/2'
-          - os: windows-latest
-            node-version: '22.22.0'
-            shard: '2/2'
+            tz: America/Los_Angeles
           - os: windows-latest
             node-version: '24'
-            shard: '1/2'
-          - os: windows-latest
-            node-version: '24'
-            shard: '2/2'
+            tz: Pacific/Kiritimati
+    env:
+      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -80,15 +66,27 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
+      - name: Confirm the runner uses the requested time zone
+        run: node -e "$TZ_GUARD"
+      - name: Verify vendored worker shared code is in sync
+        if: matrix.static == true
+        # Drift check is OS-independent; running it once on Linux avoids
+        # false positives from Windows CRLF checkout vs the LF sync writes.
+        run: |
+          npm run sync:worker
+          git diff --exit-code worker/src/shared \
+            || { echo "::error::worker/src/shared is stale — run 'npm run sync:worker' and commit."; exit 1; }
+      - if: matrix.static == true
+        run: npm run lint
+      - if: matrix.static == true
+        run: npm run typecheck
       - name: Run tests with coverage
         id: coverage
         if: matrix.coverage == true
         run: npx c8 node --test --test-concurrency=8 "tests/**/*.test.js"
       - name: Run tests
         if: matrix.coverage != true
-        env:
-          SHARD: ${{ matrix.shard || '' }}
-        run: node --test --test-concurrency=8 ${SHARD:+--test-shard=$SHARD} "tests/**/*.test.js"
+        run: node --test --test-concurrency=8 "tests/**/*.test.js"
       - name: Upload coverage reports
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -101,29 +99,23 @@ jobs:
           retention-days: 14
 
   timezones:
-    # Every GitHub-hosted runner sets its clock to UTC on every OS, so the
-    # os × node matrix above varies two axes and still samples a single UTC
-    # offset. Usage periods are cut at *local* midnight, so an assertion written
-    # against a UTC instant is green there by construction and the first person
-    # to see it red is a contributor running `npm run verify` at home.
+    # Without an explicit TZ, every GitHub-hosted runner uses UTC on every OS,
+    # so the os × node matrix above would vary two axes and still sample a
+    # single UTC offset. Usage periods are cut at *local* midnight, so an
+    # assertion written against a UTC instant is green there by construction
+    # and the first person to see it red is a contributor running
+    # `npm run verify` at home.
     #
-    # This is a list rather than "UTC plus one other" because each offset failed
-    # a different subset of the suite (#481): +02 and +10 were green while +07
-    # was not, and Kathmandu is here because +05:45 is not a whole hour.
-    name: timezone (${{ matrix.tz }})
+    # This coverage is a list rather than "UTC plus one other" because each
+    # offset failed a different subset of the suite (#481): +02 and +10 were
+    # green while +07 was not, and Kathmandu is here because +05:45 is not a
+    # whole hour. Four offsets ride the os × node legs above — Kathmandu on
+    # Ubuntu/24, Chatham on macOS/24, Los Angeles on Windows/22 and Kiritimati
+    # on Windows/24 — while the Ubuntu/22 leg covers UTC. This job runs the
+    # remaining Ho_Chi_Minh, Honolulu and Pago_Pago offsets serially, keeping
+    # all seven offsets plus UTC without paying for seven more runners.
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        tz:
-          - Asia/Ho_Chi_Minh
-          - Asia/Kathmandu
-          - Pacific/Chatham
-          - America/Los_Angeles
-          - Pacific/Honolulu
-          - Pacific/Pago_Pago
-          - Pacific/Kiritimati
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -133,9 +125,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Run the suite at this UTC offset
-        # Overlap I/O and real timer waits inside the suite. The offsets run on
-        # separate runners, so no commit pays for seven sequential suite runs.
-        env:
-          TZ: ${{ matrix.tz }}
-        run: node --test --test-concurrency=8 "tests/**/*.test.js"
+      - name: Run the suite at the remaining UTC offsets
+        run: |
+          for tz in Asia/Ho_Chi_Minh Pacific/Honolulu Pacific/Pago_Pago; do
+            echo "::group::TZ=$tz"
+            TZ="$tz" node -e "$TZ_GUARD"
+            TZ="$tz" node --test --test-concurrency=8 "tests/**/*.test.js"
+            echo "::endgroup::"
+          done
