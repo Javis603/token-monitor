@@ -1554,6 +1554,12 @@ html.native-high-contrast .dash-stage {
   --topo-phase-offset: calc(var(--topo-dur) * var(--topo-flow-phase, 0));
 }
 
+.topo-node.has-split-flow .topo-sweep-gradient,
+.topo-node.has-split-flow .topo-device-edge,
+.topo-node.has-split-flow .topo-port.is-live {
+  animation: none;
+}
+
 .topo-edge.is-offscreen {
   opacity: 0;
   visibility: hidden;

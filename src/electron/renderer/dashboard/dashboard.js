@@ -165,6 +165,7 @@ const state = {
   trendMetric: 'tokens',
   stageView: 'flow',
   flowMode: 'sync',
+  workspaceFlowOffsets: new Map(),
   heatmapView: '3d',
   heatmapMetric: 'cost',
   skylineColorMode: 'heat',
@@ -2657,7 +2658,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     const barColor = hasLiveFlow || d.liveTokPerSec > 0
       ? 'rgba(var(--overlay-rgb), 0.56)' : 'rgba(var(--overlay-rgb), 0.34)';
     const borderColor = colors.length ? `linear-gradient(180deg, transparent, ${colors.join(', ')}, transparent)` : '';
-    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
+    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', stagger && d.flowPhase === null ? 'has-split-flow' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
     const rateDeviceId = d.raw === null ? String(state.stats?.localDeviceId || 'local') : d.id;
     const rateSample = cardRateSamples[rateDeviceId];
     const rate = rateSample?.speed ?? d.liveTokPerSec;
@@ -2714,7 +2715,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
 
   const endsHtml = graph.endpoints.map((ep) => {
     const accent = displayColor(ep.color || '#6ab4f0');
-    const epCls = ['topo-node', 'topo-node--endpoint', ep.isActive ? 'is-active' : ''].filter(Boolean).join(' ');
+    const epCls = ['topo-node', 'topo-node--endpoint', ep.isActive ? 'is-active' : '', stagger && ep.flowPhase === null ? 'has-split-flow' : ''].filter(Boolean).join(' ');
     const iconHtml = ep.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(ep.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
@@ -4206,6 +4207,7 @@ function renderNow() {
     rateSamplesByDevice,
     syncedPagesLoaded: isSyncedSessionPagesLoaded(),
     rateMode: state.rateMode,
+    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets },
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),
