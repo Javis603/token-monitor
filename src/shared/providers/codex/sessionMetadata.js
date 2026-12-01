@@ -1,11 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
-const { findCodexSessionFiles, codexSessionFile } = require('../../sessionFiles');
-const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { findCodexSessionFiles, codexSessionFile, codexHomeDir, codexSessionHomes } = require('../../sessionFiles');
 const t3SessionMetadata = require('../../t3/sessionMetadata');
 const { expandHomePath, t3HomeDir, discoverT3DbPaths } = t3SessionMetadata;
 const { nativeIdForFile } = require('./sessionIdentity');
@@ -43,33 +41,6 @@ function cleanSessionTitle(value) {
   return truncateText(cleanText(withoutAttachments));
 }
 
-function codexHomeDir(options = {}) {
-  const homeDir = options.homeDir || os.homedir();
-  const env = options.env || process.env;
-  if (options.useEnvRoot !== false) {
-    const configured = cleanText(env.CODEX_HOME);
-    if (configured) return path.resolve(configured);
-  }
-  return path.join(homeDir, '.codex');
-}
-
-// Further Codex homes Tokscale reads usage from: configured custom scan paths
-// and inherited `codex:` entries in TOKSCALE_EXTRA_DIRS. A wrapper such as a
-// per-task CODEX_HOME keeps its thread database and transcripts there, so the
-// title and transcript lookups must read them after the primary home. Scoped
-// homes (WSL, remote mirrors) describe another machine and never use them.
-function extraCodexHomes(options = {}) {
-  if (options.useEnvRoot === false) return [];
-  const env = options.env || process.env;
-  const configured = normalizeCustomScanPaths(options.customScanPaths).codex || [];
-  const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
-    const separator = entry.indexOf(':');
-    return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
-      ? entry.slice(separator + 1).trim() : '';
-  });
-  return [...new Set([...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir)))];
-}
-
 function versionedDbFiles(dir, deps = {}) {
   const readdirSync = deps.readdirSync || fs.readdirSync;
   let names;
@@ -87,7 +58,7 @@ function versionedDbFiles(dir, deps = {}) {
 function discoverDbPaths(options = {}) {
   if (Array.isArray(options.dbPaths)) return [...new Set(options.dbPaths.map(String).filter(Boolean))];
   // The primary home answers first; readSessionMeta keeps the first row per id.
-  return [...new Set([codexHomeDir(options), ...extraCodexHomes(options)].flatMap((root) => [
+  return [...new Set(codexSessionHomes(options).flatMap((root) => [
     ...versionedDbFiles(root, options),
     ...versionedDbFiles(path.join(root, 'sqlite'), options)
   ]))];
@@ -207,7 +178,7 @@ function readT3SessionMeta(sessionIds, deps = {}) {
 
 function filesForSessionIds(sessionIds, { home, deps }) {
   const homeOptions = { homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome, customScanPaths: deps.customScanPaths };
-  const codexHomes = [...new Set([codexHomeDir(homeOptions), ...extraCodexHomes(homeOptions)])];
+  const codexHomes = codexSessionHomes(homeOptions);
   const files = new Map();
   const missing = new Set(sessionIds);
   for (const codexHome of codexHomes) {
