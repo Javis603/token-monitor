@@ -867,7 +867,9 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   // The catalog goes unreadable too, so the binding read is genuinely
   // unavailable instead of completing and deriving a native label.
   fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
-  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const unavailableBefore = updates.length;
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] }), 'the unavailable tick must succeed');
+  assert.equal(updates.length, unavailableBefore + 1, 'the unavailable tick must publish a new update');
   assert.equal(windowsScans, windowsScansBaseline,
     'the unavailable tick must stay anchored too');
   const unavailable = updates.at(-1);
@@ -1600,7 +1602,9 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     'the restored entry rides the saved windows after the full-scan restart');
 
   // A further anchored tick keeps the restored attribution serving.
-  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const restoredBefore = restartUpdates.length;
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] }), 'the restoration tick must succeed');
+  assert.equal(restartUpdates.length, restoredBefore + 1, 'the restoration tick must publish a new update');
   const restored = restartUpdates.at(-1);
   assert.equal(restored.today.sessions['antigravity:conv-b'].sessionEntry, 't3',
     'the map keeps restoring the held entry after the anchor validates');
