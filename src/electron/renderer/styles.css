@@ -4940,10 +4940,9 @@ html.is-windows .settings-panel select option {
   border-radius: 50%;
 }
 /* Running and ended are one ring (see sessionStateMarkup). While running, the
-   open ring turns at a constant 1.4s per turn, the pace of the app's other
-   spinners and the Edge Dock rail; only transform animates, which keeps it on
-   the compositor. Ending a turn closes the ring and then draws the tick, so the
-   check is the spinner coming to rest rather than a second picture. */
+   open ring turns once every 1.4s. Updating its angle 30 times a second keeps
+   the movement visible without changing the transform on every display refresh.
+   Ending a turn closes the ring and then draws the tick. */
 .home-session-spin {
   color: var(--text);
   opacity: 0;
@@ -4961,7 +4960,7 @@ html.is-windows .settings-panel select option {
 .home-session-spin-arc {
   stroke-dasharray: 80 20;
   transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
-  animation: session-ring-turn 1.4s linear infinite paused;
+  animation: session-ring-turn 1.4s steps(42) infinite paused;
 }
 .home-session-state[data-state="running"] .home-session-spin-arc { animation-play-state: running; }
 .home-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
