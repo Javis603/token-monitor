@@ -3634,9 +3634,6 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        // A failed write re-queued its snapshot above, so a later tick retries
-        // it when this condition runs again — an unchanged anchored tick is
-        // exactly the tick that would otherwise never rewrite the anchor.
         // An identity upgrade can hand frozen rows their first entry through
         // copySessionLinks without the fill or map paths seeing the key, so
         // the index relearns it here; unchanged ticks skip the rebuild.
@@ -3651,7 +3648,13 @@ function startCollector(options) {
       try {
         transformedSummary = await onUpdate?.(summary, reason);
       } finally {
-        if (anchorChanged) queueAnchorWrite(tickPricingRevision, tickSourceRevision);
+        // A failed write parks its snapshot for a later tick (see
+        // drainAnchorWrites). The rewrite consumes the park even on an
+        // unchanged anchored tick — exactly the tick that would otherwise
+        // never rewrite the anchor while the served attribution is newer
+        // than disk; the fresh snapshot carries everything the in-memory
+        // anchor holds.
+        if (anchorChanged || pendingAnchorRetry !== undefined) queueAnchorWrite(tickPricingRevision, tickSourceRevision);
       }
       if (includeHistory) {
         // Only restore the old baseline when publication kept the old History.
