@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,23 +25,40 @@ env:
     --test-reporter=./scripts/ci/test-timing-reporter.js
 
 jobs:
+  plan:
+    # Decides which jobs this change needs (scripts/ci/plan.js). Anything other
+    # than a docs-only pull request runs everything; a planner error fails the
+    # run instead of skipping work.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      timezones: ${{ steps.plan.outputs.timezones }}
+      widget: ${{ steps.plan.outputs.widget }}
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          # The merge base of base...head must be local for the diff.
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+      - id: plan
+        run: node scripts/ci/plan.js
+
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.node-version }})
+    needs: plan
     runs-on: ${{ matrix.os }}
     # Bound stalled test runs instead of waiting for GitHub's six-hour default.
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        # Exercise the minimum Node where chokidar 6 runs, plus Node 24 on every OS.
-        os: [ubuntu-latest]
-        node-version: ['22.22.0', '24']
-        include:
-          - os: windows-latest
-            node-version: '22.22.0'
-          - os: macos-latest
-            node-version: '24'
-          - os: windows-latest
-            node-version: '24'
+      # Exercise the minimum Node where chokidar 6 runs, plus Node 24 on every
+      # OS; the legs are listed in scripts/ci/plan.js (LEGS).
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -53,21 +71,21 @@ jobs:
       - name: Verify vendored worker shared code is in sync
         # Drift check is OS-independent; running it once on Linux avoids
         # false positives from Windows CRLF checkout vs the LF sync writes.
-        if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
+        if: matrix.static
         run: |
           npm run sync:worker
           git diff --exit-code worker/src/shared \
             || { echo "::error::worker/src/shared is stale — run 'npm run sync:worker' and commit."; exit 1; }
-      - if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
+      - if: matrix.static
         run: npm run lint
-      - if: runner.os == 'Linux' && matrix.node-version == '22.22.0'
+      - if: matrix.static
         run: npm run typecheck
       - name: Run tests with coverage
         id: coverage
-        if: runner.os == 'Linux' && matrix.node-version == '24'
+        if: matrix.coverage
         run: npx c8 node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
       - name: Run tests
-        if: runner.os != 'Linux' || matrix.node-version != '24'
+        if: ${{ !matrix.coverage }}
         run: node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
       - name: Upload test timing
         if: ${{ !cancelled() }}
@@ -102,6 +120,8 @@ jobs:
     # Files listed in tests/timezone-exempt.json reach no local-time API at
     # all (scripts/ci/tz-probe.js), so they run once in the os × node matrix
     # only. Every other file, including any new one, runs at every offset.
+    needs: plan
+    if: needs.plan.outputs.timezones == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -142,7 +162,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  mac-widget:
+  widget:
+    name: mac-widget
+    needs: plan
+    # Runs when a packaged path, the Widget build or this workflow changes, and
+    # on every push to main.
+    if: needs.plan.outputs.widget == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -194,3 +219,20 @@ jobs:
           test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
           test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
+
+  result:
+    # The single check to require: it fails unless every job the plan asked
+    # for succeeded and every job it skipped really was skipped.
+    name: CI result
+    needs: [plan, test, timezones, widget]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci/gate.js
