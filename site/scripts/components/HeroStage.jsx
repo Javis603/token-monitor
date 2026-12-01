@@ -10,8 +10,8 @@ function initialFrameWidth() {
   return Math.max(280, Math.min(DASHBOARD.width, window.innerWidth - 48));
 }
 
-function useDemoFrame(page, embed) {
-  var { lang } = useSiteLang();
+function useDemoFrame(page, embed, titleKey) {
+  var { lang, t } = useSiteLang();
   var frameRef = useRef(null);
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
@@ -22,11 +22,11 @@ function useDemoFrame(page, embed) {
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
   }
   useEffect(syncLanguage, [lang]);
-  return [frameRef, src, syncLanguage];
+  return { ref: frameRef, src, onLoad: syncLanguage, title: t(titleKey) };
 }
 
 function DashboardView({ frameWidth }) {
-  var [frameRef, src, syncLanguage] = useDemoFrame("app/src/electron/renderer/dashboard/dashboard.html", "hero");
+  var frameProps = useDemoFrame("app/src/electron/renderer/dashboard/dashboard.html", "hero", "desktop.dashboardTitle");
   var scale = Math.min(1, frameWidth / DASHBOARD.width);
   return (
     <div
@@ -37,13 +37,13 @@ function DashboardView({ frameWidth }) {
         height: Math.round(DASHBOARD.height * scale) + "px"
       }}
     >
-      <iframe onLoad={syncLanguage} ref={frameRef} src={src} title="Token Monitor dashboard, running live in your browser" width={DASHBOARD.width} height={DASHBOARD.height} />
+      <iframe {...frameProps} width={DASHBOARD.width} height={DASHBOARD.height} />
     </div>
   );
 }
 
 function MainWindowView({ frameWidth }) {
-  var [frameRef, src, syncLanguage] = useDemoFrame("app/src/electron/renderer/index.html", "hero-widget");
+  var frameProps = useDemoFrame("app/src/electron/renderer/index.html", "hero-widget", "desktop.widgetTitle");
   var scale = Math.min(1, Math.max(0, frameWidth - 24) / WIDGET.width);
   return (
     <div
@@ -54,7 +54,7 @@ function MainWindowView({ frameWidth }) {
         height: Math.round(WIDGET.height * scale) + "px"
       }}
     >
-      <iframe onLoad={syncLanguage} ref={frameRef} src={src} title="Token Monitor, running live in your browser" width={WIDGET.width} height={WIDGET.height} />
+      <iframe {...frameProps} width={WIDGET.width} height={WIDGET.height} />
     </div>
   );
 }
