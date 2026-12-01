@@ -5,6 +5,7 @@ const test = require('node:test');
 
 const {
   createFullScreenProbe,
+  createMacSpaceReader,
   macCurrentSpaceIsFullScreen,
   windowsDisplayIsFullScreen
 } = require('../../src/electron/edgeDock/fullScreenProbe');
@@ -122,21 +123,27 @@ test('the probe reports not full screen when native access is unavailable', () =
   assert.equal(createFullScreenProbe({ platform: 'linux' })(display), false);
 });
 
-test('macOS reader reads each display\'s current Space type and releases what it copies', () => {
+test('macOS reader checks each display and updates only the requested full-screen memberships', () => {
   const released = [];
   // CFDictionaryGetValue hands back CFNumber pointers, never bare numbers.
   const n = (value) => ({ value });
   const spaces = [
     // The primary display can be listed as 'Main' next to UUID entries.
-    { 'Display Identifier': 'Main', 'Current Space': { type: n(4) } },
-    { 'Display Identifier': EXTERNAL, 'Current Space': { type: n(0) } }
+    { 'Display Identifier': 'Main', 'Current Space': { type: n(4), ManagedSpaceID: n(3) },
+      Spaces: [{ type: n(0), ManagedSpaceID: n(1) }, { type: n(4), ManagedSpaceID: n(2) }, { type: n(4), ManagedSpaceID: n(3) }] },
+    { 'Display Identifier': EXTERNAL, 'Current Space': { type: n(0), ManagedSpaceID: n(4) },
+      Spaces: [{ type: n(0), ManagedSpaceID: n(4) }, { type: n(4), ManagedSpaceID: n(5) }] }
   ];
   const uuids = { 1: `uuid:${BUILT_IN}`, 2: `uuid:${EXTERNAL}` };
+  const edits = [];
+  const record = operation => (connection, windows, ids) => edits.push([operation, connection, windows[0].value, ids.map(id => id.value)]);
   const exported = {
     // Only the CGS names exist, so the reader has to fall back from SLS.
     CGSMainConnectionID: () => 7,
     CGMainDisplayID: () => 1,
     CGSCopyManagedDisplaySpaces: (connection) => (connection === 7 ? spaces : null),
+    CGSAddWindowsToSpaces: record('add'),
+    CGSRemoveWindowsFromSpaces: record('remove'),
     CGDisplayCreateUUIDFromDisplayID: (id) => uuids[id] || null,
     CFUUIDCreateString: (_alloc, uuid) => uuid.slice('uuid:'.length),
     CFStringCreateWithCString: (_alloc, value) => value,
@@ -145,6 +152,8 @@ test('macOS reader reads each display\'s current Space type and releases what it
     CFArrayGetValueAtIndex: (list, index) => list[index],
     CFDictionaryGetValue: (dict, key) => dict[key] ?? null,
     CFNumberGetValue: (number, _type, out) => { out[0] = number.value; return true; },
+    CFNumberCreate: (_alloc, _type, value) => n(value[0]),
+    CFArrayCreate: (_alloc, values) => values.slice(),
     CFRelease: (ref) => released.push(ref)
   };
   const fakeKoffi = {
@@ -163,4 +172,14 @@ test('macOS reader reads each display\'s current Space type and releases what it
   // A full-screen app on the primary must not hide a dock on the other display.
   assert.equal(probe({ id: 2, bounds: external }), false);
   assert.equal(released.filter((ref) => ref === spaces).length, 2, 'every copied Space list is released');
+  const reader = createMacSpaceReader(fakeKoffi);
+  reader.setPanelSpaces(42, 1, 'current');
+  assert.deepEqual(edits.splice(0), [['remove', 7, 42, [2, 5]], ['add', 7, 42, [3]]]);
+  reader.setPanelSpaces(42, 2, 'all');
+  assert.deepEqual(edits.splice(0), [['remove', 7, 42, [2, 3]], ['add', 7, 42, [5]]]);
+  reader.setPanelSpaces(42, 1, 'desktop');
+  assert.deepEqual(edits.splice(0), [['remove', 7, 42, [2, 3, 5]]]);
+  spaces.pop(); // With separate Spaces off, one managed Space covers both displays.
+  reader.setPanelSpaces(42, 2, 'current');
+  assert.deepEqual(edits, [['remove', 7, 42, [2]], ['add', 7, 42, [3]]]);
 });

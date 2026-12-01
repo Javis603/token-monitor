@@ -46,7 +46,7 @@ class Window extends EventEmitter {
   getOpacity() { return this.opacity; }
   setIgnoreMouseEvents(value) { this.ignoreMouse = value; }
   setAlwaysOnTop() {}
-  setVisibleOnAllWorkspaces() {}
+  setVisibleOnAllWorkspaces(_visible, { visibleOnFullScreen }) { this.fullScreenAccess = visibleOnFullScreen; }
   setVibrancy() {}
   setHasShadow() {}
   showInactive() { this.shown = true; }
@@ -73,7 +73,8 @@ function fixture(t, settings = {}, options = {}) {
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
   const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const controller = createNotchController({ ...deps, setPanelFullScreenAccess: options.setPanelFullScreenAccess, observeSpaceChanges: options.observeSpaceChanges,
+    readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -101,7 +102,7 @@ function wiredNotchOptions(overrides = {}) {
   const ensure = vm.runInNewContext(`${source}; ensureNotchController`, {
     notchController: null, settings: {}, BrowserWindow: {}, ipcMain: {}, screen: {},
     path, __dirname: path.join(__dirname, '../../src/electron'), process: { platform: 'darwin' },
-    toggleDockRateMode() {}, createFullScreenProbe: () => () => false,
+    toggleDockRateMode() {}, setPanelFullScreenAccess() {}, createFullScreenProbe: () => () => false,
     createNotchController: value => { options = value; return {}; }, ...overrides
   });
   ensure();
@@ -1336,6 +1337,53 @@ test('a single custom label preserves shared formatting', (t) => {
   assert.equal(last(f.windows[0]).summary.items[0].text, data.summary.items[0].text);
 });
 
+test('a desktop session summary is excluded from full-screen Spaces before the probe can see the swipe', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  let full = false, changed;
+  const f = fixture(t, { notchHoverAction: 'peek' }, {
+    reducedMotion: false, isFullScreen: () => full,
+    setPanelFullScreenAccess: (win, access) => { win.fullScreenAccess = access !== 'desktop'; },
+    observeSpaceChanges: listener => { changed = listener; return () => { changed = null; }; },
+    blurAvailable: () => true, applyBlurMask: () => true
+  });
+  const win = f.windows[0];
+  const sessions = Object.values(stats().periods.today.sessions);
+  f.controller.setData(buildNotchData({}, [{ metric: 'sessions', sessions }], { notchSummaryMode: 'sessions' }));
+  assert.ok(last(win).summary);
+  assert.equal(win.fullScreenAccess, false, 'WindowServer already keeps the visible desktop summary out of the destination');
+  full = true;
+  f.controller.poll(Date.now() + 1);
+  assert.ok(last(win).summary, 'the cached probe still describes the desktop');
+  // Just outside the camera, inside the old session summary. This must not wake the new Space.
+  f.screen.point = { x: native.right.origin.x + 15, y: 10 };
+  changed();
+  assert.equal(last(win).summary, null);
+  assert.equal(win.fullScreenAccess, false);
+  assert.equal(win.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration, 0);
+  changed(); // A second full-screen Space with the same app.
+  assert.equal(win.fullScreenAccess, false);
+  f.screen.point = { x: 735, y: 10 };
+  f.controller.poll();
+  assert.equal(win.fullScreenAccess, true, 'intentional full-screen hover can grow the entry');
+  press(f);
+  const opening = win.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload;
+  f.ipcMain.emit('topNotch:frame', { sender: win.webContents }, { id: opening.id, elapsed: opening.duration });
+  const blur = f.windows[1];
+  assert.ok(blur.shown);
+  assert.equal(blur.fullScreenAccess, true);
+  full = false;
+  f.screen.point = { x: 20, y: 400 };
+  changed();
+  assert.ok(last(win).summary);
+  assert.equal(win.fullScreenAccess, false);
+  assert.equal(blur.fullScreenAccess, false, 'the desktop blur cannot travel into the next full-screen Space');
+  f.preferences.notchHideSummaryInFullScreen = false;
+  f.controller.sync();
+  assert.equal(win.fullScreenAccess, true, 'opting out restores ordinary all-Spaces behavior');
+  f.controller.stop();
+  assert.equal(changed, null);
+});
+
 test('full-screen quiet mode retracts ears, retains configuration and restores it on hover and exit', (t) => {
   let full = false, reads = 0;
   const f = fixture(t, {}, {
@@ -2528,7 +2576,8 @@ test('entering full-screen collapses an open entry even when no summary changes 
       fullScreen = true;
       f.controller.poll(now + 1000);
       const collapsed = win.messages.filter(message => message.channel === 'topNotch:animate').at(-1).payload;
-      assert.notEqual(collapsed.id, opened.id, 'full-screen transition starts the existing collapse animation');
+      assert.notEqual(collapsed.id, opened.id, 'full-screen transition discards the desktop animation');
+      assert.equal(collapsed.duration, 0);
       ipcFrame(collapsed);
       assert.equal(last(win).expanded, false);
       assert.equal(last(win).motion.progress, 0);

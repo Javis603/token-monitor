@@ -27,6 +27,7 @@
 // dock always visible - the mode's desktop behaviour.
 
 const CF_STRING_ENCODING_UTF8 = 0x08000100;
+const CF_NUMBER_SINT32_TYPE = 3;
 const CF_NUMBER_DOUBLE_TYPE = 13;
 const CGS_SPACE_TYPE_FULL_SCREEN = 4;
 // The primary display may be listed under this name instead of its UUID.
@@ -108,6 +109,8 @@ function createMacSpaceReader(koffi) {
   const keys = {
     display: key('Display Identifier'),
     currentSpace: key('Current Space'),
+    spaces: key('Spaces'),
+    spaceId: key('ManagedSpaceID'),
     type: key('type')
   };
   const connection = MainConnectionID();
@@ -146,6 +149,11 @@ function createMacSpaceReader(koffi) {
     return value;
   }
 
+  function managedDisplayUuid(entry) {
+    const display = string(CFDictionaryGetValue(entry, keys.display));
+    return display === CGS_MAIN_DISPLAY_IDENTIFIER ? displayUuid(CGMainDisplayID()) : display;
+  }
+
   function currentSpaces() {
     const list = CopyManagedDisplaySpaces(connection);
     if (!list) return [];
@@ -155,11 +163,10 @@ function createMacSpaceReader(koffi) {
       for (let index = 0; index < count; index += 1) {
         const entry = CFArrayGetValueAtIndex(list, index);
         if (!entry) continue;
-        const display = string(CFDictionaryGetValue(entry, keys.display));
         spaces.push({
           // The primary display is re-read each time: it changes when the
           // user moves the menu bar to another display.
-          display: display === CGS_MAIN_DISPLAY_IDENTIFIER ? displayUuid(CGMainDisplayID()) : display,
+          display: managedDisplayUuid(entry),
           type: number(CFDictionaryGetValue(entry, keys.currentSpace), 'type')
         });
       }
@@ -169,7 +176,60 @@ function createMacSpaceReader(koffi) {
     }
   }
 
-  return { currentSpaces, displayUuid };
+  // AppKit's collection behavior applies when a Space or window is created.
+  // Also update existing full-screen Spaces when a floating panel changes role.
+  // Keep the writer optional so read-only Edge Dock probes never depend on it.
+  let writer;
+  function setPanelSpaces(windowNumber, displayId, access) {
+    if (!writer) {
+      const edit = name => privateFunc(spaceLibraries, ['SLS' + name, 'CGS' + name], 'void', ['int', 'void *', 'void *']);
+      writer = {
+        add: edit('AddWindowsToSpaces'), remove: edit('RemoveWindowsFromSpaces'),
+        array: cf.func('void *CFArrayCreate(void *alloc, void **values, intptr_t count, void *callbacks)'),
+        number: cf.func('void *CFNumberCreate(void *alloc, int type, uint32_t *value)')
+      };
+    }
+    const list = CopyManagedDisplaySpaces(connection);
+    if (!list) return false;
+    let windowRef, windows;
+    try {
+      const count = Number(CFArrayGetCount(list));
+      const uuid = displayUuid(displayId);
+      const add = [], remove = [];
+      for (let i = 0; i < count; i++) {
+        const entry = CFArrayGetValueAtIndex(list, i);
+        if (!entry) continue;
+        const selected = count === 1 || (uuid && managedDisplayUuid(entry) === uuid);
+        const currentId = number(CFDictionaryGetValue(entry, keys.currentSpace), 'spaceId');
+        const spaces = CFDictionaryGetValue(entry, keys.spaces);
+        const spaceCount = spaces ? Number(CFArrayGetCount(spaces)) : 0;
+        for (let j = 0; j < spaceCount; j++) {
+          const space = CFArrayGetValueAtIndex(spaces, j);
+          if (number(space, 'type') !== CGS_SPACE_TYPE_FULL_SCREEN) continue;
+          const id = CFDictionaryGetValue(space, keys.spaceId);
+          if (!id) continue;
+          const allowed = selected && (access === 'all' || (access === 'current' && number(space, 'spaceId') === currentId));
+          (allowed ? add : remove).push(id);
+        }
+      }
+      if (add.length || remove.length) {
+        windowRef = writer.number(null, CF_NUMBER_SINT32_TYPE, [windowNumber]);
+        windows = writer.array(null, [windowRef], 1, null);
+        for (const [edit, ids] of [[writer.remove, remove], [writer.add, add]]) {
+          if (!ids.length) continue;
+          const targets = writer.array(null, ids, ids.length, null);
+          try { edit(connection, windows, targets); } finally { CFRelease(targets); }
+        }
+      }
+      return true;
+    } finally {
+      if (windows) CFRelease(windows);
+      if (windowRef) CFRelease(windowRef);
+      CFRelease(list);
+    }
+  }
+
+  return { currentSpaces, displayUuid, setPanelSpaces };
 }
 
 function createWindowsZOrderReader(koffi) {
