@@ -188,14 +188,11 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
   const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const parentSignal = deps.signal;
-  const abortFromParent = () => controller?.abort(parentSignal?.reason);
-  if (controller && parentSignal) {
-    if (parentSignal.aborted) abortFromParent();
-    else parentSignal.addEventListener('abort', abortFromParent, { once: true });
-  }
   try {
-    const response = await fetchFn(url, { headers, ...(controller ? { signal: controller.signal } : {}) });
+    const signal = controller && deps.signal
+      ? AbortSignal.any([deps.signal, controller.signal])
+      : controller?.signal;
+    const response = await fetchFn(url, { headers, ...(signal ? { signal } : {}) });
     if (typeof options.onResponse === 'function') await options.onResponse(response);
     if (!response.ok) {
       const sourceChallenge = response.status === 403
@@ -220,7 +217,6 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
-    parentSignal?.removeEventListener?.('abort', abortFromParent);
   }
 }
 
