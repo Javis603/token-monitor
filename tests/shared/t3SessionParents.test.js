@@ -9,6 +9,7 @@ const sqlite = require('node:sqlite');
 const { readT3SessionParents, readT3SessionRelations, readT3SessionRelationResult } = require('../../src/shared/t3/sessionMetadata');
 const { applySessionMetadata, applyT3SessionParents, applySessionIdentities } = require('../../src/shared/sessionMetadata');
 const { normalizePeriod, mergePeriods, extractUsageFromTokscale, stripSessionTextFromPeriod } = require('../../src/shared/usage');
+const { withTransaction } = require('../helpers/sqliteFixture');
 
 function store(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-parents-'));
@@ -38,11 +39,13 @@ function store(t) {
 }
 
 function pair(s, childDriver = 'claudeAgent', parentDriver = 'codex') {
-  s.thread('parent');
-  s.thread('child', 'parent');
-  s.provider('launch-provider', 'parent', 'parent-native', parentDriver);
-  s.provider('child-provider', 'child', 'child-native', childDriver);
-  s.delegation('child-provider', 'launch-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('child', 'parent');
+    s.provider('launch-provider', 'parent', 'parent-native', parentDriver);
+    s.provider('child-provider', 'child', 'child-native', childDriver);
+    s.delegation('child-provider', 'launch-provider', 'parent');
+  });
 }
 
 function registry(s, instances) {
@@ -1181,17 +1184,19 @@ test('a saved Antigravity range gains the first verified T3 thread and parent', 
 
 test('relationship queries retain every requested child across the 400-ID query boundary', t => {
   const s = store(t);
-  s.thread('parent');
-  s.provider('parent-provider', 'parent', 'parent-native');
   const ids = Array.from({ length: 401 }, (_, i) => `child-native-${i}`);
-  for (const [i, id] of ids.entries()) {
-    s.thread(`child-${i}`, 'parent');
-    s.provider(`provider-${i}`, `child-${i}`, id, 'claudeAgent');
-    s.delegation(`provider-${i}`, 'parent-provider', 'parent');
-  }
-  s.thread('unrequested', 'parent');
-  s.provider('unrequested-provider', 'unrequested', 'unrequested-native', 'claudeAgent');
-  s.delegation('unrequested-provider', 'parent-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.provider('parent-provider', 'parent', 'parent-native');
+    for (const [i, id] of ids.entries()) {
+      s.thread(`child-${i}`, 'parent');
+      s.provider(`provider-${i}`, `child-${i}`, id, 'claudeAgent');
+      s.delegation(`provider-${i}`, 'parent-provider', 'parent');
+    }
+    s.thread('unrequested', 'parent');
+    s.provider('unrequested-provider', 'unrequested', 'unrequested-native', 'claudeAgent');
+    s.delegation('unrequested-provider', 'parent-provider', 'parent');
+  });
   const facts = readT3SessionRelations([...ids, ids[0], 'missing-native'], { homeDir: s.home, env: {} });
   assert.equal(facts.size, ids.length);
   for (const [i, id] of ids.entries()) {
