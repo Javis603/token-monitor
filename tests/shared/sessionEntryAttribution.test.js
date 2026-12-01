@@ -1613,3 +1613,105 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   assert.equal(restored.today.sessions['antigravity:conv-a'].sessionEntry, 'antigravity-cli',
     'a covered session re-establishes its native entry from fresh evidence');
 });
+
+test('a corrupt persisted row entry cannot erase frozen-row attribution across a full scan', async t => {
+  // An anchor written outside the widget may hold an invalid entry on a
+  // frozen row. The load boundary must drop it, or the Today row's invalid
+  // value shadows the valid Month entry in the held-value lookup and a full
+  // scan that omits the session erases the attribution entirely.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-rowfix-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpDb = new sqlite.DatabaseSync(path.join(acpRoot, 'conversation_summaries.db'));
+  const nativeDb = new sqlite.DatabaseSync(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
+  for (const db of [acpDb, nativeDb]) {
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+      workspace_uris TEXT, last_modified_time TEXT,
+      parent_conversation_id TEXT, agent_name TEXT
+    )`);
+  }
+  nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('conv-a', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  nativeDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    try { acpDb.close(); } catch (_) {}
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  const sessions = ['conv-a'];
+  const report = () => ({ entries: sessions.map(id => ({ client: 'antigravity', sessionId: id, model: 'm', input: 10 })) });
+  const collectorOptions = (updateSink = updates) => ({
+    clients: 'antigravity',
+    homeDir: home,
+    env: { T3CODE_HOME: t3Home },
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: true,
+    dailySessionSyncEnabled: true,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => {
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
+    onUpdate: value => updateSink.push(value)
+  });
+  handle = startCollector(collectorOptions());
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].today.sessions['antigravity:conv-a'].sessionEntry, 'antigravity-cli');
+  await handle.whenIdle();
+  handle.stop();
+
+  // Corrupt the persisted Today row the way external input could, and pin
+  // fullScanAt inside the trust window so the restart adopts the anchor and
+  // its immediately due full scan replaces it.
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(saved.month.sessions['antigravity:conv-a'].sessionEntry, 'antigravity-cli');
+  saved.today.sessions['antigravity:conv-a'].sessionEntry = '';
+  saved.fullScanAt = new Date(2026, 10, 25, 11, 0, 0).toISOString();
+  fs.writeFileSync(anchorPath, JSON.stringify(saved));
+
+  // The restart's full scan omits the session entirely.
+  sessions.length = 0;
+  const restartUpdates = [];
+  handle = startCollector(collectorOptions(restartUpdates));
+  for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(restartUpdates.length, 1);
+  const restarted = restartUpdates.at(-1);
+  assert.equal(restarted.today.sessions['antigravity:conv-a'], undefined,
+    'the scan omits the session, so no served row carries it');
+  await handle.whenIdle();
+  const carried = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(carried.sessionEntries?.['antigravity:conv-a'], 'antigravity-cli',
+    'the Month-held attribution survives the omitting scan through the carried prior');
+});
