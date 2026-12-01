@@ -38,16 +38,21 @@ function existingBailianCli(env, platform = process.platform, deps = {}) {
   return null;
 }
 
-function cliEnvironment(env, variant) {
+function cliEnvironment(env, variant, platform = process.platform) {
   // Reuse the CLI's saved login, without forwarding unrelated app credentials.
   const allowed = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot',
-    'XDG_CONFIG_HOME', 'BAILIAN_CONFIG_DIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+    'XDG_CONFIG_HOME', 'BAILIAN_CONFIG_DIR', 'DO_NOT_TRACK', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
-  const result = Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key)));
-  // Background quota reads must not update the CLI or generate CLI telemetry.
+  const entries = Object.entries(env);
+  const result = Object.fromEntries(entries.filter(([key]) => allowed.has(key)));
+  // Windows environment variable names are case-insensitive.
+  if (platform === 'win32' && !Object.hasOwn(result, 'DO_NOT_TRACK')) {
+    const optOut = entries.find(([key]) => key.toUpperCase() === 'DO_NOT_TRACK');
+    if (optOut) result.DO_NOT_TRACK = optOut[1];
+  }
+  // Background quota reads must not update the CLI.
   result.NO_UPDATE_NOTIFIER = '1';
-  result.DO_NOT_TRACK = '1';
   if (env.Path && !result.PATH) result.PATH = env.Path;
   if (!variant.personal) {
     const base = variant.id === 'intl' ? 'https://dashscope-intl.aliyuncs.com' : 'https://dashscope.aliyuncs.com';
@@ -100,10 +105,11 @@ function validatePersonalCLIUsage(value) {
 
 async function fetchBailianCLI(variant, deps = {}) {
   const env = deps.env || process.env;
-  const command = existingBailianCli(env, deps.platform || process.platform, deps);
+  const platform = deps.platform || process.platform;
+  const command = existingBailianCli(env, platform, deps);
   if (!command) return null;
-  const childEnv = cliEnvironment(env, variant);
-  const paths = (deps.platform || process.platform) === 'win32' ? path.win32 : path.posix;
+  const childEnv = cliEnvironment(env, variant, platform);
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   // Relative/empty PATH entries would search the child's temporary directory.
   // Keep the discovered CLI directory if none remain; an empty PATH also searches cwd.
   const absolutePath = (childEnv.PATH || '').split(paths.delimiter).filter(paths.isAbsolute);
@@ -114,14 +120,14 @@ async function fetchBailianCLI(variant, deps = {}) {
   }
   // npm's env-node entry also needs its adjacent interpreter after fallback discovery.
   const commandDir = paths.dirname(command);
-  if ((deps.platform || process.platform) !== 'win32'
+  if (platform !== 'win32'
     && !(childEnv.PATH || '').split(':').includes(commandDir)
     && existingExecutable(paths.join(commandDir, 'node'), deps)) {
     childEnv.PATH = childEnv.PATH ? `${childEnv.PATH}:${commandDir}` : commandDir;
   }
   let executable = command;
   let prefix = [];
-  if ((deps.platform || process.platform) === 'win32' && command.endsWith('.mjs')) {
+  if (platform === 'win32' && command.endsWith('.mjs')) {
     const npmDir = path.win32.resolve(path.win32.dirname(command), '..', '..', '..');
     const dirs = [npmDir, ...(env.PATH || env.Path || '').split(';').filter(Boolean)];
     executable = dirs.filter(path.win32.isAbsolute).map(dir => path.win32.join(dir, 'node.exe'))
