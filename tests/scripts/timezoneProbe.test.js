@@ -355,10 +355,14 @@ test('locale array accessors count as local while data locales stay explicit', (
 });
 
 test('formatter option accessors count as local despite data timeZone', (t) => {
-  for (const [property, value] of [['localeMatcher', 'lookup'], ['calendar', 'gregory']]) {
+  const fixtures = {
+    localeMatcher: "Object.defineProperty(options, 'localeMatcher', { get: () => 'lookup' });",
+    calendar: "Object.defineProperty(options, 'calendar', { get: () => 'gregory' });"
+  };
+  for (const [property, accessor] of Object.entries(fixtures)) {
     const run = runFixture(t, `
       const options = { timeZone: 'UTC' };
-      Object.defineProperty(options, ${JSON.stringify(property)}, { get: () => ${JSON.stringify(value)} });
+      ${accessor}
       new Intl.DateTimeFormat('en-US', options);
       new Date(0).toLocaleString('en-US', options);
     `);
