@@ -44,6 +44,9 @@ test('source, Widget input and non-doc paths select full mode with correct Widge
     [['tests/shared/foo.test.js'], false],
     [['tests/helpers/x.js'], false],
     [['package-lock.json'], true],
+    [['electron-builder.env'], true],
+    [['.npmrc'], true],
+    [['build/icons/icon.png'], true],
     [['.github/workflows/ci.yml'], true],
     [['newdir/thing.txt'], false],
     [['plugins/quota-alerts/README.md'], false],
@@ -254,4 +257,20 @@ test('gate rejects a failed, missing or malformed plan job', () => {
   assert.equal(evaluate(planned({ timezones: true, widget: true }), {}).ok, false);
   assert.equal(gateMain({ PLAN: '', NEEDS: '{}' }), 1);
   assert.equal(gateMain({ PLAN: '{', NEEDS: '{}' }), 1);
+});
+
+test('gate rejects structurally invalid plans even when downstream jobs are skipped', () => {
+  const skipped = results('skipped', 'skipped', 'skipped');
+  for (const invalid of [
+    {},
+    { mode: 'docs', jobs: { timezones: { run: false }, widget: { run: false } } },
+    { mode: 'docs', jobs: { test: { legs: [] }, timezones: { run: false }, widget: { run: false } } },
+    { mode: 'docs', jobs: { test: { legs: ['test (ubuntu-latest, 24)'] }, timezones: { run: 'false' }, widget: { run: false } } },
+    { mode: 'docs', jobs: { test: { legs: ['test (ubuntu-latest, 24)'] }, timezones: { run: false }, widget: { run: 0 } } },
+    { mode: 'invalid', jobs: { test: { legs: ['test (ubuntu-latest, 24)'] }, timezones: { run: false }, widget: { run: false } } }
+  ]) {
+    const result = evaluate(invalid, skipped);
+    assert.equal(result.ok, false, JSON.stringify(invalid));
+    assert.match(result.rows[0].reason, /invalid plan structure/);
+  }
 });

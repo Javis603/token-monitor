@@ -14,6 +14,9 @@ const LEGS = Object.freeze([
 
 const WIDGET_INPUTS = Object.freeze([
   'package-lock.json',
+  'electron-builder.env',
+  '.npmrc',
+  'build/**',
   'native/macos/**',
   'tests/mac-widget/**',
   'tests/electron/macWidget*',

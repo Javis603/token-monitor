@@ -2,10 +2,27 @@
 
 const fs = require('node:fs');
 
+function planStructureError(plan) {
+  if (!plan || typeof plan !== 'object') return 'plan is not an object';
+  if (plan.mode !== 'full' && plan.mode !== 'docs') return 'mode must be full or docs';
+  const legs = plan.jobs?.test?.legs;
+  if (!Array.isArray(legs) || legs.length === 0 || legs.some((leg) => typeof leg !== 'string')) {
+    return 'jobs.test.legs must be a non-empty array of strings';
+  }
+  if (typeof plan.jobs?.timezones?.run !== 'boolean') return 'jobs.timezones.run must be a boolean';
+  if (typeof plan.jobs?.widget?.run !== 'boolean') return 'jobs.widget.run must be a boolean';
+  return null;
+}
+
 function evaluate(plan, needs) {
   const rows = [];
   if (!plan || typeof plan !== 'object' || !needs || typeof needs !== 'object' || needs.plan?.result !== 'success') {
     rows.push({ job: 'plan', planned: 'run', actual: needs?.plan?.result || 'missing', reason: 'plan job did not succeed or plan output is missing', ok: false });
+    return { ok: false, rows };
+  }
+  const structureError = planStructureError(plan);
+  if (structureError) {
+    rows.push({ job: 'plan', planned: 'run', actual: 'invalid', reason: `invalid plan structure: ${structureError}`, ok: false });
     return { ok: false, rows };
   }
   for (const job of ['test', 'timezones', 'widget']) {
