@@ -814,6 +814,7 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   assert.equal(updates.length, 1);
   assert.equal(updates[0].today.sessions['antigravity:acp-conv'].sessionEntry, 'antigravity-cli');
   const windowsScansBaseline = windowsScans;
+  await handle.whenIdle();
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   const savedEntries = Object.values(savedAnchor.nativePastRanges?.periods || {})
     .map(period => period.sessions?.['antigravity:acp-conv']?.sessionEntry).filter(Boolean);
@@ -841,6 +842,7 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(upgraded[period].sessions['antigravity:acp-conv'].sessionEntry, 't3');
   }
+  await handle.whenIdle();
   const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   // Yesterday's own disk row, asserted directly: an aggregate over all saved
   // ranges (or a later range composition from Today) could mask a missing
@@ -955,6 +957,7 @@ CREATE TABLE conversation_summaries (
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(updates.length, 1);
+  await handle.whenIdle();
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.equal(preAnchor.today.sessions['antigravity:first-conv']?.sessionEntry, undefined,
     'the frozen row starts unattributed — the true first-attribution case');
@@ -973,6 +976,7 @@ CREATE TABLE conversation_summaries (
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(upgraded[period].sessions['antigravity:first-conv'].sessionEntry, 't3');
   }
+  await handle.whenIdle();
   const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.equal(upgradedAnchor.today.sessions['antigravity:first-conv'].sessionEntry, 't3',
     'the first confirmation persists on the frozen row itself');
@@ -1098,6 +1102,7 @@ test('delta and anchor persistence upgrade a saved native-CLI entry when T3 is c
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(upgraded[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
   }
+  await handle.whenIdle();
   const savedAnchor = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(savedAnchor[period].sessions['antigravity:upgrade-conv'].sessionEntry, 't3');
@@ -1188,6 +1193,7 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
   const windowsScansBaseline = windowsScans;
   assert.equal(updates[0].today.sessions['antigravity:idle-conv'], undefined,
     'the idle session has no Today row');
+  await handle.whenIdle();
   const preAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   // Presence first, then the entry: optional chaining would let a missing row
   // masquerade as an unattributed one and hollow out the regression.
@@ -1213,6 +1219,7 @@ test('a first t3 on a broader-only frozen row persists without a Today row', asy
     'the anchored tick must reuse the anchor instead of running a full-window scan');
   const resumed = updates.at(-1);
   assert.equal(resumed.today.sessions['antigravity:idle-conv'].sessionEntry, 't3');
+  await handle.whenIdle();
   const upgradedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.equal(upgradedAnchor.month.sessions['antigravity:idle-conv'].sessionEntry, 't3',
     'the first confirmation reaches the broader frozen row without a Today row');
@@ -1296,7 +1303,9 @@ test('a failed anchor write is retried by a later unchanged anchored tick', asyn
   const windowsScansBaseline = windowsScans;
 
   // Block the anchor write: the saved path now points at a directory, so
-  // writeFileSync fails after the in-memory anchor has already changed.
+  // the write fails after the in-memory anchor has already changed. The
+  // first tick's async write must land before the path becomes a directory.
+  await handle.whenIdle();
   fs.rmSync(anchorPath);
   fs.mkdirSync(anchorPath);
 
@@ -1323,6 +1332,7 @@ test('a failed anchor write is retried by a later unchanged anchored tick', asyn
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
   assert.equal(windowsScans, windowsScansBaseline,
     'the retry tick must stay anchored too');
+  await handle.whenIdle();
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(savedAnchor[period].sessions['antigravity:retry-conv'].sessionEntry, 't3');
@@ -1444,6 +1454,7 @@ test('a same-tick revocation and upgrade both land in the saved Yesterday range'
     assert.equal(mixed[period].sessions['antigravity:nat-conv'].sessionEntry, 't3',
       'the confirmed ACP row upgrades the CLI entry');
   }
+  await handle.whenIdle();
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   const yesterday = savedAnchor.nativePastRanges?.periods?.yesterday?.sessions || {};
   assert.equal(yesterday['antigravity:nat-conv']?.sessionEntry, 't3',
@@ -1545,6 +1556,7 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
   const seen = updates.at(-1);
   assert.equal(seen.today.sessions['antigravity:conv-b'].sessionEntry, 't3');
+  await handle.whenIdle();
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.equal(savedAnchor.sessionEntries?.['antigravity:conv-b'], 't3',
     'the confirmed entry of a window-less session is persisted separately');
@@ -1559,6 +1571,7 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   // Pin the restart to the full-scan path: fullScanAt after the pinned now
   // makes the trust check reject the anchor deterministically, so the restart
   // always runs the full-scan startup and restores attribution from the map.
+  await handle.whenIdle();
   const pinnedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   pinnedAnchor.fullScanAt = new Date(2026, 10, 25, 12, 30, 0).toISOString();
   fs.writeFileSync(anchorPath, JSON.stringify(pinnedAnchor));
@@ -1571,6 +1584,7 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
   const restarted = restartUpdates.at(-1);
   assert.equal(restarted.today.sessions['antigravity:conv-b'].sessionEntry, 't3',
     'the restarted collector restores the held entry from the persisted map');
+  await handle.whenIdle();
   const carriedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   // The full-scan restart restores the served rows from the map and saves the
   // restored entry on the fresh windows; the map keeps the value for any
