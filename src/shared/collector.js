@@ -2566,6 +2566,7 @@ function startCollector(options) {
   let watchFallbackCode = null;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
+  let antigravitySourceScanDue = false;
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
   // Source events waiting on the shared throttle, and the timer that comes back
@@ -2987,6 +2988,22 @@ function startCollector(options) {
       let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
+      const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      const scansAntigravity = trackedClients.has('antigravity')
+        && (targetClients.length === 0 || targetClients.includes('antigravity'));
+      const antigravityAcknowledged = !skipAntigravitySync
+        && scansAntigravity
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
+        ? sourceSyncQueue.acknowledge(['antigravity']) : [];
+      const consumedSourceSync = mergeSelfSyncSelection(
+        mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync),
+        antigravityAcknowledged
+      ) || [];
+      // A covering tick can update the cache, then discard its scan before
+      // publication. Keep recovery due until Antigravity is published.
+      if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
+        antigravitySourceScanDue = true;
+      }
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -3035,11 +3052,8 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(
-          mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync) || [],
-          kind
-        ),
-        targetClients: anchored && targetAnchorReady ? requestedTargetClients : [],
+        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
+        targetClients,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
@@ -3312,6 +3326,7 @@ function startCollector(options) {
       lastTickDurationMs = Math.max(0, tickFinishedAt - tickStartedAt);
       lastTickFailureCode = null;
       tickHadFailure = false;
+      if (scansAntigravity) antigravitySourceScanDue = false;
       if (hadPreviousFailure) {
         emitDiagnosticEvent({
           subsystem: 'collector',
@@ -3589,10 +3604,11 @@ function startCollector(options) {
       // its sync drops to the short floor instead of waiting out the idle
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
+      const targetClients = takeWatchClients();
       runTick(reason, {
         todayOnly: true,
-        targetClients: takeWatchClients(),
-        sourceSelfSync: sourceSyncQueue.takeDue()
+        targetClients,
+        sourceSelfSync: sourceSyncQueue.takeDue(targetClients)
       });
     }, delayMs);
   }
@@ -3872,6 +3888,7 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !antigravitySourceScanDue &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
@@ -3883,7 +3900,6 @@ function startCollector(options) {
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
     const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
-    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue() : null;
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync
@@ -3892,6 +3908,7 @@ function startCollector(options) {
     // name the client, but that tracks the IDE writing rather than the sync
     // landing, so targeting alone would still miss the sync output.
     const targetClients = activityGated ? takeWatchClients(selfSyncedClients) : [];
+    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue(anchorToday ? targetClients : []) : null;
     runTick('interval', {
       ...(anchorToday ? { todayOnly: true, refreshWsl: true, targetClients } : {}),
       ...(sourceSelfSync ? { sourceSelfSync } : {}),

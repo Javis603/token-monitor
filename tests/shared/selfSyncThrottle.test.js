@@ -334,6 +334,14 @@ test('a deadline landing mid-tick retries rather than widening the tick', () => 
   assert.deepEqual(drained, [['antigravity']]);
 });
 
+test('a targeted watch tick leaves unrelated source work queued', () => {
+  const { queue } = queueHarness();
+  queue.schedule('antigravity');
+  assert.equal(queue.takeDue(['codex']), null);
+  assert.equal(queue.size, 1);
+  assert.deepEqual(queue.takeDue(['antigravity']), ['antigravity']);
+});
+
 test('a forced sync acknowledges only the clients it names', () => {
   const { clock, throttle, queue } = queueHarness();
   throttle.claim('cursor', 0);
