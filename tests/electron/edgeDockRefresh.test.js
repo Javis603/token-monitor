@@ -463,7 +463,7 @@ test('forecast completion and session expiry re-project the manually refreshed d
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(options\)/);
+  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -510,6 +510,31 @@ function clientFixture() {
   context.dockStats = old;
   return { ...fixtureResult, response, old };
 }
+
+test('a concurrent cached IPC publication cannot suppress a fresh Hub response', async () => {
+  const { context, response } = clientFixture();
+  const cached = { updatedAt: 'cached' };
+  const fresh = { updatedAt: 'fresh' };
+  const notifications = [];
+  let handler;
+  Object.assign(context, {
+    streamConnected: true,
+    statsPushSource: null,
+
+    currentHubStatsCache: () => cached,
+    latestHubStatsReceivedAt: new Date().toISOString(),
+    HUB_STREAM_CACHE_FRESH_MS: 60_000,
+    getSyncContentRuntime: () => ({ notifyStats: (stats, options) => notifications.push([stats, Boolean(options.cached)]) }),
+    ipcMain: { handle: (_name, fn) => { handler = fn; } }
+  });
+  const start = main.indexOf("  ipcMain.handle('stats:get',");
+  vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
+  const pending = handler({}, {});
+  assert.equal(await handler({}, { streamCache: true }), cached);
+  response.resolve(fresh);
+  assert.equal(await pending, fresh);
+  assert.deepEqual(notifications, [[cached, true], [fresh, false]]);
+});
 
 test('App-only Client refresh updates the dock and replaces its previous manual snapshot', async () => {
   const { context, response, old } = clientFixture();
