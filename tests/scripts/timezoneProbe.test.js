@@ -187,18 +187,23 @@ test('Date constructor flags functions with coercion hooks in the vm realm', (t)
 });
 
 test('Date brand checks do not mistake objects inheriting Date.prototype for dates', (t) => {
-  const run = runFixture(t, `
+  const main = runFixture(t, `
     const fake = Object.create(Date.prototype);
     Object.defineProperty(fake, Symbol.toPrimitive, { value: () => '2026-10-23T00:00:00' });
     new Date(fake);
+  `, { env: { TZ: 'Asia/Kathmandu' } });
+  assertCleanRun(main);
+  assert.ok(main.reasons.has('date-constructor:coercible-object'), 'main realm');
+
+  const vm = runFixture(t, `
     require('node:vm').runInNewContext(\`
       const fake = Object.create(Date.prototype);
       Object.defineProperty(fake, Symbol.toPrimitive, { value: () => '2026-10-23T00:00:00' });
       new Date(fake);
     \`, {});
   `, { env: { TZ: 'Asia/Kathmandu' } });
-  assertCleanRun(run);
-  assert.ok(run.reasons.has('date-constructor:coercible-object'));
+  assertCleanRun(vm);
+  assert.ok(vm.reasons.has('date-constructor:coercible-object'), 'vm realm');
 });
 
 test('Date replacement preserves identity, subclassing, and prototype relationships', (t) => {
