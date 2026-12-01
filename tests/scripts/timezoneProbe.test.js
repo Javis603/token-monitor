@@ -352,6 +352,36 @@ test('node:sqlite date and time functions are detected regardless of arguments',
   assert.equal(negative.reasons.size, 0);
 });
 
+test('sqlite probe matches raw and comment-normalized SQL forms independently', (t) => {
+  const commented = runFixture(t, `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.prepare("SELECT/* note */datetime('2026-10-23', ?)");
+    db.close();
+  `);
+  assertCleanRun(commented);
+  assert.ok(commented.reasons.has('sqlite:prepare'));
+
+  const quotedDash = runFixture(t, `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.prepare("SELECT '--', datetime(?, ?)");
+    db.close();
+  `);
+  assertCleanRun(quotedDash);
+  assert.ok(quotedDash.reasons.has('sqlite:prepare'));
+
+  const columnOnly = runFixture(t, `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE t(time TEXT)');
+    db.prepare('SELECT time FROM t');
+    db.close();
+  `);
+  assertCleanRun(columnOnly);
+  assert.equal(columnOnly.reasons.size, 0);
+});
+
 test('Intl.DateTimeFormat prototype constructor is instrumented in main and vm realms', (t) => {
   const positive = runFixture(t, `
     const assert = require('node:assert/strict');
