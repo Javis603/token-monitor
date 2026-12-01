@@ -319,7 +319,8 @@
       if (id === 'edgeDock') {
         const mode = prefs.edgeDockMode || 'autoHide';
         const modeKey = `settings.edgeDock.mode.${mode}`;
-        const side = prefs.edgeDockSide === 'left' ? 'left' : 'right';
+        const chosen = prefs.edgeDockSide;
+        const side = ['left', 'top', 'bottom'].includes(chosen) ? chosen : 'right';
         const parts = [t(modeKey)];
         if (!Number.isFinite(prefs.edgeDockFloatingX)) parts.push(t(`settings.edgeDockSide.${side}`));
         return parts.join(' · ');
@@ -366,7 +367,10 @@
 
     function sync() {
       container.dataset.platform = platform() || 'unknown';
-      container.dataset.edgeSide = settings()?.edgeDockSide === 'left' ? 'left' : 'right';
+      // The overview thumbnail follows the chosen edge, so a top or bottom bar is
+      // not previewed as a side rail the user did not pick.
+      const dockSide = settings()?.edgeDockSide;
+      container.dataset.edgeSide = ['left', 'top', 'bottom'].includes(dockSide) ? dockSide : 'right';
       if (!available(active)) open('main');
       for (const node of container.querySelectorAll('[data-i18n]')) {
         node.textContent = t(node.dataset.i18n);
