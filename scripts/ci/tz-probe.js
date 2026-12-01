@@ -71,7 +71,88 @@ function parsedStringIsTzSensitive(text, originalParse) {
   return Number.isNaN(forced) || forced !== parsed;
 }
 
-function installDateAndIntl(recordReason, isProxy) {
+const objectLike = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+function prototypeChainHasProxy(value) {
+  let current = value;
+  while (objectLike(current)) {
+    if (isProxy(current)) return true;
+    try {
+      current = Object.getPrototypeOf(current);
+    } catch (_) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function arrayIndex(key) {
+  if (!/^(?:0|[1-9]\d*)$/.test(key)) return -1;
+  const index = Number(key);
+  return index < 4294967295 ? index : -1;
+}
+
+function localesAreSimple(locales) {
+  if (locales === undefined || typeof locales === 'string') return true;
+  if (prototypeChainHasProxy(locales) || !Array.isArray(locales)) return false;
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(locales, 'length');
+  if (!lengthDescriptor || !hasOwn(lengthDescriptor, 'value') || typeof lengthDescriptor.value !== 'number') return false;
+  let indexCount = 0;
+  for (const key of Object.getOwnPropertyNames(locales)) {
+    if (arrayIndex(key) < 0) continue;
+    indexCount++;
+    const descriptor = Object.getOwnPropertyDescriptor(locales, key);
+    if (!descriptor || !hasOwn(descriptor, 'value') || typeof descriptor.value !== 'string') return false;
+  }
+  return indexCount === lengthDescriptor.value;
+}
+
+const formatOptionNames = [
+  'localeMatcher', 'calendar', 'numberingSystem', 'hour12', 'hourCycle',
+  'timeZone', 'weekday', 'era', 'year', 'month', 'day', 'dayPeriod', 'hour',
+  'minute', 'second', 'fractionalSecondDigits', 'timeZoneName', 'formatMatcher',
+  'dateStyle', 'timeStyle'
+];
+
+function formatOptionDescriptors(options) {
+  if (!objectLike(options)) return null;
+  const descriptors = new Map();
+  let current = options;
+  while (objectLike(current)) {
+    if (isProxy(current)) return null;
+    for (const name of formatOptionNames) {
+      if (descriptors.has(name)) continue;
+      let descriptor;
+      try {
+        descriptor = Object.getOwnPropertyDescriptor(current, name);
+      } catch (_) {
+        return null;
+      }
+      if (descriptor) descriptors.set(name, descriptor);
+    }
+    try {
+      current = Object.getPrototypeOf(current);
+    } catch (_) {
+      return null;
+    }
+  }
+  return descriptors;
+}
+
+function formatTimeZoneIsLocal(locales, options) {
+  if (!localesAreSimple(locales)) return true;
+  const descriptors = formatOptionDescriptors(options);
+  if (!descriptors) return true;
+  for (const name of formatOptionNames) {
+    const descriptor = descriptors.get(name);
+    if (descriptor && (!hasOwn(descriptor, 'value') || objectLike(descriptor.value))) return true;
+  }
+  const timeZone = descriptors.get('timeZone');
+  return !timeZone || timeZone.value === undefined;
+}
+
+function installDateAndIntl(recordReason) {
   const OriginalDate = globalThis.Date;
   const originalProto = OriginalDate.prototype;
   const originalGetTime = originalProto.getTime;
@@ -82,80 +163,6 @@ function installDateAndIntl(recordReason, isProxy) {
     } catch (_) {
       return false;
     }
-  };
-  const objectLike = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
-  const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-  const prototypeChainHasProxy = (value) => {
-    let current = value;
-    while (objectLike(current)) {
-      if (isProxy(current)) return true;
-      try {
-        current = Object.getPrototypeOf(current);
-      } catch (_) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const arrayIndex = (key) => {
-    if (!/^(?:0|[1-9]\d*)$/.test(key)) return -1;
-    const index = Number(key);
-    return index < 4294967295 ? index : -1;
-  };
-  const localesAreSimple = (locales) => {
-    if (locales === undefined || typeof locales === 'string') return true;
-    if (prototypeChainHasProxy(locales) || !Array.isArray(locales)) return false;
-    const lengthDescriptor = Object.getOwnPropertyDescriptor(locales, 'length');
-    if (!lengthDescriptor || !hasOwn(lengthDescriptor, 'value') || typeof lengthDescriptor.value !== 'number') return false;
-    let indexCount = 0;
-    for (const key of Object.getOwnPropertyNames(locales)) {
-      if (arrayIndex(key) < 0) continue;
-      indexCount++;
-      const descriptor = Object.getOwnPropertyDescriptor(locales, key);
-      if (!descriptor || !hasOwn(descriptor, 'value') || typeof descriptor.value !== 'string') return false;
-    }
-    return indexCount === lengthDescriptor.value;
-  };
-  const formatOptionNames = [
-    'localeMatcher', 'calendar', 'numberingSystem', 'hour12', 'hourCycle',
-    'timeZone', 'weekday', 'era', 'year', 'month', 'day', 'dayPeriod', 'hour',
-    'minute', 'second', 'fractionalSecondDigits', 'timeZoneName', 'formatMatcher',
-    'dateStyle', 'timeStyle'
-  ];
-  const formatOptionDescriptors = (options) => {
-    if (!objectLike(options)) return null;
-    const descriptors = new Map();
-    let current = options;
-    while (objectLike(current)) {
-      if (isProxy(current)) return null;
-      for (const name of formatOptionNames) {
-        if (descriptors.has(name)) continue;
-        let descriptor;
-        try {
-          descriptor = Object.getOwnPropertyDescriptor(current, name);
-        } catch (_) {
-          return null;
-        }
-        if (descriptor) descriptors.set(name, descriptor);
-      }
-      try {
-        current = Object.getPrototypeOf(current);
-      } catch (_) {
-        return null;
-      }
-    }
-    return descriptors;
-  };
-  const timeZoneIsLocal = (locales, options) => {
-    if (!localesAreSimple(locales)) return true;
-    const descriptors = formatOptionDescriptors(options);
-    if (!descriptors) return true;
-    for (const name of formatOptionNames) {
-      const descriptor = descriptors.get(name);
-      if (descriptor && (!hasOwn(descriptor, 'value') || objectLike(descriptor.value))) return true;
-    }
-    const timeZone = descriptors.get('timeZone');
-    return !timeZone || timeZone.value === undefined;
   };
   const localMethods = [
     'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
@@ -177,7 +184,7 @@ function installDateAndIntl(recordReason, isProxy) {
     const original = originalProto[name];
     if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
     const wrapped = function (locales, options, ...rest) {
-      if (timeZoneIsLocal(locales, options)) recordReason(`date-local:${name}`);
+      if (formatTimeZoneIsLocal(locales, options)) recordReason(`date-local:${name}`);
       return original.call(this, locales, options, ...rest);
     };
     Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
@@ -212,7 +219,7 @@ function installDateAndIntl(recordReason, isProxy) {
     const originalDtfProto = OriginalDateTimeFormat.prototype;
     function DateTimeFormatProbe(...args) {
       const options = args[1];
-      if (timeZoneIsLocal(args[0], options)) recordReason('intl:local-timezone');
+      if (formatTimeZoneIsLocal(args[0], options)) recordReason('intl:local-timezone');
       if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
       return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
     }
@@ -224,7 +231,7 @@ function installDateAndIntl(recordReason, isProxy) {
   }
 }
 
-installDateAndIntl(record, isProxy);
+installDateAndIntl(record);
 
 function basenameCommand(command) {
   const text = String(command || '').trim();
@@ -443,91 +450,24 @@ function installEnvironmentProxy() {
   active = true;
 }
 
-function installVmProbes(globalObject, recordReason, isProxy) {
+function installVmProbes(globalObject, recordReason, bridge) {
+  const defineProperty = bridge.defineProperty;
+  const setPrototypeOf = bridge.setPrototypeOf;
+  const reflectApply = bridge.reflectApply;
+  const reflectConstruct = bridge.reflectConstruct;
+  const classifyTimeZone = bridge.classifyTimeZone;
+  const parseIsSensitive = bridge.parseIsSensitive;
+  const stringValue = bridge.stringValue;
   const OriginalDate = globalObject.Date;
   const originalProto = OriginalDate.prototype;
   const originalGetTime = originalProto.getTime;
   const isOriginalDate = (value) => {
     try {
-      originalGetTime.call(value);
+      reflectApply(originalGetTime, value, []);
       return true;
     } catch (_) {
       return false;
     }
-  };
-  const objectLike = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
-  const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-  const prototypeChainHasProxy = (value) => {
-    let current = value;
-    while (objectLike(current)) {
-      if (isProxy(current)) return true;
-      try {
-        current = Object.getPrototypeOf(current);
-      } catch (_) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const arrayIndex = (key) => {
-    if (!/^(?:0|[1-9]\d*)$/.test(key)) return -1;
-    const index = Number(key);
-    return index < 4294967295 ? index : -1;
-  };
-  const localesAreSimple = (locales) => {
-    if (locales === undefined || typeof locales === 'string') return true;
-    if (prototypeChainHasProxy(locales) || !Array.isArray(locales)) return false;
-    const lengthDescriptor = Object.getOwnPropertyDescriptor(locales, 'length');
-    if (!lengthDescriptor || !hasOwn(lengthDescriptor, 'value') || typeof lengthDescriptor.value !== 'number') return false;
-    let indexCount = 0;
-    for (const key of Object.getOwnPropertyNames(locales)) {
-      if (arrayIndex(key) < 0) continue;
-      indexCount++;
-      const descriptor = Object.getOwnPropertyDescriptor(locales, key);
-      if (!descriptor || !hasOwn(descriptor, 'value') || typeof descriptor.value !== 'string') return false;
-    }
-    return indexCount === lengthDescriptor.value;
-  };
-  const formatOptionNames = [
-    'localeMatcher', 'calendar', 'numberingSystem', 'hour12', 'hourCycle',
-    'timeZone', 'weekday', 'era', 'year', 'month', 'day', 'dayPeriod', 'hour',
-    'minute', 'second', 'fractionalSecondDigits', 'timeZoneName', 'formatMatcher',
-    'dateStyle', 'timeStyle'
-  ];
-  const formatOptionDescriptors = (options) => {
-    if (!objectLike(options)) return null;
-    const descriptors = new Map();
-    let current = options;
-    while (objectLike(current)) {
-      if (isProxy(current)) return null;
-      for (const name of formatOptionNames) {
-        if (descriptors.has(name)) continue;
-        let descriptor;
-        try {
-          descriptor = Object.getOwnPropertyDescriptor(current, name);
-        } catch (_) {
-          return null;
-        }
-        if (descriptor) descriptors.set(name, descriptor);
-      }
-      try {
-        current = Object.getPrototypeOf(current);
-      } catch (_) {
-        return null;
-      }
-    }
-    return descriptors;
-  };
-  const timeZoneIsLocal = (locales, options) => {
-    if (!localesAreSimple(locales)) return true;
-    const descriptors = formatOptionDescriptors(options);
-    if (!descriptors) return true;
-    for (const name of formatOptionNames) {
-      const descriptor = descriptors.get(name);
-      if (descriptor && (!hasOwn(descriptor, 'value') || objectLike(descriptor.value))) return true;
-    }
-    const timeZone = descriptors.get('timeZone');
-    return !timeZone || timeZone.value === undefined;
   };
   const localMethods = [
     'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes',
@@ -535,63 +475,55 @@ function installVmProbes(globalObject, recordReason, isProxy) {
     'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setYear',
     'toString', 'toDateString', 'toTimeString'
   ];
-  const parsedStringIsTzSensitive = (text) => {
-    const parsed = OriginalDate.parse(text);
-    const isoDateOnly = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/.test(text) && !/^-000000(?:-\d{2}(?:-\d{2})?)?$/.test(text);
-    const explicitZone = /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text);
-    if (isoDateOnly || explicitZone) return false;
-    if (Number.isNaN(parsed)) return /[0-9]/.test(text);
-    const forced = OriginalDate.parse(`${text} UTC`);
-    return Number.isNaN(forced) || forced !== parsed;
-  };
   for (const name of localMethods) {
     const original = originalProto[name];
     originalProto[name] = function (...args) {
       recordReason(`date-local:${name}`);
-      return original.apply(this, args);
+      return reflectApply(original, this, args);
     };
   }
   for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
     const original = originalProto[name];
     originalProto[name] = function (locales, options, ...rest) {
-      if (timeZoneIsLocal(locales, options)) recordReason(`date-local:${name}`);
-      return original.call(this, locales, options, ...rest);
+      if (classifyTimeZone(locales, options)) recordReason(`date-local:${name}`);
+      return reflectApply(original, this, [locales, options, ...rest]);
     };
   }
   function DateProbe(...args) {
     if (new.target) {
       if (args.length >= 2) recordReason('date-constructor:local-components');
-      else if (args.length === 1 && typeof args[0] === 'string' && parsedStringIsTzSensitive(args[0])) recordReason('date-constructor:local-string');
+      else if (args.length === 1 && typeof args[0] === 'string' && parseIsSensitive(args[0], OriginalDate.parse)) recordReason('date-constructor:local-string');
       else if (args.length === 1 && args[0] !== null && (typeof args[0] === 'object' || typeof args[0] === 'function') && !isOriginalDate(args[0])) {
         recordReason('date-constructor:coercible-object');
       }
-      return Reflect.construct(OriginalDate, args, new.target);
+      return reflectConstruct(OriginalDate, args, new.target);
     }
     recordReason('date-call:local-string');
-    return OriginalDate();
+    return reflectApply(OriginalDate, undefined, []);
   }
-  Object.setPrototypeOf(DateProbe, OriginalDate);
+  setPrototypeOf(DateProbe, OriginalDate);
   DateProbe.prototype = originalProto;
-  Object.defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
+  defineProperty(DateProbe, 'name', { value: 'Date', configurable: true });
   DateProbe.parse = function (value) {
     if (value !== null && (typeof value === 'object' || typeof value === 'function')) recordReason('date-parse:coercible');
-    else if (parsedStringIsTzSensitive(String(value))) recordReason('date-parse:local-string');
-    return OriginalDate.parse(value);
+    else if (parseIsSensitive(stringValue(value), OriginalDate.parse)) recordReason('date-parse:local-string');
+    return reflectApply(OriginalDate.parse, OriginalDate, [value]);
   };
-  Object.defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });
+  defineProperty(originalProto, 'constructor', { value: DateProbe, writable: true, configurable: true });
   globalObject.Date = DateProbe;
   const OriginalDateTimeFormat = globalObject.Intl?.DateTimeFormat;
   if (OriginalDateTimeFormat) {
+    const originalDtfProto = OriginalDateTimeFormat.prototype;
     function DateTimeFormatProbe(...args) {
       const options = args[1];
-      if (timeZoneIsLocal(args[0], options)) recordReason('intl:local-timezone');
-      if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
-      return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
+      if (classifyTimeZone(args[0], options)) recordReason('intl:local-timezone');
+      if (new.target) return reflectConstruct(OriginalDateTimeFormat, args, new.target);
+      return reflectConstruct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
     }
-    Object.setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
-    DateTimeFormatProbe.prototype = OriginalDateTimeFormat.prototype;
-    Object.defineProperty(DateTimeFormatProbe, 'name', { value: 'DateTimeFormat', configurable: true });
-    Object.defineProperty(OriginalDateTimeFormat.prototype, 'constructor', { value: DateTimeFormatProbe, writable: true, configurable: true });
+    setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
+    DateTimeFormatProbe.prototype = originalDtfProto;
+    defineProperty(DateTimeFormatProbe, 'name', { value: 'DateTimeFormat', configurable: true });
+    defineProperty(originalDtfProto, 'constructor', { value: DateTimeFormatProbe, writable: true, configurable: true });
     globalObject.Intl.DateTimeFormat = DateTimeFormatProbe;
   }
 }
@@ -603,6 +535,20 @@ try {
   const originalRunInNewContext = vm.runInNewContext;
   const instrumentedContexts = new WeakSet();
   const bridgeName = `__tokenMonitorTzProbeRecord_${process.pid}_${Math.random().toString(36).slice(2)}`;
+  const vmBridge = {
+    record,
+    isProxy,
+    getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+    getPrototypeOf: Object.getPrototypeOf,
+    defineProperty: Object.defineProperty,
+    setPrototypeOf: Object.setPrototypeOf,
+    arrayIsArray: Array.isArray,
+    reflectApply: Reflect.apply,
+    reflectConstruct: Reflect.construct,
+    classifyTimeZone: formatTimeZoneIsLocal,
+    parseIsSensitive: parsedStringIsTzSensitive,
+    stringValue: String
+  };
 
   function instrumentContext(context) {
     if (!context || (typeof context !== 'object' && typeof context !== 'function') || instrumentedContexts.has(context)) return;
@@ -612,8 +558,8 @@ try {
     try {
       previous = Object.getOwnPropertyDescriptor(context, bridgeName);
       canRestore = true;
-      Object.defineProperty(context, bridgeName, { value: { record, isProxy }, configurable: true });
-      originalRunInContext(`(${installVmProbes.toString()})(globalThis, ${bridgeName}.record, ${bridgeName}.isProxy)`, context);
+      Object.defineProperty(context, bridgeName, { value: vmBridge, configurable: true });
+      originalRunInContext(`(${installVmProbes.toString()})(this, ${bridgeName}.record, ${bridgeName})`, context);
     } catch (_) {
       record('vm');
     } finally {

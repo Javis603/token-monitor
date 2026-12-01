@@ -599,6 +599,41 @@ test('vm runInNewContext and createContext receive probe instrumentation', (t) =
   assert.equal(negative.reasons.size, 0);
 });
 
+test('vm formatters do not depend on sandbox utility globals', (t) => {
+  for (const key of ['Map', 'Object', 'Reflect', 'Array']) {
+    const explicitSource = `
+      const result = require('node:vm').runInNewContext(
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).format(new Date(0))",
+        { ${key}: undefined }
+      );
+      console.log(result);
+    `;
+    const plainEnv = { ...process.env, NODE_OPTIONS: '' };
+    delete plainEnv.TZ_PROBE_DIR;
+    delete plainEnv.TZ_PROBE_OWNER;
+    const plain = spawnSync(process.execPath, ['-e', explicitSource], {
+      cwd: repoRoot,
+      env: plainEnv,
+      encoding: 'utf8'
+    });
+    assert.equal(plain.status, 0, `${key}: ${plain.stderr || plain.stdout}`);
+
+    const probed = runFixture(t, explicitSource);
+    assertCleanRun(probed);
+    assert.equal(probed.result.stdout, plain.stdout, key);
+    assert.equal(probed.reasons.size, 0, `${key}: ${[...probed.reasons].join(', ')}`);
+
+    const local = runFixture(t, `
+      require('node:vm').runInNewContext(
+        "new Intl.DateTimeFormat('en-US').format(new Date(0))",
+        { ${key}: undefined }
+      );
+    `);
+    assertCleanRun(local);
+    assert.ok(local.reasons.has('intl:local-timezone'), key);
+  }
+});
+
 test('node:sqlite date and time spellings are detected in independent fixtures', (t) => {
   const sqlRun = (method, sql) => runFixture(t, `
     const { DatabaseSync } = require('node:sqlite');
