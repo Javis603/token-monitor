@@ -1045,13 +1045,16 @@ test('an unavailable Antigravity CLI falls back to RPC in order', async () => {
   assert.equal(result.source, 'rpc');
 });
 
-test('Antigravity keeps the previous CLI quota when CLI fails and RPC is absent', async () => {
+for (const cliUnavailable of ['missing', 'timeout']) test(`Antigravity keeps the previous CLI quota when CLI is ${cliUnavailable} and RPC is absent`, async () => {
   const previous = {
     provider: 'antigravity', source: 'cli', accountKey: 'CLI', updatedAt: '2026-11-30T00:00:00Z',
     windows: [{ kind: 'weekly', label: 'Gemini weekly', remainingPercent: 75 }]
   };
   const row = await fetchAntigravityLimits({ previousLimits: { providers: [previous] } }, {
-    antigravityCliQuota: async () => { throw new Error('timeout'); },
+    antigravityCliQuota: async () => {
+      if (cliUnavailable === 'timeout') throw new Error('timeout');
+      return null;
+    },
     antigravityProbe: async () => { throw Object.assign(new Error('absent'), { status: 'notConfigured' }); }
   });
   assert.deepEqual(row, { ...previous, status: 'unavailable' });

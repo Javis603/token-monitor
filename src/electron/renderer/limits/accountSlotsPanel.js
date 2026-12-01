@@ -18,9 +18,9 @@
   function presentationLabel(slot, accountKey, presentation = {}) {
     return Object.hasOwn(presentation.labels || {}, accountKey) ? presentation.labels[accountKey] : slot?.label || '';
   }
-  function selectionKey(provider, slot, key = slot?.accountKey) {
+  function selectionKey(provider, slot) {
     return slot?.presentationKey || scope.localCliPresentationKey(provider, slot?.source, slot?.sourceDeviceId)
-      || scope.accountSelectionKey(provider, key, provider === 'alibaba' && slot ? alibabaVariant(slot) : '');
+      || scope.accountSelectionKey(provider, slot?.accountKey, provider === 'alibaba' && slot ? alibabaVariant(slot) : '');
   }
   function accountName(slot, reading, t = (_key, { fingerprint } = {}) => `Account #${fingerprint}`, presentation = {}) {
     return presentationLabel(slot, slot.presentationKey || slot.accountKey || reading?.accountKey, presentation) || reading?.accountEmail || reading?.email || slot.accountEmail
@@ -93,7 +93,7 @@
       const owner = readingOwner(slots, row);
       // Only a name the user chose becomes the display name. Provider names and
       // emails stay in their own fields, so email masking still applies to them.
-      const key = selectionKey(row.provider, owner || row, owner?.accountKey || row.accountKey);
+      const key = selectionKey(row.provider, owner || row);
       const group = presentation[row.provider];
       const label = presentationLabel(owner, key, group);
       if (label) return { ...row, accountDisplayName: label };
@@ -109,9 +109,10 @@
       const order = presentation[provider]?.order || [];
       const rank = row => {
         const owner = readingOwner(slots, row);
-        const keys = [owner?.accountKey, ...(owner?.accountKeyAliases || []), row.accountKey, ...(row.accountKeyAliases || [])]
-          .filter(Boolean).map(key => selectionKey(provider, row, key));
-        const canonicalIndex = order.indexOf(selectionKey(provider, owner || row, owner?.accountKey || row.accountKey));
+        const region = provider === 'alibaba' ? alibabaVariant(row) : '';
+        const keys = [selectionKey(provider, row), ...[...(owner?.accountKeyAliases || []), ...(row.accountKeyAliases || [])]
+          .filter(Boolean).map(key => scope.accountSelectionKey(provider, key, region))];
+        const canonicalIndex = order.indexOf(selectionKey(provider, owner || row));
         const sharedIndex = canonicalIndex >= 0 ? canonicalIndex : order.findIndex(key => keys.includes(key));
         if (sharedIndex >= 0) return sharedIndex;
         if (owner) return order.length + slots.indexOf(owner);

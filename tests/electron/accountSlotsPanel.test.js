@@ -1336,6 +1336,15 @@ const remoteFixture = () => ({ records: [
   { provider: 'qoder', accountKey: 'unknown-local', sourceDeviceId: 'local' }
 ], devices: [{ deviceId: 'other', displayName: 'Office Mac' }], localDeviceId: 'local', presentation: {} });
 
+test('remote rows keep their saved position under an account key alias', () => {
+  const h = harness(), context = remoteFixture();
+  context.records[0].accountKeyAliases = ['previous-r1'];
+  context.presentation.order = ['previous-r1', 'default'];
+  h.panel.update(h.slots, [], context);
+  const rows = h.panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.equal(rows[0].dataset.slotId, 'remote:other:r1');
+});
+
 test('remote rows share the list with device labels and presentation-only menu commands', async () => {
   const h = harness(), context = remoteFixture();
   h.ipc.presentation = async (...args) => { h.calls.push(['presentation', ...args]); return { ok: true, accounts: h.slots, presentation: { qoder: { labels: { r1: 'Remote work' }, order: ['r2', 'r1'] } } }; };

@@ -183,17 +183,16 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   if (localEnabled && accounts.length === 0 && !scope) {
     const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
-    let staleCli;
     try {
       const cli = await readCli(deps);
       if (cli) return mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
     } catch (error) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
-      const previousCli = previousRows.find(row => row.provider === 'antigravity'
-        && row.source === 'cli' && row.windows?.length);
-      if (previousCli) staleCli = { ...previousCli, status: 'unavailable' };
     }
+    const previousCli = previousRows.find(row => row.provider === 'antigravity'
+      && row.source === 'cli' && row.windows?.length);
+    const staleCli = previousCli && { ...previousCli, status: 'unavailable' };
     try {
       const reading = mapAntigravitySnapshot(await probeFn(deps), { nowMs, source: 'rpc' });
       if (staleCli && reading.status !== 'ok') return staleCli;
