@@ -97,6 +97,11 @@ const els = {
   rangeSelect: document.getElementById('rangeSelect'),
   chart: document.getElementById('dashChart'),
   legend: document.getElementById('dashLegend'),
+  trendFilter: document.getElementById('dashTrendFilter'),
+  trendFilterTrigger: document.getElementById('dashTrendFilterTrigger'),
+  trendFilterSearch: document.getElementById('dashTrendFilterSearch'),
+  trendFilterOptions: document.getElementById('dashTrendFilterOptions'),
+  trendFilterClear: document.getElementById('dashTrendFilterClear'),
   heatmap: document.getElementById('dashHeatmap'),
   heatFooter: document.getElementById('dashHeatFooter'),
   heatSummary: document.getElementById('dashHeatSummary'),
@@ -173,6 +178,7 @@ const state = {
   breakdownMode: 'both',
   workMode: 'sessions',
   soloKey: null,
+  trendSelection: { client: new Set(), model: new Set() },
   locale: 'en',
   currency: 'USD',
   compactTokenUnits: 'western',
@@ -499,6 +505,8 @@ function escapeHtml(value) {
 
 function applyTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.getAttribute('data-i18n')); });
+  els.trendFilterSearch.placeholder = t('dashboard.filter.search');
+  els.trendFilterSearch.setAttribute('aria-label', els.trendFilterSearch.placeholder);
   const brandMark = document.querySelector('.dash-brand-mark');
   if (brandMark) brandMark.setAttribute('aria-label', t('dashboard.title'));
   if (els.refreshBtn && !manualRefreshBusy && !refreshFeedbackTimer) {
@@ -844,7 +852,7 @@ function handleKeyboardClick(ev) {
   target.click();
 }
 
-function renderLegend(model) {
+function renderLegend(model, daily) {
   const totals = {};
   for (const bar of model.bars) for (const s of bar.segments) totals[s.key] = (totals[s.key] || 0) + s.value;
   const grand = Object.values(totals).reduce((a, b) => a + b, 0) || 1;
@@ -865,13 +873,13 @@ function renderLegend(model) {
       row.addEventListener('click', () => {
         const key = row.dataset.legendKey;
         state.soloKey = state.soloKey === key ? null : key;
-        renderTrends();
+        renderTrends(daily);
       });
     });
   });
 }
 
-function renderDailyLedger(overview) {
+function renderDailyLedger(overview, axis = 'client', selection = null) {
   if (!els.dailyLedger) return;
   const allRows = overview?.dailyLedger || [];
   let rows = allRows;
@@ -888,19 +896,20 @@ function renderDailyLedger(overview) {
       rows = [];
     }
   }
+  if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
   if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : '';
   if (rows.length === 0) {
-    els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.empty'))}</div>`;
+    els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(selection?.size ? 'dashboard.filter.empty' : 'dashboard.empty'))}</div>`;
     return;
   }
   const head = `<div class="dash-ledger-row is-head">`
     + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
-    + `<span>${escapeHtml(t('dashboard.ledger.topTool'))}</span>`
+    + `<span>${escapeHtml(t(axis === 'model' ? 'dashboard.filter.topModel' : 'dashboard.ledger.topTool'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.tokens'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
     + `</div>`;
-  const scope = JSON.stringify([state.range, state.selectedDeviceId]);
+  const scope = JSON.stringify([state.range, state.selectedDeviceId, axis, [...(selection || [])].sort()]);
   const lastPage = Math.ceil(rows.length / 60) - 1;
   const page = state.ledgerPage?.scope === scope ? Math.min(state.ledgerPage.index, lastPage) : 0;
   const start = page * 60;
@@ -930,7 +939,7 @@ function renderDailyLedger(overview) {
     els.dailyLedger.querySelectorAll('[data-ledger-page]').forEach(button => {
       button.addEventListener('click', () => {
         state.ledgerPage = { scope, index: Number(button.dataset.ledgerPage) };
-        renderDailyLedger(state.overview);
+        renderDailyLedger(overview, axis, selection);
         els.dailyLedger.querySelector('[data-day]')?.focus();
       });
     });
@@ -938,7 +947,7 @@ function renderDailyLedger(overview) {
     els.dailyLedger.querySelectorAll('.dash-ledger-row[data-day]').forEach((row) => {
       row.addEventListener('click', () => {
         const target = rows.find((d) => d.date === row.dataset.day);
-        if (target) openDrawer({ kind: 'day', day: target });
+        if (target) openDrawer({ kind: 'day', day: target, axis });
       });
     });
   });
@@ -956,26 +965,64 @@ function patchDashboardMarkup(container, html, beforePatch) {
   return true;
 }
 
-function renderTrends() {
-  const previousKind = state.chartKind;
-  const entering = lastRenderedTab !== state.tab;
-  const entryMotion = entering || state.motion === 'entry';
-  const animate = (entering || state.motion !== 'none') && !prefersReducedMotion();
+function trendHistory() {
   const effectiveDeviceId = state.overview?.fleet
     ? (state.overview.fleet.isFleetMode && state.overview.activeMachine ? state.overview.activeMachine.deviceId : 'all')
     : state.selectedDeviceId;
   const scopedHistory = effectiveDeviceId === 'all'
     ? null
     : (state.overview?.scopedHistory || modelApi.selectScopedHistory(state.history, effectiveDeviceId));
-  // Give each calendar day a slot even when history has no record for it.
-  const daily = effectiveDeviceId === 'all'
-    ? charts.dailyWindow(state.history?.daily || [], {
-      days: state.range === 'all' ? 0 : Number(state.range)
-    })
-    : charts.dailyWindow(scopedHistory?.daily || [], {
-      days: state.range === 'all' ? 0 : Number(state.range)
-    });
-  if (daily.length === 0) { patchDashboardMarkup(els.chart, ''); els.legend.innerHTML = ''; state.chartModel = null; return; }
+  return (effectiveDeviceId === 'all' ? state.history?.daily : scopedHistory?.daily) || [];
+}
+
+function renderTrendFilter(history) {
+  const axis = state.stackBy;
+  const selection = state.trendSelection[axis];
+  const labelFor = axis === 'model' ? (id) => id : modelApi.clientDisplayLabel;
+  const label = selection.size === 0
+    ? t(axis === 'model' ? 'dashboard.filter.allModels' : 'dashboard.filter.allTools')
+    : selection.size === 1
+      ? labelFor(selection.values().next().value)
+      : t('dashboard.filter.selected', { count: selection.size });
+  const trigger = els.trendFilterTrigger;
+  trigger.firstElementChild.textContent = label;
+  trigger.classList.toggle('is-filtered', selection.size > 0);
+  els.trendFilterClear.disabled = selection.size === 0;
+  if (!els.trendFilter.matches(':popover-open')) return;
+
+  const keys = new Set(selection);
+  for (const row of history) {
+    for (const [key, usage] of Object.entries(modelApi.trendSeriesMap(row, axis))) {
+      if (usage?.tokens > 0 || usage?.cost > 0) keys.add(key);
+    }
+  }
+  const query = els.trendFilterSearch.value.trim().toLocaleLowerCase(state.locale);
+  const options = [...keys].map(id => ({ id, label: labelFor(id) }))
+    .filter(option => option.label.toLocaleLowerCase(state.locale).includes(query) || option.id.toLowerCase().includes(query))
+    .sort((a, b) => a.label.localeCompare(b.label, state.locale) || a.id.localeCompare(b.id));
+  const html = options.map(option =>
+    `<label class="dash-trend-filter-option" data-key="${escapeHtml(option.id)}"><input type="checkbox" data-trend-series="${escapeHtml(option.id)}"><span>${escapeHtml(option.label)}</span></label>`
+  ).join('') || `<div class="dash-quotas-empty">${escapeHtml(t('settings.search.noMatches'))}</div>`;
+  patchDashboardMarkup(els.trendFilterOptions, html);
+  for (const input of els.trendFilterOptions.querySelectorAll('[data-trend-series]')) {
+    input.checked = selection.has(input.dataset.trendSeries);
+  }
+}
+
+function renderTrends(daily) {
+  const previousKind = state.chartKind;
+  const entering = lastRenderedTab !== state.tab;
+  const entryMotion = entering || state.motion === 'entry';
+  const animate = (entering || state.motion !== 'none') && !prefersReducedMotion();
+  const selection = state.trendSelection[state.stackBy];
+  const noMatch = selection.size > 0 && !daily.some(day => day.tokens > 0 || day.cost > 0);
+  if (daily.length === 0 || noMatch) {
+    const message = noMatch ? `<div class="dash-trend-filter-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>` : '';
+    patchDashboardMarkup(els.chart, message);
+    els.legend.innerHTML = '';
+    state.chartModel = null;
+    return;
+  }
   const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 56 };
   const metric = state.trendMetric === 'cost' ? 'cost' : 'tokens';
   const formatAxisTick = metric === 'cost' ? formatCostCompact : formatCompact;
@@ -1001,7 +1048,7 @@ function renderTrends() {
   }
 
   const tempModel = charts.dailyBarsChart(daily, { width: 100, height: 100, gap: 0.3, stackBy: state.stackBy, metric, ...pad });
-  renderLegend(tempModel);
+  renderLegend(tempModel, daily);
 
   const { w, h } = chartSize();
   const model = charts.dailyBarsChart(daily, { width: w, height: h, gap: 0.3, stackBy: state.stackBy, metric, ...pad });
@@ -3414,17 +3461,22 @@ function openDrawer(payload) {
     const day = payload.day;
     els.drawerTitle.textContent = longDate(day.date);
     els.drawerSubtitle.textContent = day.date;
-    const rawClients = Object.entries(day.raw?.perClient || {})
-      .map(([id, v]) => ({ id, tokens: Number(v?.tokens || 0), color: charts.clientColors[id] || '#6ab4f0' }))
+    const axis = payload.axis || 'client';
+    const breakdown = Object.entries(modelApi.trendSeriesMap(day.raw, axis))
+      .map(([id, v]) => ({
+        label: axis === 'model' ? id : modelApi.clientDisplayLabel(id),
+        tokens: Number(v?.tokens || 0),
+        color: axis === 'model' ? charts.modelColor(id) : (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default)
+      }))
       .filter((c) => c.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);
-    const breakdownHtml = rawClients.map((c) =>
-      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(c.color)}"></span><span class="dash-bd-name-text">${escapeHtml(c.id)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(day.tokens > 0 ? c.tokens / day.tokens : 0).toFixed(4)}" data-c="${displayColor(c.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(c.tokens))}</span><span class="dash-bd-pct"></span></div>`
+    const breakdownHtml = breakdown.map((c) =>
+      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(c.color)}"></span><span class="dash-bd-name-text">${escapeHtml(c.label)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(day.tokens > 0 ? c.tokens / day.tokens : 0).toFixed(4)}" data-c="${displayColor(c.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(c.tokens))}</span><span class="dash-bd-pct"></span></div>`
     ).join('');
     els.drawerBody.innerHTML = drawerStatGrid([
       [t('dashboard.hero.tokens'), formatCompact(day.tokens)],
       [t('dashboard.hero.cost'), formatCost(day.cost, day.unpricedTokens)]
-    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '');
+    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t(axis === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '');
     applySwatchColors(els.drawerBody);
     return;
   }
@@ -4286,13 +4338,20 @@ function renderNow() {
     b.setAttribute('aria-pressed', String(active));
   });
 
-  document.querySelector('[data-control="stack"]')?.classList.toggle('hidden', state.mode === 'kline');
-
   if (state.tab === 'trends') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
-    renderTrends();
-    renderDailyLedger(overview);
+    const history = trendHistory();
+    const selection = state.trendSelection[state.stackBy];
+    renderTrendFilter(history);
+    const projected = modelApi.filterTrendDaily(history, state.stackBy, selection);
+    // Pad after projecting the selected series so missing days keep their meaning.
+    const daily = charts.dailyWindow(projected, { days: state.range === 'all' ? 0 : Number(state.range) });
+    renderTrends(daily);
+    const dailyLedger = state.stackBy === 'client' && !selection.size
+      ? overview.dailyLedger
+      : modelApi.buildDailyLedger(projected, state.stackBy);
+    renderDailyLedger({ dailyLedger }, state.stackBy, selection);
   } else {
     renderActivity(overview, cardRateSamples);
   }
@@ -5177,6 +5236,34 @@ els.tabs.forEach((tab) => tab.addEventListener('click', () => {
   syncSegIndicator(els.tabsContainer);
   render();
 }));
+
+function updateTrendSelection() {
+  hideTooltip();
+  state.soloKey = null;
+  state.motion = 'series';
+  render();
+}
+
+els.trendFilter.addEventListener('toggle', (event) => {
+  const open = event.newState === 'open';
+  els.trendFilterTrigger.setAttribute('aria-expanded', String(open));
+  if (!open) els.trendFilterSearch.value = '';
+  else renderTrendFilter(trendHistory());
+});
+els.trendFilterSearch.addEventListener('input', () => renderTrendFilter(trendHistory()));
+els.trendFilterOptions.addEventListener('change', (event) => {
+  const input = event.target.closest('[data-trend-series]');
+  if (!input) return;
+  const selection = state.trendSelection[state.stackBy];
+  if (input.checked) selection.add(input.dataset.trendSeries);
+  else selection.delete(input.dataset.trendSeries);
+  updateTrendSelection();
+});
+els.trendFilterClear.addEventListener('click', () => {
+  state.trendSelection[state.stackBy].clear();
+  els.trendFilterSearch.focus();
+  updateTrendSelection();
+});
 
 els.stackBtns.forEach((b) => b.addEventListener('click', () => {
   if (state.stackBy === b.dataset.stack) return;

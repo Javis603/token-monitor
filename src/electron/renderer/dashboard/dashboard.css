@@ -2463,7 +2463,76 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 }
 
 .dash-controls { flex: none; }
-.dash-control-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dash-control-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dash-trend-series-controls { display: inline-flex; align-items: stretch; gap: 6px; }
+
+.dash-trend-filter-trigger {
+  anchor-name: --dashboard-trend-filter;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 96px;
+  min-width: 0;
+  justify-content: space-between;
+  padding: 4px 9px;
+  border: 1px solid rgba(var(--line-rgb), 0.085);
+  border-radius: 9px;
+  background: rgba(var(--overlay-rgb), 0.045);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dash-trend-filter-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-trend-filter-trigger::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+}
+.dash-trend-filter-trigger:is(:hover, .is-filtered, [aria-expanded="true"]) { background: rgba(var(--overlay-rgb), 0.11); }
+.dash-trend-filter {
+  --popup-surface-alpha: 1;
+  position: fixed;
+  position-anchor: --dashboard-trend-filter;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  align-self: start;
+  justify-self: start;
+  inset: auto;
+  margin: 4px 0;
+  width: min(280px, calc(100vw - 20px));
+  max-height: calc(100vh - 20px);
+  padding: 8px;
+}
+.dash-trend-filter:popover-open { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
+.dash-trend-filter input[type="search"] {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--overlay-rgb), 0.06);
+  color: inherit;
+  font: inherit;
+}
+.dash-trend-filter-options { max-height: 235px; overflow: auto; }
+.dash-trend-filter-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.dash-trend-filter-option:hover { background: rgba(var(--overlay-rgb), 0.06); }
+.dash-trend-filter-option input { flex: none; margin: 0; }
+.dash-trend-filter-actions { display: flex; justify-content: space-between; gap: 6px; }
+.dash-trend-filter-empty { display: grid; place-items: center; height: 100%; color: var(--readable-muted, var(--muted)); }
 
 .dash-chart-wrap { height: 290px; min-height: 220px; }
 .dash-chart { width: 100%; height: 100%; display: block; }

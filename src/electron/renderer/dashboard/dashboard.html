@@ -253,9 +253,20 @@
                     <button type="button" class="seg-btn active" data-tmetric="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
                     <button type="button" class="seg-btn" data-tmetric="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
                   </div>
-                  <div class="seg" data-control="stack">
-                    <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
-                    <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                  <div class="dash-trend-series-controls">
+                    <div class="seg" data-control="stack">
+                      <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
+                      <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                    </div>
+                    <button id="dashTrendFilterTrigger" type="button" class="dash-trend-filter-trigger" popovertarget="dashTrendFilter" aria-expanded="false" aria-haspopup="dialog"><span></span></button>
+                  </div>
+                  <div id="dashTrendFilter" class="settings-help-popover dash-trend-filter" popover="auto" role="dialog" aria-labelledby="dashTrendFilterTrigger">
+                    <input id="dashTrendFilterSearch" type="search" autocomplete="off" autofocus>
+                    <div id="dashTrendFilterOptions" class="dash-trend-filter-options"></div>
+                    <div class="dash-trend-filter-actions">
+                      <button id="dashTrendFilterClear" type="button" class="seg-btn" data-i18n="dashboard.filter.clear">Clear selection</button>
+                      <button type="button" class="seg-btn" popovertarget="dashTrendFilter" popovertargetaction="hide" data-i18n="dashboard.filter.done">Done</button>
+                    </div>
                   </div>
                   <div id="rangeSelect" class="dash-range-group"></div>
                 </div>
