@@ -17,6 +17,7 @@ function fixture(options = {}) {
   const applied = [];
   let policy = { enabled: false, generation: 1 };
   let unavailable = false;
+  let unavailableHub;
   let serverEnabled = true;
   let pause = null;
   let supported = true;
@@ -55,7 +56,7 @@ function fixture(options = {}) {
       requests.push({ ctx, path, method, body });
       if (typeof pause === 'function') await pause(path);
       else if (pause) await pause;
-      if (unavailable) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
+      if (unavailable || ctx.url === unavailableHub) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
       if (!supported) return { status: 404 };
       if (path === '/api/sync/content') return { status: 200,
         body: { ok: true, version: 1, sharedSettings: true, sessionTitles: { enabled: serverEnabled } } };
@@ -78,6 +79,7 @@ function fixture(options = {}) {
     get saved() { return saved; }, get policy() { return policy; },
     failWrites: kinds => { failedWrites = kinds; },
     offline: value => { unavailable = value; }, server: value => { serverEnabled = value; },
+    offlineHub: url => { unavailableHub = url; },
     supported: value => { supported = value; }, pause: value => { pause = value; },
     tick: ms => { time += ms; }, restart: () => { runtime = createSyncContentRuntime(dependencies); },
     context: () => context,
@@ -233,6 +235,7 @@ test('failed title revocation stops uploads immediately and survives restart', a
   assert.equal((await disabling).status.pendingTitleCleanup, true);
   f.restart();
   assert.equal(f.runtime.status().pendingTitleCleanup, true);
+  assert.equal(f.runtime.status().currentTitleCleanupPending, true);
   f.offline(false);
   assert.equal((await f.runtime.retryCleanup()).ok, true);
   assert.equal(f.policy.enabled, false);
@@ -281,6 +284,32 @@ test('connection changes clear consent and old credentials permit cleanup after 
   await f.runtime.retryCleanup();
   assert.equal(f.requests.at(-1).ctx.url, 'https://hub.example');
   assert.equal(f.saved.pendingTitleCleanup.length, 0);
+});
+
+test('an offline previous Hub has pending cleanup without blocking title sync with the current Hub', async () => {
+  const f = fixture();
+  const previous = f.context().url;
+  const enableTitles = () => f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  assert.equal((await enableTitles()).ok, true);
+  f.offlineHub(previous);
+  f.switch({ url: 'https://different.example', secret: 'different' });
+  f.restart();
+
+  const current = await f.runtime.refresh();
+  assert.equal(current.pendingTitleCleanup, true);
+  assert.equal(current.currentTitleCleanupPending, false);
+  assert.equal((await enableTitles()).ok, true);
+  assert.equal((await f.runtime.prepareUpload()).syncSessionTitles, true);
+  assert.equal(f.saved.pendingTitleCleanup.length, 1);
+
+  f.offlineHub(undefined);
+  const result = await f.runtime.retryCleanup();
+  assert.equal(result.ok, true);
+  assert.equal(f.requests.at(-1).ctx.url, previous);
+  assert.equal(f.requests.at(-1).body.enabled, false);
+  assert.equal(result.status.enabled.sessionTitles, true);
 });
 
 test('first shared-settings enable requires a choice and preserves unknown prices and free rates', async () => {

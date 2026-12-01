@@ -119,6 +119,10 @@ function createSyncContentRuntime({
     lane = operation.catch(() => {});
     return operation;
   }
+  function hasPendingTitleCleanup(captured, pending) {
+    return pending.some(row => row.identity === captured.identity
+      || sameDestination(cleanupContexts.get(row.identity), captured));
+  }
   function status() {
     const current = capture();
     const saved = state();
@@ -129,6 +133,8 @@ function createSyncContentRuntime({
       enabled: !storageBlocked && saved.identity === current.identity && current.identity ? saved.enabled : emptySelection(),
       revisions: Object.fromEntries(KINDS.map((kind) => [kind, documents[kind]?.revision || 0])),
       pendingTitleCleanup: storageBlocked || Boolean(volatileState) || saved.pendingTitleCleanup.length > 0 || cleanupContexts.size > 0,
+      currentTitleCleanupPending: storageBlocked || Boolean(volatileState) || cleanupContextWritesPending.size > 0
+        || hasPendingTitleCleanup(current, saved.pendingTitleCleanup) || cleanupContexts.has(saved.committedTitleAdmission),
       connectionError: current.identity === identity ? connectionError : '',
       error: storageBlocked ? 'cleanup_pending' : current.identity ? error : 'unsupported'
     };
@@ -199,8 +205,7 @@ function createSyncContentRuntime({
         });
       }
       let next = { ...saved, pendingTitleCleanup: pending };
-      const currentCleanup = pending.some(row => row.identity === current.identity
-        || sameDestination(cleanupContexts.get(row.identity), current));
+      const currentCleanup = hasPendingTitleCleanup(current, pending);
       const changedDestination = saved.identity !== current.identity;
       if (resetConsent || changedDestination) {
         // Legacy consent is never reused. If it may have admitted this device,
@@ -440,8 +445,7 @@ function createSyncContentRuntime({
         } else {
           await discover(captured, true);
           if (kind === 'sessionTitles') {
-            if (state().pendingTitleCleanup.some(row => row.identity === captured.identity
-              || sameDestination(cleanupContexts.get(row.identity), captured))) throw syncError('cleanup_pending');
+            if (hasPendingTitleCleanup(captured, state().pendingTitleCleanup)) throw syncError('cleanup_pending');
             if (options.confirmed !== true) throw syncError('confirmation_required');
             if (!capabilities.sessionTitles.enabled) throw syncError('titles_not_allowed');
             if (admissionSignal.aborted) throw syncError('hub_changed');

@@ -75,7 +75,7 @@
       for (const kind of KINDS) {
         inputs[kind].checked = status?.enabled?.[kind] === true;
         inputs[kind].disabled = busy || !status?.identity || (!inputs[kind].checked && (!available()
-          || (kind === 'sessionTitles' && (!status.serverTitlesEnabled || status.pendingTitleCleanup))));
+          || (kind === 'sessionTitles' && (!status.serverTitlesEnabled || status.currentTitleCleanupPending))));
       }
       // The count reflects saved selections, including while the Hub is offline.
       const enabledCount = shared && status ? KINDS.filter(kind => status.enabled?.[kind] === true).length : null;
@@ -85,9 +85,13 @@
       el('TitleNote').hidden = !el('TitleUnavailable').hidden;
       el('TitleHelp').hidden = el('TitleUnavailable').hidden;
       if (el('TitleUnavailable').hidden) closeHelp();
-      el('Cleanup').hidden = !status?.pendingTitleCleanup;
+      const cleanupPending = status?.currentTitleCleanupPending;
+      el('Cleanup').hidden = !cleanupPending;
       el('CleanupRetry').disabled = busy || !available();
-      const issue = message || (shared ? status?.connectionError || (status ? status.error && errorKey(status.error) : 'checking') : '');
+      const noticeMessage = message === 'cleanup_pending' && !cleanupPending ? '' : message;
+      const syncError = status ? status.error && errorKey(status.error) : 'checking';
+      const issue = noticeMessage || (shared ? status?.connectionError
+        || (syncError === 'cleanup_pending' && !cleanupPending ? '' : syncError) : '');
       el('EmptyNote').hidden = enabledCount !== 0 || !available() || Boolean(issue);
       const paused = enabledCount > 0 && issue === status?.connectionError && connectionErrors.includes(issue);
       el('Status').textContent = paused ? text('paused', { reason: text(issue) }) : issue ? text(issue) : '';
@@ -206,7 +210,7 @@
         if (epoch !== generation) { message = 'hub_changed'; return; }
         if (!available()) return;
         if (kind === 'sessionTitles') {
-          if (!status.serverTitlesEnabled || status.pendingTitleCleanup) return;
+          if (!status.serverTitlesEnabled || status.currentTitleCleanupPending) return;
           if (!status.destination) { message = 'unreachable'; return; }
           showDecision(kind);
           return;
