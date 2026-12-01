@@ -1124,15 +1124,18 @@ test('Antigravity CLI reset timer still refreshes after an absent then named RPC
   now += 60_000;
   await refresh();
 
-  const [diagnostics] = runtime.getDiagnostics().providers;
-  const sources = runtime.getSnapshot().providers.map(row => row.source);
-  const { refreshAt } = nextLimitsResetBoundary(runtime.getSnapshot(), now);
+  const beforeReset = runtime.getSnapshot();
+  assert.deepEqual(beforeReset.providers.map(row => row.source), ['cli']);
+  assert.equal(runtime.getDiagnostics().providers[0].lastFailureCode, null);
+  const { refreshAt } = nextLimitsResetBoundary(beforeReset, now);
   const timer = [...timers].find(([, at]) => at === refreshAt)?.[0];
   assert.ok(timer, 'the reset timer is scheduled');
   now = refreshAt;
   timers.delete(timer);
   timer();
   await new Promise(setImmediate);
+  const [diagnostics] = runtime.getDiagnostics().providers;
+  const sources = runtime.getSnapshot().providers.map(row => row.source);
   assert.deepEqual({ cliReads, sources, failure: diagnostics.lastFailureCode, detail: diagnostics.lastFailureDetail }, {
     cliReads: 2, sources: ['cli'], failure: null, detail: null
   });
