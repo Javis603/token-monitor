@@ -1,12 +1,17 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBoundary');
 const { _quotaSummaryWindows } = require('../../src/shared/providers/antigravity/probe');
+const { readAntigravityCliQuota } = require('../../src/shared/providers/antigravity/cliQuota');
 const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgon.json');
 
 test('fetchAntigravityLimits returns notConfigured when probe says LS not running', async () => {
@@ -1027,6 +1032,89 @@ test('local Antigravity uses CLI quota before RPC', async () => {
   });
   assert.equal(result.source, 'cli');
   assert.equal(result.windows[0].remainingPercent, 75);
+});
+
+test('Antigravity reads identity and grouped quota from status line frames', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'agy'), '');
+  const result = await readAntigravityCliQuota({
+    platform: 'linux',
+    env: { PATH: dir },
+    execFile(python, args, _options, done) {
+      assert.equal(python, 'python3');
+      assert.deepEqual(args.slice(0, 2), ['-I', '-c']);
+      assert.equal(args[3], path.join(dir, 'agy'));
+      queueMicrotask(() => done(null, JSON.stringify({
+        email: 'person@example.com',
+        plan_tier: 'Google AI Pro',
+        quota: {
+          'gemini-weekly': { remaining_fraction: 0.75 },
+          '3p-5h': { remaining_fraction: 0 }
+        }
+      })));
+      return {};
+    }
+  });
+  assert.equal(result.accountEmail, 'person@example.com');
+  assert.equal(result.accountPlan, 'Google AI Pro');
+  assert.deepEqual(result.windows.map(w => [w.name, w.remainingFraction]), [
+    ['Gemini weekly', 0.75], ['Claude/GPT 5-hour', 0]
+  ]);
+});
+
+test('Antigravity leaves the CLI PTY path unavailable on Windows', async () => {
+  assert.equal(await readAntigravityCliQuota({
+    platform: 'win32',
+    execFile: () => assert.fail('Windows must not launch a POSIX PTY bridge')
+  }), null);
+});
+
+test('Antigravity status line uses an isolated PTY and collects a later plan', {
+  skip: !['darwin', 'linux'].includes(process.platform) || spawnSync('python3', ['--version']).status !== 0
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-pty-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'agy'), `#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+
+assert os.isatty(0) and os.isatty(1)
+assert os.stat(".").st_mode & 0o777 == 0o700
+assert sys.argv[1] == "--settings" and sys.argv[3] == "--log-file"
+command = json.loads(sys.argv[2])["statusLine"]["command"]
+payload = {"product": "antigravity", "email": "person@example.com",
+           "quota": {"gemini-weekly": {"remaining_fraction": 0.5}}}
+subprocess.run(command, shell=True, input=json.dumps(payload), text=True, check=True)
+time.sleep(0.2)
+payload["plan_tier"] = "Pro"
+subprocess.run(command, shell=True, input=json.dumps(payload), text=True, check=True)
+time.sleep(5)
+`, { mode: 0o700 });
+  const result = await readAntigravityCliQuota({ env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH } });
+  assert.equal(result.accountEmail, 'person@example.com');
+  assert.equal(result.accountPlan, 'Pro');
+  assert.equal(result.windows[0].remainingFraction, 0.5);
+});
+
+test('Antigravity replaces a stale CLI identity when agy changes accounts', async t => {
+  let email = 'first@example.com';
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
+    autoStart: false,
+    antigravityCliQuota: async () => ({
+      accountEmail: email,
+      accountPlan: 'Google AI Pro',
+      windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.75 }]
+    }),
+    antigravityProbe: async () => assert.fail('healthy CLI must skip RPC')
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'manual');
+  await refresh();
+  assert.equal(runtime.getSnapshot().providers[0]?.accountEmail, email);
+  email = 'second@example.com';
+  await refresh();
+  assert.deepEqual(runtime.getSnapshot().providers.map(row => row.accountEmail), [email]);
+  assert.equal(runtime.getDiagnostics().providers[0].lastFailureCode, null);
 });
 
 test('an unavailable Antigravity CLI falls back to RPC in order', async () => {

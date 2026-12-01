@@ -171,8 +171,8 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       || (!scope.accountKey || scope.accountKey === account.accountKey)
       && (!scope.accountEmail || scope.accountEmail === account.accountEmail));
 
-  // The official usage report is anonymous. Do not substitute it for a
-  // managed Google account, even when only one account is configured.
+  // Local CLI discovery follows agy's active sign-in. Managed accounts keep
+  // their existing independent quota refreshes.
   const previousRows = options.previousLimits?.providers || [];
   const retireLocalSource = (row, source) => row?.status === 'ok'
     ? previousRows.filter(old => old.provider === 'antigravity' && old.source === source
@@ -186,7 +186,11 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     let staleCli;
     try {
       const cli = await readCli(deps);
-      if (cli) return mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
+      if (cli) {
+        const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
+        const removals = retireLocalSource(reading, 'cli');
+        return removals.length ? [reading, ...removals] : reading;
+      }
     } catch (error) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
