@@ -233,7 +233,7 @@ test('macOS extended ACL grants fail closed at the leaf despite mode 0700', { sk
 const python = process.platform === 'win32' ? null : '/usr/bin/python3';
 const hasPython = python && spawnSync(python, ['--version'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
 
-test('PTY command and settle delays default to production values and child env overrides stay boundary-validated', async t => {
+test('PTY command and settle delays default to production values and child env overrides stay boundary-validated', { skip: process.platform === 'win32' }, async t => {
   const run = async (timingDeps, expected) => {
     const f = fixture(t);
     const command = path.join(f.root, 'claude-fixture');
