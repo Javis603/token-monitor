@@ -50,6 +50,9 @@ jobs:
           - os: macos-latest
             node-version: '24'
             tz: Pacific/Chatham
+            # Three vCPUs: at concurrency 8, real-clock FSEvents and snapshot
+            # TTL tests time out, so keep Node's default here.
+            default-concurrency: true
           - os: windows-latest
             node-version: '22.22.0'
             tz: America/Los_Angeles
@@ -87,7 +90,9 @@ jobs:
         run: npx c8 node --test --test-concurrency=8 "tests/**/*.test.js"
       - name: Run tests
         if: matrix.coverage != true
-        run: node --test --test-concurrency=8 "tests/**/*.test.js"
+        env:
+          CONCURRENCY: ${{ !matrix.default-concurrency && '--test-concurrency=8' || '' }}
+        run: node --test $CONCURRENCY "tests/**/*.test.js"
       - name: Upload coverage reports
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
