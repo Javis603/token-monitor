@@ -74,7 +74,7 @@ const {
 } = require('./subprocessTermination');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
-const { createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
+const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
@@ -1507,16 +1507,19 @@ async function collectUsageOnce(options) {
       onTerminationUnconfirmed: () => reportTerminationUnconfirmed('cursor-sync'),
       onFailure: options.onSelfSyncFailed
     });
-    await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
-      minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
-      run: options.runAntigravitySync,
-      syncLockPath: options.antigravitySyncLockPath,
-      signal: options.signal,
-      timeoutMs: options.selfSyncTimeoutMs,
-      terminationOptions: options.subprocessTerminationOptions,
-      onTerminationUnconfirmed: () => reportTerminationUnconfirmed('antigravity-sync'),
-      onFailure: options.onSelfSyncFailed
-    });
+    if (!options.skipAntigravitySync) {
+      const synced = await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
+        minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
+        run: options.runAntigravitySync,
+        syncLockPath: options.antigravitySyncLockPath,
+        signal: options.signal,
+        timeoutMs: options.selfSyncTimeoutMs,
+        terminationOptions: options.subprocessTerminationOptions,
+        onTerminationUnconfirmed: () => reportTerminationUnconfirmed('antigravity-sync'),
+        onFailure: options.onSelfSyncFailed
+      });
+      if (synced) options.onAntigravitySynced?.();
+    }
     throwIfAborted(options.signal);
     throwIfAborted(options.signal);
     if (anchorUsed) {
@@ -2564,6 +2567,8 @@ function startCollector(options) {
   let watchFallbackCode = null;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
+  let antigravitySourceScanDue = false;
+  let antigravityStartupSync = null;
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
   // Source events waiting on the shared throttle, and the timer that comes back
@@ -2895,6 +2900,15 @@ function startCollector(options) {
       // the import has been published, even if the first scan fails.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
     }
+    // A startup scan can read the existing cache while the deferred sync
+    // uses the same targeted catch-up path as an Antigravity source change.
+    const skipAntigravitySync = options.deferAntigravityStartupSync === true
+      && !initialCollectionComplete
+      && trackedClients.has('antigravity')
+      && !selfSyncSelected(tickOptions.forceSelfSync, 'antigravity')
+      && !selfSyncSelected(tickOptions.sourceSelfSync, 'antigravity')
+      && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
+      && antigravityDataPresent(options.homeDir || os.homedir());
     const visibilityRevision = codexVisibilityRevision;
     const tickStartedAt = Date.now();
     const collectedAt = collectionDate(options.now);
@@ -2923,7 +2937,21 @@ function startCollector(options) {
     const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
     const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    const forceHistory = Boolean(tickOptions.forceHistory) || localDayRolledOver
+    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
+    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
+    const targeted = tickOptions.todayOnly && anchor?.dateKey === todayKey && targetAnchorReady;
+    const coversStartupSync = !targeted || requestedTargetClients.length === 0 || requestedTargetClients.includes('antigravity');
+    // Only startup imports can make the initial historical snapshot stale.
+    // Promote the covering tick before selecting ranges, including when a
+    // manual refresh takes the queued sync or a publication needs a retry.
+    const reconcileAntigravityStartup = coversStartupSync && (
+      antigravityStartupSync === 'synced'
+      || (antigravityStartupSync === 'pending'
+        && antigravityDataPresent(options.homeDir || os.homedir())
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0)
+    );
+    if (reconcileAntigravityStartup) tickOptions = { ...tickOptions, todayOnly: false };
+    const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
       || pricingChanged || sourcesChanged || timezoneChanged;
     if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
       || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
@@ -2944,8 +2972,6 @@ function startCollector(options) {
       lastHistoryAttemptAt = tickStartedAt;
     }
     let historyScanSucceeded = !includeHistory;
-    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
-    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
     let anchored = Boolean(tickOptions.todayOnly && anchor && anchor.dateKey === todayKey);
     const refreshWsl = Boolean(tickOptions.refreshWsl);
     const hadPreviousFailure = tickHadFailure;
@@ -2976,6 +3002,22 @@ function startCollector(options) {
       let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
+      const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      const scansAntigravity = trackedClients.has('antigravity')
+        && (targetClients.length === 0 || targetClients.includes('antigravity'));
+      const antigravityAcknowledged = !skipAntigravitySync
+        && scansAntigravity
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
+        ? sourceSyncQueue.acknowledge(['antigravity']) : [];
+      const consumedSourceSync = mergeSelfSyncSelection(
+        mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync),
+        antigravityAcknowledged
+      ) || [];
+      // A covering tick can update the cache, then discard its scan before
+      // publication. Keep recovery due until Antigravity is published.
+      if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
+        antigravitySourceScanDue = true;
+      }
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -3013,6 +3055,10 @@ function startCollector(options) {
         } : null,
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
+        skipAntigravitySync,
+        onAntigravitySynced: () => {
+          if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
+        },
         codexLocalUsageStore: codexLocalSource?.store || options.codexLocalUsageStore,
         onCodexLocalUsageComputed: (view) => {
           if (visibilityRevision !== codexVisibilityRevision) return;
@@ -3023,11 +3069,8 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(
-          mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync) || [],
-          kind
-        ),
-        targetClients: anchored && targetAnchorReady ? requestedTargetClients : [],
+        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
+        targetClients,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
@@ -3300,6 +3343,10 @@ function startCollector(options) {
       lastTickDurationMs = Math.max(0, tickFinishedAt - tickStartedAt);
       lastTickFailureCode = null;
       tickHadFailure = false;
+      if (scansAntigravity) {
+        antigravitySourceScanDue = false;
+        if (!anchored && antigravityStartupSync === 'synced') antigravityStartupSync = null;
+      }
       if (hadPreviousFailure) {
         emitDiagnosticEvent({
           subsystem: 'collector',
@@ -3313,6 +3360,10 @@ function startCollector(options) {
       if (Number.isFinite(tickOptions.activityRevision)) {
         collectedActivityRevision = Math.max(collectedActivityRevision, tickOptions.activityRevision);
         initialCollectionComplete = true;
+      }
+      if (skipAntigravitySync) {
+        antigravityStartupSync = 'pending';
+        sourceSyncQueue.schedule('antigravity');
       }
       return true;
     } catch (error) {
@@ -3576,10 +3627,11 @@ function startCollector(options) {
       // its sync drops to the short floor instead of waiting out the idle
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
+      const targetClients = takeWatchClients();
       runTick(reason, {
         todayOnly: true,
-        targetClients: takeWatchClients(),
-        sourceSelfSync: sourceSyncQueue.takeDue()
+        targetClients,
+        sourceSelfSync: sourceSyncQueue.takeDue(targetClients)
       });
     }, delayMs);
   }
@@ -3859,6 +3911,8 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !antigravitySourceScanDue &&
+      antigravityStartupSync !== 'synced' &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
@@ -3870,7 +3924,6 @@ function startCollector(options) {
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
     const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
-    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue() : null;
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync
@@ -3879,6 +3932,7 @@ function startCollector(options) {
     // name the client, but that tracks the IDE writing rather than the sync
     // landing, so targeting alone would still miss the sync output.
     const targetClients = activityGated ? takeWatchClients(selfSyncedClients) : [];
+    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue(anchorToday ? targetClients : []) : null;
     runTick('interval', {
       ...(anchorToday ? { todayOnly: true, refreshWsl: true, targetClients } : {}),
       ...(sourceSelfSync ? { sourceSelfSync } : {}),

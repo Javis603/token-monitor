@@ -33,6 +33,11 @@ const BASE_USAGE_SETTINGS = Object.freeze({
   wslScanEnabled: true
 });
 
+test('startup Antigravity self-sync deferral is opt-in', () => {
+  assert.equal(usageConfigFromSettings({}).deferAntigravityStartupSync, false);
+  assert.equal(usageConfigFromSettings({}, { deferAntigravityStartupSync: true }).deferAntigravityStartupSync, true);
+});
+
 test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () => {
   assert.deepEqual(
     normalizeCursorAccountIds([' work ', 'work', '', 'personal', 'x'.repeat(257)]),

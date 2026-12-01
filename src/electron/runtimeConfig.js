@@ -124,6 +124,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     watchTriggersCollection: context.watchTriggersCollection !== false,
     intervalRequiresActivity: Boolean(context.intervalRequiresActivity),
     watchDebounceMs: Number(context.watchDebounceMs || 1500),
+    deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,
     nativeRangesEnabled: context.nativeRangesEnabled === true,
     dailySessionSyncEnabled: context.dailySessionSyncEnabled === true,
