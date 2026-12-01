@@ -23,7 +23,8 @@ env:
   # render with the same offset locally and in the explicitly named zone.
   TZ_GUARD: >-
     const zone = process.env.TZ;
-    const show = options => new Date().toLocaleString('en-US', { ...options, timeZoneName: 'longOffset' });
+    const now = new Date();
+    const show = options => now.toLocaleString('en-US', { ...options, timeZoneName: 'longOffset' });
     if (show({ timeZone: zone }) !== show({})) {
     console.error(`::error::TZ=${zone} is not applied: local time is ${show({})}`); process.exit(1); }
 
