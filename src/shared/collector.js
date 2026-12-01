@@ -3170,7 +3170,7 @@ function startCollector(options) {
       // trusted anchor replaces the detached copy — a second invalidation
       // while the rebuild has not succeeded yet (anchor still null) must
       // preserve the parked entries.
-      if (anchor?.sessionEntries) detachedSessionEntries = { ...anchor.sessionEntries };
+      if (anchor) detachedSessionEntries = sessionEntriesFromState(anchor, sessionEntryIndex);
       anchor = null;
       cachedAntigravityToday = undefined;
       wslAnchor = null;
