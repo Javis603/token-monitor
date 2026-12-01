@@ -836,12 +836,20 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       }
     }
 
+    const anonymousKey = `${lane.provider}:*`;
+    // A failed discovery placeholder has no account or quota to retain once
+    // Antigravity commits an addressed local reading.
+    if (lane.provider === 'antigravity' && expected.has(anonymousKey)
+      && !lane.identities.get(anonymousKey)?.lastGood
+      && committedRows.some(row => row.status === 'ok' && row.accountKey && ['cli', 'rpc'].includes(row.source))) {
+      removeAnonymous = true;
+    }
     // Retire anonymous state only after its healthy replacement actually commits;
     // a result invalidated by a concurrent account clear cannot replace it.
     if (removeAnonymous && !dispatch.accountScoped && committedRows.some(row => row.status === 'ok')
-      && accountRevisionStillCurrent(lane, `${lane.provider}:*`, dispatch)) {
-      represented.add(`${lane.provider}:*`);
-      lane.identities.delete(`${lane.provider}:*`);
+      && accountRevisionStillCurrent(lane, anonymousKey, dispatch)) {
+      represented.add(anonymousKey);
+      lane.identities.delete(anonymousKey);
     }
 
     // Source replacement differs from confirmed account disappearance: retire

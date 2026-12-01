@@ -1087,23 +1087,53 @@ test('Antigravity hides RPC cache while CLI is live and preserves it for fallbac
   ]);
 });
 
-test('Antigravity CLI quota refreshes through the scope generated at reset', async t => {
-  let reads = 0;
+test('Antigravity CLI reset timer still refreshes after an absent then named RPC reading', async t => {
   let now = Date.now();
+  let rpcAvailable = false;
+  let cliAvailable = false;
+  let cliReads = 0;
+  const timers = new Map();
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
     autoStart: false, autoRetry: false, now: () => now,
-    antigravityCliQuota: async () => ({
-      windows: [{
-        kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75,
-        resetTime: new Date(now + 60_000 + reads++ * 60_000).toISOString()
-      }]
-    }),
-    antigravityProbe: async () => assert.fail('healthy CLI must skip RPC')
+    setTimeout(callback, delayMs) {
+      timers.set(callback, now + delayMs);
+      return callback;
+    },
+    clearTimeout(callback) { timers.delete(callback); },
+    antigravityCliQuota: async () => {
+      if (!cliAvailable) return null;
+      cliReads += 1;
+      return { windows: [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75,
+        resetTime: new Date(now + 30_000).toISOString() }] };
+    },
+    antigravityProbe: async () => {
+      if (!rpcAvailable) throw Object.assign(new Error('absent'), { status: 'notConfigured' });
+      return { accountEmail: 'local@example.com', windows: [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.5 }] };
+    }
   });
   t.after(() => runtime.stop());
-  await runtime.refresh({}, 'manual');
-  const [scope] = nextLimitsResetBoundary(runtime.getSnapshot(), now).scopes;
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'manual');
+  runtime.start();
+  await new Promise(setImmediate);
+  assert.equal(runtime.getSnapshot().providers[0].status, 'notConfigured');
+  rpcAvailable = true;
   now += 60_000;
-  await runtime.refresh(scope, 'reset-boundary');
-  assert.equal(reads, 2);
+  await refresh();
+  assert.ok(runtime.getSnapshot().providers.some(row => row.accountEmail === 'local@example.com' && row.status === 'ok'));
+  cliAvailable = true;
+  now += 60_000;
+  await refresh();
+
+  const [diagnostics] = runtime.getDiagnostics().providers;
+  const sources = runtime.getSnapshot().providers.map(row => row.source);
+  const { refreshAt } = nextLimitsResetBoundary(runtime.getSnapshot(), now);
+  const timer = [...timers].find(([, at]) => at === refreshAt)?.[0];
+  assert.ok(timer, 'the reset timer is scheduled');
+  now = refreshAt;
+  timers.delete(timer);
+  timer();
+  await new Promise(setImmediate);
+  assert.deepEqual({ cliReads, sources, failure: diagnostics.lastFailureCode, detail: diagnostics.lastFailureDetail }, {
+    cliReads: 2, sources: ['cli'], failure: null, detail: null
+  });
 });
