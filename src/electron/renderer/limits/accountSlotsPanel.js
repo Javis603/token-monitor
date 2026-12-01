@@ -19,7 +19,8 @@
     return Object.hasOwn(presentation.labels || {}, accountKey) ? presentation.labels[accountKey] : slot?.label || '';
   }
   function selectionKey(provider, slot, key = slot?.accountKey) {
-    return scope.accountSelectionKey(provider, key, provider === 'alibaba' && slot ? alibabaVariant(slot) : '');
+    return slot?.presentationKey || scope.localCliPresentationKey(provider, slot?.source, slot?.sourceDeviceId)
+      || scope.accountSelectionKey(provider, key, provider === 'alibaba' && slot ? alibabaVariant(slot) : '');
   }
   function accountName(slot, reading, t = (_key, { fingerprint } = {}) => `Account #${fingerprint}`, presentation = {}) {
     return presentationLabel(slot, slot.presentationKey || slot.accountKey || reading?.accountKey, presentation) || reading?.accountEmail || reading?.email || slot.accountEmail
@@ -78,7 +79,9 @@
   function alibabaVariant(slot) {
     return slot.region || slot.formValues?.alibabaVariant || 'cn';
   }
-  function readingOwner(slots, row) {
+  function readingOwner(slots, row, deviceId = row.sourceDeviceId) {
+    const cliKey = scope.localCliPresentationKey(row.provider, row.source, deviceId);
+    if (cliKey) return slots.find(slot => slot.presentationKey === cliKey);
     const candidates = row.provider === 'alibaba'
       ? slots.filter(slot => alibabaVariant(slot) === row.region) : slots;
     const owner = slotOwner(candidates, row.accountKey, row.accountKeyAliases);
@@ -808,10 +811,10 @@
       return candidates.find(row => row.accountKey === slot.accountKey)
         || candidates.find(row => readingOwner(owners, row) === slot);
     }
-    function matchingObservation(slot, row) {
+    function matchingObservation(slot, row, deviceId = row.sourceDeviceId) {
       if (slot.credentialFor || row.provider !== form.id || row.removed || !row.accountKey) return false;
       const owners = slot.source === 'remote' ? [slot] : slots;
-      return readingOwner(owners, row) === slot;
+      return readingOwner(owners, row, deviceId) === slot;
     }
     function renderDevices(item, slot, reading, status, source, permission) {
       const remote = slot.source === 'remote';
@@ -819,7 +822,7 @@
       const selected = remoteReadings.find(row => matchingObservation(slot, row));
       for (const device of devices) {
         if (device.deviceId === localDeviceId) continue;
-        const candidates = (device.limits?.providers || []).filter(row => matchingObservation(slot, row));
+        const candidates = (device.limits?.providers || []).filter(row => matchingObservation(slot, row, device.deviceId));
         // Prefer the lane used by the displayed account when a device has several.
         const candidate = candidates.find(row => row.source === reading?.source) || candidates[0];
         if (candidate) observed.set(device.deviceId, { ...candidate, stale: Boolean(candidate.stale || device.stale) });

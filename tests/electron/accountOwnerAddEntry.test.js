@@ -45,7 +45,8 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     getSettings: () => settings, getAccountContext: () => ({ settings, ...context }), preserveScroll: fn => fn(),
     t: (key, params) => key === 'settings.slots.add' ? `＋ Add ${params.provider} account` : key === 'settings.slots.connectedCount' ? `${params.linked}/${params.total}` : key,
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
-    isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
+    isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings,
+    strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
     accountControl: createCodexAccountControl({

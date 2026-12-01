@@ -106,3 +106,44 @@ test('Antigravity account copy is complete in every locale', () => {
     assert.equal(i18n.split(`'${key}'`).length - 1, 6, `${key} should exist in all bundled locales`);
   }
 });
+
+test('Antigravity settings use the device-specific key to rename and reorder the local CLI row', () => {
+  const { create } = require('../../src/electron/renderer/limits/providerOwners/antigravity');
+  const node = { classList: { add() {}, toggle() {} } };
+  const settings = {};
+  const cli = { source: 'cli', accountKey: 'cli-key', status: 'ok' };
+  let local = [];
+  let deviceId = 'device-a';
+  let list;
+  const owner = create({
+    initial: {}, document: { getElementById: () => node },
+    window: { tokenMonitor: {}, TokenMonitorLimitAccountScope: require('../../src/shared/limits/accountScope'), TokenMonitorLegacyAccountList: {
+      create(options) {
+        list = options;
+        return { update() {} };
+      }
+    } },
+    getSettings: () => settings, isSettingsSurfaceVisible: () => true,
+    getAccountContext: () => ({ localDeviceId: deviceId }),
+    accountShellApi: { render() {} }, renderSettingsSummaries() {},
+    localProviderStatuses: () => [cli], strictLocalProviderStatuses: () => local,
+    t: key => key
+  });
+  owner.renderAntigravityStatus();
+  assert.deepEqual(list.localAccounts(), []);
+  local = [cli];
+  const [row] = list.localAccounts();
+  assert.equal(row.accountKey, cli.accountKey);
+  assert.equal(row.canRename, true);
+  assert.equal(row.canMove, true);
+  assert.equal(row.presentationKey, 'device-a');
+  deviceId = 'device-b';
+  assert.equal(list.localAccounts()[0].presentationKey, 'device-b');
+  deviceId = '';
+  assert.equal(list.localAccounts()[0].canRename, false);
+  assert.equal(list.localAccounts()[0].canMove, false);
+  assert.equal(row.canPause, false);
+  assert.equal(list.sourceLabel(row), 'settings.limits.sources.cli');
+  settings.antigravityLocalLimitsEnabled = false;
+  assert.deepEqual(list.localAccounts(), []);
+});

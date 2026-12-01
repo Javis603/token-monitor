@@ -471,6 +471,24 @@ test('stored slots then an unowned local default precede remote accounts in aggr
   assert.deepEqual(applyAccountOrder(rows, { qoder: [{ accountKey: 'a' }, { accountKey: 'b' }] }, 'local').map(row => row.accountKey), ['a', 'b', 'default', 'remote-a', 'remote-b']);
 });
 
+test('Antigravity CLI readings use the synchronized label of the reporting device', () => {
+  const rows = ['mac-a', 'mac-b'].map(sourceDeviceId => ({
+    provider: 'antigravity', source: 'cli', accountKey: 'shared-cli-key', sourceDeviceId
+  }));
+  const presentation = { antigravity: { labels: { 'mac-a': 'Work', 'mac-b': 'Personal' } } };
+  for (const localDeviceId of ['mac-a', 'mac-b']) {
+    const slots = { antigravity: [{ accountKey: 'shared-cli-key', presentationKey: localDeviceId }] };
+    const shown = applyAccountOrder(rows, slots, localDeviceId, presentation);
+    assert.deepEqual(Object.fromEntries(shown.map(row => [row.sourceDeviceId, row.accountDisplayName])), {
+      'mac-a': 'Work', 'mac-b': 'Personal'
+    });
+    assert.equal(shown[0].sourceDeviceId, localDeviceId);
+    assert.deepEqual(applyAccountOrder(rows, slots, localDeviceId, {
+      antigravity: { ...presentation.antigravity, order: ['mac-b', 'mac-a'] }
+    }).map(row => row.sourceDeviceId), ['mac-b', 'mac-a']);
+  }
+});
+
 test('stale translations describe data rather than expired credentials', () => {
   for (const [locale, expected] of [['en', 'Stale'], ['zh-TW', '資料未更新'], ['zh-CN', '数据未更新'], ['ja', '古いデータ']]) assert.equal(translate(locale, 'settings.slots.stale'), expected);
 });
