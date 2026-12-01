@@ -864,6 +864,9 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
   const later = new Date(Date.now() + 15000);
   fs.utimesSync(acpPath, later, later);
   fs.utimesSync(nativePath, later, later);
+  // The catalog goes unreadable too, so the binding read is genuinely
+  // unavailable instead of completing and deriving a native label.
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
   await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
   assert.equal(windowsScans, windowsScansBaseline,
     'the unavailable tick must stay anchored too');
@@ -988,7 +991,9 @@ CREATE TABLE conversation_summaries (
   acpWrite.close();
   const later = new Date(Date.now() + 15000);
   fs.utimesSync(acpPath, later, later);
-  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const unavailableBefore = updates.length;
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] }), 'the watch tick must succeed');
+  assert.equal(updates.length, unavailableBefore + 1, 'the watch tick must publish a new update');
   const unavailable = updates.at(-1);
   assert.equal(unavailable.today.sessions['antigravity:first-conv'].sessionEntry, 't3',
     'the held attribution survives the unavailable read');
@@ -1553,7 +1558,9 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     .run('conv-b', 'T3 ACP Task', '', '[]', '2026-11-25T08:05:00Z', '', '');
   const future = new Date(Date.now() + 5000);
   fs.utimesSync(acpPath, future, future);
-  await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] });
+  const seenBefore = updates.length;
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['antigravity'] }), 'the watch tick must succeed');
+  assert.equal(updates.length, seenBefore + 1, 'the watch tick must publish a new update');
   const seen = updates.at(-1);
   assert.equal(seen.today.sessions['antigravity:conv-b'].sessionEntry, 't3');
   await handle.whenIdle();

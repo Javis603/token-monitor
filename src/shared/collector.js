@@ -1717,7 +1717,11 @@ async function collectUsageOnce(options) {
             }
             revokeT3SessionLinks(retained);
             delete retained.sessionEntry;
-            localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
+            // Only a revoked entry joins the set: a link-only cleanup (an
+            // unbound Antigravity row) must not mark the key as an entry
+            // revocation, or the next tick would strip a launch entry that
+            // still has current evidence and block restoring it.
+            if (entryRevoked) localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
           }
           // The activity projection keeps its own native view beside the
           // periods; a stale entry there would be copied back onto the row by
@@ -2098,7 +2102,9 @@ async function collectUsageOnce(options) {
           }
           revokeT3SessionLinks(row);
           delete row.sessionEntry;
-          revokedT3ThreadKeys.add(key);
+          // Same entry-only discipline as the live ranges above: a link-only
+          // cleanup must not register as an entry revocation.
+          if (entryRevoked) revokedT3ThreadKeys.add(key);
         }
       }
       propagateIdentity(allTime, days, { ...localSessionMetadataDeps, projectsFromToday: true });
@@ -2944,6 +2950,12 @@ function startCollector(options) {
   let pendingAnchorWrite;
   let anchorWrites;
   let deferredAnchorWrite = null;
+  // Snapshot parked by a failed drain attempt; the next queued write
+  // supersedes it and restarts the drain. Display attribution only.
+  let pendingAnchorRetry;
+  // Watch-first entries carried across a full rebuild that invalidated the
+  // anchor (a pricing or source change). Display attribution only.
+  let detachedSessionEntries = null;
   function restoreAnchor() {
     if (options.anchorPersistenceEnabled === false) return;
     try {
@@ -3028,11 +3040,12 @@ function startCollector(options) {
         // The previous anchor remains readable if a write or replacement fails.
         if (error.code !== 'EEXIST') await fs.promises.unlink(tempPath).catch(() => {});
         // The in-memory anchor changed without reaching disk, so the saved copy
-        // is older than the served attribution. Put this snapshot back unless a
-        // newer one queued behind the failed write: a later tick then retries
-        // the write even when nothing else changed, and only a successful write
-        // clears it. Display attribution only — usage accounting never reads this.
-        if (pendingAnchorWrite === undefined) pendingAnchorWrite = contents;
+        // is older than the served attribution. Park the snapshot for a later
+        // tick instead of re-entering the while loop: a destination that stays
+        // unwritable would otherwise spin the drain forever, and stop() does
+        // not interrupt it. Display attribution only — usage accounting never
+        // reads this.
+        pendingAnchorRetry = contents;
       }
     }
     anchorWrites = undefined;
@@ -3042,6 +3055,10 @@ function startCollector(options) {
     deferredAnchorWrite = null;
     if (options.anchorPersistenceEnabled === false || !anchor) return;
     try {
+      // A retry parks itself here instead of spinning the drain; the fresh
+      // snapshot supersedes it and restarts the write.
+      pendingAnchorWrite = pendingAnchorRetry;
+      pendingAnchorRetry = undefined;
       // Snapshot this tick's baseline before later ticks can mutate it. While
       // a write is in flight, only the latest pending snapshot is retained.
       pendingAnchorWrite = JSON.stringify({
@@ -3147,6 +3164,10 @@ function startCollector(options) {
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
+      // Watch-first confirmed entries outlive the invalidated anchor: the
+      // rebuilt anchor has no usage row for them until a scan sees the
+      // session again, so the map carries them across the rebuild.
+      detachedSessionEntries = anchor?.sessionEntries ? { ...anchor.sessionEntries } : null;
       anchor = null;
       cachedAntigravityToday = undefined;
       wslAnchor = null;
@@ -3430,9 +3451,12 @@ function startCollector(options) {
           ...(captured.nativePastRanges ? { nativePastRanges: captured.nativePastRanges } : {}),
           ...(captured.dailySessionPastDays ? { dailySessionPastDays: captured.dailySessionPastDays } : {}),
           // Confirmed entries for sessions the frozen windows do not cover
-          // survive a full scan: the map is display-only and never becomes a
-          // warm usage row in the delta baseline.
-          ...(anchor?.sessionEntries ? { sessionEntries: { ...anchor.sessionEntries } } : {}),
+          // survive a full scan — including the rebuild after a pricing
+          // change, whose detached map joins the fresh one. The map is
+          // display-only and never becomes a warm usage row in the delta
+          // baseline.
+          ...(Object.keys(anchor?.sessionEntries || detachedSessionEntries || {}).length
+            ? { sessionEntries: { ...detachedSessionEntries, ...anchor?.sessionEntries } } : {}),
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
         // Entries the fresh windows now carry on their own rows leave the map,
@@ -3449,6 +3473,7 @@ function startCollector(options) {
         wslStatusAnchor = captured.wslStatus || null;
         lastFullScanAt = Date.now();
         anchorChanged = true;
+        detachedSessionEntries = null;
         sessionEntryIndex = rebuildSessionEntryIndex(anchor);
       } else if (anchored && captured) {
         const identitiesUpgraded = anchor.sessionIdentityVersion !== captured.sessionIdentityVersion;
@@ -3644,6 +3669,10 @@ function startCollector(options) {
         // A failed write re-queued its snapshot above, so a later tick retries
         // it when this condition runs again — an unchanged anchored tick is
         // exactly the tick that would otherwise never rewrite the anchor.
+        // An identity upgrade can hand frozen rows their first entry through
+        // copySessionLinks without the fill or map paths seeing the key, so
+        // the index relearns it here; unchanged ticks skip the rebuild.
+        if (identitiesUpgraded) sessionEntryIndex = rebuildSessionEntryIndex(anchor);
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled || entriesMapped;
       }
