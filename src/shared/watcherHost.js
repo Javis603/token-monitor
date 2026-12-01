@@ -44,8 +44,9 @@ class WatcherProcess extends EventEmitter {
       env,
       // The owner's execArgv can carry --inspect or Electron switches; a second
       // process inheriting --inspect would fail to bind the same port.
-      // Keep the watcher's V8 footprint tightly bounded since it only runs chokidar.
-      execArgv: ['--max-semi-space-size=1', '--max-old-space-size=64'],
+      // Bound new-space allocation without capping old-space so a large native watch
+      // tree cannot OOM the child and force fallBackToInProcess() on main.
+      execArgv: ['--max-semi-space-size=1'],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       windowsHide: true
     });

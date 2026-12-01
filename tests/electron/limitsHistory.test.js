@@ -995,6 +995,7 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false, idleDest
       f.window = this; f.options = options; this.visible = options.show;
       this.webContents = new EventEmitter();
       Object.assign(this.webContents, { focus: () => { throw new Error('preview must not take keyboard focus'); }, isDestroyed: () => false,
+        setBackgroundThrottling: value => (f.throttling ||= []).push(value),
         setWindowOpenHandler() {}, setZoomFactor() {}, getZoomFactor: () => 1, send(channel, payload) {
           if (f.destroyed) throw new Error('renderer already destroyed');
           if (channel === 'limitsHistory:cardMotion') f.motions.push(payload);
@@ -3137,4 +3138,21 @@ test('reopening a hidden history preview before idleDestroyMs cancels idle destr
   assert.ok(idleCleared >= 1);
   assert.equal(f.window, firstWindow, 'reuses the still-alive preview window');
   assert.equal(f.destroyed, undefined);
+});
+
+test('failed or cancelled initial open re-enables background throttling immediately via scheduleIdleDestroy', async t => {
+  let idleCallback = null;
+  const f = previewFixture(t, {
+    idleDestroyMs: 60_000,
+    setIdleTimer: (fn) => { idleCallback = fn; return 9; },
+    clearIdleTimer: () => { idleCallback = null; }
+  });
+  f.pending = Promise.reject(new Error('db failed'));
+  assert.equal(await f.handlers.get('limitsHistory:open')({ sender: f.owner.webContents }, { key: 'a', interactive: false, rect: { x: 0, y: 50, width: 300, height: 100 } }), false);
+  assert.deepEqual(f.throttling, [false, true], 'failed read re-enables background throttling right away');
+  assert.equal(typeof idleCallback, 'function');
+
+  f.pending = Promise.resolve(null);
+  assert.equal(await f.handlers.get('limitsHistory:open')({ sender: f.owner.webContents }, { key: 'b', interactive: false, rect: { x: 0, y: 50, width: 300, height: 100 } }), false);
+  assert.deepEqual(f.throttling, [false, true, false, true], 'empty/cancelled open re-enables background throttling right away');
 });

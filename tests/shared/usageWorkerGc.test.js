@@ -48,7 +48,7 @@ function fixture() {
 
 test('worker GC bounds frequency and lowers its threshold after a live-set spike subsides', async () => {
   const f = fixture();
-  await f.tick(31, 15);
+  await f.tick(63, 15);
   assert.equal(f.calls, 0);
   await f.tick(200, 190);
   assert.equal(f.calls, 1);
@@ -58,19 +58,62 @@ test('worker GC bounds frequency and lowers its threshold after a live-set spike
   assert.equal(f.calls, 1, 'large live set raises threshold');
   await f.tick(206, 15);
   assert.equal(f.calls, 2);
-  await f.tick(31, 15);
-  assert.equal(f.calls, 2, 'collection after shrink still respects the 32 MiB floor');
-  await f.tick(32, 15);
-  assert.equal(f.calls, 3, 'collection after shrink restores the 32 MiB floor');
+  await f.tick(63, 15);
+  assert.equal(f.calls, 2, 'collection after shrink still respects the 64 MiB floor');
+  await f.tick(64, 15);
+  assert.equal(f.calls, 3, 'collection after shrink restores the 64 MiB floor');
   assert.equal(f.disconnected, 3);
 });
 
-test('worker GC triggers on committed heapTotal even when heapUsed is lower, and force bypasses cooldown', async () => {
+test('worker GC triggers on committed heapTotal, computes next threshold from heapTotal, and allows forced collection', async () => {
   const f = fixture();
-  await f.tick(18, 12, 10_000, false, { heapTotal: 34 });
-  assert.equal(f.calls, 1);
-  await f.tick(12, 10, 1, false, { heapTotal: 16, force: true });
-  assert.equal(f.calls, 2);
+  await f.tick(18, 20, 10_000, false, { heapTotal: 65 });
+  assert.equal(f.calls, 1, 'triggers above 64 MiB committed heapTotal even when heapUsed is lower');
+
+  // Re-arm a tick where post-GC committed heapTotal stays at 80 MiB while heapUsed drops to 20 MiB.
+  let now = 200_000;
+  let heap = 66;
+  let heapTotal = 66;
+  let postHeap = 20;
+  let postHeapTotal = 80;
+  let calls = 0;
+  const jobs = [];
+  class Session {
+    connect() {}
+    async post(method) {
+      assert.equal(method, 'HeapProfiler.collectGarbage');
+      calls++;
+      heap = postHeap;
+      heapTotal = postHeapTotal;
+    }
+    disconnect() {}
+  }
+  const collect = vm.runInNewContext(`${gcSource}\ncollectDeadHeap;`, {
+    Date: { now: () => now },
+    process: { memoryUsage: () => ({ heapUsed: heap * MB, heapTotal: heapTotal * MB }) },
+    require: () => ({ Session }),
+    setImmediate: fn => jobs.push(fn)
+  });
+  collect();
+  for (const job of jobs.splice(0)) await job();
+  assert.equal(calls, 1);
+
+  // Next publish sees committed heapTotal = 95 (< 80 + 16), so it must not thrash GC.
+  now += 10_000; heap = 20; heapTotal = 95;
+  collect();
+  for (const job of jobs.splice(0)) await job();
+  assert.equal(calls, 1, 'committed heapTotal below post-GC threshold suppresses repeated GC');
+
+  // Crossing 96 MiB triggers again, and force bypasses cooldown.
+  now += 10_000; heap = 20; heapTotal = 96; postHeap = 12; postHeapTotal = 20;
+  collect();
+  for (const job of jobs.splice(0)) await job();
+  assert.equal(calls, 2);
+
+  now += 1; heap = 12; heapTotal = 16;
+  collect({ force: true });
+  for (const job of jobs.splice(0)) await job();
+  assert.equal(calls, 3);
 });
 
 test('an inspector error releases the session and allows a later publish to retry', async () => {

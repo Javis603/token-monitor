@@ -50,11 +50,13 @@ const transform = createUsageTransform({
 
 // Return dead heap to the OS after publishing.
 //
-// Checking committed heapTotal (with a 32 MiB floor) catches post-scan page
-// retention even when live heapUsed is below 64 MiB. The 10-second minimum
-// interval bounds collection frequency during watch-tick bursts, and a
-// collection that reclaims little raises the next threshold above the live set.
-const GC_THRESHOLD_BYTES = 32 * 1024 * 1024;
+// Checking committed heapTotal (with a 64 MiB floor and 16 MiB post-GC headroom)
+// catches post-scan page retention while keeping active collection above the
+// steady live floor; the 60-second idle release forces collection below 64 MiB.
+// The 10-second minimum interval bounds collection frequency during watch-tick
+// bursts, and a collection that reclaims little raises the threshold above
+// committed memory instead of repeating every tick.
+const GC_THRESHOLD_BYTES = 64 * 1024 * 1024;
 const GC_MIN_INTERVAL_MS = 10_000;
 let gcThresholdBytes = GC_THRESHOLD_BYTES;
 let lastGcAt = 0;
@@ -77,7 +79,9 @@ function collectDeadHeap({ force = false } = {}) {
       session = new Session();
       session.connect();
       await session.post('HeapProfiler.collectGarbage');
-      gcThresholdBytes = Math.max(GC_THRESHOLD_BYTES, process.memoryUsage().heapUsed + 16 * 1024 * 1024);
+      const after = process.memoryUsage();
+      const committedAfter = after.heapTotal ?? after.heapUsed;
+      gcThresholdBytes = Math.max(GC_THRESHOLD_BYTES, committedAfter + 16 * 1024 * 1024);
     } catch (_) {
       // GC is best effort; inspector failure must not stop usage publication.
     } finally {

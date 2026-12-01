@@ -134,10 +134,13 @@ function createDeviceState(options = {}) {
     return record;
   }
 
-  // One copy per publish. Every tick lands here, limits-only updates included,
-  // and on a long history the record runs to megabytes, so each extra
+  // One copy per publish by default. Every tick lands here, limits-only updates
+  // included, and on a long history the record runs to megabytes, so each extra
   // defensive copy was a measurable stall on the main process. The observer and
   // the caller share that one copy; neither can reach the parts behind it.
+  // When `shareImmutableRecords` is enabled (main-process runtimes whose
+  // consumers never mutate emitted records), nested usage, history and limits
+  // objects are shared read-only without cloning.
   function publish(source, reason) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };

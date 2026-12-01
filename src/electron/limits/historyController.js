@@ -168,7 +168,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   }
   function scheduleIdleDestroy() {
     cancelIdleDestroy();
-    if (!win || win.isDestroyed() || !(idleDestroyMs > 0)) return;
+    if (!win || win.isDestroyed()) return;
+    if (!visible && !owner && !pendingOpen) win.webContents?.setBackgroundThrottling?.(true);
+    if (!(idleDestroyMs > 0)) return;
     idleTimer = setIdleTimer(() => {
       idleTimer = null;
       if (visible || owner || pendingOpen || !win || win.isDestroyed()) return;
