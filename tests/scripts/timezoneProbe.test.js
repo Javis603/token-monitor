@@ -377,6 +377,24 @@ test('formatter option accessors count as local despite data timeZone', (t) => {
   }
 });
 
+test('Intl.DateTimeFormat keeps its call receiver and ignores a cleared host Map', (t) => {
+  const run = runFixture(t, `
+    const assert = require('node:assert/strict');
+    const receiver = Object.create(Intl.DateTimeFormat.prototype);
+    assert.ok(Intl.DateTimeFormat.call(receiver, 'en-US', { timeZone: 'UTC' }) instanceof Intl.DateTimeFormat);
+    const HostMap = globalThis.Map;
+    globalThis.Map = undefined;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });
+      require('node:vm').runInNewContext("new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' })", {});
+    } finally {
+      globalThis.Map = HostMap;
+    }
+  `);
+  assertCleanRun(run);
+  assert.equal(run.reasons.size, 0, [...run.reasons].join(', '));
+});
+
 test('coercible formatter option values count as local in both realms', (t) => {
   const main = `
     const options = { timeZone: 'UTC', localeMatcher: { toString() { delete options.timeZone; return 'lookup'; } } };

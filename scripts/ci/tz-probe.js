@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const isProxy = require('node:util').types.isProxy;
+const ProbeMap = Map;
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const reasons = new Set();
@@ -117,7 +118,7 @@ const formatOptionNames = [
 
 function formatOptionDescriptors(options) {
   if (!objectLike(options)) return null;
-  const descriptors = new Map();
+  const descriptors = new ProbeMap();
   let current = options;
   while (objectLike(current)) {
     if (isProxy(current)) return null;
@@ -221,7 +222,7 @@ function installDateAndIntl(recordReason) {
       const options = args[1];
       if (formatTimeZoneIsLocal(args[0], options)) recordReason('intl:local-timezone');
       if (new.target) return Reflect.construct(OriginalDateTimeFormat, args, new.target);
-      return Reflect.construct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
+      return Reflect.apply(OriginalDateTimeFormat, this, args);
     }
     Object.setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
     DateTimeFormatProbe.prototype = originalDtfProto;
@@ -518,7 +519,7 @@ function installVmProbes(globalObject, recordReason, bridge) {
       const options = args[1];
       if (classifyTimeZone(args[0], options)) recordReason('intl:local-timezone');
       if (new.target) return reflectConstruct(OriginalDateTimeFormat, args, new.target);
-      return reflectConstruct(OriginalDateTimeFormat, args, OriginalDateTimeFormat);
+      return reflectApply(OriginalDateTimeFormat, this, args);
     }
     setPrototypeOf(DateTimeFormatProbe, OriginalDateTimeFormat);
     DateTimeFormatProbe.prototype = originalDtfProto;
