@@ -835,9 +835,11 @@ test('the existing watcher routes registry changes into activity without schedul
   const registry = path.join(registryRoot, '1234.json');
   assert.equal(watchOptions.ignored(registry), false);
   assert.equal(watchOptions.ignored(path.join(registryRoot, 'secret.json')), true);
+  assert.equal(activityTimers.pendingDelay(), 3000, 'startup reconciliation arm begins at three seconds');
   f.write({ status: 'busy' });
   watcher.emit('all', 'change', registry);
   watcher.emit('all', 'change', registry);
+  assert.ok(activityTimers.pendingDelay() <= 500, 'registry events replace the startup timer with the short watcher-request debounce');
   activityTimers.fireDue();
   const patch = await changed; await collector.whenIdle();
   assert.equal(scans, 3); assert.equal(updates, 1);

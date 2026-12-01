@@ -126,15 +126,21 @@ function fixture(count = 10037) {
   return { updatedAt: '2026-10-23T00:00:00Z', periods: { today: period, month: period, allTime: period }, devices: [] };
 }
 async function admitted(service, query, auth = authority, options) {
+  const clock = domainClocks.get(service);
   const deadline = Date.now() + 10000;
+  let domainRetryMs = 0;
   for (;;) {
     const result = await service.query(query, auth, options);
     if (result.availability !== 'rateLimited') return result;
     assert.ok(Number.isInteger(result.retryAfterMs) && result.retryAfterMs > 0);
-    assert.ok(Date.now() + result.retryAfterMs <= deadline, 'rate denial must recover within 10 seconds');
-    const clock = domainClocks.get(service);
-    if (clock) clock.advance(result.retryAfterMs);
-    else await new Promise(resolve => setTimeout(resolve, result.retryAfterMs));
+    if (clock) {
+      domainRetryMs += result.retryAfterMs;
+      assert.ok(domainRetryMs <= 10000, 'rate denial must recover within 10 seconds of domain time');
+      clock.advance(result.retryAfterMs);
+    } else {
+      assert.ok(Date.now() + result.retryAfterMs <= deadline, 'rate denial must recover within 10 seconds');
+      await new Promise(resolve => setTimeout(resolve, result.retryAfterMs));
+    }
   }
 }
 function createDomainClock() {
