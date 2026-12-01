@@ -2174,10 +2174,16 @@ span.settings-note.settings-item-desc {
 .hub-address-iface { color: var(--muted); font-size: 0.59375rem; flex: 0 0 auto; }
 .hub-address-row .icon-button { width: 26px; height: 26px; flex: 0 0 auto; font-size: 12px; }
 .settings-note.hub-warning { color: var(--orange); }
+.sync-automatic { display: grid; gap: 6px; }
+.sync-automatic h3 { margin: 0; }
+.sync-automatic ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.sync-automatic li { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 6px; align-items: baseline; color: var(--muted); font-size: 0.6875rem; }
+.sync-automatic li::before { content: ''; width: 4px; height: 7px; margin-left: 3px; border: solid var(--accent); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .sync-content-body { display: grid; min-width: 0; gap: 10px; }
-.sync-content-options { min-width: 0; }
+.sync-content-options { min-width: 0; border-top: 1px solid var(--row-divider); }
 .settings-panel .sync-content-options .sync-content-option { flex-wrap: nowrap; align-items: center; min-height: 44px; padding: 8px 0; box-sizing: border-box; }
-.sync-content-options > .sync-content-option ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
+.sync-content-options > .sync-content-option { border-top: 0; }
+.sync-content-options > .sync-content-option:not([hidden]) ~ .sync-content-option { border-top: 1px solid var(--row-divider); }
 .sync-content-option .settings-item-text { flex: 1 1 0; gap: 3px; }
 .sync-content-option:has(> input:disabled) .settings-item-title { color: var(--muted); }
 .sync-content-notice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(var(--overlay-rgb), 0.04); }
@@ -2187,8 +2193,6 @@ span.settings-note.settings-item-desc {
 .settings-panel button.sync-content-retry:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
 .settings-panel button.sync-content-retry:disabled { opacity: 0.5; cursor: default; }
 .sync-content-cleanup { display: grid; gap: 6px; }
-.settings-panel .sync-content-body .checkbox-label > input[type="checkbox"] { appearance: auto; width: 14px; height: 14px; flex: 0 0 14px; margin: 0; border: initial; background: initial; accent-color: var(--accent); }
-.settings-panel .sync-content-body .checkbox-label > input[type="checkbox"]::before { content: none; }
 .sync-content-dialog,
 .settings-help-popover { width: min(340px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; overflow-y: auto; padding: 16px; color: var(--text); font-size: 0.6875rem; line-height: 1.5; -webkit-app-region: no-drag; }
 .settings-help-heading { display: flex; align-items: center; gap: 3px; }

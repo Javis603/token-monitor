@@ -238,9 +238,11 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
     async fetchFromHub() { downloads++; return { ok: true, json: async () => ({ devices: [], marker: 'rest' }) }; }
   });
   vm.runInContext(fetchSource, context);
-  const fallback = { streamCache: true };
+  let cacheHits = 0;
+  const fallback = { streamCache: true, onStreamCacheHit() { cacheHits++; } };
   assert.equal((await context.fetchStats(fallback)).marker, 'stream');
   assert.equal(downloads, 0, 'fresh stream data needs no full download');
+  assert.equal(cacheHits, 1);
   assert.equal((await context.fetchStats()).marker, 'rest', 'other reads, such as deletion checks, still read the Hub');
   assert.equal((await context.fetchStats({ force: true })).marker, 'rest', 'manual refresh still reads the Hub');
   context.latestHubStatsReceivedAt = new Date(Date.now() - 5 * 60 * 1000 - 1).toISOString();
@@ -249,4 +251,5 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
   context.streamConnected = false;
   assert.equal((await context.fetchStats(fallback)).marker, 'rest', 'a disconnected stream falls back to the Hub');
   assert.equal(downloads, 4);
+  assert.equal(cacheHits, 1, 'fresh Hub reads do not report a cache hit');
 });
