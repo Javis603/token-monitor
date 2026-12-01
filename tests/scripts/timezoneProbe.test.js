@@ -615,6 +615,23 @@ test('node children with explicit env require both probe preload and probe outpu
   assert.ok(!complete.reasons.has('child-uninstrumented:node'));
 });
 
+test('children and workers writing probe records to another directory are flagged', (t) => {
+  const child = runFixture(t, `
+    const env = { ...process.env, TZ_PROBE_DIR: require('node:path').join(require('node:os').tmpdir(), 'elsewhere') };
+    require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
+  `);
+  assertCleanRun(child);
+  assert.ok(child.reasons.has('child-uninstrumented:node'), [...child.reasons].join(', '));
+
+  const worker = runFixture(t, `
+    const { Worker } = require('node:worker_threads');
+    const env = { ...process.env, TZ_PROBE_DIR: '' };
+    new Worker('', { eval: true, env });
+  `);
+  assertCleanRun(worker);
+  assert.ok(worker.reasons.has('worker-uninstrumented'), [...worker.reasons].join(', '));
+});
+
 test('workers with explicit env missing probe output are flagged', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');

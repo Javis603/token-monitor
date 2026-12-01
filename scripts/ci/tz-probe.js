@@ -191,10 +191,6 @@ function envKey(env, wanted) {
   return Object.keys(env).find((name) => name.toLowerCase() === lower);
 }
 
-function envHasKey(env, wanted) {
-  return envKey(env, wanted) !== undefined;
-}
-
 function parseNodeOptionsEnv(value) {
   const args = [];
   let current = '';
@@ -261,7 +257,8 @@ function envValue(env, wanted) {
 }
 
 function envHasProbeOutput(env) {
-  return envHasKey(env, 'TZ_PROBE_DIR');
+  const dir = envValue(env, 'TZ_PROBE_DIR');
+  return Boolean(probeDir) && typeof dir === 'string' && path.resolve(dir) === path.resolve(probeDir);
 }
 
 function envHasProbeOwner(env) {
