@@ -417,5 +417,8 @@ test("overnight demo totals follow live throughput without changing yesterday's 
     // Each period rounds its client and model allocations to whole tokens.
     assert.ok(Math.abs(delta - timedDelta) < 10, name);
   }
-  assert.deepEqual(after.history.daily.at(-2), before.history.daily.at(-2));
+  assert.equal(after.history, before.history);
+  const refreshed = demoStats(new Date(now.getTime() + 300000));
+  assert.notEqual(refreshed.history, before.history);
+  assert.deepEqual(refreshed.history.daily.at(-2), before.history.daily.at(-2));
 });

@@ -21,7 +21,7 @@ const PAGES = [
 // Bundles sit beside rowIconMasks.js and pluginViews.js, which resolve the
 // shared icon directory from document.currentScript.
 const BUNDLE_DIR = "src/electron/renderer";
-const SCRIPT_TAG = /[ \t]*<script src="([^"]+)"><\/script>\n?/g;
+const SCRIPT_TAG = /[ \t]*<script src="([^"]+)"><\/script\b[^>]*>\n?/gi;
 
 function bundleName(page) {
   return page.replace(/^src\/electron\/renderer\//, "").replace(/\.html$/, "").replace(/\//g, "-");
@@ -71,7 +71,8 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     const relBridge = path.relative(path.dirname(path.join(appRoot, page)), path.join(appRoot, bridgeFile));
     await writeFile(path.join(bundleDir, `${name}.head.js`), await concatScripts(repoRoot, pageDir, headScripts));
     await writeFile(path.join(bundleDir, `${name}.body.js`), await concatScripts(repoRoot, pageDir, bodyScripts));
-    const firstBodyScript = body.search(/[ \t]*<script src="/);
+    const firstBodyScript = body.search(SCRIPT_TAG);
+    if (firstBodyScript < 0) throw new Error("Missing renderer scripts in " + page);
     const rewrittenBody = body.slice(0, firstBodyScript)
       + `    <script src="${relBundle}/${name}.body.js?v=${assetVersion}"></script>\n`
       + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");

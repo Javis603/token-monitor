@@ -317,57 +317,6 @@ function setupLandingScroll() {
   }
 }
 
-/* Embedded App pages (built from src/electron/renderer by app-demo/). Each frame
-   starts in the page's language and follows the language picker; frames below
-   the fold load as they approach; a frame wider than its slot is scaled to fit,
-   keeping the App's own layout at its real window size. */
-function setupAppFrames() {
-  var frames = document.querySelectorAll("iframe[data-app-frame]");
-  if (!frames.length) return;
-  function frameSrc(frame) {
-    var lang = document.documentElement.lang || "en";
-    return frame.getAttribute("data-app-frame") + "?lang=" + encodeURIComponent(lang);
-  }
-  function load(frame) {
-    if (!frame.getAttribute("src")) frame.setAttribute("src", frameSrc(frame));
-  }
-  var lazy = [];
-  for (var i = 0; i < frames.length; i++) {
-    if (frames[i].hasAttribute("data-app-lazy") && "IntersectionObserver" in window) lazy.push(frames[i]);
-    else load(frames[i]);
-  }
-  if (lazy.length) {
-    var observer = new IntersectionObserver(function (entries) {
-      for (var j = 0; j < entries.length; j++) {
-        if (!entries[j].isIntersecting) continue;
-        load(entries[j].target);
-        observer.unobserve(entries[j].target);
-      }
-    }, { rootMargin: "600px 0px" });
-    for (var k = 0; k < lazy.length; k++) observer.observe(lazy[k]);
-  }
-  window.addEventListener("token-monitor-languagechange", function (event) {
-    var language = event.detail && event.detail.language;
-    for (var f = 0; f < frames.length; f++) {
-      if (frames[f].contentWindow && frames[f].getAttribute("src")) {
-        frames[f].contentWindow.postMessage({ type: "token-monitor-demo-language", language: language }, window.location.origin);
-      }
-    }
-  });
-  var scaled = document.querySelectorAll("[data-app-scale]");
-  if (!scaled.length || typeof ResizeObserver !== "function") return;
-  var resize = new ResizeObserver(function (entries) {
-    for (var e = 0; e < entries.length; e++) {
-      var host = entries[e].target;
-      var size = host.getAttribute("data-app-scale").split("x");
-      var scale = Math.min(1, host.clientWidth / Number(size[0]));
-      host.style.setProperty("--app-scale", String(scale));
-      host.style.height = Math.round(Number(size[1]) * scale) + "px";
-    }
-  });
-  for (var s = 0; s < scaled.length; s++) resize.observe(scaled[s]);
-}
-
 /* A soft light follows the pointer across the hero on precise pointers. */
 function setupHeroPointerLight() {
   var hero = document.querySelector(".hero");
@@ -400,6 +349,5 @@ document.addEventListener("DOMContentLoaded", function () {
   setupGitHubStars();
   setupCopyButtons();
   setupLandingScroll();
-  setupAppFrames();
   setupHeroPointerLight();
 });

@@ -486,7 +486,7 @@ function sessionsFor(deviceId, now) {
 }
 
 // Devices as ingest payloads at `now`.
-export function demoPayloads(now) {
+function demoPayloads(now, historyByDevice) {
   var today = localKey(now);
   var tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   var nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
@@ -495,9 +495,19 @@ export function demoPayloads(now) {
     var throughput = throughputFor(device.deviceId, now);
     // Start with recorded traffic and add the very counters that drive tok/s.
     var todayTokens = Math.round(device.share * FLEET_TODAY_BASELINE) + throughput.totals.timedTokens;
-    var history = historyFor(device, now, todayTokens);
-    var monthTokens = history.monthly.find(row => row.month === today.slice(0, 7)).tokens;
-    var allTokens = history.monthly.reduce((sum, row) => sum + row.tokens, 0);
+    var archived = historyByDevice.get(device.deviceId);
+    if (!archived) {
+      var history = historyFor(device, now, todayTokens);
+      var monthly = history.monthly.find(row => row.month === today.slice(0, 7));
+      archived = {
+        history,
+        priorMonthTokens: monthly.tokens - todayTokens,
+        priorLifetimeTokens: history.monthly.reduce((sum, row) => sum + row.tokens, 0) - todayTokens
+      };
+      historyByDevice.set(device.deviceId, archived);
+    }
+    var monthTokens = archived.priorMonthTokens + todayTokens;
+    var allTokens = archived.priorLifetimeTokens + todayTokens;
     var todayExtra = Object.assign({
       timedTokens: throughput.totals.timedTokens,
       timedOutputTokens: throughput.totals.timedOutputTokens,
@@ -531,7 +541,7 @@ export function demoPayloads(now) {
         today: { key: today, endsAt: tomorrow.toISOString() },
         month: { key: today.slice(0, 7), endsAt: nextMonth.toISOString() }
       },
-      history: history,
+      history: archived.history,
       ...(device.limits ? { limits: limitsFor(now) } : {})
     };
   });
@@ -560,15 +570,31 @@ function annotateSessionSources(stats, records) {
   }
 }
 
-// The Hub's getStats() plus the dashboard history shape (including per-device
-// histories) over the demo fleet.
+// Like a collector history upload, the trend snapshot has a slower cadence
+// than the live counters. Retain just the current five-minute window.
+var cachedHistory;
 export function demoStats(now) {
-  var records = demoPayloads(now).map(function (payload) {
+  var bucket = Math.floor(now.getTime() / 300000);
+  if (cachedHistory?.bucket !== bucket) cachedHistory = { bucket, byDevice: new Map() };
+  var records = demoPayloads(now, cachedHistory.byDevice).map(function (payload) {
     return usage.mergeSyncDeviceRecord(undefined, Object.assign({}, payload, { receivedAt: now.toISOString() }), { preserveSessionTitles: true });
   });
   var stats = usage.aggregateDevices(records, 30 * 60000);
   stats.staleAfterMs = 30 * 60000;
   annotateSessionSources(stats, records);
+  if (!cachedHistory.history) {
+    cachedHistory.history = fleetHistory(records);
+    cachedHistory.fields = {
+      historyPreview: historyApi.historyPreview(cachedHistory.history),
+      historyRevision: historyApi.historyRevision(cachedHistory.history),
+      deviceHistoryRevision: historyApi.deviceHistoryRevision(records)
+    };
+  }
+  Object.assign(stats, cachedHistory.fields);
+  return { stats, history: cachedHistory.history, records };
+}
+
+function fleetHistory(records) {
   var history = usage.aggregateHistory(records);
   history.deviceHistories = records.map(function (record) {
     return {
@@ -579,8 +605,5 @@ export function demoStats(now) {
     };
   });
   history.fixedPeriods = { historyTransportAvailable: true };
-  stats.historyPreview = historyApi.historyPreview(history);
-  stats.historyRevision = historyApi.historyRevision(history);
-  stats.deviceHistoryRevision = historyApi.deviceHistoryRevision(records);
-  return { stats: stats, history: history, records: records };
+  return history;
 }
