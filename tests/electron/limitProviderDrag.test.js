@@ -224,8 +224,10 @@ test('the limits section tells the user rows can be dragged', () => {
     html.indexOf('data-i18n="settings.limits.reorderNote"') < html.indexOf('id="limitProviderCheckboxes"'),
     'the reorder note should introduce the list rather than follow it'
   );
-  const i18n = readRendererFile('i18n.js');
-  assert.equal((i18n.match(/'settings\.limits\.reorderNote':/g) || []).length, 6, 'one entry per bundled locale');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.limits.reorderNote'], `${locale}: missing settings.limits.reorderNote`);
+  }
 });
 
 test('the renderer loads the drag modules', () => {

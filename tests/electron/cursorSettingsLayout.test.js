@@ -656,13 +656,13 @@ test('Codex system account switching is exposed from limits account rows', () =>
   assert.doesNotMatch(css, /\.limit-account-switch-popover\s*\{[^}]*border:/s);
   assert.doesNotMatch(css, /\.limit-account-title-button\s*\{/);
 
-  const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
-  assert.match(i18n, /'limits\.codex\.switchAccount': 'Switch'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': 'Local'/);
-  assert.match(i18n, /'limits\.codex\.switchAccount': '切換帳號'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': '本機'/);
-  assert.match(i18n, /'limits\.codex\.switchAccount': '切换账号'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': '本机'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.equal(MESSAGES.en['limits.codex.switchAccount'], 'Switch');
+  assert.equal(MESSAGES.en['limits.codex.activeAccountHint'], 'Local');
+  assert.equal(MESSAGES['zh-TW']['limits.codex.switchAccount'], '切換帳號');
+  assert.equal(MESSAGES['zh-TW']['limits.codex.activeAccountHint'], '本機');
+  assert.equal(MESSAGES['zh-CN']['limits.codex.switchAccount'], '切换账号');
+  assert.equal(MESSAGES['zh-CN']['limits.codex.activeAccountHint'], '本机');
 
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   assert.match(preload, /switchSystemAccount: \(id\) => ipcRenderer\.invoke\('codex:switchSystemAccount', id\)/);
@@ -938,7 +938,7 @@ test('Z.ai, Qoder, Trae and Ollama panels are generated from their declared form
   assert.equal(forms.ollama.fields[1].required, false);
   assert.equal(forms.ollama.messages.rejected, 'settings.ollama.validationInvalid');
   assert.equal(forms.ollama.messages.required, 'settings.ollama.required');
-  assert.match(readRendererFile('i18n.js'), /'settings\.ollama\.cookiePlaceholder': 'wos-session=\.\.\.'/);
+  assert.equal(require('../../src/electron/renderer/i18n').MESSAGES.en['settings.ollama.cookiePlaceholder'], 'wos-session=...');
 
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   const main = readAccountOwnersAndMain();
@@ -987,8 +987,10 @@ test('Zed account panel follows the manual browser Cookie flow without exposing 
   assert.match(panel, /element\('div', 'ErrorMessage', 'settings-note error hidden'\)/);
   assert.match(readRendererFile('styles.css'), /\.credential-input,/);
 
-  const i18n = readRendererFile('i18n.js');
-  assert.doesNotMatch(i18n, /settings\.limits\.connection\.zed/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.equal(dict['settings.limits.connection.zed'], undefined, locale);
+  }
   for (const key of [
     'settings.zed.title',
     'settings.zed.openBrowser',
@@ -996,7 +998,9 @@ test('Zed account panel follows the manual browser Cookie flow without exposing 
     'settings.zed.saveCookie',
     'settings.zed.statusInvalid'
   ]) {
-    assert.equal(i18n.split(`'${key}':`).length - 1, 6, `${key} should exist in all bundled locales`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[key], `${locale}: ${key} should exist in all bundled locales`);
+    }
   }
 });
 
@@ -1281,10 +1285,10 @@ test('DeepSeek account copy says browser and external URL is allowlisted', () =>
   const form = limitAccountFormsForRenderer().find(({ id }) => id === 'deepseek');
   assert.equal(form.openKey, 'settings.deepseek.openBrowser');
 
-  const i18n = readRendererFile('i18n.js');
-  assert.match(i18n, /'settings\.deepseek\.openBrowser': 'Open DeepSeek API keys in browser'/);
-  assert.match(i18n, /'settings\.deepseek\.openBrowser': '在瀏覽器開啟 DeepSeek API 金鑰'/);
-  assert.match(i18n, /'settings\.deepseek\.openBrowser': '在浏览器打开 DeepSeek API 密钥'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.equal(MESSAGES.en['settings.deepseek.openBrowser'], 'Open DeepSeek API keys in browser');
+  assert.equal(MESSAGES['zh-TW']['settings.deepseek.openBrowser'], '在瀏覽器開啟 DeepSeek API 金鑰');
+  assert.equal(MESSAGES['zh-CN']['settings.deepseek.openBrowser'], '在浏览器打开 DeepSeek API 密钥');
 
   const main = readAccountOwnersAndMain();
   const allowlist = functionBody(main, 'isAllowedExternalUrl', 'revealWindow');
@@ -1305,11 +1309,13 @@ test('Devin account panel uses the shared status label and opens the allowlisted
   assert.deepEqual(form.fields.map(({ key, required }) => [key, required]), [['devinBearerToken', true], ['devinOrganization', true]]);
   assert.equal(JSON.stringify(form).includes('settings.devin.note'), false);
 
-  const i18n = readRendererFile('i18n.js');
-  assert.match(i18n, /'settings\.devin\.statusNotSet': 'Not configured'/);
-  assert.match(i18n, /'settings\.devin\.statusNotSet': '尚未設定'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.equal(MESSAGES.en['settings.devin.statusNotSet'], 'Not configured');
+  assert.equal(MESSAGES['zh-TW']['settings.devin.statusNotSet'], '尚未設定');
   for (const key of ['settings.devin.statusNotSet', 'settings.devin.credentialsRequired']) {
-    assert.equal(i18n.split(`'${key}':`).length - 1, 6, `${key} should exist in all bundled locales`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[key], `${locale}: ${key} should exist in all bundled locales`);
+    }
   }
 
 
@@ -1362,9 +1368,13 @@ test('Factory API key validation keeps its translated rejection message', () => 
   // copy, so the rejection is the only outcome with Factory-specific guidance.
   assert.deepEqual({ ...form.messages }, { rejected: 'settings.factory.validationInvalid' });
 
-  const i18n = readRendererFile('i18n.js');
-  assert.equal(i18n.match(/'settings\.factory\.validationInvalid':/g)?.length, 6);
-  assert.doesNotMatch(i18n, /settings\.factory\.validation(RateLimited|Unavailable)/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.factory.validationInvalid'], locale);
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.factory\.validation(RateLimited|Unavailable)/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('Factory identifies environment and Droid .env credentials separately', () => {
@@ -1387,8 +1397,10 @@ test('Factory identifies environment and Droid .env credentials separately', () 
   );
   assert.deepEqual(Array.from(labels), ['settings.factory.statusEnv', 'settings.factory.statusDroidEnv']);
 
-  const i18n = readRendererFile('i18n.js');
-  assert.equal((i18n.match(/'settings\.factory\.statusDroidEnv'/g) || []).length, 6);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.factory.statusDroidEnv'], locale);
+  }
 });
 
 test('Cline account form keeps sign-in precedence, accessible input, and allowlisted setup URL', () => {
@@ -1871,7 +1883,7 @@ test('active Codex account labels are always shown for multi-account limits rows
   const main = readAccountOwnersAndMain();
   const app = readRendererFile('app.js');
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
-  const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const defaultSettingsBody = functionBody(main, 'defaultSettings', 'ensureSettingsLoaded');
   const readSettingsBody = functionBody(main, 'readSettings', 'saveSettings');
 
@@ -1881,17 +1893,21 @@ test('active Codex account labels are always shown for multi-account limits rows
   assert.doesNotMatch(app, /showActiveAccountInput/);
   assert.doesNotMatch(app, /showActiveAccount/);
   assert.doesNotMatch(html, /showActiveAccountInput/);
-  assert.doesNotMatch(i18n, /settings\.limits\.showActiveAccount/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.limits\.showActiveAccount/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('collection cadence setting is exposed in the Collection panel', () => {
   const html = readRendererFile('index.html');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const controls = html.match(/<div class="settings-subgroup usage-collection-settings settings-page-card"[\s\S]*?<select id="collectionCadenceInput"[\s\S]*?<\/select>[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(controls, /data-i18n="settings\.collection\.cadence"/);
   assert.match(controls, /value="live"/);
   assert.match(controls, /value="smart"[\s\S]*data-i18n="settings\.collection\.mode\.smart"/);
-  assert.match(i18n, /"settings\.collection\.mode\.smartDesc": "Collect after agent activity, with hourly reconciliation\."/);
+  assert.equal(MESSAGES.en['settings.collection.mode.smartDesc'], 'Collect after agent activity, with hourly reconciliation.');
   assert.match(controls, /<option value="300000"/);
   assert.match(controls, /<option value="900000"/);
   assert.match(controls, /<option value="1800000"/);
@@ -2600,7 +2616,7 @@ test('Host Hub port draft survives leaving and returning to Host mode', async ()
 test('remote Hub build status is wired as a separate localized sync hint', () => {
   const html = readRendererFile('index.html');
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   const main = readAccountOwnersAndMain();
   const clientFields = html.slice(html.indexOf('<div id="hubClientFields"'), html.indexOf('<div id="hubHostFields"'));
@@ -2619,9 +2635,11 @@ test('remote Hub build status is wired as a separate localized sync hint', () =>
   assert.match(app, /handleWindowVisibilityChange[\s\S]*hubBuildStatusRefreshDue\(\)[\s\S]*void refreshHubBuildStatus\(\)/);
   assert.match(preload, /getHubBuildStatus: \(\) => ipcRenderer\.invoke\('hub:getBuildStatus'\)/);
   assert.match(main, /ipcMain\.handle\('hub:getBuildStatus'/);
-  assert.equal([...i18n.matchAll(/'settings\.sync\.hubBuild\.current':/g)].length, 6);
-  assert.equal([...i18n.matchAll(/'settings\.sync\.hubBuild\.updateAvailable':/g)].length, 6);
-  assert.equal([...i18n.matchAll(/'settings\.sync\.hubBuild\.legacy':/g)].length, 0);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.sync.hubBuild.current'], locale);
+    assert.ok(dict['settings.sync.hubBuild.updateAvailable'], locale);
+    assert.equal(dict['settings.sync.hubBuild.legacy'], undefined, locale);
+  }
 });
 
 test('main settings normalize collection cadence and replace only usage when it changes', () => {
@@ -3160,11 +3178,13 @@ test('a ZCode-discovered GLM login reads as connected, not API-key configured', 
   assert.match(statusBody, /providerName === 'factory' && source === 'droid-env'/);
   assert.match(statusBody, /source === 'env' \? `settings\.\$\{providerName\}\.statusEnv` : `settings\.\$\{providerName\}\.statusSet`/);
 
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   // All bundled locales carry the key; translate() falls back to the raw key, so a
   // missing entry would surface as literal text on the pill.
-  assert.equal((i18n.match(/'settings\.zai\.statusLinked'/g) || []).length, 6);
-  assert.ok(/'settings\.zai\.statusLinked': 'Connected'/.test(i18n));
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.zai.statusLinked'], locale);
+  }
+  assert.equal(MESSAGES.en['settings.zai.statusLinked'], 'Connected');
 });
 
 test('MiMo main projects the detected Desktop account without raw credentials', () => {

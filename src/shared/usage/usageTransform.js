@@ -4,6 +4,7 @@ const { applyArchivedClientUsage } = require('./clientUsageArchive');
 const {
   applySessionDayArchive,
   applySessionUsageArchive,
+  clearSessionKeyCache,
   normalizeSessionUsageArchive,
   sessionUsageArchiveDate
 } = require('./sessionUsageArchive');
@@ -78,11 +79,21 @@ function createUsageTransform(options = {}) {
   const onCaptureFailure = options.onCaptureFailure || (() => {});
   const log = options.log || ((message) => console.log(message));
   let sessionArchive = null;
+  let lastSessionCount = null;
+  let sessionCountDirty = false;
   let lastUpdate = {
     at: null,
     durationMs: null,
     failureCode: null
   };
+
+  function currentSessionCount() {
+    if (sessionArchive !== null && sessionCountDirty) {
+      lastSessionCount = Object.keys(sessionArchive?.sessions || {}).length;
+      sessionCountDirty = false;
+    }
+    return lastSessionCount;
+  }
 
   function ensureLoaded() {
     if (sessionArchive) return sessionArchive;
@@ -92,6 +103,7 @@ function createUsageTransform(options = {}) {
       sessionArchive = isExternalAgentActive()
         ? readSnapshot({ strict: true })
         : store.read();
+      sessionCountDirty = true;
     } catch (error) {
       log(`[session-archive] read failed: ${error.message}`);
       throw error;
@@ -112,6 +124,7 @@ function createUsageTransform(options = {}) {
       const result = store.capture(summary, now);
       if (result.error) throw result.error;
       sessionArchive = result.archive;
+      sessionCountDirty = true;
     } catch (error) {
       finish('archive-write-failed');
       onCaptureFailure(error);
@@ -172,6 +185,7 @@ function createUsageTransform(options = {}) {
     if (isExternalAgentActive()) {
       try {
         sessionArchive = store.refresh(now, { strict: true });
+        sessionCountDirty = true;
       } catch (error) {
         log(`[session-archive] refresh failed: ${error.message}`);
         throw error;
@@ -188,21 +202,36 @@ function createUsageTransform(options = {}) {
     // Drops the in-memory copy, so the next use reads the store again.
     forget() {
       sessionArchive = null;
+      lastSessionCount = null;
+      sessionCountDirty = false;
     },
     // Unlike forget(), also drops the store's owning reference and connection.
     // The same transform can safely load again if collection falls back here.
     release() {
       sessionArchive = null;
+      lastSessionCount = null;
+      sessionCountDirty = false;
       store.release();
+    },
+    // Release the materialized archive and SQLite connection after idle periods
+    // while retaining the latest session count for diagnostics.
+    releaseIdle() {
+      currentSessionCount();
+      sessionArchive = null;
+      sessionCountDirty = false;
+      store.release();
+      clearSessionKeyCache();
     },
     // For a store that was just cleared: the empty archive is what it now holds.
     reset() {
       sessionArchive = normalizeSessionUsageArchive({});
+      lastSessionCount = 0;
+      sessionCountDirty = false;
     },
     getState() {
       return {
         loaded: sessionArchive !== null,
-        sessionCount: sessionArchive !== null ? Object.keys(sessionArchive?.sessions || {}).length : null,
+        sessionCount: currentSessionCount(),
         lastUpdate
       };
     }

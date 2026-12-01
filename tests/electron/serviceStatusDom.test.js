@@ -235,7 +235,7 @@ test('Home session rows share one column grid so devices, ages and amounts line 
 
 test('Home limit provider settings stay compact and list only enabled providers', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const homeLimitRows = functionBody(app, 'homeLimitRows', 'homeLimitWindowLabel');
   const renderHomeLimitProviderList = functionBody(app, 'renderHomeLimitProviderList', 'renderHomeSettingsList');
   const resetHomeLimitProviderOrder = functionBody(app, 'resetHomeLimitProviderOrder', 'resetServiceProviderOrder');
@@ -250,9 +250,9 @@ test('Home limit provider settings stay compact and list only enabled providers'
   assert.match(renderHomeLimitProviderList, /const hasCustomOrder = Boolean\(state\.settings\?\.homeLimitProviderOrder\);/);
   assert.match(renderHomeLimitProviderList, /\.filter\(\(\{ id \}\) => enabled\.has\(id\)\)/);
   assert.match(resetHomeLimitProviderOrder, /saveSettings\(\{ homeLimitProviderOrder: '' \}\)/);
-  assert.match(i18n, /Default is least remaining first/);
-  assert.match(i18n, /預設按剩餘額度最少優先/);
-  assert.match(i18n, /默认按剩余额度最少优先/);
+  assert.match(MESSAGES.en['settings.home.limitProvidersNote'], /Default is least remaining first/);
+  assert.match(MESSAGES['zh-TW']['settings.home.limitProvidersNote'], /預設按剩餘額度最少優先/);
+  assert.match(MESSAGES['zh-CN']['settings.home.limitProvidersNote'], /默认按剩余额度最少优先/);
   assert.doesNotMatch(renderHomeLimitProviderList, /limitProviderSettingsTags/);
   assert.doesNotMatch(renderHomeLimitProviderList, /limit-provider-tag/);
 });

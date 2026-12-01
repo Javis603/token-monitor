@@ -12,7 +12,7 @@ const rendererDir = path.join(root, 'src/electron/renderer');
 const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
 const css = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
 const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
-const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
+const { MESSAGES: i18nMessages } = require(path.join(rendererDir, 'i18n.js'));
 const {
   DEFAULT_ACCENT_ARGB,
   applyWindowsAccentBlur,
@@ -356,7 +356,9 @@ test('Mica choices include translated descriptions in every language', () => {
     assert.match(html, new RegExp(`option value="${mode}"[^>]*data-select-description="settings\\.appearance\\.windowsBackdropMicaNote"`));
   }
   for (const key of ['windowsBackdropMica', 'windowsBackdropMicaAlt', 'windowsBackdropMicaNote']) {
-    assert.equal([...i18n.matchAll(new RegExp(`['"]settings\\.appearance\\.${key}['"]:`, 'g'))].length, 7);
+    for (const [locale, dict] of Object.entries(i18nMessages)) {
+      assert.ok(dict[`settings.appearance.${key}`], `${locale}: ${key}`);
+    }
   }
 });
 
@@ -401,12 +403,12 @@ test('Windows exposes an accessible Acrylic and experimental Accent selector', (
   assert.match(app, /windowsBackdropRow\?\.classList\.toggle\('hidden', !windowsGlass\.showBackdropControl\)/);
   assert.match(app, /windowsBackdropNote.classList\.toggle\('hidden', !accentFallback\)/);
   assert.doesNotMatch(app, /backdropControlDisabled/);
-  assert.equal((i18n.match(/'settings\.appearance\.glassEffectSystem':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.appearance\.glassEffectTransparent':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.appearance\.windowsBackdrop':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.appearance\.windowsBackdropAccent':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.appearance\.windowsBackdropFallback':/g) || []).length, 6);
-  assert.match(i18n, /Keeps the background translucent and blurred, even when the window is not focused\./);
+  for (const key of ['glassEffectSystem', 'glassEffectTransparent', 'windowsBackdrop', 'windowsBackdropAccent', 'windowsBackdropFallback']) {
+    for (const [locale, dict] of Object.entries(i18nMessages)) {
+      assert.ok(dict[`settings.appearance.${key}`], `${locale}: ${key}`);
+    }
+  }
+  assert.match(i18nMessages.en['settings.appearance.windowsBackdropNote'], /Keeps the background translucent and blurred, even when the window is not focused\./);
   assert.doesNotMatch(css, /windows-native-blur-only/);
 });
 

@@ -2,6 +2,8 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('tokenMonitorI18nLoader', (locale) => ipcRenderer.sendSync('i18n:getLocaleSync', locale));
+
 contextBridge.exposeInMainWorld('limitsHistory', {
   platform: process.platform,
   pointer: () => ipcRenderer.send('limitsHistory:pointer'),

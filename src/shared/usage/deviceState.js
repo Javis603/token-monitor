@@ -96,6 +96,7 @@ function mergeUsagePart(previous, incoming, ownsSummary) {
 
 function createDeviceState(options = {}) {
   const epoch = options.epoch ?? 0;
+  const shareImmutableRecords = options.shareImmutableRecords === true;
   const envelope = normalizedEnvelope(options.envelope);
   const onRecord = typeof options.onRecord === 'function' ? options.onRecord : null;
   const onColdPreview = typeof options.onColdPreview === 'function' ? options.onColdPreview : null;
@@ -106,7 +107,9 @@ function createDeviceState(options = {}) {
   // archive capture, uploads): a Today-only part there reads as a device whose
   // month and all-time are zero.
   let coldUsagePart = null;
-  let limitsPart = hasOwn(options, 'initialLimits') ? cloneValue(options.initialLimits) : undefined;
+  let limitsPart = hasOwn(options, 'initialLimits')
+    ? (shareImmutableRecords ? options.initialLimits : cloneValue(options.initialLimits))
+    : undefined;
   // The parts as of the last publish. The parts are never mutated in place, so
   // holding them is enough to rebuild that record on demand.
   let published = null;
@@ -120,7 +123,13 @@ function createDeviceState(options = {}) {
   }
 
   function recordFrom(parts) {
-    const record = { ...cloneValue(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
+    const usage = materializeActivity(parts.usagePart);
+    if (shareImmutableRecords) {
+      const record = { ...usage, ...envelope };
+      if (parts.limitsPart !== undefined) record.limits = parts.limitsPart;
+      return record;
+    }
+    const record = { ...cloneValue(usage), ...cloneValue(envelope) };
     if (parts.limitsPart !== undefined) record.limits = cloneValue(parts.limitsPart);
     return record;
   }
@@ -160,7 +169,7 @@ function createDeviceState(options = {}) {
 
   function updateLimits(limits, reason = 'limits', meta = {}) {
     if (!accepts(meta)) return null;
-    limitsPart = cloneValue(limits);
+    limitsPart = shareImmutableRecords ? limits : cloneValue(limits);
     // Limits often land long before the first complete usage. They cannot ride
     // a record yet, but the cold-preview observer can show them.
     if (!hasCompleteUsageBaseline && onColdPreview) {

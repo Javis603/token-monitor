@@ -330,8 +330,8 @@ test('release-note card uses the shared popup surface, denser for long text', ()
 });
 
 test('Japanese release-note heading describes updates rather than only new features', () => {
-  const i18n = read('i18n.js');
-  assert.match(i18n, /'settings\.appUpdate\.whatsNew': 'v\{version\} の更新内容'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.equal(MESSAGES.ja['settings.appUpdate.whatsNew'], 'v{version} の更新内容');
 });
 
 test('the update button follows the Liquid Glass capsule, outline progress included', () => {

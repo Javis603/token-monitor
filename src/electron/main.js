@@ -21,7 +21,19 @@ app.commandLine.appendSwitch('process-per-site');
 
 const { createRetainedWindow, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
 const { createIdleHeapCollector } = require('./idleHeap');
-const { autoUpdater } = require('electron-updater');
+let loadedAutoUpdater = null;
+const autoUpdater = new Proxy({}, {
+  get(_target, prop) {
+    if (!loadedAutoUpdater) ({ autoUpdater: loadedAutoUpdater } = require('electron-updater'));
+    const value = loadedAutoUpdater[prop];
+    return typeof value === 'function' ? value.bind(loadedAutoUpdater) : value;
+  },
+  set(_target, prop, value) {
+    if (!loadedAutoUpdater) ({ autoUpdater: loadedAutoUpdater } = require('electron-updater'));
+    loadedAutoUpdater[prop] = value;
+    return true;
+  }
+});
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, pidFilePath, readJson, sharedDataDir } = require('../shared/config');
 const { CredentialStore, credentialSettingsForRenderer, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
@@ -144,14 +156,13 @@ const {
   normalizeClientsCsv
 } = require('../shared/clientTracking');
 const { seedSplitClients } = require('../shared/clientIdentitySplits');
-const {
-  clientDiagnosticRoots,
-  getTokscaleStatus,
-  lookupModelPricing,
-  pricingFingerprint,
-  normalizeHistoryIntervalMs,
-  visibleDiagnosticRoots
-} = require('../shared/collector');
+const { normalizeHistoryIntervalMs } = require('../shared/collectorMeta');
+const { getTokscaleStatus, pricingFingerprint } = require('../shared/collectorAnchor');
+let cachedCollectorModule = null;
+function getCollectorModule() {
+  if (!cachedCollectorModule) cachedCollectorModule = require('../shared/collector');
+  return cachedCollectorModule;
+}
 const {
   antigravitySyncLockPath,
   repairAntigravitySyncLock
@@ -165,7 +176,6 @@ const { applyActivityPatch, materializeActivity } = require('../shared/sessionAc
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { externalAgentActive } = require('../shared/usage/agentPid');
 const { createDiagnosticJournal } = require('../shared/diagnosticJournal');
-const { createDiagnosticReportGenerator } = require('./diagnostics');
 const { createDiagnosticSnapshotBuilder, diagnosticStreamDetailCode, selectLocalDeviceRecord } = require('./diagnosticSnapshot');
 const { customPricingPath } = require('../shared/tokscaleConfig');
 const { normalizeSharedSyncValue } = require('../shared/syncContent');
@@ -179,7 +189,11 @@ const {
   projectModelAliasSessions,
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
-const { createHub } = require('../hub/server');
+let loadedCreateHub = null;
+function createHub(...args) {
+  if (!loadedCreateHub) ({ createHub: loadedCreateHub } = require('../hub/server'));
+  return loadedCreateHub(...args);
+}
 const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
 const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
@@ -223,7 +237,7 @@ const {
   normalizePinnedClients
 } = require('./renderer/clientDisplayPreferences');
 const { normalizeRankingMetric } = require('./renderer/usageAttributionRows');
-const { LANGUAGE_OPTIONS, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
+const { LANGUAGE_OPTIONS, readLocaleJsonRaw, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
 const {
   defaultViewDisplayPreferences,
   normalizeHiddenViews,
@@ -308,7 +322,17 @@ const { MIMO_PLATFORM_CONSOLE_URL } = require('../shared/providers/mimo/limits')
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
-const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
+let cachedSessionDetailResolver = null;
+function getSessionDetailResolver() {
+  if (!cachedSessionDetailResolver) cachedSessionDetailResolver = require('../shared/sessionDetailResolver');
+  return cachedSessionDetailResolver;
+}
+function runSessionDetailWorker(...args) {
+  return getSessionDetailResolver().runSessionDetailWorker(...args);
+}
+function readSessionDetailForPlatform(...args) {
+  return getSessionDetailResolver().readSessionDetailForPlatform(...args);
+}
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
 const {
   commitMacWidgetSnapshot,
@@ -2552,7 +2576,7 @@ function createElectronUsageRuntime(options) {
     agentPidPath: AGENT_PID_PATH,
     transformSettings: usageTransformSettings(settings),
     // A young generation includes three semi-spaces worth of capacity.
-    workerResourceLimits: { maxYoungGenerationSizeMb: 24 }
+    workerResourceLimits: { maxYoungGenerationSizeMb: 12 }
   });
   return latestUsageHost;
 }
@@ -3053,7 +3077,7 @@ const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
   getHubModeGeneration: () => hubModeGeneration,
   getCurrentHubStatsIdentity: (hubMode) => currentHubStatsIdentity(hubMode),
   getLocalRecord: localDeviceRecord,
-  getTokscaleStatus,
+  getTokscaleStatus: () => getTokscaleStatus(),
   getConfiguration: () => diagnosticConfigurationFromSettings(settings || {}, {
     usage: {
       agentVersion: appVersion(),
@@ -3093,21 +3117,28 @@ const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
   })
 });
 
-const diagnosticReportGenerator = createDiagnosticReportGenerator({
-  getAppMetrics: () => app.getAppMetrics(),
-  getSystemMemory: () => ({ total: os.totalmem(), free: os.freemem() }),
-  privateMemorySupported: process.platform === 'win32',
-  getSnapshot: ({ generatedAt }) => diagnosticSnapshotBuilder.build(generatedAt),
-  getArchiveFileStat: async () => {
-    if (settings?.sessionUsageArchiveEnabled === false) return { ok: false, code: 'archive-not-enabled' };
-    try {
-      const stat = await fs.promises.stat(sessionUsageArchiveDatabasePath());
-      return { ok: true, stat };
-    } catch (error) {
-      return { ok: false, code: error?.code === 'ENOENT' ? 'archive-not-present' : 'archive-stat-failed' };
-    }
+let cachedDiagnosticReportGenerator = null;
+function getDiagnosticReportGenerator() {
+  if (!cachedDiagnosticReportGenerator) {
+    const { createDiagnosticReportGenerator } = require('./diagnostics');
+    cachedDiagnosticReportGenerator = createDiagnosticReportGenerator({
+      getAppMetrics: () => app.getAppMetrics(),
+      getSystemMemory: () => ({ total: os.totalmem(), free: os.freemem() }),
+      privateMemorySupported: process.platform === 'win32',
+      getSnapshot: ({ generatedAt }) => diagnosticSnapshotBuilder.build(generatedAt),
+      getArchiveFileStat: async () => {
+        if (settings?.sessionUsageArchiveEnabled === false) return { ok: false, code: 'archive-not-enabled' };
+        try {
+          const stat = await fs.promises.stat(sessionUsageArchiveDatabasePath());
+          return { ok: true, stat };
+        } catch (error) {
+          return { ok: false, code: error?.code === 'ENOENT' ? 'archive-not-present' : 'archive-stat-failed' };
+        }
+      }
+    });
   }
-});
+  return cachedDiagnosticReportGenerator;
+}
 
 function limitInvalidationKey(scope) {
   const provider = String(scope?.provider || '').trim().toLowerCase();
@@ -4317,6 +4348,7 @@ async function startIcloudCollector() {
     const usageOptions = electronUsageConfig('icloud-collector', { synced: true });
     createdDeviceRuntime = createDeviceRuntime({
       envelope: electronDeviceEnvelope(),
+      shareImmutableRecords: true,
       initialLimits: lastCollectedDevice?.limits,
       limitsOptions: electronLimitsConfig(),
       transformUsage: usageTransform.transform,
@@ -4399,6 +4431,7 @@ function startSyncCollector() {
   const usageOptions = electronUsageConfig('sync-collector', { synced: true });
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
+    shareImmutableRecords: true,
     initialLimits: lastCollectedDevice?.limits,
     limitsOptions: electronLimitsConfig(),
     transformUsage: usageTransform.transform,
@@ -4492,6 +4525,7 @@ function startHostCollector() {
   const usageOptions = electronUsageConfig('host-collector', { synced: true });
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
+    shareImmutableRecords: true,
     initialLimits: lastCollectedDevice?.limits,
     limitsOptions: electronLimitsConfig(),
     transformUsage: usageTransform.transform,
@@ -5235,6 +5269,7 @@ function startLocalCollector() {
   primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
+    shareImmutableRecords: true,
     initialLimits: lastCollectedDevice?.limits,
     limitsOptions: electronLimitsConfig(),
     transformUsage: usageTransform.transform,
@@ -8286,6 +8321,9 @@ function resumeScreenUi() {
 
 app.whenReady().then(() => {
   ensureSettingsLoaded();
+  ipcMain.on('i18n:getLocaleSync', (event, rawLocale) => {
+    event.returnValue = readLocaleJsonRaw(rawLocale);
+  });
   powerMonitor.on('lock-screen', suspendScreenUi);
   powerMonitor.on('unlock-screen', resumeScreenUi);
   void sessionProxy.apply();
@@ -8447,7 +8485,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('pricing:lookup', async (_event, modelId) => {
     try {
-      return { ok: true, result: await lookupModelPricing(modelId) };
+      return { ok: true, result: await getCollectorModule().lookupModelPricing(modelId) };
     } catch (error) {
       return { ok: false, error: error.message };
     }
@@ -9291,7 +9329,8 @@ app.whenReady().then(() => {
       client, sessionId, period, sessionCost, reasonixSessionRef,
       customScanPaths: client === 'codex' ? { codex: settings?.customScanPaths?.codex } : undefined
     }, {
-      lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
+      lookupModelPricing: (...lookupArgs) => getCollectorModule().lookupModelPricing(...lookupArgs),
+      getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
   });
   ipcMain.handle('stream:status', () => ({ connected: streamConnected, mode, ...(streamFailure || {}) }));
@@ -9338,7 +9377,7 @@ app.whenReady().then(() => {
     systemDarkUi: currentSystemDarkTrayUi()
   }));
   ipcMain.handle('diagnostics:generate', async () => {
-    const report = await diagnosticReportGenerator.generate();
+    const report = await getDiagnosticReportGenerator().generate();
     return {
       generatedAt: report.generatedAt,
       completeness: report.completeness,
@@ -9365,8 +9404,8 @@ app.whenReady().then(() => {
   const clientSourceIpcHandlers = createClientSourceIpcHandlers({
     knownClients: KNOWN_CLIENTS,
     trackedClients: () => trackedClientSet(clientsCsvForSetting(settings?.clients)),
-    visibleDiagnosticRoots: (clients) => visibleDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
-    clientDiagnosticRoots: (clients) => clientDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
+    visibleDiagnosticRoots: (clients) => getCollectorModule().visibleDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
+    clientDiagnosticRoots: (clients) => getCollectorModule().clientDiagnosticRoots(clients, { customScanPaths: settings?.customScanPaths }),
     detectWslClients: (clients) => (settings?.wslScanEnabled === true ? detectWslClientsAsync({ clients }) : []),
     showItemInFolder: (target) => shell.showItemInFolder(target),
     openPath: (target) => shell.openPath(target),

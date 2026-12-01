@@ -157,7 +157,7 @@ test('third-party profile rows retain named identity and accessible rename/remov
 
 test('third-party Limits presentation uses compact scope labels and a details tooltip', () => {
   const app = read('src/electron/renderer/app.js');
-  const i18n = read('src/electron/renderer/i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const presentation = read('src/electron/renderer/limits/providerPresentation.js');
   const balanceDisplay = read('src/shared/limits/balanceDisplay.js');
   const styles = rendererStyles();
@@ -205,7 +205,11 @@ test('third-party Limits presentation uses compact scope labels and a details to
   // render this group differently from the card.
   assert.match(app, /renderLimitProviderGroup\(id, label, visibleProviders, color\)/);
   assert.doesNotMatch(app, /groupPlanText|markIdForProvider|colorForProvider/);
-  assert.doesNotMatch(i18n, /settings\.thirdparty\.(?:spend|allTime)/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.thirdparty\.(?:spend|allTime)/, `${locale}: ${key}`);
+    }
+  }
   assert.match(view, /limitDetailInfoNode\(detailEntries, 'limit-spend-info-wrap'/);
   assert.deepEqual(require('../../src/electron/renderer/limits/providerPresentation').connectionTag('thirdparty').parts, ['API key']);
   assert.match(styles, /^\.row-icon-sub2api/m);
@@ -327,12 +331,12 @@ test('third-party status settles after refresh and pushed stats', () => {
 });
 
 test('third-party provider identity stays English while account labels remain localized', () => {
-  const i18n = read('src/electron/renderer/i18n.js');
-  assert.match(i18n, /'settings\.thirdparty\.title': 'Third-party API Accounts'/);
-  assert.match(i18n, /'settings\.thirdparty\.title': 'Third-party APIs 帳號'/);
-  assert.match(i18n, /'settings\.thirdparty\.title': 'Third-party APIs 账号'/);
-  assert.match(i18n, /'settings\.thirdparty\.title': 'Third-party APIs 계정'/);
-  assert.match(i18n, /'settings\.thirdparty\.title': 'Third-party APIsアカウント'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.equal(MESSAGES.en['settings.thirdparty.title'], 'Third-party API Accounts');
+  assert.equal(MESSAGES['zh-TW']['settings.thirdparty.title'], 'Third-party APIs 帳號');
+  assert.equal(MESSAGES['zh-CN']['settings.thirdparty.title'], 'Third-party APIs 账号');
+  assert.equal(MESSAGES.ko['settings.thirdparty.title'], 'Third-party APIs 계정');
+  assert.equal(MESSAGES.ja['settings.thirdparty.title'], 'Third-party APIsアカウント');
 });
 
 test('third-party fallback stays last after named providers across product surfaces', () => {

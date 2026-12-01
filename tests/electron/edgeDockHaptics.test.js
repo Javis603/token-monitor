@@ -19,11 +19,13 @@ test('Edge Dock haptics default on and survive the complete settings round trip'
 test('macOS Edge Dock settings expose a localized haptic toggle', () => {
   const html = read('src/electron/renderer/index.html');
   const app = read('src/electron/renderer/app.js');
-  const i18n = read('src/electron/renderer/i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
   assert.match(html, /id="edgeDockHapticRow"[\s\S]*id="edgeDockHapticInput"/);
   assert.match(app, /edgeDockHapticInput\.checked = state\.settings\?\.edgeDockHaptic !== false/);
   assert.match(app, /saveSettings\(\{ edgeDockHaptic: els\.edgeDockHapticInput\.checked \}\)/);
   assert.match(app, /edgeDockHapticRow\?\.classList\.toggle\('hidden', state\.appInfo\?\.platform !== 'darwin'\)/);
-  assert.equal((i18n.match(/'settings\.edgeDock\.haptic':/g) || []).length, 6);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.ok(dict['settings.edgeDock.haptic'], locale);
+  }
 });

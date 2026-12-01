@@ -45,7 +45,7 @@
     const entries = new Map();
     let source;
     let memo;
-    return function attach(stats, settings) {
+    const attach = function attach(stats, settings) {
       if (source !== stats?.snapshot?.source || settings?.projectsEnabled === false) {
         entries.clear();
         memo = null;
@@ -132,6 +132,8 @@
       memo = { stats, settings, result };
       return result;
     };
+    attach.clearMemo = () => { memo = null; };
+    return attach;
   }
 
   function clientGradient(clients, colorFor, fallbackColor = '#73bdf5') {

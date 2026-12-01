@@ -1208,3 +1208,24 @@ test('a failed full reload preserves the prior archive and stays pending for ret
   assert.equal(recovered.archive.sessions['codex:one'].periods.allTime.totalTokens, 100);
   assert.equal(recovered.archive.sessions['codex:two'].periods.allTime.totalTokens, 225);
 });
+
+test('caps SQLite page cache, sets temp_store to FILE, and shrinks memory after scans and commits', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-pragma-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const events = [];
+  const options = {
+    env: { TOKEN_MONITOR_SHARED_DIR: dir },
+    DatabaseSync: databaseWithExecHook((sql) => events.push(sql.trim()))
+  };
+  const writer = createSessionUsageArchiveStore(options);
+  t.after(() => writer.close());
+  writer.capture(summary(100), new Date('2026-09-15T08:00:00.000Z'));
+
+  const reader = createSessionUsageArchiveStore(options);
+  t.after(() => reader.close());
+  reader.read(new Date('2026-09-15T08:01:00.000Z'));
+
+  assert.ok(events.includes('PRAGMA cache_size = -1024'));
+  assert.ok(events.includes('PRAGMA temp_store = FILE'));
+  assert.ok(events.filter((sql) => sql === 'PRAGMA shrink_memory').length >= 2);
+});

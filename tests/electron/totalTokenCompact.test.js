@@ -10,7 +10,7 @@ const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'rendere
 const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
 const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
-const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
+const { MESSAGES: i18nMessages } = require(path.join(rendererDir, 'i18n.js'));
 const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
 const compactTokensSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'compactTokens.js'), 'utf8');
 const compactTokens = require('../../src/shared/compactTokens');
@@ -127,7 +127,11 @@ test('compact total is an opt-in appearance preference', () => {
   assert.doesNotMatch(languageHandler, /render\(\)/);
   assert.doesNotMatch(compactUnitsHandler, /render\(\)/);
   assert.doesNotMatch(compactVisibilityHandler, /updateTotalCompact|renderTokenRate|render\(\)/);
-  assert.doesNotMatch(i18n, /settings\.tray\.(?:tokensToday|bothToday|tokensTotal|bothTotal)':[^\n]*(?:1\.2M|1\.36B)/);
+  for (const [locale, dict] of Object.entries(i18nMessages)) {
+    for (const suffix of ['tokensToday', 'bothToday', 'tokensTotal', 'bothTotal']) {
+      assert.doesNotMatch(dict[`settings.tray.${suffix}`], /(?:1\.2M|1\.36B)/, `${locale}: ${suffix}`);
+    }
+  }
 });
 
 test('compact total stays visible through the count-up, with the font pre-locked', () => {

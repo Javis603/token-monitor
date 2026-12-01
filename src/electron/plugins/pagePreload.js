@@ -1,5 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('tokenMonitorI18nLoader', (locale) => ipcRenderer.sendSync('i18n:getLocaleSync', locale));
 function subscribe(channel, callback) {
   const listener = (_event, payload) => callback(payload);
   ipcRenderer.on(channel, listener);

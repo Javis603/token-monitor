@@ -17,17 +17,26 @@ const {
   antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath,
   clientSourceRoots, copilotExporterWatch
 } = require('./clientSources');
-const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { activityWatchIgnored } = require('./sessionActivityWatch');
-const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
-const { antigravityConversationSummaryCandidates } = require('./providers/antigravity/sessionMetadata');
+const {
+  antigravityConversationSummaryCandidates,
+  antigravityDataRoots
+} = require('./providers/antigravity/watchPaths');
 const { cliContextPath } = require('./providers/antigravity/cliContext');
 const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const { catpawDatabaseName } = require('./providers/catpaw/paths');
-const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
-const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
+const { isDshSessionLogName } = require('./providers/dsh/logNames');
+const { SELF_SYNC_KINDS } = require('./selfSyncKinds');
+
+function dirExists(dirPath) {
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch (_) {
+    return false;
+  }
+}
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.

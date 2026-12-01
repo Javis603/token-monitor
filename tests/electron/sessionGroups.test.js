@@ -116,7 +116,7 @@ test('historical bot evidence refreshes in Today and Month without opening TOTAL
   const settle = () => new Promise(resolve => setImmediate(resolve));
   loader.ensure();
   await settle();
-  assert.equal(loader.loaded(), true, 'the initial empty history is already loaded');
+  assert.equal(loader.loaded(), false, 'DAY view does not eagerly pull all-time history');
   const id = 'uuid-bot';
   const chat = { client: 'cursor', sessionId: id, totalTokens: 10, costUsd: 1, models: { 'claude-opus-5-5-medium': 10 } };
   const current = { sessions: { [`cursor:${id}`]: chat } };
@@ -139,12 +139,13 @@ test('historical bot evidence refreshes in Today and Month without opening TOTAL
     assert.equal(rows[0].cost, 1);
     assert.equal(state.period, selected, 'no navigation was needed');
   }
-  assert.deepEqual(calls, [1], 'DAY/MONTH stats updates never pull full history again');
+  assert.deepEqual(calls, [], 'DAY/MONTH never pull full history up front or on updates');
   state.period = 'allTime';
   history = past;
   loader.ensure();
   await settle();
-  assert.deepEqual(calls, [1, 3], 'TOTAL still refreshes its full list on demand');
+  assert.deepEqual(calls, [3], 'TOTAL pulls its full list on demand');
+  assert.equal(loader.loaded(), true);
   state.breakdown = 'tool';
   assert.equal(needed(), false, 'unrelated views do not refresh history');
   state.period = 'allTime';
@@ -277,4 +278,118 @@ test('an unrelated range revision cannot keep a Today group open in Month', () =
   assert.equal(context.pagedSessionsPending(), true);
   context.followOpenSessionToPeriod();
   assert.equal(state.openSession.period, 'month');
+});
+
+test('TOTAL session group stays open across hide/reveal while its replacement all-time pull is pending', () => {
+  const key = 'session-group:cursor-grok-bot';
+  const group = rowsForPeriod(period(20)).find(row => row.sessionGroup === 'cursor-grok-bot');
+  const state = {
+    period: 'allTime',
+    settings: { sessionTitlesEnabled: false },
+    openSession: { kind: 'session-group', period: 'allTime', summary: group }
+  };
+  let closed = false;
+  let rendered = null;
+  let totalPending = true;
+  const start = source.indexOf("    if (state.openSession.kind === 'session-group') {");
+  const end = source.indexOf('    refreshSessionDetailHeading();', start);
+  const repaint = Function('state', 'period', 'sessionRowsForPeriod', 'closeSessionDetail',
+    'sessionTooltipShouldHoldRender', 'renderSessionGroupDetail', 'pagedSessionsPending', 'allTimeSessionsPending',
+    source.slice(start, end));
+  const close = () => { closed = true; state.openSession = null; };
+  repaint(state, period(0), rowsForPeriod, close, () => false, request => { rendered = request; }, () => false, () => totalPending);
+  assert.equal(closed, false, 'TOTAL group survives the pre-pull reveal render');
+  assert.equal(state.openSession.summary.key, key);
+  totalPending = false;
+  repaint(state, period(80), rowsForPeriod, close, () => false, request => { rendered = request; }, () => false, () => totalPending);
+  assert.equal(rendered.summary.value, 80);
+  repaint(state, period(0), rowsForPeriod, close, () => false, () => {}, () => false, () => totalPending);
+  assert.equal(closed, true, 'once the pull settles without the group, it closes');
+});
+
+test('Today to Total keeps an open session group across a delayed pull and closes only if absent on settle', async () => {
+  const { createAllTimeSessionsLoader, withAllTimeSessions } = require('../../src/electron/renderer/allTimeSessions');
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const key = 'session-group:cursor-grok-bot';
+  const todayGroup = rowsForPeriod(period(20)).find(row => row.key === key);
+  const state = {
+    breakdown: 'session',
+    period: 'today',
+    settings: { sessionTitlesEnabled: true },
+    stats: { snapshot: { id: 1, source: 0 }, periods: { today: period(20), allTime: { totalTokens: 80 } } },
+    openSession: { kind: 'session-group', period: 'today', summary: todayGroup }
+  };
+  let activate;
+  let rendered = null;
+  let closed = 0;
+  const calls = [];
+  const noop = () => {};
+  const tabStart = source.indexOf('function followOpenSessionToPeriod()');
+  const tabEnd = source.indexOf('\nfor (const button of els.monthPeriodMenu', tabStart);
+  const loaderStart = source.indexOf('function allTimeSessionsNeeded()');
+  const loaderEnd = source.indexOf('function releaseUnusedAllTimeSessions()', loaderStart);
+  const repaintStart = source.indexOf("    if (state.openSession.kind === 'session-group') {");
+  const repaintEnd = source.indexOf('    refreshSessionDetailHeading();', repaintStart);
+  const context = {
+    state,
+    periodTabs: { addEventListener(_type, callback) { activate = callback; } },
+    els: { monthPeriodTab: {} },
+    allTimeSessionsApi: { createAllTimeSessionsLoader, withAllTimeSessions },
+    isRendererWindowHidden: () => false,
+    fixedPeriodRangesApi: { slotForSelection: value => value, supportsBreakdown: () => true },
+    pagedSessionsPending: () => false,
+    currentNativeRangeSnapshot: () => null,
+    captureBreakdownMotion: noop,
+    setPeriod: value => { state.period = value; return true; },
+    syncPeriodTabs: noop,
+    setPeriodMenuOpen: noop,
+    sessionRowsForPeriod: rowsForPeriod,
+    closeSessionDetail: () => { closed += 1; state.openSession = null; },
+    renderSessionGroupDetail: request => { rendered = request; },
+    replaceDerivedStats: next => { state.stats = next; },
+    sessionStatsForDisplay: next => next,
+    statsRenderScheduler: { request: () => context.render() },
+    render: () => {
+      if (state.openSession?.kind === 'session-group') context.repaintGroup(state.stats?.periods?.[state.period]);
+    },
+    periodBreakdownMotionDuration: () => 800,
+    animateBreakdownFrom: noop,
+    console,
+    window: { tokenMonitor: { getAllTimeSessions: id => new Promise(resolve => calls.push({ id, resolve })) } }
+  };
+  vm.runInNewContext(
+    `${source.slice(loaderStart, loaderEnd)}\n${source.slice(tabStart, tabEnd)}\nfunction repaintGroup(period) {\n${source.slice(repaintStart, repaintEnd)}\n}\nglobalThis.__loader = allTimeSessions;`,
+    context
+  );
+
+  activate({ target: { closest: () => ({ dataset: { period: 'allTime' } }) }, stopPropagation: noop });
+  assert.equal(state.period, 'allTime');
+  assert.equal(context.__loader.pending(), true, 'Today -> Total transition marks the Total pull pending before render()');
+  assert.equal(state.openSession?.period, 'allTime');
+  assert.equal(state.openSession?.summary?.key, key);
+  assert.equal(closed, 0, 'pre-response repaint keeps the open group while Total settles');
+  assert.equal(rendered?.summary?.key, key);
+
+  await settle();
+  assert.equal(calls.length, 1, 'Today -> Total transition starts the Total pull');
+  calls[0].resolve(period(80).sessions);
+  await settle();
+  assert.equal(closed, 0);
+  assert.equal(state.openSession?.summary?.key, key);
+  assert.equal(state.openSession?.summary?.value, 80);
+
+  // Switch back to Today, then move to Total where the delayed response omits the group.
+  context.__loader.release();
+  state.period = 'today';
+  state.stats = { snapshot: { id: 2, source: 0 }, periods: { today: period(20), allTime: { totalTokens: 10 } } };
+  state.openSession = { kind: 'session-group', period: 'today', summary: todayGroup };
+  activate({ target: { closest: () => ({ dataset: { period: 'allTime' } }) }, stopPropagation: noop });
+  assert.equal(context.__loader.pending(), true);
+  assert.equal(closed, 0);
+  await settle();
+  assert.equal(calls.length, 2);
+  calls[1].resolve(period(0).sessions);
+  await settle();
+  assert.equal(closed, 1, 'authoritative Total response without the group closes on settle');
+  assert.equal(state.openSession, null);
 });

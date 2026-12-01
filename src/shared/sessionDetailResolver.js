@@ -80,7 +80,10 @@ function runSessionDetailWorker(args = {}, deps = {}) {
   const clearTimer = deps.clearTimeout || clearTimeout;
 
   return new Promise((resolve, reject) => {
-    const worker = new WorkerClass(workerPath, { workerData: args });
+    const worker = new WorkerClass(workerPath, {
+      workerData: args,
+      resourceLimits: { maxYoungGenerationSizeMb: 8 }
+    });
     let settled = false;
     let timer = null;
 

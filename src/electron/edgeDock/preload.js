@@ -2,6 +2,8 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('tokenMonitorI18nLoader', (locale) => ipcRenderer.sendSync('i18n:getLocaleSync', locale));
+
 // The dock is a glance surface floating over other apps, so its renderer gets a
 // deliberately narrow bridge: it can render what the main process pushes and
 // report pointer gestures, nothing else (no settings writes, no credentials).

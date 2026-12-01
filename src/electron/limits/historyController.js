@@ -31,7 +31,7 @@ function historyBounds(owner, rect, workArea, zoom = 1) {
   };
 }
 
-function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner, read, logger = console.log, setTimer = setTimeout, clearTimer = clearTimeout, getOpenMode = () => 'hover', getMaterialOptions = () => ({ enabled: false }), now = Date.now, setFrameTimer = setInterval, clearFrameTimer = clearInterval, setFadeTimer = setInterval, clearFadeTimer = clearInterval, setPointerTimer = setInterval, clearPointerTimer = clearInterval, platform = process.platform, osRelease = os.release(), syncWindowsMaterial = syncWindowsBackdrop, applyShapeMask = maskCardMaterial, readPrimaryButton = () => primaryButtonDown(platform) }) {
+function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner, read, logger = console.log, setTimer = setTimeout, clearTimer = clearTimeout, idleDestroyMs = 60_000, setIdleTimer = setTimeout, clearIdleTimer = clearTimeout, getOpenMode = () => 'hover', getMaterialOptions = () => ({ enabled: false }), now = Date.now, setFrameTimer = setInterval, clearFrameTimer = clearInterval, setFadeTimer = setInterval, clearFadeTimer = clearInterval, setPointerTimer = setInterval, clearPointerTimer = clearInterval, platform = process.platform, osRelease = os.release(), syncWindowsMaterial = syncWindowsBackdrop, applyShapeMask = maskCardMaterial, readPrimaryButton = () => primaryButtonDown(platform) }) {
   let win = null;
   let owner = null;
   let key = '';
@@ -40,6 +40,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   let visible = false;
   let presented = false;
   let timer = null;
+  let idleTimer = null;
   let ownerListeners = [];
   let refreshRevision = 0;
   let pendingOpen = null;
@@ -159,6 +160,24 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       layoutWidth: placement.bounds.width / win.webContents.getZoomFactor(), nativeMaterial: getNativeMaterialState(win) });
   }
   function cancelClose() { clearTimer(timer); timer = null; }
+  function cancelIdleDestroy() {
+    if (idleTimer !== null) {
+      clearIdleTimer(idleTimer);
+      idleTimer = null;
+    }
+  }
+  function scheduleIdleDestroy() {
+    cancelIdleDestroy();
+    if (!win || win.isDestroyed() || !(idleDestroyMs > 0)) return;
+    idleTimer = setIdleTimer(() => {
+      idleTimer = null;
+      if (visible || owner || pendingOpen || !win || win.isDestroyed()) return;
+      cardVisibility.cancel(win);
+      win.destroy();
+      win = null;
+    }, idleDestroyMs);
+    idleTimer?.unref?.();
+  }
   function hide({ keepInteractiveOpen = false } = {}) {
     const instant = reducedMotion();
     refreshRevision += 1;
@@ -180,16 +199,20 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     cancelFrameMotion();
     key = '';
     if (owner && !owner.isDestroyed?.()) owner.webContents.send('limitsHistory:state', false);
-    if (win && !win.isDestroyed() && win.isVisible()) {
-      win.setIgnoreMouseEvents(true);
-      if (platform === 'linux') {
-        cardVisibility.cancel(win);
-        win.hide();
-      } else cardVisibility.setVisible(win, false, instant ? 0 : undefined, { afterFade: park });
+    if (win && !win.isDestroyed()) {
+      win.webContents?.setBackgroundThrottling?.(true);
+      if (win.isVisible()) {
+        win.setIgnoreMouseEvents(true);
+        if (platform === 'linux') {
+          cardVisibility.cancel(win);
+          win.hide();
+        } else cardVisibility.setVisible(win, false, instant ? 0 : undefined, { afterFade: park });
+      }
     }
     ownerListeners.forEach(([event, listener]) => owner?.removeListener(event, listener));
     ownerListeners = [];
     owner = null;
+    scheduleIdleDestroy();
   }
   function leave() {
     cancelClose();
@@ -215,6 +238,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     } catch (error) { logger(`[limits-history] ${error.message}`); }
   }
   function ensureWindow() {
+    cancelIdleDestroy();
     if (win && !win.isDestroyed()) return win;
     ready = false;
     paintedFrame = null;
@@ -240,7 +264,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       ready = true;
       if (visible && currentPayload) send(currentPayload, true);
     });
-    win.on('closed', () => { cardVisibility.cancel(win); hide(); win = null; ready = false; });
+    win.on('closed', () => { cardVisibility.cancel(win); win = null; ready = false; hide(); cancelIdleDestroy(); });
     win.loadFile(path.join(__dirname, '../renderer/limits/history.html')).catch(error => {
       logger(`[limits-history] ${error.message}`);
       hide();
@@ -259,6 +283,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     if (!interactive && (getOpenMode() === 'click' || activated || containsPoint(screen.getCursorScreenPoint()))) return false;
     if (visible && owner === parent && key === request.key) {
       cancelClose();
+      cancelIdleDestroy();
       if (interactive) {
         pendingOpen = null;
         if (activated) hide();
@@ -272,6 +297,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     // Loading the reusable renderer and reading SQLite need not wait for each other.
     if (!interactive && pendingOpen?.interactive) return false;
     const panel = ensureWindow();
+    panel.webContents?.setBackgroundThrottling?.(false);
     const openingRequest = { parent, key: request.key, interactive, requestId };
     pendingOpen = openingRequest;
     const cancelPending = () => {
@@ -283,15 +309,22 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     try { payload = await read(request.key); }
     catch (error) {
       cancelPending();
+      if (!visible && !owner && !pendingOpen) scheduleIdleDestroy();
       logger(`[limits-history] ${error.message}`);
       return false;
     }
     finally {
       for (const event of OWNER_DISMISS_EVENTS) parent.removeListener(event, cancelPending);
     }
-    if (pendingOpen !== openingRequest) return false;
+    if (pendingOpen !== openingRequest) {
+      if (!visible && !owner && !pendingOpen) scheduleIdleDestroy();
+      return false;
+    }
     pendingOpen = null;
-    if (!payload || getOpenMode() === 'off' || parent.isDestroyed() || !parent.isVisible() || !interactive && getOpenMode() === 'click') return false;
+    if (!payload || getOpenMode() === 'off' || parent.isDestroyed() || !parent.isVisible() || !interactive && getOpenMode() === 'click') {
+      if (!visible && !owner && !pendingOpen) scheduleIdleDestroy();
+      return false;
+    }
     if (owner !== parent) {
       hide();
       owner = parent;
@@ -302,6 +335,8 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       }
     }
     cancelClose();
+    cancelIdleDestroy();
+    panel.webContents?.setBackgroundThrottling?.(false);
     refreshRevision += 1;
     animatePlacement = visible && key !== request.key;
     key = request.key;
@@ -382,6 +417,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
 
   function dispose() {
     hide();
+    cancelIdleDestroy();
     cardVisibility.cancel(win);
     if (win && !win.isDestroyed()) win.destroy();
     win = null;

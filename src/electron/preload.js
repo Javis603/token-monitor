@@ -2,6 +2,8 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('tokenMonitorI18nLoader', (locale) => ipcRenderer.sendSync('i18n:getLocaleSync', locale));
+
 async function pluginSettingsResult(promise) {
   const result = await promise;
   if (result?.ok === true) return result.value;

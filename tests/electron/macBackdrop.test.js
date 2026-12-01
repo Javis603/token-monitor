@@ -11,7 +11,7 @@ const main = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
 const rendererDir = path.join(root, 'src/electron/renderer');
 const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
 const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
-const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
+const { MESSAGES: i18nMessages } = require(path.join(rendererDir, 'i18n.js'));
 const { normalizeMacBackdropMode, appearanceState, isLiquidGlassBackdrop, liquidGlassStyle, normalizeLiquidGlassTint, liquidGlassTint } = require('../../src/electron/macBackdropMode');
 const { normalizeNativeMaterialState } = require('../../src/electron/renderer/glassRendering');
 
@@ -224,7 +224,9 @@ test('settings expose a localized macOS style selector wired to the saved prefer
   assert.match(app, /macBackdrop: macBackdropApi\.normalizeMacBackdropMode\(els\.macBackdropInput\?\.value\)/);
   assert.match(app, /els\.macBackdropInput\?\.addEventListener\('change', saveAppearanceFromControls\)/);
   for (const key of ['macBackdrop', 'macBackdropLiquidGlass', 'macBackdropLiquidGlassClear', 'macBackdropVibrancy']) {
-    assert.equal((i18n.match(new RegExp(`'settings\\.appearance\\.${key}':`, 'g')) || []).length, 6, key);
+    for (const [locale, dict] of Object.entries(i18nMessages)) {
+      assert.ok(dict[`settings.appearance.${key}`], `${locale}: ${key}`);
+    }
   }
 });
 
@@ -255,7 +257,9 @@ test('the edge dock style is persisted, feeds only the dock glass, and has a loc
   assert.match(app, /edgeDockWindowsBackdropRow\?\.classList\.toggle\('hidden', !isWindows\)/);
   assert.match(app, /saveSettings\(\{ edgeDockMacBackdrop: macBackdropApi\.normalizeEdgeDockBackdropMode\(els\.edgeDockMacBackdropInput\.value\) \}\)/);
   for (const key of ['macBackdrop', 'macBackdropInherit']) {
-    assert.equal((i18n.match(new RegExp(`'settings\\.edgeDock\\.${key}':`, 'g')) || []).length, 6, key);
+    for (const [locale, dict] of Object.entries(i18nMessages)) {
+      assert.ok(dict[`settings.edgeDock.${key}`], `${locale}: ${key}`);
+    }
   }
 });
 

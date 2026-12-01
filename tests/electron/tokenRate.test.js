@@ -13,7 +13,7 @@ const css = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
 const tokenRateApi = require(path.join(rendererDir, 'tokenRatePresentation.js'));
 const trayLayout = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'trayLayout.js'), 'utf8');
 const trayComposer = fs.readFileSync(path.join(rendererDir, 'trayComposer.js'), 'utf8');
-const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
+const { MESSAGES: i18nMessages } = require(path.join(rendererDir, 'i18n.js'));
 const traySource = fs.readFileSync(path.join(rendererDir, '..', 'tray.js'), 'utf8');
 
 const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
@@ -698,7 +698,9 @@ test('compact display surfaces can render live rates independently of the footer
   const trayOptions = html.slice(html.indexOf('id="trayContentInput"'), html.indexOf('id="trayComposer"'));
   assert.match(bubbleOptions, /<option value="liveTokenRate" data-i18n="settings\.tray\.liveTokenRate">/);
   assert.match(trayOptions, /<option value="liveTokenRate" data-i18n="settings\.tray\.liveTokenRate">/);
-  assert.equal((i18n.match(/'trayComposer\.style\.liveTokenRate'/g) || []).length, 6);
+  for (const [locale, dict] of Object.entries(i18nMessages)) {
+    assert.ok(dict['trayComposer.style.liveTokenRate'], `${locale}: missing trayComposer.style.liveTokenRate`);
+  }
 });
 
 test('the live footer rate uses matched timed deltas rather than scan wall time', () => {

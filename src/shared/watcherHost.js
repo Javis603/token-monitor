@@ -44,7 +44,8 @@ class WatcherProcess extends EventEmitter {
       env,
       // The owner's execArgv can carry --inspect or Electron switches; a second
       // process inheriting --inspect would fail to bind the same port.
-      execArgv: [],
+      // Keep the watcher's V8 footprint tightly bounded since it only runs chokidar.
+      execArgv: ['--max-semi-space-size=1', '--max-old-space-size=64'],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       windowsHide: true
     });

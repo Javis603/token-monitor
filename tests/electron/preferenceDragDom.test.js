@@ -182,8 +182,10 @@ test('tool preference rows drag from the row itself, not a handle', () => {
   // The handle was the only affordance, so the section note has to say it.
   const html = readRendererFile('index.html');
   assert.match(html, /data-i18n="settings\.tools\.note">[^<]*Drag a row to reorder\./);
-  const i18n = readRendererFile('i18n.js');
-  assert.doesNotMatch(i18n, /'settings\.tools\.reorderClient':/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.equal(dict['settings.tools.reorderClient'], undefined, `${locale}: retired key should be removed`);
+  }
 });
 
 // Token-only stats pushes keep the live rows and expanded panel in place; health
@@ -469,12 +471,16 @@ test('settings page uses collapsible icon sections with summaries', () => {
   assert.doesNotMatch(app, /orderAccountProviderGroups/);
 
   const css = readRendererFile('styles.css');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   assert.match(css, /\.settings-section-toggle/);
   assert.match(css, /\.settings-section-icon/);
   assert.match(css, /\.settings-section-summary/);
   assert.doesNotMatch(css, /\.settings-section-icon-accounts/);
-  assert.doesNotMatch(i18n, /settings\.(?:sections|summary)\.accounts/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.(?:sections|summary)\.accounts/, `${locale}: ${key}`);
+    }
+  }
   assert.equal(fs.existsSync(path.join(rendererDir, 'icons', 'settings', 'accounts.svg')), false);
   assert.doesNotMatch(readRendererFile('icons/THIRD_PARTY_NOTICES.md'), /settings\/accounts\.svg/);
   assert.match(cssRule(css, '.settings-section-icon'), /mask:\s*var\(--settings-section-icon-url\)/);

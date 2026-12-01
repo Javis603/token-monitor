@@ -735,6 +735,7 @@ function populatePeriodSelect() {
       });
       syncSegIndicator(els.periodSelect);
       if (nextPeriod === 'allTime') allTimeSessions?.ensure?.();
+      else if (typeof releaseUnusedAllTimeSessions === 'function') releaseUnusedAllTimeSessions();
       ensureSyncedSessionPages?.();
       render();
     });
@@ -3199,6 +3200,7 @@ function closeDrawer({ restoreFocus = true } = {}) {
   const focusDate = state.drawer?.returnHeatmapDate;
   drawerRequestToken += 1;
   state.drawer = null;
+  if (typeof releaseUnusedAllTimeSessions === 'function') releaseUnusedAllTimeSessions();
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
     try { els.drawer.hidePopover(); } catch (_) {}
   }
@@ -4014,7 +4016,8 @@ const allTimeSessions = allTimeSessionsApi?.createAllTimeSessionsLoader
   ? allTimeSessionsApi.createAllTimeSessionsLoader({
       fetchSessions: (snapshotId) => window.tokenMonitor.getAllTimeSessions(snapshotId),
       currentSnapshot: () => state.stats?.snapshot,
-      needed: () => (state.periodKey === 'allTime' || state.drawer?.detailPeriodKey === 'allTime')
+      needed: () => (typeof document === 'undefined' || !document.hidden)
+        && (state.periodKey === 'allTime' || state.drawer?.detailPeriodKey === 'allTime')
         && typeof window.tokenMonitor?.getAllTimeSessions === 'function',
       projectSessions: (sessions) => (
         state.settings?.sessionTitlesEnabled === false && sessionTitleDisplayApi?.withoutSessionTitles
@@ -4033,6 +4036,30 @@ const allTimeSessions = allTimeSessionsApi?.createAllTimeSessionsLoader
       onError: (error) => console.log(`[dashboard] all-time sessions failed: ${error?.message || error}`)
     })
   : null;
+
+function releaseUnusedAllTimeSessions() {
+  if (!allTimeSessions) return;
+  const needed = (typeof document === 'undefined' || !document.hidden)
+    && (state.periodKey === 'allTime' || state.drawer?.detailPeriodKey === 'allTime');
+  if (needed) return;
+  const released = allTimeSessions.release?.();
+  if (typeof readAllTimeProjects === 'function') readAllTimeProjects.clearMemo?.();
+  const droppedOverview = Boolean(
+    state.overview
+    && (state.overview.periodKey === 'allTime'
+      || (Object.prototype.hasOwnProperty.call(state.overview.periodData || {}, 'sessions') && state.periodKey === 'allTime'))
+  );
+  if (droppedOverview) state.overview = null;
+  if (state.stats?.periods?.allTime && Object.prototype.hasOwnProperty.call(state.stats.periods.allTime, 'sessions')) {
+    const { sessions: _dropped, ...restAllTime } = state.stats.periods.allTime;
+    state.stats = { ...state.stats, periods: { ...state.stats.periods, allTime: restAllTime } };
+  } else if (released && latestBaseStats) {
+    state.stats = applyLocalSessionActivity(attachSyncedSessionPages(latestBaseStats));
+  }
+  if (droppedOverview && typeof document !== 'undefined' && document.hidden && typeof dashboardRenderScheduler !== 'undefined') {
+    dashboardRenderScheduler.request?.();
+  }
+}
 
 function isStaleStatsSnapshot(nextStats, expectedPushSeq = null, { fromPush = false } = {}) {
   const prev = latestAcceptedSnapshot || state.stats?.snapshot || null;
@@ -4330,6 +4357,8 @@ function scheduleDashboardRefresh() {
 function handleDashboardVisibilityChange() {
   if (!dashboardRenderScheduler.visibilityChanged()) return;
   if (!document.hidden) {
+    if (typeof allTimeSessions !== 'undefined') allTimeSessions?.ensure?.();
+    if (typeof state !== 'undefined' && !state.overview && state.stats) dashboardRenderScheduler.request?.();
     dashboardRenderScheduler.flush();
     scheduleDashboardRefresh();
     if (typeof scheduleRateExpiry === 'function') scheduleRateExpiry();
@@ -4338,6 +4367,7 @@ function handleDashboardVisibilityChange() {
     }
     return;
   }
+  if (typeof releaseUnusedAllTimeSessions === 'function') releaseUnusedAllTimeSessions();
   if (typeof topologyBeams !== 'undefined') topologyBeams?.stop?.(true);
   if (dashboardRefreshFrame) cancelAnimationFrame(dashboardRefreshFrame);
   dashboardRefreshFrame = 0;

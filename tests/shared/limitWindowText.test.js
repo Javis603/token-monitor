@@ -161,7 +161,9 @@ test('both renderers paint from the shared modules, not their own copies', () =>
   assert.doesNotMatch(dock, /function updatedText\(/);
   // The card's separate staleness line is gone with the wording it explained.
   assert.doesNotMatch(dock, /edgeDock\.stale/);
-  assert.doesNotMatch(read('src/electron/renderer/i18n.js'), /edgeDock\.stale/);
+  for (const file of fs.readdirSync(path.join(__dirname, '../..', 'src/electron/renderer/locales')).filter(name => name.endsWith('.json'))) {
+    assert.doesNotMatch(read(`src/electron/renderer/locales/${file}`), /edgeDock\.stale/);
+  }
 
   // The wording module is reached through the shared view now: the card builds
   // the Limits page's rows rather than a second set that reads the same text.

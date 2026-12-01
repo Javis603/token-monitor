@@ -61,7 +61,7 @@ test('fixed-period menu follows the glass theme and keeps labels left aligned', 
   const html = read('index.html');
   const css = read('styles.css');
   const app = read('app.js');
-  const i18n = read('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const boot = read('floatingBubbleBoot.js');
   assert.ok(html.indexOf('src="fixedPeriodRanges.js"') < html.indexOf('src="app.js"'));
   assert.match(html, /id="monthPeriodMenu" class="view-switcher-menu period-menu hidden"/);
@@ -108,13 +108,13 @@ test('fixed-period menu follows the glass theme and keeps labels left aligned', 
   assert.match(app, /attributionComponent\(period, 'clientUnclassifiedTokens', client\)/);
   assert.match(app, /attributionComponent\(period, 'modelUnclassifiedTokens', model\)/);
   assert.match(app, /dashboard\.tooltip\.unclassified/);
-  assert.match(i18n, /'dashboard\.tooltip\.unclassified': '未分類'/);
+  assert.equal(MESSAGES['zh-TW']['dashboard.tooltip.unclassified'], '未分類');
 });
 
 test('the Settings default uses the standard title-control-description row', () => {
   const html = read('index.html');
   const css = read('styles.css');
-  const i18n = read('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const setting = html.slice(
     html.indexOf('<div class="settings-item period-default-setting">'),
     html.indexOf('</div>', html.indexOf('<div class="settings-item period-default-setting">'))
@@ -126,8 +126,8 @@ test('the Settings default uses the standard title-control-description row', () 
   assert.match(setting, /data-i18n="periodRange\.settingsNote">Choose the default usage range shown on Home\./);
   assert.doesNotMatch(css, /\.period-default-setting select\s*\{[^}]*min-width:/s);
   assert.doesNotMatch(html, /Middle period button/);
-  assert.match(i18n, /'periodRange\.settingsTitle': '預設統計範圍'/);
-  assert.match(i18n, /'periodRange\.settingsNote': '選擇主畫面預設顯示的統計範圍。也可在主畫面再次點擊上方目前選取的時段，開啟選單快速切換。'/);
+  assert.equal(MESSAGES['zh-TW']['periodRange.settingsTitle'], '預設統計範圍');
+  assert.equal(MESSAGES['zh-TW']['periodRange.settingsNote'], '選擇主畫面預設顯示的統計範圍。也可在主畫面再次點擊上方目前選取的時段，開啟選單快速切換。');
 });
 
 test('cold-start boot restores every fixed middle-slot selection', () => {

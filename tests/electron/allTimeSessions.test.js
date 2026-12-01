@@ -191,6 +191,7 @@ test('the renderer attaches the pulled list to every stats it adopts and pulls f
   assert.equal((app.match(/allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(/g) || []).length, 2, 'push and refresh');
   assert.doesNotMatch(app, /state\.stats = (payload\.data\.stats|nextStats);/);
   assert.match(app, /function render\([^)]*\) \{\s*renderAppContent\(/);
+  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(pluginPage\) \{[\s\S]*?releaseUnusedAllTimeSessions\(\);[\s\S]*?return;\s*\}/);
   assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) \{\s*renderStatsPending\(\);\s*return;\s*\}\s*allTimeSessions\.ensure\(\);/);
   const neededBody = app.slice(app.indexOf('function allTimeSessionsNeeded()'), app.indexOf('const allTimeSessions ='));
   assert.doesNotMatch(neededBody, /isSettingsPanelOpen|isSettingsSurfaceVisible/, 'an open Settings panel does not pull the list');
@@ -362,4 +363,233 @@ test('a later explicit ensure retries a failed snapshot without an immediate loo
   await new Promise(setImmediate);
   assert.equal(calls, 2);
   assert.equal(loader.current(), true);
+});
+
+test('release clears cached sessions and discards an in-flight pull', async () => {
+  const h = harness();
+  h.setNeeded(true);
+  h.loader.ensure();
+  await settle();
+  h.calls[0].resolve({ s1: { totalTokens: 10 } });
+  await settle();
+  assert.equal(h.loader.loaded(), true);
+  assert.equal(h.loader.current(), true);
+  assert.deepEqual(h.loader.attach(stats()).periods.allTime.sessions, { s1: { totalTokens: 10 } });
+
+  assert.equal(h.loader.release(), true);
+  assert.equal(h.loader.loaded(), false);
+  assert.equal(h.loader.current(), false);
+  assert.equal(Object.hasOwn(h.loader.attach(stats()).periods.allTime, 'sessions'), false);
+  assert.equal(h.loader.release(), false, 'releasing an empty cache returns false');
+
+  h.loader.ensure();
+  await settle();
+  assert.equal(h.calls.length, 2, 'release allows a subsequent pull when needed again');
+  h.setNeeded(false);
+  h.loader.release();
+  h.calls[1].resolve({ s2: { totalTokens: 20 } });
+  await settle();
+  assert.equal(h.loader.loaded(), false, 'an in-flight pull superseded by release is discarded');
+  assert.equal(h.loaded.length, 1);
+});
+
+test('pending reports true only while a pull is in flight and treats authoritative responses as settled inside onLoaded', async () => {
+  const h = harness();
+  h.setNeeded(true);
+  assert.equal(h.loader.pending(), false);
+  h.loader.ensure();
+  assert.equal(h.loader.pending(), true);
+  await settle();
+  h.calls[0].resolve({ s1: { totalTokens: 10 } });
+  await settle();
+  assert.equal(h.loader.pending(), false);
+
+  const statesDuringOnLoaded = [];
+  const calls = [];
+  let current = { id: 1, source: 0 };
+  const loader = createAllTimeSessionsLoader({
+    fetchSessions: (id) => new Promise((resolve) => calls.push({ id, resolve })),
+    currentSnapshot: () => current,
+    needed: () => true,
+    onLoaded: () => statesDuringOnLoaded.push({
+      id: current.id,
+      current: loader.current(),
+      pending: loader.pending()
+    })
+  });
+  loader.ensure();
+  await settle();
+  calls[0].resolve({ s1: { totalTokens: 10 } });
+  await settle();
+  assert.deepEqual(statesDuringOnLoaded[0], { id: 1, current: true, pending: false }, 'authoritative pull settles pending before onLoaded repaints');
+
+  // Same-snapshot re-pull keeps pending true until its response arrives, then clears before onLoaded.
+  loader.invalidate();
+  loader.ensure();
+  assert.equal(loader.pending(), true);
+  await settle();
+  assert.equal(loader.pending(), true);
+  calls[1].resolve({ s1: { totalTokens: 11 } });
+  await settle();
+  assert.deepEqual(statesDuringOnLoaded[1], { id: 1, current: true, pending: false });
+
+  // If a newer snapshot arrives mid-flight, pending stays true inside the older response's onLoaded.
+  loader.invalidate();
+  loader.ensure();
+  await settle();
+  current = { id: 3, source: 0 };
+  loader.invalidate();
+  calls[2].resolve({ s1: { totalTokens: 12 } });
+  await settle();
+  assert.deepEqual(statesDuringOnLoaded[2], { id: 3, current: false, pending: true }, 'stale response keeps pending true for the newer snapshot');
+  assert.equal(calls.length, 4, 'queued follow-up pull starts for the newer snapshot');
+  calls[3].resolve({ s3: { totalTokens: 30 } });
+  await settle();
+  assert.deepEqual(statesDuringOnLoaded[3], { id: 3, current: true, pending: false });
+});
+
+test('createPagedProjectReader clearMemo drops retained stats references without discarding fetched pages', async () => {
+  const { createPagedProjectReader } = require('../../src/electron/renderer/projectRows');
+  let reads = 0;
+  const reader = createPagedProjectReader(async () => {
+    reads += 1;
+    return { p1: { label: 'Proj 1', tokens: 50, models: { 'gpt-5': 50 } } };
+  }, () => {});
+  const stats = {
+    snapshot: { id: 1, source: 0 },
+    allTimeProjectRevisions: { d1: 'rev-1' },
+    devices: [{ deviceId: 'd1', allTimeProjectsOmitted: true }],
+    periods: { allTime: { totalTokens: 50, projects: {}, sessions: { s1: { totalTokens: 50 } } } }
+  };
+  const settings = { projectsEnabled: true };
+  assert.strictEqual(reader(stats, settings), stats, 'first call queues page read');
+  await settle();
+  const derived = reader(stats, settings);
+  assert.notStrictEqual(derived, stats);
+  assert.strictEqual(reader(stats, settings), derived, 'subsequent call hits memo');
+  assert.equal(reads, 1);
+
+  reader.clearMemo();
+  const rebuilt = reader(stats, settings);
+  assert.notStrictEqual(rebuilt, derived, 'clearMemo forces a fresh projection without keeping old memo alive');
+  assert.equal(reads, 1, 'fetched project pages remain cached');
+});
+
+test('dashboard gates all-time session pulls on visibility and releases unused sessions, overview and project memo', async () => {
+  const vm = require('node:vm');
+  const dashboard = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/dashboard/dashboard.js'), 'utf8');
+  const start = dashboard.indexOf('\nconst allTimeSessions =');
+  const end = dashboard.indexOf('\nfunction isStaleStatsSnapshot(', start);
+  const state = { periodKey: 'allTime', drawer: null, settings: {}, overview: null, stats: { snapshot: { id: 1, source: 'hub' }, periods: { allTime: {} } } };
+  const calls = [];
+  let memoClears = 0;
+  let redrawRequests = 0;
+  const doc = { hidden: true };
+  const context = {
+    state,
+    document: doc,
+    latestBaseStats: state.stats,
+    allTimeSessionsApi: require('../../src/electron/renderer/allTimeSessions'),
+    sessionTitleDisplayApi: null,
+    readAllTimeProjects: Object.assign(() => state.stats, { clearMemo: () => { memoClears += 1; } }),
+    dashboardRenderScheduler: { request: () => { redrawRequests += 1; } },
+    attachSyncedSessionPages: s => s,
+    applyLocalSessionActivity: s => s,
+    syncOpenSessionDrawer() {},
+    render() {},
+    console,
+    window: { tokenMonitor: { getAllTimeSessions: async id => { calls.push(id); return { 'codex:s1': { totalTokens: 5 } }; } } }
+  };
+  vm.runInNewContext(`${dashboard.slice(start, end)}\nglobalThis.__allTime = allTimeSessions;`, context);
+  context.__allTime.ensure();
+  await settle();
+  assert.deepEqual(calls, [], 'hidden dashboard must not pull all-time sessions');
+
+  doc.hidden = false;
+  context.__allTime.ensure();
+  await settle();
+  assert.deepEqual(calls, [1]);
+  assert.deepEqual(state.stats.periods.allTime.sessions, { 'codex:s1': { totalTokens: 5 } });
+  state.overview = { periodKey: 'allTime', periodData: state.stats.periods.allTime, sessions: [{ key: 'codex:s1' }] };
+
+  doc.hidden = true;
+  context.releaseUnusedAllTimeSessions();
+  assert.equal(context.__allTime.loaded(), false);
+  assert.equal(Object.hasOwn(state.stats.periods.allTime, 'sessions'), false);
+  assert.equal(state.overview, null);
+  assert.equal(memoClears, 1);
+  assert.equal(redrawRequests, 1);
+
+  doc.hidden = false;
+  context.state.stats = { snapshot: { id: 2, source: 'hub' }, periods: { allTime: {} } };
+  context.__allTime.invalidate();
+  context.__allTime.ensure();
+  await settle();
+  assert.deepEqual(calls, [1, 2]);
+  state.overview = { periodKey: 'allTime', periodData: state.stats.periods.allTime, sessions: [{ key: 'codex:s1' }] };
+  state.periodKey = 'today';
+  context.releaseUnusedAllTimeSessions();
+  assert.equal(context.__allTime.loaded(), false);
+  assert.equal(Object.hasOwn(state.stats.periods.allTime, 'sessions'), false);
+  assert.equal(state.overview, null);
+  assert.equal(memoClears, 2);
+
+  state.overview = { periodKey: 'today', periodData: {}, sessions: [] };
+  doc.hidden = true;
+  context.releaseUnusedAllTimeSessions();
+  assert.notEqual(state.overview, null, 'non-allTime overview is preserved when hiding');
+  assert.equal(memoClears, 3);
+});
+
+test('widget does not restart an all-time pull when hidden mid-flight and resumes on reveal', async () => {
+  const vm = require('node:vm');
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const start = app.indexOf('function allTimeSessionsNeeded()');
+  const end = app.indexOf('function handleWindowVisibilityChange()', start);
+  const state = {
+    period: 'allTime',
+    breakdown: 'session',
+    settings: {},
+    sessionRowsCache: null,
+    stats: { snapshot: { id: 1, source: 'local' }, periods: { allTime: { totalTokens: 5 } } }
+  };
+  let hidden = false;
+  let memoClears = 0;
+  const calls = [];
+  const context = {
+    state,
+    allTimeSessionsApi: { createAllTimeSessionsLoader, withAllTimeSessions },
+    readAllTimeProjects: Object.assign(() => state.stats, { clearMemo: () => { memoClears += 1; } }),
+    isRendererWindowHidden: () => hidden,
+    replaceDerivedStats: next => { state.stats = next; },
+    sessionStatsForDisplay: next => next,
+    statsRenderScheduler: { request() {} },
+    console,
+    window: { tokenMonitor: { getAllTimeSessions: id => new Promise(resolve => calls.push({ id, resolve })) } }
+  };
+  vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.__allTime = allTimeSessions;`, context);
+
+  context.__allTime.ensure();
+  await settle();
+  assert.equal(calls.length, 1);
+
+  hidden = true;
+  context.releaseUnusedAllTimeSessions();
+  assert.equal(memoClears, 1);
+
+  calls[0].resolve({ 'codex:s1': { totalTokens: 5 } });
+  await settle();
+  assert.equal(calls.length, 1, 'hidden widget must not restart a second pull after release');
+  assert.equal(context.__allTime.loaded(), false);
+  assert.equal(context.__allTime.pending(), false);
+  assert.equal(Object.hasOwn(state.stats.periods.allTime, 'sessions'), false);
+
+  hidden = false;
+  context.__allTime.ensure();
+  await settle();
+  assert.equal(calls.length, 2, 'revealing widget on TOTAL restarts the pull');
+  calls[1].resolve({ 'codex:s1': { totalTokens: 5 } });
+  await settle();
+  assert.equal(context.__allTime.loaded(), true);
+  assert.deepEqual(state.stats.periods.allTime.sessions, { 'codex:s1': { totalTokens: 5 } });
 });

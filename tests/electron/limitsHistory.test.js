@@ -979,7 +979,7 @@ test('read-only history rejects date navigation, discards stale reads and closes
   controller.dispose();
 });
 
-function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
+function previewFixture(t, { platform = 'win32', nativeRegions = false, idleDestroyMs, setIdleTimer, clearIdleTimer } = {}) {
   const f = { pointer: { x: 1500, y: 800 }, focused: false, ownerFocused: false, mode: 'hover', timer: null, reads: [], motions: [], materials: [] };
   const owner = new EventEmitter();
   owner.webContents = { getZoomFactor: () => 1, send() {} };
@@ -1033,6 +1033,9 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
     getMaterialOptions: () => f.material || { enabled: false },
     syncWindowsMaterial: (_win, options) => f.materials.push(options),
     getOpenMode: () => f.mode, now: () => f.clock || 0, setFrameTimer: fn => { f.frame = fn; return 1; }, clearFrameTimer: () => { f.frame = null; }, setTimer: fn => { f.timer = fn; return 1; }, clearTimer: () => { f.timer = null; },
+    ...(idleDestroyMs !== undefined ? { idleDestroyMs } : {}),
+    ...(setIdleTimer ? { setIdleTimer } : {}),
+    ...(clearIdleTimer ? { clearIdleTimer } : {}),
     isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; } });
   f.shown = () => f.window.visible && !f.window.ignoreMouse;
   f.controller.register();
@@ -3087,4 +3090,51 @@ test('live OpenCode aliases keep their own history', async t => {
   await store.record('local', { providers: [workspace] });
   assert.deepEqual((await store.query('local', workspace)).windows[0].points.map(p => p.value), [21]);
   assert.deepEqual((await store.query('local', apiOnly)).windows[0].points.map(p => p.value), [20]);
+});
+
+test('hidden history preview destroys its renderer after idleDestroyMs and rebuilds cleanly on reopen', async t => {
+  let idleCallback = null;
+  let idleCleared = 0;
+  let idleDelay = null;
+  const f = previewFixture(t, {
+    idleDestroyMs: 60_000,
+    setIdleTimer: (fn, ms) => { idleCallback = fn; idleDelay = ms; return 42; },
+    clearIdleTimer: (id) => { assert.equal(id, 42); idleCallback = null; idleCleared += 1; }
+  });
+  await f.open('a');
+  const firstWindow = f.window;
+  f.fromPanel('close');
+  assert.equal(idleDelay, 60_000);
+  assert.equal(typeof idleCallback, 'function');
+  assert.equal(f.destroyed, undefined);
+
+  idleCallback();
+  assert.equal(f.destroyed, true, 'idle timer destroys hidden window');
+  assert.equal(f.controller.isIdleWindow(firstWindow), false);
+
+  f.destroyed = false;
+  f.loaded = false;
+  await f.open('b');
+  assert.notEqual(f.window, firstWindow, 'reopening after idle destroy creates a fresh window');
+  assert.equal(f.shown(), true);
+  assert.ok(idleCleared >= 0);
+});
+
+test('reopening a hidden history preview before idleDestroyMs cancels idle destruction and reuses the window', async t => {
+  let idleCallback = null;
+  let idleCleared = 0;
+  const f = previewFixture(t, {
+    idleDestroyMs: 60_000,
+    setIdleTimer: (fn) => { idleCallback = fn; return 7; },
+    clearIdleTimer: (id) => { assert.equal(id, 7); idleCallback = null; idleCleared += 1; }
+  });
+  await f.open('a');
+  const firstWindow = f.window;
+  f.fromPanel('close');
+  assert.equal(typeof idleCallback, 'function');
+  await f.open('b');
+  assert.equal(idleCallback, null, 'reopening cancels pending idle destroy');
+  assert.ok(idleCleared >= 1);
+  assert.equal(f.window, firstWindow, 'reuses the still-alive preview window');
+  assert.equal(f.destroyed, undefined);
 });

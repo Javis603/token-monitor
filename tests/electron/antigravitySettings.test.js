@@ -94,7 +94,7 @@ test('Antigravity account mutations rely on centralized settings rollback', () =
 });
 
 test('Antigravity account copy is complete in every locale', () => {
-  const i18n = read('src/electron/renderer/i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const key of [
     'settings.antigravity.title',
     'settings.antigravity.notConfigured',
@@ -103,6 +103,8 @@ test('Antigravity account copy is complete in every locale', () => {
     'settings.antigravity.verificationRequired',
     'settings.antigravity.verificationRequiredDetail'
   ]) {
-    assert.equal(i18n.split(`'${key}'`).length - 1, 6, `${key} should exist in all bundled locales`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[key], `${locale}: ${key} should exist in all bundled locales`);
+    }
   }
 });

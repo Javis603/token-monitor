@@ -557,22 +557,26 @@ test('Minimax capability tags are localized in settings', () => {
 
 test('Coding Plan capability tags are localized in settings', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
   assert.match(app, /'Coding Plan': 'settings\.limits\.capability\.codingPlan'/);
   assert.match(app, /'AK\/SK': 'settings\.limits\.capability\.akSk'/);
-  assert.match(i18n, /'settings\.limits\.capability\.codingPlan': 'Coding Plan'/);
-  assert.match(i18n, /'settings\.limits\.capability\.akSk': 'AK\/SK'/);
+  assert.equal(MESSAGES.en['settings.limits.capability.codingPlan'], 'Coding Plan');
+  assert.equal(MESSAGES.en['settings.limits.capability.akSk'], 'AK/SK');
 });
 
 test('Grok CLI/Web capability tag is localized in settings', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
   assert.doesNotMatch(app, /cliAuth/);
-  assert.doesNotMatch(i18n, /cliAuth/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /cliAuth/, `${locale}: ${key}`);
+    }
+  }
   assert.match(app, /'CLI\/Web': 'settings\.limits\.capability\.cliWeb'/);
-  assert.match(i18n, /'settings\.limits\.capability\.cliWeb': 'CLI\/Web'/);
+  assert.equal(MESSAGES.en['settings.limits.capability.cliWeb'], 'CLI/Web');
 });
 
 test('API key account status distinguishes pending checks from completed failures', () => {
@@ -966,7 +970,7 @@ test('Claude limits render as one provider group with account subrows', () => {
 
 test('every multi-account Limits group uses its provider-localized account count', () => {
   const view = readRendererFile('limits/windowsView.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   // One derivation instead of one string per wrapper: a provider that has a key
   // gets its own phrase, and one that does not renders no count rather than the
   // key itself.
@@ -976,7 +980,7 @@ test('every multi-account Limits group uses its provider-localized account count
   assert.match(view, /providerId, label, providers, color, \{ count: providers\.length, markId \}/);
   assert.doesNotMatch(view, /settings\.(claude|codex|mimo|opencode|openrouter|thirdparty)\.nAccounts/);
   for (const provider of ['claude', 'codex', 'minimax', 'mimo', 'opencode', 'openrouter', 'thirdparty']) {
-    assert.match(i18n, new RegExp(`'settings\\.${provider}\\.nAccounts'`));
+    assert.ok(MESSAGES.en[`settings.${provider}.nAccounts`], provider);
   }
 });
 
@@ -1769,7 +1773,7 @@ test('Claude reset grants wrap their label and clears as full-width lines', () =
 
 test('Home uses explicit billing labels so Copilot Premium and Chat stay distinct', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const homeLabel = functionBody(app, 'homeLimitWindowLabel', 'renderHomeLimitModule');
   const homeRows = functionBody(app, 'homeLimitRows', 'homeLimitWindowLabel');
   const homeModule = functionBody(app, 'renderHomeLimitModule', 'renderHomeModelModule');
@@ -1794,7 +1798,11 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.match(valueFormatter, /formatCompactMoney\(window\.remaining, window\.currency, state\.settings\?\.compactTokenUnits, currentLocale\(\)\)/);
   assert.match(valueFormatter, /return formatPercent\(percent\);/);
   assert.match(homeModule, /t\(showUsed \? 'settings\.limits\.barsUsed' : 'settings\.limits\.barsRemaining'\)/, 'the heading names the reading mode once');
-  assert.doesNotMatch(i18n, /home\.limit\.(balance|leftPercent|leftAmount)/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /home\.limit\.(balance|leftPercent|leftAmount)/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('tray bars draw the resolved primary window on top and preserve an empty lower track', () => {
@@ -2062,7 +2070,7 @@ test('account validation does not treat a sole remote synced device as local', (
 test('Grok is automatic provider UI, while env token remains documented for headless use', () => {
   const html = readRendererFile('index.html');
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const envExample = fs.readFileSync(path.join(__dirname, '..', '..', '.env.example'), 'utf8');
   const grokLimits = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'providers', 'grok', 'limits.js'), 'utf8');
@@ -2078,9 +2086,9 @@ test('Grok is automatic provider UI, while env token remains documented for head
   assert.match(grokLimits, /GROK_BEARER_TOKEN/);
   assert.match(app, /'Run grok login': 'settings\.limits\.status\.runGrokLogin'/);
   assert.match(app, /'Re-login': 'settings\.limits\.status\.relogin'/);
-  assert.match(i18n, /'settings\.limits\.status\.runGrokLogin': 'Run grok login'/);
-  assert.match(i18n, /'settings\.limits\.status\.runGrokLogin': '執行 grok login'/);
-  assert.match(i18n, /'settings\.limits\.status\.runGrokLogin': '运行 grok login'/);
+  assert.equal(MESSAGES.en['settings.limits.status.runGrokLogin'], 'Run grok login');
+  assert.equal(MESSAGES['zh-TW']['settings.limits.status.runGrokLogin'], '執行 grok login');
+  assert.equal(MESSAGES['zh-CN']['settings.limits.status.runGrokLogin'], '运行 grok login');
 });
 
 // Cline's credential belongs to Cline, and this provider reads it without ever
@@ -2760,7 +2768,7 @@ test('successful providers use a green dot while preserving source and account l
 test('account and automatic provider panels reuse the original account summary geometry', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const renderSettings = functionBody(app, 'renderLimitProviderCheckboxes', 'limitProviderAccountGroup');
 
   assert.match(renderSettings, /main\.className = 'limit-provider-main'/);
@@ -2771,11 +2779,11 @@ test('account and automatic provider panels reuse the original account summary g
   assert.match(renderSettings, /main\.append\(disclosure, copy, actions\)/);
   assert.doesNotMatch(renderSettings, /limit-provider-disclosure/);
   assert.doesNotMatch(renderSettings, /view-subgroup-toggle|view-subgroup-icon/);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.title':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.autoDetect':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.antigravity':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.grok':/g) || []).length, 6);
-  assert.equal((i18n.match(/'settings\.limits\.connection\.kiro':/g) || []).length, 6);
+  for (const key of ['title', 'autoDetect', 'antigravity', 'grok', 'kiro']) {
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[`settings.limits.connection.${key}`], `${locale}: ${key}`);
+    }
+  }
   assert.match(css, /\.limit-provider-main\s*\{[\s\S]*?display: flex;/);
   assert.match(css, /\.limit-provider-actions\s*\{[^}]*max-width: 58%;[^}]*gap: 5px/);
   assert.doesNotMatch(css, /\.limit-provider-actions > \.cursor-status-pill\s*\{[^}]*overflow-wrap: anywhere/);
@@ -3261,11 +3269,11 @@ test('Kimi capability tags and source label', () => {
 
 test('Kimi credential statuses are localized in settings', () => {
   const app = readRendererFile('app.js');
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   assert.match(app, /'Add credential': 'settings\.limits\.status\.addCredential'/);
   assert.match(app, /'Update credential': 'settings\.limits\.status\.updateCredential'/);
-  assert.match(i18n, /'settings\.limits\.status\.addCredential': '新增憑證'/);
-  assert.match(i18n, /'settings\.limits\.status\.updateCredential': '更新憑證'/);
+  assert.equal(MESSAGES['zh-TW']['settings.limits.status.addCredential'], '新增憑證');
+  assert.equal(MESSAGES['zh-TW']['settings.limits.status.updateCredential'], '更新憑證');
 });
 
 test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
@@ -3945,7 +3953,9 @@ test('every account is offered, and one record keeps one currency', () => {
   assert.doesNotMatch(choices, /isCreditsProvider/);
   assert.doesNotMatch(app, /subscriptionShowAllAccounts/);
   assert.doesNotMatch(html, /subscriptionShowAllAccountsInput/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /settings\.subscriptions\.showAllAccounts/);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    assert.equal(dict['settings.subscriptions.showAllAccounts'], undefined, locale);
+  }
 
   // The select moves between the two money fields rather than being duplicated
   // or taking a labelled row of its own.
@@ -3986,9 +3996,11 @@ test('the record kind swaps whole field groups, and the user has the last word',
   assert.match(html, /data-i18n="settings\.subscriptions\.startDateNote"/);
   assert.match(html, /data-i18n="settings\.subscriptions\.topUpEntriesNote"/);
   // The wording the old single-shape form needed is gone from every locale.
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const key of ['topUpInterval', 'topUpRecurring', 'topUpNext', 'topUpNextNote', 'topsUpOn']) {
-    assert.doesNotMatch(i18n, new RegExp(`settings\\.subscriptions\\.${key}'`), `${key} should be gone`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.equal(dict[`settings.subscriptions.${key}`], undefined, `${locale}: ${key} should be gone`);
+    }
   }
 });
 
@@ -4268,7 +4280,11 @@ test('the subscription card carries no heading of its own', () => {
   // the rows only repeats the gesture.
   assert.doesNotMatch(card, /subscription-tooltip-title/);
   assert.doesNotMatch(styles, /\.subscription-tooltip-title/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /'subscription\.tooltip\.(topUp)?[Tt]itle'/);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /^subscription\.tooltip\.(?:topUp)?[Tt]itle$/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
@@ -4384,9 +4400,11 @@ test('elapsed subscription time never reads as zero months', () => {
   assert.match(run('2026-08-08', '2026-08-01'), /^subscription\.tooltip\.notStarted\|/);
   assert.doesNotMatch(run('2026-08-08', '2026-08-01'), /paidTotal/);
 
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const key of ['subscription.tooltip.daysCount', 'subscription.tooltip.notStarted']) {
-    assert.equal(i18n.split(`'${key}':`).length - 1, 6, `${key} should exist in all bundled locales`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[key], `${locale}: ${key} should exist in all bundled locales`);
+    }
   }
 });
 
@@ -4449,7 +4467,9 @@ test('one account holds one subscription record', () => {
   // display name — the duplicate this check exists to refuse.
   assert.equal(clash({ ...accounts[1], accountName: 'work' }), 's1');
   assert.match(submit, /settings\.subscriptions\.errorDuplicate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorDuplicate':").length - 1, 6);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    assert.ok(dict['settings.subscriptions.errorDuplicate'], locale);
+  }
 });
 
 test('a first charge or last top-up cannot be dated in the future', () => {
@@ -4459,7 +4479,9 @@ test('a first charge or last top-up cannot be dated in the future', () => {
   // still submits it, and a future anchor makes every derived figure nonsense.
   assert.match(submit, /startDate > subscriptionApi\.todayString\(\)/);
   assert.match(submit, /settings\.subscriptions\.errorFutureDate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorFutureDate':").length - 1, 6);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    assert.ok(dict['settings.subscriptions.errorFutureDate'], locale);
+  }
 });
 
 test('the subscription card is revealed by having a record, not by a preference', () => {
@@ -4470,8 +4492,13 @@ test('the subscription card is revealed by having a record, not by a preference'
   assert.match(decorate, /subscriptionCardForRow\(provider, includeRollup\)/);
   assert.doesNotMatch(decorate, /state\.settings\?\.show/);
 
-  for (const file of ['app.js', 'index.html', 'i18n.js']) {
+  for (const file of ['app.js', 'index.html']) {
     assert.doesNotMatch(readRendererFile(file), /showSubscriptionInfo/);
+  }
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    for (const [key, value] of Object.entries(dict)) {
+      assert.doesNotMatch(`${key} ${value}`, /showSubscriptionInfo/, locale);
+    }
   }
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   assert.doesNotMatch(main, /showSubscriptionInfo/);
@@ -4514,8 +4541,11 @@ test('a plan that does not auto-renew asks when it ends, and stores it there', (
   assert.match(submit, /endDate: kind === 'topup' \|\| autoRenew \? null : renewalDate \|\| null/);
   assert.match(submit, /settings\.subscriptions\.errorRenewalDate/);
   assert.match(beginEdit, /subscription\.autoRenew \? subscription\.nextRenewalOverride : subscription\.endDate/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const key of ['coverageEnd', 'coverageEndNote', 'errorRenewalDate']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[`settings.subscriptions.${key}`], `${locale}: ${key}`);
+    }
   }
 });
 
@@ -4523,7 +4553,9 @@ test('a lapsed plan reads as ended rather than counting days backwards', () => {
   const rows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
   const elapsed = functionBody(readSharedFile('subscriptionText.js'), 'elapsedText', 'topUpMinorText');
   assert.match(rows, /daysLeft < 0 \? t\('subscription\.tooltip\.expired'\)/);
-  assert.equal(readRendererFile('i18n.js').split("'subscription.tooltip.expired':").length - 1, 6);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    assert.ok(dict['subscription.tooltip.expired'], locale);
+  }
   // Time on the plan stops at the day coverage ran out; it does not keep ageing
   // after the plan ended.
   assert.match(elapsed, /coverageStopDate\(subscription\)/);
@@ -4538,7 +4570,9 @@ test('removing a ledger entry has to be confirmed, like the rows above it', () =
   assert.match(render, /if \(!armed\) \{/);
   assert.match(render, /remove\.textContent = '✓'/);
   assert.match(render, /settings\.subscriptions\.topUpRemoveConfirm/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.topUpRemoveConfirm':").length - 1, 6);
+  for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+    assert.ok(dict['settings.subscriptions.topUpRemoveConfirm'], locale);
+  }
   assert.ok(cssBlock(readRendererFile('styles.css'), '.subscription-topup-row .subscription-topup-remove.is-armed'));
 });
 
@@ -4582,14 +4616,14 @@ test('the settings rows date themselves in short form, the tooltip in full', () 
 });
 
 test('the section says where the recorded data shows up', () => {
-  const i18n = readRendererFile('i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   const html = readRendererFile('index.html');
   // A record decorates a plan label somewhere else entirely; without being told,
   // there is nothing in this panel that points at it.
-  const notes = [...i18n.matchAll(/'settings\.subscriptions\.note': '(.+?)',\n/g)].map((match) => match[1]);
-  assert.equal(notes.length, 6);
+  const notes = Object.values(MESSAGES).map((dict) => dict['settings.subscriptions.note']);
+  assert.equal(notes.length, 7);
   for (const note of notes) {
-    assert.match(note, /Hover|游標|光标|마우스|カーソル|mouse/);
+    assert.match(note, /Hover|游標|光标|마우스|カーソル|mouse|Pasa/);
   }
   // The markup fallback is what renders before i18n applies, so it cannot lag.
   assert.ok(html.includes("Hover an account's plan label on the AI Tool Limits page"));
@@ -4643,7 +4677,9 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
   assert.match(save, /stale_write/);
   for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
+    for (const [locale, dict] of Object.entries(require('../../src/electron/renderer/i18n').MESSAGES)) {
+      assert.ok(dict[`settings.subscriptions.${key}`], `${locale}: ${key}`);
+    }
   }
 });
 
@@ -4666,15 +4702,19 @@ test('the note stops promising the data stays on this device once a hub has it',
   assert.equal(run('host'), true);
 
   // English is what renders before i18n applies, so the markup cannot lag.
-  const en = readRendererFile('i18n.js').split("'settings.subscriptions.note':")[1].split('\n')[0];
-  const english = en.slice(en.indexOf("'") + 1, en.lastIndexOf("',")).replace(/\\'/g, "'");
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  const english = MESSAGES.en['settings.subscriptions.note'];
   assert.ok(readRendererFile('index.html').includes(english), `markup fallback should read: ${english}`);
   // The shared variant differs by exactly one thing: where the list lives. The
   // old "nothing leaves this device" reassurance answered a question nobody
   // asked and stopped being unconditionally true.
-  const sharedNote = readRendererFile('i18n.js').split("'settings.subscriptions.noteShared':")[1].split('\n')[0];
+  const sharedNote = MESSAGES.en['settings.subscriptions.noteShared'];
   assert.match(sharedNote, /kept on your hub/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /nothing leaves this device/);
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const value of Object.values(dict)) {
+      assert.doesNotMatch(value, /nothing leaves this device/, locale);
+    }
+  }
 });
 
 test('a record added on another device turns up without pushing settings at the user mid-edit', () => {
@@ -4881,8 +4921,11 @@ test('a refused write says which problem it was', () => {
   // A local save that was rolled back is not a save.
   const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
   assert.match(save, /if \(!saveSettings\(\)\) \{/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[`settings.subscriptions.${k}`], `${locale}: ${k}`);
+    }
   }
 });
 

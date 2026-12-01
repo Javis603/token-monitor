@@ -23,15 +23,9 @@ const {
 } = require('../../subprocessTermination');
 const { lowerSubprocessPriority } = require('../../subprocessPriority');
 const { tokscaleConfigDir } = require('../../tokscaleConfig');
+const { ANTIGRAVITY_DATA_ROOTS, antigravityDataRoots } = require('./watchPaths');
 
-// tokscale's antigravity sync reads the IDE's native session roots under
-// ~/.gemini/; when none exist there is nothing to sync, so don't spawn at all.
-const ANTIGRAVITY_DATA_ROOTS = ['antigravity', 'antigravity-ide', 'antigravity-backup'];
 const ANTIGRAVITY_SYNC_LOCK_MAX_BYTES = 128;
-
-function antigravityDataRoots(home = os.homedir()) {
-  return ANTIGRAVITY_DATA_ROOTS.map((name) => path.join(home, '.gemini', name));
-}
 
 function antigravityDataPresent(home) {
   return antigravityDataRoots(home).some((dir) => {

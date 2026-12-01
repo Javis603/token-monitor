@@ -170,16 +170,18 @@ test('renderer hides an active forecast at its expiry boundary', () => {
 });
 
 test('scheduled reset labels exist in every locale', () => {
-  const i18n = fs.readFileSync(path.join(root, 'src/electron/renderer/i18n.js'), 'utf8');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const key of [
     'limits.codexResetForecast.scheduled',
     'limits.codexResetForecast.schedulePending',
     'limits.codexResetForecast.expected'
   ]) {
-    assert.equal(i18n.split(`'${key}':`).length - 1, 6, `${key} should exist in all bundled locales`);
+    for (const [locale, dict] of Object.entries(MESSAGES)) {
+      assert.ok(dict[key], `${locale}: ${key} should exist in all bundled locales`);
+    }
   }
-  assert.match(i18n, /'limits\.codexResetForecast\.scheduled': '已排程'/);
-  assert.doesNotMatch(i18n, /'limits\.codexResetForecast\.scheduled': '重置已排程'/);
+  assert.equal(MESSAGES['zh-TW']['limits.codexResetForecast.scheduled'], '已排程');
+  assert.notEqual(MESSAGES['zh-TW']['limits.codexResetForecast.scheduled'], '重置已排程');
 });
 
 test('forecast source author is displayed as an X handle without duplicating @', () => {

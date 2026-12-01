@@ -164,3 +164,30 @@ test('a local read before anything is collected or seeded reports every window a
   context.localDevice = { today: {} };
   assert.equal((await context.fetchStats()).pendingPeriods, undefined, 'a device that exists is no longer the empty fallback');
 });
+
+test('runtimeConfig, usageRuntime, usageHost and anchorSeed load without pulling collector.js', () => {
+  const before = new Set(Object.keys(require.cache).map((file) => path.resolve(file)));
+  const collectorPath = path.resolve(ROOT, 'src/shared/collector.js');
+  delete require.cache[collectorPath];
+  for (const rel of [
+    'src/shared/collectorAnchor.js',
+    'src/electron/runtimeConfig.js',
+    'src/shared/usage/usageRuntime.js',
+    'src/shared/usage/usageHost.js',
+    'src/shared/anchorSeed.js'
+  ]) {
+    const abs = path.resolve(ROOT, rel);
+    delete require.cache[abs];
+    require(abs);
+  }
+  try {
+    const anchor = require('../../src/shared/collectorAnchor');
+    const status = anchor.getTokscaleStatus();
+    assert.equal(typeof status.supported, 'boolean');
+    assert.equal(Object.hasOwn(require.cache, collectorPath), false, 'startup config, anchor helpers and getTokscaleStatus must not eagerly load collector.js');
+  } finally {
+    if (before.has(collectorPath)) require(collectorPath);
+  }
+  assert.match(main, /ipcMain\.handle\('tokscale:getStatus',\s*\(\)\s*=>\s*getTokscaleStatus\(\)\)/);
+  assert.doesNotMatch(main, /getCollectorModule\(\)\.getTokscaleStatus\(/);
+});

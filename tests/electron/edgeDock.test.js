@@ -536,9 +536,11 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // measure (closer to "invocations") than to billable calls.
   assert.match(readRendererFile('sessionRows.js'), /formatNumber\(count\)\} \$\{count === 1 \? 'call' : 'calls'\}/);
   assert.doesNotMatch(app, /callsLabel/);
-  const i18n = readRendererFile('i18n.js');
-  assert.doesNotMatch(i18n, /'session\.calls':/);
-  assert.doesNotMatch(i18n, /'session\.callsOne':/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.equal(dict['session.calls'], undefined, locale);
+    assert.equal(dict['session.callsOne'], undefined, locale);
+  }
 });
 
 test('Home session preview uses the sidebar timeline and keeps running rows within its cap', () => {
@@ -1177,8 +1179,10 @@ test('the sessions rate line carries no unreachable tooltip', () => {
   assert.match(toggle, /metric === 'liveRate'/);
   assert.doesNotMatch(toggle, /cellDetail/);
   // And the retired key is gone from every locale rather than left as dead copy.
-  const i18n = readRendererFile('i18n.js');
-  assert.doesNotMatch(i18n, /'edgeDock\.rate\.reading'/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    assert.equal(dict['edgeDock.rate.reading'], undefined, locale);
+  }
 });
 
 // A repaint rebuilds the card and restores the scroll of the container that scrolls.

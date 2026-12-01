@@ -536,3 +536,31 @@ test('Spanish quantity labels use count-neutral wording for one and multiple ite
     }
   }
 });
+
+test('lazy locale loading keeps only the active locale and evicts prior locales on switch', () => {
+  const { loadedLocales, resetLocaleCache } = require('../../src/electron/renderer/i18n');
+  resetLocaleCache();
+  assert.deepEqual(loadedLocales(), []);
+
+  assert.equal(translate('zh-TW', 'settings.common.save'), '儲存');
+  assert.deepEqual(loadedLocales(), ['zh-TW']);
+
+  assert.equal(translate('ja', 'settings.common.save'), '保存');
+  assert.deepEqual(loadedLocales(), ['ja']);
+
+  assert.equal(translate('zh-TW', 'nonexistent.key.for.fallback'), 'nonexistent.key.for.fallback');
+  assert.deepEqual(loadedLocales(), ['en', 'zh-TW']);
+
+  const label = fakeElement({ i18n: 'settings.common.save' });
+  const root = {
+    querySelectorAll: selector => (selector === '[data-i18n]' ? [label] : []),
+    documentElement: { setAttribute() {} }
+  };
+  applyTranslations(root, 'en');
+  assert.equal(label.textContent, 'Save');
+  assert.deepEqual(loadedLocales(), ['en']);
+
+  applyTranslations(root, 'zh-TW');
+  assert.equal(label.textContent, '儲存');
+  assert.deepEqual(loadedLocales(), ['zh-TW']);
+});

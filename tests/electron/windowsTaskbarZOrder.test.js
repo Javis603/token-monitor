@@ -303,11 +303,11 @@ test('the settings row is gated on Windows and the floating mode', () => {
 
 test('the opt-in is explicitly experimental and discloses the flicker limitation', () => {
   const html = readSource('src/electron/renderer/index.html');
-  const i18n = readSource('src/electron/renderer/i18n.js');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   assert.match(html, />Keep above taskbar \(Experimental\)</);
   assert.match(html, /It may briefly flicker during some app switches\./);
-  assert.match(i18n, /'settings\.display\.keepAboveTaskbar': 'Keep above taskbar \(Experimental\)'/);
-  assert.match(i18n, /'settings\.display\.keepAboveTaskbarNote': 'Re-asserts the widget above the Windows taskbar while they overlap\. It may briefly flicker during some app switches\.'/);
+  assert.equal(MESSAGES.en['settings.display.keepAboveTaskbar'], 'Keep above taskbar (Experimental)');
+  assert.equal(MESSAGES.en['settings.display.keepAboveTaskbarNote'], 'Re-asserts the widget above the Windows taskbar while they overlap. It may briefly flicker during some app switches.');
 });
 
 // Polling can only cover-then-restore; the hook is what makes a taskbar raise

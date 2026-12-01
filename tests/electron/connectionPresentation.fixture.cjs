@@ -16,6 +16,9 @@ app.whenReady().then(async () => {
   fs.writeFileSync(fixture, `<!doctype html><html><head><link rel="stylesheet" href="${pathToFileURL(path.join(renderer, 'styles.css')).href}"></head><body class="settings-panel"><div id="fixture" style="padding:16px"></div></body></html>`);
   await win.loadFile(fixture);
   for (const script of ['i18n.js', 'limits/connectionPresentation.js']) await win.webContents.executeJavaScript(fs.readFileSync(path.join(renderer, script), 'utf8'));
+  for (const locale of ['en', 'zh-TW', 'zh-CN', 'ko', 'ja', 'es', 'pt-BR']) {
+    await win.webContents.executeJavaScript(`TokenMonitorI18n.registerLocale(${JSON.stringify(locale)}, ${fs.readFileSync(path.join(renderer, 'locales', `${locale}.json`), 'utf8')})`);
+  }
   const sources = LIMIT_PROVIDER_REGISTRY.filter(p => p.sources?.length).map(p => ({ id: p.id, sources: p.sources }));
   // Every provider renders with no readings (all names) and with its first lane live.
   const results = [];

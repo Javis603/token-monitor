@@ -36,7 +36,9 @@
     let pulled = null;
     let stale = true;
     let pending = false;
+    let awaitingResponse = false;
     let projected = null;
+    let releaseGeneration = 0;
 
     function attach(stats) {
       if (!pulled || !sameSource(pulled.snapshot, stats?.snapshot)) return stats;
@@ -53,8 +55,21 @@
       stale = true;
     }
 
+    function release() {
+      const hadData = Boolean(pulled || projected);
+      releaseGeneration += 1;
+      pulled = null;
+      projected = null;
+      stale = true;
+      return hadData;
+    }
+
     function loaded() {
       return Boolean(pulled) && sameSource(pulled.snapshot, currentSnapshot());
+    }
+
+    function isPending() {
+      return pending && (awaitingResponse || stale || !current());
     }
 
     function current() {
@@ -66,28 +81,38 @@
       if (pending || !stale || !needed()) return;
       const snapshot = currentSnapshot();
       if (!snapshot) return;
+      const generation = releaseGeneration;
       stale = false;
       pending = true;
+      awaitingResponse = true;
       let failed = false;
       Promise.resolve()
         .then(() => fetchSessions(snapshot.id))
         .then((sessions) => {
+          if (generation !== releaseGeneration) return;
           if (!sessions || typeof sessions !== 'object') { failed = true; return; }
           if (!sameSource(snapshot, currentSnapshot())) return;
           pulled = { snapshot, sessions };
+          awaitingResponse = false;
           onLoaded();
         }, (error) => {
+          if (generation !== releaseGeneration) return;
           failed = true;
           if (typeof onError === 'function') onError(error);
         })
         .finally(() => {
           pending = false;
+          awaitingResponse = false;
+          if (generation !== releaseGeneration) {
+            if (needed()) ensure();
+            return;
+          }
           if (failed && !stale) stale = true;
           else ensure();
         });
     }
 
-    return { attach, ensure, invalidate, loaded, current };
+    return { attach, ensure, invalidate, release, loaded, current, pending: isPending };
   }
 
   return {

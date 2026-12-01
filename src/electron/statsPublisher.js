@@ -128,9 +128,9 @@ function createRendererSnapshots(options = {}) {
   if (typeof source !== 'function') throw new TypeError('source must be a function');
   // Each addressable snapshot keeps its whole stats tree, and any all-time
   // projection built from it, alive in main. The renderer pulls only for the
-  // snapshot it holds. Keep the current one and two predecessors so a pull can
-  // still resolve while newer pushes arrive, without retaining eight trees.
-  const limit = Math.max(1, Number(options.limit) || 3);
+  // snapshot it holds. Keep the current one and one predecessor so a pull can
+  // still resolve while a newer push arrives, without retaining extra trees.
+  const limit = Math.max(1, Number(options.limit) || 2);
   const tags = new WeakMap();
   const projections = new WeakMap();
   const byId = new Map();

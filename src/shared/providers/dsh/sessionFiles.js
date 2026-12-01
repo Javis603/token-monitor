@@ -50,27 +50,11 @@ function readFileHead(filePath, bytes = HEADER_READ_BYTES) {
   }
 }
 
-const DSH_SESSION_LOG_NAMES = new Set(['session.jsonl', 'session.jsonl.zstd']);
-// A transcript's file name is optional-versioned: the pair above is what DSH
-// wrote up to v2, but a v3+ harness re-encodes the same session into a NEW file
-// (`session.v3.jsonl.zstd`) instead of rotating the old one — which is why a
-// fixed name list silently stopped finding live sessions (2026-09-10: a full
-// day of deepseek-v4.1-flash usage missing from the widget before its tokscale
-// vendor and Session Detail discovery were updated). Matching the version
-// segment generically lets discovery select the canonical live artifact. The
-// detail parser then reads recognized event shapes best-effort; accepting the
-// filename is deliberately not a promise that every future event semantic is
-// understood.
-// Matches the harness's own `session.v<N>.<ext>` convention (observed: v3) rather
-// than any `session.<something>` sibling, so an unrelated file dropped into a
-// session directory cannot be mistaken for a transcript. A future rename that
-// stops being numeric would have to widen this pattern.
-const DSH_SESSION_LOG_PATTERN = /^session(?:\.v\d+)?\.jsonl(?:\.zstd)?$/;
-
-function isDshSessionLogName(name) {
-  const value = String(name || '');
-  return DSH_SESSION_LOG_NAMES.has(value) || DSH_SESSION_LOG_PATTERN.test(value);
-}
+const {
+  DSH_SESSION_LOG_NAMES,
+  DSH_SESSION_LOG_PATTERN,
+  isDshSessionLogName
+} = require('./logNames');
 
 // Higher rank = preferred when one session directory holds several transcripts.
 // A v3 upgrade leaves the pre-upgrade file in place next to the re-encoded one,

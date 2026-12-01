@@ -700,8 +700,12 @@ test('single line rows omit timestamps; only rejected credentials have a compact
   assert.equal(h.row('b').querySelector('.slot-fix').classList.contains('hidden'), true);
   assert.equal(h.row('a').querySelector('.slot-updated'), undefined);
   assert.ok(h.row('a').querySelector('.plugin-more-icon'));
-  const i18n = require('node:fs').readFileSync(require.resolve('../../src/electron/renderer/i18n.js'), 'utf8');
-  assert.doesNotMatch(i18n, /settings.slots.(?:updated|notUpdated)/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.slots\.(?:updated|notUpdated)/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('editors occupy the group at their owner and use existing form actions including cancel', () => {
@@ -844,8 +848,12 @@ test('single line rows omit timestamps; only rejected credentials have a compact
   assert.equal(h.row('b').querySelector('.slot-fix').classList.contains('hidden'), true);
   assert.equal(h.row('a').querySelector('.slot-updated'), undefined);
   assert.ok(h.row('a').querySelector('.plugin-more-icon'));
-  const i18n = require('node:fs').readFileSync(require.resolve('../../src/electron/renderer/i18n.js'), 'utf8');
-  assert.doesNotMatch(i18n, /settings.slots.(?:updated|notUpdated)/);
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  for (const [locale, dict] of Object.entries(MESSAGES)) {
+    for (const key of Object.keys(dict)) {
+      assert.doesNotMatch(key, /settings\.slots\.(?:updated|notUpdated)/, `${locale}: ${key}`);
+    }
+  }
 });
 
 test('editors occupy the group at their owner and use existing form actions including cancel', () => {

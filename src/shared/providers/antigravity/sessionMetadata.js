@@ -4,9 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { antigravityDataRoots } = require('./selfSync');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
-const { antigravityCliDataDir } = require('../../clientSources');
+const { antigravityConversationSummaryCandidates } = require('./watchPaths');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
@@ -46,29 +44,6 @@ function cleanTitle(value) {
   return typeof value === 'string'
     ? [...value.replace(/\s+/g, ' ').trim()].slice(0, TITLE_MAX_CODE_POINTS).join('')
     : '';
-}
-
-function antigravityConversationSummaryCandidates({ home = os.homedir(), env = process.env, useEnvRoot = true, antigravityAcpPaths } = {}) {
-  const candidates = [];
-  const explicit = typeof env.ANTIGRAVITY_HOME === 'string' ? env.ANTIGRAVITY_HOME.trim() : '';
-  if (explicit) {
-    candidates.push(path.join(explicit, 'conversation_summaries.db'));
-  }
-  const explicitData = typeof env.ANTIGRAVITY_DATA_DIR === 'string' ? env.ANTIGRAVITY_DATA_DIR.trim() : '';
-  if (explicitData) {
-    candidates.push(path.join(explicitData, 'conversation_summaries.db'));
-  }
-  for (const root of antigravityDataRoots(home)) {
-    candidates.push(path.join(root, 'conversation_summaries.db'));
-  }
-  candidates.push(path.join(path.dirname(antigravityCliDataDir({ homeDir: home, env })), 'conversation_summaries.db'));
-  const acpDirs = Array.isArray(antigravityAcpPaths)
-    ? antigravityAcpPaths
-    : discoverAntigravityAcpPaths({ homeDir: home, env, useEnvRoot });
-  for (const dir of acpDirs) {
-    candidates.push(path.join(path.dirname(dir), 'conversation_summaries.db'));
-  }
-  return [...new Set(candidates)];
 }
 
 function projectFromWorkspaceUris(workspaceUris, context) {
