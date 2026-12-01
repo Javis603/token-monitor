@@ -368,6 +368,18 @@ test('formatter option accessors count as local despite data timeZone', (t) => {
   }
 });
 
+test('coercible formatter option values count as local in both realms', (t) => {
+  const source = `
+    const options = { timeZone: 'UTC', localeMatcher: { toString() { delete options.timeZone; return 'lookup'; } } };
+    new Intl.DateTimeFormat('en-US', options);
+  `;
+  for (const [realm, code] of [['main', source], ['vm', `require('node:vm').runInNewContext(${JSON.stringify(source)}, {});`]]) {
+    const run = runFixture(t, code);
+    assertCleanRun(run);
+    assert.ok(run.reasons.has('intl:local-timezone'), `${realm}: ${[...run.reasons].join(', ')}`);
+  }
+});
+
 test('node children inherit owner and NODE_OPTIONS while non-node children are flagged', (t) => {
   const nodeRun = runFixture(t, `
     const { spawnSync } = require('node:child_process');

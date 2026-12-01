@@ -152,7 +152,7 @@ function installDateAndIntl(recordReason, isProxy) {
     if (!descriptors) return true;
     for (const name of formatOptionNames) {
       const descriptor = descriptors.get(name);
-      if (descriptor && !hasOwn(descriptor, 'value')) return true;
+      if (descriptor && (!hasOwn(descriptor, 'value') || objectLike(descriptor.value))) return true;
     }
     const timeZone = descriptors.get('timeZone');
     return !timeZone || timeZone.value === undefined;
@@ -524,7 +524,7 @@ function installVmProbes(globalObject, recordReason, isProxy) {
     if (!descriptors) return true;
     for (const name of formatOptionNames) {
       const descriptor = descriptors.get(name);
-      if (descriptor && !hasOwn(descriptor, 'value')) return true;
+      if (descriptor && (!hasOwn(descriptor, 'value') || objectLike(descriptor.value))) return true;
     }
     const timeZone = descriptors.get('timeZone');
     return !timeZone || timeZone.value === undefined;
