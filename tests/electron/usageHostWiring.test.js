@@ -194,7 +194,7 @@ test('Electron releases prime only on transformed worker delivery and forwards f
     console: { log: () => {} },
     latestUsageHost: null,
     usageTransform: { release: () => { releases += 1; } },
-    createUsageHost: (options) => { captured = options; return { host: true }; },
+    createUsageHost: (options) => { captured = options; return { whenIdle: async () => {} }; },
     AGENT_PID_PATH: '/agent.pid',
     usageTransformSettings: (settings) => settings,
     settings: {}
@@ -225,6 +225,74 @@ test('Electron releases prime only on transformed worker delivery and forwards f
   assert.equal(captured.onPreview, undefined, 'do not enable progressive collection for other modes');
   context.usageTransform.release = () => { throw new Error('close failed'); };
   assert.equal(captured.onUpdate('worker-cleanup-failed', 'manual', meta), 'updated', 'cleanup must not discard worker data');
+});
+
+test('Electron runtime replacement restores the drained in-process anchor', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-anchor-replace-'));
+  const previousDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = dir;
+  const anchor = path.join(dir, 'collector-anchor.json');
+  const enteredRename = Promise.withResolvers();
+  const allowRename = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  let tokens = 10;
+  t.mock.method(fs.promises, 'rename', async (source, destination) => {
+    if (destination === anchor && tokens === 20) {
+      enteredRename.resolve();
+      await allowRename.promise;
+    }
+    return rename(source, destination);
+  });
+  const start = main.indexOf('function createElectronUsageRuntime(');
+  const context = {
+    latestUsageHost: null, settings: {}, AGENT_PID_PATH: path.join(dir, 'absent.pid'),
+    usageTransformSettings: () => ({}),
+    createUsageHost: (options, host) => createUsageHost(options, host, { worker: false })
+  };
+  vm.runInNewContext(main.slice(start, main.indexOf('\n}\n', start) + 3), context);
+  const scans = [];
+  const create = () => createDeviceRuntime({
+    envelope: { deviceId: 'anchor-replace' },
+    usageOptions: {
+      clients: 'claude', allTimeSince: '2024-01-01', homeDir: dir, env: {}, osInfo: {},
+      projectsEnabled: false, historyEnabled: false, intervalMs: 3600000, watchEnabled: false,
+      dailyHistoryArchiveEnabled: false, sessionActivityPolling: false, wslScanEnabled: false,
+      runTokscale: async ({ flags }) => {
+        scans.push(flags);
+        return { entries: [{ client: 'claude', sessionId: 'live', model: 'fixture',
+          input: flags.includes('--since') ? tokens * 10 : tokens, output: 0, cost: 0 }] };
+      }
+    }
+  }, { createUsageRuntime: context.createElectronUsageRuntime, createLimitsRuntime: () => ({ stop() {} }) });
+  let first;
+  let oldHost;
+  let replacement;
+  try {
+    first = create();
+    oldHost = context.latestUsageHost;
+    await oldHost.whenIdle();
+    tokens = 20;
+    assert.equal(await first.tick('manual'), true);
+    await enteredRename.promise;
+    first.stop();
+    scans.length = 0;
+    tokens = 25;
+    replacement = create();
+    await new Promise(setImmediate);
+    allowRename.resolve();
+    await context.latestUsageHost.whenIdle();
+    assert.deepEqual(scans, [['--today']]);
+    assert.equal(replacement.getSnapshot().allTime.totalTokens, 205);
+  } finally {
+    allowRename.resolve();
+    replacement?.stop();
+    first?.stop();
+    await oldHost?.whenIdle();
+    await context.latestUsageHost?.whenIdle();
+    if (previousDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('every device runtime starts its usage runtime through the usage host', () => {

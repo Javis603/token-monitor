@@ -271,7 +271,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // Detached capsules retain the widget's appearance/tint.
     const attached = surface === 'notch' && current?.geometry.notched;
     return { dark: attached || liquidGlass()?.dark === true, style: liquidGlassStyle(mode),
-      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode) };
+      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode), tintBackground: liquidGlass()?.tintBackground };
   }
 
   function shape(surface, points, bounds, display, hardwareShade) {

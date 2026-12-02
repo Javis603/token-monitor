@@ -26,7 +26,7 @@
       if (value === null) root.removeProperty(name);
       else root.setProperty(name, value);
     }
-    const depth = (glass.usesNativeMaterial(material) ? 32 : Math.max(0, Math.min(100, settings.glassBlur ?? 32))) / 100;
+    const depth = (glass.usesNativeMaterial(material) ? 32 : Math.max(0, Math.min(100, settings.glassBlur ?? 0))) / 100;
     root.setProperty('--glass-alpha', glass.renderedGlassOpacity(settings, { userAgent: navigator.userAgent }).toFixed(2));
     root.setProperty('--line-alpha', (0.1 + depth * 0.09).toFixed(3));
     root.setProperty('--line-strong-alpha', (0.18 + depth * 0.14).toFixed(3));

@@ -122,7 +122,7 @@ test('Widget producers carry lifetime ownership through the sendPush outlet', ()
   for (const signature of [
     'function startHostStats()',
     'function startLocalCollector()',
-    'async function refreshFromTray()'
+    'async function refreshFromTray('
   ]) {
     const source = mainFunctionSource(signature);
     assert.match(source, /const widgetProducerOwner = captureMacWidgetProducerOwner\(\);/);

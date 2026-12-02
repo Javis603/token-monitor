@@ -326,6 +326,7 @@ const {
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
 const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
+const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
 const linuxAutostart = require('./linuxAutostart');
@@ -501,7 +502,7 @@ const {
   normalizeEdgeDockBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
-const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, INTERFACE_COLOR_KEYS, themePalette, themePaletteKey } = require('./renderer/themePresets');
+const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, normalizeThemeBase, INTERFACE_COLOR_KEYS, DEFAULT_THEME, themePalette, themePaletteKey } = require('./renderer/themePresets');
 const {
   attachNativeMaterialVisibility,
   syncNativeMaterialVisibility,
@@ -631,10 +632,12 @@ function defaultSettings() {
     alwaysOnTop: windowBehavior === 'floating',
     keepAboveTaskbar: false,
     refreshMs: Number(process.env.TOKEN_MONITOR_WIDGET_REFRESH_MS || 15000),
-    glassOpacity: 68,
-    glassBlur: 32,
-    macGlassTint: 0,
-    macClearGlassTint: 35,
+    // Linux has no system blur behind the transparent window, so lighter glass
+    // there leaves text over a bare desktop.
+    glassOpacity: process.platform === 'linux' ? 68 : 35,
+    glassBlur: 0,
+    macGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass'),
+    macClearGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass-clear'),
     backgroundImageOpacity: 28,
     systemGlass: true,
     windowsBackdrop: 'acrylic',
@@ -676,6 +679,7 @@ function defaultSettings() {
     periodMonthMode: 'month',
     periodTabOrder: [],
     themeColors: {},
+    themeBase: 'default',
     macGlassFollowSystem: true,
     macGlassLightColors: {},
     macGlassDarkColors: {},
@@ -799,10 +803,9 @@ function defaultSettings() {
     limitsHistoryOpenMode: 'hover',
     claudePrepaidBalanceEnabled: parseBoolean(process.env.TOKEN_MONITOR_CLAUDE_PREPAID_BALANCE, true),
     claudeCliFallbackEnabled: true,
-    // Carve Claude Desktop sessions out of the Claude Code usage row (default on).
-    // Off restores upstream behaviour: Desktop transcripts stay under `claude`.
     claudeDesktopSplitEnabled: parseBoolean(process.env.TOKEN_MONITOR_CLAUDE_DESKTOP_SPLIT, true),
     antigravityLocalLimitsEnabled: true,
+    antigravityQuotaSource: 'cli',
     // The key OpenCode stores for itself needs no setup, so tracking it is the
     // default. This turns that off for a machine that is signed in to an account
     // the user does not want reported.
@@ -980,6 +983,7 @@ function electronUsageConfig(errorPrefix, { synced = false } = {}) {
     dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
+    deferAntigravityStartupSync: true,
     commandTimeoutMs: 120 * 1000,
     defaultDeviceId: defaultDeviceId(),
     intervalMs: collectorIntervalMs(),
@@ -1355,6 +1359,9 @@ function workbuddyAccountService() {
       saveSettings: () => saveSettings({ throwOnError: true }),
       credentialStore: ensureCredentialStore(),
       fetch: electronLimitsFetch(),
+      // WorkBuddy China rejects Chromium requests to its authentication endpoints.
+      // The Node transport still follows the app, environment and system proxy routes.
+      chinaAuthFetch: (url, init) => ensureMimoExchangeFetch()(url, init),
       openExternal: (url) => shell.openExternal(url),
       onChanged: (account, reason, options = {}) => {
         pushSettingsToRenderer();
@@ -2205,7 +2212,8 @@ function readSettings() {
     homeLimitDisplayModePending = homeLimitDisplay.changed;
     merged.showHomeLimitProviderNames = parseBoolean(merged.showHomeLimitProviderNames, false);
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
-    merged.antigravityLocalLimitsEnabled = parseBoolean(merged.antigravityLocalLimitsEnabled, true);
+    merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
+    delete merged.antigravityLocalLimitsEnabled;
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
     merged.workbuddyQuotaTotalEnabled = parseBoolean(merged.workbuddyQuotaTotalEnabled, false);
     merged.limitsHistoryOpenMode = ['hover', 'click', 'off'].includes(merged.limitsHistoryOpenMode) ? merged.limitsHistoryOpenMode : 'hover';
@@ -2265,6 +2273,7 @@ function readSettings() {
     for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
       merged[key] = normalizeOverrides(merged[key], INTERFACE_COLOR_KEYS);
     }
+    merged.themeBase = normalizeThemeBase(merged.themeBase);
     merged.macGlassTint = normalizeLiquidGlassTint(merged.macGlassTint, 'liquid-glass');
     merged.macClearGlassTint = normalizeLiquidGlassTint(merged.macClearGlassTint, 'liquid-glass-clear');
     merged.tokenNumberAnimation = tokenNumberAnimationApi.normalize(merged.tokenNumberAnimation);
@@ -2528,6 +2537,11 @@ const usageTransform = createUsageTransform({
 // in-process collector and `usageTransform` above runs on this thread.
 let latestUsageHost = null;
 function createElectronUsageRuntime(options) {
+  // A whole-device runtime restart comes here after stopping the old host.
+  // Drain its writes before the new collector reads the restart anchor.
+  const startBarrier = options.startBarrier ?? latestUsageHost?.whenIdle().catch((error) => {
+    console.log(`[usage] previous collector cleanup failed: ${error.message}`);
+  });
   // A transformed delivery confirms the worker has taken over projection.
   // The cold anchor's main-thread archive is then redundant. In-process
   // deliveries have no such marker and keep/reload their own archive instead.
@@ -2541,6 +2555,7 @@ function createElectronUsageRuntime(options) {
   };
   latestUsageHost = createUsageHost({
     ...options,
+    ...(startBarrier ? { startBarrier } : {}),
     onUpdate: releaseOnWorkerDelivery(options.onUpdate),
     ...(options.onPreview ? { onPreview: releaseOnWorkerDelivery(options.onPreview) } : {})
   }, {
@@ -2715,6 +2730,7 @@ function nativeMaterialOptions(source = settings, dashboard = false) {
     liquidGlass: isLiquidGlassBackdrop(source.macBackdrop),
     style: liquidGlassStyle(source.macBackdrop),
     tintOpacity: liquidGlassTint(source),
+    tintBackground: palette?.bg || DEFAULT_THEME.bg,
     opaque: dashboard && source.dashboardBackdrop === 'solid',
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
@@ -2889,7 +2905,7 @@ function electronPresentationStats(stats) {
     localDeviceId: settings?.deviceId,
     syncActive: syncProvenanceActive(),
     opencodeLocalLimitsEnabled: settings?.opencodeLocalLimitsEnabled === true,
-    antigravityLocalLimitsEnabled: settings?.antigravityLocalLimitsEnabled !== false
+    antigravityQuotaSource: settings?.antigravityQuotaSource
   };
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
@@ -3433,11 +3449,11 @@ async function requestSyncContent(context, pathname, method, body) {
         ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
       const titleMatch = pathname.match(/^\/api\/sync\/titles\/([^/]+)$/);
       if (titleMatch && method === 'PUT') return { status: 200,
-        body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled) } };
+        body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled, body.owner, body.claim) } };
       return { status: 404, body: null };
     } catch (error) {
-      return { status: error.code === 'stale_write' ? 409 : error.code === 'forbidden' ? 403 : 400,
-        body: error.current || null };
+      if (error.code === 'forbidden' || error.code === 'title_owner_changed') return { status: 403, body: { error: error.code } };
+      return { status: error.code === 'stale_write' ? 409 : 400, body: error.current || null };
     }
   }
   const response = await fetchFromHub(`${context.url.replace(/\/$/, '')}${pathname}`, {
@@ -4861,14 +4877,14 @@ function sendPush(payload, options = {}) {
     payload.data.stats = injectLocalDeviceStatus(payload.data.stats);
     latestStats = payload.data.stats;
     latestStatsSource = { generation: hubModeGeneration, identity: currentHubStatsIdentity() };
-    // Client local batches overlay usage on the cached Hub snapshot; they do
-    // not supersede an in-flight read of fresh remote stats.
-    if (!(settings?.hubMode === 'client' && payload.data.reason === 'local')) {
+    // Reusing a Hub snapshot cannot supersede a pending fresh read.
+    const localOverlay = settings?.hubMode === 'client' && payload.data.reason === 'local';
+    if (!options.cachedHubStats && !localOverlay) {
       statsPushRevision += 1;
       statsPushSource = latestStatsSource;
     }
     edgeDockManualStats = null;
-    getSyncContentRuntime().notifyStats(latestStats);
+    getSyncContentRuntime().notifyStats(latestStats, { cached: options.cachedHubStats, localOverlay });
     getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
@@ -5464,7 +5480,7 @@ function currentWindowToggleShortcutStatus() {
 function preparePluginSkinSettings(patch, current, runtime) {
   if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
   if (!Object.hasOwn(patch, 'pluginSkinRef')) return { patch, authorSkin: normalizePluginAuthorSkin(current.pluginAuthorSkin) };
-  if (patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors'].includes(key))) {
+  if (patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'themeBase', 'macGlassFollowSystem'].includes(key))) {
     const { pluginSkinRef: _reset, ...colors } = patch;
     return { patch: colors, authorSkin: null };
   }
@@ -5479,7 +5495,7 @@ function preparePluginSkinSettings(patch, current, runtime) {
 function assertPluginSkinRequest(event, patch) {
   if (Object.hasOwn(patch, 'pluginAuthorSkin')) throw new Error('author skin snapshots are host-owned');
   if (!Object.hasOwn(patch, 'pluginSkinRef')) return;
-  if (Object.keys(patch).length !== 1 && !(patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors'].includes(key)))) throw new Error('plugin skin selection must be a standalone command');
+  if (Object.keys(patch).length !== 1 && !(patch.pluginSkinRef === null && Object.keys(patch).every(key => ['pluginSkinRef', 'themeColors', 'themeBase', 'macGlassFollowSystem'].includes(key)))) throw new Error('plugin skin selection must be a standalone command');
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('plugin skin selection requires the main window');
 }
@@ -5734,7 +5750,7 @@ function ensureNotchController() {
     liquidGlass: () => {
       const options = nativeMaterialOptions();
       return !options.reducedTransparency && Number.parseInt(os.release(), 10) >= 25
-        ? { dark: options.dark } : null;
+        ? { dark: options.dark, tintBackground: options.tintBackground } : null;
     },
     createGlass: (win) => createMacLiquidGlass(win, { shaped: true }),
     applyShapeMask: (win, commands, width, height, display) => {
@@ -6260,7 +6276,7 @@ function ensureEdgeDockController() {
         && isLiquidGlassBackdrop(edgeDockBackdropMode(source))
         && !options.reducedTransparency && Number.parseInt(os.release(), 10) >= 25;
       const mode = edgeDockBackdropMode(source);
-      return wanted ? { dark: options.dark, style: liquidGlassStyle(mode), tintOpacity: liquidGlassTint(source, mode) } : null;
+      return wanted ? { dark: options.dark, style: liquidGlassStyle(mode), tintOpacity: liquidGlassTint(source, mode), tintBackground: options.tintBackground } : null;
     },
     createGlass: (win) => createMacLiquidGlass(win, { shaped: true }),
     // The renderer reads this preference through a media query, which works on both
@@ -6456,8 +6472,7 @@ async function refreshFromTray() {
     refreshContextMenu: refreshTrayContextMenu,
     action: async () => {
       try {
-        void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
-        const stats = await fetchStats({ force: true, forceUsage: true });
+        const stats = await refreshManualStats();
         // Collector ticks normally publish their own final snapshot. Only bridge the
         // result when fetchStats returned a different object (for example, a remote hub
         // fetch while an external headless agent owns collection).
@@ -7066,6 +7081,31 @@ async function writeExportTo(dir, periods, options = {}) {
 
 let manualStatsRefreshInFlight = null;
 
+let fullUsageScanInFlight = null;
+let fullUsageScanRevision = 0;
+
+function scanFullUsage() {
+  const runtime = deviceRuntimeHandle;
+  if (!ownsUsageRuntime()) return Promise.resolve('unavailable');
+  if (fullUsageScanInFlight?.runtime === runtime) return fullUsageScanInFlight.promise;
+  const reconcileHistory = settings?.historyEnabled !== false;
+  const request = { runtime, promise: null };
+  fullUsageScanRevision += 1;
+  request.promise = runManualDeviceRefresh(runtime, {
+    forceHistory: true,
+    forceSelfSync: true,
+    reportHistoryOutcome: true,
+    onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
+  }).then((outcome) => {
+    if (!outcome?.ok) return 'failed';
+    return reconcileHistory && outcome.historyFailed ? 'historyFailed' : 'done';
+  }).finally(() => {
+    if (fullUsageScanInFlight === request) fullUsageScanInFlight = null;
+  });
+  fullUsageScanInFlight = request;
+  return request.promise;
+}
+
 function refreshManualStats() {
   const runtime = deviceRuntimeHandle;
   const generation = hubModeGeneration;
@@ -7075,8 +7115,8 @@ function refreshManualStats() {
   void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
   const request = { runtime, generation, promise: null };
-  request.promise = fetchStats({ force: true, forceHistory: true, forceSelfSync: true }).then((stats) => {
-    // Both buttons update the dock once. A push received while this read was
+  request.promise = fetchStats({ force: true, todayOnly: true }).then((stats) => {
+    // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
       edgeDockManualStats = { stats, generation, runtime };
@@ -7096,18 +7136,27 @@ async function fetchStats(options = {}) {
   const force = Boolean(options?.force);
   // Generic `{ force: true }` calls from settings and account forms only need
   // fresh limits. A full usage tick reads every tracked source and can take
-  // seconds, so only an explicit usage request may start it. The refresh button
-  // keeps its full usage/History rescan and self-sync so imported or corrected
-  // older usage updates Month/All Time as well as the History graph.
+  // seconds, so only an explicit usage request may start it.
   if (force && ownsUsageRuntime()) {
     const forceHistory = options?.forceHistory === true || options?.forceUsage === true;
     const forceSelfSync = options?.forceSelfSync === true;
-    await runManualDeviceRefresh(deviceRuntimeHandle, {
-      refreshUsage: forceHistory || forceSelfSync,
+    const todayOnly = options?.todayOnly === true;
+    const runtime = deviceRuntimeHandle;
+    const scanRevision = fullUsageScanRevision;
+    const fullScanInProgress = fullUsageScanInFlight?.runtime === runtime;
+    const manualOptions = {
+      refreshUsage: todayOnly || forceHistory || forceSelfSync,
+      todayOnly,
       forceHistory,
       forceSelfSync,
       onLimitsError: (error) => console.log(`[limits-runtime] manual refresh failed: ${error.message}`)
-    });
+    };
+    const collected = await runManualDeviceRefresh(runtime, manualOptions);
+    // The collector may have coalesced this Today refresh with the full scan.
+    if (collected === false && todayOnly && (fullScanInProgress || scanRevision !== fullUsageScanRevision)
+      && runtime === deviceRuntimeHandle && ownsUsageRuntime()) {
+      await runManualDeviceRefresh(runtime, manualOptions);
+    }
   }
   if (mode === 'local') {
     if (localStats) return localStats;
@@ -7132,6 +7181,7 @@ async function fetchStats(options = {}) {
   if (options?.streamCache === true && streamConnected) {
     const cached = currentHubStatsCache();
     if (cached && Date.now() - Date.parse(latestHubStatsReceivedAt) < HUB_STREAM_CACHE_FRESH_MS) {
+      options.onStreamCacheHit?.();
       return injectLocalDeviceStatus(composeLocalSyncSummary(cached, lastCollectedDevice));
     }
   }
@@ -8565,7 +8615,7 @@ app.whenReady().then(() => {
     const previousFloatingBubbleCustomLayout = JSON.stringify(settings.floatingBubbleCustomLayout || {});
     const previousShowTrayProviderBadge = settings.showTrayProviderBadge;
     const previousOpenCodeLocalLimitsEnabled = settings.opencodeLocalLimitsEnabled === true;
-    const previousAntigravityLocalLimitsEnabled = settings.antigravityLocalLimitsEnabled !== false;
+    const previousAntigravityQuotaSource = settings.antigravityQuotaSource;
     const previousCurrency = settings.currency;
     const previousCompactTokenUnits = settings.compactTokenUnits;
     const previousLanguage = settings.language;
@@ -8575,6 +8625,7 @@ app.whenReady().then(() => {
     const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
     const normalizedCurrency = patch.currency !== undefined ? normalizeCurrency(patch.currency, settings.currency) : normalizeCurrency(settings.currency);
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
+    delete normalizedPatch.antigravityLocalLimitsEnabled;
     // Only Cursor's explicit account lifecycle can assign manual ownership.
     delete normalizedPatch.cursorManualAccountIds;
     delete normalizedPatch.windowMaximized;
@@ -8629,6 +8680,7 @@ app.whenReady().then(() => {
       if (bypassError) throw new Error(bypassError);
     }
     if (patch.macGlassFollowSystem !== undefined) normalizedPatch.macGlassFollowSystem = parseBoolean(patch.macGlassFollowSystem, true);
+    if (patch.themeBase !== undefined) normalizedPatch.themeBase = normalizeThemeBase(patch.themeBase);
     for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
       if (patch[key] !== undefined) normalizedPatch[key] = normalizeOverrides(patch[key], INTERFACE_COLOR_KEYS);
     }
@@ -8674,8 +8726,8 @@ app.whenReady().then(() => {
       codexDotsVisible: parseBoolean(patch.codexDotsVisible ?? settings.codexDotsVisible, true),
       customScanPaths: normalizeCustomScanPaths(patch.customScanPaths ?? settings.customScanPaths),
       refreshMs: Math.max(5000, Number(patch.refreshMs ?? settings.refreshMs ?? 15000)),
-      glassOpacity: Math.max(0, Math.min(100, Number(patch.glassOpacity ?? settings.glassOpacity ?? 68))),
-      glassBlur: Math.max(0, Math.min(100, Number(patch.glassBlur ?? settings.glassBlur ?? 32))),
+      glassOpacity: Math.max(0, Math.min(100, Number(patch.glassOpacity ?? settings.glassOpacity ?? 35))),
+      glassBlur: Math.max(0, Math.min(100, Number(patch.glassBlur ?? settings.glassBlur ?? 0))),
       macGlassTint: normalizeLiquidGlassTint(patch.macGlassTint ?? settings.macGlassTint, 'liquid-glass'),
       macClearGlassTint: normalizeLiquidGlassTint(patch.macClearGlassTint ?? settings.macClearGlassTint, 'liquid-glass-clear'),
       backgroundImageOpacity: normalizeBackgroundImageOpacity(patch.backgroundImageOpacity ?? settings.backgroundImageOpacity),
@@ -8818,6 +8870,7 @@ app.whenReady().then(() => {
       claudeCliFallbackEnabled: parseBoolean(patch.claudeCliFallbackEnabled ?? settings.claudeCliFallbackEnabled, true),
       claudeDesktopSplitEnabled: parseBoolean(patch.claudeDesktopSplitEnabled ?? settings.claudeDesktopSplitEnabled, true),
       antigravityLocalLimitsEnabled: parseBoolean(patch.antigravityLocalLimitsEnabled ?? settings.antigravityLocalLimitsEnabled, true),
+      antigravityQuotaSource: normalizeAntigravityQuotaSource(patch.antigravityQuotaSource ?? settings.antigravityQuotaSource),
       codexResetForecastEnabled: parseBoolean(patch.codexResetForecastEnabled ?? settings.codexResetForecastEnabled, false),
       workbuddyQuotaTotalEnabled: parseBoolean(patch.workbuddyQuotaTotalEnabled ?? settings.workbuddyQuotaTotalEnabled, false),
       showCodexAdditionalLimits: parseBoolean(patch.showCodexAdditionalLimits ?? settings.showCodexAdditionalLimits, true),
@@ -8992,7 +9045,7 @@ app.whenReady().then(() => {
       refreshExchangeRates();              // async: fetch if stale, then re-push
     }
     if ((settings.opencodeLocalLimitsEnabled === true) !== previousOpenCodeLocalLimitsEnabled
-      || (settings.antigravityLocalLimitsEnabled !== false) !== previousAntigravityLocalLimitsEnabled) {
+      || settings.antigravityQuotaSource !== previousAntigravityQuotaSource) {
       // Re-project the cached aggregate immediately. The Hub can be offline and
       // therefore may not send another frame after this local-only setting changes.
       refreshLimitStatsPresentation();
@@ -9144,6 +9197,10 @@ app.whenReady().then(() => {
     updateTrayDisplay();
     return true;
   });
+  ipcMain.handle('usage:fullScan', (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return 'unavailable';
+    return scanFullUsage();
+  });
   ipcMain.handle('stats:get', async (event, options) => {
     if (options?.deltaResync === true) {
       if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return null;
@@ -9154,7 +9211,10 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
-    const fetched = await (options?.force === true && options?.feedback === true ? refreshManualStats() : fetchStats(options));
+    let cachedHubStats = false;
+    const fetched = await (options?.force === true && options?.feedback === true && options.forceHistory !== true
+      ? refreshManualStats()
+      : fetchStats({ ...options, onStreamCacheHit: () => { cachedHubStats = true; } }));
     // A push from the same source/generation supersedes its pending read. A
     // retried read after a Hub switch must adopt the new source instead.
     // Compare the source of the revision, not the latest local composition:
@@ -9162,7 +9222,7 @@ app.whenReady().then(() => {
     const sameSource = statsPushSource?.generation === hubModeGeneration
       && statsPushSource.identity === currentHubStatsIdentity();
     const current = sameSource && statsPushRevision !== revision && latestStats ? latestStats : fetched;
-    if (current !== latestStats) sendPush({ event: 'stats', data: { stats: current, reason: 'read' } }, { skipExport: true });
+    if (current !== latestStats) sendPush({ event: 'stats', data: { stats: current, reason: 'read' } }, { skipExport: true, cachedHubStats });
     const stats = latestStats || current;
     // The stream normally carries the stamp, but it is precisely when the stream
     // is down that this read is the only thing still arriving from the hub.
@@ -9240,7 +9300,10 @@ app.whenReady().then(() => {
   ipcMain.handle('session:getDetail', (_event, args) => {
     const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
     if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
-    return readSessionDetailForPlatform({ client, sessionId, period, sessionCost, reasonixSessionRef }, {
+    return readSessionDetailForPlatform({
+      client, sessionId, period, sessionCost, reasonixSessionRef,
+      customScanPaths: client === 'codex' ? { codex: settings?.customScanPaths?.codex } : undefined
+    }, {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
   });
@@ -9611,7 +9674,7 @@ app.whenReady().then(() => {
         },
         persistManagementSettings: (patch) => {
           // Main-owned transaction state only; never exposed as generic renderer settings.
-          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'themeBase', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
           settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });

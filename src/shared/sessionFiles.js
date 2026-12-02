@@ -1,7 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { normalizeCustomScanPaths } = require('./customScanPaths');
 const { claudeSessionRoots } = require('./providers/claude/paths');
 const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
@@ -94,10 +96,25 @@ function findTimestampedSessionFiles(root, sessionIds) {
   return found;
 }
 
-function codexHomeDir(home, options = {}) {
+function codexHomeDir({ homeDir, env, useEnvRoot } = {}) {
+  const configured = useEnvRoot !== false ? String((env || process.env).CODEX_HOME || '').trim() : '';
+  return configured ? path.resolve(configured) : path.join(homeDir || os.homedir(), '.codex');
+}
+
+// Metadata and detail lookups use the same home order. An explicitly scoped
+// lookup (WSL or a remote mirror) never inherits the host's additional homes.
+function codexSessionHomes(options = {}) {
+  const primary = options.codexHome || codexHomeDir(options);
+  if (options.useEnvRoot === false) return [primary];
   const env = options.env || process.env;
-  const configured = options.useEnvRoots !== false ? String(env.CODEX_HOME || '').trim() : '';
-  return configured ? path.resolve(configured) : path.join(home, '.codex');
+  const configured = normalizeCustomScanPaths(options.customScanPaths).codex || [];
+  const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
+    const separator = entry.indexOf(':');
+    return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
+      ? entry.slice(separator + 1).trim() : '';
+  });
+  const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
+  return [...new Set([primary, ...extra])];
 }
 
 function preferredCodexSessionFile(file) {
@@ -148,7 +165,7 @@ function codexSessionFile(home, sessionId, options = {}) {
   if (!isSafeSessionId(sessionId)) return '';
   const match = String(sessionId).match(/^rollout-(\d{4})-(\d{2})-(\d{2})T/);
   if (!match) return '';
-  const codexHome = options.codexHome || codexHomeDir(home, options);
+  const codexHome = options.codexHome || codexHomeDir({ homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots });
   const sessionsRoot = path.join(codexHome, 'sessions');
   const filePath = path.join(sessionsRoot, match[1], match[2], match[3], `${sessionId}.jsonl`);
   if (!isPathInside(sessionsRoot, filePath)) return '';
@@ -199,10 +216,15 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     return '';
   }
   if (client === 'codex') {
-    const codexHome = options.codexHome || codexHomeDir(home, options);
-    const direct = codexSessionFile(home, id, { codexHome });
-    if (direct) return direct;
-    return findCodexSessionFiles(codexHome, [id]).get(id) || '';
+    const homes = codexSessionHomes({
+      homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots,
+      codexHome: options.codexHome, customScanPaths: options.customScanPaths
+    });
+    for (const codexHome of homes) {
+      const file = codexSessionFile(home, id, { codexHome }) || findCodexSessionFiles(codexHome, [id]).get(id);
+      if (file) return file;
+    }
+    return '';
   }
   if (client === 'pi') {
     const sessionsDir = resolvePiSessionsDir({ homeDir: home });
@@ -228,4 +250,4 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
   return '';
 }
 
-module.exports = { findSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, resolveSessionFile, isSafeSessionId };
+module.exports = { findSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, codexHomeDir, codexSessionHomes, resolveSessionFile, isSafeSessionId };

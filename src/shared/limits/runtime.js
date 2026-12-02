@@ -2,6 +2,7 @@
 
 const { orderAccountRows, defaultIdentityKey, configuredMultiAccountProviders, normalizeAccountSlots, accountSlotKey, defaultAccountValues, accountValuesFingerprint } = require('./accountSlots');
 const { alibabaVariantIdentityPart, alibabaRetiredVariantScopes } = require('../providers/alibaba/runtimeIdentity');
+const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../providers/antigravity/quotaSource');
 const { LIMIT_PROVIDER_REGISTRY, limitProviderEntry } = require('./registry');
 
 const crypto = require('node:crypto');
@@ -411,7 +412,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
   function rebuildSnapshot() {
     const providers = [];
     if (enabled && !stopped) {
-      for (const provider of configuredProviders) providers.push(...providerRows(provider));
+      for (const provider of configuredProviders) {
+        const rows = providerRows(provider);
+        const hasCliQuota = provider === 'antigravity' && rows.some(row => row.source === 'cli' && row.status === 'ok');
+        providers.push(...(hasCliQuota ? rows.filter(row => row.source !== 'rpc') : rows));
+      }
     }
     snapshot = normalizeLimitsSummary({
       updatedAt: new Date(now()).toISOString(),
@@ -436,6 +441,18 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return published;
   }
 
+  function canRefreshScheduledScope(scope) {
+    const provider = scope.provider;
+    if (!configuredProviders.has(provider)) return false;
+    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return true;
+    const rows = snapshot.providers.filter(row => row.provider === provider);
+    // A cached CLI report can share the snapshot with cached RPC readings
+    // during an outage. One provider-wide probe owns both local readers.
+    return rows.length <= 1 || (provider === 'antigravity'
+      && rows.some(row => row.source === 'cli')
+      && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
+  }
+
   function scheduleResetTimer() {
     if (resetTimer !== null) {
       clearTimer(resetTimer);
@@ -452,10 +469,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         return [JSON.stringify(normalized), normalized];
       }));
       for (const scope of scopes.values()) {
-        const provider = providerId(scope.provider);
-        const rows = snapshot.providers.filter((row) => row.provider === provider);
-        const strongIdentity = clean(scope.accountKey || scope.accountEmail || scope.accountName);
-        if (!configuredProviders.has(provider) || (provider !== 'muse' && rows.length > 1 && !strongIdentity)) continue;
+        if (!canRefreshScheduledScope(scope)) continue;
         void refresh(scope, 'reset-boundary');
       }
       scheduleResetTimer();
@@ -513,10 +527,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       recordLimitsUrgencyAttempt(burnState, due.keys, now());
       for (const [index, inputScope] of (due.scopes || []).entries()) {
         const scope = normalizedScope(inputScope);
-        const provider = providerId(scope.provider);
-        const rows = snapshot.providers.filter((row) => row.provider === provider);
-        const strongIdentity = clean(scope.accountKey || scope.accountEmail || scope.accountName);
-        if (!configuredProviders.has(provider) || (provider !== 'muse' && rows.length > 1 && !strongIdentity)) continue;
+        if (!canRefreshScheduledScope(scope)) continue;
         // A lane already running a probe is skipped whatever queued it: an
         // intent superseded by another refresh resolves its promise at once
         // while the physical probe keeps running, so inFlight alone would let an
@@ -529,7 +540,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         // callers enqueue whichever one they hold: a row carrying both
         // accountKey and accountName yields the accountKey form here, while a
         // profile refresh enqueues the name form.
-        if (urgencyScopeCovered(lanes.get(provider), scope)) continue;
+        if (urgencyScopeCovered(lanes.get(scope.provider), scope)) continue;
         // Held until the probe settles, not merely until it is dispatched. The
         // lane is latest-wins, so re-scheduling a scope whose probe is still
         // running aborts that probe: a provider slower than the floor would
@@ -774,7 +785,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     for (const removal of removals) {
       let identityKey = rowIdentityKey({ ...removal, provider: lane.provider });
       if (removal.replacementAccount) { replacementRemovals.push(removal); continue; }
-      if (identityKey === `${lane.provider}:*`) { removeAnonymous = true; continue; }
+      if (identityKey === `${lane.provider}:*`) {
+        if (!removal.source) { removeAnonymous = true; continue; }
+        // A source-specific removal can retire its unaddressed status even
+        // when the configured replacement has yet to return usable quota.
+        const previous = lane.identities.get(identityKey);
+        if (dispatch.accountScoped || (previous?.lastGood || previous?.lastAttempt?.row)?.source !== removal.source) continue;
+      }
       if (dispatch.accountScoped && identityKey !== dispatch.identityKey
         && !rowMatchesScope({ ...removal, provider: lane.provider }, dispatch.scope)) continue;
       if (apiOnly && !belongsToApi(identityKey)) continue;
@@ -832,12 +849,20 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       }
     }
 
+    const anonymousKey = `${lane.provider}:*`;
+    // A failed discovery placeholder has no account or quota to retain once
+    // Antigravity commits an addressed local reading.
+    if (lane.provider === 'antigravity' && expected.has(anonymousKey)
+      && !lane.identities.get(anonymousKey)?.lastGood
+      && committedRows.some(row => row.status === 'ok' && row.accountKey && ['cli', 'rpc'].includes(row.source))) {
+      removeAnonymous = true;
+    }
     // Retire anonymous state only after its healthy replacement actually commits;
     // a result invalidated by a concurrent account clear cannot replace it.
     if (removeAnonymous && !dispatch.accountScoped && committedRows.some(row => row.status === 'ok')
-      && accountRevisionStillCurrent(lane, `${lane.provider}:*`, dispatch)) {
-      represented.add(`${lane.provider}:*`);
-      lane.identities.delete(`${lane.provider}:*`);
+      && accountRevisionStillCurrent(lane, anonymousKey, dispatch)) {
+      represented.add(anonymousKey);
+      lane.identities.delete(anonymousKey);
     }
 
     // Source replacement differs from confirmed account disappearance: retire
@@ -854,8 +879,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     }
 
     if (!dispatch.accountScoped && !genericTerminal) {
+      const usedAntigravityCli = lane.provider === 'antigravity'
+        && committedRows.some(row => row.source === 'cli' && row.status === 'ok');
       for (const identityKey of expected) {
         if (represented.has(identityKey) || !accountRevisionStillCurrent(lane, identityKey, dispatch)) continue;
+        const state = lane.identities.get(identityKey);
+        if (usedAntigravityCli && (state?.lastGood || state?.lastAttempt?.row)?.source === 'rpc') continue;
         applyAttempt(lane, identityKey, { provider: lane.provider }, 'unavailable', attemptAt);
         addFailureDetail(dispatch, { kind: 'not-returned' });
       }
@@ -888,10 +917,14 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     emitEvent('probe-start', lane.provider, { reason: intent.reason, probes: activeProbes() });
     let reportedRetryAfterMs = null;
     try {
+      const { deviceId } = config;
       const resolved = deps.resolveConfigSnapshot
         ? await deps.resolveConfigSnapshot(cloneValue(intent.scope), cloneValue(config))
         : config;
       const configSnapshot = cloneValue(resolved || config);
+      // The registered device belongs to the runtime's envelope. A fresh
+      // credential/settings snapshot may not carry that identity.
+      if (deviceId !== undefined) configSnapshot.deviceId = deviceId;
       configSnapshot.limitProviders = [lane.provider];
       if (intent.accountScoped || (lane.provider === 'minimax' && intent.scope.source === 'api')) {
         configSnapshot.limitRefreshScope = cloneValue(intent.scope);
@@ -1091,13 +1124,14 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     const previousConfig = config;
     config = { ...config, ...cloneValue(nextOptions) };
     const antigravity = lanes.get('antigravity');
-    if (antigravity && previousConfig.antigravityLocalLimitsEnabled !== false && config.antigravityLocalLimitsEnabled === false) {
-      // Fence probes started with RPC enabled before publishing the OAuth-only snapshot.
+    const antigravityMode = normalizeAntigravityQuotaSource(config.antigravityQuotaSource);
+    if (antigravity && normalizeAntigravityQuotaSource(previousConfig.antigravityQuotaSource) !== antigravityMode) {
+      // Fence probes started under the previous source policy.
       cancelLane(antigravity, 'settings-change');
       resetRetryPolicy(antigravity);
       for (const [key, state] of antigravity.identities) {
-        if ((state.lastGood || state.lastAttempt?.row)?.source !== 'rpc') continue;
-        const oauth = state.antigravityOAuthLastGood;
+        if (antigravityQuotaSourceAllows(antigravityMode, (state.lastGood || state.lastAttempt?.row)?.source)) continue;
+        const oauth = antigravityMode === 'oauth' && state.antigravityOAuthLastGood;
         if (oauth) {
           state.lastGood = oauth;
           // Preserve the cached timestamp and freshness until OAuth answers again.
@@ -1174,7 +1208,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     const providers = [...configuredProviders].map((provider) => {
       const lane = lanes.get(provider);
       const identities = lane ? [...lane.identities.values()] : [];
+      const hasCliQuota = provider === 'antigravity'
+        && identities.some(({ lastGood, lastAttempt }) => lastGood?.source === 'cli' && lastAttempt?.status === 'ok');
       const attempts = identities
+        .filter(({ lastGood, lastAttempt }) => !hasCliQuota || (lastGood || lastAttempt?.row)?.source !== 'rpc')
         .map((identity) => identity.lastAttempt)
         .filter(Boolean);
       const successful = identities
@@ -1260,7 +1297,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
 
   for (const row of normalizeLimitsSummary(config.previousLimits || {}).providers) {
     if (!configuredProviders.has(row.provider)) continue;
-    if (config.antigravityLocalLimitsEnabled === false && row.provider === 'antigravity' && row.source === 'rpc') continue;
+    if (row.provider === 'antigravity' && !antigravityQuotaSourceAllows(normalizeAntigravityQuotaSource(config.antigravityQuotaSource), row.source)) continue;
     const lane = laneFor(row.provider);
     const identityKey = rowIdentityKey(row);
     const at = row.updatedAt || new Date(now()).toISOString();

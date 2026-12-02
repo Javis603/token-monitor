@@ -1428,6 +1428,8 @@ test('Home renders lifetime-only activity and never labels the preview as a full
   const context = {
     window: { TokenMonitorUsageCharts: charts }, homeOverviewApi: overview,
     dailyWithHeatIntensity: rows => rows,
+    currentLocale: () => 'en',
+    compactMonthLabel: label => label,
     document: { createElement: () => ({ append() {} }) },
     t: (key, vars) => vars ? `${key}:${vars.count}` : key,
     homeModuleShell: (_id, _title, _settings, label = '') => ({ module: { label }, body: { append() {} } })

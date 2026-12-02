@@ -95,7 +95,11 @@ function loadApi() {
     put: (target, name, value) => put(target, sel(name), value),
     number: (target, name, value) => number(target, sel(name), value),
     setFrame: (target, value) => setRect(target, sel('setFrame:'), value),
-    tintColor: (opacity) => color(cls('NSColor'), sel('colorWithSRGBRed:green:blue:alpha:'), 0, 0, 0, opacity),
+    tintColor: (opacity, background = '#000000') => {
+      const rgb = Number.parseInt(background.slice(1), 16);
+      return color(cls('NSColor'), sel('colorWithSRGBRed:green:blue:alpha:'),
+        (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, opacity);
+    },
     layer: (name) => get(cls(name), sel('layer')),
     setPoint: (target, name, value) => setPoint(target, sel(name), value),
     array(values) {
@@ -178,13 +182,14 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
     api.addBelow(original, glass);
     let lastStyle = 'regular';
     let lastTint = 0;
+    let lastTintBackground = '#000000';
     let lastDark;
     let lastRadius;
     let lastShape;
     let lastVisible;
     return {
       hardwareShade: shaped,
-      update({ dark, radius, shape, hardwareShade, visible = true, style = 'regular', tintOpacity }) {
+      update({ dark, radius, shape, hardwareShade, visible = true, style = 'regular', tintOpacity, tintBackground }) {
         if (disposed) return;
         const nextStyle = style === 'clear' ? 'clear' : 'regular';
         if (nextStyle !== lastStyle) {
@@ -201,13 +206,16 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
         const tint = Number.isFinite(parsedTint) ? Math.max(0, Math.min(1, parsedTint)) : nextStyle === 'clear' ? 0.35 : 0;
         // Inactive Regular glass fades even an opaque tint, so the same value
         // looks pale on the Dock and dark on a focused main window. Keep tinted
-        // Regular on the same appearance policy as Clear, preserving Regular's
-        // untinted default. This changes appearance, never actual input focus.
+        // Regular on the same appearance policy as Clear. A tint of zero leaves
+        // Regular on the system appearance policy. Input focus is unaffected.
         // The private override is probed and restored when no longer needed.
         syncGlassAppearance(nextStyle === 'clear' || tint > 0);
-        if (tint !== lastTint) {
-          api.put(glass, 'setTintColor:', tint > 0 ? api.tintColor(tint) : 0);
+        const background = tint > 0 && nextStyle === 'regular' && /^#[0-9a-f]{6}$/i.test(tintBackground)
+          ? tintBackground : '#000000';
+        if (tint !== lastTint || background !== lastTintBackground) {
+          api.put(glass, 'setTintColor:', tint > 0 ? api.tintColor(tint, background) : 0);
           lastTint = tint;
+          lastTintBackground = background;
         }
         if (visible !== lastVisible) {
           api.put(glass, 'setHidden:', visible ? 0 : 1);

@@ -1876,7 +1876,7 @@ test('Liquid Glass follows both theme directions without recreating windows', (t
     dark = next;
     f.controller.sync();
     assert.equal(updates.at(-1), next);
-    const preset = THEME_PRESETS.find(p => p.id === (dark ? 'obsidian' : 'porcelain'));
+    const preset = THEME_PRESETS.find(p => p.id === (dark ? 'dark' : 'light'));
     assert.deepEqual(last(f.windows[0]).appearance.themeColors, preset.colors);
     assert.equal(f.windows.length, 1);
   }
@@ -1915,7 +1915,7 @@ test('Notch glass previews preserve currency and subscriptions across hidden rev
     f.controller.setAppearance({ glassOpacity, glassBlur: 75, currency: 'USD', subscriptions: [],
       themeColors: {}, notchStyle: 'liquid-glass' }, { preview: true });
     const appearance = last(f.windows[0]).appearance;
-    const expected = { ...original, themeColors: THEME_PRESETS.find(p => p.id === 'obsidian').colors, glassOpacity, glassBlur: 75 };
+    const expected = { ...original, themeColors: THEME_PRESETS.find(p => p.id === 'dark').colors, glassOpacity, glassBlur: 75 };
     for (const [key, value] of Object.entries(expected)) assert.deepEqual(appearance[key], value);
     assert.equal(updates.at(-1).style, 'clear');
     assert.equal(updates.at(-1).tintOpacity, 0, 'attached glass uses only its camera scrim tint');
@@ -1983,13 +1983,13 @@ test('a detached notch keeps the system palette after native glass fails', (t) =
   const themeColors = { bg: '#123456' };
   f.controller.setAppearance({ themeColors });
   assert.equal(last(win).liquidGlass, true);
-  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'porcelain').colors);
+  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'light').colors);
 
   failUpdate = true;
   f.controller.sync();
   assert.equal(last(win).liquidGlass, false);
   assert.equal(last(win).glass, false);
-  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'porcelain').colors);
+  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'light').colors);
 });
 
 test('a mid-animation material failure restores fallback state on the failing frame', (t) => {

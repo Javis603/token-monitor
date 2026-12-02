@@ -120,6 +120,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
   }
   const limitsOptions = {
     ...(options.limitsOptions || {}),
+    deviceId: options.envelope?.deviceId,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       && !Object.prototype.hasOwnProperty.call(options.limitsOptions || {}, 'previousLimits')
       ? { previousLimits: options.initialLimits }

@@ -897,6 +897,14 @@ function verifyGooseScannerContract(binPath) {
   };
   const counters = (parsed) => Object.fromEntries(parsed.entries.map((row) => [row.sessionId,
     [row.input, row.output, row.reasoning]]));
+  const historyAt = (todayKey) => {
+    const graphResult = spawnSync(binPath, ['graph', '--client', 'goose', '--no-spinner'], {
+      encoding: 'utf8', timeout: 15_000, env
+    });
+    assert.equal(graphResult.status, 0, graphResult.stderr);
+    const { parseGraphResult, normalizeHistory } = require('../src/shared/history');
+    return normalizeHistory(parseGraphResult(JSON.parse(graphResult.stdout)), { todayKey });
+  };
   const xdg = path.join(home, '.local', 'share', 'goose', 'sessions', 'sessions.db');
   let writer;
   try {
@@ -914,12 +922,7 @@ function verifyGooseScannerContract(binPath) {
     const usage = extractUsageFromTokscale(parsed);
     assert.equal(usage.totalTokens, 1730);
     assert.equal(usage.clientOutputs.goose, 390);
-    const graphResult = spawnSync(binPath, ['graph', '--client', 'goose', '--no-spinner'], {
-      encoding: 'utf8', timeout: 15_000, env
-    });
-    assert.equal(graphResult.status, 0, graphResult.stderr);
-    const { parseGraphResult, normalizeHistory } = require('../src/shared/history');
-    const history = normalizeHistory(parseGraphResult(JSON.parse(graphResult.stdout)), { todayKey: '2026-08-21' });
+    const history = historyAt('2026-08-21');
     assert.equal(history.summary.totalTokens, 1730);
     assert.equal(history.daily.length, 1);
     assert.equal(history.daily[0].date, '2026-08-20');
@@ -975,8 +978,29 @@ function verifyGooseScannerContract(binPath) {
     assert.equal(extractUsageFromTokscale(run()).totalTokens, 1540);
     insertGooseRow(writer, { id: 'wal-next', accumulatedInput: 200, accumulatedOutput: 50, accumulatedTotal: 250 });
     assert.equal(extractUsageFromTokscale(run()).totalTokens, 1790);
-    // Even a later WAL write remains on created_at, not the update/read date.
+    // Without a ledger, even a later WAL write stays on the creation date.
     assert.equal(run({}, ['--since', '2026-08-21']).entries.length, 0);
+
+    // Goose dual-writes call usage and the cumulative counters.
+    writer.exec(`
+      CREATE TABLE usage_ledger (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, created_timestamp INTEGER NOT NULL,
+        model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, cost_source TEXT
+      );
+      INSERT INTO usage_ledger VALUES
+        (1, 'goose-contract', unixepoch('2026-09-01T12:00:00Z'), NULL, 1200, 340, 1600, 'carried_forward'),
+        (2, 'goose-contract', unixepoch('2026-09-01T12:00:01Z'), NULL, 800, 200, 1000, NULL);
+      UPDATE sessions SET accumulated_input_tokens = 2000, accumulated_output_tokens = 540,
+        accumulated_total_tokens = 2600 WHERE id = 'goose-contract';
+    `);
+    assert.equal(extractUsageFromTokscale(run()).totalTokens, 2790);
+    assert.equal(extractUsageFromTokscale(run({}, ['--since', '2026-09-01', '--until', '2026-09-01'])).totalTokens,
+      1000, 'a resumed Goose session must count its new call on the call date');
+    assert.equal(extractUsageFromTokscale(run({}, ['--since', '2026-08-01', '--until', '2026-08-31'])).totalTokens,
+      1790, 'Goose must count carried-forward usage once on the creation date');
+    const ledgerHistory = historyAt('2026-09-01');
+    assert.deepEqual(ledgerHistory.daily.map(row => [row.date, row.perClient.goose.tokens]),
+      [['2026-08-20', 1790], ['2026-09-01', 1000]]);
   } finally {
     writer?.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -1159,7 +1183,7 @@ function main() {
   }
 
   console.log(
-    `Verified ${isUpstream ? 'npm-installed' : 'vendored'} tokscale (${key}): Goose cumulative/date/path/WAL contracts, DSH and ${applicableTokenContracts().length} tracked-client token contract fixture(s) applicable to ${process.platform} parse correctly, and ${isUpstream ? `'${SESSION_GROUP_BY}' is rejected as the collector's fallback expects` : 'the joined grouping reports session and workspace metadata'}.`
+    `Verified ${isUpstream ? 'npm-installed' : 'vendored'} tokscale (${key}): Goose ledger/legacy/path/WAL contracts, DSH and ${applicableTokenContracts().length} tracked-client token contract fixture(s) applicable to ${process.platform} parse correctly, and ${isUpstream ? `'${SESSION_GROUP_BY}' is rejected as the collector's fallback expects` : 'the joined grouping reports session and workspace metadata'}.`
   );
 }
 

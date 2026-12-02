@@ -10,6 +10,7 @@ const claude = require('../../src/shared/providers/claude/sessionMetadata');
 const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
 const { sessionActivityState } = require('../../src/shared/sessionLive');
 const { collectUsageOnce, localTodayKey, startCollector } = require('../../src/shared/collector');
+const { withTransaction } = require('../helpers/sqliteFixture');
 let sqlite;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 const maybe = sqlite ? test : test.skip;
@@ -27,24 +28,24 @@ function store(t) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'statev2.sqlite');
   db = new sqlite.DatabaseSync(file);
-  db.exec(`
+  withTransaction(db, () => db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, updated_at TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, provider TEXT, provider_session_id TEXT, payload_json TEXT);
     CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT);
     CREATE TABLE provider_session_runtime (thread_id TEXT PRIMARY KEY, provider_name TEXT, resume_cursor_json TEXT);
-  `);
-  const v2 = (appId, nativeId, title, driver = 'claudeAgent', deleted = null) => {
+  `));
+  const v2 = (appId, nativeId, title, driver = 'claudeAgent', deleted = null) => withTransaction(db, () => {
     db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)').run(appId, title, deleted, '2026-10-04T00:00:00Z');
     db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?)').run(
       appId, driver, `custom-${driver}`, 'shared-provider-session', JSON.stringify({ nativeThreadRef: { driver, nativeId } })
     );
-  };
-  const legacy = (appId, nativeId, title, driver = 'claudeAgent') => {
+  });
+  const legacy = (appId, nativeId, title, driver = 'claudeAgent') => withTransaction(db, () => {
     db.prepare('INSERT INTO projection_threads VALUES (?, ?, NULL)').run(appId, title);
     db.prepare('INSERT INTO provider_session_runtime VALUES (?, ?, ?)').run(
       appId, driver, JSON.stringify({ threadId: appId, resume: nativeId })
     );
-  };
+  });
   const read = (ids) => readT3SessionMeta(ids, { driver: 'claudeAgent', homeDir: home, env: {}, sqlite });
   return { home, db, file, v2, legacy, read };
 }
@@ -490,6 +491,7 @@ for (const removal of ['tombstone', 'placeholder']) {
           assert.equal(current.totalTokens, initial[period].totalTokens);
           assert.equal(current.costUsd, initial[period].costUsd);
         }
+        await handle.whenIdle();
         const saved = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
         for (const id of ids) assert.equal(saved.t3Titles[`claude:${id}`], null);
       }

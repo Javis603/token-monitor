@@ -346,7 +346,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -411,7 +411,8 @@ state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
-const defaultAppearance = { glassOpacity: 68, glassBlur: 32, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
+// Mirrors defaultSettings(): Linux keeps denser glass because it has no system blur.
+const defaultAppearance = { glassOpacity: /\bLinux\b/.test(navigator.userAgent) ? 68 : 35, glassBlur: 0, backgroundImageOpacity: 28, zoomFactor: 1, systemGlass: true, windowsBackdrop: 'acrylic', macBackdrop: 'vibrancy', reduceMotion: 'system', tokenNumberAnimation: 'roll', showLiveDot: true, showToolIcons: true, titleIconOnly: true, showCompactTotalTokens: false, detailTokensUseCompactUnits: false, showLiveTokenRate: false, liveTokenRateScope: 'all', compactTokenUnits: 'western', settingsInTitlebar: false };
 const nativeGlassTintSettings = [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']];
 let nativeMaterialState = glassRenderingApi.normalizeNativeMaterialState();
 let nativeMaterialRevision = 0;
@@ -559,6 +560,9 @@ Object.assign(els, {
   hubAddressList: document.getElementById('hubAddressList'),
   syncUploadIntervalInput: document.getElementById('syncUploadIntervalInput'),
   collectionCadenceInput: document.getElementById('collectionCadenceInput'),
+  trendCollectionInput: document.getElementById('trendCollectionInput'),
+  trendIntervalRow: document.getElementById('trendIntervalRow'),
+  trendIntervalSelect: document.getElementById('trendIntervalSelect'),
   sessionUsageArchiveInput: document.getElementById('sessionUsageArchiveInput'),
   sessionUsageArchiveStatus: document.getElementById('sessionUsageArchiveStatus'),
   reduceMotionInputs: Array.from(document.querySelectorAll('input[name="reduceMotionOption"]')),
@@ -648,8 +652,6 @@ Object.assign(els, {
   chooseBackgroundImageButton: document.getElementById('chooseBackgroundImageButton'),
   clearBackgroundImageButton: document.getElementById('clearBackgroundImageButton'),
   subscriptionsSettingsSummary: document.getElementById('subscriptionsSettingsSummary'),
-  followSystemAppearanceInput: document.getElementById('followSystemAppearanceInput'),
-  themeEditingNote: document.getElementById('themeEditingNote'),
   themePresetChips: document.getElementById('themePresetChips'),
   themeColorGrid: document.getElementById('themeColorGrid'),
   themeCodeInput: document.getElementById('themeCodeInput'),
@@ -6892,20 +6894,11 @@ function openHomeSettings() {
   });
 }
 
-function openTrendSettings() {
+function openTrendCollectionSettings() {
   if (!els.settingsPanel) return;
-  hideHomeTrendTooltip();
-  els.settingsPanel.classList.remove('hidden');
-  els.shell.classList.add('settings-open');
-  els.shell.style.transform = 'translateZ(0)';
-  setSettingsSectionExpanded('main', true);
-  state.mainSettingsView = 'trends';
-  state.homeLimitProvidersOpen = false;
-  syncSettingsForm();
-  ensureServiceStatusTicker();
-  requestAnimationFrame(() => {
-    els.mainViewInspector?.scrollIntoView({ block: 'nearest' });
-  });
+  if (!isSettingsPanelOpen()) openSettingsPanel();
+  anchorSettingsScroll(els.trendCollectionInput, () => setSettingsSectionExpanded('tools', true), 14);
+  els.trendCollectionInput?.focus({ preventScroll: true });
 }
 
 // Cleared when the panel closes, not when it opens: `syncSettingsForm()` runs on
@@ -7405,15 +7398,13 @@ function resetFixedPeriodHistoryRetryBudget() {
   state.fixedPeriodHistoryRetries = 0;
 }
 
-function fixedPeriodHistoryNeedsWarmup(options = {}) {
+function fixedPeriodHistoryNeedsWarmup({ force = false } = {}) {
   return fixedPeriodRangesApi.shouldWarmFixedPeriodHistory({
     hasStats: Boolean(state.stats),
     historyEnabled: state.settings?.historyEnabled !== false,
     apiAvailable: Boolean(window.tokenMonitor.getDashboardHistory),
     active: fixedPeriodHistoryCoordinator().active(),
-    force: options.force === true,
-    retryFailed: options.retryFailed === true,
-    failed: state.fixedPeriodHistoryFailed,
+    force,
     requested: state.fixedPeriodHistoryRequested,
     loadedSignature: state.fixedPeriodHistorySignature,
     currentSignature: fixedPeriodHistorySignature()
@@ -7421,9 +7412,10 @@ function fixedPeriodHistoryNeedsWarmup(options = {}) {
 }
 
 async function warmFixedPeriodHistory(options = {}) {
-  if (!fixedPeriodHistoryNeedsWarmup(options)) return false;
   const explicitRecovery = options.force === true
-    || (options.retryFailed === true && state.fixedPeriodHistoryFailed);
+    || (options.retryFailed === true && state.fixedPeriodHistoryRequested && !state.fixedPeriodHistoryBusy
+      && (state.fixedPeriodHistoryFailed || !fixedPeriodHistoryInventoriesMatch(state.fixedPeriodHistory)));
+  if (!fixedPeriodHistoryNeedsWarmup({ force: explicitRecovery })) return false;
   if (explicitRecovery) resetFixedPeriodHistoryRetryBudget();
   await loadFixedPeriodHistory({
     force: explicitRecovery,
@@ -8317,16 +8309,22 @@ function homeGhostRow(kind) {
 // an empty trend plot, so the card is already its populated height.
 function homeTrendGhostParts() {
   const charts = window.TokenMonitorUsageCharts;
-  const layout = homeOverviewApi.homeActivityHeatmapLayout();
+  const today = charts.localDayKey();
+  const signature = JSON.stringify([today, currentLocale()]);
+  let heatmap = state.homeActivityGhostHeatmap;
+  if (heatmap?.signature !== signature) {
+    const { cell, gap, radius } = homeOverviewApi.homeActivityHeatmapLayout();
+    heatmap = state.homeActivityGhostHeatmap = {
+      signature,
+      markup: charts.heatmapSvg(
+        charts.rollingYearHeatmap([], { endDate: today, cell, gap }),
+        { monthLabel: (month) => compactMonthLabel(month.label), radius }
+      )
+    };
+  }
   const activity = document.createElement('div');
   activity.className = 'home-ghost-activity';
-  const canvas = document.createElement('div');
-  canvas.className = 'home-activity-canvas';
-  activity.append(canvas);
-  canvas.innerHTML = charts.heatmapSvg(
-    charts.rollingYearHeatmap([], { endDate: charts.localDayKey(), cell: layout.cell, gap: layout.gap }),
-    { monthLabel: (month) => compactMonthLabel(month.label), radius: layout.radius }
-  );
+  activity.append(homeHeatmapCanvas(heatmap));
   const head = document.createElement('div');
   head.className = 'home-trend-head';
   head.textContent = t('home.trend');
@@ -9047,8 +9045,28 @@ function hideHomeTrendTooltip() {
 
 const rendererDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
 let homeActivityScroller = null;
+function homeHeatmapCanvas(heatmap) {
+  const canvas = document.createElement('div');
+  canvas.className = 'home-activity-canvas';
+  // The mounted canvas updates its SVG only when its drawing inputs change.
+  canvas.dataset.domIsland = 'home-activity';
+  window.TokenMonitorDomReconcile.data(canvas, heatmap);
+  return canvas;
+}
+
 function updateHomeActivity() {
   const scroller = els.homePanel.querySelector('.home-activity-scroll');
+  const canvas = els.homePanel.querySelector('.home-module-trends .home-activity-canvas');
+  if (canvas) {
+    const dom = window.TokenMonitorDomReconcile;
+    const heatmap = dom.data(canvas);
+    if (dom.data(canvas.firstElementChild) !== heatmap) {
+      const next = document.createElement('template');
+      next.innerHTML = heatmap.markup;
+      dom.data(next.content.firstElementChild, heatmap);
+      rendererDom.reconcileChildren(canvas, [...next.content.children]);
+    }
+  }
   const reveal = () => animateHomeHistoryVisuals(scroller,
     scroller.querySelector('.home-activity-canvas'), scroller.closest('.home-module').querySelector('.home-area-chart'));
   if (scroller !== homeActivityScroller) {
@@ -9092,7 +9110,7 @@ function renderHomeTrendsModule() {
       action.textContent = t('home.enableHistory');
       action.addEventListener('click', (event) => {
         event.stopPropagation();
-        openTrendSettings();
+        openTrendCollectionSettings();
       });
       module.querySelector('.home-module-meta').after(action);
     }
@@ -9113,20 +9131,39 @@ function renderHomeTrendsModule() {
   );
   const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
   const heatMetric = state.settings?.heatmapMetric || 'cost';
-  const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
-  const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
-    ...p,
-    intensity: Number(p[intensityField] ?? p.intensity ?? 0)
-  }));
-  const activity = charts.rollingYearHeatmap(intensityPoints, {
-    endDate: today,
-    cell: activityLayout.cell,
-    gap: activityLayout.gap
-  });
+  // Stats pushes can carry fresh copies of the same history. Key the heatmap
+  // by what it draws so unrelated changes skip both SVG creation and DOM diffing.
+  const signature = JSON.stringify([
+    today, heatMetric, currentLocale(), points.map(row => [row?.date, row?.tokens, row?.cost])
+  ]);
+  let heatmap = state.homeActivityHeatmap;
+  if (heatmap?.signature !== signature) {
+    const intensityField = heatMetric === 'cost' ? 'costIntensity' : 'tokenIntensity';
+    const intensityPoints = dailyWithHeatIntensity(points).map((p) => ({
+      ...p,
+      intensity: Number(p[intensityField] ?? p.intensity ?? 0)
+    }));
+    const activity = charts.rollingYearHeatmap(intensityPoints, {
+      endDate: today,
+      cell: activityLayout.cell,
+      gap: activityLayout.gap
+    });
+    heatmap = state.homeActivityHeatmap = {
+      signature,
+      cells: activity.cells,
+      markup: charts.heatmapSvg(activity, {
+        monthLabel: (month) => compactMonthLabel(month.label),
+        radius: activityLayout.radius,
+        glowFilterId: 'homeActivityHeatGlow',
+        spotlightId: 'homeActivitySpotlight',
+        spotlightRadius: 82
+      })
+    };
+  }
   const activeDaysPresentation = homeOverviewApi.homeActiveDaysPresentation({
     requestedWindow: state.settings?.homeActiveDaysWindow || 'all',
     summary,
-    cells: activity.cells,
+    cells: heatmap.cells,
     rollingComplete: state.homeHistory != null
       && state.homeHistoryLoadedSignature === homeOverviewApi.homeHistorySignature(state.stats)
   });
@@ -9141,16 +9178,7 @@ function renderHomeTrendsModule() {
   activityScroll.tabIndex = 0;
   activityScroll.setAttribute('role', 'region');
   activityScroll.setAttribute('aria-label', t('home.activityScroll'));
-  const activityCanvas = document.createElement('div');
-  activityCanvas.className = 'home-activity-canvas';
-  activityCanvas.innerHTML = charts.heatmapSvg(activity, {
-    monthLabel: (month) => compactMonthLabel(month.label),
-    radius: activityLayout.radius,
-    glowFilterId: 'homeActivityHeatGlow',
-    spotlightId: 'homeActivitySpotlight',
-    spotlightRadius: 82
-  });
-  activityScroll.append(activityCanvas);
+  activityScroll.append(homeHeatmapCanvas(heatmap));
   const linePoints = charts.clampDaily(points, 45);
   const trendSummary = homeOverviewApi.homeTrendSummary(linePoints);
   const longRangePeak = homeOverviewApi.longRangePeakDayTokens({
@@ -9781,37 +9809,33 @@ async function refreshStats(options = {}) {
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(nextStats));
     observeDisplayLiveTokenRates(nextStats);
     if (typeof signalHibernateRevealIfReady === 'function') signalHibernateRevealIfReady();
-    if (options.forceHistory === true) {
-      // A manual history rescan is an explicit retry boundary. Let Home request the
-      // corresponding full payload even when its revision is unchanged, and restore
-      // a retry budget that an earlier outage may have exhausted.
+    const forceFixedPeriodHistory = options.forceHistory === true;
+    const retryHomeHistory = feedback && state.homeHistoryRequested && !state.homeHistoryBusy
+      && state.homeHistoryLoadedSignature !== state.homeHistorySignature;
+    if (forceFixedPeriodHistory || retryHomeHistory) {
+      // A manual refresh may recover a failed read even if its revision is unchanged.
       clearTimeout(state.homeHistoryRetryTimer);
       state.homeHistoryRetryTimer = null;
-      state.homeHistoryLoadedSignature = '';
+      if (forceFixedPeriodHistory) state.homeHistoryLoadedSignature = '';
       state.homeHistoryRetrySignature = '';
       state.homeHistoryRetries = 0;
       state.homeHistorySignature = '';
+    }
+    if (forceFixedPeriodHistory || (feedback && state.syncedFixedPeriod
+      && !state.syncedFixedPeriod.pending && !state.syncedFixedPeriod.snapshot?.detailsAvailable)) {
       clearTimeout(state.syncedFixedPeriod?.retryTimer);
       state.syncedFixedPeriod = null;
-      state.syncedFixedPeriodCache.clear();
+      if (forceFixedPeriodHistory) state.syncedFixedPeriodCache.clear();
     }
     applyCodexActiveAccountFromStats();
-    const forceFixedPeriodHistory = options.forceHistory === true;
+    const fixedPeriodRefresh = { force: forceFixedPeriodHistory, retryFailed: feedback || forceFixedPeriodHistory };
     if (fixedPeriodRangesApi.isDerived(state.period)) {
       if (syncedFixedPeriodKey() || canRenderNativeDevices()) statsRenderScheduler.request();
-      await warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      await warmFixedPeriodHistory(fixedPeriodRefresh);
       statsRenderScheduler.request();
     } else {
       statsRenderScheduler.request();
-      void warmFixedPeriodHistory({
-        force: forceFixedPeriodHistory,
-        retryFailed: forceFixedPeriodHistory,
-        renderOnComplete: false
-      });
+      void warmFixedPeriodHistory(fixedPeriodRefresh);
     }
     maybeUpdateBarsIcon();
     if (feedback) settleRefreshButtonState('refreshed');
@@ -9978,7 +10002,7 @@ function applyAppearanceSettings(settings) {
     platform: state.appInfo?.platform,
     userAgent: navigator.userAgent
   });
-  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 32, 0, 100)) / 100;
+  const depth = (glassRenderingApi.usesNativeMaterial(nativeMaterialState) ? 32 : clamp(settings?.glassBlur ?? 0, 0, 100)) / 100;
   const systemGlassDisabled = settings?.systemGlass === false;
   const isWindows = navigator.userAgent.toLowerCase().includes('windows');
   const isMac = navigator.userAgent.includes('Macintosh');
@@ -10184,14 +10208,12 @@ function appearanceSummary() {
   return presetLabel;
 }
 
-// Recognize shipped palettes, including the original Obsidian secondary text.
+// Recognize shipped palettes.
 function matchingThemePresetId(overrides) {
   const resolved = themePresetsApi.mergeThemeColors(overrides);
   for (const preset of themePresetsApi.THEME_PRESETS) {
     if (themePresetsApi.INTERFACE_COLOR_KEYS.every((k) => resolved[k] === preset.colors[k])) return preset.id;
   }
-  const obsidian = themePresetsApi.THEME_PRESETS.find(preset => preset.id === 'obsidian');
-  if (themePresetsApi.INTERFACE_COLOR_KEYS.every(key => resolved[key] === (key === 'muted' ? '#8f949c' : obsidian.colors[key]))) return obsidian.id;
   return null;
 }
 
@@ -10216,15 +10238,7 @@ function resolvedThemeColor(key) {
 }
 
 function buildAppearanceColorControls(paletteChanged = false) {
-  const automatic = activeThemeKey !== 'themeColors';
-  if (els.followSystemAppearanceInput) els.followSystemAppearanceInput.checked = state.settings?.macGlassFollowSystem !== false;
-  els.themePresetChips?.classList.toggle('hidden', automatic);
-  if (els.themeEditingNote) {
-    els.themeEditingNote.classList.toggle('hidden', !automatic);
-    const preset = activeThemeKey === 'macGlassDarkColors' ? 'obsidian' : 'porcelain';
-    els.themeEditingNote.textContent = automatic ? t('settings.appearance.editingTheme', { theme: t(`settings.appearance.preset.${preset}`) }) : '';
-  }
-  if (!automatic) renderThemePresetChips();
+  renderThemePresetChips();
   renderThemeColorGrid();
   renderVendorColorList();
   if (els.themeCodeInput && (paletteChanged || document.activeElement !== els.themeCodeInput)) {
@@ -10238,22 +10252,28 @@ function buildAppearanceColorControls(paletteChanged = false) {
 
 function renderThemePresetChips() {
   if (!els.themePresetChips) return;
-  const activeId = matchingThemePresetId(state.settings?.themeColors);
+  const automatic = state.settings?.macGlassFollowSystem !== false;
+  const activeId = automatic ? 'system' : state.settings?.pluginAuthorSkin ? null : matchingThemePresetId(state.settings?.themeColors);
+  // Rebuilding drops focus; return it to the chip a keyboard user just pressed.
+  const focused = document.activeElement;
+  const focusedId = focused && els.themePresetChips.contains(focused) ? focused.dataset?.presetId : null;
   els.themePresetChips.innerHTML = '';
-  for (const preset of themePresetsApi.THEME_PRESETS) {
+  for (const preset of [{ id: 'system' }, ...themePresetsApi.THEME_PRESETS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'theme-preset-chip';
-    chip.classList.toggle('active', !state.settings?.pluginAuthorSkin && preset.id === activeId);
+    chip.classList.toggle('active', preset.id === activeId);
+    chip.setAttribute('aria-pressed', String(preset.id === activeId));
     chip.dataset.presetId = preset.id;
     const dot = document.createElement('span');
-    dot.className = 'theme-preset-dot';
-    dot.style.background = preset.colors.accent;
+    dot.className = preset.id === 'system' ? 'theme-preset-system-icon' : 'theme-preset-dot';
+    if (preset.colors) dot.style.background = preset.swatch || preset.colors.accent;
     const label = document.createElement('span');
-    label.textContent = t(`settings.appearance.preset.${preset.id}`);
+    label.textContent = t(preset.id === 'system' ? 'settings.appearance.followSystem' : `settings.appearance.preset.${preset.id}`);
     chip.append(dot, label);
     chip.addEventListener('click', () => queueAppearanceColorChange(() => selectThemePreset(preset.id)));
     els.themePresetChips.appendChild(chip);
+    if (preset.id === focusedId) chip.focus();
   }
   // Skins from active plugins sit beside the built-in presets; applying one
   // writes ordinary theme colours, so it survives the plugin being removed.
@@ -10265,7 +10285,10 @@ function renderThemePresetChips() {
       chip.type = 'button';
       chip.className = 'theme-preset-chip theme-preset-chip-plugin';
       chip.dataset.pluginSkin = JSON.stringify(skin);
-      chip.classList.toggle('active', state.settings?.pluginAuthorSkin?.ref === skin.ref);
+      // A skin without interface colours leaves Follow system on; both stay selected.
+      const active = state.settings?.pluginAuthorSkin?.ref === skin.ref && (!automatic || !Object.keys(skin.colors || {}).length);
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
       chip.setAttribute('aria-description', t('settings.plugins.skinFrom', { name: plugin.name }));
       const dot = document.createElement('span');
       dot.className = 'theme-preset-dot';
@@ -10320,14 +10343,31 @@ function renderAppearanceColorRows(container, keys, { rowClass, nameClass, reset
   }
 }
 
+// Colours a reset restores: the scheme's preset when following the system,
+// otherwise the built-in theme the manual palette started from.
+function themeBaseColors(slot) {
+  const id = slot === 'themeColors' ? themePresetsApi.normalizeThemeBase(state.settings?.themeBase) : slot === 'macGlassDarkColors' ? 'dark' : 'light';
+  return themePresetsApi.THEME_PRESETS.find(preset => preset.id === id).colors;
+}
+
+// Stored manual palettes keep only the keys that differ from Classic, so the
+// palette tracks default changes for untouched colours.
+function storedThemeColors(colors) {
+  const next = {};
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
+    if (colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = colors[key];
+  }
+  return next;
+}
+
 function renderThemeColorGrid() {
   const slot = activeThemeKey;
-  const overrides = currentThemeOverrides(slot);
   const saved = themePresetsApi.mergeThemeColors(themePresetsApi.themePalette(state.settings, slot));
+  const base = themeBaseColors(slot);
   renderAppearanceColorRows(els.themeColorGrid, ['bg', 'text', 'muted', 'accent', 'chart'], {
     rowClass: 'color-picker-row', nameClass: 'color-picker-name', resetLabel: 'settings.appearance.resetColor',
     nameFor: key => t(`settings.appearance.color.${key}`), colorFor: key => saved[key],
-    hasOverride: key => Object.hasOwn(overrides, key),
+    hasOverride: key => saved[key] !== base[key],
     preview: (key, value) => previewThemeColor(slot, key, value),
     save: (key, value) => saveThemeColor(slot, key, value),
     reset: key => resetThemeColor(slot, key)
@@ -10373,29 +10413,33 @@ async function saveThemeColor(slot, key, value) {
 }
 
 async function resetThemeColor(slot, key) {
-  const next = { ...currentThemeOverrides(slot) };
-  delete next[key];
+  const { [key]: _reset, ...rest } = currentThemeOverrides(slot);
+  const next = slot === 'themeColors'
+    ? storedThemeColors({ ...themePresetsApi.mergeThemeColors(rest), [key]: themeBaseColors(slot)[key] })
+    : rest;
   await commitThemeColors(next, false, slot);
 }
 
 async function selectThemePreset(presetId) {
+  if (presetId === 'system') {
+    await saveSettings({ macGlassFollowSystem: true });
+    return;
+  }
   const preset = themePresetsApi.THEME_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
-  // Store only the keys that differ from the built-in default, so the palette
-  // tracks default changes for untouched colours.
-  const next = {};
-  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) {
-    if (preset.colors[key] !== themePresetsApi.DEFAULT_THEME[key]) next[key] = preset.colors[key];
-  }
-  await commitThemeColors(next, true);
+  await saveSettings({ macGlassFollowSystem: false, themeBase: preset.id, themeColors: storedThemeColors(preset.colors), pluginSkinRef: null });
 }
 
 async function commitThemeColors(overrides, resetPluginStyle = false, slot = 'themeColors') {
   state.settings[slot] = overrides;
+  // A manual palette equal to a built-in theme becomes that theme, so the
+  // highlighted chip and the reset target never disagree.
+  const presetId = slot === 'themeColors' ? matchingThemePresetId(overrides) : null;
+  if (presetId) state.settings.themeBase = presetId;
   applyThemeColors(themePresetsApi.themePalette(state.settings, activeThemeKey));
   buildAppearanceColorControls();
   renderSettingsSummaries();
-  await saveSettings({ [slot]: overrides, ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
+  await saveSettings({ [slot]: overrides, ...(presetId ? { themeBase: presetId } : {}), ...(resetPluginStyle && slot === 'themeColors' ? { pluginSkinRef: null } : {}) });
 }
 
 function showThemeCodeStatus(key, type = '') {
@@ -12228,6 +12272,17 @@ function syncSettingsForm() {
         ? String(allowed.includes(value) ? value : 300000)
         : 'live';
   }
+  if (els.trendCollectionInput) {
+    const enabled = state.settings.historyEnabled !== false;
+    els.trendCollectionInput.checked = enabled;
+    els.trendIntervalRow.classList.toggle('hidden', !enabled);
+    const value = String(state.settings.historyIntervalMs);
+    els.trendIntervalSelect.value = value;
+    if (!els.trendIntervalSelect.value) els.trendIntervalSelect.value = '900000';
+    for (const option of els.trendIntervalSelect.options) {
+      option.textContent = t('settings.collection.trendIntervalMinutes', { n: Number(option.value) / 60000 });
+    }
+  }
   if (els.wslScanInput) els.wslScanInput.checked = state.settings.wslScanEnabled === true;
   if (els.sessionUsageArchiveInput) els.sessionUsageArchiveInput.checked = state.settings.sessionUsageArchiveEnabled !== false;
   renderAutomaticAppUpdateControl();
@@ -12308,11 +12363,11 @@ function syncSettingsForm() {
       ? 'settings.startup.launchAtSignIn'
       : 'settings.startup.available');
   }
-  els.glassInput.value = String(state.settings.glassOpacity ?? 68);
+  els.glassInput.value = String(state.settings.glassOpacity ?? 35);
   for (const [key, mode] of nativeGlassTintSettings) {
     if (els[`${key}Input`]) els[`${key}Input`].value = String(macBackdropApi.normalizeLiquidGlassTint(state.settings[key], mode));
   }
-  els.blurInput.value = String(state.settings.glassBlur ?? 32);
+  els.blurInput.value = String(state.settings.glassBlur ?? 0);
   if (els.backgroundImageOpacityInput) els.backgroundImageOpacityInput.value = String(state.settings.backgroundImageOpacity ?? defaultAppearance.backgroundImageOpacity);
   els.zoomInput.value = String(Math.round((Number(state.settings.zoomFactor) || 1) * 100));
   syncSliderRows();
@@ -12634,12 +12689,10 @@ const MAIN_VIEW_SETTINGS = {
   model: renderModelViewSettingsList,
   project: renderProjectSettingsList,
   session: renderSessionSettingsList,
-  trends: renderTrendSettingsList,
   status: renderServiceProviderList
 };
 
 function onMainViewVisibilityToggle(id) {
-  if (id === 'trends') return onTrendVisibilityToggle();
   if (id === 'project') return onProjectVisibilityToggle();
   return onViewVisibilityToggle(id);
 }
@@ -12677,7 +12730,7 @@ function createMainViewRow(view, { selected, disabled, orderable, count }) {
   if (orderable) {
     row.append(createPreferenceOrderHandle({ kind: 'view', id, label, count }));
     row.addEventListener('pointerdown', (event) => viewPreferenceRowDrag.startRowDrag(event, id));
-  } else if (id !== 'limits' || !disabled) {
+  } else if (!disabled || id === 'project') {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'main-view-add';
@@ -12717,7 +12770,7 @@ function renderViewPreferences() {
   const selected = views.find(({ id }) => id === state.mainSettingsView);
   const selectedOff = !shownIds.has(selected.id);
   renderMainViewInspector(selected, { off: selectedOff, lastVisible: !selectedOff && shown.length === 1,
-    unavailable: selected.id === 'limits' && disabled.has(selected.id) });
+    unavailable: disabled.has(selected.id) && (selected.id === 'limits' || selected.id === 'trends') });
   if (focusedView && document.activeElement === document.body) {
     els.viewDisplayList.querySelector(`[data-view="${focusedView}"] .preference-order-handle`)?.focus({ preventScroll: true });
   }
@@ -12748,7 +12801,7 @@ function renderMainViewInspector(view, { off, lastVisible, unavailable }) {
   heading.append(title);
   // The switch sits in the header: it acts on the whole view, and the
   // subtitle carries its state or, when it is locked, the reason.
-  const status = unavailable ? t('settings.views.limitsUnavailable')
+  const status = unavailable ? t(view.id === 'trends' ? 'home.historyDisabled' : 'settings.views.limitsUnavailable')
     : lastVisible ? t('settings.views.lastVisible')
       : off ? t('settings.views.hiddenGroup') : '';
   const visibilityInput = document.createElement('input');
@@ -12769,6 +12822,14 @@ function renderMainViewInspector(view, { off, lastVisible, unavailable }) {
   header.append(badge, heading, visibilityInput);
   inspector.setAttribute('aria-labelledby', title.id);
   inspector.replaceChildren(header);
+  if (view.id === 'trends' && unavailable) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'main-view-link';
+    link.textContent = t('settings.collection.usageCollection');
+    link.addEventListener('click', openTrendCollectionSettings);
+    inspector.append(link);
+  }
   const settings = MAIN_VIEW_SETTINGS[view.id];
   if (settings) inspector.append(settings());
   if (focusedReset && document.activeElement === document.body) {
@@ -13276,54 +13337,6 @@ function renderModelViewSettingsList() {
   return wrap;
 }
 
-function renderTrendSettingsList() {
-  const wrap = document.createElement('div');
-  wrap.id = 'trendSettingsList';
-  wrap.className = 'settings-nested-list trend-settings-list';
-  const label = document.createElement('label');
-  label.className = 'checkbox-label trend-settings-row';
-  const input = document.createElement('input');
-  input.type = 'checkbox';
-  input.checked = state.settings?.historyEnabled !== false;
-  const text = document.createElement('span');
-  text.textContent = t('settings.views.enableTrend');
-  label.append(input, text);
-  wrap.append(label);
-
-  const HISTORY_INTERVAL_OPTIONS = [300000, 600000, 900000, 1800000, 3600000];
-  const intervalRow = document.createElement('div');
-  intervalRow.className = 'status-provider-interval';
-  intervalRow.classList.toggle('hidden', !input.checked);
-  const intervalLabel = document.createElement('span');
-  intervalLabel.className = 'settings-item-text';
-  intervalLabel.textContent = t('settings.views.trendInterval');
-  const select = document.createElement('select');
-  select.id = 'trendIntervalSelect';
-  const currentMs = HISTORY_INTERVAL_OPTIONS.includes(Number(state.settings?.historyIntervalMs)) ? Number(state.settings.historyIntervalMs) : 900000;
-  for (const ms of HISTORY_INTERVAL_OPTIONS) {
-    const option = document.createElement('option');
-    option.value = String(ms);
-    option.textContent = t('settings.views.trendIntervalMinutes', { n: ms / 60000 });
-    if (ms === currentMs) option.selected = true;
-    select.appendChild(option);
-  }
-  select.addEventListener('change', () => void saveSettings({ historyIntervalMs: Number(select.value) }));
-  select.setAttribute('aria-label', intervalLabel.textContent);
-  intervalRow.append(intervalLabel, select);
-  addRenderedSettingReset(intervalRow, intervalLabel, intervalLabel, 'historyIntervalMs');
-  wrap.append(intervalRow);
-
-  input.addEventListener('change', async () => {
-    const enabling = input.checked;
-    intervalRow.classList.toggle('hidden', !enabling);
-    await setTrendEnabled(enabling);
-    state.trendsActivating = enabling;
-    renderHomeIfVisible();
-  });
-
-  return wrap;
-}
-
 function renderProjectSettingsList() {
   const wrap = document.createElement('div');
   wrap.id = 'projectSettingsList';
@@ -13342,17 +13355,6 @@ function renderProjectSettingsList() {
     await refreshStats({ force: true });
   });
   return wrap;
-}
-
-async function setTrendEnabled(enabled) {
-  if (!enabled) {
-    await saveSettings({ historyEnabled: enabled });
-    return;
-  }
-  const hidden = hiddenViewSet();
-  hidden.delete('trends');
-  const nextHiddenViews = Array.from(hidden).join(',');
-  await saveSettings({ historyEnabled: enabled, hiddenViews: nextHiddenViews });
 }
 
 async function setProjectsEnabled(enabled) {
@@ -14503,7 +14505,8 @@ function renderSettingsListGroups(list, { id, enabledCount, disabled, filtering,
 // falling back to the document.
 function restoreSettingsListFocus(focusedId) {
   if (!focusedId || document.activeElement !== document.body) return;
-  const target = document.getElementById(focusedId);
+  const target = document.getElementById(focusedId)
+    || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
   const control = target?.hidden && target.matches('.settings-reset-button')
@@ -14953,15 +14956,18 @@ function renderLimitProviderCheckboxesNow() {
   }
   const previousChildren = Array.from(els.limitProviderCheckboxes.children);
   const previousRows = Array.from(els.limitProviderCheckboxes.querySelectorAll('.limit-provider-row[data-provider]'));
+  const previousAntigravityConnection = els.limitProviderCheckboxes.querySelector(
+    '.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources'
+  );
   const focusedId = document.activeElement?.id || '';
   const reusableSettingInputs = new Map();
   for (const row of previousRows) {
     const providerId = row.dataset?.provider || '';
-    const settings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
+    const checkboxSettings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
     const inputs = row.querySelectorAll?.(
       ':scope > .accordion-animated-container .limit-provider-settings-list > .settings-item > input[type="checkbox"]'
     ) || [];
-    settings.forEach((setting, index) => {
+    checkboxSettings.forEach((setting, index) => {
       const input = inputs[index];
       if (input) reusableSettingInputs.set(`${providerId}:${setting.key}`, input);
     });
@@ -15120,6 +15126,7 @@ function renderLimitProviderCheckboxesNow() {
     const hasOptions = Boolean(pluginModule?.credentials || pluginModule?.settingsView || accountGroup || settings || sources.length || usageItems.length);
     let optionsContainer = null;
     let optionsInner = null;
+    let connection = null;
     let main = null;
     // A fixed lead column, empty when there is nothing to expand, keeps every
     // icon and name on the same line.
@@ -15148,7 +15155,11 @@ function renderLimitProviderCheckboxesNow() {
       if (accountGroup) {
         accountGroup.classList.add('limit-provider-account-group');
       }
-      if (sources.length) optionsInner.append(limitProviderConnectionDetail(id, sources, isEnabled ? strictLocalProviderStatuses(id) : []));
+      if (sources.length) connection = limitProviderConnectionDetail(
+        id, sources, isEnabled ? strictLocalProviderStatuses(id) : [],
+        id === 'antigravity' ? previousAntigravityConnection : null
+      );
+      if (connection && !connection.isConnected) optionsInner.append(connection);
       optionsContainer.append(optionsInner);
       const toggleOptions = () => {
         const opening = state.limitProviderSettingsExpanded !== id;
@@ -15179,6 +15190,7 @@ function renderLimitProviderCheckboxesNow() {
     else groups.rows.append(row);
     // `moveBefore()` preserves focus and edit state while reparenting. Its
     // destination must already be connected, so the row is mounted first.
+    if (connection?.isConnected) moveLimitProviderLiveNode(optionsInner, connection);
     moveLimitProviderLiveNode(actions, accountStatus);
     moveLimitProviderLiveNode(optionsInner, accountGroup);
     prioritizeLimitProviderAccounts(accountGroup);
@@ -15449,21 +15461,125 @@ function limitProviderAccountStatus(providerId) {
 }
 
 // Where to get a credential lives in the add-account editor, beside its form.
-function limitProviderConnectionDetail(id, sources, readings) {
-  return window.TokenMonitorConnectionPresentation.createConnectionCard({
+function limitProviderConnectionDetail(id, sources, readings, existingCard = null) {
+  let extra = {};
+  let controlsSignature;
+  if (id === 'antigravity') {
+    const mode = state.settings?.antigravityQuotaSource || 'cli';
+    if (mode !== 'auto') {
+      sources = sources.filter(source => source.id === mode);
+      readings = readings.filter(reading => reading.source === mode);
+    }
+    extra = antigravityConnectionControls();
+    controlsSignature = JSON.stringify([currentLocale(), mode, state.antigravityQuotaSourcePending]);
+  }
+  const card = window.TokenMonitorConnectionPresentation.createConnectionCard({
     document, t, sources, readings,
-    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id)
+    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id),
+    ...extra
   });
+  if (!controlsSignature || !card) return card;
+  card.dataset.controlsSignature = controlsSignature;
+  // Keep the mounted selector and any open popover through reading updates.
+  if (existingCard?.dataset.controlsSignature === controlsSignature) {
+    existingCard.querySelector('.connection-source-list').replaceWith(card.querySelector('.connection-source-list'));
+    return existingCard;
+  }
+  return card;
+}
+
+function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
+  if (nextValue === currentValue || nextValue === 'cli') return false;
+  if (currentValue === 'oauth' && nextValue === 'auto') return false;
+  return nextValue === 'auto' || nextValue === 'oauth';
+}
+
+function antigravityConnectionControls() {
+  const select = document.createElement('select');
+  select.id = 'antigravityQuotaSourceSelect';
+  select.className = 'connection-source-select';
+  for (const value of ['cli', 'auto', 'oauth']) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = t(`settings.limits.antigravityQuotaSource.${value}`);
+    option.dataset.selectDescription = `settings.limits.antigravityQuotaSource.${value}Desc`;
+    select.append(option);
+  }
+  const currentValue = state.settings?.antigravityQuotaSource || 'cli';
+  if (state.antigravityQuotaSourcePending === currentValue) {
+    state.antigravityQuotaSourcePending = '';
+  }
+  select.value = currentValue;
+  select.addEventListener('change', () => {
+    const nextValue = select.value;
+    if (antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue)) {
+      state.antigravityQuotaSourcePending = nextValue;
+      select.value = currentValue;
+      renderLimitProviderCheckboxes();
+      return;
+    }
+    state.antigravityQuotaSourcePending = '';
+    saveSettings({ antigravityQuotaSource: nextValue }).catch(() => {
+      select.value = state.settings?.antigravityQuotaSource || 'cli';
+    });
+  });
+
+  const pending = state.antigravityQuotaSourcePending;
+  let notice = null;
+  if (pending === 'auto' || pending === 'oauth') {
+    notice = document.createElement('div');
+    notice.className = 'limit-provider-confirm-notice';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.className = 'settings-note';
+    message.textContent = t(
+      pending === 'oauth'
+        ? 'settings.limits.antigravityQuotaSource.confirmOauth'
+        : 'settings.limits.antigravityQuotaSource.confirmAuto'
+    );
+    const actions = document.createElement('div');
+    actions.className = 'limit-provider-confirm-actions';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.id = 'antigravityQuotaSourceConfirmButton';
+    confirm.className = 'limit-provider-confirm-accept';
+    confirm.textContent = t('settings.limits.antigravityQuotaSource.confirmAction');
+    confirm.addEventListener('click', () => {
+      if (state.antigravityQuotaSourcePending !== pending) return;
+      const wasFocused = document.activeElement === confirm;
+      state.antigravityQuotaSourcePending = '';
+      saveSettings({ antigravityQuotaSource: pending }).then(() => {
+        if (wasFocused && document.activeElement === document.body) {
+          document.getElementById(select.id)?.focus({ preventScroll: true });
+        }
+      }).catch(() => {});
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.id = 'antigravityQuotaSourceCancelButton';
+    cancel.className = 'limit-provider-confirm-cancel';
+    cancel.textContent = t('settings.common.cancel');
+    cancel.addEventListener('click', () => {
+      state.antigravityQuotaSourcePending = '';
+      renderLimitProviderCheckboxes();
+      document.getElementById(select.id)?.focus({ preventScroll: true });
+    });
+    actions.append(confirm, cancel);
+    notice.append(message, actions);
+  }
+  return { control: select, controlLabelFor: select.id, notice };
 }
 
 // Account rows render after the provider list, so the lanes they attribute
-// arrive later; swap just that provider's card when they change.
+// arrive later; swap just that provider's card (or Antigravity's live list so
+// its open menu or confirmation stays intact) when they change.
 window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
   const card = els.limitProviderCheckboxes?.querySelector(`.limit-provider-row[data-provider="${id}"] .limit-provider-connection-sources`);
   if (!card) return;
   const sources = limitProviderPresentationApi.connectionSources(id, state.settings?.limitConnectionSources || []);
   const readings = enabledLimitProviderSet().has(id) ? strictLocalProviderStatuses(id) : [];
-  card.replaceWith(limitProviderConnectionDetail(id, sources, readings));
+  const next = limitProviderConnectionDetail(id, sources, readings, card);
+  if (next !== card) card.replaceWith(next);
 });
 
 // Single entry point for the provider options accordion. The drag gesture also
@@ -15471,6 +15587,16 @@ window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
 // inside the disclosure's own click handler.
 function setLimitProviderSettingsExpanded(providerId) {
   state.limitProviderSettingsExpanded = providerId || '';
+  if (state.limitProviderSettingsExpanded !== 'antigravity' && state.antigravityQuotaSourcePending) {
+    state.antigravityQuotaSourcePending = '';
+    const card = els.limitProviderCheckboxes?.querySelector('.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources');
+    if (card) {
+      card.querySelector('.limit-provider-confirm-notice')?.remove();
+      delete card.dataset.controlsSignature;
+    }
+    // The DOM changed outside the renderer, so the same choice must render again.
+    state.limitProviderRenderSignature = '';
+  }
   const rows = els.limitProviderCheckboxes?.querySelectorAll('.limit-provider-row[data-provider]') || [];
   for (const row of rows) {
     const disclosure = row.querySelector('.limit-provider-main');
@@ -15496,12 +15622,6 @@ const LIMIT_PROVIDER_SETTINGS = {
     key: 'claudeCliFallbackEnabled',
     titleKey: 'settings.limits.claudeCliFallback',
     descKey: 'settings.limits.claudeCliFallbackDesc',
-    defaultValue: true
-  }],
-  antigravity: [{
-    key: 'antigravityLocalLimitsEnabled',
-    titleKey: 'settings.limits.antigravityLocalLimits',
-    descKey: 'settings.limits.antigravityLocalLimitsDesc',
     defaultValue: true
   }],
   codex: [{
@@ -15560,6 +15680,8 @@ function limitProviderSettingsRenderSignature(readingDevices) {
       [...enabledLimitProviderSet()].sort(),
       limitProviderOrderApi.orderedLimitProviders(desktopLimitProviders(), settings.limitProviderOrder).map(({ id }) => id),
       settings.deviceId || '',
+      settings.antigravityQuotaSource,
+      state.antigravityQuotaSourcePending,
       settingValues,
       state.limitProviderSettingsExpanded
     ],
@@ -15772,15 +15894,6 @@ async function onViewVisibilityToggle(viewId) {
   if (hidden.has(viewId)) hidden.delete(viewId);
   else hidden.add(viewId);
   await saveSettings({ hiddenViews: Array.from(hidden).join(',') });
-}
-
-async function onTrendVisibilityToggle() {
-  if (state.settings?.historyEnabled === false) {
-    await setTrendEnabled(true);
-    await refreshStats({ force: true });
-    return;
-  }
-  await onViewVisibilityToggle('trends');
 }
 
 async function onProjectVisibilityToggle() {
@@ -17071,6 +17184,37 @@ els.collectionCadenceInput?.addEventListener('change', async () => {
         : Number(value)
   });
 });
+els.trendCollectionInput?.addEventListener('change', async () => {
+  const enabled = els.trendCollectionInput.checked;
+  await saveSettings({ historyEnabled: enabled });
+  state.trendsActivating = enabled;
+  renderHomeIfVisible();
+});
+els.trendIntervalSelect?.addEventListener('change', () => {
+  void saveSettings({ historyIntervalMs: Number(els.trendIntervalSelect.value) });
+});
+document.getElementById('fullUsageScanButton')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const status = document.getElementById('fullUsageScanStatus');
+  const translate = (element, key) => {
+    element.dataset.i18n = key;
+    element.textContent = t(key);
+  };
+  button.disabled = true;
+  translate(button, 'settings.fullScan.running');
+  delete status.dataset.i18n;
+  status.textContent = '';
+  try {
+    const result = await window.tokenMonitor.scanFullUsage();
+    translate(status, `settings.fullScan.${result}`);
+  } catch (error) {
+    console.log(`[refresh] full scan failed: ${error.message}`);
+    translate(status, 'settings.fullScan.failed');
+  } finally {
+    button.disabled = false;
+    translate(button, 'settings.fullScan.start');
+  }
+});
 els.sessionUsageArchiveInput?.addEventListener('change', async () => {
   await saveSettings({ sessionUsageArchiveEnabled: els.sessionUsageArchiveInput.checked });
 });
@@ -17184,11 +17328,7 @@ els.clearBackgroundImageButton?.addEventListener('click', () => { void changeBac
 void loadBackgroundImage();
 els.resetThemeColorsButton?.addEventListener('click', () => {
   const slot = activeThemeKey;
-  return queueAppearanceColorChange(() => commitThemeColors({}, true, slot));
-});
-els.followSystemAppearanceInput?.addEventListener('change', event => {
-  const macGlassFollowSystem = event.currentTarget.checked;
-  void queueAppearanceColorChange(() => saveSettings({ macGlassFollowSystem }));
+  return queueAppearanceColorChange(() => commitThemeColors(slot === 'themeColors' ? storedThemeColors(themeBaseColors(slot)) : {}, true, slot));
 });
 els.resetVendorColorsButton?.addEventListener('click', () => queueAppearanceColorChange(() => commitVendorColors({})));
 els.textSizeInput?.addEventListener('change', async () => {
@@ -17728,16 +17868,12 @@ els.openWebsiteButton?.addEventListener('click', () => window.tokenMonitor.openE
 els.reportIssueButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_ISSUES_URL));
 els.refreshButton.addEventListener('click', () => {
   if (state.breakdown === 'status') refreshStatusViewManually().catch(() => {});
-  // Only this button asks for a history rescan and a self-sync: `{ force: true }` is
-  // used all over the settings/account flows, and folding those into it would re-run
-  // the expensive `tokscale graph`, plus the Cursor and Antigravity sync subprocesses,
-  // on every one of them.
   else {
     if (state.breakdown === 'session' && !state.openSession) {
       reasonixSessionList = null;
       loadReasonixSessionList();
     }
-    refreshStats({ force: true, forceHistory: true, forceSelfSync: true, feedback: true });
+    refreshStats({ force: true, feedback: true });
   }
 });
 els.minButton.addEventListener('click', (event) => {
@@ -20269,7 +20405,7 @@ function createLegacyAccountOwners() {
  owners.cursor = window.TokenMonitorCursorAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'cursor').label, initial: {cursorAccount: state.cursorAccount, cursorAccountExpanded: state.cursorAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('cursor'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), accountShellErrors, setCursorStatusText: (...args) => setCursorStatusText(...args), setSettingsSectionExpanded: (...args) => setSettingsSectionExpanded(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, refreshStats: (...args) => refreshStats(...args), setAccountShellError: (...args) => setAccountShellError(...args), accountProfileSaves });
  Object.defineProperty(state, 'cursorAccount', { configurable: true, get: () => owners.cursor.state.cursorAccount, set: value => { owners.cursor.state.cursorAccount = value; } });
  Object.defineProperty(state, 'cursorAccountExpanded', { configurable: true, get: () => owners.cursor.state.cursorAccountExpanded, set: value => { owners.cursor.state.cursorAccountExpanded = value; } });
- owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
+ owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
  Object.defineProperty(state, 'antigravityAccountError', { configurable: true, get: () => owners.antigravity.state.antigravityAccountError, set: value => { owners.antigravity.state.antigravityAccountError = value; } });
  Object.defineProperty(state, 'antigravitySignInBusy', { configurable: true, get: () => owners.antigravity.state.antigravitySignInBusy, set: value => { owners.antigravity.state.antigravitySignInBusy = value; } });
  Object.defineProperty(state, 'antigravityAccountExpanded', { configurable: true, get: () => owners.antigravity.state.antigravityAccountExpanded, set: value => { owners.antigravity.state.antigravityAccountExpanded = value; } });

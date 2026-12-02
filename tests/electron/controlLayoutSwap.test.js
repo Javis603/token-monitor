@@ -326,7 +326,6 @@ test('refresh button exposes busy, success, and error feedback states', () => {
   assert.match(html, /<span class="refresh-button-spinner" aria-hidden="true"><\/span>/, 'loading glyph is an empty span styled by a reusable CSS mask icon');
   assert.doesNotMatch(css, /\.refresh-button::after/, 'refresh loading should not add a competing ring layer');
   assert.doesNotMatch(css, /repeating-conic-gradient/, 'loading glyph should not be hand-drawn in CSS');
-  assert.doesNotMatch(css, /@keyframes refresh-spinner-spin/, 'the spinner animates itself (SMIL); no CSS rotation keyframe needed');
   assert.equal(declaration(cssRule(css, '.refresh-button-spinner'), 'width'), '0.94em', 'spinner should stay close to the reload glyph without feeling oversized');
   assert.equal(declaration(cssRule(css, '.refresh-button-spinner'), 'height'), '0.94em', 'spinner should stay close to the reload glyph without feeling oversized');
   assert.match(cssRule(css, '.refresh-button-spinner'), /display:\s*none/, 'spinner stays hidden while idle');
@@ -338,7 +337,18 @@ test('refresh button exposes busy, success, and error feedback states', () => {
   assert.match(cssRule(css, '.refresh-button.is-refresh-error'), /border-color:\s*rgba\(255,\s*99,\s*99/);
 
   const spinnerSvg = readRendererFile('icons/actions/spinner.svg');
-  assert.match(spinnerSvg, /<animate attributeName="opacity"/, 'spinner animates itself via SMIL, independent of CSS/JS');
+  assert.doesNotMatch(spinnerSvg, /<(?:animate\w*|set)\b/, 'the mask must stay static while its host rotates');
+  assert.match(css, /@keyframes action-spinner-spin\s*\{\s*to\s*\{\s*transform:\s*rotate\(360deg\)/);
+  const spinnerRule = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/([^{}]+)\{\s*animation:\s*action-spinner-spin 900ms steps\(8\) infinite;/);
+  assert.ok(spinnerRule, 'CSS rotates the static mask during loading');
+  assert.deepEqual(spinnerRule[1].split(',').map(selector => selector.trim()).sort(), [
+    '.limit-refresh-button.is-refreshing .limit-refresh-icon',
+    '.refresh-button.is-refreshing .refresh-button-spinner::before',
+    '.slot-inline-action.is-pending::before',
+    '.slot-status.slot-checking::before'
+  ]);
+  const dockCss = readRendererFile('edgeDock/dock.css');
+  assert.match(cssRule(dockCss, '.edge-dock-refresh[data-state="busy"] .edge-dock-refresh-icon'), /animation:\s*action-spinner-spin 900ms steps\(8\) infinite;/);
 
   const notice = readRendererFile('icons/THIRD_PARTY_NOTICES.md');
   assert.doesNotMatch(notice, /svg-spinners/, 'the spinner is original artwork now, not a third-party icon');

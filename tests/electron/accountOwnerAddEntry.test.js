@@ -45,7 +45,8 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     getSettings: () => settings, getAccountContext: () => ({ settings, ...context }), preserveScroll: fn => fn(),
     t: (key, params) => key === 'settings.slots.add' ? `＋ Add ${params.provider} account` : key === 'settings.slots.connectedCount' ? `${params.linked}/${params.total}` : key,
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
-    isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
+    isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings,
+    strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
     accountControl: createCodexAccountControl({
@@ -168,6 +169,7 @@ test('WorkBuddy quota pushes prefer a canonical reading over a stale fallback', 
 for (const provider of ['codex', 'claude', 'cursor', 'antigravity', 'mimo', 'workbuddy', 'minimax', 'opencode', 'thirdparty']) {
   test(`${provider}: the first account uses the visible common add footer and provider display label`, async () => {
     const h = harness(provider);
+    if (provider === 'antigravity') h.settings.antigravityQuotaSource = 'auto';
     await h.render();
     const add = h.add();
     assert.ok(add, 'zero accounts must still mount a footer');
@@ -320,6 +322,7 @@ test('Cursor discovery response cannot replace a newer successful manual login',
 test('Antigravity cancel waits for the original add request before permitting a retry', async () => {
   let finish;
   const h = harness('antigravity', { addAccount: () => new Promise(resolve => { finish = resolve; }) });
+  h.settings.antigravityQuotaSource = 'auto';
   h.owner.setup(); await flush();
   const pending = h.add().click();
   await h.nodes.antigravityCancelLoginButton.click();
@@ -328,6 +331,37 @@ test('Antigravity cancel waits for the original add request before permitting a 
   assert.equal(h.owner.state.antigravitySignInBusy, true);
   finish({ ok: false, errorCode: 'cancelled' }); await pending;
   assert.equal(h.add().disabled, false);
+});
+test('Antigravity hides and guards the add-account action in CLI-only mode', async () => {
+  const h = harness('antigravity');
+  await h.render();
+  assert.equal(h.add().classList.contains('hidden'), true);
+  assert.equal(h.add().disabled, true);
+  await h.add().click();
+  await h.owner.startAntigravityLogin();
+  assert.equal(h.calls.length, 0);
+
+  h.settings.antigravityQuotaSource = 'cli';
+  await h.render();
+  assert.equal(h.add().classList.contains('hidden'), true);
+  assert.equal(h.add().disabled, true);
+  await h.add().click();
+  await h.owner.startAntigravityLogin();
+  assert.equal(h.calls.length, 0);
+
+  for (const mode of ['auto', 'oauth']) {
+    h.settings.antigravityQuotaSource = mode;
+    await h.render();
+    assert.equal(h.add().classList.contains('hidden'), false);
+    assert.equal(h.add().disabled, false);
+  }
+  await h.add().click();
+  assert.equal(h.calls.length, 1);
+
+  h.settings.antigravityQuotaSource = 'cli';
+  await h.render();
+  assert.equal(h.add().classList.contains('hidden'), true);
+  assert.equal(h.add().disabled, true);
 });
 test('MiMo preserves a newer draft entered while refreshing saved accounts', async () => {
   let refresh;

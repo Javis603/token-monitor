@@ -221,7 +221,7 @@ function applyAppearance(payload) {
   const docEl = document.documentElement;
   const style = docEl.style;
   const opacity = glassRenderingApi.renderedGlassOpacity(appearance, { platform: payload?.platform });
-  const depth = Math.max(0, Math.min(100, Number(appearance.glassBlur ?? 32))) / 100;
+  const depth = Math.max(0, Math.min(100, Number(appearance.glassBlur ?? 0))) / 100;
   style.setProperty('--glass-alpha', opacity.toFixed(2));
   style.setProperty('--line-alpha', (0.1 + depth * 0.09).toFixed(3));
   style.setProperty('--line-strong-alpha', (0.18 + depth * 0.14).toFixed(3));
@@ -240,7 +240,8 @@ function applyAppearance(payload) {
   docEl.classList.toggle('edge-dock-liquid-glass', payload?.glass === true && payload?.liquidGlass === true);
   docEl.classList.toggle('is-windows', payload?.platform === 'win32');
   docEl.classList.toggle('is-mac-legacy', isMacLegacy(payload));
-  const reduceMotion = motionPreferenceApi.shouldReduceMotion(appearance.reduceMotion, reducedMotionMedia?.matches);
+  docEl.dataset.reduceMotion = motionPreferenceApi.normalize(appearance.reduceMotion);
+  const reduceMotion = motionPreferenceApi.shouldReduceMotion(docEl.dataset.reduceMotion, reducedMotionMedia?.matches);
   docEl.classList.toggle('edge-dock-reduced-motion', reduceMotion);
   if (reduceMotion) settleDockMotions();
   pluginHost?.refreshMotion();
