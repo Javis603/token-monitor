@@ -21,9 +21,11 @@ The widget supports multiple accounts, each with its own token and organization.
 
 ## Sources
 
-**Devin CLI** writes per-session `sessions/<id>/log.jsonl` and `meta.json`. Older versions store messages in `sessions.db`. The CLI data directory is `$XDG_DATA_HOME/devin/cli` (default `~/.local/share/devin/cli`) or the Windows equivalent under `%APPDATA%`. Usage comes from assistant message metrics.
+**Devin CLI** writes per-session `sessions/<id>/log.jsonl` and `meta.json`. Older versions store messages in `sessions.db`. The default database path is `~/.local/share/devin/cli/sessions.db`. Both layouts are checked under `$XDG_DATA_HOME/devin/cli` (default `~/.local/share/devin/cli`), `~/AppData/Roaming/devin/cli`, and on Windows also `%APPDATA%/devin/cli`. Usage comes from assistant message metrics.
 
-**Devin Desktop** stores ACP usage updates in per-session SQLite files under `User/acp-messages` or NDJSON under `User/acp-events`. Both the `Devin` and `devin` directory names are supported under macOS Application Support, the Linux config root, and Windows Roaming. Desktop totals depend on locally recorded usage updates. Server-side usage with no local token counts cannot be measured from these files.
+**Devin Desktop** stores ACP usage updates in per-session SQLite files under `User/acp-messages` or NDJSON under `User/acp-events`. Both the `Devin` and `devin` directory names are supported under macOS Application Support, the Linux config root, and Windows Roaming. The default `devin-cloud` agent meters usage on the server, so a default Desktop installation reports zero Desktop tokens. Agents that record token counts locally can contribute Desktop usage. ACU-only events supply no token count.
+
+When both scanners find usage for the same session, legacy CLI database usage takes precedence over Desktop. For CLI session logs, Desktop covers usage through its last recorded usage timestamp and later log entries still count. A request ID shared by both CLI layouts counts once, using the database copy.
 
 ## Session metadata
 

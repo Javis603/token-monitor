@@ -62,6 +62,8 @@ test('Devin source roots mirror the upstream CLI and Desktop scan roots', () => 
       }
     }
   }
+  const overlapping = clientSourceRoots('devin', { homeDir: home, platform: 'linux', env: { XDG_CONFIG_HOME: home + '/.config/' } });
+  assert.deepEqual(overlapping.devin, roots);
   const overridden = clientSourceRoots('devin', { homeDir: home, platform: 'linux', env: { XDG_CONFIG_HOME: '/xdg' } });
   assert.ok(overridden.devin.some(row => row.dir === '/xdg/devin/User/acp-messages'));
   assert.equal(clientSourceRoots('codex', { homeDir: home, env: {}, platform: 'linux' }).devin, undefined);

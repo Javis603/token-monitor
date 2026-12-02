@@ -1016,7 +1016,8 @@ function reconcileRenamedGlobalModels(period, input) {
         for (const field of ['timedTokens', 'timedOutputTokens', 'timedDurationMs']) target[field] += from[field];
         delete period.modelThroughput[raw];
       } else {
-        // Timing has no per-client split for this model.
+        // A missing key in a present map is a zero baseline for live deltas.
+        // Neither model has that baseline when their timing cannot be split.
         delete period.modelThroughput;
       }
     }

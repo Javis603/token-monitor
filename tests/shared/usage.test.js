@@ -1299,6 +1299,20 @@ test('saved Antigravity model totals and costs match their client and session ro
   assert.deepEqual(Object.entries(period.modelThroughput), [[model, { timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000 }]]);
 });
 
+test('a shared Antigravity rename leaves period timing available without claiming a zero model baseline', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const timing = { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 600 };
+  const period = normalizePeriod({
+    ...timing, totalTokens: 100, outputTokens: 10, models: { [old]: 100 },
+    modelThroughput: { [old]: timing },
+    clientModels: { antigravity: { [old]: 60 }, codex: { [old]: 40 } }
+  });
+  assert.equal(period.modelThroughput, undefined);
+  assert.equal(period.timedDurationMs, 600);
+  assert.equal(period.timedOutputTokens, 10);
+  assert.equal(period.timedTokens, 100);
+});
+
 test('extractUsageFromTokscale maps Cursor `default` to cursor-auto without touching other clients', () => {
   // tokscale's JSON usage cache renames Cursor Auto requests from `auto` to
   // `default`; both must fold onto cursor-auto so history is not split in two.

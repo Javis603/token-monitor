@@ -85,15 +85,15 @@ function devinDesktopAcpDirs(options = {}) {
     platform === 'win32' && nonEmpty(env.APPDATA),
     joinPath(platform, home, 'AppData', 'Roaming')
   ];
-  const dirs = [];
-  for (const root of new Set(roots.filter(Boolean))) {
+  const dirs = new Set();
+  for (const root of roots.filter(Boolean)) {
     for (const app of ['Devin', 'devin']) {
       for (const store of ['acp-events', 'acp-messages']) {
-        dirs.push(joinPath(platform, root, app, 'User', store));
+        dirs.add(joinPath(platform, root, app, 'User', store));
       }
     }
   }
-  return dirs;
+  return [...dirs];
 }
 
 module.exports = {
