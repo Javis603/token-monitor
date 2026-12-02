@@ -165,11 +165,11 @@ The anonymous CLI reading uses a hash of the reporting device ID as its account 
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single status without a quota bar in Limits.
 
-When changing normalized limits behavior:
+When changing these rules, keep Node and Worker aggregation in sync:
 
-1. edit `src/shared/limits/core.js`;
-2. run `npm run sync:worker` to regenerate `worker/src/shared/limits/core.js`;
-3. add coverage for same-account deduplication and anonymous cross-device separation.
+1. Edit `aggregateKey()` in [Antigravity's shared aggregation policy](../../src/shared/providers/antigravity/corePolicy.js).
+2. Run `npm run update:hub-build` to update the build marker and regenerate the Worker copy.
+3. Cover same-account deduplication, anonymous cross-device separation, and consolidated sign-in statuses.
 
 ## Settings and credentials
 
