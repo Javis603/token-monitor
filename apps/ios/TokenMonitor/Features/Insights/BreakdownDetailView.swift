@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BreakdownDetailView: View {
     @Environment(TokenMonitorStore.self) private var store
+    @State private var query = ""
     let kind: BreakdownKind
 
     var body: some View {
@@ -12,10 +13,14 @@ struct BreakdownDetailView: View {
                 VStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) {
                     PeriodPicker(selection: $store.selectedPeriod)
                     if kind == .model {
+                        TextField("Search models", text: $query)
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
                         SurfaceCard { ModelLiveRatesView() }
                     }
                     if entries.isEmpty {
-                        ContentUnavailableView("No breakdown available", systemImage: "chart.bar.xaxis")
+                        ContentUnavailableView(query.isEmpty ? "No breakdown available" : "No matching models",
+                                               systemImage: query.isEmpty ? "chart.bar.xaxis" : "magnifyingglass")
                             .padding(.vertical, 56)
                     } else {
                         SurfaceCard {
@@ -44,7 +49,7 @@ struct BreakdownDetailView: View {
     private var entries: [BreakdownEntry] {
         switch kind {
         case .tool: store.currentPeriod.clientEntries
-        case .model: store.currentPeriod.modelEntries
+        case .model: store.currentPeriod.modelEntries.filter { query.isEmpty || $0.id.localizedStandardContains(query) }
         }
     }
 

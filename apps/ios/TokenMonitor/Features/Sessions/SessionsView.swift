@@ -3,6 +3,9 @@ import SwiftUI
 struct SessionsView: View {
     @Environment(TokenMonitorStore.self) private var store
     @State private var period: UsagePeriodKey = .today
+    @Environment(AppPreferences.self) private var preferences
+    @State private var tool: String?
+    @State private var sortByTokens = false
     @State private var query = ""
     @State private var initializedPeriod = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -10,9 +13,29 @@ struct SessionsView: View {
 
     private var usage: UsagePeriod { store.displayPeriod(period) }
     private func sessions(at now: Date) -> [SessionListEntry] {
-        SessionListEntry.rows(usage.sessions ?? [:], activity: usage.sessionActivity, query: query,
+        let sessions = (usage.sessions ?? [:]).filter { tool == nil || $0.value.client == tool }
+        let rows = SessionListEntry.rows(sessions, activity: usage.sessionActivity, query: query,
                               grokBotIDs: SessionListEntry.grokBotIDs(store.stats?.periods ?? [:],
                                                                     authoritative: store.stats?.grokBotSessionIds), now: now)
+        return sortByTokens ? rows.sorted { ($0.tokens ?? -1) > ($1.tokens ?? -1) } : rows
+    }
+
+    private var controls: some View {
+        HStack {
+            Picker("Tool", selection: $tool) {
+                Text("All tools").tag(nil as String?)
+                let tools = Set((usage.clients ?? [:]).keys).union((usage.sessions ?? [:]).values.compactMap(\.client))
+                ForEach(tools.union([tool].compactMap { $0 }).sorted(), id: \.self) { client in
+                    Text(verbatim: ClientPresentation.displayName(for: client)).tag(Optional(client))
+                }
+            }
+            Spacer()
+            Picker("Sort by", selection: $sortByTokens) {
+                Text("Recent activity").tag(false)
+                Text("Token usage").tag(true)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     var body: some View {
@@ -33,6 +56,21 @@ struct SessionsView: View {
                             ConnectionStatusNotice(phase: store.connectionNoticePhase) {
                                 Task { await store.refresh() }
                             }
+                        }
+                        controls
+                        if let tool, let subtotal = usage.clients?[tool], let total = usage.totalTokens {
+                            LabeledContent("Tool subtotal") {
+                                VStack(alignment: .trailing) {
+                                    let share = total > 0 ? " · " + MetricFormatter.percent(UsageRowPresentation.share(subtotal, total: total) * 100) : ""
+                                    Text(verbatim: MetricFormatter.exactTokens(subtotal) + share)
+                                    if let cost = usage.clientCosts?[tool] {
+                                        Text(MetricFormatter.compactUsageCost(cost, unpricedTokens: usage.clientUnpricedTokens?[tool] ?? 0,
+                                                                              currency: preferences.currency))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .font(.subheadline).monospacedDigit()
                         }
                         if rows.isEmpty {
                             emptyState
@@ -86,7 +124,7 @@ struct SessionsView: View {
         ContentUnavailableView {
             if period.isFixed && (usage.totalTokens == nil || usage.historyOnlyDetails == true || (usage.sessionDetailsOmitted ?? 0) > 0) {
                 Label("Session details unavailable", systemImage: "clock")
-            } else if !query.isEmpty {
+            } else if !query.isEmpty || tool != nil {
                 Label("No matching sessions", systemImage: "magnifyingglass")
             } else if store.stats != nil || store.phase == .live {
                 Label {
@@ -113,7 +151,7 @@ struct SessionsView: View {
         } description: {
             if period.isFixed {
                 Text(LocalizedStringKey(period.title))
-            } else if !query.isEmpty {
+            } else if !query.isEmpty || tool != nil {
                 Text("Try another tool, model, project, or session title.")
             } else if store.stats != nil || store.phase == .live {
                 Text(period == .today
@@ -134,7 +172,7 @@ struct SessionsView: View {
                 }
             }
         } actions: {
-            if query.isEmpty && (store.stats != nil || store.phase == .live) && period == .today {
+            if tool == nil && query.isEmpty && (store.stats != nil || store.phase == .live) && period == .today {
                 Button("This month") { period = .month }
                     .buttonStyle(.bordered)
             }

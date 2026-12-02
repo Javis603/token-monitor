@@ -49,6 +49,12 @@ extension HubStats {
             modelCosts: today.modelCosts
         )
 
+        today.projects = [
+            "token monitor": .init(label: "Token Monitor", tokens: 212_600, clients: ["codex": 128_400, "claude": 84_200],
+                                   models: ["gpt-5.5": 128_400, "claude-opus-4-8": 84_200]),
+            "widget": .init(label: "Widget", tokens: 9_320, clients: ["cursor": 9_320])
+        ]
+        month.projects = today.projects
         month.sessions = today.sessions
 
         let allTime = UsagePeriod(

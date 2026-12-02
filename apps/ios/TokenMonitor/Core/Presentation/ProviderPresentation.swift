@@ -7,6 +7,8 @@ nonisolated enum ProviderPresentation {
         case "codex": "Codex"
         case "cursor": "Cursor"
         case "antigravity": "Antigravity"
+        case "junie": "Junie"
+        case "opencodereview": "OpenCodeReview"
         case "opencode": "OpenCode"
         case "openrouter": "OpenRouter"
         case "deepseek": "DeepSeek"
@@ -81,6 +83,8 @@ nonisolated enum ProviderPresentation {
         case "minimax", "mcode": rgb(0xf23f5d)
         case "kiro": rgb(0x9046ff)
         case "volcengine": rgb(0x006eff)
+        case "junie": rgb(0x47E054)
+        case "opencodereview": rgb(0x2BDE5E)
         case "qoder", "qodercn": rgb(0x2adb5c)
         case "ollama": rgb(0x888888)
         case "hermes": rgb(0xd4af37)

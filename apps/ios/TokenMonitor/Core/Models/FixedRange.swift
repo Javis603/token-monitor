@@ -3,6 +3,7 @@ import Foundation
 nonisolated struct FixedRangeIndex: Decodable {
     struct Slice: Decodable {
         let start, end: String
+        let projects: Int?
         let firstPage, pageCount, sessions: Int
         let totals: UsagePeriod
     }
@@ -13,6 +14,7 @@ nonisolated struct FixedRangeIndex: Decodable {
 nonisolated struct FixedRangePage: Decodable {
     struct Row: Decodable {
         let range, key: String
+        let project: ProjectUsage?
         let session: SessionUsage?
 
         init(from decoder: Decoder) throws {
@@ -20,6 +22,7 @@ nonisolated struct FixedRangePage: Decodable {
             range = try tuple.decode(String.self)
             let kind = try tuple.decode(String.self)
             key = try tuple.decode(String.self)
+            project = kind == "projects" ? try tuple.decode(ProjectUsage.self) : nil
             session = kind == "sessions" ? try tuple.decode(SessionUsage.self) : nil
         }
     }
@@ -61,7 +64,15 @@ nonisolated extension UsagePeriod {
                 sessions[identity] = row
             }
         }
+        usage.projectDetailsUnavailable = periods.values.contains { $0.projectDetailsUnavailable == true }
         usage.historyOnlyDetails = periods.values.contains { $0.historyOnlyDetails == true }
+        var projects: [String: ProjectUsage] = [:]
+        for source in periods.values {
+            for (key, project) in source.projects ?? [:] {
+                if projects[key] == nil { projects[key] = project } else { projects[key]?.add(project) }
+            }
+        }
+        usage.projects = projects
         usage.sessions = sessions
         usage.sessionDetailsOmitted = periods.values.compactMap(\.sessionDetailsOmitted).reduce(0, +)
         return usage

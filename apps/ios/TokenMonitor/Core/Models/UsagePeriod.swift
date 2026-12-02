@@ -1,6 +1,8 @@
 import Foundation
 
 nonisolated struct UsagePeriod: Decodable, Sendable {
+    var projectDetailsUnavailable: Bool? = nil
+    var projects: [String: ProjectUsage]? = nil
     let totalTokens: Double?
     let costUsd: Double?
     let cacheReadTokens: Double?
@@ -113,5 +115,19 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
         var result = session
         result.liveActivity = observation
         return result
+    }
+}
+
+nonisolated struct ProjectUsage: Decodable, Sendable {
+    var label: String
+    var tokens: Double
+    var clients: [String: Double]
+    var models: [String: Double]?
+
+    mutating func add(_ other: ProjectUsage) {
+        label = min(label, other.label)
+        tokens += other.tokens
+        clients.merge(other.clients, uniquingKeysWith: +)
+        if let additions = other.models { models = (models ?? [:]).merging(additions, uniquingKeysWith: +) }
     }
 }

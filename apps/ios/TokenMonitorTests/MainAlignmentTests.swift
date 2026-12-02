@@ -266,6 +266,7 @@ extension MainAlignmentTests {
 }
 
 nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Sendable {
+    static let projectRevision = "c0a548f851d2c6d253dbad6b77a8aef9868671210b096160c592bc4cac0796c9"
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -274,6 +275,20 @@ nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Se
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let authorized = request.value(forHTTPHeaderField: "Authorization") == "Bearer sample"
             && url.path == "/api/fixed-ranges" && query.contains(URLQueryItem(name: "deviceId", value: "a/b"))
+        if url.path == "/api/all-time-projects" {
+            let rows = #"[["x",{"label":"A","tokens":4,"clients":{"codex":4}}]]"#
+            let revision = url.host == "corrupt.test" ? String(repeating: "0", count: 64) : Self.projectRevision
+            let isPage = query.contains(URLQueryItem(name: "page", value: "0"))
+            let body = isPage ? "{\"rows\":\(rows)}" : "{\"revision\":\"\(revision)\",\"pageCount\":1}"
+            let allowed = request.value(forHTTPHeaderField: "Authorization") == "Bearer sample"
+                && query.contains(URLQueryItem(name: "deviceId", value: "a/b"))
+                && (!isPage || query.contains(URLQueryItem(name: "revision", value: revision)))
+            let response = HTTPURLResponse(url: url, statusCode: allowed ? 200 : 403, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let isPage = query.contains(URLQueryItem(name: "page", value: "0"))
         let validPage = url.host == "ok.test" && query.contains(URLQueryItem(name: "revision", value: "v1"))
         let status = authorized && (!isPage || validPage) ? 200 : 404
@@ -284,5 +299,75 @@ nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Se
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension MainAlignmentTests {
+    @Test func savedHubsMigrateAndSwitchCredentialsByURL() throws {
+        let suite = "HubProfiles-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let keychain = MemoryHubSecret()
+        let first = "https://home.example"
+        let second = "https://work.example"
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(first, forKey: "hubURL")
+        keychain.save("home-fixture")
+        let settings = ConnectionSettings(defaults: defaults, keychain: keychain)
+        #expect(settings.configuration?.secret == "home-fixture")
+        settings.addHub()
+        #expect(settings.secret.isEmpty)
+        #expect(settings.configuration?.baseURL.absoluteString == first)
+        settings.editURL(second)
+        settings.secret = "work-fixture"
+        #expect(settings.save()?.secret == "work-fixture")
+        let reopened = ConnectionSettings(defaults: defaults, keychain: keychain)
+        #expect(reopened.savedURLs == [first, second])
+        #expect(reopened.configuration?.secret == "work-fixture")
+        #expect(reopened.select(first)?.secret == "home-fixture")
+        #expect(reopened.select(second)?.secret == "work-fixture")
+        reopened.editURL(first)
+        #expect(reopened.secret.isEmpty)
+        #expect(reopened.configuration?.secret == "work-fixture")
+    }
+
+    @Test func projectsMergeToolAndPartialModelAttribution() throws {
+        let a = try decode(UsagePeriod.self, #"{"projects":{"sample":{"label":"Sample","tokens":4,"clients":{"codex":4},"models":{"a":4}}}}"#)
+        let b = try decode(UsagePeriod.self, #"{"projects":{"sample":{"label":"Sample","tokens":3,"clients":{"claude":3}}}}"#)
+        let project = try #require(UsagePeriod.aggregateFixedRange(["a":a, "b":b]).projects?["sample"])
+        #expect(project.tokens == 7)
+        #expect(project.clients == ["claude":3, "codex":4])
+        #expect(project.models == ["a":4])
+        #expect(ClientPresentation.assetName(for: "junie") == "VendorJunie")
+        #expect(ClientPresentation.displayName(for: "opencodereview") == "OpenCodeReview")
+    }
+}
+
+private final class MemoryHubSecret: HubSecretStore {
+    private var value: String?
+    private var entries: [String: MemoryHubSecret] = [:]
+    func load() -> String? { value }
+    func save(_ value: String) { self.value = value }
+    func delete() { value = nil }
+    func scoped(to url: String) -> any HubSecretStore {
+        if let entry = entries[url] { return entry }
+        let entry = MemoryHubSecret()
+        entries[url] = entry
+        return entry
+    }
+}
+
+
+extension MainAlignmentTests {
+    @Test func lifetimeProjectPagesRequireTheAdvertisedDigest() async throws {
+        let options = URLSessionConfiguration.ephemeral
+        options.protocolClasses = [RangeFixtureProtocol.self]
+        let client = HubClient(session: URLSession(configuration: options))
+        let valid = try #require(HubConfiguration.make(urlText: "https://ok.test", secret: "sample"))
+        let rows = try await client.fetchProjectPages(device: "a/b", revision: RangeFixtureProtocol.projectRevision, configuration: valid)
+        #expect(rows["x"]?.tokens == 4)
+        let corrupt = try #require(HubConfiguration.make(urlText: "https://corrupt.test", secret: "sample"))
+        await #expect(throws: HubClientError.self) {
+            try await client.fetchProjectPages(device: "a/b", revision: String(repeating: "0", count: 64), configuration: corrupt)
+        }
     }
 }

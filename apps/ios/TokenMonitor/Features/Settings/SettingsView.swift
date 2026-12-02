@@ -138,7 +138,7 @@ struct SettingsView: View {
     }
 
     private var hubHost: String {
-        let raw = settings.hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = settings.activeURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
             return sampleMode ? "Sample data" : "Not configured"
         }
@@ -146,7 +146,7 @@ struct SettingsView: View {
     }
 
     private var hubConfigured: Bool {
-        !settings.hubURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !settings.activeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var sampleMode: Bool {
@@ -368,12 +368,31 @@ struct HubConnectionView: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+            if !settings.savedURLs.isEmpty {
+                Section("Saved Hubs") {
+                    ForEach(settings.savedURLs, id: \.self) { url in
+                        Button {
+                            if let config = settings.select(url) {
+                                liveActivity.configure(config)
+                                store.configure(config)
+                            }
+                        } label: {
+                            HStack {
+                                Text(verbatim: url)
+                                Spacer()
+                                if url == settings.activeURL { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                    Button("Add Hub", systemImage: "plus") { settings.addHub() }
+                }
+            }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Hub URL")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField(text: $settings.hubURL, prompt: Text(verbatim: "https://your-hub.example")) {
+                    TextField(text: Binding(get: { settings.hubURL }, set: settings.editURL), prompt: Text(verbatim: "https://your-hub.example")) {
                         Text("Hub URL")
                     }
                     .keyboardType(.URL)

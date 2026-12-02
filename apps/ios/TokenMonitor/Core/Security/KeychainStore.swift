@@ -1,7 +1,18 @@
 import Foundation
 import Security
 
-struct KeychainStore {
+protocol HubSecretStore {
+    func load() throws -> String?
+    func save(_ value: String) throws
+    func delete() throws
+    func scoped(to url: String) -> any HubSecretStore
+}
+
+struct KeychainStore: HubSecretStore {
+    func scoped(to url: String) -> any HubSecretStore {
+        KeychainStore(service: service, account: account + ":" + url)
+    }
+
     let service: String
     let account: String
 

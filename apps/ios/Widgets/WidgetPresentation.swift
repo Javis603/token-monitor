@@ -90,6 +90,8 @@ nonisolated enum WidgetPresentation {
         case "gemini": "VendorGeminiCLI"
         case "hark": "VendorHark"
         case "thinkingmachines": "VendorThinkingMachines"
+        case "junie": "VendorJunie"
+        case "opencodereview": "VendorOpenCodeReview"
         case "qoder": "VendorQoder"
         case "deepseek": "VendorDeepSeek"
         case "xai": "VendorXAI"

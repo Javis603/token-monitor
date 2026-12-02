@@ -46,6 +46,14 @@ struct InsightsView: View {
                             }
                             .id("insights-trend")
 
+                            SurfaceCard {
+                                VStack(alignment: .leading, spacing: DesignTokens.rowDividerSpacing) {
+                                    NavigationLink { ProjectsView() } label: { Label("Projects", systemImage: "folder") }
+                                    Divider()
+                                    NavigationLink { BreakdownDetailView(kind: .model) } label: { Label("Models", systemImage: "cpu") }
+                                }
+                            }
+
                             section("Monthly history") {
                                 MonthlyHistoryCard(
                                     months: store.currentHistory.monthly ?? [],
@@ -210,5 +218,62 @@ private struct MonthlyHistoryCard: View {
         month.localDateValue?.formatted(.dateTime.month(.wide).year())
             ?? month.month
             ?? "Unknown month"
+    }
+}
+
+private struct ProjectsView: View {
+    @Environment(TokenMonitorStore.self) private var store
+    @State private var selected: String?
+
+    var body: some View {
+        @Bindable var store = store
+        let period = store.currentPeriod
+        let projects = period.projects ?? [:]
+        List {
+            PeriodPicker(selection: $store.selectedPeriod)
+            if store.projectDetailsIncomplete || period.totalTokens == nil {
+                Text("Project details may be incomplete.").foregroundStyle(.secondary)
+            }
+            if projects.isEmpty { ContentUnavailableView("No project data", systemImage: "folder") }
+            ForEach(projects.keys.sorted { lhs, rhs in
+                let left = projects[lhs]?.tokens ?? 0, right = projects[rhs]?.tokens ?? 0
+                return left == right ? lhs < rhs : left > right
+            }, id: \.self) { key in
+                if let project = projects[key] {
+                    Button { selected = key } label: {
+                        LabeledContent(project.label) { Text(MetricFormatter.exactTokens(project.tokens)).monospacedDigit() }
+                    }
+                }
+            }
+        }
+        .task(id: store.projectRevisions) { await store.loadProjectPages() }
+        .refreshable { await store.refresh(); await store.loadProjectPages() }
+        .navigationTitle("Projects")
+        .navigationDestination(item: $selected) { key in
+            if let project = store.currentPeriod.projects?[key] {
+                List {
+                    distribution("Tools", values: project.clients, total: project.tokens, toolNames: true)
+                    distribution("Models", values: project.models ?? [:], total: project.tokens, toolNames: false)
+                }
+                .navigationTitle(project.label)
+            } else {
+                ContentUnavailableView("No project data", systemImage: "folder")
+            }
+        }
+    }
+
+    private func distribution(_ title: LocalizedStringKey, values: [String: Double], total: Double, toolNames: Bool) -> some View {
+        Section(title) {
+            ForEach(values.keys.sorted { a, b in
+                let left = values[a] ?? 0, right = values[b] ?? 0
+                return left == right ? a < b : left > right
+            }, id: \.self) { key in
+                LabeledContent(toolNames ? ClientPresentation.displayName(for: key) : key) {
+                    Text(MetricFormatter.exactTokens(values[key] ?? 0)).monospacedDigit()
+                }
+            }
+            let unknown = max(0, total - values.values.reduce(0, +))
+            if unknown > 0 { LabeledContent("Unknown", value: MetricFormatter.exactTokens(unknown)) }
+        }
     }
 }

@@ -6,46 +6,97 @@ import Observation
 final class ConnectionSettings {
     var hubURL: String
     var secret: String
+    private(set) var savedURLs: [String]
+    private(set) var activeURL: String
     var validationMessage: String?
 
     @ObservationIgnored
     private let defaults: UserDefaults
 
     @ObservationIgnored
-    private let keychain: KeychainStore
+    private let keychain: any HubSecretStore
 
     init(
         defaults: UserDefaults = .standard,
-        keychain: KeychainStore = KeychainStore(
+        keychain: any HubSecretStore = KeychainStore(
             service: "com.javis.tokenmonitor.ios",
             account: "hub-secret"
         )
     ) {
         self.defaults = defaults
         self.keychain = keychain
-        hubURL = defaults.string(forKey: "hubURL") ?? ""
-        secret = (try? keychain.load()) ?? ""
+        let previous = defaults.string(forKey: "hubURL") ?? ""
+        activeURL = previous
+        hubURL = previous
+        savedURLs = defaults.stringArray(forKey: "savedHubURLs") ?? (previous.isEmpty ? [] : [previous])
+        let scoped = keychain.scoped(to: previous)
+        if defaults.array(forKey: "savedHubURLs") == nil {
+            secret = (try? keychain.load()) ?? ""
+        } else {
+            secret = (try? scoped.load()) ?? ""
+        }
     }
 
     var configuration: HubConfiguration? {
-        HubConfiguration.make(urlText: hubURL, secret: secret)
+        guard !activeURL.isEmpty else { return nil }
+        let legacy = defaults.array(forKey: "savedHubURLs") == nil
+        let entry = legacy ? keychain : keychain.scoped(to: activeURL)
+        guard let value = try? (entry.load() ?? "") else { return nil }
+        return HubConfiguration.make(urlText: activeURL, secret: value)
+    }
+
+    func addHub() {
+        hubURL = ""
+        secret = ""
+        validationMessage = nil
+    }
+
+    func editURL(_ value: String) {
+        if HubConfiguration.make(urlText: value, secret: "")?.baseURL != HubConfiguration.make(urlText: hubURL, secret: "")?.baseURL {
+            secret = ""
+        }
+        hubURL = value
+    }
+
+    func select(_ url: String) -> HubConfiguration? {
+        guard savedURLs.contains(url) else { return nil }
+        do {
+            let entry = defaults.array(forKey: "savedHubURLs") == nil ? keychain : keychain.scoped(to: url)
+            let value = try entry.load() ?? ""
+            guard let next = HubConfiguration.make(urlText: url, secret: value) else { return nil }
+            hubURL = url
+            secret = value
+            activeURL = url
+            defaults.set(url, forKey: "hubURL")
+            validationMessage = nil
+            return next
+        } catch {
+            validationMessage = error.localizedDescription
+            return nil
+        }
     }
 
     func save() -> HubConfiguration? {
-        guard let configuration else {
+        guard let next = HubConfiguration.make(urlText: hubURL, secret: secret) else {
             validationMessage = "Enter a valid HTTP or HTTPS Hub URL."
             return nil
         }
         do {
-            if configuration.secret.isEmpty {
-                try keychain.delete()
-            } else {
-                try keychain.save(configuration.secret)
+            let url = next.baseURL.absoluteString
+            if defaults.array(forKey: "savedHubURLs") == nil, !activeURL.isEmpty, activeURL != url,
+               let previous = try keychain.load() {
+                try keychain.scoped(to: activeURL).save(previous)
             }
-            defaults.set(configuration.baseURL.absoluteString, forKey: "hubURL")
-            hubURL = configuration.baseURL.absoluteString
+            let entry = keychain.scoped(to: url)
+            if next.secret.isEmpty { try entry.delete() } else { try entry.save(next.secret) }
+            if !savedURLs.contains(url) { savedURLs.append(url) }
+            defaults.set(savedURLs, forKey: "savedHubURLs")
+            defaults.set(url, forKey: "hubURL")
+            try? keychain.delete()
+            activeURL = url
+            hubURL = url
             validationMessage = nil
-            return configuration
+            return next
         } catch {
             validationMessage = error.localizedDescription
             return nil

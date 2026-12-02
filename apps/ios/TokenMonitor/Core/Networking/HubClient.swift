@@ -1,6 +1,8 @@
 import Foundation
+import CryptoKit
 
 nonisolated protocol HubDataClient: Sendable {
+    func fetchProjectPages(device: String, revision: String, configuration: HubConfiguration) async throws -> [String: ProjectUsage]
     func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod
     func fetchStats(configuration: HubConfiguration) async throws -> HubStats
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory
@@ -12,6 +14,7 @@ nonisolated protocol HubDataClient: Sendable {
 }
 
 extension HubDataClient {
+    func fetchProjectPages(device: String, revision: String, configuration: HubConfiguration) async throws -> [String: ProjectUsage] { throw HubClientError.invalidResponse }
     func fetchDevices(configuration: HubConfiguration) async throws -> [DeviceSnapshot] { [] }
     func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod { throw HubClientError.invalidResponse }
     func fetchAccountPresentation(configuration: HubConfiguration) async throws -> AccountPresentationDocument? { nil }
@@ -176,6 +179,7 @@ actor HubClient: HubDataClient, LiveActivityClient {
               (0...32).contains(slice.firstPage), (0...(32 - slice.firstPage)).contains(slice.pageCount),
               slice.sessions >= 0 else { throw HubClientError.invalidResponse }
         var usage = slice.totals
+        var projects: [String: ProjectUsage] = [:]
         var sessions: [String: SessionUsage] = [:]
         do {
             for page in slice.firstPage..<(slice.firstPage + slice.pageCount) {
@@ -183,20 +187,65 @@ actor HubClient: HubDataClient, LiveActivityClient {
                 let result = try await fetch(FixedRangePage.self, path: "api/fixed-ranges", query: query, configuration: configuration)
                 for row in result.rows {
                     guard row.range == period.rawValue else { throw HubClientError.invalidResponse }
+                    if let project = row.project, projects.updateValue(project, forKey: row.key) != nil { throw HubClientError.invalidResponse }
                     if var session = row.session {
                         session.sourceDeviceName = device.displayName
                         guard sessions.updateValue(session, forKey: row.key) == nil else { throw HubClientError.invalidResponse }
                     }
                 }
             }
-            guard sessions.count == slice.sessions else { throw HubClientError.invalidResponse }
+            guard slice.projects.map({ $0 == projects.count }) != false, sessions.count == slice.sessions else { throw HubClientError.invalidResponse }
+            usage.projects = projects
             usage.sessions = sessions
         } catch HubClientError.httpStatus(409) { throw HubClientError.httpStatus(409) }
         catch {
             try Task.checkCancellation()
+            usage.projectDetailsUnavailable = (slice.projects ?? 0) > 0
             usage.sessionDetailsOmitted = slice.sessions
         }
         return usage
+    }
+
+    func fetchProjectPages(device: String, revision: String, configuration: HubConfiguration) async throws -> [String: ProjectUsage] {
+        struct Index: Decodable { let revision: String; let pageCount: Int }
+        struct Row: Decodable {
+            let key: String
+            let project: ProjectUsage
+            init(from decoder: Decoder) throws {
+                var tuple = try decoder.unkeyedContainer()
+                key = try tuple.decode(String.self)
+                project = try tuple.decode(ProjectUsage.self)
+            }
+        }
+        let path = "api/all-time-projects"
+        let deviceQuery = [URLQueryItem(name: "deviceId", value: device)]
+        let index = try await fetch(Index.self, path: path, query: deviceQuery, configuration: configuration)
+        guard index.revision == revision, (1...32).contains(index.pageCount) else { throw HubClientError.invalidResponse }
+        var digest = SHA256()
+        digest.update(data: Data("[".utf8))
+        var projects: [String: ProjectUsage] = [:]
+        let prefix = Data(#"{"rows":["#.utf8)
+        for page in 0..<index.pageCount {
+            var req = request(path: path, configuration: configuration)
+            req.url?.append(queryItems: deviceQuery + [URLQueryItem(name: "revision", value: revision),
+                                                       URLQueryItem(name: "page", value: String(page))])
+            let (data, response) = try await session.data(for: req, delegate: redirectGuard)
+            try Self.validate(response)
+            // The Hub hashes the compact JSON array. Keep number spellings and object key order intact.
+            guard data.starts(with: prefix), data.suffix(2) == Data("]}".utf8) else { throw HubClientError.invalidResponse }
+            let body = data.dropFirst(prefix.count).dropLast(2)
+            let rows = try decoder.decode([String: [Row]].self, from: data)["rows"] ?? []
+            guard !rows.isEmpty else { throw HubClientError.invalidResponse }
+            if page > 0 { digest.update(data: Data(",".utf8)) }
+            digest.update(data: body)
+            for row in rows {
+                guard projects.updateValue(row.project, forKey: row.key) == nil else { throw HubClientError.invalidResponse }
+            }
+        }
+        digest.update(data: Data("]".utf8))
+        let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == revision else { throw HubClientError.invalidResponse }
+        return projects
     }
 
     private func fetch<Value: Decodable & Sendable>(

@@ -162,6 +162,48 @@ final class TokenMonitorStore {
         }
     }
 
+    private var pagedProjects: [String: (revision: String, rows: [String: ProjectUsage])] = [:]
+
+    var projectRevisions: [String: String] {
+        selectedPeriod == .allTime ? eligibleProjectRevisions : [:]
+    }
+
+    private var eligibleProjectRevisions: [String: String] {
+        guard let stats else { return [:] }
+        let devices = Set((stats.devices ?? []).filter {
+            $0.allTimeProjectsOmitted == true && $0.allTimeProjectsIncomplete != true && $0.projectsEnabled != false
+        }.map(\.id))
+        return (stats.allTimeProjectRevisions ?? [:]).filter { devices.contains($0.key) }
+    }
+
+    var projectDetailsIncomplete: Bool {
+        guard let stats else { return false }
+        if selectedPeriod == .allTime {
+            if stats.projectsIncomplete == true && (stats.devices ?? []).isEmpty { return true }
+            let revisions = eligibleProjectRevisions
+            return (stats.devices ?? []).contains { device in
+                if device.projectsEnabled == false { return (device.period(.allTime).totalTokens ?? 0) > 0 }
+                if device.allTimeProjectsIncomplete == true { return true }
+                guard device.allTimeProjectsOmitted == true else { return false }
+                guard let revision = revisions[device.id] else { return true }
+                return pagedProjects[device.id]?.revision != revision
+            }
+        }
+        return (stats.periodProjectsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
+            || currentPeriod.historyOnlyDetails == true || currentPeriod.projectDetailsUnavailable == true
+    }
+
+    func loadProjectPages() async {
+        guard let configuration else { return }
+        let generation = generation
+        for (device, revision) in projectRevisions where pagedProjects[device]?.revision != revision {
+            guard let rows = try? await client.fetchProjectPages(device: device, revision: revision, configuration: configuration),
+                  isCurrent(generation), projectRevisions[device] == revision else { continue }
+            pagedProjects[device] = (revision, rows)
+            projectModelNames()
+        }
+    }
+
     var currentPeriod: UsagePeriod {
         displayPeriod(selectedPeriod)
     }
@@ -192,9 +234,25 @@ final class TokenMonitorStore {
         for (key, reading) in fixedReadings where reading.key == rangeRequest(key) {
             periods[key.rawValue] = reading.aggregate
         }
+        if !pagedProjects.isEmpty {
+            let revisions = eligibleProjectRevisions
+            pagedProjects = pagedProjects.filter { revisions[$0.key] == $0.value.revision }
+        }
+        if !pagedProjects.isEmpty, var all = periods["allTime"] {
+            var projects = all.projects ?? [:]
+            for cached in pagedProjects.values {
+                for (key, row) in cached.rows {
+                    if projects[key] == nil { projects[key] = row } else { projects[key]?.add(row) }
+                }
+            }
+            all.projects = projects
+            periods["allTime"] = all
+        }
         let allPeriods = Array(periods.values) + (stats.devices ?? []).flatMap { Array(($0.periods ?? [:]).values) }
         let modelIDs = allPeriods.flatMap { period in
-            Array((period.models ?? [:]).keys) + (period.sessions ?? [:]).values.flatMap { Array(($0.models ?? [:]).keys) + [$0.latestModel].compactMap { $0 } }
+            let projectModels = (period.projects ?? [:]).values.flatMap { Array(($0.models ?? [:]).keys) }
+            let sessionModels = (period.sessions ?? [:]).values.flatMap { Array(($0.models ?? [:]).keys) + [$0.latestModel].compactMap { $0 } }
+            return Array((period.models ?? [:]).keys) + sessionModels + projectModels
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let resolver = modelAliases.resolver(modelIDs: modelIDs)
@@ -207,6 +265,11 @@ final class TokenMonitorStore {
                 }
             }
             var result = period
+            result.projects = period.projects?.mapValues { project in
+                var row = project
+                row.models = ModelAliasSettings.fold(project.models, using: resolver)
+                return row
+            }
             result.models = ModelAliasSettings.fold(period.models, using: resolver)
             result.modelCosts = ModelAliasSettings.fold(period.modelCosts, using: resolver)
             result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
@@ -296,6 +359,7 @@ final class TokenMonitorStore {
         connectionNoticeTask = nil
         connectionNoticePhase = .live
         generation = UUID()
+        pagedProjects = [:]
         fixedReadings = [:]
         publication = 0
         refreshID = nil

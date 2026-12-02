@@ -45,16 +45,19 @@ The app reads:
 - `GET /api/stats`
 - `GET /api/stats/stream`
 - `GET /api/history`
-- `GET /api/fixed-ranges` for revisioned per-device totals and session pages, with retained History from `GET /api/devices` when a range is unavailable
+- `GET /api/fixed-ranges` for revisioned per-device totals, sessions and projects, with retained History from `GET /api/devices` when a range is unavailable
+- `GET /api/all-time-projects` for paged project breakdowns when a device omits them from stats
 - `GET /api/sync/settings/limitAccountPresentation` for shared account names and order
 - `GET /api/subscriptions` (read-only shared billing records)
 - `POST /api/live-activities/register` and `DELETE /api/live-activities/{activityID}` for ActivityKit push-token registration
 
-The shared secret is sent as a bearer token and is stored in the iOS Keychain. The Hub URL is stored in user defaults.
+Settings → Hub saves multiple Hub URLs. Tap a saved Hub to switch the app, widgets and Live Activity to that destination. Each URL has its own Keychain entry for the bearer secret. Existing single-Hub connections carry over on the first save.
 
 When the Hub has APNs ActivityKit credentials configured, the app registers its Live Activity push token with the Hub. The Hub then sends remote updates while the app is suspended; without those credentials, local updates and the iOS background-refresh fallback still work.
 
 The display language can follow the system or be set to English, Traditional Chinese, Simplified Chinese, Japanese, or Korean. The display currency and subscription conversion use the desktop currency catalogue and its built-in rates; USD uses the compact `$` symbol.
+
+Insights lists projects by token usage. Open a project for its tool and model breakdown, or open Models to search by name. Partial project or model attribution stays visible when a device cannot supply the complete rollup.
 
 ## Quota presentation
 
@@ -72,7 +75,7 @@ Widgets read the latest App Group snapshot. The app publishes while connected, a
 
 The icon-only native tab bar provides Overview, Limits, Sessions, Insights and Settings with Desktop vector artwork and localized accessibility names. Overview defaults to three recent interactive sessions, prioritizing running sessions, and its Sections editor can reorder or hide that block. Sessions deep links open the root tab. Settings keeps Hub first, followed by compact Live Activity and Widgets rows showing their purpose and status. Full previews and controls live in their customizer pages; Widget counts reflect WidgetKit’s current configurations, with unavailable results kept distinct from zero. A dismissible Overview invitation appears when both surfaces are unused.
 
-The Sessions screen shows bounded today/month summaries from authenticated Hub stats, with tool, model and project search. It does not fetch conversation transcripts. Canonical titles appear only if the sending device and Hub have enabled title sync. Omitted session detail is disclosed while aggregate totals remain complete.
+Sessions supports Today, Yesterday, This week, Last 7 days, Last 30 days and This month. Filter by tool, sort by recent activity or token usage, and search by tool, model or project. The tool subtotal and share use the selected period’s accounting totals, including usage without visible session details. It does not fetch conversation transcripts. Canonical titles appear only if the sending device and Hub have enabled title sync. Omitted session detail is disclosed while aggregate totals remain complete.
 
 Codex and Claude rows show the recorded reasoning effort beside the model, including grouped conversations, without tying that setting to context/cache expiry. Senpi uses the Desktop artwork, and Muse Code follows the shared provider order. New provider accounts and quota windows remain driven by Hub data; configure their credentials in Desktop or the collector.
 
