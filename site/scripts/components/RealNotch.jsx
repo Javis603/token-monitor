@@ -223,8 +223,12 @@ export default function RealNotch({ embedded = false, compact = false }) {
       }
     }
     window.addEventListener("message", onMessage);
-    return function () { window.removeEventListener("message", onMessage); window.clearTimeout(closeTimer.current); };
+    return () => window.removeEventListener("message", onMessage);
   }, [compact, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
+
+  useEffect(function disposeCloseTimer() {
+    return () => window.clearTimeout(closeTimer.current);
+  }, []);
 
   useEffect(function followLanguage() {
     var frame = frameRef.current;

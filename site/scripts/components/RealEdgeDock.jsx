@@ -302,8 +302,12 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       }
     }
     window.addEventListener("message", onMessage);
-    return function () { window.removeEventListener("message", onMessage); cancelClose(); };
+    return () => window.removeEventListener("message", onMessage);
   }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly]);
+
+  useEffect(function disposeCloseTimer() {
+    return () => window.clearTimeout(closeTimer.current);
+  }, []);
 
   useEffect(function followLanguage() {
     [railRef.current, bubbleRef.current].forEach(function (frame) {
