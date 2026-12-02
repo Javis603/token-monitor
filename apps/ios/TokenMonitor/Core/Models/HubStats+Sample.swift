@@ -110,7 +110,15 @@ extension HubStats {
         month: UsagePeriod,
         allTime: UsagePeriod
     ) -> [DeviceSnapshot] {
-        [
+        let calendar = Calendar.autoupdatingCurrent
+        let now = Date.now
+        let windows = DeviceSnapshot.PeriodWindows(
+            timeZone: calendar.timeZone.identifier,
+            today: .init(key: DashboardPeriod.dayKey(now, zone: calendar.timeZone),
+                         endsAt: calendar.dateInterval(of: .day, for: now)?.end.formatted(.iso8601)),
+            month: nil
+        )
+        return [
             DeviceSnapshot(
                 deviceId: "macbook-m5",
                 hostname: "macbook-m5",
@@ -126,7 +134,8 @@ extension HubStats {
                     UsagePeriodKey.today.rawValue: today,
                     UsagePeriodKey.month.rawValue: month,
                     UsagePeriodKey.allTime.rawValue: allTime
-                ]
+                ],
+                periodWindows: windows
             ),
             DeviceSnapshot(
                 deviceId: "9950x3d",
@@ -151,7 +160,8 @@ extension HubStats {
                         models: ["gpt-5.5": 16_700],
                         modelCosts: ["gpt-5.5": 0.02]
                     )
-                ]
+                ],
+                periodWindows: windows
             )
         ]
     }

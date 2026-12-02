@@ -7,6 +7,7 @@ struct DashboardActivity: View {
     @State private var metric = TrendMetric.tokens
     @State private var width: CGFloat = 360
     let snapshot: DashboardSnapshot
+    var panelHeight: CGFloat? = nil
 
     private enum Stage: String { case flow, skyline, heatmap }
 
@@ -33,31 +34,47 @@ struct DashboardActivity: View {
                     }
                 }
 
-                if stage == .flow {
-                    TimelineView(.periodic(from: .now, by: 30)) { tick in
-                        DashboardFlow(
-                            snapshot: snapshot, now: tick.date, compact: width < 490 || typeSize.isAccessibilitySize
-                        )
-                    }
-                } else if let days = snapshot.history.daily, !days.isEmpty {
-                    let model = HeatmapModel.make(days: days, metric: metric, weekCount: 53)
-                    if stage == .heatmap {
-                        ActivityHeatmap(model: model, metric: metric, currency: preferences.currency)
-                    } else {
-                        DashboardSkyline(model: model, days: days, metric: metric, currency: preferences.currency)
-                    }
-                    if let streak = snapshot.history.summary?.currentStreak {
-                        LabeledContent("Current streak") {
-                            Text("\(Int(streak)) days")
+                if panelHeight != nil && (stage != .skyline || typeSize.isAccessibilitySize) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            stageContent(fitsPanel: false)
                         }
-                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 } else {
-                    Text("No Usage Yet").font(.subheadline).foregroundStyle(.secondary)
+                    stageContent(fitsPanel: panelHeight != nil)
                 }
             }
+            .frame(height: panelHeight.map { max(0, $0 - 2 * DesignTokens.cardPadding) }, alignment: .topLeading)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        }
+    }
+
+    @ViewBuilder private func stageContent(fitsPanel: Bool) -> some View {
+        if stage == .flow {
+            TimelineView(.periodic(from: .now, by: 30)) { tick in
+                DashboardFlow(
+                    snapshot: snapshot, now: tick.date, compact: width < 490 || typeSize.isAccessibilitySize
+                )
+            }
+        } else if let days = snapshot.history.daily, !days.isEmpty {
+            let model = HeatmapModel.make(days: days, metric: metric, weekCount: 53)
+            if stage == .heatmap {
+                ActivityHeatmap(model: model, metric: metric, currency: preferences.currency)
+            } else {
+                DashboardSkyline(model: model, days: days, metric: metric, currency: preferences.currency,
+                                 fitsPanel: fitsPanel, streak: snapshot.history.summary?.currentStreak)
+            }
+            if !fitsPanel, let streak = snapshot.history.summary?.currentStreak {
+                LabeledContent("Current streak") {
+                    Text("\(Int(streak)) days")
+                }
+                .font(.footnote)
+            }
+        } else {
+            Text("No Usage Yet").font(.subheadline).foregroundStyle(.secondary)
         }
     }
 
@@ -167,6 +184,7 @@ private struct DashboardFlow: View {
                         .padding()
                 }
                 .navigationTitle("Session")
+                .toolbar { AppNavigationItems() }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -299,6 +317,8 @@ private struct DashboardSkyline: View {
     let leaders: [Date: String]
     let metric: TrendMetric
     let currency: AppCurrency
+    let fitsPanel: Bool
+    let streak: Double?
     @Environment(\.tokenUnits) private var tokenUnits
     @Environment(\.locale) private var locale
     @State private var selected: Date?
@@ -310,10 +330,12 @@ private struct DashboardSkyline: View {
     @GestureState private var rotation = CGSize.zero
     @GestureState private var magnification = 1.0
 
-    init(model: HeatmapModel, days: [HistoryDay], metric: TrendMetric, currency: AppCurrency) {
+    init(model: HeatmapModel, days: [HistoryDay], metric: TrendMetric, currency: AppCurrency, fitsPanel: Bool, streak: Double?) {
         self.model = model
         self.metric = metric
         self.currency = currency
+        self.fitsPanel = fitsPanel
+        self.streak = streak
         let byDate = Dictionary(days.compactMap { day in day.localDateValue.map { ($0, day) } },
                                 uniquingKeysWith: { _, last in last })
         readings = byDate
@@ -335,57 +357,26 @@ private struct DashboardSkyline: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let date = selected, let cell = model.cell(on: date) {
-                Text(readout(cell)).font(.footnote.monospacedDigit())
+            HStack(alignment: .firstTextBaseline) {
+                if let date = selected, let cell = model.cell(on: date) {
+                    Text(readout(cell)).font(.footnote.monospacedDigit())
+                } else {
+                    Text("\(model.activeDays) active days").font(.footnote).foregroundStyle(.secondary)
+                    if fitsPanel, let streak {
+                        Spacer()
+                        HStack {
+                            Text("Current streak")
+                            Text("\(Int(streak)) days")
+                        }
+                        .font(.footnote)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            if fitsPanel {
+                plot.frame(minHeight: 0, maxHeight: .infinity)
             } else {
-                Text("\(model.activeDays) active days").font(.footnote).foregroundStyle(.secondary)
-            }
-            GeometryReader { proxy in
-                let angle = yaw - rotation.width * 0.007
-                let tilt = min(1.3, max(0.18, pitch + rotation.height * 0.006))
-                let scene = project(in: proxy.size, angle: angle, tilt: tilt, zoom: clampedZoom(zoom * magnification))
-                let towers = scene.towers
-                Canvas { context, _ in
-                    context.fill(scene.floor, with: .color(.secondary.opacity(0.06)))
-                    context.stroke(scene.floor, with: .color(.secondary.opacity(0.22)), lineWidth: 0.6)
-                    for tower in towers {
-                        let color = color(for: tower.cell)
-                        context.fill(tower.right, with: .color(color.opacity(0.55)))
-                        context.fill(tower.left, with: .color(color.opacity(0.78)))
-                        context.fill(tower.top, with: .color(color))
-                        if selected == tower.cell.date { context.stroke(tower.top, with: .color(.primary), lineWidth: 1.5) }
-                    }
-                    for (date, position) in scene.months {
-                        let title = Text(date, format: .dateTime.month(.abbreviated).locale(locale))
-                            .font(.caption2).foregroundStyle(.secondary)
-                        context.draw(title, at: position, anchor: .top)
-                    }
-                }
-                .clipped()
-                .contentShape(.rect)
-                .gesture(DragGesture(minimumDistance: 10)
-                    .updating($rotation) { value, state, _ in state = value.translation }
-                    .onEnded { value in
-                        yaw -= value.translation.width * 0.007
-                        pitch = min(1.3, max(0.18, pitch + value.translation.height * 0.006))
-                    })
-                .simultaneousGesture(MagnifyGesture()
-                    .updating($magnification) { value, scale, _ in scale = value.magnification }
-                    .onEnded { value in zoom = clampedZoom(zoom * value.magnification) })
-                .onTapGesture { point in
-                    selected = towers.last { $0.top.contains(point) || $0.left.contains(point) || $0.right.contains(point) }?.cell.date
-                }
-            }
-            .aspectRatio(3.1, contentMode: .fit)
-            .frame(minHeight: 125)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Activity skyline")
-            .accessibilityValue(selected.flatMap { model.cell(on: $0) }.map(readout) ?? String(localized: "\(model.activeDays) active days"))
-            .accessibilityAdjustableAction { direction in
-                let cells = model.weeks.flatMap(\.cells).filter(\.hasData)
-                guard !cells.isEmpty else { return }
-                let index = cells.firstIndex { $0.date == selected } ?? cells.count
-                selected = cells[max(0, min(cells.count - 1, index + (direction == .increment ? 1 : -1)))].date
+                plot.aspectRatio(3.1, contentMode: .fit).frame(minHeight: 125)
             }
             HStack {
                 Picker("Skyline color", selection: $toolColors) {
@@ -422,6 +413,54 @@ private struct DashboardSkyline: View {
                     }
                 }
             }
+        }
+    }
+
+    private var plot: some View {
+        GeometryReader { proxy in
+            let angle = yaw - rotation.width * 0.007
+            let tilt = min(1.3, max(0.18, pitch + rotation.height * 0.006))
+            let scene = project(in: proxy.size, angle: angle, tilt: tilt, zoom: clampedZoom(zoom * magnification))
+            let towers = scene.towers
+            Canvas { context, _ in
+                context.fill(scene.floor, with: .color(.secondary.opacity(0.06)))
+                context.stroke(scene.floor, with: .color(.secondary.opacity(0.22)), lineWidth: 0.6)
+                for tower in towers {
+                    let color = color(for: tower.cell)
+                    context.fill(tower.right, with: .color(color.opacity(0.55)))
+                    context.fill(tower.left, with: .color(color.opacity(0.78)))
+                    context.fill(tower.top, with: .color(color))
+                    if selected == tower.cell.date { context.stroke(tower.top, with: .color(.primary), lineWidth: 1.5) }
+                }
+                for (date, position) in scene.months {
+                    let title = Text(date, format: .dateTime.month(.abbreviated).locale(locale))
+                        .font(.caption2).foregroundStyle(.secondary)
+                    context.draw(title, at: position, anchor: .top)
+                }
+            }
+            .clipped()
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 10)
+                .updating($rotation) { value, state, _ in state = value.translation }
+                .onEnded { value in
+                    yaw -= value.translation.width * 0.007
+                    pitch = min(1.3, max(0.18, pitch + value.translation.height * 0.006))
+                })
+            .simultaneousGesture(MagnifyGesture()
+                .updating($magnification) { value, scale, _ in scale = value.magnification }
+                .onEnded { value in zoom = clampedZoom(zoom * value.magnification) })
+            .onTapGesture { point in
+                selected = towers.last { $0.top.contains(point) || $0.left.contains(point) || $0.right.contains(point) }?.cell.date
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Activity skyline")
+        .accessibilityValue(selected.flatMap { model.cell(on: $0) }.map(readout) ?? String(localized: "\(model.activeDays) active days"))
+        .accessibilityAdjustableAction { direction in
+            let cells = model.weeks.flatMap(\.cells).filter(\.hasData)
+            guard !cells.isEmpty else { return }
+            let index = cells.firstIndex { $0.date == selected } ?? cells.count
+            selected = cells[max(0, min(cells.count - 1, index + (direction == .increment ? 1 : -1)))].date
         }
     }
 

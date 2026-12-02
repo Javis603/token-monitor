@@ -5,6 +5,8 @@ struct SettingsView: View {
     @Environment(TokenMonitorStore.self) private var store
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage("dashboardShowsVelocity") private var showsVelocity = true
+    @AppStorage("dashboardShowsQuotas") private var showsQuotas = true
 
     var body: some View {
         settingsForm
@@ -84,12 +86,17 @@ struct SettingsView: View {
                     regionalSection(preferences: preferences)
                 }
                 customizeRow(
-                    "Overview",
+                    "Usage Dashboard",
                     icon: "house.fill",
-                    tint: Color(red: 0.95, green: 0.58, blue: 0.2),
-                    value: Text("\(visibleOverviewSectionCount) sections")
+                    tint: Color(red: 0.95, green: 0.58, blue: 0.2)
                 ) {
-                    overviewSection(preferences: preferences)
+                    Section("Display") {
+                        Toggle("Live velocity", isOn: $showsVelocity)
+                        Toggle("Limits", isOn: $showsQuotas)
+                    }
+                    Section("Rows") {
+                        HomeCountControls()
+                    }
                 }
                 NavigationLink {
                     LimitProviderOrderEditor()
@@ -207,12 +214,6 @@ struct SettingsView: View {
             .filter { !preferences.hiddenLimitProviders.contains($0) }.count
     }
 
-    private var visibleOverviewSectionCount: Int {
-        OverviewSection.allCases.filter {
-            !preferences.hiddenOverviewSections.contains($0.id)
-        }.count
-    }
-
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     }
@@ -231,6 +232,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background { AppBackground() }
             .navigationTitle(title)
+            .toolbar { AppNavigationItems() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarVisibility(.visible, for: .navigationBar)
             .tint(DesignTokens.accent)
@@ -264,37 +266,6 @@ struct SettingsView: View {
             }
         } footer: {
             Text("Usage costs are converted from USD for display. Provider balances keep their original currency.")
-        }
-    }
-
-    @ViewBuilder
-    private func overviewSection(preferences: AppPreferences) -> some View {
-        @Bindable var preferences = preferences
-
-        Section {
-            Stepper(
-                value: $preferences.homeLimitCount,
-                in: 1...8,
-                step: 1
-            ) {
-                LabeledContent("AI limits on Overview") {
-                    Text(preferences.homeLimitCount, format: .number)
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.accent)
-                }
-            }
-            HomeCountControls()
-            Toggle("Live speed", isOn: $preferences.showsLiveTokenRate)
-            NavigationLink {
-                OverviewSectionOrderEditor()
-            } label: {
-                LabeledContent("Sections") {
-                    Text("\(visibleOverviewSectionCount) visible")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } footer: {
-            Text("Show new timed output near the top of Overview. The rate returns to a dash when updates stop.")
         }
     }
 
@@ -465,6 +436,7 @@ struct HubConnectionView: View {
         .scrollContentBackground(.hidden)
         .background { AppBackground() }
         .navigationTitle("Hub")
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
         .tint(DesignTokens.accent)

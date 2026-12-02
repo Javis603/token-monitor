@@ -59,6 +59,7 @@ struct DashboardTrends: View {
                             NavigationLink("All days") {
                                 List(window.rows.reversed()) { row in ledgerRow(row) }
                                     .navigationTitle("Daily breakdown")
+                                    .toolbar { AppNavigationItems() }
                             }
                             .font(.subheadline.weight(.semibold))
                         }
@@ -94,6 +95,7 @@ struct DashboardTrends: View {
                     }
                 }
                 .navigationTitle(day.localDateValue?.formatted(.dateTime.year().month().day().locale(locale)) ?? day.id)
+                .toolbar { AppNavigationItems() }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { selectedDay = nil } }
             }

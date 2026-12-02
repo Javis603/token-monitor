@@ -3,6 +3,7 @@ import SwiftUI
 /// Like the desktop dashboard, device and date filters do not change current Hub account quotas.
 struct DashboardQuotas: View {
     let snapshot: DashboardSnapshot
+    var panelHeight: CGFloat? = nil
     @Environment(TokenMonitorStore.self) private var store
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -10,42 +11,49 @@ struct DashboardQuotas: View {
 
     var body: some View {
         let accounts = sortedAccounts
+        let height = dynamicTypeSize.isAccessibilitySize ? nil : panelHeight
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(snapshot.deviceID == nil ? LocalizedStringKey("Limits") : LocalizedStringKey("Hub quotas"))
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Text("Remaining")
-                        .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                NavigationLink {
+                    LimitsView()
+                } label: {
+                    HStack {
+                        Text(snapshot.deviceID == nil ? LocalizedStringKey("Limits") : LocalizedStringKey("Hub quotas"))
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Text("Remaining").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: DesignTokens.controlHeight)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
                 if accounts.isEmpty {
                     Text("No limit data from this Hub")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     let counts = Dictionary(grouping: accounts, by: \.normalizedProviderID).mapValues(\.count)
-                    accountPreview(accounts, counts: counts)
-                    NavigationLink {
-                        LimitsView()
-                    } label: {
-                        HStack {
-                            Text("AI Limits")
-                            Spacer()
-                            Image(systemName: "chevron.right").imageScale(.small)
+                    if height != nil {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                accountPreview(accounts, counts: counts, maxRows: nil)
+                            }
                         }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: DesignTokens.controlHeight)
-                        .contentShape(.rect)
+                        .scrollBounceBehavior(.basedOnSize)
+                    } else {
+                        accountPreview(accounts, counts: counts, maxRows: 8)
                     }
                 }
             }
+            // Size the material along with the content, including the card's own insets.
+            .frame(height: height.map { max(0, $0 - 2 * DesignTokens.cardPadding) }, alignment: .topLeading)
         }
     }
 
-    /// Keep the preview finite in the vertical page scroll. The link exposes every account and window.
-    private func accountPreview(_ accounts: [LimitProvider], counts: [String: Int]) -> some View {
-        var budget = 8
+    /// Limit the inline preview; the fixed-height desktop-style panel scrolls all accounts.
+    private func accountPreview(_ accounts: [LimitProvider], counts: [String: Int], maxRows: Int?) -> some View {
+        var budget = maxRows ?? .max
         let preview: [(account: LimitProvider, windows: [LimitWindow])] = accounts.compactMap { account in
             guard budget > 0 else { return nil }
             let windows = Array(dashboardWindows(account).prefix(budget))

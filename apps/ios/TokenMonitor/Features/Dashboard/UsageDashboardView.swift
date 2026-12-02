@@ -16,6 +16,7 @@ struct UsageDashboardView: View {
     @State private var period = DashboardPeriod.today
     @State private var deviceID: String?
     @State private var showsTrends = false
+    @State private var scrollPosition = ScrollPosition(edge: .top)
     @AppStorage("dashboardShowsVelocity") private var showsVelocity = true
     @AppStorage("dashboardShowsQuotas") private var showsQuotas = true
 
@@ -24,51 +25,58 @@ struct UsageDashboardView: View {
             let layout = DashboardWidth.resolve(width: window.size.width, accessibility: dynamicType.isAccessibilitySize)
             let inset: CGFloat = layout == .compact ? 14 : DesignTokens.screenPadding
             let width = max(0, window.size.width - 2 * inset)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    controls(layout: layout)
-                    ConnectionStatusNotice(phase: store.connectionNoticePhase) {
-                        Task { await store.refresh() }
-                    }
-                    DashboardScopeReader(period: period, deviceID: deviceID) { snapshot in
-                        if showsTrends {
-                            DashboardTrends(history: snapshot.history, columns: layout == .wide ? 2 : 1)
-                        } else {
-                            overview(snapshot, layout: layout, width: width)
+            VStack(spacing: 0) {
+                controls(layout: layout, shortWindow: window.size.height < 350)
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, 4)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        ConnectionStatusNotice(phase: store.connectionNoticePhase) {
+                            Task { await store.refresh() }
+                        }
+                        DashboardScopeReader(period: period, deviceID: deviceID) { snapshot in
+                            if showsTrends {
+                                DashboardTrends(history: snapshot.history, columns: layout == .wide ? 2 : 1)
+                            } else {
+                                overview(snapshot, layout: layout, width: width)
+                            }
                         }
                     }
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, inset)
-                .padding(.vertical, 12)
+                .scrollPosition($scrollPosition)
+                .onChange(of: showsTrends) { scrollPosition.scrollTo(edge: .top) }
+                .refreshable { await store.refresh() }
             }
-            .refreshable { await store.refresh() }
         }
         .background { AppBackground() }
         .navigationTitle("Usage Dashboard")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await store.refresh() }
-                    }
-                    if !showsTrends {
-                        Toggle("Live velocity", isOn: $showsVelocity)
-                        Toggle("Limits", isOn: $showsQuotas)
-                    }
-                } label: {
-                    Label("Dashboard settings", systemImage: "slider.horizontal.3")
-                }
-            }
-        }
+        .toolbar { AppNavigationItems() }
         .onChange(of: store.stats?.sortedDevices.map(\.id)) { _, devices in
             if let deviceID, let devices, !devices.contains(deviceID) { self.deviceID = nil }
         }
     }
 
     @ViewBuilder
-    private func controls(layout: DashboardWidth) -> some View {
-        if layout == .wide {
+    private func controls(layout: DashboardWidth, shortWindow: Bool) -> some View {
+        if shortWindow && layout != .wide {
+            HStack {
+                deviceSelector.labelStyle(.iconOnly)
+                if !showsTrends {
+                    Picker("Period", selection: $period) { periods(short: true) }
+                        .pickerStyle(.menu)
+                }
+                Spacer(minLength: 0)
+                if dynamicType.isAccessibilitySize {
+                    pagePicker.pickerStyle(.menu)
+                } else {
+                    pagePicker.pickerStyle(.segmented).frame(maxWidth: 180)
+                }
+            }
+        } else if layout == .wide {
             HStack(spacing: 16) {
                 deviceSelector.frame(maxWidth: 220, alignment: .leading)
                 if !showsTrends {
@@ -76,7 +84,7 @@ struct UsageDashboardView: View {
                         .pickerStyle(.segmented)
                 }
                 Spacer(minLength: 0)
-                pagePicker.frame(maxWidth: 200)
+                pagePicker.pickerStyle(.segmented).frame(maxWidth: 200)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -85,7 +93,8 @@ struct UsageDashboardView: View {
                     : AnyLayout(HStackLayout(spacing: 12))
                 row {
                     deviceSelector.frame(maxWidth: .infinity, alignment: .leading)
-                    pagePicker.frame(maxWidth: dynamicType.isAccessibilitySize ? .infinity : 180)
+                    pagePicker.pickerStyle(.segmented)
+                        .frame(maxWidth: dynamicType.isAccessibilitySize ? .infinity : 180)
                 }
                 if !showsTrends {
                     if layout == .regular {
@@ -125,7 +134,6 @@ struct UsageDashboardView: View {
             Text("Overview").tag(false)
             Text("Trends").tag(true)
         }
-        .pickerStyle(.segmented)
     }
 
     private func periods(short: Bool) -> some View {
@@ -145,7 +153,8 @@ struct UsageDashboardView: View {
     }
 
     private func overview(_ snapshot: DashboardSnapshot, layout: DashboardWidth, width: CGFloat) -> some View {
-        VStack(spacing: 16) {
+        let panelHeight: CGFloat? = layout == .wide ? 260 : nil
+        return VStack(spacing: layout == .wide ? 12 : 16) {
             band(sideBySide: layout != .compact, width: width, share: layout == .wide ? 0.65 : 0.56, showsSecondary: showsVelocity) {
                 DashboardHero(snapshot: snapshot)
             } secondary: {
@@ -153,9 +162,9 @@ struct UsageDashboardView: View {
             }
             .fixedSize(horizontal: false, vertical: layout != .compact && showsVelocity)
             band(sideBySide: layout == .wide, width: width, share: 0.65, showsSecondary: showsQuotas) {
-                DashboardActivity(snapshot: snapshot)
+                DashboardActivity(snapshot: snapshot, panelHeight: panelHeight)
             } secondary: {
-                DashboardQuotas(snapshot: snapshot)
+                DashboardQuotas(snapshot: snapshot, panelHeight: panelHeight)
             }
             DashboardLifetime(summary: snapshot.history.summary)
             band(sideBySide: layout != .compact, width: width, share: 0.5) {

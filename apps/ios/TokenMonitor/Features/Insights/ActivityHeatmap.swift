@@ -23,22 +23,25 @@ struct ActivityHeatmap: View {
     @State private var gridWidth = 0.0
     @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
-    private let cellGap = 3.0
+    private var cellGap: Double {
+        min(3, max(1, gridWidth / Double(max(1, model.weeks.count)) * 0.18))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             readout
 
-            VStack(alignment: .leading, spacing: 4) {
-                monthHeader
-                grid
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: Double.self) { proxy in
-                proxy.size.width
-            } action: { width in
-                gridWidth = width
-            }
+            // Measure the window's proposal independently of the previous grid's cell widths.
+            // The overlay cannot enlarge its parent when a window or dashboard column shrinks.
+            Color.clear
+                .frame(height: 18 + 7 * cellWidth + 6 * cellGap)
+                .overlay(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        monthHeader
+                        grid
+                    }
+                }
+                .onGeometryChange(for: Double.self) { $0.size.width } action: { gridWidth = $0 }
 
             legend
         }
@@ -128,20 +131,19 @@ struct ActivityHeatmap: View {
     }
 
     private var monthHeader: some View {
-        HStack(spacing: cellGap) {
-            ForEach(model.weeks) { week in
-                ZStack(alignment: .leading) {
-                    if let label = monthLabel(for: week) {
-                        Text(label)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .frame(width: cellWidth, height: 14, alignment: .leading)
+        Canvas { context, size in
+            var previousEnd = -Double.infinity
+            for week in model.weeks {
+                guard let label = monthLabel(for: week) else { continue }
+                let text = context.resolve(Text(verbatim: label).font(.caption2).foregroundStyle(.secondary))
+                let length = text.measure(in: size).width
+                let x = min(Double(week.index) * (cellWidth + cellGap), size.width - length)
+                guard x >= 0, x >= previousEnd + 4 else { continue }
+                context.draw(text, at: CGPoint(x: x, y: size.height), anchor: .bottomLeading)
+                previousEnd = x + length
             }
         }
+        .frame(height: 14)
         .accessibilityHidden(true)
     }
 

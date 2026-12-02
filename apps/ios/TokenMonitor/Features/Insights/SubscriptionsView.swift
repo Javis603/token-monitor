@@ -56,6 +56,7 @@ struct SubscriptionsView: View {
             }
         }
         .navigationTitle(String(localized: "Subscriptions", table: "AppAlignment"))
+        .toolbar { AppNavigationItems(refreshAdditionalData: { store.subscriptions.refresh() }) }
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
         .background { AppBackground() }

@@ -8,9 +8,6 @@ struct HomeCountControls: View {
         countRow("Models", module: "model")
         countRow("Sessions", module: "session")
         countRow("Devices", module: "device")
-        Text(String(localized: "Running and waiting sessions remain visible beyond this count.", table: "AppAlignment"))
-            .font(.caption)
-            .foregroundStyle(.secondary)
     }
 
     private func countRow(_ title: LocalizedStringKey, module: String) -> some View {

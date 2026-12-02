@@ -286,42 +286,27 @@ struct DashboardLayoutTests {
         }
     }
 
-    // Keep both window-manipulating tests in this serialized suite.
-    // Toolbar controls stay inside the window while native leading items reserve space.
-    @Test func overviewPeriodPickerStaysInsideResizedWindow() async throws {
+    @Test func dashboardHomeControlsStayVisibleWhenResizedAndScrolled() async throws {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = try #require(scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
-        let actualSize = scene.coordinateSpace.bounds.size
-        let suiteName = "HeaderResize-\(UUID())"
+        let suiteName = "DashboardHeader-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         let preferences = AppPreferences(defaults: defaults, snapshotStore: .init(fileURL: nil))
-        preferences.showsLiveTokenRate = true
         let store = TokenMonitorStore.preview
 
         func content(size: CGSize) -> some View {
-            NavigationStack {
-                OverviewView(selectedTab: .constant(.overview))
-                    .toolbar {
-                        // Reserve leading toolbar space, as window controls do on iPad.
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Back", systemImage: "chevron.left") {}
-                                .frame(width: 64)
-                        }
-                    }
-            }
-            .environment(store)
-            .environment(preferences)
-            .environment(\.locale, Locale(identifier: "en_US"))
-            .environment(\.colorScheme, .light)
-            .environment(\.dynamicTypeSize, .large)
-            .environment(\.horizontalSizeClass, size.width >= 700 ? .regular : .compact)
-            .frame(width: size.width, height: size.height)
+            NavigationStack { OverviewView(selectedTab: .constant(.overview)) }
+                .environment(store)
+                .environment(preferences)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .environment(\.dynamicTypeSize, .large)
+                .environment(\.horizontalSizeClass, size.width >= 700 ? .regular : .compact)
+                .frame(width: size.width, height: size.height)
         }
-        let host = UIHostingController(rootView: content(size: actualSize))
+        let host = UIHostingController(rootView: content(size: scene.coordinateSpace.bounds.size))
         host.safeAreaRegions = []
         let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer {
@@ -331,46 +316,53 @@ struct DashboardLayoutTests {
             defaults.removePersistentDomain(forName: suiteName)
         }
 
-        let sizes: [(String, CGSize)] = [
-            ("actual-window", actualSize),
-            ("wide", CGSize(width: 1180, height: 775)),
-            ("narrow-500", CGSize(width: 500, height: 775)),
-            ("narrow-390", CGSize(width: 390, height: 775)),
-            ("restore-500", CGSize(width: 500, height: 775))
-        ]
-        for (name, size) in sizes {
-            // Keep one hosting controller / NavigationStack alive through resize.
+        for width: CGFloat in [1180, 390, 820] {
+            let size = CGSize(width: width, height: 660)
+            let viewport = CGRect(origin: .zero, size: size)
             host.rootView = content(size: size)
-            window.frame = CGRect(origin: .zero, size: size)
-            host.view.frame = CGRect(origin: .zero, size: size)
-            host.view.setNeedsLayout()
+            window.frame = viewport
+            host.view.frame = viewport
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(400))
-            // A managed iPad scene can reassert the physical UIWindow frame.
-            // Preserve an explicit viewport on the same hosted SwiftUI root.
-            host.view.frame = CGRect(origin: .zero, size: size)
-            host.view.setNeedsLayout()
+            // A managed scene can reassert the physical window size during layout.
+            host.view.frame = viewport
             host.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
 
-            let pickers = segmentedControls(in: host.view)
-            print("HEADER_RESIZE \(name): scene=\(actualSize), requested=\(size), host=\(host.view.bounds), window=\(window.bounds), segments=\(pickers.count)")
-            // The narrowest viewport may use Overview's menu fallback.
-            if size.width >= 500 { #expect(!pickers.isEmpty) }
-            for picker in pickers {
-                let rect = picker.convert(picker.bounds, to: host.view)
-                print("HEADER_PICKER \(name): \(rect)")
-                #expect(rect.minX >= -1)
-                #expect(rect.maxX <= host.view.bounds.width + 1)
-                #expect(rect.minY >= -1)
-                #expect(rect.maxY <= host.view.bounds.height + 1)
+            let scroll = try #require(descendants(of: UIScrollView.self, in: host.view).first {
+                $0.bounds.width > width * 0.8 && $0.contentSize.height - $0.bounds.height > 150
+            })
+            let top = -scroll.adjustedContentInset.top
+            scroll.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+            host.view.layoutIfNeeded()
+            let segments = descendants(of: UISegmentedControl.self, in: host.view)
+            let pages = try #require(segments.first { picker in
+                (0..<picker.numberOfSegments).contains {
+                    (picker.titleForSegment(at: $0) ?? picker.actionForSegment(at: $0)?.title) == "Trends"
+                }
+            })
+            var header = [pages]
+            if width >= 720 {
+                let periods = try #require(segments.first { $0.numberOfSegments == DashboardPeriod.allCases.count })
+                header.append(periods)
             }
+            let before = header.map { $0.convert($0.bounds, to: host.view) }
+            for frame in before { #expect(viewport.insetBy(dx: -1, dy: -1).contains(frame)) }
 
+            scroll.setContentOffset(CGPoint(x: 0, y: top + 144), animated: false)
+            try await Task.sleep(for: .milliseconds(100))
+            host.view.layoutIfNeeded()
+            #expect(scroll.contentOffset.y - top > 140)
+            for (picker, frame) in zip(header, before) {
+                let after = picker.convert(picker.bounds, to: host.view)
+                #expect(abs(after.minY - frame.minY) < 1)
+                #expect(viewport.insetBy(dx: -1, dy: -1).contains(after))
+            }
         }
     }
 
-    private func segmentedControls(in view: UIView) -> [UISegmentedControl] {
+    private func descendants<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
         guard !view.isHidden && view.alpha > 0.01 else { return [] }
-        return (view as? UISegmentedControl).map { [$0] } ?? view.subviews.flatMap { segmentedControls(in: $0) }
+        let children = view.subviews.flatMap { descendants(of: type, in: $0) }
+        return (view as? T).map { [$0] + children } ?? children
     }
 }
