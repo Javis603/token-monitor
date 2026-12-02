@@ -866,7 +866,7 @@ test('Antigravity retries a cached CLI reset while RPC quota is also cached', as
   const clock = fakeClock(1_000);
   const events = [];
   let cliMode = 'absent';
-  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, runtimeDeps({
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'auto' }, runtimeDeps({
     autoStart: true,
     autoRetry: false,
     now: clock.now,

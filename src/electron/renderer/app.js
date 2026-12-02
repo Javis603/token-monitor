@@ -346,7 +346,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -14471,7 +14471,8 @@ function renderSettingsListGroups(list, { id, enabledCount, disabled, filtering,
 // falling back to the document.
 function restoreSettingsListFocus(focusedId) {
   if (!focusedId || document.activeElement !== document.body) return;
-  const target = document.getElementById(focusedId);
+  const target = document.getElementById(focusedId)
+    || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
   const control = target?.hidden && target.matches('.settings-reset-button')
@@ -14920,15 +14921,18 @@ function renderLimitProviderCheckboxesNow() {
   }
   const previousChildren = Array.from(els.limitProviderCheckboxes.children);
   const previousRows = Array.from(els.limitProviderCheckboxes.querySelectorAll('.limit-provider-row[data-provider]'));
+  const previousAntigravityConnection = els.limitProviderCheckboxes.querySelector(
+    '.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources'
+  );
   const focusedId = document.activeElement?.id || '';
   const reusableSettingInputs = new Map();
   for (const row of previousRows) {
     const providerId = row.dataset?.provider || '';
-    const settings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
+    const checkboxSettings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
     const inputs = row.querySelectorAll?.(
       ':scope > .accordion-animated-container .limit-provider-settings-list > .settings-item > input[type="checkbox"]'
     ) || [];
-    settings.forEach((setting, index) => {
+    checkboxSettings.forEach((setting, index) => {
       const input = inputs[index];
       if (input) reusableSettingInputs.set(`${providerId}:${setting.key}`, input);
     });
@@ -15087,6 +15091,7 @@ function renderLimitProviderCheckboxesNow() {
     const hasOptions = Boolean(pluginModule?.credentials || pluginModule?.settingsView || accountGroup || settings || sources.length || usageItems.length);
     let optionsContainer = null;
     let optionsInner = null;
+    let connection = null;
     let main = null;
     // A fixed lead column, empty when there is nothing to expand, keeps every
     // icon and name on the same line.
@@ -15115,7 +15120,11 @@ function renderLimitProviderCheckboxesNow() {
       if (accountGroup) {
         accountGroup.classList.add('limit-provider-account-group');
       }
-      if (sources.length) optionsInner.append(limitProviderConnectionDetail(id, sources, isEnabled ? strictLocalProviderStatuses(id) : []));
+      if (sources.length) connection = limitProviderConnectionDetail(
+        id, sources, isEnabled ? strictLocalProviderStatuses(id) : [],
+        id === 'antigravity' ? previousAntigravityConnection : null
+      );
+      if (connection && !connection.isConnected) optionsInner.append(connection);
       optionsContainer.append(optionsInner);
       const toggleOptions = () => {
         const opening = state.limitProviderSettingsExpanded !== id;
@@ -15146,6 +15155,7 @@ function renderLimitProviderCheckboxesNow() {
     else groups.rows.append(row);
     // `moveBefore()` preserves focus and edit state while reparenting. Its
     // destination must already be connected, so the row is mounted first.
+    if (connection?.isConnected) moveLimitProviderLiveNode(optionsInner, connection);
     moveLimitProviderLiveNode(actions, accountStatus);
     moveLimitProviderLiveNode(optionsInner, accountGroup);
     prioritizeLimitProviderAccounts(accountGroup);
@@ -15416,21 +15426,125 @@ function limitProviderAccountStatus(providerId) {
 }
 
 // Where to get a credential lives in the add-account editor, beside its form.
-function limitProviderConnectionDetail(id, sources, readings) {
-  return window.TokenMonitorConnectionPresentation.createConnectionCard({
+function limitProviderConnectionDetail(id, sources, readings, existingCard = null) {
+  let extra = {};
+  let controlsSignature;
+  if (id === 'antigravity') {
+    const mode = state.settings?.antigravityQuotaSource || 'cli';
+    if (mode !== 'auto') {
+      sources = sources.filter(source => source.id === mode);
+      readings = readings.filter(reading => reading.source === mode);
+    }
+    extra = antigravityConnectionControls();
+    controlsSignature = JSON.stringify([currentLocale(), mode, state.antigravityQuotaSourcePending]);
+  }
+  const card = window.TokenMonitorConnectionPresentation.createConnectionCard({
     document, t, sources, readings,
-    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id)
+    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id),
+    ...extra
   });
+  if (!controlsSignature || !card) return card;
+  card.dataset.controlsSignature = controlsSignature;
+  // Keep the mounted selector and any open popover through reading updates.
+  if (existingCard?.dataset.controlsSignature === controlsSignature) {
+    existingCard.querySelector('.connection-source-list').replaceWith(card.querySelector('.connection-source-list'));
+    return existingCard;
+  }
+  return card;
+}
+
+function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
+  if (nextValue === currentValue || nextValue === 'cli') return false;
+  if (currentValue === 'oauth' && nextValue === 'auto') return false;
+  return nextValue === 'auto' || nextValue === 'oauth';
+}
+
+function antigravityConnectionControls() {
+  const select = document.createElement('select');
+  select.id = 'antigravityQuotaSourceSelect';
+  select.className = 'connection-source-select';
+  for (const value of ['cli', 'auto', 'oauth']) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = t(`settings.limits.antigravityQuotaSource.${value}`);
+    option.dataset.selectDescription = `settings.limits.antigravityQuotaSource.${value}Desc`;
+    select.append(option);
+  }
+  const currentValue = state.settings?.antigravityQuotaSource || 'cli';
+  if (state.antigravityQuotaSourcePending === currentValue) {
+    state.antigravityQuotaSourcePending = '';
+  }
+  select.value = currentValue;
+  select.addEventListener('change', () => {
+    const nextValue = select.value;
+    if (antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue)) {
+      state.antigravityQuotaSourcePending = nextValue;
+      select.value = currentValue;
+      renderLimitProviderCheckboxes();
+      return;
+    }
+    state.antigravityQuotaSourcePending = '';
+    saveSettings({ antigravityQuotaSource: nextValue }).catch(() => {
+      select.value = state.settings?.antigravityQuotaSource || 'cli';
+    });
+  });
+
+  const pending = state.antigravityQuotaSourcePending;
+  let notice = null;
+  if (pending === 'auto' || pending === 'oauth') {
+    notice = document.createElement('div');
+    notice.className = 'limit-provider-confirm-notice';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.className = 'settings-note';
+    message.textContent = t(
+      pending === 'oauth'
+        ? 'settings.limits.antigravityQuotaSource.confirmOauth'
+        : 'settings.limits.antigravityQuotaSource.confirmAuto'
+    );
+    const actions = document.createElement('div');
+    actions.className = 'limit-provider-confirm-actions';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.id = 'antigravityQuotaSourceConfirmButton';
+    confirm.className = 'limit-provider-confirm-accept';
+    confirm.textContent = t('settings.limits.antigravityQuotaSource.confirmAction');
+    confirm.addEventListener('click', () => {
+      if (state.antigravityQuotaSourcePending !== pending) return;
+      const wasFocused = document.activeElement === confirm;
+      state.antigravityQuotaSourcePending = '';
+      saveSettings({ antigravityQuotaSource: pending }).then(() => {
+        if (wasFocused && document.activeElement === document.body) {
+          document.getElementById(select.id)?.focus({ preventScroll: true });
+        }
+      }).catch(() => {});
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.id = 'antigravityQuotaSourceCancelButton';
+    cancel.className = 'limit-provider-confirm-cancel';
+    cancel.textContent = t('settings.common.cancel');
+    cancel.addEventListener('click', () => {
+      state.antigravityQuotaSourcePending = '';
+      renderLimitProviderCheckboxes();
+      document.getElementById(select.id)?.focus({ preventScroll: true });
+    });
+    actions.append(confirm, cancel);
+    notice.append(message, actions);
+  }
+  return { control: select, controlLabelFor: select.id, notice };
 }
 
 // Account rows render after the provider list, so the lanes they attribute
-// arrive later; swap just that provider's card when they change.
+// arrive later; swap just that provider's card (or Antigravity's live list so
+// its open menu or confirmation stays intact) when they change.
 window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
   const card = els.limitProviderCheckboxes?.querySelector(`.limit-provider-row[data-provider="${id}"] .limit-provider-connection-sources`);
   if (!card) return;
   const sources = limitProviderPresentationApi.connectionSources(id, state.settings?.limitConnectionSources || []);
   const readings = enabledLimitProviderSet().has(id) ? strictLocalProviderStatuses(id) : [];
-  card.replaceWith(limitProviderConnectionDetail(id, sources, readings));
+  const next = limitProviderConnectionDetail(id, sources, readings, card);
+  if (next !== card) card.replaceWith(next);
 });
 
 // Single entry point for the provider options accordion. The drag gesture also
@@ -15438,6 +15552,16 @@ window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
 // inside the disclosure's own click handler.
 function setLimitProviderSettingsExpanded(providerId) {
   state.limitProviderSettingsExpanded = providerId || '';
+  if (state.limitProviderSettingsExpanded !== 'antigravity' && state.antigravityQuotaSourcePending) {
+    state.antigravityQuotaSourcePending = '';
+    const card = els.limitProviderCheckboxes?.querySelector('.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources');
+    if (card) {
+      card.querySelector('.limit-provider-confirm-notice')?.remove();
+      delete card.dataset.controlsSignature;
+    }
+    // The DOM changed outside the renderer, so the same choice must render again.
+    state.limitProviderRenderSignature = '';
+  }
   const rows = els.limitProviderCheckboxes?.querySelectorAll('.limit-provider-row[data-provider]') || [];
   for (const row of rows) {
     const disclosure = row.querySelector('.limit-provider-main');
@@ -15463,12 +15587,6 @@ const LIMIT_PROVIDER_SETTINGS = {
     key: 'claudeCliFallbackEnabled',
     titleKey: 'settings.limits.claudeCliFallback',
     descKey: 'settings.limits.claudeCliFallbackDesc',
-    defaultValue: true
-  }],
-  antigravity: [{
-    key: 'antigravityLocalLimitsEnabled',
-    titleKey: 'settings.limits.antigravityLocalLimits',
-    descKey: 'settings.limits.antigravityLocalLimitsDesc',
     defaultValue: true
   }],
   codex: [{
@@ -15527,6 +15645,8 @@ function limitProviderSettingsRenderSignature(readingDevices) {
       [...enabledLimitProviderSet()].sort(),
       limitProviderOrderApi.orderedLimitProviders(desktopLimitProviders(), settings.limitProviderOrder).map(({ id }) => id),
       settings.deviceId || '',
+      settings.antigravityQuotaSource,
+      state.antigravityQuotaSourcePending,
       settingValues,
       state.limitProviderSettingsExpanded
     ],
