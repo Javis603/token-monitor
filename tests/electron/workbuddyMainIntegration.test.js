@@ -79,7 +79,7 @@ test('main China sign-in and refresh use Node while international uses the limit
     h.context.shell.openExternal = (url) => { opened.push(url); };
     const result = await vm.runInContext(`workbuddyAccountOperation(service => service.addAccount('${realm}'))`, h.context);
     assert.deepEqual(requests, [...responses.keys()].map((route) => [expectedTransport, origin, route]));
-    assert.deepEqual(opened, [loginUrl]);
+    assert.deepEqual(opened, [realm === 'cn' ? `${loginUrl}&version=5.9.3` : loginUrl]);
     assert.equal(result.ok, true);
     const saved = result.accounts.find((account) => account.realm === realm);
     assert.equal(h.context.ordinarySlotPersistence().read(saved.id).accessToken, 'fixture-access');

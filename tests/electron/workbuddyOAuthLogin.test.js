@@ -29,7 +29,10 @@ test('both realms issue official state, open validated browser URL, poll separat
     assert.equal(fake.calls.length, 5);
     assert.equal(fake.calls[0].url, `${origin}/v2/plugin/auth/state?platform=${realm === 'cn' ? 'workbuddy' : 'workbuddy-ai'}`);
     assert.equal(fake.calls[0].init.method, 'POST');
+    assert.equal(fake.calls[0].init.headers['User-Agent'], realm === 'cn' ? 'WorkBuddy/5.9.3' : undefined);
     assert.ok(opened.startsWith(`${loginOrigin}/login?`));
+    assert.equal(new URL(opened).searchParams.get('version'), realm === 'cn' ? '5.9.3' : null);
+    assert.ok(fake.calls.slice(1).every(({ init }) => init.headers['User-Agent'] === undefined));
     assert.ok(fake.calls.every(({ url }) => new URL(url).origin === origin));
     assert.ok(fake.calls.every(({ init }) => init.credentials === 'omit' && init.redirect === 'error'));
     assert.equal(fake.calls[1].init.headers.Authorization, undefined);
