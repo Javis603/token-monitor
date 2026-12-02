@@ -229,8 +229,6 @@ if (surface) {
 // The App opens this card in a separate frameless window. In the browser demo
 // the main window forwards its placement to the host page, which layers the
 // same renderer beside the widget as a sibling desktop window.
-var historyPopup = null;
-var historyKey = "";
 var historyListeners = Object.create(null);
 var lastHistoryPayload = null;
 
@@ -322,14 +320,10 @@ function historySubscribe(name) {
   };
 }
 function closeDemoHistory(notifyHost) {
-  if (historyPopup && historyPopup.parentNode) historyPopup.parentNode.removeChild(historyPopup);
-  historyPopup = null;
-  historyKey = "";
   emit("onHistoryState", { __tmDemoArgs: true, args: [false, ""] });
   if (notifyHost !== false) toHost({ event: "limitsHistoryClose" });
 }
 function openDemoHistory(key, rect) {
-  historyKey = key;
   emit("onHistoryState", { __tmDemoArgs: true, args: [true, key] });
   toHost({ event: "limitsHistoryOpen", key: key, rect: rect || {}, language: settings.language || "en" });
   return true;
@@ -540,8 +534,6 @@ window.addEventListener("message", function (event) {
   if (event.origin !== window.location.origin || !event.data) return;
   if (event.data.type === "token-monitor-demo-language") {
     handlers.updateSettings({ language: String(event.data.language || "auto") });
-  } else if (event.data.type === "tm-demo-history-resize" && historyPopup) {
-    historyPopup.style.height = Math.max(180, Math.min(window.innerHeight - 16, Number(event.data.height) || 430)) + "px";
   } else if (event.data.type === "tm-demo-history-close") {
     closeDemoHistory();
   } else if (event.data.type === "token-monitor-demo-history-closed") {
