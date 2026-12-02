@@ -198,6 +198,7 @@ struct DashboardVelocity: View {
     @Environment(TokenMonitorStore.self) private var store
     @Environment(\.locale) private var locale
     @Environment(\.tokenUnits) private var units
+    @State private var clockStart = Date.now
     @State private var history: [SpeedSample] = []
     @State private var showsBurn = false
     @State private var showsAllModels = false
@@ -210,7 +211,7 @@ struct DashboardVelocity: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 2)) { timeline in
+        TimelineView(.periodic(from: clockStart, by: 2)) { timeline in
             let now = timeline.date
             let reading = store.liveOutputRate(at: now)?.scoped(to: snapshot.deviceID)
             SurfaceCard {
