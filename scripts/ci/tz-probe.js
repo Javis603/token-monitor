@@ -64,7 +64,7 @@ writeRecord();
 // representable range limits.
 function parsedStringIsTzSensitive(text, originalParse) {
   const parsed = originalParse(text);
-  const isoDateOnly = /^(?:\d{4}|[+-]\d{6})(?:-\d{2}(?:-\d{2})?)?$/.test(text) && !/^-000000(?:-\d{2}(?:-\d{2})?)?$/.test(text);
+  const isoDateOnly = /^(?!-000000)(?:\d{4}|[+-]\d{6})(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/.test(text);
   const explicitZone = /\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|(?:gmt|utc)?\s*[+-]\d{2}:?\d{2}|gmt|utc)$/i.test(text);
   if (isoDateOnly || explicitZone) return false;
   if (Number.isNaN(parsed)) return /[0-9]/.test(text);
@@ -328,7 +328,8 @@ function envValue(env, wanted) {
 
 function envHasProbeOutput(env) {
   const dir = envValue(env, 'TZ_PROBE_DIR');
-  return Boolean(probeDir) && typeof dir === 'string' && path.resolve(dir) === path.resolve(probeDir);
+  // A relative path may resolve differently in a descendant's working directory.
+  return path.isAbsolute(probeDir) && dir !== undefined && path.isAbsolute(dir) && path.normalize(dir) === path.normalize(probeDir);
 }
 
 function envHasProbeOwner(env) {
@@ -349,10 +350,14 @@ function inspectChild(kind, command, args) {
     return;
   }
   const options = args.find((value) => value && typeof value === 'object' && !Array.isArray(value));
-  const explicitEnv = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'env'));
-  const effectiveEnv = explicitEnv ? options.env : realProcessEnvironment;
+  const envDescriptor = options && Object.getOwnPropertyDescriptor(options, 'env');
+  if (envDescriptor && !Object.hasOwn(envDescriptor, 'value')) {
+    record('child-uninstrumented:node');
+    return;
+  }
+  const effectiveEnv = envDescriptor ? envDescriptor.value : realProcessEnvironment;
   withoutEnvReadRecording(() => {
-    if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv) || (explicitEnv && !envHasProbeOwner(effectiveEnv))) {
+    if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv) || !envHasProbeOwner(effectiveEnv)) {
       record('child-uninstrumented:node');
     }
   });
@@ -396,7 +401,7 @@ try {
       withoutEnvReadRecording(() => {
         const outputVisible = envHasProbeOutput(env);
         const preloaded = envHasNodeOptions(env) || execArgvHasProbe(execArgv);
-        const ownerVisible = !envSpecified || envHasProbeOwner(env);
+        const ownerVisible = envHasProbeOwner(env);
         if (!outputVisible || !preloaded || !ownerVisible) record('worker-uninstrumented');
       });
     }
@@ -617,7 +622,7 @@ try {
       vm.Script.prototype.runInNewContext = function (contextObject, options) {
         const context = originalCreateContext(contextObject, contextOptionsFrom(options));
         instrumentContext(context);
-        return originalScriptRunInContext.call(this, context, options);
+        return this.runInContext(context, options);
       };
     }
   }

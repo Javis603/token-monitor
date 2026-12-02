@@ -149,7 +149,7 @@ test('Date parsing treats local legacy strings, including numeric zero, as sensi
   assertCleanRun(negative);
   assert.equal(negative.reasons.size, 0, [...negative.reasons].join(', '));
 
-  for (const text of ['Session 3', 'key-1', 'key-1234', '+275760-09-13T12:00:00', '-2026', '20260-01', 's5']) {
+  for (const text of ['0012-13-01', 'Session 3', 'key-1', 'key-1234', '+275760-09-13T12:00:00', '-2026', '20260-01', 's5']) {
     const legacyLocal = runFixture(t, `Date.parse(${JSON.stringify(text)});`, { env: kathmanduEnv });
     assertCleanRun(legacyLocal);
     assert.ok(legacyLocal.reasons.has('date-parse:local-string'), text);
@@ -540,6 +540,48 @@ test('node children with explicit env require the probe owner', (t) => {
   assert.ok(!correctOwner.reasons.has('child-uninstrumented:node'));
 });
 
+test('inherited child and worker environments must retain the recorded owner', (t) => {
+  const run = runFixture(t, `
+    delete process.env.TZ_PROBE_OWNER;
+    const child = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
+    require('node:assert/strict').equal(child.status, 0);
+    new (require('node:worker_threads').Worker)('', { eval: true });
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('child-uninstrumented:node'));
+  assert.ok(run.reasons.has('worker-uninstrumented'));
+});
+
+test('child probe output must be absolute and child launch options are read by Node', (t) => {
+  const relative = runFixture(t, `
+    const path = require('node:path');
+    const records = process.env.TZ_PROBE_DIR;
+    process.chdir(__dirname);
+    process.env.TZ_PROBE_DIR = path.basename(records);
+    const cwd = path.join(__dirname, 'child');
+    require('node:fs').mkdirSync(cwd);
+    const child = require('node:child_process').spawnSync(process.execPath, ['-e', ''], { cwd });
+    require('node:assert/strict').equal(child.status, 0);
+  `);
+  assertCleanRun(relative);
+  assert.ok(relative.reasons.has('child-uninstrumented:node'));
+
+  const accessor = runFixture(t, `
+    const assert = require('node:assert/strict');
+    let reads = 0;
+    const child = require('node:child_process').spawnSync(process.execPath, ['-e', ''], {
+      get env() {
+        assert.equal(++reads, 1);
+        return process.env;
+      }
+    });
+    assert.equal(child.status, 0);
+    assert.equal(reads, 1);
+  `);
+  assertCleanRun(accessor);
+  assert.ok(accessor.reasons.has('child-uninstrumented:node'));
+});
+
 test('worker threads run the preload and attribute reasons to the same owner', (t) => {
   const run = runFixture(t, `
     const { Worker } = require('node:worker_threads');
@@ -549,7 +591,7 @@ test('worker threads run the preload and attribute reasons to the same owner', (
   assertCleanRun(run);
   assert.ok(run.reasons.has('date-local:getHours'));
   assert.ok(run.entries.every((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'));
-  assert.ok(!run.reasons.has('worker'));
+  assert.ok(!run.reasons.has('worker-uninstrumented'));
 });
 
 test('vm probe bridge does not clobber caller sandbox properties', (t) => {
@@ -605,6 +647,17 @@ test('vm runInNewContext entry points preserve context code-generation options',
   `);
   assertCleanRun(run);
   assert.equal(run.reasons.size, 0, [...run.reasons].join(', '));
+});
+
+test('vm Script runInNewContext preserves subclass overrides', (t) => {
+  const run = runFixture(t, `
+    const { Script } = require('node:vm');
+    class CustomScript extends Script {
+      runInContext() { return 42; }
+    }
+    require('node:assert/strict').equal(new CustomScript('1').runInNewContext(), 42);
+  `);
+  assertCleanRun(run);
 });
 
 test('vm runInNewContext and createContext receive probe instrumentation', (t) => {
@@ -738,10 +791,15 @@ test('Intl.DateTimeFormat prototype constructor is instrumented in main and vm r
     const assert = require('node:assert/strict');
     assert.equal(Intl.DateTimeFormat.prototype.constructor, Intl.DateTimeFormat);
     new Intl.DateTimeFormat.prototype.constructor('en-US');
-    require('node:vm').runInNewContext('new Intl.DateTimeFormat.prototype.constructor("en-US")', {});
   `);
   assertCleanRun(positive);
   assert.ok(positive.reasons.has('intl:local-timezone'));
+
+  const vmPositive = runFixture(t, `
+    require('node:vm').runInNewContext('new Intl.DateTimeFormat.prototype.constructor("en-US")', {});
+  `);
+  assertCleanRun(vmPositive);
+  assert.ok(vmPositive.reasons.has('intl:local-timezone'));
 
   const negative = runFixture(t, `
     new Intl.DateTimeFormat.prototype.constructor('en-US', { timeZone: 'UTC' });
@@ -843,7 +901,7 @@ test('node children with explicit env require both probe preload and probe outpu
 
 test('children and workers writing probe records to another directory are flagged', (t) => {
   const child = runFixture(t, `
-    const env = { ...process.env, TZ_PROBE_DIR: require('node:path').join(require('node:os').tmpdir(), 'elsewhere') };
+    const env = { ...process.env, TZ_PROBE_DIR: require('node:path').join(__dirname, 'elsewhere') };
     require('node:child_process').spawnSync(process.execPath, ['-e', ''], { env, stdio: 'ignore' });
   `);
   assertCleanRun(child);
@@ -1008,9 +1066,11 @@ test('timezone manifest NODE_OPTIONS quoting loads the probe from a path with sp
   const probeDir = path.join(root, 'records');
   fs.copyFileSync(probePath, copiedProbe);
   fs.writeFileSync(script, `
-    require('node:child_process').spawnSync(process.execPath, ['-e', ''], {
-      env: { ...process.env }, stdio: 'ignore'
+    const child = require('node:child_process').spawnSync(process.execPath, ['-e', ''], {
+      env: { ...process.env }, encoding: 'utf8'
     });
+    require('node:assert/strict').equal(child.status, 0, child.stderr);
+    console.log(child.pid);
   `);
   const env = {
     ...process.env,
@@ -1026,7 +1086,8 @@ test('timezone manifest NODE_OPTIONS quoting loads the probe from a path with sp
       entries.push(JSON.parse(line));
     }
   }
-  assert.ok(entries.length >= 2, 'parent and child probe instances should both load');
+  assert.ok(entries.some((entry) => entry.pid === Number(result.stdout.trim())
+    && entry.owner === 'tests/scripts/timezoneProbe.test.js'), 'expected a probe record from the child');
   assert.ok(entries.every((entry) => entry.owner === 'tests/scripts/timezoneProbe.test.js'));
   assert.ok(!entries.some((entry) => entry.reasons.includes('child-uninstrumented:node')));
 });
