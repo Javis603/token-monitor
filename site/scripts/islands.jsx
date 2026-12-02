@@ -30,7 +30,7 @@ window.tokenMonitorSiteDemo = {
 };
 window.setInterval(() => {
   if (document.hidden || !demoSubscribers.size) return;
-  demoSnapshot = demoStats(new Date());
+  demoSnapshot = demoStats(new Date(), demoSnapshot);
   demoSubscribers.forEach(listener => listener(demoSnapshot));
 }, DEMO_UPDATE_MS);
 

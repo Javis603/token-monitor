@@ -5,6 +5,7 @@
 // the visitor's clock, so "today" in the demo is always today.
 import usage from "../../src/shared/usage.js";
 import historyApi from "../../src/shared/history.js";
+import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 
 export const DEMO_UPDATE_MS = 4000;
 
@@ -372,12 +373,6 @@ function fleetOutputAt(now) {
   return (curve.cumulative[bucket] || 0) + curve.rates[bucket] * RATE_STEP_SECONDS * frac;
 }
 
-function fleetRateAt(now) {
-  var curve = rateCurveFor(localKey(now));
-  var bucket = Math.max(0, Math.min(curve.rates.length - 1, Math.floor(secondsIntoLocalDay(now) / RATE_STEP_SECONDS)));
-  return curve.rates[bucket];
-}
-
 function throughputFor(deviceId, now) {
   var output = fleetOutputAt(now);
   var duration = Math.max(1000, Math.round(secondsIntoLocalDay(now) * 1000));
@@ -427,26 +422,6 @@ export function demoStatsWithThroughputAt(stats, at) {
       today: Object.assign({}, stats.periods?.today, totals, { modelThroughput: aggregateModels })
     })
   });
-}
-
-export function demoLiveRateSample(now) {
-  var rate = fleetRateAt(now);
-  var devices = DEVICES.map(function (device) {
-    var models = SESSIONS.filter(function (session) { return session.device === device.deviceId; }).map(function (session) {
-      var speed = Math.round(rate * session.rateShare);
-      return { model: CLIENT_MODELS[session.client][0][0], speed: speed, burn: Math.round(speed * 192) };
-    });
-    var speed = models.reduce(function (sum, model) { return sum + model.speed; }, 0);
-    return {
-      id: device.deviceId,
-      name: device.hostname,
-      speed: speed,
-      burn: Math.round(speed * 192),
-      models: models
-    };
-  }).filter(function (device) { return device.models.length > 0; });
-  var speed = devices.reduce(function (sum, device) { return sum + device.speed; }, 0);
-  return { speed: speed, burn: Math.round(speed * 192), deviceCount: devices.length, idle: false, devices: devices };
 }
 
 function sessionsFor(deviceId, now) {
@@ -564,7 +539,7 @@ function annotateSessionSources(stats, records) {
 // Like a collector history upload, the trend snapshot has a slower cadence
 // than the live counters. Retain just the current five-minute window.
 var cachedHistory;
-export function demoStats(now) {
+export function demoStats(now, previous) {
   var bucket = Math.floor(now.getTime() / 300000);
   if (cachedHistory?.bucket !== bucket) cachedHistory = { bucket, byDevice: new Map() };
   var records = demoPayloads(now, cachedHistory.byDevice).map(function (payload) {
@@ -582,7 +557,14 @@ export function demoStats(now) {
     };
   }
   Object.assign(stats, cachedHistory.fields);
-  return { stats, history: cachedHistory.history, records };
+  // The widget and dashboard observe successive stats pushes. Derive the
+  // other previews' reading from that same pair, even when a tick runs late.
+  var rateBaselineAt = previous ? Date.parse(previous.records[0].updatedAt) : now.getTime() - DEMO_UPDATE_MS;
+  var baseline = previous?.stats || demoStatsWithThroughputAt(stats, rateBaselineAt);
+  var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
+  tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client").entries);
+  var liveRate = tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client").entries).sample;
+  return { stats, history: cachedHistory.history, records, rateBaselineAt, liveRate };
 }
 
 function fleetHistory(records) {

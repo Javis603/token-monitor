@@ -7,7 +7,7 @@
 // dock host (scripts/components/RealEdgeDock.jsx) plays the main process: it
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
-import { DEMO_UPDATE_MS, demoLiveRateSample, demoStatsWithThroughputAt, demoStats } from "./demoFleet.js";
+import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
@@ -109,7 +109,7 @@ function dockCells() {
     localDeviceId: "macbook-pro",
     syncActive: true,
     tokenRateMode: settings.tokenRateMode,
-    liveRate: liveRateSample(),
+    liveRate: current.liveRate,
     liveRateHistory: []
   });
 }
@@ -126,12 +126,6 @@ var DEMO_DOCK_ITEMS = [
 function dockItems() {
   var items = window.TokenMonitorEdgeDockItems;
   return items ? items.normalizeEdgeDockItems(DEMO_DOCK_ITEMS) : DEMO_DOCK_ITEMS;
-}
-
-// A generation-speed reading in the shape main.js's edgeDockLiveRateSample()
-// hands the dock: output tok/s and total tokens per minute.
-function liveRateSample() {
-  return demoLiveRateSample(new Date());
 }
 
 function dockAppearance() {
@@ -156,7 +150,7 @@ function renderNotch() {
     localDeviceId: "macbook-pro",
     syncActive: true,
     tokenRateMode: settings.tokenRateMode,
-    liveRate: liveRateSample(),
+    liveRate: current.liveRate,
     liveRateHistory: []
   });
   var data = notch.buildNotchData(current.stats, cells, settings, { nowMs: Date.now() });
@@ -392,7 +386,7 @@ function seedDashboardRates() {
   // The dashboard's classic script shares this page scope. Seed its reading
   // baseline and chart directly, leaving the stream for real demo snapshots.
   var now = Date.parse(current.records[0].updatedAt);
-  observeStatsRates(demoStatsWithThroughputAt(current.stats, now - DEMO_UPDATE_MS));
+  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt));
   rateHistory.reset();
   var replayTime;
   function replayTracker() {
@@ -532,7 +526,7 @@ if (demoHost) {
   });
 } else {
   window.setInterval(function () {
-    if (!document.hidden) refreshDemo(demoStats(new Date()));
+    if (!document.hidden) refreshDemo(demoStats(new Date(), current));
   }, DEMO_UPDATE_MS);
 }
 

@@ -1,13 +1,11 @@
 import { MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   formatCompact,
   formatCurrency,
-  useSiteLang,
-  useTelemetry
+  useSiteLang
 } from "../telemetryStore.js";
 import WidgetGallery from "./WidgetGallery.jsx";
-import { demoLiveRateSample } from "../../app-demo/demoFleet.js";
 import { BrandIcon } from "../sharedUi.jsx";
 
 function secondsSinceLaunch() {
@@ -32,7 +30,8 @@ function SessionPreview({ sessions, title }) {
 }
 
 export default function SurfacesBento() {
-  var telemetry = useTelemetry();
+  var { read, subscribe } = window.tokenMonitorSiteDemo;
+  var demo = useSyncExternalStore(subscribe, read);
   var { t, locale, lang } = useSiteLang();
 
   // Menu bar composer state
@@ -58,7 +57,6 @@ export default function SurfacesBento() {
   var [frameReady, setFrameReady] = useState(0);
   var [trayImage, setTrayImage] = useState("");
   var [activity, setActivity] = useState(null);
-  var sample = useMemo(() => demoLiveRateSample(new Date()), [telemetry.liveTick]);
 
   // Render the menu bar bitmap with the App’s tray composer and demo stats.
   useEffect(function refreshSurfacePreviews() {
@@ -77,7 +75,7 @@ export default function SurfacesBento() {
       for (var model of period.models) model.vendor = app.TokenMonitorUsageCharts.modelVendorFor(model.displayName) || "token-monitor";
     }
     setActivity({ top, topName: snapshot.periods.day.tools[0]?.displayName || top, sessions, snapshot, tokens: today.totalTokens, cost: today.costUsd, windows: quota?.windows || [] });
-  }, [frameReady, preset, sample]);
+  }, [frameReady, preset, demo]);
 
   // Discord elapsed seconds
   var [elapsedSec, setElapsedSec] = useState(secondsSinceLaunch);
@@ -161,7 +159,7 @@ export default function SurfacesBento() {
               <img className="bub-mark" src="assets/icons/tray-claude.svg" alt="" />
               {bubbleMode === "bars" ? <span className="bub-bars">
                 {activity?.windows.slice(0, 2).map(w => <span key={w.kind} className="bub-bar"><i style={{ "--w": (100 - w.usedPercent) + "%" }} /></span>)}
-              </span> : <span>{bubbleMode === "rate" ? sample.speed + " tok/s" : activity && (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
+              </span> : <span>{bubbleMode === "rate" ? (demo.liveRate ? Math.round(demo.liveRate.speed) + " tok/s" : "—") : activity && (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
             </span>
           </div>
 

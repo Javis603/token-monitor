@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
-import { demoStats } from "./app-demo/demoFleet.js";
+import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
+import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
 
 const root = new URL("../", import.meta.url);
 test("reference rendering keeps code literal, escapes raw HTML and rejects executable links", () => {
@@ -445,6 +446,36 @@ test("overnight demo totals follow live throughput without changing yesterday's 
   const refreshed = demoStats(new Date(now.getTime() + 300000));
   assert.notEqual(refreshed.history, before.history);
   assert.deepEqual(refreshed.history.daily.at(-2), before.history.daily.at(-2));
+});
+
+test("demo preview speed and burn match the dashboard across variable ticks and midnight", () => {
+  const entries = stats => stats.devices.map(device => ({
+    id: device.deviceId,
+    period: device.periods.today
+  }));
+  let now = new Date(2026, 11, 2, 23, 59, 51).getTime();
+  const dashboard = tokenRate.createLiveTokenRateGroupTracker({ now: () => now, activeMs: 12000 });
+  let snapshot = demoStats(new Date(now));
+  dashboard.reset(entries(demoStatsWithThroughputAt(snapshot.stats, now - DEMO_UPDATE_MS)));
+  assert.equal(snapshot.rateBaselineAt, now - DEMO_UPDATE_MS);
+  for (const advance of [0, 4700, 4600, 4150]) {
+    const previousAt = now;
+    now += advance;
+    if (advance) {
+      snapshot = demoStats(new Date(now), snapshot);
+      assert.equal(snapshot.rateBaselineAt, previousAt);
+    }
+    const expected = dashboard.observe(entries(snapshot.stats)).sample;
+    if (advance === 4600) {
+      assert.equal(expected, null);
+      assert.equal(snapshot.liveRate, null);
+      continue;
+    }
+    assert.ok(expected.speed > 0);
+    assert.equal(snapshot.liveRate.speed, expected.speed);
+    assert.equal(snapshot.liveRate.burn, expected.burn);
+    assert.deepEqual(snapshot.liveRate.devices.map(device => device.models), expected.devices.map(device => device.models));
+  }
 });
 
 test("renderer bundling consumes through the actual script end tag", () => {
