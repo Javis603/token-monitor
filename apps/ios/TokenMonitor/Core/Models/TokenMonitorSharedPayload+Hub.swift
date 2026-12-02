@@ -75,8 +75,24 @@ extension TokenMonitorSharedPayload.Snapshot {
             for (id, session) in period.sessions ?? [:] {
                 if let previous = sessions[id], !previous.isArchived || session.isArchived { continue }
                 guard !session.isBackgroundReview, session.lastActivity != nil else { continue }
-                sessions[id] = period.sessionWithActivity(id, session, now: now)
+                sessions[id] = session
             }
+        }
+        // Accounting prefers Month, while activity may arrive on either period,
+        // including an overlay on a Today frame without a matching inline row.
+        for (id, var selected) in sessions where !selected.isArchived && SessionUsage.activityClients.contains(selected.client ?? "") {
+            for key in [UsagePeriodKey.month, .today] {
+                let period = stats.period(key)
+                let row = period.sessions?[id]
+                if row?.isArchived == true { continue }
+                if let observation = row?.liveActivity,
+                   let state = observation.state, LiveSessionActivity.validStates.contains(state),
+                   observation.canReplace(selected.liveActivity, now: now) {
+                    selected.liveActivity = observation
+                }
+                selected = period.sessionWithActivity(id, selected, now: now)
+            }
+            sessions[id] = selected
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let entries = SessionListEntry.rows(sessions, grokBotIDs: botIDs, includeZeroUsage: true, now: now)

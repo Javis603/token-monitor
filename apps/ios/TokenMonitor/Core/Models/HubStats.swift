@@ -141,12 +141,15 @@ extension HubStats {
         var remaining = sessionDetailsOmitted?[name] ?? 0
         var owners: [String: [String]] = [:]
         var projects: [String: ProjectUsage] = [:]
+        var remainingProjects = periodProjectsOmitted?[name] ?? 0
         var projectsIncomplete = false
         for device in devices ?? [] where !device.periodExpired(key, at: now) {
             let inline = device.period(key)
             var deviceProjects = inline.projects
-            if let expected = device.sessionDetailsOmitted?[name], expected > 0 {
-                let reading = readings[device.id]
+            let reading = readings[device.id]
+            let omittedProjects = device.periodProjectsOmitted?[name] ?? 0
+            let expected = device.sessionDetailsOmitted?[name] ?? 0
+            if expected > 0 {
                 let missing = reading?.sessions?.filter { inline.sessions?[$0.key] == nil }
                 if let reading, (reading.sessionDetailsOmitted ?? 0) == 0,
                    let missing, missing.count <= expected {
@@ -169,9 +172,15 @@ extension HubStats {
                             usage.sessions?[id] = row
                         }
                     }
-                    if let full = reading.projects, reading.projectDetailsUnavailable != true {
-                        deviceProjects = full
-                    } else { projectsIncomplete = true }
+                }
+            }
+            // A source may omit its project rollup independently of its
+            // sessions. The explicit count describes the entire removed map.
+            if omittedProjects > 0 || expected > 0 {
+                if let reading, let full = reading.projects, reading.projectDetailsUnavailable != true,
+                   omittedProjects == 0 || full.count == omittedProjects {
+                    deviceProjects = full
+                    remainingProjects -= omittedProjects
                 } else { projectsIncomplete = true }
             }
             for (id, row) in deviceProjects ?? [:] {
@@ -179,8 +188,9 @@ extension HubStats {
             }
         }
         usage.projects = projects
-        usage.projectDetailsUnavailable = projectsIncomplete
+        usage.projectDetailsUnavailable = projectsIncomplete || remainingProjects > 0
         usage.sessionDetailsOmitted = max(0, remaining)
+        periodProjectsOmitted?[name] = max(0, remainingProjects)
         periods?[name] = usage
         sessionDetailsOmitted?[name] = usage.sessionDetailsOmitted
         return owners

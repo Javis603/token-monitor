@@ -31,7 +31,11 @@ final class TokenMonitorStore {
         let generation: UUID
         let historyRevision: String?
         let fallbackObservations: [String?]
-        let omissions: [String: Int]
+        struct Omissions: Equatable {
+            let sessions: Int
+            let projects: Int
+        }
+        let omissions: [String: Omissions]
         let refresh: Int
     }
     private var fixedReadings: [UsagePeriodKey: RangeReading] = [:]
@@ -39,8 +43,9 @@ final class TokenMonitorStore {
 
     func rangeRequest(_ period: UsagePeriodKey) -> RangeRequest? {
         guard let stats else { return nil }
-        let omitted = stats.sessionDetailsOmitted?[period.rawValue] ?? 0
-        guard period.isFixed || ((period == .today || period == .month) && omitted > 0) else { return nil }
+        let needsPages = (stats.sessionDetailsOmitted?[period.rawValue] ?? 0) > 0
+            || (stats.periodProjectsOmitted?[period.rawValue] ?? 0) > 0
+        guard period.isFixed || ((period == .today || period == .month) && needsPages) else { return nil }
         let devices = (stats.devices ?? []).sorted { $0.id < $1.id }
         let days = devices.map { device in
             device.rangeDates(period, now: .now)?.end ?? ""
@@ -49,12 +54,14 @@ final class TokenMonitorStore {
                             days: days, generation: generation, historyRevision: stats.deviceHistoryRevision ?? stats.historyRevision,
                             fallbackObservations: devices.filter { stats.fixedRangeRevisions?[$0.id] == nil }.map(\.updatedAt),
                             omissions: Dictionary(uniqueKeysWithValues: devices.compactMap { device in
-                                guard let count = device.sessionDetailsOmitted?[period.rawValue], count > 0,
+                                let counts = RangeRequest.Omissions(sessions: device.sessionDetailsOmitted?[period.rawValue] ?? 0,
+                                                                    projects: device.periodProjectsOmitted?[period.rawValue] ?? 0)
+                                guard counts.sessions > 0 || counts.projects > 0,
                                       let current = device.rangeDates(period, now: .now)?.end,
                                       let uploaded = device.periodWindows?.today?.key,
                                       period == .month ? current.prefix(7) == uploaded.prefix(7) : current == uploaded
                                 else { return nil }
-                                return (device.id, count)
+                                return (device.id, counts)
                             }), refresh: rangeRefresh)
     }
 
@@ -203,9 +210,10 @@ final class TokenMonitorStore {
                 return pagedProjects[device.id]?.revision != revision
             }
         }
-        return (currentPeriod.sessionDetailsOmitted ?? stats.sessionDetailsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
-            || (stats.periodProjectsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
-            || currentPeriod.historyOnlyDetails == true || currentPeriod.projectDetailsUnavailable == true
+        if currentPeriod.historyOnlyDetails == true { return true }
+        if let incomplete = currentPeriod.projectDetailsUnavailable { return incomplete }
+        let name = selectedPeriod.rawValue
+        return (stats.periodProjectsOmitted?[name] ?? 0) > 0 || (stats.sessionDetailsOmitted?[name] ?? 0) > 0
     }
 
     func loadProjectPages() async {

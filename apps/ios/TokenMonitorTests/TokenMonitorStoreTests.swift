@@ -93,9 +93,9 @@ struct TokenMonitorStoreTests {
         let day = SharedSubscription.dayString(now)
         let raw = """
         {"periods":{"today":{"totalTokens":70,"projects":{"app":{"label":"App","tokens":40,"clients":{"codex":40}}}}},
-         "sessionDetailsOmitted":{"today":1},"fixedRangeRevisions":{"b":"r"},
+         "periodProjectsOmitted":{"today":1},"sessionDetailsOmitted":{"today":1},"fixedRangeRevisions":{"b":"r"},
          "devices":[{"deviceId":"a","periods":{"today":{"projects":{"app":{"label":"App","tokens":30,"clients":{"codex":30}}}}}},
-         {"deviceId":"b","sessionDetailsOmitted":{"today":1},"periodWindows":{"today":{"key":"\(day)","endsAt":"2099-01-01T00:00:00Z"}},
+         {"deviceId":"b","periodProjectsOmitted":{"today":1},"sessionDetailsOmitted":{"today":1},"periodWindows":{"today":{"key":"\(day)","endsAt":"2099-01-01T00:00:00Z"}},
           "periods":{"today":{"projects":{"app":{"label":"App","tokens":10,"clients":{"codex":10}}},
           "sessions":{"codex:old":{"client":"codex","totalTokens":10}}}}}]}
         """
@@ -126,6 +126,39 @@ struct TokenMonitorStoreTests {
         await stats.recoverSystemSurfaceDetails(client: client, configuration: configuration("test"), now: now)
         #expect(stats.period(.today).projects?["app"]?.tokens == 70)
         #expect(stats.sessionDetailsOmitted?["today"] == 0)
+        #expect(stats.periodProjectsOmitted?["today"] == 0)
+    }
+
+    @Test func projectOnlyOmissionLoadsPagesWithoutReplacingInlineSessions() async throws {
+        let client = ControlledHubClient()
+        let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
+        let day = SharedSubscription.dayString(.now)
+        let data = """
+        {"periods":{"today":{"totalTokens":70,"sessions":{"codex:s":{"client":"codex","totalTokens":70}}}},
+         "periodProjectsOmitted":{"today":1},"fixedRangeRevisions":{"a":"r"},
+         "devices":[{"deviceId":"a","periodProjectsOmitted":{"today":1},
+         "periodWindows":{"today":{"key":"\(day)","endsAt":"2099-01-01T00:00:00Z"}}}]}
+        """
+        var stats = try JSONDecoder().decode(HubStats.self, from: Data(data.utf8))
+        let page = try JSONDecoder().decode(UsagePeriod.self, from: Data("""
+        {"projects":{"app":{"label":"App","tokens":70,"clients":{"codex":70}}},
+         "sessions":{"codex:s":{"client":"codex","totalTokens":60}}}
+        """.utf8))
+        await client.supplyRange(page)
+        store.configure(configuration("test"))
+        defer { store.configure(nil) }
+        try #require(await coreEventually { await client.requestCount == 1 })
+        await client.complete(0, stats)
+        try #require(await coreEventually { store.phase == .live })
+        #expect(store.rangeRequest(.today)?.omissions["a"]?.projects == 1)
+        #expect(store.projectDetailsIncomplete)
+        await store.loadRange(.today)
+        #expect(store.currentPeriod.projects?["app"]?.tokens == 70)
+        #expect(store.currentPeriod.sessions?["codex:s"]?.totalTokens == 70)
+        #expect(!store.projectDetailsIncomplete)
+        _ = stats.recoverPeriodDetails(.today, readings: [:])
+        #expect(stats.periodProjectsOmitted?["today"] == 1)
+        #expect(stats.period(.today).projectDetailsUnavailable == true)
     }
 
     @Test func devicePeriodUsesSourceWindowThenLegacyUTC() throws {

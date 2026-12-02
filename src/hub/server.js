@@ -971,6 +971,7 @@ function createHub({
       const onListening = () => {
         server.off('error', onError);
         if (persistPending) queuePersist();
+        scheduleLiveActivityPush();
         resolve();
       };
       server.once('error', onError);

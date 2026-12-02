@@ -17,7 +17,7 @@ const { creditsMeterPercent } = require('./limits/balanceDisplay');
 const { LIMIT_PROVIDER_IDS } = require('./limits/providers');
 const { limitWindowLabel } = require('./limits/windowLabels');
 const { RUNNING_WINDOW_MS, sessionActivityState, liveActivityExpiryAt, isArchivedSession, isGrokBotSession,
-  sessionWithActivity, sessionGroupingPlan } = require('./sessionLive');
+  canReplaceLiveActivity, normalizeLiveActivity, sessionWithActivity, sessionGroupingPlan } = require('./sessionLive');
 
 // Leave room for the APNs envelope and the fixed Activity attributes.
 const MAX_CONTENT_STATE_BYTES = 3500;
@@ -402,8 +402,24 @@ function activitySessionRows(stats, nowMs) {
       if (previous && (!isArchivedSession(previous) || isArchivedSession(value))) continue;
       if (value?.sessionKind === 'background-review') continue;
       if (!Number.isFinite(Date.parse(value?.lastUsedAt || value?.startedAt || ''))) continue;
-      records.set(key, sessionWithActivity(period, key, value, nowMs));
+      records.set(key, value);
     }
+  }
+  // A Today observation can arrive independently of its accounting row.
+  // Resolve provider evidence on its own clock, retaining the selected
+  // transcript and ignoring activity attached to an archived source.
+  for (const [key, base] of records) {
+    if (isArchivedSession(base)) continue;
+    let newest;
+    for (const name of ['month', 'today']) {
+      const period = stats.periods[name];
+      const row = period?.sessions?.[key];
+      if (isArchivedSession(row)) continue;
+      const candidate = sessionWithActivity(period, key, row || {client: base.client}, nowMs);
+      const reading = normalizeLiveActivity(candidate.liveActivity);
+      if (reading && canReplaceLiveActivity(newest, reading, nowMs)) newest = reading;
+    }
+    if (newest) records.set(key, { ...base, liveActivity: newest });
   }
   for (const [key, session] of pendingActivityRows(stats, nowMs)) {
     const existing = records.get(key);
@@ -453,7 +469,7 @@ function liveAgents(stats, nowMs) {
 // When the running count next changes on its own. A session that goes quiet
 // writes nothing, so no ingest would trigger the push that clears it.
 function liveActivityRefreshAt(stats, nowMs = Date.now()) {
-  const expiries = [...sessionEntries(stats), ...pendingActivityRows(stats, nowMs).values()].flatMap((session) => {
+  const expiries = activitySessionRows(stats, nowMs).flatMap(({session}) => {
     // Shared with the desktop: a provider observation can override a recent
     // transcript as running, waiting or idle, then fall back when its lease ends.
     const lease = liveActivityExpiryAt(session, nowMs);

@@ -20,6 +20,7 @@ nonisolated struct DeviceSnapshot: Decodable, Identifiable, Sendable {
     }
     var allTimeProjectsOmitted: Bool? = nil
     var allTimeProjectsIncomplete: Bool? = nil
+    var periodProjectsOmitted: [String: Int]? = nil
     var sessionDetailsOmitted: [String: Int]? = nil
     var projectsEnabled: Bool? = nil
     var historyAvailable: Bool? = nil
@@ -43,7 +44,7 @@ nonisolated struct DeviceSnapshot: Decodable, Identifiable, Sendable {
     enum CodingKeys: String, CodingKey {
         case deviceId, hostname, platform, osName, osVersion, agentVersion
         case updatedAt, receivedAt, ageMs, stale, periods, periodWindows, pendingAntigravityActivity, historyAvailable, history
-        case sessionDetailsOmitted, allTimeProjectsOmitted, allTimeProjectsIncomplete, projectsEnabled
+        case sessionDetailsOmitted, periodProjectsOmitted, allTimeProjectsOmitted, allTimeProjectsIncomplete, projectsEnabled
         case name = "displayName"
     }
 

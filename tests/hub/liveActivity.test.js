@@ -294,3 +294,25 @@ test('Node delta ingest advances upload revision and pushes reconstructed usage'
     fs.rmSync(dataFile, { force: true });
   }
 });
+
+test('restarted Hub pushes current persisted activity status without a new ingest or registration', async () => {
+  const dataFile = tempDataFile();
+  const initial = createHub({dataFile, port:0, apns:{enabled:false}});
+  const pushes = [];
+  const restarted = () => createHub({dataFile, port:0, apns:{enabled:true, minIntervalMs:0,
+    async send(token, state) { pushes.push({token, state}); return {sent:true}; }}});
+  let hub;
+  try {
+    initial.ingest({deviceId:'desk',today:{totalTokens:42}});
+    initial.registerLiveActivity(registration('saved'));
+    await initial.stop();
+    hub = restarted();
+    await hub.start();
+    await waitFor(() => pushes.length > 0);
+    assert.equal(pushes[0].token, 'a'.repeat(64));
+    assert.equal(pushes[0].state.usage.today.tokens, 42);
+  } finally {
+    await hub?.stop();
+    fs.rmSync(dataFile, {force:true});
+  }
+});

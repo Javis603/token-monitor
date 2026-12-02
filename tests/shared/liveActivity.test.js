@@ -640,3 +640,30 @@ test('explicit Alibaba plan survives crowded regional selections; old unscoped k
   assert(select('uid:intl').some(row => row.accountKey === 'uid' && row.region === 'intl'));
   assert(select('uid').some(row => row.accountKey === 'uid' && row.region === 'cn'));
 });
+
+test('ActivityKit uses the newest valid observation across periods independently of the accounting row', () => {
+  const now = Date.now();
+  const at = delta => new Date(now + delta).toISOString();
+  const key = 'codex:x';
+  const complete = { client: 'codex', sessionId: 'x', lastUsedAt: at(-60000), turnEnded: true, totalTokens: 100 };
+  const waiting = { state: 'waiting', observedAt: at(-1000) };
+  const idle = { state: 'idle', observedAt: at(-3000) };
+  const month = { sessions: { [key]: { ...complete, liveActivity: idle } } };
+  const cases = [
+    {month, today:{sessions:{[key]:{...complete, liveActivity:waiting}}}, expected:'waiting'},
+    {month, today:{sessionActivity:{[key]:waiting}}, expected:'waiting'},
+    {month:{sessions:{[key]:{...complete,liveActivity:waiting}}}, today:{sessionActivity:{[key]:idle}}, expected:'waiting'},
+    {month, today:{sessions:{[key]:{...complete,archived:true,liveActivity:waiting}}}, expected:'idle'},
+    {month, today:{sessionActivity:{[key]:{...waiting,observedAt:at(5000)}}}, expected:'idle'},
+    {month:{sessions:{[key]:{...complete,liveActivity:{...idle,observedAt:waiting.observedAt}}}},
+      today:{sessionActivity:{[key]:waiting}}, expected:'waiting'}
+  ];
+  for (const {month, today, expected} of cases) {
+    const stats = { periods: {today, month} };
+    const agents = buildLiveActivityContentState(stats, {}, now).agents;
+    assert.equal(agents.waiting || 0, expected === 'waiting' ? 1 : 0);
+    assert.equal(agents.running, 0);
+    const lease = expected === 'waiting' ? waiting : idle;
+    assert.equal(liveActivityRefreshAt(stats, now), Date.parse(lease.observedAt) + 30000);
+  }
+});
