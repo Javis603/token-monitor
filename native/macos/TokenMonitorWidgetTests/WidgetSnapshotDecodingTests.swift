@@ -1,6 +1,30 @@
+import AppKit
+import SwiftUI
 import XCTest
 
 final class WidgetSnapshotDecodingTests: XCTestCase {
+    func testGeminiArtworkRendersItsCenterInAppKit() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let url = root.appendingPathComponent("assets/icons/gemini.svg")
+        // Use the Widget's SVG normalization before asking AppKit to rasterize.
+        let source = try String(contentsOf: url, encoding: .utf8)
+            .replacingOccurrences(
+                of: #"(width|height)=["']1em["']"#,
+                with: #"$1="24""#,
+                options: .regularExpression
+            )
+            .replacingOccurrences(of: "currentColor", with: "#000000", options: .caseInsensitive)
+        let image = try XCTUnwrap(NSImage(data: Data(source.utf8)))
+        let raster = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let bitmap = NSBitmapImageRep(cgImage: raster)
+        // Compact arc flags used to leave only a small fragment at the right
+        // edge. The Gemini star must include an opaque center.
+        let center = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
+        XCTAssertGreaterThan(center.alphaComponent, 0.9)
+    }
+
     func testTrendChangeSkipsLeadingZeroBuckets() {
         XCTAssertEqual(
             WidgetTrendChange.label(for: [
@@ -455,6 +479,53 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         )
     }
 
+    func testWonBalancesAndQuotaWindowsUseWholeWon() {
+        for amount in [1380.25, 0] {
+            let expected = amount == 0 ? "₩0" : "₩1380"
+            let balance = WidgetQuotaProvider(
+                instanceId: "deepseek-single",
+                provider: "deepseek",
+                status: "ok",
+                updatedAt: nil,
+                windows: [],
+                balance: WidgetQuotaBalance(amount: amount, currency: "KRW")
+            )
+            let credits = WidgetLimitWindow(
+                kind: "billing", remainingPercent: nil, resetsAt: nil,
+                metric: "credits", showMeter: false, remaining: amount, currency: "KRW"
+            )
+            let spend = WidgetLimitWindow(
+                kind: "billing", remainingPercent: nil, resetsAt: nil,
+                metric: "spend", showMeter: false, used: amount, currency: "krw"
+            )
+
+            XCTAssertEqual(WidgetFormat.quotaValue(balance), "\(expected) left")
+            XCTAssertEqual(WidgetFormat.windowValue(credits), expected)
+            XCTAssertEqual(WidgetFormat.windowValue(spend), expected)
+        }
+    }
+
+    func testCommonCurrenciesFormatWidgetCostsAndQuotaAmounts() {
+        for (code, symbol, decimals) in [
+            ("AUD", "A$", 2), ("BRL", "R$", 2), ("CAD", "CA$", 2),
+            ("CHF", "CHF ", 2), ("EUR", "€", 2), ("GBP", "£", 2),
+            ("INR", "₹", 2), ("JPY", "JP¥", 0), ("SGD", "S$", 2)
+        ] {
+            let presentation = WidgetPresentation(
+                currencyCode: code, currencySymbol: symbol, currencyRate: 1,
+                numberStyle: "compact", compactTokenUnits: "western",
+                showCost: true, locale: "en", theme: "system"
+            )
+            let expected = symbol + (decimals == 0 ? "12" : "12.25")
+            let window = WidgetLimitWindow(
+                kind: "billing", remainingPercent: nil, resetsAt: nil,
+                metric: "credits", showMeter: false, remaining: 12.25, currency: code
+            )
+            XCTAssertEqual(WidgetFormat.cost(12.25, presentation: presentation), expected)
+            XCTAssertEqual(WidgetFormat.windowValue(window), expected)
+        }
+    }
+
     func testQuotaWindowValuePreservesCurrencyAndSpendSemantics() {
         let usd = WidgetLimitWindow(
             kind: "billing", remainingPercent: nil, resetsAt: nil,
@@ -625,6 +696,24 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
 
         XCTAssertEqual(reloadCount, 1)
         XCTAssertFalse(RefreshWidgetIntent.openAppWhenRun)
+    }
+
+    func testWidgetInstancesCanPinOppositeAppearancesOrFollowTheSystem() {
+        let first = UsageSummaryWidgetIntent()
+        let second = UsageSummaryWidgetIntent()
+        first.appearance = .light
+        second.appearance = .dark
+
+        for system in [ColorScheme.dark, .light] {
+            XCTAssertEqual(first.appearance.colorScheme(for: system), .light)
+            XCTAssertEqual(second.appearance.colorScheme(for: system), .dark)
+        }
+
+        first.appearance = .automatic
+        for system in [ColorScheme.light, .dark, .light] {
+            XCTAssertEqual(first.appearance.colorScheme(for: system), system)
+            XCTAssertEqual(second.appearance.colorScheme(for: system), .dark)
+        }
     }
 
     func testWidgetFamilyScopeMapsSupportedFamiliesOnly() {

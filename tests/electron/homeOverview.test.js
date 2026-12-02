@@ -28,9 +28,10 @@ const {
   homeHistorySignature,
   shouldFetchHomeHistory,
   shouldRetryHomeHistory,
-  homeHistoryFetchOutcome
+  homeHistoryFetchOutcome,
+  limitWindowPaceRemainingPercent
 } = require('../../src/electron/renderer/homeOverview');
-const { limitProviderCompactWindows } = require('../../src/electron/renderer/limits/providerPresentation');
+const { limitProviderCompactWindows, limitProviderHomeWindows } = require('../../src/electron/renderer/limits/providerPresentation');
 const limitProviderOrderApi = require('../../src/electron/renderer/limits/providerOrder');
 
 const historyWithDays = { daily: [{ date: '2026-06-01', tokens: 10, cost: 1 }], monthly: [], summary: {} };
@@ -65,8 +66,7 @@ test('Home keeps Ollama included quota before balance and folds monthly spend in
   assert.deepEqual(row.windows.map((w) => w.label), ['Included credits', 'Credit balance']);
   assert.deepEqual(row.windows[1].detailEntries, [['Monthly credits used', '$7.50']]);
   assert.equal(row.windows[1].remainingPercent, null);
-  assert.ok(row.windows.every((w) => w.fullWidth));
-  assert.equal(homeLimitAccounts([{ providerId: 'thirdparty', windows: parsed.windows }])[0].windows.length, 2);
+  assert.equal(homeLimitAccounts([{ providerId: 'thirdparty', windows: parsed.windows }])[0].windows.length, 3, 'only Ollama folds its spend into the wallet');
   const [hiddenSpend] = homeLimitAccounts([{ providerId: 'ollama', windows: parsed.windows }], 3, { isWindowHidden: (_, w) => w.metric === 'spend' });
   assert.equal(hiddenSpend.windows.length, 2);
   assert.deepEqual(hiddenSpend.windows[1].detailEntries, []);
@@ -77,7 +77,7 @@ test('Home activity heatmap is a scaled copy of the dashboard heatmap', () => {
 
   const rendererDir = path.join(__dirname, '../../src/electron/renderer');
   const css = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
-  const dashboardCss = fs.readFileSync(path.join(rendererDir, 'dashboard.css'), 'utf8');
+  const dashboardCss = fs.readFileSync(path.join(rendererDir, 'dashboard', 'dashboard.css'), 'utf8');
   const rule = (source, selector) => {
     const start = source.indexOf(`${selector} {`);
     assert.notEqual(start, -1, `missing CSS rule: ${selector}`);
@@ -102,10 +102,6 @@ test('Home activity heatmap is a scaled copy of the dashboard heatmap', () => {
   );
   assert.ok(homeActivityHoverRule, 'Home activity hover rule exists');
   assert.doesNotMatch(homeActivityHoverRule[1], /transform\s*:\s*scale/);
-  assert.match(
-    css,
-    /\.home-activity-scroll\.is-restoring-hover \.heat,\s*\.home-activity-scroll\.is-restoring-hover \.heat-bright-layer\s*\{[^}]*transition:\s*none/
-  );
   assert.match(rule(css, '.home-activity-tooltip'), /position:\s*fixed/);
   assert.match(rule(css, '.home-activity-tooltip'), /background:\s*rgba\(var\(--panel-rgb\), 0\.58\)/);
   assert.match(rule(css, '.home-activity-tooltip'), /backdrop-filter:\s*blur\(10px\) saturate\(120%\)/);
@@ -153,58 +149,18 @@ test('Home activity uses a custom spotlight hover instead of native SVG titles',
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const match = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
   assert.ok(match, 'renderHomeTrendsModule exists');
-  assert.match(match[1], /setupHomeActivityHover\(activityScroll\)/);
+  assert.match(rendererSource, /setupHomeActivityHover\(scroller\)/);
   assert.match(match[1], /spotlightId:\s*'homeActivitySpotlight'/);
   assert.doesNotMatch(match[1], /titleOf:/);
   assert.match(match[1], /tokenIntensity/);
   assert.match(rendererSource, /computeHeatmapIntensities\(daily\)/);
 });
 
-test('Home activity tooltip survives Home rerenders and is dismissed when the view leaves Home', () => {
+test('leaving Home dismisses the body-owned heatmap tooltip', () => {
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  // The body-level tooltip only has scroller-local pointer handlers; DOM removal fires
-  // no pointerleave, so the hover setup must expose a teardown other code can invoke.
-  assert.match(rendererSource, /state\.homeActivityHoverPoint\s*=\s*\{\s*x:\s*clientX,\s*y:\s*clientY\s*\}/);
-  assert.match(rendererSource, /state\.homeActivityHoverDate\s*=\s*cell\.dataset\.d/);
-  assert.match(rendererSource, /state\.homeActivityHoverTeardown\s*=\s*\(\{\s*preserveHover/);
-  assert.match(rendererSource, /state\.homeActivityHoverRestore\s*=\s*\(\)\s*=>/);
-  assert.match(rendererSource, /candidate\.dataset\.d\s*===\s*date/);
-  assert.match(rendererSource, /stillHovered[\s\S]*?showAtPoint\(point\.x,\s*point\.y,\s*cell\)/);
-  // Clearing the ref after teardown lets a discarded scroller closure be collected.
-  const hideFn = rendererSource.match(/function hideHomeActivityTooltip\(\{ preserveHover = false \} = \{\}\) \{([\s\S]*?)\n\}/);
-  assert.ok(hideFn, 'hideHomeActivityTooltip exists');
-  assert.match(hideFn[1], /state\.homeActivityHoverTeardown\s*=\s*null/);
-  assert.match(hideFn[1], /state\.homeActivityHoverRestore\s*=\s*null/);
-  // renderHome replaces the scroller on live stats refreshes. Preserve the pointer point,
-  // restore the attached scroller position before measuring the new cell, and repeat the
-  // hover restoration after ResizeObserver confirms that layout has settled.
-  const renderHome = rendererSource.match(/function renderHome\(\) \{([\s\S]*?)\n\}\n\nfunction render\(\)/);
-  assert.ok(renderHome, 'renderHome exists');
-  assert.match(renderHome[1], /hideHomeActivityTooltip\(\{\s*preserveHover:\s*true\s*\}\)/);
-  assert.match(
-    renderHome[1],
-    /els\.homePanel\.insertBefore\(node, current \|\| null\)[\s\S]*?applyHomeActivityScroll\(activityScroller\)[\s\S]*?homeActivityHoverRestore\(\)/
-  );
-  const trendsModule = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
-  assert.ok(trendsModule, 'renderHomeTrendsModule exists');
-  assert.match(
-    trendsModule[1],
-    /setupHomeActivityScroller\(activityScroll,\s*\(\)\s*=>\s*\{[\s\S]*?homeActivityHoverRestore\?\.\(\)[\s\S]*?animateHomeHistoryVisuals/
-  );
-  assert.match(trendsModule[1], /homeActivityHoverPoint[\s\S]*?homeActivityHoverDate[\s\S]*?classList\.add\('is-restoring-hover'\)/);
-  assert.match(
-    renderHome[1],
-    /homeActivityHoverRestore\(\)[\s\S]*?requestAnimationFrame\(\(\)\s*=>\s*activityScroller\.classList\.remove\('is-restoring-hover'\)\)/
-  );
-  assert.match(rendererSource, /homeActivityProgrammaticScrollers\.add\(scroller\)[\s\S]*?scroller\.scrollLeft\s*=\s*target/);
-  assert.match(
-    rendererSource,
-    /addEventListener\('scroll',\s*\(\)\s*=>\s*\{[\s\S]*?homeActivityProgrammaticScrollers\.delete\(scroller\)[\s\S]*?homeActivityHoverRestore\?\.\(\)[\s\S]*?hide\(\)/
-  );
-  // Leaving Home for another view must also dismiss it (the panel is only CSS-hidden).
-  const render = rendererSource.match(/function render\(\) \{([\s\S]*?)\n\}\n\nfunction setStatus/);
-  assert.ok(render, 'render exists');
-  assert.match(render[1], /breakdown !== 'home'[\s\S]*?hideHomeActivityTooltip\(\)/);
+  const renderAppContent = rendererSource.match(/function renderAppContent\([^)]*\) \{([\s\S]*?)\n\}\n\nfunction setStatus/);
+  assert.ok(renderAppContent);
+  assert.match(renderAppContent[1], /breakdown !== 'home'[\s\S]*?hideHomeActivityTooltip\(\)/);
 });
 
 test('Home device rows keep only the local badge and mute stale devices without status text', () => {
@@ -215,8 +171,9 @@ test('Home device rows keep only the local badge and mute stale devices without 
   assert.match(match[1], /badge\.textContent = 'you'/);
   assert.match(match[1], /if \(row\.isLocal\)/);
   assert.match(match[1], /item\.classList\.add\('is-stale'\)/);
-  assert.match(match[1], /item\.append\(mark, label, value\)/);
-  assert.doesNotMatch(match[1], /home-list-aux/);
+  assert.match(match[1], /label\.append\(badge\)/);
+  assert.match(match[1], /if \(allRows\.length > 1\) \{[\s\S]*?item\.append\(share\)/, 'a share column appears only beside another device');
+  assert.doesNotMatch(match[1], /textContent = t\('home\.staleDevice'\)/, 'a stale tile is muted, never labelled');
   assert.doesNotMatch(match[1], /t\('home\.localDevice'\)/);
   assert.doesNotMatch(match[1], /badge\.textContent = row\.isLocal \? t\('home\.localDevice'\) : t\('home\.staleDevice'\)/);
 });
@@ -254,24 +211,32 @@ test('homeLimitAccounts keeps account windows together and sorts lowest remainin
   assert.equal(rows[1].lowestRemaining, 70);
 });
 
-test('Home keeps canonical Codex quotas ahead of named additional windows', () => {
+test('Home lists named additional Codex windows after the canonical quotas', () => {
   const windows = [
+    { kind: 'session', label: 'GPT-5.3-Codex-Spark', additional: true, windowMinutes: 300, remainingPercent: 100 },
     { kind: 'session', label: '5-hour', remainingPercent: 40 },
-    { kind: 'weekly', label: 'Weekly', remainingPercent: 70 },
-    { kind: 'session', label: 'Session', limitId: 'gpt-reserve', additional: true, remainingPercent: 100 },
-    { kind: 'weekly', label: 'Weekly', limitId: 'gpt-reserve', additional: true, remainingPercent: 100 }
+    { kind: 'weekly', label: 'GPT-5.3-Codex-Spark', additional: true, windowMinutes: 10080, remainingPercent: 90 },
+    { kind: 'weekly', label: 'Weekly', remainingPercent: 70 }
   ];
+  assert.deepEqual(limitProviderCompactWindows('codex', windows).map((window) => window.additional === true), [false, false],
+    'the compact pick other surfaces lead with keeps only the canonical windows');
   const [row] = homeLimitAccounts([{
     key: 'codex:0',
     providerId: 'codex',
     name: 'Codex',
-    windows: limitProviderCompactWindows('codex', windows)
+    windows: limitProviderHomeWindows('codex', windows)
   }]);
 
-  assert.deepEqual(row.windows.map((window) => window.label), ['5-hour', 'Weekly']);
+  assert.deepEqual(row.windows.map((window) => [window.kind, window.label, window.additional === true]), [
+    ['session', '5-hour', false],
+    ['weekly', 'Weekly', false],
+    ['session', 'GPT-5.3-Codex-Spark', true],
+    ['weekly', 'GPT-5.3-Codex-Spark', true]
+  ]);
+  assert.deepEqual(row.windows.map((window) => window.windowMinutes ?? null), [null, null, 300, 10080]);
 });
 
-test('Home keeps Volcengine 5-hour and Daily as its two compact windows', () => {
+test('Home lists every window of an account in shortest-cycle-first order', () => {
   const [row] = homeLimitAccounts([{
     key: 'volcengine:0',
     providerId: 'volcengine',
@@ -284,7 +249,30 @@ test('Home keeps Volcengine 5-hour and Daily as its two compact windows', () => 
     ]
   }]);
 
-  assert.deepEqual(row.windows.map((window) => window.kind), ['session', 'daily']);
+  assert.deepEqual(row.windows.map((window) => window.kind), ['session', 'daily', 'weekly', 'billing']);
+});
+
+test('Home pace is the time left in a rolling window over its length', () => {
+  const nowMs = Date.parse('2026-10-06T08:00:00Z');
+  const weekly = { kind: 'weekly', remainingPercent: 30, windowMinutes: 10080, resetsAt: '2026-10-09T20:00:00Z' };
+  assert.equal(limitWindowPaceRemainingPercent(weekly, nowMs), 50);
+  assert.equal(limitWindowPaceRemainingPercent({ ...weekly, boundaryKind: 'reset' }, nowMs), 50);
+  assert.equal(limitWindowPaceRemainingPercent({ ...weekly, resetsAt: '2026-10-06T08:00:00Z' }, nowMs), 0);
+  for (const window of [
+    null,
+    { ...weekly, windowMinutes: null },
+    { ...weekly, windowMinutes: 0 },
+    { ...weekly, resetsAt: null },
+    { ...weekly, resetsAt: 'not a date' },
+    { ...weekly, resetsAt: '2026-10-06T07:59:00Z' },
+    { ...weekly, resetsAt: '2026-10-20T08:00:00Z' },
+    { ...weekly, boundaryKind: 'expiry' },
+    { ...weekly, boundaryKind: 'mixed' },
+    { ...weekly, showMeter: false },
+    { ...weekly, metric: 'credits' }
+  ]) {
+    assert.equal(limitWindowPaceRemainingPercent(window, nowMs), null);
+  }
 });
 
 test('homeLimitAccounts keeps a real billing remaining percentage fallback', () => {
@@ -428,24 +416,51 @@ test('homeLimitsAwaitingFirstData is false when no provider is enabled', () => {
   }), false);
 });
 
-for (const { name, settings, expected } of [
-  { name: 'limits are globally disabled', settings: { limitsEnabled: false, limitProviders: 'claude' }, expected: 'home.noLimits' },
-  { name: 'all providers are deselected', settings: { limitsEnabled: true, limitProviders: '' }, expected: 'home.noLimits' },
-  { name: 'an enabled provider is awaiting its first data', settings: { limitsEnabled: true, limitProviders: 'claude' }, expected: 'home.limitsInitializing' }
+const HOME_GHOST_FUNCTIONS = ['ghostCell', 'ghostBar', 'homeGhostRow', 'homeGhostModule'];
+
+function appFunctions(names) {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  return names.map((functionName) => {
+    const start = source.indexOf(`function ${functionName}(`);
+    assert.notEqual(start, -1, `${functionName} exists`);
+    const end = source.indexOf('\n}\n', start);
+    assert.notEqual(end, -1, `${functionName} closes`);
+    return source.slice(start, end + 2);
+  }).join('\n');
+}
+
+function fakeElement() {
+  const classes = new Set();
+  return {
+    className: '',
+    children: [],
+    attributes: {},
+    classList: { add: (name) => classes.add(name), contains: (name) => classes.has(name) },
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { this.attributes[name] = value; }
+  };
+}
+
+// The shell records what the module's head says; the body holds the ghosts.
+function fakeHomeShell() {
+  const shell = { module: fakeElement(), body: fakeElement(), meta: undefined };
+  return { shell, homeModuleShell: (kind, title, viewId, meta) => { shell.meta = meta; return shell; } };
+}
+
+for (const { name, settings, mode = 'local', expected, pending } of [
+  { name: 'limits are globally disabled', settings: { limitsEnabled: false, limitProviders: 'claude' }, expected: 'home.noLimits', pending: false },
+  { name: 'all providers are deselected', settings: { limitsEnabled: true, limitProviders: '' }, expected: 'home.noLimits', pending: false },
+  { name: 'an enabled provider is awaiting its first data', settings: { limitsEnabled: true, limitProviders: 'claude' }, expected: 'home.limitsInitializing', pending: true },
+  { name: 'a synced view has no reading for an enabled provider', settings: { limitsEnabled: true, limitProviders: 'claude' }, mode: 'sync', expected: 'home.limitsInitializing', pending: false }
 ]) {
-  test(`Home limits empty-state copy when ${name}`, () => {
-    const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-    const functions = ['desktopLimitProviders', 'desktopLimitRecords', 'configuredLimitProviderSelection', 'enabledLimitProviderSet', 'homeLimitRows', 'renderHomeLimitModule']
-      .map((functionName) => {
-        const start = source.indexOf(`function ${functionName}(`);
-        assert.notEqual(start, -1, `${functionName} exists`);
-        const end = source.indexOf('\n}\n', start);
-        assert.notEqual(end, -1, `${functionName} closes`);
-        return source.slice(start, end + 2);
-      }).join('\n');
-    const body = { children: [], append(element) { this.children.push(element); } };
-    vm.runInNewContext(`${functions}\nrenderHomeLimitModule();`, {
-      state: { settings, stats: { limits: { providers: [] } } },
+  test(`Home limits empty state when ${name}`, () => {
+    const functions = appFunctions(['desktopLimitProviders', 'desktopLimitRecords', 'configuredLimitProviderSelection', 'enabledLimitProviderSet', 'homeLimitRows', 'renderHomeLimitModule', ...HOME_GHOST_FUNCTIONS]);
+    const { shell, homeModuleShell } = fakeHomeShell();
+    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${functions}\nrenderHomeLimitModule();`, {
+      state: { settings, mode, stats: { limits: { providers: [] } } },
+      accountSlotLists: {},
+      window: { TokenMonitorAccountSlotsPanel: require('../../src/electron/renderer/limits/accountSlotsPanel') },
+      homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
       LIMIT_PROVIDERS: [{ id: 'claude', label: 'Claude' }],
       DEFAULT_LIMIT_PROVIDER_ORDER: 'claude',
       limitProviderOrderApi,
@@ -456,12 +471,166 @@ for (const { name, settings, expected } of [
       }),
       clientColors: {},
       hiddenHomeLimitProviderSet: () => new Set(),
-      homeModuleShell: () => ({ module: {}, body }),
-      document: { createElement: () => ({}) },
+      homeModuleShell,
+      document: { createElement: fakeElement },
       t: (key) => key
     });
-    assert.equal(body.children.length, 1);
-    assert.equal(body.children[0].textContent, expected);
+    assert.equal(shell.meta, expected);
+    assert.equal(shell.module.classList.contains('is-pending'), pending);
+    const [list] = shell.body.children;
+    assert.equal(list.attributes['aria-hidden'], 'true');
+    assert.deepEqual(list.children.map((row) => row.className), ['home-limit-account is-ghost', 'home-limit-account is-ghost']);
+  });
+}
+
+for (const { name, nativeRangesPending, expected } of [
+  { name: 'the first scan is still landing', nativeRangesPending: true, expected: 'home.usageCollecting' },
+  { name: 'the scan settled with no usage', nativeRangesPending: undefined, expected: 'home.noTools' }
+]) {
+  test(`Home usage modules say why they are empty when ${name}`, () => {
+    const { shell, homeModuleShell } = fakeHomeShell();
+    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeUsageGhostModule'])}\nhomeUsageGhostModule('tool', 'home.tools', 'home.noTools');`, {
+      state: { settings: { homeModuleCounts: { tool: 5 } }, stats: { nativeRangesPending } },
+      homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
+      homeModuleShell,
+      document: { createElement: fakeElement },
+      t: (key) => key
+    });
+    assert.equal(shell.meta, expected);
+    assert.equal(shell.module.classList.contains('is-pending'), nativeRangesPending === true);
+    const [list] = shell.body.children;
+    assert.equal(list.children.length, 3, 'ghosts cap at three rows');
+    assert.ok(list.children.every((row) => row.className === 'home-list-row home-tool-row is-ghost'));
+  });
+}
+
+for (const { mode, compact } of [{ mode: 'compact', compact: true }, { mode: 'detailed', compact: false }]) {
+  test(`Home session ghosts follow the ${mode} session layout`, () => {
+    const { shell, homeModuleShell } = fakeHomeShell();
+    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeUsageGhostModule'])}\nhomeUsageGhostModule('session', 'home.sessions', 'home.noSessions');`, {
+      state: { settings: { homeSessionDisplayMode: mode }, stats: {} },
+      homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
+      homeModuleShell,
+      document: { createElement: fakeElement },
+      t: (key) => key
+    });
+    const [row] = shell.body.children[0].children;
+    assert.equal(row.className.split(' ').includes('is-compact'), compact);
+    assert.equal(row.children.some((child) => child.className === 'home-session-meta'), !compact);
+  });
+}
+
+function appConstants(names) {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  return names.map((name) => {
+    const start = source.indexOf(`const ${name} = `);
+    assert.notEqual(start, -1, `${name} exists`);
+    return source.slice(start, source.indexOf(';\n', start) + 2);
+  }).join('\n');
+}
+
+for (const { breakdown, pending, expected } of [
+  { breakdown: 'project', pending: true, expected: 'home.usageCollecting' },
+  { breakdown: 'project', pending: false, expected: 'projects.empty' },
+  { breakdown: 'model', pending: false, expected: 'home.noModels' }
+]) {
+  test(`an empty ${breakdown} list ghosts its rows and says ${expected}`, () => {
+    const [reason, list] = vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes'])}\nbreakdownGhostNodes(${pending});`, {
+      state: { breakdown },
+      document: { createElement: fakeElement },
+      t: (key) => key
+    });
+    assert.equal(reason.textContent, expected);
+    assert.equal(reason.attributes.role, 'status');
+    assert.equal(list.attributes['aria-hidden'], 'true');
+    assert.equal(list.className.split(' ').includes('is-pending'), pending);
+    assert.ok(list.children.length > 0 && list.children.every((row) => row.className === 'row is-ghost'));
+  });
+}
+
+test('a loading range pulses its list ghosts under the loading reason and keeps them across ticks', () => {
+  let rebuilt = 0;
+  const breakdown = { dataset: {}, children: [],
+    replaceChildren(...children) { rebuilt++; this.children = children; },
+    querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
+  const context = { state: { breakdown: 'session', rowSignature: 'old', sessionRowsCache: {} }, els: { breakdown },
+    document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
+    setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
+  vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
+  const [reason, list] = breakdown.children;
+  assert.equal(reason.textContent, 'Loading session details…');
+  assert.equal(list.className.split(' ').includes('is-pending'), true);
+  assert.equal(rebuilt, 1);
+  assert.equal(context.state.rowSignature, '');
+  assert.equal(context.state.sessionRowsCache, null);
+  assert.deepEqual(context.searchStatus, ['', 0]);
+});
+
+test('before the first snapshot Home ghosts its usage modules and keeps Limits live', () => {
+  const node = (id) => ({ id, dataset: {}, classList: { contains: () => false }, remove() {} });
+  const homePanel = { children: [], insertBefore(child) { this.children.push(child); } };
+  const ghosts = [];
+  const calls = [];
+  const context = {
+    state: { stats: null, period: 'week', settings: {}, periodLoadingReason: 'home.usageCollecting' },
+    els: { homePanel }, pluginContent: null, t: (key) => key,
+    homeModuleIds: () => ['limits', 'tool', 'model', 'session', 'device', 'trends'],
+    homeModulePreferencesApi: { homeModuleCount: () => 5 },
+    homeGhostModule: (id, title, viewId, options) => { ghosts.push([id, title, options.reason, options.pending]); return node(id); },
+    renderHomeLimitModule: () => { calls.push('limits'); return node('limits'); },
+    loadHomeHistory: () => calls.push('history'),
+    scheduleHomeSessionRepaint: () => calls.push('sessionRepaint'),
+    homeLimitMotion: { capture() {}, animate() {} },
+    rendererDom: { reconcile: (current, next) => next },
+    updateHomeActivity() {}
+  };
+  vm.runInNewContext(`${appConstants(['HOME_GHOST_ROWS', 'HOME_PERIOD_MODULE_TITLES', 'HOME_USAGE_MODULE_TITLES'])}\n${appFunctions(['renderHome'])}\nrenderHome();`, context);
+  assert.deepEqual(calls, ['limits']);
+  assert.deepEqual(ghosts, [
+    ['tool', 'home.tools', 'home.usageCollecting', true],
+    ['model', 'home.models', 'home.usageCollecting', true],
+    ['session', 'home.sessions', 'home.usageCollecting', true],
+    ['device', 'home.devices', 'home.usageCollecting', true],
+    ['trends', 'home.activity', 'home.usageCollecting', true]
+  ]);
+  assert.deepEqual(homePanel.children.map((child) => child.id), ['limits', 'tool', 'model', 'session', 'device', 'trends']);
+});
+
+test('a transcript still loading ghosts its exchanges under the loading line', () => {
+  const [reason, list] = vm.runInNewContext(`${appConstants(['SESSION_DETAIL_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'sessionDetailGhostNodes'])}\nsessionDetailGhostNodes();`, {
+    document: { createElement: fakeElement },
+    t: (key) => key
+  });
+  assert.equal(reason.textContent, 'detailLoading');
+  assert.equal(reason.attributes.role, 'status');
+  assert.equal(list.attributes['aria-hidden'], 'true');
+  assert.equal(list.className.split(' ').includes('is-pending'), true);
+  assert.ok(list.children.length > 0 && list.children.every((row) => row.className === 'detail-exchange is-ghost'));
+});
+
+test('Trends shows a loading range as pending ghosts under the loading reason', () => {
+  const [cap, ghost] = vm.runInNewContext(`${appFunctions(['ghostCell', 'ghostBar', 'trendsGhostNodes'])}\ntrendsGhostNodes();`, {
+    state: { stats: {}, periodLoadingReason: 'Loading history…' },
+    document: { createElement: fakeElement, createTextNode: (text) => ({ text }) },
+    t: (key) => key
+  });
+  assert.equal(cap.children[0].textContent, 'Loading history…');
+  assert.equal(ghost.className.split(' ').includes('is-pending'), true);
+});
+
+for (const { name, stats, trendsActivating, expected } of [
+  { name: 'history is still being scanned', stats: { nativeRangesPending: true }, trendsActivating: false, expected: 'home.historyLoading' },
+  { name: 'there is no history', stats: {}, trendsActivating: false, expected: 'trends.empty' }
+]) {
+  test(`empty Trends keeps its layout when ${name}`, () => {
+    const [cap, ghost] = vm.runInNewContext(`${appFunctions(['ghostCell', 'ghostBar', 'trendsGhostNodes'])}\ntrendsGhostNodes();`, {
+      state: { stats, trendsActivating },
+      document: { createElement: fakeElement, createTextNode: (text) => ({ text }) },
+      t: (key) => key
+    });
+    assert.equal(cap.children[0].textContent, expected);
+    assert.equal(ghost.className.split(' ').includes('is-pending'), expected === 'home.historyLoading');
+    assert.deepEqual(ghost.children.map((child) => child.className), ['trends-ghost-plot', 'trends-axis', 'trends-stats']);
   });
 }
 
@@ -487,7 +656,9 @@ test('Home keeps both MiniMax readings named and in their own units', () => {
   for (const showHomeLimitProviderNames of [false, true]) {
     settings.showHomeLimitProviderNames = showHomeLimitProviderNames;
     const rows = vm.runInNewContext(`${fn}\nhomeLimitRows();`, {
+      accountSlotLists: {},
       state: { settings, stats: { limits: { providers } } },
+      homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
       desktopLimitProviders: () => [{ id: 'minimax', label: 'Minimax' }], desktopLimitRecords: () => providers,
       LIMIT_PROVIDERS: [{ id: 'minimax', label: 'Minimax' }],
       clientColors: {}, enabledLimitProviderSet: () => new Set(['minimax']), hiddenHomeLimitProviderSet: () => new Set(),
@@ -844,6 +1015,15 @@ test('patchDailyToday appends today with live cost so its heatmap cell is not em
   assert.equal(appended.date, '2026-07-07');
   assert.equal(appended.tokens, 61_700_000);
   assert.equal(appended.cost, 492.5); // intensity uses cost — a 0 here renders today as empty
+});
+
+test('patchDailyToday replaces stale unpriced coverage with the live today value', () => {
+  const daily = [{ date: '2026-07-07', tokens: 100, cost: 1, unpricedTokens: 20 }];
+  const patched = patchDailyToday(daily, '2026-07-07', 120, 1.5, 0);
+  assert.equal(patched[0].unpricedTokens, undefined);
+  const unpriced = patchDailyToday(daily, '2026-07-07', 120, 1.5, 30);
+  assert.equal(unpriced[0].unpricedTokens, 30);
+  assert.equal(daily[0].unpricedTokens, 20);
 });
 
 test('renderHomeTrendsModule preserves long-range Activity and peak', () => {
@@ -1248,6 +1428,8 @@ test('Home renders lifetime-only activity and never labels the preview as a full
   const context = {
     window: { TokenMonitorUsageCharts: charts }, homeOverviewApi: overview,
     dailyWithHeatIntensity: rows => rows,
+    currentLocale: () => 'en',
+    compactMonthLabel: label => label,
     document: { createElement: () => ({ append() {} }) },
     t: (key, vars) => vars ? `${key}:${vars.count}` : key,
     homeModuleShell: (_id, _title, _settings, label = '') => ({ module: { label }, body: { append() {} } })
@@ -1272,4 +1454,49 @@ test('Home renders lifetime-only activity and never labels the preview as a full
   state.homeHistoryLoadedSignature = 'current';
   state.stats.periods = { today: { totalTokens: 10 } };
   assert.equal(render(), 'home.activeDaysYear:1');
+});
+
+test('Home limit account keys follow account identity across provider reorder', () => {
+  const accounts = ['one', 'two'].map(accountKey => ({ provider: 'codex', accountKey,
+    windows: [{ kind: 'session', remainingPercent: 50 }] }));
+  const options = { providerOptions: [{ id: 'codex', label: 'Codex' }], sort: 'configured' };
+  const before = homeLimitAccountsForProviders({ ...options, providers: accounts });
+  const after = homeLimitAccountsForProviders({ ...options, providers: [...accounts].reverse() });
+  assert.deepEqual(before.map(row => row.key), ['codex:one', 'codex:two']);
+  assert.deepEqual(after.map(row => row.key), ['codex:two', 'codex:one']);
+});
+
+test('homeLimitAccounts lists every window for the row layout and keeps the classic two-window pick', () => {
+  const account = {
+    key: 'claude:0', providerId: 'claude', name: 'Claude', color: '#d97757',
+    windows: [
+      { kind: 'weekly', remainingPercent: 70 },
+      { kind: 'session', remainingPercent: 40 },
+      { kind: 'weekly', label: 'Fable', remainingPercent: 90 }
+    ]
+  };
+  const rows = homeLimitAccounts([account]);
+  assert.equal(rows[0].windows.length, 3, 'rows show every window');
+  const classic = homeLimitAccounts([account], 3, { compact: true });
+  assert.deepEqual(classic[0].windows.map((window) => window.remainingPercent), [40, 70], 'classic layouts keep the shortest two');
+});
+
+test('Home lists Antigravity disabled grouped lanes without a meter, like the Limits page', () => {
+  const lane = (kind, label, remainingPercent, extra = {}) => ({ kind, label, remainingPercent, resetsAt: '2026-10-06T00:00:00Z', ...extra });
+  const windows = [
+    lane('session', 'Gemini 5-hour', 64),
+    lane('session', 'Claude/GPT 5-hour', null, { showMeter: false }),
+    lane('weekly', 'Claude/GPT weekly', null, { showMeter: false })
+  ];
+  const [row] = homeLimitAccounts([{ providerId: 'antigravity', windows }]);
+  assert.deepEqual(row.windows.map((window) => [window.label, window.remainingPercent, window.showMeter]), [
+    ['Gemini 5-hour', 64, true],
+    ['Claude/GPT 5-hour', null, false],
+    ['Claude/GPT weekly', null, false]
+  ]);
+  // An account whose lanes are all disabled still appears.
+  assert.equal(homeLimitAccounts([{ providerId: 'antigravity', windows: windows.slice(1) }]).length, 1);
+  // The classic layouts keep their compact pick, and other providers still drop unmeasured rows.
+  assert.deepEqual(homeLimitAccounts([{ providerId: 'antigravity', windows }], 3, { compact: true })[0].windows.map((window) => window.label), ['Gemini 5-hour']);
+  assert.deepEqual(homeLimitAccounts([{ providerId: 'codex', windows }])[0].windows.map((window) => window.label), ['Gemini 5-hour']);
 });

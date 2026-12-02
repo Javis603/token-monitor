@@ -5,11 +5,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { createOwnerSlotPersistence } = require('../../src/electron/limits/ownerSlotPersistence');
+const { createAccountSlotService } = require('../../src/electron/limits/accountSlotService');
 const oauth = require('../../src/shared/providers/workbuddy/oauth');
 const { createWorkbuddyManagedAccounts } = require('../../src/electron/providers/workbuddy/managedAccounts');
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const start = source.indexOf('let workbuddyManagedAccountService = null;');
-const end = source.indexOf('function antigravityAccountsForRenderer()', start);
+const end = source.indexOf('function pushCodexActiveAccountToRenderer(', start);
 
 function harness() {
   const account = oauth.normalizeManagedAccounts([{ id: 'managed', realm: 'cn', userId: 'fixture', accountName: 'Fixture' }])[0];
@@ -28,6 +30,12 @@ function harness() {
     queueLimitInvalidation: async (scope, reason, options) => { invalidations.push({ scope, reason, options }); },
     Promise
   });
+  const service = createAccountSlotService({ getSettings: () => settings, env: {}, write: patch => Object.assign(settings, patch),
+    ownerWrite: (_provider, patch, metadata, writes) => {
+      Object.assign(settings, patch, { workbuddyManagedAccounts: metadata });
+      for (const { id, credential } of writes) { if (credential === null) secrets.delete(id); else secrets.set(id, credential); }
+    } });
+  context.ordinarySlotPersistence = () => createOwnerSlotPersistence('workbuddy', () => settings, () => service, id => secrets.get(id));
   // Supply a fetch function, never run any real network request.
   context.electronLimitsFetch = () => async () => { throw new Error('Network is unavailable'); };
   vm.runInContext(source.slice(start, end), context);
@@ -42,6 +50,46 @@ test('main metadata excludes persisted credential fields and bad realms never op
   assert.equal(result.ok, false);
   assert.equal(result.errorCode, 'INVALID_REALM');
   assert.equal(h.invalidations.length, 0);
+});
+
+test('main China sign-in and refresh use Node while international uses the limits transport', async () => {
+  for (const { realm, origin, platform, expectedTransport } of [
+    { realm: 'cn', origin: 'https://www.codebuddy.cn', platform: 'workbuddy', expectedTransport: 'node' },
+    { realm: 'ai', origin: 'https://www.workbuddy.ai', platform: 'workbuddy-ai', expectedTransport: 'limits' }
+  ]) {
+    const h = harness();
+    const requests = [];
+    const opened = [];
+    const loginUrl = `${origin}/login?platform=${platform}&state=fixture-state`;
+    const responses = new Map([
+      [`/v2/plugin/auth/state?platform=${platform}`, { state: 'fixture-state', authUrl: loginUrl }],
+      ['/v2/plugin/auth/token?state=fixture-state', { accessToken: 'fixture-access', refreshToken: 'fixture-refresh' }],
+      ['/v2/plugin/login/account?state=fixture-state', { uid: 'fixture', type: 'personal' }]
+    ]);
+    const transport = (name) => async (url) => {
+      const request = new URL(url);
+      requests.push([name, request.origin, request.pathname + request.search]);
+      if (realm === 'cn' && name === 'limits') {
+        return { status: 400, json: async () => ({ code: 10001 }) };
+      }
+      return { status: 200, json: async () => ({ code: 0, data: responses.get(request.pathname + request.search) }) };
+    };
+    h.context.electronLimitsFetch = () => transport('limits');
+    h.context.ensureMimoExchangeFetch = () => transport('node');
+    h.context.shell.openExternal = (url) => { opened.push(url); };
+    const result = await vm.runInContext(`workbuddyAccountOperation(service => service.addAccount('${realm}'))`, h.context);
+    assert.deepEqual(requests, [...responses.keys()].map((route) => [expectedTransport, origin, route]));
+    assert.deepEqual(opened, [loginUrl]);
+    assert.equal(result.ok, true);
+    const saved = result.accounts.find((account) => account.realm === realm);
+    assert.equal(h.context.ordinarySlotPersistence().read(saved.id).accessToken, 'fixture-access');
+    const refreshPath = '/v2/plugin/auth/token/refresh';
+    responses.set(refreshPath, { accessToken: 'rotated-access', refreshToken: 'rotated-refresh' });
+    const service = vm.runInContext('workbuddyAccountService()', h.context);
+    await service.resolveCredential(saved, { forceRefresh: true });
+    assert.deepEqual(requests.at(-1), [expectedTransport, origin, refreshPath]);
+    assert.equal(h.context.ordinarySlotPersistence().read(saved.id).accessToken, 'rotated-access');
+  }
 });
 
 test('main removal clears the exact identity then rebuilds the local discovery union', async () => {

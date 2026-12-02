@@ -20,6 +20,22 @@ async function runLimitInvalidation(runtime, scope, reason = 'credential-change'
   return runtime.refreshLimits(scope, reason);
 }
 
+// What a user-started limits refresh came to, from LimitsRuntime's answer.
+// `reason` says why nothing new will arrive, for a button that would
+// otherwise just stop: 'cooldown' (the provider asked us to back off),
+// 'unavailable' (the runtime is stopped or the provider is off) or 'failed'
+// (the probe itself threw).
+function limitRefreshOutcome(result) {
+  if (result === false) return { ok: false, reason: 'unavailable' };
+  if (result?.deferred) return { ok: false, reason: 'cooldown', retryAt: result.retryAt || '' };
+  if (result?.superseded && result.reason === 'disabled') return { ok: false, reason: 'unavailable' };
+  // Superseded by a newer refresh of the row, whose answer stands for this one
+  // (an aborted probe reports an error too, so this check comes first).
+  if (result?.superseded) return { ok: true };
+  if (result?.error) return { ok: false, reason: 'failed', error: result.error.message || String(result.error) };
+  return { ok: true };
+}
+
 async function runManualDeviceRefresh(runtime, options = {}) {
   if (!runtime) return;
   const limitsTask = Promise.resolve(runtime.refreshLimits({ all: true }, 'manual'));
@@ -28,13 +44,13 @@ async function runManualDeviceRefresh(runtime, options = {}) {
     await limitsTask.catch(() => {});
     return;
   }
-  await runtime.tick('manual', {
+  return runtime.tick('manual', {
+    ...(options.todayOnly === true && options.forceHistory !== true
+      ? { todayOnly: true, refreshTodayHistory: true, refreshWsl: true }
+      : {}),
     forceHistory: options.forceHistory === true,
-    // Cursor and Antigravity only move when their sync subprocess runs, and that
-    // is throttled to once per 5 minutes. Without this the refresh button cannot
-    // change their numbers at all, which reads as a broken button rather than as
-    // a throttle. Opt-in for the same reason forceHistory is: the settings and
-    // account flows refresh constantly and must not pay for the spawns.
+    ...(options.reportHistoryOutcome ? { reportHistoryOutcome: true } : {}),
+    // The separate full-history action can bypass source sync throttling.
     forceSelfSync: options.forceSelfSync === true
   });
 }
@@ -57,6 +73,7 @@ function drainPendingUsageClientRefreshes(pendingRefreshes, runtime, onError, op
 module.exports = {
   canRefreshUsageRuntime,
   drainPendingUsageClientRefreshes,
+  limitRefreshOutcome,
   runLimitInvalidation,
   runManualDeviceRefresh,
   settingsLimitInvalidationPlan

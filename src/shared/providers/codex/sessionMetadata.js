@@ -1,11 +1,10 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
-const { findCodexSessionFiles, codexSessionFile } = require('../../sessionFiles');
-const t3SessionMetadata = require('../../t3SessionMetadata');
+const { findCodexSessionFiles, codexSessionFile, codexHomeDir, codexSessionHomes } = require('../../sessionFiles');
+const t3SessionMetadata = require('../../t3/sessionMetadata');
 const { expandHomePath, t3HomeDir, discoverT3DbPaths } = t3SessionMetadata;
 const { nativeIdForFile } = require('./sessionIdentity');
 const { shouldReadSessionContext } = require('../../sessionContext');
@@ -42,16 +41,6 @@ function cleanSessionTitle(value) {
   return truncateText(cleanText(withoutAttachments));
 }
 
-function codexHomeDir(options = {}) {
-  const homeDir = options.homeDir || os.homedir();
-  const env = options.env || process.env;
-  if (options.useEnvRoot !== false) {
-    const configured = cleanText(env.CODEX_HOME);
-    if (configured) return path.resolve(configured);
-  }
-  return path.join(homeDir, '.codex');
-}
-
 function versionedDbFiles(dir, deps = {}) {
   const readdirSync = deps.readdirSync || fs.readdirSync;
   let names;
@@ -68,11 +57,11 @@ function versionedDbFiles(dir, deps = {}) {
 
 function discoverDbPaths(options = {}) {
   if (Array.isArray(options.dbPaths)) return [...new Set(options.dbPaths.map(String).filter(Boolean))];
-  const root = codexHomeDir(options);
-  return [...new Set([
+  // The primary home answers first; readSessionMeta keeps the first row per id.
+  return [...new Set(codexSessionHomes(options).flatMap((root) => [
     ...versionedDbFiles(root, options),
     ...versionedDbFiles(path.join(root, 'sqlite'), options)
-  ])];
+  ]))];
 }
 
 function isBackgroundReview(row) {
@@ -188,15 +177,23 @@ function readT3SessionMeta(sessionIds, deps = {}) {
 }
 
 function filesForSessionIds(sessionIds, { home, deps }) {
-  const codexHome = codexHomeDir({ homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome });
+  const homeOptions = { homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome, customScanPaths: deps.customScanPaths };
+  const codexHomes = codexSessionHomes(homeOptions);
   const files = new Map();
-  const missing = new Set();
-  for (const id of sessionIds) {
-    const file = codexSessionFile(home, id, { codexHome });
-    if (file) files.set(id, file);
-    else missing.add(id);
+  const missing = new Set(sessionIds);
+  for (const codexHome of codexHomes) {
+    if (missing.size === 0) break;
+    for (const id of [...missing]) {
+      const file = codexSessionFile(home, id, { codexHome });
+      if (!file) continue;
+      files.set(id, file);
+      missing.delete(id);
+    }
+    for (const [id, file] of findCodexSessionFiles(codexHome, missing)) {
+      files.set(id, file);
+      missing.delete(id);
+    }
   }
-  for (const [id, file] of findCodexSessionFiles(codexHome, missing)) files.set(id, file);
   return files;
 }
 
@@ -222,7 +219,8 @@ function resolveSessionMetadata(sessionIds, context) {
       ...(deps.codexDeps || {}),
       titleSourceById: generatedTitleById,
       homeDir: home,
-      env: deps.env
+      env: deps.env,
+      customScanPaths: deps.customScanPaths
     }));
   for (const [sessionId, meta] of readMetadata(sessionIds)) {
     result.set(sessionId, { ...(metadata.get(`codex:${sessionId}`) || {}), ...meta });

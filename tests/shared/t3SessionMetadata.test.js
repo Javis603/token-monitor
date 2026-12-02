@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { readT3SessionMeta } = require('../../src/shared/t3SessionMetadata');
+const { readT3SessionMeta } = require('../../src/shared/t3/sessionMetadata');
 const claude = require('../../src/shared/providers/claude/sessionMetadata');
 const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
 const { sessionActivityState } = require('../../src/shared/sessionLive');
@@ -490,6 +490,7 @@ for (const removal of ['tombstone', 'placeholder']) {
           assert.equal(current.totalTokens, initial[period].totalTokens);
           assert.equal(current.costUsd, initial[period].costUsd);
         }
+        await handle.whenIdle();
         const saved = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
         for (const id of ids) assert.equal(saved.t3Titles[`claude:${id}`], null);
       }

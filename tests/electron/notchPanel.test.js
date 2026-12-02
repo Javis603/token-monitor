@@ -424,20 +424,23 @@ test('session context retains shared eligibility, tooltips and small meters with
 });
 
 for (const client of ['codex', 'claude']) test(`${client} Notch Home, active and recent rows share persistent main-session effort without tooltips`, t => {
-  const f = panelFixture(t), data = payload();
+  const f = panelFixture(t, { deviceIconScope: 'hub', deviceIconOverrides: { hub: { imac: 'laptop' } } }), data = payload();
   const now = Date.now(), ago = minutes => new Date(now - minutes * 60000).toISOString();
   const row = (id, extra) => ({ key: `${client}:${id}`, client, sessionId: id, title: id,
     totalTokens: 100, models: { 'gpt-test': 100 }, startedAt: ago(20), lastUsedAt: ago(1), ...extra });
-  const main = row('running', { reasoningEffort: 'high', liveActivity: { state: 'running', observedAt: ago(0) } });
+  const remoteDevice = { deviceId: 'imac', name: 'imac-m1', deviceKind: 'desktop' };
+  const main = row('running', { reasoningEffort: 'high', remoteDevice, liveActivity: { state: 'running', observedAt: ago(0) } });
   data.cells[1].sessions = [
     { ...main, models: { 'gpt-test': 100, child: 100 }, groupRows: [main, row('child', { reasoningEffort: 'low' })] },
     row('waiting', { reasoningEffort: 'xhigh', liveActivity: { state: 'waiting', observedAt: ago(0) } }),
-    row('idle', { reasoningEffort: 'medium', lastUsedAt: ago(60), turnEnded: true }),
+    row('idle', { reasoningEffort: 'medium', lastUsedAt: ago(60), turnEnded: true, remoteDevice }),
     row('archived', { reasoningEffort: 'high', archived: true, lastUsedAt: ago(120) }),
     row('unknown', { reasoningEffort: null, lastUsedAt: ago(60) })
   ];
   f.panel.render(data);
   const home = f.find('notch-now-meta');
+  assert.equal(home.querySelector('.session-source-device').textContent, 'imac-m1');
+  assert.ok(home.querySelector('.session-source-device').querySelector('.device-kind-laptop'));
   const toolName = client === 'codex' ? 'Codex' : 'Claude Code';
   assert.ok(home.textContent.includes('2 models · high'));
   assert.equal(home.textContent.includes(toolName), false, 'the heading icon already names the tool');
@@ -450,10 +453,20 @@ for (const client of ['codex', 'claude']) test(`${client} Notch Home, active and
   assert.equal(active[0].querySelector('.notch-active-meta').textContent.includes(toolName), false);
   assert.equal(active[0].querySelector('.notch-session-heading').querySelector('.sr-only').textContent, `${toolName} `);
   assert.ok(active[0].querySelector('.notch-active-meta').textContent.includes('2 models · high'));
+  assert.equal(active[0].querySelector('.session-source-device').textContent, 'imac-m1');
+  assert.equal(active[1].querySelector('.session-source-device'), null);
   const recent = page.querySelectorAll('.notch-recent');
+  assert.equal(recent[0].querySelector('.notch-recent-meta').children[0].textContent, 'imac-m1');
   assert.deepEqual(recent.map(node => node.querySelector('.session-reasoning-effort')?.textContent), ['medium', 'high', undefined]);
   assert.equal(recent[0].querySelector('.notch-session-context'), null);
   assert.equal(recent[2].querySelector('.notch-recent-meta').textContent.includes(' ·  · '), false);
+  // Every quiet row keeps its age, and the short form still announces the phrase:
+  // two rows are an hour old, the archived one between them two hours.
+  const recentAges = recent.map(node => node.querySelector('.notch-session-age'));
+  assert.ok(recentAges.every(Boolean), 'each quiet row carries an age node');
+  assert.deepEqual(recentAges.map(node => node.textContent), ['1h', '2h', '1h']);
+  assert.deepEqual(recentAges.map(node => node.getAttribute('aria-label')), ['1h ago', '2h ago', '1h ago']);
+  assert.ok(recentAges.every(node => node.getAttribute('role') === 'img'));
   for (const setting of [...home.querySelectorAll('.session-reasoning-effort'), ...page.querySelectorAll('.session-reasoning-effort')]) {
     assert.equal(setting.tooltipEntries, undefined);
     assert.equal(setting.getAttribute('tabindex'), undefined);
@@ -496,10 +509,12 @@ test('Notch replaces session age with weighted cache hit usage from projected se
   delete sessions['codex:parent'].liveActivity;
   f.panel.selectPage('home');
   render();
-  assert.equal(f.find('notch-now-meta').textContent, 'gpt-test · high · 0% · just now');
+  // The card shows the widget's one-line age; the full phrase stays its name.
+  assert.equal(f.find('notch-now-meta').querySelector('.session-compact-description').textContent, 'gpt-test · high · 0% · <1m');
+  assert.equal(f.find('notch-now-meta').querySelector('.notch-session-age').getAttribute('aria-label'), 'just now');
   sessions['codex:parent'].tokenDataUnavailable = true;
   render();
-  assert.equal(f.find('notch-now-meta').textContent, 'gpt-test · high · just now');
+  assert.equal(f.find('notch-now-meta').querySelector('.session-compact-description').textContent, 'gpt-test · high · <1m');
 });
 
 for (const client of ['codex', 'claude']) test(`resumed ${client} native activity displays the accounting cache rate`, t => {
@@ -651,7 +666,10 @@ test('quiet sessions use concise age metadata and explicit empty-state copy', t 
   data.cells[1].sessions = [{ key: 'codex:old', client: 'codex', sessionId: 'old', title: 'Previous task',
     models: { 'model-a': 1 }, totalTokens: 1, lastUsedAt: new Date(Date.now() - 660000).toISOString() }];
   f.panel.render(data);
-  assert.match(f.find('notch-now-meta').textContent, /^model-a · /);
+  assert.equal(f.find('notch-now-meta').querySelector('.session-compact-description').textContent, 'model-a · 11m');
+  const nowAge = f.find('notch-now-meta').querySelector('.notch-session-age');
+  assert.equal(nowAge.textContent, '11m');
+  assert.equal(nowAge.getAttribute('aria-label'), '11m ago');
   assert.doesNotMatch(f.find('notch-now-meta').textContent, /Codex/);
   assert.doesNotMatch(f.find('notch-now-meta').textContent, /Last active/);
   assert.equal(f.find('notch-now-caption'), null);
@@ -660,7 +678,7 @@ test('quiet sessions use concise age metadata and explicit empty-state copy', t 
   assert.match(f.find('notch-sessions-empty').textContent, /^No active sessionsLast active: /);
 });
 
-test('session titles use shared hover reading and hand it across live updates', t => {
+test('session titles retain the same reading node across live updates', t => {
   const f = panelFixture(t), data = payload();
   data.cells[1].sessions = [{ key: 'codex:long', client: 'codex', sessionId: 'long', title: 'A long session title',
     totalTokens: 1, lastUsedAt: new Date(Date.now()).toISOString() }];
@@ -669,8 +687,8 @@ test('session titles use shared hover reading and hand it across live updates', 
   assert.ok(f.overflowText.bound.includes(previous));
   assert.equal(previous.title, undefined, 'normal hover uses the app reader instead of a native title popup');
   data.cells[1].sessions[0].totalTokens += 1; f.panel.render(data);
-  assert.equal(f.find('notch-now-title').dataset.overflowKey, previous.dataset.overflowKey);
-  assert.equal(f.overflowText.preserved.at(-1).previous.contains(previous), true);
+  assert.equal(f.find('notch-now-title').dataset.key, previous.dataset.key);
+  assert.equal(f.find('notch-now-title'), previous);
   const current = f.find('notch-now-title'); f.panel.suspend();
   assert.ok(f.overflowText.stopped.includes(current));
 });
@@ -797,6 +815,16 @@ test('breakdown shows tools and models together and switches both to the same pe
   assert.match(f.find('notch-breakdown-model').textContent, /gemini/);
   assert.deepEqual(f.all('notch-rank-share').map(node => node.textContent), ['100%', '100%']);
   assert.equal(f.document.activeElement.attributes['aria-pressed'], 'true', 'period switching preserves keyboard focus');
+});
+
+test('Breakdown fits the retained live token figure after an update', t => {
+  const f = panelFixture(t);
+  f.panel.render(payload()); f.panel.selectPage('breakdown');
+  const figure = f.find('notch-breakdown-tokens');
+  figure.clientWidth = 100; figure.scrollWidth = 200;
+  f.panel.render(payload(200));
+  assert.equal(f.find('notch-breakdown-tokens'), figure);
+  assert.equal(figure.style.fontSize, '18px');
 });
 
 test('pointer and keyboard inspection only highlight the matching column spectrum', t => {
@@ -937,10 +965,10 @@ test('limit columns past one page scroll a page per wheel gesture and keep their
   assert.equal(strip.scrollLeft, 120);
   assert.equal(f.find('notch-pager').children[1].classList.contains('is-selected'), true);
   assert.equal(strip.classList.contains('has-after'), false);
-  // A later push rebuilds the strip on the same page.
+  // A later push updates the same strip on the same page.
   records[0].windows[0].remainingPercent = 10;
   f.panel.render({ ...payload(), cells: buildEdgeDockCells({ limits: { providers: records } }, { items: [{ type: 'limit', provider: 'codex' }] }) });
-  assert.notEqual(f.find('notch-limits'), strip);
+  assert.equal(f.find('notch-limits'), strip);
   assert.equal(f.find('notch-limits').scrollLeft, 120);
   // Horizontal swipes stay native; a new vertical gesture steps back.
   f.find('notch-limits').fire('wheel', { deltaX: 40, deltaY: 2, preventDefault: () => { prevented += 1; } });
@@ -950,6 +978,28 @@ test('limit columns past one page scroll a page per wheel gesture and keep their
   assert.equal(f.find('notch-limits').scrollLeft, 0);
 });
 
+
+test('a retained single-page limits strip gains pagination when accounts arrive', t => {
+  const f = panelFixture(t);
+  const providers = Array.from({ length: 4 }, (_, index) => ({ provider: 'codex', status: 'ok', accountKey: String(index),
+    windows: [{ kind: 'weekly', remainingPercent: 50 }] }));
+  const data = count => ({ ...payload(), cells: buildEdgeDockCells({ limits: { providers: providers.slice(0, count) } }, { items: [{ type: 'limit', provider: 'codex' }] }) });
+  f.panel.render(data(1)); f.panel.selectPage('limits');
+  const strip = f.find('notch-limits');
+  let prevented = 0;
+  const wheel = () => strip.fire('wheel', { deltaX: 0, deltaY: 30, preventDefault() { prevented++; } });
+  wheel(); assert.equal(prevented, 0, 'one page leaves vertical scrolling alone');
+  f.panel.render(data(4));
+  assert.equal(f.find('notch-limits'), strip);
+  assert.equal(f.find('notch-pager').children.length, 2);
+  wheel();
+  assert.equal(prevented, 1);
+  assert.equal(strip.scrollLeft, 120);
+  assert.equal(f.find('notch-pager').children[1].getAttribute('aria-pressed'), 'true');
+  strip.scrollLeft = 0; strip.fire('scroll');
+  assert.equal(f.panel.view.limitPage, 0);
+  assert.equal(f.find('notch-pager').children[0].getAttribute('aria-pressed'), 'true');
+});
 
 test('the first limits wheel gesture works after a quick close and reopen', t => {
   const f = panelFixture(t);
@@ -1262,15 +1312,26 @@ test('home quota groups fill the available width and resize without losing the r
     accounts: [{ record: { provider: `provider-${index}`, status: 'ok', windows: [{ kind: 'session', remainingPercent: 75 }] } }] })));
   f.panel.render(data);
   const row = f.find('notch-fuel');
+  f.window.getComputedStyle = target => {
+    for (const item of target.children) if (item.classList.contains('notch-fuel-item')) item.offsetWidth = 70;
+    return { columnGap: '12px' };
+  };
   let width = 300;
   Object.defineProperties(row, {
     clientWidth: { get: () => width },
-    scrollWidth: { get: () => row.children.reduce((sum, child) => sum + (child.classList.contains('notch-fuel-item') ? 70 : 20), 0)
-      + Math.max(0, row.children.length - 1) * 12 }
+    scrollWidth: { get: () => row.children.filter(child => !child.hidden).reduce((sum, child) => sum + (child.classList.contains('notch-fuel-item') ? 70 : 20), 0)
+      + Math.max(0, row.children.filter(child => !child.hidden).length - 1) * 12 }
   });
   f.resize();
   assert.equal(f.all('notch-fuel-item').length, 3, 'the freed caption space can hold a third complete group');
   assert.equal(f.find('notch-fuel-more').textContent, '+5');
+  const more = f.find('notch-fuel-more'); more.focus();
+  for (let i = 0; i < 2; i++) {
+    data.cells[0].totalTokens++; f.panel.render(data);
+    assert.equal(f.find('notch-fuel-more'), more);
+    assert.equal(more.hidden, false);
+    assert.equal(f.document.activeElement, more);
+  }
   assert.equal(f.find('notch-fuel-caption'), null);
   assert.equal(row.attributes['aria-label'], 'limits left');
   width = 170; f.resize();
@@ -1278,7 +1339,7 @@ test('home quota groups fill the available width and resize without losing the r
   assert.equal(f.find('notch-fuel-more').textContent, '+7');
   width = 700; f.resize();
   assert.equal(f.all('notch-fuel-item').length, 8, 'widening restores groups that were previously hidden');
-  assert.equal(f.find('notch-fuel-more'), null);
+  assert.equal(f.find('notch-fuel-more').hidden, true);
   width = 300; f.resize();
   f.find('notch-fuel-more').fire('click', { detail: 0 });
   assert.equal(f.panel.view.page, 'limits');

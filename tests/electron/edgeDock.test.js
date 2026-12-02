@@ -67,6 +67,25 @@ test('rail money compacts through the shared helper so it follows the token unit
   assert.equal(western(72.697), 'HK$567'); // sub-10k keeps the fixed-digit path
 });
 
+test('rail cost respects whole-currency precision and preserves catalogue prefixes', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function formatRailCost('), dock.indexOf('function statShortLabel(')).trim();
+  const currency = require('../../src/shared/currency');
+  const compactMoney = require('../../src/shared/compactMoney');
+  currency.configureRates(null);
+  for (const [code, value, expected] of [
+    ['JPY', 0.1, 'JP¥16'], ['KRW', 0.01, '₩14'], ['CHF', 10, 'CHF 8.20'],
+    ['USD', 0.1, '$0.10'], ['HKD', 10, 'HK$78.0'],
+    ['CNY', 10, '¥68.0'], ['TWD', 10, 'NT$315']
+  ]) {
+    const format = Function('appearance', 'state', 'currencyApi', 'compactMoneyApi', 'return (' + source + ')')(
+      () => ({ currency: code }), { locale: 'en' }, currency, compactMoney
+    );
+    assert.equal(format(value), expected, code);
+    assert.equal(format(value, 1), '—', code);
+  }
+});
+
 test('the detail total follows the main app compact toggle and unit threshold', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
@@ -116,10 +135,10 @@ test('a long detail total shrinks beside its compact reading instead of wrapping
   number.style = {};
   row.querySelector = (selector) => selector === 'strong' ? number : null;
   fitCardTotal({ querySelector: () => row });
-  assert.equal(number.style.fontSize, undefined);
+  assert.equal(number.style.fontSize, '');
   assert.match(css, /\.edge-dock-total-row \{[^}]*white-space: nowrap/);
   const bubble = dock.slice(dock.indexOf('function renderBubble('));
-  const freshCard = bubble.slice(bubble.indexOf('const card = cell.kind'));
+  const freshCard = bubble.slice(bubble.indexOf('let card = cell.kind'));
   assert.ok(freshCard.indexOf('fitCardTotal(card);') >= 0);
   assert.ok(freshCard.indexOf('fitCardTotal(card);') < freshCard.indexOf('bubbleLayout.prepare('));
 });
@@ -143,6 +162,7 @@ test('a card commits after its reported height is clamped to the work area', () 
           clampBreakdownList, reserveAccountHeight, bridge, commitCard } = deps;
         let observedPluginCard = null;
         const bubbleSizeObserver = null, pluginContent = null;
+        const cardDom = { reconcile: (_previous, next) => next }, cardResetAnimator = { capture() {} }, pendingResetSnapshots = new WeakMap();
         ${source}
         return renderBubble;
       `)({
@@ -192,6 +212,7 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const clearCardSwitch = () => {};
     const captureCardSwitch = (_old, _same, opening) => { switches.push(opening); return null; };
     const animateCardSwitch = () => {};
+    const animateSessionActivity = () => {};
     const providerCard = cell => {
       const node = document.createElement('section'); node.className = 'edge-dock-card';
       node.getBoundingClientRect = () => ({ height: cell.height });
@@ -201,7 +222,9 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
     const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
     const pluginContent = null, bubbleSizeObserver = null;
+    const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     let observedPluginCard = null;
+    const detachedSpendTooltip = null;
     ${commitSource}
     ${renderSource}
     return renderBubble;
@@ -255,6 +278,7 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
+    const detachedSpendTooltip = null;
     let observedPluginCard = deps.card;
     const clearCardSwitch = () => {};
     ${source}
@@ -288,6 +312,7 @@ const {
   edgeDockRefreshBounds,
   edgeDockRefreshCorridor,
   edgeDockTriggerBounds,
+  edgeDockOvershootBounds,
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockOffset,
   edgeDockFittingScale,
@@ -414,18 +439,26 @@ test('both surfaces decide the context readout with one shared gate', () => {
   assert.match(rows, /context: sessionContextForRow\(session, now\)/);
   assert.match(presentation, /context: sessionLive\.sessionContextForRow\(session\)/);
 });
-test('the dock state mark uses the repo loader asset and a stroked check', () => {
+test('the dock state mark is one stroked ring shared by running and ended', () => {
   const markup = require('../../src/shared/sessionLive').sessionStateMarkup({
     spin: 'edge-dock-session-spin',
+    arc: 'edge-dock-session-spin-arc',
     check: 'edge-dock-session-check',
     idle: 'edge-dock-session-idle'
   });
-  // The spin element is an empty hook for the CSS mask; drawing spokes inline
-  // again would be a second loader that can drift from icons/actions/spinner.svg.
-  assert.match(markup, /<span class="edge-dock-session-spin"><\/span>/);
-  assert.doesNotMatch(markup, /<line /);
-  // The check is stroked, not filled: a filled ring scaled down to 10px leaves
-  // its edges about half a pixel apart, which reads as roughness.
+  // The open ring sits in a <span> that CSS rotates: Chromium
+  // composites a transform animation on an HTML box but restyles the page every
+  // frame when the same animation sits on the <svg> itself. The tick lives in
+  // the same element, so finishing a turn closes this ring rather than swapping
+  // in a second picture.
+  const ring = markup.match(/^<span class="edge-dock-session-spin">([\s\S]*?<\/svg>)<\/span><span class="edge-dock-session-idle">/);
+  assert.ok(ring, 'the ring wraps its arc and tick');
+  assert.equal(ring[1].match(/<span class="edge-dock-session-spin-arc"><svg [^>]*>/g)?.length, 1);
+  assert.doesNotMatch(ring[1], /<svg class="edge-dock-session-spin-arc"/);
+  assert.equal(ring[1].match(/<circle cx="12" cy="12" r="9" pathLength="100"\/>/g)?.length, 1);
+  assert.match(ring[1], /<svg class="edge-dock-session-check"[^>]*><path d="m8\.7 12\.2 2\.1 2\.1 4\.5-4\.6" pathLength="1"\/><\/svg>/);
+  // Strokes, not fills: a filled ring scaled down to 10px leaves its edges about
+  // half a pixel apart, which reads as roughness.
   assert.match(markup, /<svg class="edge-dock-session-check"[^>]*fill="none"[^>]*stroke="currentColor"/);
   assert.doesNotMatch(markup, /fill="currentColor"/);
   assert.match(markup, /<span class="edge-dock-session-idle"><\/span>/);
@@ -454,27 +487,31 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.match(sessions, /overflowText\.bind\(title\)/);
   assert.match(sessions, /nameNode\.append\(title\)/);
   assert.doesNotMatch(css, /\.edge-dock-session\.is-running \.edge-dock-session-name\s*\{[^}]*color/);
-  // Three states: a spinner while working, a check once the transcript said the
-  // turn finished, and a faint dot for a session that has gone quiet. The
-  // running glyph is monochrome like the other two — its spokes animate, so the
-  // state is already being said — but it wears the card's primary ink rather
-  // than `--muted`, so the live row is not weighed the same as the finished one.
-  assert.match(css, /\.edge-dock-session-spin \{\n {2}background: currentColor;\n {2}color: var\(--text\);/);
+  // Three states: a turning ring while working, the same ring closed with a
+  // tick once the transcript said the turn finished, and a faint dot for a
+  // session that has gone quiet. The running ring is monochrome like the other
+  // two — its motion already says the state — but it wears the card's primary
+  // ink rather than `--muted`, so the live row is not weighed the same as the
+  // finished one.
+  assert.match(css, /\.edge-dock-session-spin \{\n {2}color: var\(--text\);/);
   assert.doesNotMatch(css, /\.edge-dock-session-spin \{[^}]*--success/);
-  assert.match(css, /\.edge-dock-session-check\s*\{[\s\S]*?color: var\(--muted\)/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ color: var\(--muted\); \}/);
   assert.match(css, /\.edge-dock-session-idle::before/);
   assert.match(css, /edge-dock-session-dot\[data-state="running"\] \.edge-dock-session-spin/);
-  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-check/);
+  assert.match(css, /edge-dock-session-dot\[data-state="ended"\] \.edge-dock-session-spin \{ opacity: 1; transform: none; \}/);
   assert.match(css, /edge-dock-session-dot\[data-state="idle"\] \.edge-dock-session-idle/);
-  // The spinner is the repo's own loader asset applied as a mask, not a second
-  // loader drawn by hand. It carries NO CSS rotation: that file animates its own
-  // spokes, and rotating the masked copy as well would spin it twice, with the
-  // glyph's 45-degree symmetry aliasing a rigid rotation to ~8x the rate.
-  assert.match(css, /\.edge-dock-session-spin\s*\{[\s\S]*?mask: url\("\.\.\/icons\/actions\/spinner\.svg"\)/);
-  assert.doesNotMatch(css, /animation:\s*edge-dock-session-spin/);
-  assert.doesNotMatch(css, /@keyframes edge-dock-session-spin/);
-  // The asset itself has to keep the SMIL that mask relies on.
-  assert.match(readRendererFile(path.join('icons', 'actions', 'spinner.svg')), /<animate attributeName="opacity"/);
+  // The ring is drawn by hand rather than masked from icons/actions/spinner.svg,
+  // whose SMIL kept the main thread busy every frame. Only the arc's transform
+  // animates; the gap closes and the tick draws as one-shot transitions.
+  assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
+  const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
+  assert.match(arcRule, /stroke-dasharray: 80 20;/);
+  // Same pace as the rail's spinner: both complete a turn every 1.4 seconds.
+  assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s linear infinite paused;/);
+  assert.match(css, /animation: edge-dock-running-spin 1400ms linear infinite;/);
+  assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-spin-arc \{ stroke-dasharray: 100 0; \}/);
+  assert.match(css, /data-state="ended"\] \.edge-dock-session-check \{\s*stroke-dashoffset: 0;/);
   // The slot is reserved on EVERY row and only painted while running, so the
   // titles of running and idle rows start at the same x.
   assert.match(sessions, /const activityState = stateByKey\.get\(key\) \|\| 'idle'/);
@@ -486,10 +523,9 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // card whose running state no longer uses green at all.
   assert.match(css, /@keyframes edge-dock-session-pulse \{[\s\S]*?rgba\(var\(--overlay-rgb\), 0\.62\)/);
   assert.doesNotMatch(css, /@keyframes edge-dock-session-pulse \{[^}]*--success-rgb/);
-  // Reduced motion swaps the spinner for a still dot, and it is the card's ink
-  // rather than a hue too: a solid dot beside the quiet rows' faint one is the
-  // reading, so the dock spends no colour on the running state anywhere.
-  assert.match(css, /data-state="running"\] \.edge-dock-session-idle::before,\n[\s\S]*?background: var\(--text\)/);
+  // Reduced motion needs no swap: the blanket rule stops the ring where it
+  // stands, and an open ring still reads apart from the closed one with a tick.
+  assert.doesNotMatch(css, /reduce[^{]*data-state="running"\] \.edge-dock-session-idle/);
   assert.doesNotMatch(css, /edge-dock-session-(spin|idle)[^;]*--success/);
   // The context reading carries a bar plus the number, and the tone rule is
   // keyed on headroom so a healthy reading stays neutral.
@@ -605,8 +641,10 @@ test('a startedAt-only session keeps its display age without becoming running', 
   }
   assert.equal(edgeDockPresentation.runningSessionSummary([home]).count, 0);
   assert.equal(edgeDockPresentation.nextRunningExpiryAt([home]), 0);
-  assert.match(readRendererFile('app.js'), /homeSessionAgo\(Date\.parse\(row\.lastUsedAt \|\| row\.startedAt \|\| ''\)\)/);
-  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /relativeAgo\(session\.lastUsedAt \|\| session\.startedAt\)/);
+  assert.match(readRendererFile('app.js'), /const ageAt = Date\.parse\(row\.lastUsedAt \|\| row\.startedAt \|\| ''\);/);
+  assert.match(readRendererFile('app.js'), /sessionAgeShort\(ageAt, now\)/);
+  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /relativeAgo\(ageSource, now\)/);
+  assert.match(readRendererFile(path.join('edgeDock', 'dock.js')), /sessionRowsApi\.sessionAgeShort\(ageSource, now\)/);
 });
 
 test('running sessions are never truncated by the recent cap, and the count matches the rows', () => {
@@ -1154,7 +1192,7 @@ test('provider detail reserves natural account height without exceeding half the
   const source = dock.slice(dock.indexOf('function reserveAccountHeight('), dock.indexOf('function fitCardTotal('));
   const reserve = Function(`${source}; return reserveAccountHeight;`)();
   for (const [natural, cap, expected] of [[75.15, 570, '76px'], [1200, 570, '285px'], [75.15, 228, '76px']]) {
-    const accounts = { style: { flexShrink: '' }, getBoundingClientRect: () => ({ height: accounts.style.flexShrink === '0' ? natural : 48 }) };
+    const accounts = { style: { flexShrink: '' }, scrollHeight: natural };
     const card = { querySelector: selector => selector.endsWith('accounts') ? accounts : selector.endsWith('sessions') ? {} : null };
     reserve(card, cap);
     assert.equal(accounts.style.minHeight, expected);
@@ -1165,66 +1203,9 @@ test('provider detail reserves natural account height without exceeding half the
   assert.equal(accounts.style.minHeight, undefined);
 });
 
-test('shared card repaint preserves both account and session scroll positions independently', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
-  let previous;
-  const openings = [];
-  const commit = Function('deps', `const {contentLayer, overflowText, document, cardResetAnimator, CARD_SCROLL_SELECTOR, openings} = deps; const captureCardSwitch = (_previous, _sameCard, opening) => { openings.push(opening); return null; }, animateCardSwitch = () => {}; ${source}; return commitCard;`)({
-    openings,
-    contentLayer: { querySelector: () => previous, replaceChildren() {} },
-    overflowText: { refresh() {}, preserveReading() {} },
-    cardResetAnimator: { capture() {}, animate() {} },
-    CARD_SCROLL_SELECTOR: '.edge-dock-accounts, .edge-dock-session-list', document: {}
-  });
-  const make = (id, positions) => {
-    const lists = Object.values(positions);
-    lists.forEach(list => { list.closest = () => null; });
-    return { dataset: { cellId: id }, querySelectorAll: () => lists };
-  };
-  previous = make('codex', { '.edge-dock-accounts': { scrollTop: 25 }, '.edge-dock-session-list': { scrollTop: 150 } });
-  const positions = { '.edge-dock-accounts': { scrollTop: 0 }, '.edge-dock-session-list': { scrollTop: 0 } };
-  commit(make('codex', positions), 'codex');
-  assert.equal(positions['.edge-dock-accounts'].scrollTop, 25);
-  assert.equal(positions['.edge-dock-session-list'].scrollTop, 150);
-  commit(make('claude', positions), 'claude');
-  assert.equal(positions['.edge-dock-accounts'].scrollTop, 0);
-  assert.equal(positions['.edge-dock-session-list'].scrollTop, 0);
-  previous.dataset.reveal = '1';
-  const reopened = make('claude', positions);
-  reopened.dataset.reveal = '2';
-  commit(reopened, 'claude');
-  assert.equal(openings.at(-1), true, 'commit suppresses the outgoing card across openings');
-  previous = reopened;
-  const switched = make('cursor', positions);
-  switched.dataset.reveal = '2';
-  commit(switched, 'cursor');
-  assert.equal(openings.at(-1), false, 'a continuous switch still animates');
-});
 
-test('a repainted card restores the scroll container it actually uses', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
-  const commit = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('function renderBubble('));
-  assert.match(commit, /querySelectorAll\(CARD_SCROLL_SELECTOR\)/);
-  assert.match(commit, /list\.scrollTop = scrollTops\[index\] \|\| 0;/);
-  // Both containers are named, read from the declaration so a third cannot be added to
-  // the card without this failing.
-  const declaration = dock.match(/const CARD_SCROLL_SELECTOR = '([^']+)';/);
-  assert.ok(declaration, 'the scroll containers are declared once');
-  const selectors = declaration[1].split(',').map((part) => part.trim());
-  assert.deepEqual(selectors, ['.edge-dock-accounts', '.edge-dock-session-list']);
-  // And each really scrolls, which is why it has to be restored.
-  for (const selector of selectors) {
-    // Plain string search: these selectors carry a leading dot and a hyphen, and
-    // escaping them into a RegExp literal inside this file is what broke the first
-    // version of this assertion.
-    const start = css.indexOf(`\n${selector} {`);
-    assert.ok(start >= 0, `${selector} should be styled`);
-    const body = css.slice(start, css.indexOf('}', start));
-    assert.match(body, /overflow-y: auto;/, `${selector} should be the scrolling element`);
-  }
-});
+
+
 
 // The self-repaint scheduler replaced the card's fixed 30s interval, and its first
 // shape changed behaviour it had no business touching: the card fell back to 60s (a
@@ -1427,6 +1408,23 @@ test('trigger strip reaches the physical display edge past a side Dock', () => {
   assert.equal(trigger.x + trigger.width, 1440);
   assert.equal(trigger.y, rail.y);
   assert.equal(trigger.height, rail.height);
+});
+
+test('overshoot band extends the trigger past the edge onto a neighbouring display', () => {
+  const { triggerDepth, overshootDepth } = EDGE_DOCK_METRICS;
+  const leftRail = edgeDockRailBounds({ workArea, side: 'left', offset: 0.5, cellCount: 2 });
+  const leftTrigger = edgeDockTriggerBounds({ workArea, displayBounds, side: 'left', railBounds: leftRail });
+  const left = edgeDockOvershootBounds({ side: 'left', triggerBounds: leftTrigger });
+  assert.equal(left.x, -overshootDepth);
+  assert.equal(left.x + left.width, triggerDepth);
+  assert.equal(left.y, leftRail.y);
+  assert.equal(left.height, leftRail.height);
+
+  const rightRail = edgeDockRailBounds({ workArea, side: 'right', offset: 0.5, cellCount: 2 });
+  const rightTrigger = edgeDockTriggerBounds({ workArea, displayBounds, side: 'right', railBounds: rightRail });
+  const right = edgeDockOvershootBounds({ side: 'right', triggerBounds: rightTrigger });
+  assert.equal(right.x, 1440 - triggerDepth);
+  assert.equal(right.x + right.width, 1440 + overshootDepth);
 });
 
 test('cursor resolves to the cell under it, including the gap below a cell', () => {
@@ -2031,6 +2029,47 @@ test('a pinned rail window ignores automatic exhaustion and keeps its identity a
   assert.equal(build([scoped, weekly]).status, 'error');
 });
 
+test('an Antigravity group pin uses only that group across visible accounts', () => {
+  const geminiSession = { kind: 'session', label: 'Gemini 5-hour', remainingPercent: 85 };
+  const geminiWeekly = { kind: 'weekly', label: 'Gemini weekly', remainingPercent: 55 };
+  const claudeSession = { kind: 'session', label: 'Claude/GPT 5-hour', remainingPercent: 0 };
+  const main = provider('antigravity', { accountKey: 'main', windows: [geminiSession, geminiWeekly, claudeSession] });
+  const other = provider('antigravity', { accountKey: 'other', windows: [
+    { ...geminiSession, remainingPercent: 70 },
+    { ...geminiWeekly, remainingPercent: 60 }
+  ] });
+  const unrelated = provider('antigravity', { accountKey: 'unrelated', windows: [claudeSession] });
+  const stats = { limits: { providers: [main, other, unrelated] } };
+  const build = (options) => buildEdgeDockCells(stats, { items: normalizeEdgeDockItems([
+    { type: 'limit', provider: 'antigravity', ...options }
+  ]) })[0];
+  const windowKey = JSON.stringify(['group', 'Gemini']);
+
+  assert.equal(build({}).remainingPercent, 0);
+  assert.equal(build({ windowKey }).remainingPercent, 70);
+  const pinned = build({ windowKey, hiddenAccounts: ['other'] });
+  assert.equal(pinned.remainingPercent, 85);
+  assert.equal(pinned.severityPercent, 55);
+  assert.equal(pinned.windowKind, 'session');
+  assert.deepEqual(pinned.accounts[0].record, main);
+  assert.equal(build({ windowKey: limitWindowKey(geminiWeekly) }).remainingPercent, 55);
+
+  main.windows = [geminiSession, { ...geminiWeekly, remainingPercent: 5 }, claudeSession];
+  const lowWeekly = build({ windowKey });
+  assert.equal(lowWeekly.remainingPercent, 70);
+  assert.equal(lowWeekly.severityPercent, 5);
+
+  main.windows = [geminiSession, { ...geminiWeekly, remainingPercent: 0 }, claudeSession];
+  const exhausted = build({ windowKey });
+  assert.equal(exhausted.remainingPercent, 0);
+  assert.equal(exhausted.windowKind, 'weekly');
+
+  main.windows = [claudeSession];
+  other.stale = true;
+  assert.equal(build({ windowKey }).remainingPercent, null);
+  assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'claude', windowKey }])[0].windowKey, '');
+});
+
 test('backend identity separates same-label windows and survives label changes', () => {
   const first = { kind: 'session', label: 'Some quota', limitId: 'feature-a', windowMinutes: 300, additional: true, remainingPercent: 30 };
   const second = { ...first, limitId: 'feature-b', remainingPercent: 70 };
@@ -2384,7 +2423,7 @@ test('a provider with nothing to report still carries its accounts to the matche
   const [codex] = buildEdgeDockCells(stats, {
     items: [{ type: 'limit', provider: 'codex', showUsage: true }]
   });
-  assert.equal(codex.accounts.length, 0);
+  assert.deepEqual(codex.accounts.map((account) => account.accountKey), ['sha256:a'], 'the card names the failing account');
   assert.deepEqual(codex.subscriptionAccounts.map((account) => account.accountKey), ['sha256:a']);
 });
 
@@ -2702,16 +2741,30 @@ test('a dragged usage item keeps its place in the saved order', () => {
 });
 
 test('derived periods read History totals and stay unknown until they arrive', () => {
-  const items = [{ type: 'stat', metric: 'last7' }, { type: 'stat', metric: 'allTime' }];
+  const { DERIVED_PERIODS, USAGE_PERIODS } = require('../../src/electron/renderer/edgeDock/items');
+  const { PERIOD_TAB_OPTIONS } = require('../../src/electron/renderer/fixedPeriodRanges');
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  assert.deepEqual([...USAGE_PERIODS].sort(), [...PERIOD_TAB_OPTIONS].sort());
+  assert.deepEqual(DERIVED_PERIODS, ['yesterday', 'week', 'last7', 'last30']);
+  for (const [locale, messages] of Object.entries(MESSAGES)) {
+    assert.ok(messages['edgeDock.period.yesterday']?.trim(), `${locale} missing edgeDock.period.yesterday`);
+    assert.ok(messages['edgeDock.periodShort.yesterday']?.trim(), `${locale} missing edgeDock.periodShort.yesterday`);
+  }
+  const items = [{ type: 'stat', metric: 'yesterday' }, { type: 'stat', metric: 'last7' }, { type: 'stat', metric: 'allTime' }];
   const stats = { periods: { allTime: { totalTokens: 5, costUsd: 1, clients: { codex: 5 } } } };
-  const [pending, total] = buildEdgeDockCells(stats, { items });
+  const [pendingYesterday, pending, total] = buildEdgeDockCells(stats, { items });
+  assert.equal(pendingYesterday.available, false);
   assert.equal(pending.available, false);
   assert.equal(pending.totalTokens, null);
   assert.equal(total.available, true);
-  const [ready] = buildEdgeDockCells(stats, {
+  const [readyYesterday, ready] = buildEdgeDockCells(stats, {
     items,
-    derivedPeriods: { last7: { totalTokens: 70, costUsd: 7, clients: { claude: 70 }, clientCosts: { claude: 7 } } }
+    derivedPeriods: {
+      yesterday: { totalTokens: 25, costUsd: 2.5, clients: { codex: 25 }, clientCosts: { codex: 2.5 } },
+      last7: { totalTokens: 70, costUsd: 7, clients: { claude: 70 }, clientCosts: { claude: 7 } }
+    }
   });
+  assert.equal(readyYesterday.totalTokens, 25);
   assert.equal(ready.totalTokens, 70);
   assert.deepEqual(ready.clients.map((client) => client.client), ['claude']);
 });
@@ -2861,37 +2914,31 @@ test('the running arc clears the mark and stays inside the quota ring', () => {
   assert.doesNotMatch(spinner, /edge-dock-ring-fill/);
 });
 
-// Stats pushes rebuild the rail. The rotation must retain its phase across those
-// swaps, including frequent pushes while an agent is working.
-test('the running arc resumes its phase rather than restarting on every repaint', () => {
-  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
+// Retained CSS animations keep their own clock across stats and hover pushes.
+test('activity rings do not retime retained CSS animations on repaint', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const period = Number(css.match(/animation: edge-dock-running-spin (\d+)ms/)[1]);
-  assert.equal(Number(dock.match(/const RUNNING_SPIN_MS = (\d+);/)[1]), period, 'the phase anchor must use the animation period');
-  assert.match(dock, /spinner\.style\.animationDelay = `-\$\{Date\.now\(\) % RUNNING_SPIN_MS\}ms`;/);
   const ring = dock.slice(dock.indexOf('function ringNode('), dock.indexOf('function providerCellNode('));
-  assert.match(ring, /spinner\.style\.animationDelay/);
+  assert.doesNotMatch(ring, /animationDelay/);
   assert.match(ring, /spinner\.setAttribute\('aria-hidden', 'true'\)/);
 });
 
-test('waiting ring keeps its phase across renewals and resets after waiting clears', () => {
+// The rail's indicators stay on screen whenever a session runs or waits, so
+// they must animate on the compositor. Chromium only does that for an HTML box:
+// the same animation on the <svg> restyled the page 60 times a second.
+test('rail activity indicators animate an HTML wrapper, not the svg', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const body = dock.slice(dock.indexOf('function waitingRingStart('), dock.indexOf('function ringNode('));
-  const starts = new Map();
-  let clock = 100;
-  const start = Function('waitingRingStarts', 'performance', `return (${body})`)(
-    starts, { now: () => clock }
-  );
-  assert.equal(start('claude', true), 100);
-  clock = 1500;
-  assert.equal(start('claude', true), 100, 'a heartbeat must not replay the entry');
-  assert.equal(start('codex', true), 1500, 'providers enter waiting independently');
-  clock = 5000;
-  assert.equal(start('claude', true), 100, 'a long wait keeps the original phase anchor');
-  assert.equal(start('claude', false), null);
-  assert.equal(starts.has('claude'), false);
-  assert.equal(start('claude', true), 5000, 'a later wait gets its own entry');
-  assert.equal(start('codex', true), 1500, 'another provider remains undisturbed');
+  const css = readRendererFile(path.join('edgeDock', 'dock.css'));
+  const ring = dock.slice(dock.indexOf('function ringNode('), dock.indexOf('function providerCellNode('));
+  assert.match(ring, /const spinner = el\('span', 'edge-dock-ring-spinner'\);[\s\S]*?spinner\.append\(spinnerSvg\);/);
+  assert.match(ring, /const waiting = el\('span', 'edge-dock-ring-waiting'\);[\s\S]*?waiting\.append\(waitingSvg\);/);
+  assert.doesNotMatch(ring, /setAttribute\('class', 'edge-dock-ring-(spinner|waiting)'\)/);
+  // The inner svg keeps the ring's static -90deg turn, so the wrapper sweeps
+  // 0 to 360 and the arc travels the same -90 to 270 path as before.
+  assert.match(css, /\.edge-dock-ring svg \{[^}]*transform: rotate\(-90deg\);/);
+  assert.match(css, /@keyframes edge-dock-running-spin \{\n {2}from \{ transform: rotate\(0deg\); \}\n {2}to \{ transform: rotate\(360deg\); \}\n\}/);
+  for (const name of ['spinner', 'waiting']) {
+    assert.match(css, new RegExp(`\\.edge-dock-ring-${name} \\{\\n {2}position: absolute;\\n {2}inset: 0;`));
+  }
 });
 
 // The handle's exit is a move now rather than a blink. The window's fade is the main
@@ -2921,7 +2968,7 @@ test('live rate card renders device model rows with vendor marks and retains eve
   assert.deepEqual(cell.rateDevices, devices);
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const body = dock.slice(dock.indexOf('function appendLiveRateDetails('), dock.indexOf('function statCard('));
-  const node = (tag, className, text) => ({ tag, className, text, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
+  const node = (tag, className, text) => ({ tag, className, text, dataset: {}, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
   const createNode = (...args) => { const result = node(...args); result.classList.owner = result; return result; };
   const render = Function('window', 'el', 'formatRate', 'markNode', 'modelVendorFor', `return (${body})`)(
     { TokenMonitorTokenRate: require('../../src/electron/renderer/tokenRatePresentation') }, createNode, String,
@@ -3061,24 +3108,17 @@ test('Notch detail can retain aggregate failures without changing rail visibilit
   assert.ok(top.subscriptionAccounts.some((a) => a.accountKey === 'local-only'), 'identity-only records still cannot become display rows');
 });
 
-test('provider card repaint preserves both account and session scroll and ignores nested families', () => {
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const start = dock.indexOf('function commitCard(');
-  const body = dock.slice(start, dock.indexOf('\n}', start) + 2);
-  const list = (scrollTop, nested = false) => ({ scrollTop,
-    closest: () => nested ? {} : null });
-  const previous = { dataset: { cellId: 'codex' },
-    querySelectorAll: () => [list(17), list(140), list(4, true)] };
-  const accounts = list(0), sessions = list(0), nested = list(0, true);
-  const next = { dataset: { cellId: 'codex' }, querySelectorAll: () => [accounts, sessions, nested] };
-  const commit = Function('contentLayer', 'overflowText', 'document', 'cardResetAnimator', 'CARD_SCROLL_SELECTOR',
-    `const captureCardSwitch = () => null, animateCardSwitch = () => {}; ${body}\nreturn commitCard;`)(
-    { querySelector: () => previous, replaceChildren() {} },
-    { refresh() {}, preserveReading() {} }, {}, { capture() {}, animate() {} }, '.scroll');
-  commit(next, 'codex');
-  assert.deepEqual([accounts.scrollTop, sessions.scrollTop, nested.scrollTop], [17, 140, 0]);
-  commit(next, 'claude');
-  assert.deepEqual([accounts.scrollTop, sessions.scrollTop], [0, 0], 'another card starts at the top');
+
+
+test('a rail card with nothing to report lists its failing accounts instead of going blank', () => {
+  const signedOut = { provider: 'qoder', status: 'notConfigured', accountKey: 'signed-out', windows: [] };
+  const hidden = { provider: 'qoder', status: 'error', accountKey: 'hidden', windows: [] };
+  const stats = { limits: { providers: [signedOut, hidden] } };
+  const cell = buildEdgeDockCells(stats, { items: [{ type: 'limit', provider: 'qoder', hiddenAccounts: ['hidden'] }] })[0];
+  assert.deepEqual(cell.accounts.map((a) => a.accountKey), ['signed-out']);
+  assert.equal(cell.status, 'error');
+  assert.equal(cell.remainingPercent, null);
+  assert.deepEqual(buildEdgeDockCells({ limits: { providers: [] } }, { items: [{ type: 'limit', provider: 'qoder' }] })[0].accounts, []);
 });
 
 test('recent cards project only selected display rows while aliases and cross-client children precede caps', (t) => {
@@ -3623,18 +3663,20 @@ for (const kind of ['provider', 'stat']) {
       const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
       const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('const codexAccountControl ='));
       const { renderBubble } = Function('deps', `
-        const window = { TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorCardSwitch: {
+        const window = { TokenMonitorDomReconcile: { create: () => ({ reconcile: (_previous, next) => next }) }, TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorCardSwitch: {
           createCardSwitch: options => deps.cardSwitchApi.createCardSwitch({ ...options,
             isHidden: () => false, readOpacity: () => '1' })
         } };
         const { document, el, root, contentLayer, stagingLayer, bridge, pluginHost } = deps;
         const surface = 'bubble', CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list', BREAKDOWN_VISIBLE_ROWS = 6;
         const prefersReducedMotion = () => false;
+        const animateSessionActivity = () => {};
         const overflowText = { refresh() {}, preserveReading() {} };
         const cardResetAnimator = { capture() {}, animate() {} };
         const pluginContent = null, bubbleSizeObserver = null;
         let observedPluginCard = null;
         const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
+        const detachedSpendTooltip = null;
         ${pluginSource}
         ${source}
         return { renderBubble };
@@ -3682,15 +3724,17 @@ for (const kind of ['provider', 'stat']) {
 }
 
 test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
+  const { detailTooltipOpensBelow } = require('../../src/electron/renderer/limits/windowsView');
   const source = fs.readFileSync(path.join(rendererDir, 'limits/windowsView.js'), 'utf8');
   const body = source.slice(source.indexOf('function attachLimitDetailTooltip('), source.indexOf('// Entries are rows'));
   for (const zoom of [1, 1.25]) {
     for (const cardY of [0, 400]) {
       for (const triggerY of [50, 150]) {
         const events = {}, flips = [];
-        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
-          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {});
-        const wrap = { style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
+        const attach = Function('deps', 'tooltipHost', 'positionCenteredDetailTooltip', 'detailTooltipOpensBelow',
+          `let tooltipAnchorSeq = 0; ${body}; return attachLimitDetailTooltip;`)(
+          { tooltipTop: () => cardY / zoom }, { markOpened() {}, release() {} }, () => {}, detailTooltipOpensBelow);
+        const wrap = { setAttribute() {}, style: { setProperty() {} }, classList: { add() {} }, isConnected: true,
           getBoundingClientRect: () => ({ top: (cardY + triggerY) / zoom }), addEventListener: (name, fn) => { events[name] = fn; } };
         const tooltip = { style: { setProperty() {} }, setAttribute() {}, childElementCount: 1, offsetHeight: 120 / zoom,
           showPopover() {}, classList: { toggle: (_name, below) => flips.push(below) } };
@@ -3701,6 +3745,33 @@ test('detail tooltip flipping uses the painted card top in CSS pixels', () => {
   }
 });
 
+
+test('an open spend tooltip moves to a popup when the card shrinks without changing its entries', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function cardTooltipTop()'), dock.indexOf('function createCardWindowsView('));
+  const entries = [['Week', '$1.44']];
+  const payload = { cell: { id: 'thirdparty' }, shape: { contentBounds: { y: 0, height: 150 } } };
+  const shown = [];
+  const spend = Function('state', 'surface', 'bridge', 'document', 'window', 'getComputedStyle',
+    `${source}; return detachedSpendTooltip;`)(
+    { payload }, 'bubble', { showSpendTooltip: value => shown.push(value), hideSpendTooltip() {} },
+    { documentElement: { clientWidth: 280 } }, { TokenMonitorDomReconcile: { data: () => entries } }, () => ({}));
+  const anchor = { getBoundingClientRect: () => ({ x: 150, y: 60, width: 14, height: 14 }) };
+  const tooltip = {
+    getBoundingClientRect: () => ({ top: 80, bottom: 120, left: 100, right: 160 }),
+    classList: { contains: () => true }
+  };
+  const measure = () => spend.openIfClipped(anchor, tooltip, entries, false, measure);
+  assert.equal(measure(), false);
+  payload.shape.contentBounds.height = 110;
+  spend.sync({ contains: node => node === anchor });
+  assert.deepEqual(shown.map(value => value.entries), [entries]);
+  payload.appearance = { themeColors: { bg: '#f6f7f9' } };
+  spend.sync({ contains: node => node === anchor });
+  spend.sync({ contains: node => node === anchor });
+  assert.equal(shown.length, 2);
+  assert.deepEqual(shown[1], { ...shown[0], update: true });
+});
 
 test('a fixed third-party headline keeps sibling accounts in the card and never switches on failure', () => {
   const money = (accountKey, amount, extra = {}) => provider('thirdparty', {

@@ -18,7 +18,7 @@
 // it. Keeping them in one object would have to pick one of those lifetimes and
 // be wrong about the other.
 
-const SELF_SYNC_KINDS = ['cursor', 'antigravity'];
+const SELF_SYNC_KINDS = ['cursor', 'antigravity', 'amp'];
 const {
   normalizeClientSyncDetailCode,
   normalizeClientSyncExitCode,
@@ -286,9 +286,10 @@ function createSourceSyncQueue(options = {}) {
   // the floor has to defer the sync rather than discard it. Without this a turn
   // ending inside the floor — two quick turns, or one right after startup —
   // would sit on stale numbers until the fallback interval.
-  function takeDue() {
+  function takeDue(targetClients = []) {
     const due = [];
     for (const kind of pending) {
+      if (targetClients.length > 0 && !targetClients.includes(kind)) continue;
       // sourceFloorMs, not the source floor constant: this runs for every
       // watcher event, so an unrelated client's write would otherwise drain a
       // backed-off client here while minIntervalForTick still refuses to sync
@@ -384,6 +385,11 @@ function createSourceSyncQueue(options = {}) {
 
   return {
     record,
+    schedule(kind) {
+      if (stopped) return;
+      record(kind);
+      rearm();
+    },
     takeDue,
     acknowledge,
     restore,

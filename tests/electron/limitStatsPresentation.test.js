@@ -80,6 +80,37 @@ function statsWithDevices(devices) {
   };
 }
 
+test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
+  const row = (source, accountKey, accountEmail = '') => ({
+    provider: 'antigravity', source, accountKey, accountEmail, updatedAt, status: 'ok',
+    windows: [{ kind: 'weekly', usedPercent: 25 }]
+  });
+  const localRpc = row('rpc', 'local');
+  const localCli = row('cli', 'local-cli');
+  const oauth = row('oauth', 'saved', 'oauth@example.com');
+  const remoteRpc = row('rpc', 'remote');
+  const stats = statsWithDevices([
+    deviceWithProviders('local-device', [localRpc, localCli, oauth]),
+    deviceWithProviders('remote-device', [remoteRpc])
+  ]);
+  const options = { localDeviceId: 'local-device', syncActive: true, antigravityQuotaSource: 'oauth' };
+  assert.equal(projectLimitStatsForDisplay(stats, { ...options, antigravityQuotaSource: 'auto' }), stats);
+  const visible = projectLimitStatsForDisplay(stats, options);
+  assert.deepEqual(visible.devices[0].limits.providers, [oauth]);
+  assert.equal(visible.devices[1], stats.devices[1]);
+  assert.deepEqual(visible.limits.providers.map(provider => provider.accountKey).sort(), ['remote', 'saved']);
+  const cachedAggregate = { ...stats, devices: visible.devices };
+  assert.deepEqual(projectLimitStatsForDisplay(cachedAggregate, options).limits.providers, visible.limits.providers);
+  const aggregateOnly = { limits: stats.limits };
+  assert.deepEqual(projectLimitStatsForDisplay(aggregateOnly, options).limits.providers, visible.limits.providers);
+  const cliOnly = projectLimitStatsForDisplay(stats, { ...options, antigravityQuotaSource: 'cli' });
+  assert.deepEqual(cliOnly.devices[0].limits.providers, [localCli]);
+  assert.equal(cliOnly.devices[1], stats.devices[1]);
+  const defaultSource = projectLimitStatsForDisplay(stats, { localDeviceId: 'local-device', syncActive: true });
+  assert.deepEqual(defaultSource.devices[0].limits.providers, [localCli]);
+  assert.equal(defaultSource.devices[1], stats.devices[1]);
+});
+
 // Snapshot of the limits fields retained by Hubs before component provenance
 // was added. Collector output is already normalized, so this executable
 // round-trip models the legacy schema boundary that stripped only the new
@@ -507,9 +538,10 @@ test('Electron routes cached stats through the presentation projection', () => {
     main,
     /const visibleStats = electronPresentationStats\(latestStats\);[\s\S]*scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\)/
   );
-  assert.match(main, /function updateTrayDisplay\(\)[\s\S]*formatTrayText\(visibleStats, mode/);
-  assert.match(main, /function refreshLimitStatsPresentation\(\)[\s\S]*reason: 'presentation'/);
-  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*return rendererSnapshots\.stamp\(stats, rendererStats\(electronPresentationStats\(stats\)\)\)/);
+  assert.match(main, /function updateTrayDisplay\([^)]*\)[\s\S]*formatTrayText\(visibleStats, mode/);
+  assert.match(main, /function sendStatsPresentationToRenderer\([^)]*\)[\s\S]*reason: 'presentation'/);
+  assert.match(main, /function refreshLimitStatsPresentation\(\)[\s\S]*sendStatsPresentationToRenderer\(\);/);
+  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*const copy = rendererSnapshots\.stamp\(stats, rendererStats\(visibleStats\), visibleStats\);[\s\S]*return copy;/);
   assert.doesNotMatch(renderer, /function displayLimitProvider\(/);
   assert.match(renderer, /!\['local', 'presentation', 'read'\]\.includes\(payload\.data\?\.reason\)/);
 });

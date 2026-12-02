@@ -4,8 +4,9 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { customPricingPath } = require('./tokscaleConfig');
+const { createHash, randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
+const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
 const { senpiWatchSources } = require('./providers/senpi/paths');
 const { abortReason, throwIfAborted } = require('./abortSignal');
@@ -13,15 +14,17 @@ const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
-const { antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
-const { clientDiagnosticRoots, clientSourceChecks, dirExists, visibleDiagnosticRoots } = require('./clientSourceObservations');
+const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
+const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
 const {
   CLIENT_HEALTH_VERSION,
   MAX_DIAGNOSTICS_PER_CLIENT,
   deriveClientOverall
 } = require('./clientHealth');
 const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
-const { createTokscaleCapabilityResolver, filterSupportedClients, parseSupportedClients } = require('./tokscaleCapabilities');
+const {
+  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
+} = require('./tokscaleCapabilities');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
@@ -36,21 +39,48 @@ const {
 } = require('./usage');
 const { collectWslUsage: collectWslUsageImpl, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
 const { createWatcherHost } = require('./watcherHost');
+const {
+  openWatch,
+  watcherOptions,
+  watchIgnoreMatcher,
+  clientWatchCandidates,
+  selfSyncSourceRootsForClients,
+  antigravityMetadataWatchSources,
+  watchClientRootsForClients,
+  watchPathsForClients,
+  watchAttributionRootsForClients,
+  clientsForWatchPath,
+  isCodexHome,
+  isSelfWatchSqliteSidecarEvent,
+  SELF_SYNCED_CLIENTS,
+  resolveWatchUsePolling,
+  watchPollingForbidden,
+  WATCH_DESCRIPTOR_ERROR_CODES,
+  WATCH_POLLING_ENTRY_LIMIT,
+  WATCH_POLLING_LIMIT_CODE,
+  WATCH_POLLING_UNAVAILABLE_CODE,
+  WATCH_REFUSAL_CODES
+} = require('./watchPolicy');
 const { createSessionActivityScheduler } = require('./sessionActivityScheduler');
-const { activityWatchSources, activityClientsForPath, activityWatchIgnored } = require('./sessionActivityWatch');
+const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
+const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
 const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
-const { retainDailyHistory, retainLiveDailyHistory } = require('./dailyHistoryArchive');
+const {
+  graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
+} = require('./dailyHistoryArchive');
 const {
   createSubprocessTermination,
   terminationUnconfirmedError
 } = require('./subprocessTermination');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
-const { antigravityDataRoots, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
-const { antigravityConversationSummaryCandidates } = require('./providers/antigravity/sessionMetadata');
+const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
+const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
+const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
-const { createCursorUsageSource } = require('./providers/cursor/usageSource');
-const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
+const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
+const { isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const {
   applySessionMetadata,
   applyT3SessionParents,
@@ -64,19 +94,12 @@ const { kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
 const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessionActivityRegistry');
 const { isSessionActivityClient } = require('./sessionActivityProviders');
 const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
-const { readT3Activities } = require('./t3SessionActivity');
+const { readT3Activities } = require('./t3/sessionActivity');
+const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
-const { catpawDatabaseName, catpawSourcesFingerprint } = require('./providers/catpaw/paths');
-const { qoderCnDataPaths } = require('./providers/qodercn/paths');
+const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
-const {
-  createReasonixNativeSessionCache,
-  isReasonixNativeSessionPath,
-  isReasonixNativeSessionSidecar,
-  reasonixNativeSessionWatchRoots,
-  emptyNativeView
-} = require('./providers/reasonix/sessions');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
 const {
@@ -220,7 +243,7 @@ function tokscaleCommand(options = {}) {
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir }
+    { platform: options.platform || process.platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
@@ -251,7 +274,9 @@ function spawnTokscaleJson(userArgs, commandTimeoutMs, command = tokscaleCommand
   const { bin, prefixArgs, env } = command;
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...prefixArgs, ...userArgs], { env, windowsHide: true });
+    const child = spawn(bin, [...prefixArgs, ...userArgs], {
+      env, windowsHide: true, ...(options.killTree && process.platform !== 'win32' ? { detached: true } : {})
+    });
     lowerSubprocessPriority(child);
     let stdout = '';
     let stderr = '';
@@ -260,6 +285,7 @@ function spawnTokscaleJson(userArgs, commandTimeoutMs, command = tokscaleCommand
     let terminalError = null;
     const termination = createSubprocessTermination(child, {
       ...(options.terminationOptions || {}),
+      killTree: options.killTree === true,
       onUnconfirmed() {
         const error = terminationUnconfirmedError(terminalError, options.operation || 'tokscale');
         try { options.onTerminationUnconfirmed?.(error); } catch (_) {}
@@ -310,6 +336,10 @@ function spawnTokscaleJson(userArgs, commandTimeoutMs, command = tokscaleCommand
         const error = new Error(`tokscale exited with code ${code}: ${stderr.trim() || stdout.trim()}`);
         error.tokscaleExitCode = code;
         error.tokscaleStderr = stderr;
+        if (options.readErrorJson) {
+          // Amp reports partial exports on stdout even when the command fails.
+          try { error.tokscaleJson = parseJsonOutput(stdout); } catch (_) {}
+        }
         return finish(error);
       }
       try { finish(null, parseJsonOutput(stdout)); } catch (error) { finish(error); }
@@ -416,8 +446,15 @@ async function forkOnlyClientsAccepted(command, options = {}, clients = FORK_ONL
   }
 }
 
-async function probeTokscaleCapabilities(command, options = {}) {
-  const supported = await spawnTokscaleHelp(command, options);
+async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
+  let supported;
+  try {
+    supported = await spawnTokscaleHelp(command, options);
+  } catch (error) {
+    if (error.code === 'termination-unconfirmed') throw error;
+    supported = parseRejectedClientCapabilities(rejectedScanStderr);
+    if (!supported) throw error;
+  }
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
@@ -449,6 +486,7 @@ function resetTokscaleCapabilityCache() {
   // Same category of state: what this binary identity was observed to support.
   // Leaving it behind would keep a replaced binary pinned to the fallback grouping.
   tokscaleWorkspaceGroupBySupport.clear();
+  tokscaleWindowSupport.clear();
 }
 
 // Exit code 2 alone is clap's generic "argument parsing failed" code, not a
@@ -479,10 +517,13 @@ function isUnknownTokscaleGroupByError(error) {
   return Boolean(error) && /invalid group-by value/i.test(error?.tokscaleStderr || '');
 }
 
+// clap's usage line repeats the scan's `--client` argument, so a binary that
+// rejects `--window` would otherwise read as one rejecting a client.
 function isUnknownTokscaleClientError(error) {
   return Boolean(error)
     && error.tokscaleExitCode === TOKSCALE_UNKNOWN_CLIENT_EXIT_CODE
-    && /--client/i.test(error.tokscaleStderr || '');
+    && /--client/i.test(error.tokscaleStderr || '')
+    && !isUnknownTokscaleWindowError(error);
 }
 
 // The capability lookup is process-wide and must keep running so it can fill
@@ -509,25 +550,17 @@ function waitForSharedCapabilityProbe(probe, signal) {
   });
 }
 
-// Reactive, not proactive: a binary that recognizes every requested client
-// never pays for a capability probe. Only once tokscale has actually
-// rejected the CSV (exit 2) do we spend one `--help` probe (plus one empty
-// fork-only scan, see forkOnlyClientsAccepted) to learn what the resolved
-// binary really supports, then retry with just those ids. A probe
-// success is cached per binary identity so a later tick on the same binary
-// filters proactively instead of failing first; a probe failure is cached
-// too (and warned once) so we don't re-probe on every subsequent failure —
-// the original tokscale error surfaces instead, same as before this filter
-// existed.
+// Discover capabilities only after a client rejection. The client's enum
+// values can come from help or the rejection itself. Both sources need the
+// same empty-home checks for fork-only ids before filtering the scan.
 function retryWithKnownCapabilities(error, requested, command, emptyResult, retry, signal, options = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (!isUnknownTokscaleClientError(error)) return Promise.reject(error);
-  // The resolver caches failed probes as well as successful ones. Do not bind
-  // this process-wide capability lookup to one collector's lifetime: aborting a
-  // superseded collector must not poison the cache for every later runtime.
+  // Do not bind this process-wide lookup to one collector's lifetime. A
+  // superseded collector can give up its wait without aborting the probe.
   const sharedProbe = tokscaleCapabilityResolver.probe(
     command.identity,
-    () => probeTokscaleCapabilities(command, options)
+    () => probeTokscaleCapabilities(command, options, error.tokscaleStderr)
   );
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
@@ -557,19 +590,25 @@ function runTokscale({
   terminationOptions,
   onTerminationUnconfirmed,
   customScanPaths,
+  antigravityAcpPaths,
   homeDir,
   offlinePricing = false,
   workspaces = true,
   offline = false,
   cursorLifecycleHeld = false,
-  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+  // The report a scan of no supported clients stands for.
+  emptyResult = { entries: [] },
+  // Flags clap must see before `--client`: when a binary rejects one of them,
+  // that is the error it reports even if a fork-only client follows.
+  leadingFlags = []
 }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
   const requested = tokscaleClientFilter(clients);
-  if (!requested) return Promise.resolve({ entries: [] });
+  if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
-  if (!clientFilter) return Promise.resolve({ entries: [] });
+  if (!clientFilter) return Promise.resolve(emptyResult);
   // Asking for the join is what makes the scan resolve and label workspaces, so
   // the Projects opt-out has to be applied here rather than on the way out: a
   // scan that still resolved them and had its answer discarded would keep
@@ -581,7 +620,7 @@ function runTokscale({
   const groupBy = () => (workspaces && workspaceGroupBySupported(command.identity)
     ? TOKSCALE_WORKSPACE_GROUP_BY
     : TOKSCALE_SESSION_GROUP_BY);
-  const runArgs = (filter, grouping) => [...(offline || offlinePricing ? ['--offline'] : []), '--bucket-timezone', timeZone, '--json', '--client', filter, '--group-by', grouping, ...flags];
+  const runArgs = (filter, grouping) => [...(offline || offlinePricing ? ['--offline'] : []), '--bucket-timezone', timeZone, '--json', ...leadingFlags, '--client', filter, '--group-by', grouping, ...flags];
   const subprocessOptions = {
     operation: 'tokscale scan',
     terminationOptions,
@@ -607,7 +646,7 @@ function runTokscale({
   });
   return runCursorAwareTokscale(clientFilter, () => (
     scan(clientFilter).catch((error) => (
-      retryWithKnownCapabilities(error, requested, command, { entries: [] }, (filtered) => (
+      retryWithKnownCapabilities(error, requested, command, emptyResult, (filtered) => (
         scan(filtered)
       ), signal, {
         terminationOptions,
@@ -617,14 +656,144 @@ function runTokscale({
   ), signal, cursorLifecycleHeld || (offline && flags.includes('--home')));
 }
 
-function runTokscaleGraph({ clients, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+// The vendored fork reports several date windows from one parse
+// (`--window NAME:SINCE:UNTIL`); every scan otherwise pays the same full load
+// whatever its range. Like the workspace grouping, support is a property of the
+// binary: an older build rejects the flag, and that answer is cached per binary
+// identity so later ticks go straight to the serial scans.
+const tokscaleWindowSupport = new Map();
+const TOKSCALE_WINDOW_SCHEMA_VERSION = 1;
+// `--window` accepts only real calendar days. A plain `--since` compares day
+// strings, so a start such as 2026-02-30 keeps working through the serial scans.
+function isTokscaleWindowDay(value) {
+  const key = String(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const date = new Date(`${key}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key;
+}
+
+// Native date ranges (Week, Last 7 days, Last 30 days) are Today plus the past
+// days in range; Yesterday is its one past day. A full tick reads each of those past days as its own window in
+// the same scan, named `d<YYYY-MM-DD>`, enough for the longest range.
+const NATIVE_RANGE_NAMES = Object.freeze(['yesterday', 'week', 'last7', 'last30']);
+const NATIVE_RANGE_PAST_DAYS = 29;
+
+function dayKeyAddDays(key, delta) {
+  const date = new Date(`${key}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return date.toISOString().slice(0, 10);
+}
+
+// First day of a native range ending today. `weekStartsOn` is 0 (Sunday) to 6
+// and must match the renderer's locale week, which checks the range it gets.
+function nativeRangeStart(name, todayKey, weekStartsOn = 1) {
+  if (name === 'yesterday') return dayKeyAddDays(todayKey, -1);
+  if (name === 'last7') return dayKeyAddDays(todayKey, -6);
+  if (name === 'last30') return dayKeyAddDays(todayKey, -29);
+  const weekday = new Date(`${todayKey}T00:00:00Z`).getUTCDay();
+  return dayKeyAddDays(todayKey, -((weekday - weekStartsOn + 7) % 7));
+}
+
+function matchingNativePastRanges(saved, todayKey, weekStartsOn) {
+  if (saved?.todayKey !== todayKey || saved.weekStartsOn !== weekStartsOn) return null;
+  return NATIVE_RANGE_NAMES.every((name) =>
+    saved.periods?.[name] && typeof saved.periods[name] === 'object'
+    && saved.starts?.[name] === nativeRangeStart(name, todayKey, weekStartsOn)
+  ) ? saved : null;
+}
+
+function composeNativeRanges(pastRanges, today, { allTimeSince, wslAllTime, codexDotsUsage, titleMetadata = {} }) {
+  // WSL and Dots lack day windows. A source bounded by All Time also cannot
+  // establish a range starting before that boundary.
+  if (!pastRanges || String(allTimeSince) > pastRanges.starts.last30
+    || periodHasUsage(wslAllTime) || codexDotsUsage) return null;
+  const nativeRanges = {};
+  const nativeRangeWindows = {};
+  for (const name of NATIVE_RANGE_NAMES) {
+    const start = pastRanges.starts[name];
+    const past = pastRanges.periods[name];
+    const end = name === 'yesterday' ? start : pastRanges.todayKey;
+    // Yesterday does not include Today. Copy its rows because the live
+    // collector decorates the published rows, and the anchor is reused.
+    nativeRanges[name] = name === 'yesterday'
+      ? { ...past, sessions: Object.fromEntries(Object.entries(past.sessions || {}).map(([key, row]) => [key, row && { ...row }])) }
+      : mergeNormalizedPeriods(past, today);
+    nativeRangeWindows[name] = { start, end };
+  }
+  // Current ranges take metadata from Today. Yesterday takes identity only,
+  // so its timestamps and context still describe that closed day.
+  const { yesterday, ...current } = nativeRanges;
+  propagateTodayProjects(today, current, titleMetadata);
+  propagateIdentity(today, { yesterday }, titleMetadata);
+  return { nativeRanges, nativeRangeWindows };
+}
+
+function nativeRangePastDays(todayKey, includeMonth = false) {
+  return Array.from({ length: NATIVE_RANGE_PAST_DAYS + Number(includeMonth) }, (_, index) => dayKeyAddDays(todayKey, -(index + 1)));
+}
+
+function nativeDayWindow(key) {
+  return `d${key}`;
+}
+
+// Today, Month and All Time for one windowed scan, plus each native-range day
+// when the caller shows native ranges (standalone Electron only).
+function fullTickWindows(todayKey, allTimeSince, includeDays, includeMonth = false) {
+  return [
+    { name: 'today', since: todayKey, until: todayKey },
+    { name: 'month', since: `${todayKey.slice(0, 7)}-01`, until: todayKey },
+    { name: 'allTime', since: String(allTimeSince), until: '' },
+    ...(includeDays ? nativeRangePastDays(todayKey, includeMonth).map((key) => ({ name: nativeDayWindow(key), since: key, until: key })) : [])
+  ];
+}
+
+// A batch that drops a window must not publish its siblings, nor turn a
+// malformed window into zero usage. Every report, even an empty one, carries
+// its entries array.
+function assertWindowReports(reports, windows) {
+  for (const { name } of windows) {
+    if (!Array.isArray(reports?.[name]?.entries)) {
+      throw new Error(`tokscale --window output is missing the ${name} window`);
+    }
+  }
+}
+
+function isUnknownTokscaleWindowError(error) {
+  return Boolean(error) && /unexpected argument '--window'/i.test(error?.tokscaleStderr || '');
+}
+
+// Resolves to the reports keyed by window name, or null when this binary has no
+// windowed mode. Malformed output is an error, not a silent fallback.
+async function runTokscaleWindows({ windows, ...input }) {
+  const { identity } = tokscaleCommand();
+  if (tokscaleWindowSupport.get(identity) === false) return null;
+  const leadingFlags = windows.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
+  const emptyResult = {
+    schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
+    windows: Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]))
+  };
+  let json;
+  try {
+    json = await runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
+  } catch (error) {
+    if (!isUnknownTokscaleWindowError(error)) throw error;
+    tokscaleWindowSupport.set(identity, false);
+    return null;
+  }
+  if (json?.schemaVersion !== TOKSCALE_WINDOW_SCHEMA_VERSION || !json.windows) {
+    throw new Error('tokscale --window output has an unsupported shape');
+  }
+  return json.windows;
+}
+
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
   if (!clientFilter) return Promise.resolve({ contributions: [] });
-  const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
+  const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', ...(day ? ['--since', day, '--until', day] : []), '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
   const subprocessOptions = {
     operation: 'tokscale graph',
     terminationOptions,
@@ -716,6 +885,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // old name until the hourly full scan. An authoritative removal clears
       // the anchor; a metadata miss or transient reader failure keeps it.
       if (session.title) target.title = session.title;
+      else if (titleMetadata.scanTitleClears?.has(key)) delete target.title;
       else if (titleMetadata.invalidatedTitleKeys?.has(key) && target.title === titleMetadata.t3Titles?.[key]) delete target.title;
       if (session.sessionKind && !target.sessionKind) target.sessionKind = session.sessionKind;
       // Parent links are resolved per period: a parent's first rollout can fall
@@ -724,13 +894,19 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // stays; one whose parent has no usage left there (its rollout was
       // deleted, say) yields to the fresh link when that one resolves.
       if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
-      if (session.t3ThreadId) target.t3ThreadId = session.t3ThreadId;
+      if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
       const parentClient = session.parentClient || session.client;
       const targetParentClient = target.parentClient || target.client;
-      if (session.parentSessionId && (session.parentSessionId !== target.parentSessionId || parentClient !== targetParentClient)
-        && (!target.parentSessionId || (!sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)
-          && sessionHasPeriodUsage(period, parentClient, session.parentSessionId)))) {
+      if (session.parentSessionId && ((target.t3ParentLink && !session.t3ParentLink
+        && (parentClient === targetParentClient && session.parentSessionId === target.parentSessionId
+          || sessionHasPeriodUsage(period, parentClient, session.parentSessionId)
+          || !sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)))
+        || ((session.parentSessionId !== target.parentSessionId || parentClient !== targetParentClient)
+          && (!target.parentSessionId || (!sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)
+            && sessionHasPeriodUsage(period, parentClient, session.parentSessionId)))))) {
         target.parentSessionId = session.parentSessionId;
+        if (session.t3ParentLink) target.t3ParentLink = true;
+        else delete target.t3ParentLink;
         if (parentClient !== target.client) target.parentClient = parentClient;
         else delete target.parentClient;
       }
@@ -785,6 +961,97 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
   }
 }
 
+function projectRetainedAntigravityTurns(today, periods, turns) {
+  for (const [sessionId, turn] of turns) {
+    const key = `antigravity:${sessionId}`;
+    if (today.sessions?.[key]) continue;
+    for (const period of periods) {
+      const row = period?.sessions?.[key];
+      if (!row) continue;
+      const lastUsedAt = turn.inputAt > (Date.parse(row.lastUsedAt) || 0)
+        ? new Date(turn.inputAt).toISOString() : row.lastUsedAt;
+      period.sessions[key] = { ...row, lastUsedAt, turnEnded: turn.turnEnded };
+    }
+  }
+}
+
+// Yesterday is a closed day: it takes a session's current title, project and
+// links, but its times, context and turn state stay those of that day.
+const PAST_DAY_IDENTITY_FIELDS = Object.freeze([
+  'title', 'projectId', 'projectLabel', 'sessionKind', 'nativeSessionId', 't3ThreadId', 'parentSessionId', 'parentClient', 't3ParentLink'
+]);
+
+function propagateIdentity(source, periods, titleMetadata) {
+  const scratch = Object.fromEntries(Object.entries(periods).map(([name, period]) => [name, {
+    ...period,
+    sessions: Object.fromEntries(Object.entries(period?.sessions || {}).map(([key, row]) => [key, row && { ...row }]))
+  }]));
+  propagateTodayProjects(source, scratch, titleMetadata);
+  for (const [name, period] of Object.entries(periods)) {
+    for (const [key, row] of Object.entries(period?.sessions || {})) {
+      const next = scratch[name].sessions[key];
+      if (!row || !next) continue;
+      for (const field of PAST_DAY_IDENTITY_FIELDS) {
+        if (next[field] === undefined) delete row[field];
+        else row[field] = next[field];
+      }
+    }
+  }
+}
+
+function copySessionLinks(source, target, { preserveRangeParents = false } = {}) {
+  for (const [key, session] of Object.entries(target?.sessions || {})) {
+    const resolved = source?.sessions?.[key];
+    for (const field of ['nativeSessionId', 't3ThreadId']) {
+      if (resolved?.[field]) session[field] = resolved[field];
+    }
+    if (resolved?.parentSessionId) {
+      if (preserveRangeParents
+        && sessionHasPeriodUsage(target, session.parentClient || session.client, session.parentSessionId)) continue;
+      session.parentSessionId = resolved.parentSessionId;
+      if (resolved.t3ParentLink) session.t3ParentLink = true;
+      else delete session.t3ParentLink;
+      if (resolved.parentClient && resolved.parentClient !== session.client) session.parentClient = resolved.parentClient;
+      else delete session.parentClient;
+    }
+  }
+}
+
+function t3SessionLinksChanged(session, resolved) {
+  return Boolean(resolved?.t3ThreadId && (session.t3ThreadId !== resolved.t3ThreadId
+    || ((session.t3ParentLink || resolved.t3ParentLink)
+      && (session.parentSessionId !== resolved.parentSessionId || session.parentClient !== resolved.parentClient
+        || Boolean(session.t3ParentLink) !== Boolean(resolved.t3ParentLink)))));
+}
+
+function refreshT3SessionLinks(session, resolved, revoked = false) {
+  if (!revoked && !t3SessionLinksChanged(session, resolved)) return;
+  const hadT3Parent = session.t3ParentLink;
+  revokeT3SessionLinks(session);
+  if (!revoked) session.t3ThreadId = resolved.t3ThreadId;
+  if (session.parentSessionId || !resolved?.parentSessionId || (revoked && (!hadT3Parent || resolved.t3ParentLink))) return;
+  session.parentSessionId = resolved.parentSessionId;
+  if (resolved.parentClient) session.parentClient = resolved.parentClient;
+  if (resolved.t3ParentLink) session.t3ParentLink = true;
+}
+
+function rangeT3Parent(resolved, session, period, allTime) {
+  if (!resolved?.t3ParentLink || !resolved.parentSessionId) return resolved;
+  const parentKey = `${resolved.parentClient || resolved.client}:${resolved.parentSessionId}`;
+  const parentThread = allTime.sessions?.[parentKey]?.t3ThreadId;
+  if (!parentThread) return resolved;
+
+  // A range may contain an older run of the same verified parent thread.
+  const isLocalParent = key => period.sessions[key] !== session && period.sessions[key]?.totalTokens > 0
+    && allTime.sessions?.[key]?.t3ThreadId === parentThread;
+  const retainedParent = `${session.parentClient || session.client}:${session.parentSessionId}`;
+  const localKey = session.t3ParentLink && isLocalParent(retainedParent) ? retainedParent
+    : (isLocalParent(parentKey) ? parentKey : Object.keys(period.sessions).find(isLocalParent));
+  if (!localKey || localKey === parentKey) return resolved;
+  const parent = period.sessions[localKey];
+  return { ...resolved, parentSessionId: parent.sessionId, parentClient: parent.client === session.client ? undefined : parent.client };
+}
+
 // The process-wide rationing for cursor/antigravity syncs. Deliberately a single
 // module-scoped instance with no per-call override: the tokscale cache it guards
 // is one directory on disk, so a collector rebuilt by a settings change must
@@ -797,17 +1064,54 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
 // back in here.
 const selfSyncThrottle = createSelfSyncThrottle();
 
+function syncAmpForCollection(options, signal, onTerminationUnconfirmed) {
+  if (options.runTokscale && !options.runAmpSync) return Promise.resolve(null);
+  const command = tokscaleCommand();
+  if (!options.runAmpSync && !ampCliAvailable(command.env)) return Promise.resolve(null);
+  return syncAmp(selfSyncThrottle, {
+    signal,
+    minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'amp'),
+    run: options.runAmpSync || (() => spawnTokscaleJson(
+      ['amp', 'sync', '--json', '--timeout', '60'], 70_000, command, signal, {
+        operation: 'tokscale amp sync',
+        terminationOptions: options.subprocessTerminationOptions,
+        onTerminationUnconfirmed,
+        readErrorJson: true,
+        killTree: true
+      }
+    ))
+  });
+}
+
 const { maybeSyncCursor } = createCursorSelfSync({ selfSyncThrottle });
 const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand });
 
 const HISTORY_CAP_DAYS = 370;
 const HISTORY_TIMEOUT_MS = 60000;
 const DEFAULT_HISTORY_INTERVAL_MS = 15 * 60 * 1000;
+const FULL_HISTORY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const HISTORY_INTERVAL_VALUES = new Set([5, 10, 15, 30, 60].map((minutes) => minutes * 60 * 1000));
 
 function normalizeHistoryIntervalMs(value) {
   const parsed = Number(value);
   return HISTORY_INTERVAL_VALUES.has(parsed) ? parsed : DEFAULT_HISTORY_INTERVAL_MS;
+}
+
+// History as the daily archive's graph gives it. Without a fresh graph the
+// archive cannot vouch for every active day, so the lifetime count is marked
+// incomplete. Null when the archive holds no days.
+function historyFromArchiveGraph(graph, { capDays, todayKey, complete }) {
+  const history = normalizeHistory(parseGraphResult(graph), { capDays, todayKey });
+  if (!complete) history.summary.activeDaysComplete = false;
+  return history.daily.length || history.monthly.length ? history : null;
+}
+
+// The archive alone, read-only, for a cold start to show until the first graph
+// lands. Capturing is the collector's job: a read here is not an observation.
+function archivedHistory({ timeZone, todayKey, capDays = HISTORY_CAP_DAYS, ...archiveOptions } = {}) {
+  const archive = readDailyHistoryArchive({ ...archiveOptions, timeZone });
+  const graph = graphFromDailyHistoryArchive([], archive, { timeZone, todayKey });
+  return historyFromArchiveGraph(graph, { capDays, todayKey, complete: false });
 }
 
 async function collectHistoryOnce(options) {
@@ -829,53 +1133,90 @@ async function collectHistoryOnce(options) {
   };
   const clients = normalizeClientsCsv(options.clients);
   if (options.historyEnabled === false) return null;
+  if (options.codexLocalHistoryReadFailed) {
+    failureCode = 'codex-local-usage-read-failed';
+    reportStatus(false);
+    return null;
+  }
   if (options.cursorGraphFailed) {
     failureCode = 'history-graph-failed';
     reportStatus(false);
     return null;
   }
   let liveHistory = null;
+  let liveGraph = null;
   const rawGraphs = [];
   const runGraph = options.runGraph || runTokscaleGraph;
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
   const todayKey = options.todayKey || localTodayKey();
+  const baseline = options.historyBaseline;
+  const scopeGraph = graph => baseline && graph
+    ? { ...graph, contributions: graph.contributions.filter(row => row.date === todayKey) }
+    : graph;
   if (clients) {
     try {
       const graphJson = await runGraph({
         clients,
+        ...(baseline ? { day: todayKey } : {}),
         timeZone: options.timeZone,
         commandTimeoutMs: options.commandTimeoutMs || HISTORY_TIMEOUT_MS,
         signal: options.signal
       });
       throwIfAborted(options.signal);
-      rawGraphs.push(graphJson);
-      liveHistory = normalizeHistory(parseGraphResult(graphJson), { capDays, todayKey });
+      if (baseline && !Array.isArray(graphJson?.contributions)) throw new Error('Tokscale graph is missing contributions');
+      const scopedGraph = scopeGraph(graphJson);
+      rawGraphs.push(scopedGraph);
+      liveGraph = parseGraphResult(scopedGraph);
+      liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
       failureCode = 'history-graph-failed';
       if (typeof options.logger === 'function') options.logger(`tokscale graph failed: ${error.message}`);
     }
   }
+  if (baseline && failureCode) {
+    reportStatus(false);
+    return null;
+  }
   if (options.cursorGraph && !failureCode) {
-    rawGraphs.push(options.cursorGraph);
+    rawGraphs.push(scopeGraph(options.cursorGraph));
     const graphs = rawGraphs.map(parseGraphResult);
     // Merge uncapped parsed days, then derive lifetime statistics once. Each
     // graph's component summary remains scoped to its own client rows. Cursor
     // events have no activity spans; preserve the native graph's time metrics.
-    liveHistory = normalizeHistory({
+    liveGraph = {
       contributions: mergeDailyMaps(graphs.map(graph => ({ daily: graph.contributions }))),
       ...(graphs[0]?.timeMetrics ? { timeMetrics: graphs[0].timeMetrics } : {})
-    }, { capDays, todayKey });
+    };
+    liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
   }
   // Keep the supplemental ledger out of generic history retention too: a
   // retained maximum would survive when a native rollout replaces this thread.
-  const withLocalHistory = (history) => {
+  const withLocalHistory = (history, graph) => {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    return options.codexLocalGraph
-      ? mergeHistories([history, normalizeHistory(parseGraphResult(options.codexLocalGraph), { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
+    const localGraph = options.codexLocalGraph && parseGraphResult(scopeGraph(options.codexLocalGraph));
+    if (baseline) {
+      if (failureCode) return null;
+      const today = mergeDailyMaps([graph, localGraph].filter(Boolean).map(item => ({ daily: item.contributions })));
+      return normalizeHistory({
+        contributions: [...baseline.contributions.filter(day => day.date !== todayKey), ...today],
+        timeMetrics: baseline.timeMetrics
+      }, { capDays, todayKey });
+    }
+    const result = localGraph
+      ? mergeHistories([history, normalizeHistory(localGraph, { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
       : history;
+    if (!failureCode && result && graph && options.onHistoryBaseline) {
+      options.onHistoryBaseline({
+        contributions: localGraph
+          ? mergeDailyMaps([graph, localGraph].map(item => ({ daily: item.contributions })))
+          : graph.contributions,
+        timeMetrics: result.summary.timeMetrics
+      });
+    }
+    return result;
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
@@ -889,11 +1230,12 @@ async function collectHistoryOnce(options) {
         capDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
-      const retained = normalizeHistory(parseGraphResult(retainedGraph), { capDays, todayKey });
-      if (failureCode === 'history-graph-failed') retained.summary.activeDaysComplete = false;
-      const result = retained.daily.length || retained.monthly.length ? retained : null;
+      const parsed = parseGraphResult(scopeGraph(retainedGraph));
+      const history = normalizeHistory(parsed, { capDays, todayKey });
+      if (failureCode) history.summary.activeDaysComplete = false;
+      const result = history.daily.length || history.monthly.length ? history : null;
       reportStatus(failureCode === null);
-      return withLocalHistory(result);
+      return withLocalHistory(result, parsed);
     } catch (error) {
       failureCode = failureCode || 'daily-history-archive-failed';
       if (liveHistory) liveHistory.summary.activeDaysComplete = false;
@@ -906,7 +1248,7 @@ async function collectHistoryOnce(options) {
   }
   const result = liveHistory.daily.length || liveHistory.monthly.length ? liveHistory : null;
   reportStatus(failureCode === null);
-  return withLocalHistory(result);
+  return withLocalHistory(result, liveGraph);
 }
 
 function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, enabled = true) {
@@ -914,9 +1256,23 @@ function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, 
   if (force) return true;
   return nowMs - (lastHistoryAtMs || 0) >= historyIntervalMs;
 }
+// Full-history reports can outlive the short-window budget on large archives.
+// Keep a finite, independently configurable bound; stop/replacement still aborts
+// the subprocess through the same physical-close barrier.
+function allTimeScanTimeoutMs(options) {
+  const fallback = Math.max(5 * 60 * 1000, clampTimerDelayMs(options.commandTimeoutMs, 120 * 1000));
+  return clampTimerDelayMs(
+    options.allTimeTimeoutMs ?? (options.env || process.env).TOKEN_MONITOR_ALL_TIME_TIMEOUT_MS,
+    fallback
+  );
+}
+
 async function collectUsageOnce(options) {
   throwIfAborted(options.signal);
   const { clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion = appVersion(), agentRuntime = '' } = options;
+  const normalizedClients = normalizeClientsCsv(clients);
+  const antigravityAcpPaths = options.antigravityAcpPaths ?? antigravityAcpScanPaths(normalizedClients, options);
+  const allTimeTimeoutMs = allTimeScanTimeoutMs(options);
   // One snapshot, one instant: capture the clock before any tokscale scan and
   // reuse it for the today-window key and updatedAt, so a collection that
   // straddles local midnight cannot pair a day-N today scan with a day-N+1
@@ -946,11 +1302,12 @@ async function collectUsageOnce(options) {
   const cursorSnapshot = options.cursorSnapshot;
   const withoutCursor = (value) => normalizeClientsCsv(value).split(',').filter(client => client !== 'cursor').join(',');
   const cursorReports = new WeakMap();
-  const extractScanBundle = json => {
+  const extractScanBundle = (json, { partitions = true } = {}) => {
     const cursor = cursorReports.get(json);
-    if (!cursor) return extractUsageBundleFromTokscale(json);
-    const native = extractUsageBundleFromTokscale(json.native);
-    const remote = extractUsageBundleFromTokscale(cursor);
+    if (!cursor) return extractUsageBundleFromTokscale(json, { partitions });
+    const native = extractUsageBundleFromTokscale(json.native, { partitions });
+    const remote = extractUsageBundleFromTokscale(cursor, { partitions });
+    if (!partitions) return { period: mergePeriods(native.period, remote.period) };
     const byClient = { ...native.byClient };
     for (const [client, period] of Object.entries(remote.byClient)) {
       byClient[client] = byClient[client] ? mergePeriods(byClient[client], period) : period;
@@ -966,19 +1323,81 @@ async function collectUsageOnce(options) {
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
+  const scanTitleClears = new Set();
+  const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    if (period === 'today') {
+      for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
+        if (session?.client === 'pi' && session.sessionId && session.title === '') {
+          scanTitleClears.add(`pi:${session.sessionId}`);
+        }
+      }
+    }
+    if (!includesCursor) return json;
+    const combined = { native: json };
+    cursorReports.set(combined, cursorReport);
+    return combined;
+  };
   const runTokscaleFn = async (input) => {
     const includesCursor = cursorSnapshot && !input.flags.includes('--home')
       && normalizeClientsCsv(input.clients).split(',').includes('cursor');
     const scanInput = includesCursor ? { ...input, clients: withoutCursor(input.clients) }
       : cursorSnapshot && input.flags.includes('--home') ? { ...input, offline: true } : input;
-    const json = scanInput.clients ? await runTokscaleScan({ ...scanInput, timeZone: periodWindows.timeZone }) : { entries: [] };
+    const scanAcpPaths = input.flags.includes('--home') ? [] : antigravityAcpPaths;
+    const json = scanInput.clients
+      ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone })
+      : { entries: [] };
     assertCollectionCalendar();
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
-    if (!includesCursor) return json;
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
-    const combined = { native: json };
-    cursorReports.set(combined, cursorSnapshot[period]);
-    return combined;
+    return finishScanJson(json, period, includesCursor);
+  };
+  // A caller that injects the per-range scanner keeps the serial scans unless it
+  // also injects a windowed one.
+  const runTokscaleWindowsScan = options.runTokscaleWindows || (options.runTokscale ? null : (input) => runTokscaleWindows({
+    ...input,
+    workspaces: projectsEnabled,
+    offlinePricing: options.offlinePricing,
+    customScanPaths: options.customScanPaths,
+    homeDir: options.homeDir,
+    terminationOptions: options.subprocessTerminationOptions,
+    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
+  }));
+  // The full tick's Today, Month, All Time and native-range days from one scan,
+  // in the calendar this collection captured. Null when the binary has no
+  // windowed mode.
+  const runFullWindowsFn = async (clientsCsv) => {
+    const todayKey = localTodayKey(collectedAt);
+    if (!runTokscaleWindowsScan || !isTokscaleWindowDay(allTimeSince)) return null;
+    const windows = fullTickWindows(todayKey, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true);
+    const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
+    const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
+    const reports = scanClients
+      ? await runTokscaleWindowsScan({ clients: scanClients, windows, antigravityAcpPaths, commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone })
+      : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
+    if (!reports) return null;
+    assertCollectionCalendar();
+    assertWindowReports(reports, windows.slice(0, 3));
+    const result = {
+      today: finishScanJson(reports.today, 'today', includesCursor),
+      month: finishScanJson(reports.month, 'month', includesCursor),
+      allTime: finishScanJson(reports.allTime, 'allTime', includesCursor),
+      days: {},
+      daysComplete: options.nativeRangesEnabled === true
+    };
+    // The days only feed native ranges. A missing one (an older Cursor
+    // snapshot, say) leaves those ranges on their History fallback instead of
+    // failing the periods every surface shows.
+    for (const key of result.daysComplete ? nativeRangePastDays(todayKey, options.dailySessionSyncEnabled === true) : []) {
+      const name = nativeDayWindow(key);
+      const cursorDay = includesCursor ? cursorSnapshot.days?.[name] : undefined;
+      if (!Array.isArray(reports[name]?.entries) || (includesCursor && !cursorDay)) {
+        // The extra Month boundary is optional for the four legacy ranges.
+        if (key >= dayKeyAddDays(todayKey, -NATIVE_RANGE_PAST_DAYS)) result.daysComplete = false;
+        continue;
+      }
+      result.days[key] = finishScanJson(reports[name], name, includesCursor, cursorDay);
+    }
+    return result;
   };
   const runGraphScan = options.runGraph || ((input) => runTokscaleGraph({
     ...input,
@@ -989,7 +1408,7 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph')
   }));
   const runGraphFn = async (input) => {
-    const graph = await runGraphScan({ ...input, timeZone: periodWindows.timeZone });
+    const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });
     assertCollectionCalendar();
     return graph;
   };
@@ -1002,17 +1421,20 @@ async function collectUsageOnce(options) {
   const osInfo = options.osInfo === undefined
     ? hostOsInfo()
     : normalizeOsInfo(options.osInfo);
-  const normalizedClients = normalizeClientsCsv(clients);
   const localSessionMetadataDeps = {
     ...(options.sessionMetadataDeps || {}),
     env: options.env || options.sessionMetadataDeps?.env,
     customScanPaths: options.customScanPaths,
+    antigravityAcpPaths,
     metadataCache: new Map(),
     resolvedSessionKeys: new Set(),
     attemptedSessionKeys: new Set(),
     invalidatedTitleKeys: new Set(),
     t3Titles: {},
     catalogTitleSources: {},
+    revokedT3ThreadKeys: new Set(),
+    changedT3ThreadKeys: new Set(),
+    completeT3ParentRows: new WeakSet(),
     catalogProjects: { today: {}, month: {}, allTime: {}, labels: {} },
     catalogProjectRows: new WeakSet()
     // dshSessionFileCache is deliberately NOT reset here: it's module-level
@@ -1037,6 +1459,11 @@ async function collectUsageOnce(options) {
   let today = emptyPeriod();
   let month = emptyPeriod();
   let allTime = emptyPeriod();
+  // Native-range days from this tick's windowed scan, then the past part of
+  // each range. Watch ticks reuse the anchor's past part: those days are over.
+  let nativeDays = null;
+  let nativePastRanges = null;
+  let retainedAntigravityTurns;
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
   let todayPartitions = null;
   const anchor = options.todayOnlyAnchor;
@@ -1063,11 +1490,14 @@ async function collectUsageOnce(options) {
   }
   const emitProgress = (periods) => {
     if (typeof options.onProgress !== 'function') return;
-    try { options.onProgress({ ...periods, updatedAt: new Date().toISOString() }); } catch (_) {}
+    try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
   };
   if (normalizedClients) {
     const selectedSyncClients = targetRequested ? targetClientsCsv : normalizedClients;
     const syncClients = cursorSnapshot ? withoutCursor(selectedSyncClients) : selectedSyncClients;
+    if (!options.ampSyncManaged && syncClients.split(',').includes('amp')) {
+      await syncAmpForCollection(options, options.signal, () => reportTerminationUnconfirmed('amp-sync'));
+    }
     await maybeSyncCursor(syncClients, options.logger, {
       minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'cursor'),
       explicit: selfSyncSelected(options.forceSelfSync, 'cursor'),
@@ -1077,22 +1507,25 @@ async function collectUsageOnce(options) {
       onTerminationUnconfirmed: () => reportTerminationUnconfirmed('cursor-sync'),
       onFailure: options.onSelfSyncFailed
     });
-    await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
-      minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
-      run: options.runAntigravitySync,
-      syncLockPath: options.antigravitySyncLockPath,
-      signal: options.signal,
-      timeoutMs: options.selfSyncTimeoutMs,
-      terminationOptions: options.subprocessTerminationOptions,
-      onTerminationUnconfirmed: () => reportTerminationUnconfirmed('antigravity-sync'),
-      onFailure: options.onSelfSyncFailed
-    });
+    if (!options.skipAntigravitySync) {
+      const synced = await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
+        minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
+        run: options.runAntigravitySync,
+        syncLockPath: options.antigravitySyncLockPath,
+        signal: options.signal,
+        timeoutMs: options.selfSyncTimeoutMs,
+        terminationOptions: options.subprocessTerminationOptions,
+        onTerminationUnconfirmed: () => reportTerminationUnconfirmed('antigravity-sync'),
+        onFailure: options.onSelfSyncFailed
+      });
+      if (synced) options.onAntigravitySynced?.();
+    }
     throwIfAborted(options.signal);
     throwIfAborted(options.signal);
     if (anchorUsed) {
-      // Anchored tick (watch-triggered): every tokscale period scan costs the
-      // same full load + filter, so scan only --today and update the broader
-      // windows exactly via applyPeriodDelta — one spawn instead of three.
+      // Anchored ticks ask for Today only and update broader windows exactly
+      // via applyPeriodDelta. A full tick can also use one spawn with --window,
+      // but it processes the older usage again to rebuild the anchor.
       const scanClients = targetRequested ? targetClientsCsv : normalizedClients;
       let freshPartitions = Object.create(null);
       let useTargetedPartitions = targetRequested;
@@ -1103,25 +1536,36 @@ async function collectUsageOnce(options) {
         freshPartitions = bundle.byClient;
         const unattributed = freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         const attributedClients = Object.keys(freshPartitions).filter((client) => client !== UNATTRIBUTED_USAGE_CLIENT);
-        const hasMissingTargetPartition = (
-          targetClients.length > 1
-          && targetClients.some((client) => !Object.prototype.hasOwnProperty.call(freshPartitions, client))
-        );
-        const hasUnsafeTargetedResult = (
+        const missingTargets = targetClients.length > 1
+          ? targetClients.filter((client) => !Object.prototype.hasOwnProperty.call(freshPartitions, client))
+          : [];
+        // If every target is missing, a targeted retry would repeat the same
+        // scan without resolving whether the entire union was incomplete.
+        const allTargetsMissing = missingTargets.length > 0 && missingTargets.length === targetClients.length;
+        let hasUnsafeTargetedResult = (
           periodHasUsage(unattributed)
           || attributedClients.some((client) => !targetClientSet.has(client))
-          || hasMissingTargetPartition
+          || allTargetsMissing
+          || missingTargets.some((client) => periodHasUsage(anchor.todayPartitions[client]))
         );
 
-        // A unioned watch scan can hide cross-attribution inside its own target
-        // set, and a missing partition cannot distinguish deletion from an
-        // incomplete or polluted union. Rebuild one authoritative full snapshot
-        // rather than trying to repair a partial result client by client.
+        // A union can hide cross-attribution, even for a client with no earlier
+        // usage today. Verify that previously empty, omitted targets still
+        // return no usage before accepting the union.
+        if (!hasUnsafeTargetedResult && missingTargets.length > 0) {
+          const missingTodayJson = await runTokscaleFn({
+            clients: missingTargets.join(','),
+            flags: ['--today'],
+            commandTimeoutMs,
+            signal: options.signal
+          });
+          throwIfAborted(options.signal);
+          hasUnsafeTargetedResult = periodHasUsage(extractScanBundle(missingTodayJson, { partitions: false }).period);
+        }
+
         if (targetRequested && hasUnsafeTargetedResult) {
-          // Every attributed row from a targeted scan must normalize back into
-          // the requested set. An unattributed row or an unexpected client would
-          // otherwise clear the target while partially overwriting an unrelated
-          // anchor partition. Rebuild the complete today snapshot instead.
+          // Rebuild all Today partitions when attribution is unsafe or the
+          // union omitted usage. Merging a retry into the union could double count.
           const fullTodayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
           throwIfAborted(options.signal);
           freshPartitions = extractScanBundle(fullTodayJson).byClient;
@@ -1146,23 +1590,43 @@ async function collectUsageOnce(options) {
       month = applyPeriodDelta(anchor.month, today, anchor.today);
       allTime = applyPeriodDelta(anchor.allTime, today, anchor.today);
     } else if (normalizedClients) {
-      // Serial on purpose: concurrent scans triple the peak CPU/IO load, which
-      // is what let the issue #15 self-trigger loop spike tokscale past 500% CPU.
-      const todayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+      // One windowed scan where the binary supports it: each range otherwise
+      // pays the same full load.
+      const windowed = await runFullWindowsFn(normalizedClients);
       throwIfAborted(options.signal);
-      const todayBundle = extractScanBundle(todayJson);
-      today = todayBundle.period;
-      todayPartitions = todayBundle.byClient;
-      if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
-      emitProgress({ today });
-      const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal);
-      month = extractScanBundle(monthJson).period;
-      if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
-      emitProgress({ today, month });
-      const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal);
-      allTime = extractScanBundle(allTimeJson).period;
+      if (windowed) {
+        const todayBundle = extractScanBundle(windowed.today);
+        today = todayBundle.period;
+        todayPartitions = todayBundle.byClient;
+        month = extractScanBundle(windowed.month, { partitions: false }).period;
+        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        emitProgress({ today, month });
+        allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
+        if (windowed.daysComplete) {
+          nativeDays = {};
+          for (const [key, json] of Object.entries(windowed.days)) {
+            nativeDays[key] = extractScanBundle(json, { partitions: false }).period;
+          }
+        }
+      } else {
+        // Serial on purpose: concurrent scans triple the peak CPU/IO load, which
+        // is what let the issue #15 self-trigger loop spike tokscale past 500% CPU.
+        const todayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal);
+        const todayBundle = extractScanBundle(todayJson);
+        today = todayBundle.period;
+        todayPartitions = todayBundle.byClient;
+        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
+        emitProgress({ today });
+        const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal);
+        month = extractScanBundle(monthJson, { partitions: false }).period;
+        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        emitProgress({ today, month });
+        const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal);
+        allTime = extractScanBundle(allTimeJson, { partitions: false }).period;
+      }
     }
     // Always decorate: session timestamps drive the recency sort regardless of the
     // Projects opt-out (issue #182). decorateLocalPeriods gates only project identity
@@ -1182,7 +1646,11 @@ async function collectUsageOnce(options) {
       if (upgradeIdentities) {
         applySessionIdentities({ month, allTime }, options.homeDir || os.homedir(), { ...localSessionMetadataDeps, deferT3SessionParents: true });
       }
-      propagateTodayProjects(today, { month, allTime }, { ...localSessionMetadataDeps, t3Titles: anchor.t3Titles });
+      propagateTodayProjects(today, { month, allTime }, { ...localSessionMetadataDeps, t3Titles: anchor.t3Titles, scanTitleClears });
+      if (trackedClientSet.has('antigravity')) {
+        retainedAntigravityTurns = readRecentAntigravityTurns(options.homeDir || os.homedir(), localSessionMetadataDeps, collectedAt.getTime());
+        projectRetainedAntigravityTurns(today, [month, allTime], retainedAntigravityTurns);
+      }
       // A delegated child may be new today while its idle parent exists only in
       // the broader anchor. Resolve app links without re-reading transcripts.
       const targets = upgradeIdentities
@@ -1191,6 +1659,47 @@ async function collectUsageOnce(options) {
         for (const period of [today, month, allTime]) if (period.sessions?.[key]) targets.add(period.sessions[key]);
       }
       sessionIdentitiesComplete = applyT3SessionParents({ today, month, allTime }, options.homeDir || os.homedir(), localSessionMetadataDeps, targets);
+      // A verified conflict can revoke a link even when another store is locked.
+      for (const key of Object.keys(today.sessions || {})) {
+        const currentToday = today.sessions[key];
+        const metadata = localSessionMetadataDeps.metadataCache.get(key);
+        const revoked = metadata?.t3ThreadRevoked || localSessionMetadataDeps.revokedT3ThreadKeys.has(key);
+        if (revoked) {
+          for (const period of [today, month, allTime, ...Object.values(todayPartitions)]) {
+            const retained = period.sessions?.[key];
+            if (!retained?.t3ThreadId && !retained?.t3ParentLink) continue;
+            revokeT3SessionLinks(retained);
+            localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
+          }
+        }
+        const broader = [[anchor.month, month], [anchor.allTime, allTime]];
+        // A period-local T3 alias can keep its place while it is verified.
+        // If reconciliation removed it, fall back to the native observation.
+        if (currentToday.parentSessionId && !currentToday.t3ParentLink) {
+          for (const [saved, current] of broader) {
+            const retained = current.sessions?.[key];
+            if (!saved?.sessions?.[key]?.t3ParentLink || !retained || retained.parentSessionId) continue;
+            retained.parentSessionId = currentToday.parentSessionId;
+            if (currentToday.parentClient) retained.parentClient = currentToday.parentClient;
+          }
+        }
+        // An untouched client partition can still carry a stale T3 edge
+        // into the next targeted tick when the lookup becomes inconclusive.
+        const partitionRow = todayPartitions[currentToday.client]?.sessions?.[key];
+        if (partitionRow && !revoked) refreshT3SessionLinks(partitionRow, currentToday);
+        const savedToday = anchor.today?.sessions?.[key];
+        // Fresh scans lack the old T3 edge even if the relationship read
+        // could not confirm its removal. Persist only verified changes.
+        const todayLinkChanged = savedToday && t3SessionLinksChanged(savedToday, currentToday)
+          && (savedToday.t3ThreadId !== currentToday.t3ThreadId || currentToday.parentSessionId
+            || localSessionMetadataDeps.completeT3ParentRows.has(currentToday));
+        if (!revoked && supportsT3SessionClient(currentToday.client)
+          && (todayLinkChanged
+          || broader.some(([saved, current]) => {
+            const retained = saved?.sessions?.[key];
+            return retained && t3SessionLinksChanged(retained, current.sessions?.[key]);
+          }))) localSessionMetadataDeps.changedT3ThreadKeys.add(key);
+      }
     } else {
       sessionIdentitiesComplete = decorateLocalPeriods({ today, month, allTime }, { retryMisses: true });
     }
@@ -1209,14 +1718,63 @@ async function collectUsageOnce(options) {
     allTime = normalizePeriod(allTime);
   }
 
+  const weekStartsOn = Number.isInteger(options.weekStartsOn) && options.weekStartsOn >= 0 && options.weekStartsOn <= 6
+    ? options.weekStartsOn
+    : 1;
+  const todayKey = localTodayKey(collectedAt);
+  const upgradeRangeLinks = anchorUsed && sessionIdentitiesComplete && anchor.sessionIdentityVersion !== SESSION_IDENTITY_VERSION;
+  const changedT3ThreadKeys = localSessionMetadataDeps.changedT3ThreadKeys;
+  const refreshRangeLinks = changedT3ThreadKeys.size || localSessionMetadataDeps.revokedT3ThreadKeys.size;
+  if (options.nativeRangesEnabled !== true && !upgradeRangeLinks && !refreshRangeLinks) {
+    // Another collector may share this anchor; only one that shows native
+    // ranges reuses or publishes them.
+  } else if (anchorUsed) {
+    // The anchor belongs to this date (see anchorUsed). Its past days are over.
+    // A persisted copy is checked like any other saved input.
+    const revokedLinks = localSessionMetadataDeps.revokedT3ThreadKeys;
+    nativePastRanges = matchingNativePastRanges(anchor.nativePastRanges, todayKey,
+      upgradeRangeLinks || refreshRangeLinks ? anchor.nativePastRanges?.weekStartsOn : weekStartsOn);
+    if ((upgradeRangeLinks || refreshRangeLinks) && nativePastRanges) {
+      const periods = Object.fromEntries(Object.entries(nativePastRanges.periods).map(([name, period]) => [name, {
+        ...period,
+        sessions: Object.fromEntries(Object.entries(period.sessions || {}).map(([key, row]) => [key, { ...row }]))
+      }]));
+      for (const period of Object.values(periods)) {
+        if (upgradeRangeLinks) copySessionLinks(allTime, period, { preserveRangeParents: true });
+        for (const key of revokedLinks) {
+          if (period.sessions[key]) refreshT3SessionLinks(period.sessions[key], allTime.sessions?.[key], true);
+        }
+        for (const key of changedT3ThreadKeys) {
+          const session = period.sessions[key];
+          if (session) refreshT3SessionLinks(session, rangeT3Parent(allTime.sessions?.[key], session, period, allTime));
+        }
+      }
+      nativePastRanges = { ...nativePastRanges, periods };
+    }
+  } else if (nativeDays) {
+    const periods = {};
+    const starts = {};
+    for (const name of NATIVE_RANGE_NAMES) {
+      starts[name] = nativeRangeStart(name, todayKey, weekStartsOn);
+      const days = Object.keys(nativeDays).filter((key) => key >= starts[name]);
+      periods[name] = mergePeriods(...days.map((key) => nativeDays[key]));
+    }
+    // Project, title and parent links come from the decorated All Time rows,
+    // so a range never reads transcripts the full scan already resolved.
+    const { yesterday, ...current } = periods;
+    propagateTodayProjects(allTime, current, { ...localSessionMetadataDeps, projectsFromToday: true });
+    propagateIdentity(allTime, { yesterday }, { ...localSessionMetadataDeps, projectsFromToday: true });
+    nativePastRanges = { todayKey, weekStartsOn, starts, periods };
+  }
+
   // WSL contribution (Windows only; no-op elsewhere). Full tick scans running WSL
   // homes; watch tick reuses the frozen snapshot so the Windows-only delta anchor
   // above stays exact (issue #15). Merged before deriveClientStatus so a client
   // that only exists inside WSL still reports as active.
   //
   // Three WSL refresh modes:
-  // 1. refreshWsl (interval anchored tick): scan WSL fresh — the 5-minute interval
-  //    is too long to let WSL go stale, but re-scanning tokscale is avoided.
+  // 1. refreshWsl (interval or manual anchored tick): scan WSL fresh without
+  //    rescanning the broader Windows usage periods.
   // 2. wslAnchor (watch anchored tick): reuse the frozen snapshot — WSL is heavy
   //    and watch ticks fire every few seconds.
   // 3. !anchorUsed (full scan): scan WSL as part of the complete rescan.
@@ -1230,6 +1788,7 @@ async function collectUsageOnce(options) {
         trackedClients: normalizedClients,
         allTimeSince,
         commandTimeoutMs,
+        allTimeTimeoutMs,
         signal: options.signal,
         runTokscale: runTokscaleFn,
         logger: options.logger,
@@ -1245,6 +1804,7 @@ async function collectUsageOnce(options) {
         trackedClients: normalizedClients,
         allTimeSince,
         commandTimeoutMs,
+        allTimeTimeoutMs,
         signal: options.signal,
         runTokscale: runTokscaleFn,
         logger: options.logger,
@@ -1315,6 +1875,7 @@ async function collectUsageOnce(options) {
   // This contribution is durable but has no rollout file. Keep it outside
   // windowsPeriods/todayPartitions so exact native watch deltas stay native.
   let codexLocalView = null;
+  let codexLocalHistoryReadFailed = false;
   if (trackedClientSet.has('codex') && options.codexLocalUsageEnabled !== false
     && options.codexDotsVisible !== false) {
     try {
@@ -1335,6 +1896,7 @@ async function collectUsageOnce(options) {
       options.onCodexLocalUsageComputed?.(codexLocalView);
     } catch (_error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
+      codexLocalHistoryReadFailed = !codexLocalView;
       try {
         options.onDiagnosticEvent?.({ subsystem: 'collector', code: 'codex-local-usage-read-failed' });
       } catch (_) {
@@ -1343,12 +1905,26 @@ async function collectUsageOnce(options) {
     }
   }
 
+  const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
+  const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
+    ? composeNativeRanges(nativePastRanges, today, {
+      allTimeSince,
+      wslAllTime: wslBundle.allTime,
+      codexDotsUsage,
+      titleMetadata: { ...localSessionMetadataDeps, t3Titles: anchor?.t3Titles, scanTitleClears }
+    }) : null;
+  if (nativeRangeSnapshot && retainedAntigravityTurns) {
+    const { yesterday, ...current } = nativeRangeSnapshot.nativeRanges;
+    projectRetainedAntigravityTurns(today, Object.values(current), retainedAntigravityTurns);
+  }
+
   // One filesystem probe per tick, shared by the legacy status and the health
   // record below. Probing twice cost a second pass over every client's roots —
   // including the per-workspace walk Copilot needs — and let one snapshot report
   // a directory as both present and absent when it appeared between the two.
   const sourceChecks = clientSourceChecks(normalizedClients, {
     customScanPaths: options.customScanPaths,
+    antigravityAcpPaths,
     env: options.env,
     homeDir: options.homeDir,
     platform: platformValue,
@@ -1375,30 +1951,40 @@ async function collectUsageOnce(options) {
     sessionUsageArchiveFullScan: !anchorUsed,
     today,
     month,
-    allTime
+    allTime,
+    // Local only: syncPayload keeps these off the wire.
+    ...nativeRangeSnapshot,
+    // A full tick's past days, for the session archive only (usageTransform).
+    ...(nativeRangeSnapshot && nativeDays && !anchorUsed
+      ? { nativeRangeDays: Object.fromEntries(Object.entries(nativeDays).map(([key, period]) => [key, { sessions: period.sessions }])) }
+      : {})
   };
+  if (options.dailySessionSyncEnabled === true && nativeRangeSnapshot) {
+    const past = nativeDays || anchor?.dailySessionPastDays;
+    const dayKeys = nativeRangePastDays(todayKey, true);
+    if (dayKeys.every(key => Number.isFinite(past?.[key]?.totalTokens)
+      && past[key].sessions && typeof past[key].sessions === 'object' && !Array.isArray(past[key].sessions))
+      && String(allTimeSince) <= dayKeys[dayKeys.length - 1]) {
+      const days = Object.fromEntries(dayKeys.map(key => [key, {
+        ...past[key],
+        sessions: Object.fromEntries(Object.entries(past[key].sessions).map(([id, row]) => [id, { ...row }]))
+      }]));
+      const { metadataCache, revokedT3ThreadKeys } = localSessionMetadataDeps;
+      for (const period of Object.values(days)) {
+        for (const [key, row] of Object.entries(period.sessions)) {
+          if (!(row.t3ThreadId || row.t3ParentLink)) continue;
+          if (!revokedT3ThreadKeys.has(key) && !metadataCache.get(key)?.t3ThreadRevoked) continue;
+          revokeT3SessionLinks(row);
+          revokedT3ThreadKeys.add(key);
+        }
+      }
+      propagateIdentity(allTime, days, { ...localSessionMetadataDeps, projectsFromToday: true });
+      summary.dailySessionPeriods = { ...days, [todayKey]: today };
+    }
+  }
   // The request ledger is this source's archive. A second per-session archive
   // would resurrect its contribution after a native rollout takes precedence.
   if (codexLocalView) summary.codexLocalSessionKeys = codexLocalView.sessionKeys;
-  if (options.reasonixNativeSessionsEnabled === true && trackedClientSet.has('reasonix')) {
-    try {
-      const nativeCache = options.reasonixNativeSessionCache || createReasonixNativeSessionCache({
-        env: options.env || process.env,
-        homeDir: options.homeDir || os.homedir(),
-        platform: platformValue,
-        cwdDir: options.cwdDir || process.cwd(),
-        projectIdentity
-      });
-      const nativeView = nativeCache.getView({ now: collectedAt, projectsEnabled, allTimeSince });
-      summary.nativeSessions = nativeView.sessions;
-      summary.nativeProjects = nativeView.projects;
-    } catch (error) {
-      if (typeof options.logger === 'function') options.logger(`reasonix native session scan failed: ${error.message}`);
-      const empty = emptyNativeView();
-      summary.nativeSessions = empty.sessions;
-      summary.nativeProjects = empty.projects;
-    }
-  }
   if (typeof options.onAnchorComputed === 'function') {
     // Reuse the existing catalog-title ledger (historically named t3Titles)
     // for summary overrides too. Provenance never enters published rows.
@@ -1424,17 +2010,26 @@ async function collectUsageOnce(options) {
       todayPartitions,
       t3Titles,
       catalogTitleSources,
+      revokedT3ThreadKeys: [...localSessionMetadataDeps.revokedT3ThreadKeys],
+      changedT3ThreadKeys: [...changedT3ThreadKeys],
       catalogProjects,
       wslBundle,
       wslStatus,
+      ...(nativePastRanges ? {
+        // A cold seed cannot check the Dots ledger. Record whether this
+        // observation included Dots, leaving it unknown if the ledger was
+        // hidden or could not be read.
+        nativePastRanges: { ...nativePastRanges, codexDotsUsage: codexLocalView ? codexDotsUsage : undefined }
+      } : {}),
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
-      ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {})
+      ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {}),
+      ...(options.dailySessionSyncEnabled === true && nativeDays ? { dailySessionPastDays: nativeDays } : {})
     });
   }
   assertCollectionCalendar();
   if (options.historyEnabled === false) {
     summary.history = null;
-  } else if (options.includeHistory) {
+  } else if (options.includeHistory || options.historyBaseline) {
     throwIfAborted(options.signal);
     const history = await collectHistoryOnce({
       clients: cursorSnapshot ? withoutCursor(normalizedClients) : normalizedClients,
@@ -1443,6 +2038,8 @@ async function collectUsageOnce(options) {
       // cross-client History until the initial offline snapshot is ready.
       cursorGraphFailed: cursorSnapshot?.revision === 0 || cursorSnapshot?.graphFailed,
       codexLocalGraph: codexLocalView?.graph || null,
+      codexLocalHistoryReadFailed,
+      historyBaseline: options.historyBaseline,
       historyEnabled: options.historyEnabled,
       commandTimeoutMs: options.historyTimeoutMs,
       capDays: options.historyCapDays,
@@ -1457,6 +2054,7 @@ async function collectUsageOnce(options) {
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
+      onHistoryBaseline: options.onHistoryBaseline,
       logger: options.logger
     });
     throwIfAborted(options.signal);
@@ -1500,652 +2098,6 @@ function activityReadOptions(options, extras, providers) {
   const shared = { ...base, readProcessStarts };
   const drivers = [...new Set(providers.map((entry) => entry.t3Driver).filter(Boolean))];
   return { ...shared, ...(drivers.length ? { t3Activity: readT3Activities(shared, drivers) } : {}) };
-}
-
-// Sources that remain part of collection, health, and diagnostics but are too
-// broad for a persistent recursive watcher. Kiro globalStorage accepts every
-// `.chat`, `.json`, and extensionless file at any depth in tokscale, so a real
-// tree can require thousands of native directory watches; after descriptor
-// exhaustion the same tree becomes an even more expensive 2-second polling
-// watch. Regular interval ticks (five minutes by default), manual refreshes, and
-// hourly full reconciliation still scan it through the unchanged Kiro client.
-const INTERVAL_ONLY_SOURCE_CHECK_IDS = new Set(['kiro-ide-globalstorage']);
-
-// The watcher only ever wants paths, so it keeps its original shape rather than
-// learning about check ids it would immediately discard.
-function clientWatchCandidates(clientsCsv, options = {}) {
-  const senpiSources = String(clientsCsv).split(',').map(id => id.trim()).includes('senpi')
-    ? options.senpiSources || senpiWatchSources(options) : null;
-  if (senpiSources) options = { ...options, senpiSources };
-  const byClient = {};
-  for (const [client, roots] of Object.entries(clientSourceRoots(clientsCsv, options))) {
-    // The Copilot data root already keeps its otel and session-state children
-    // through the matcher below. Keep both as diagnostic/source checks, but do not
-    // hand overlapping parent and child paths to chokidar or it may install
-    // duplicate native watches over the same tree.
-    byClient[client] = roots
-      .filter((root) => (
-        !(client === 'copilot' && ['copilot-otel', 'copilot-session-state'].includes(root.id))
-        && !INTERVAL_ONLY_SOURCE_CHECK_IDS.has(root.id)
-      ))
-      .map((root) => root.dir);
-  }
-  if (senpiSources) byClient.senpi = [...new Set([...byClient.senpi, ...senpiSources.dirs])];
-  return byClient;
-}
-
-// Clients whose dirs are tokscale caches written only by our own maybeSync* calls.
-// Watching them turns every tick into the trigger for the next one (issue #15).
-const SELF_SYNCED_CLIENTS = new Set(SELF_SYNC_KINDS);
-
-// Native activity sources that request a self-sync, keyed by client. Cursor's
-// desktop database is a signal to fetch cloud usage, while Antigravity's native
-// sessions are inputs to its sync. Both caches written by us stay unwatched;
-// only external source changes earn the short source-event floor.
-//
-// The parse-local antigravity-cli dir is deliberately not in here even though it
-// shares the umbrella client id: tokscale reads it directly, so a CLI write has
-// nothing to re-sync and must not pay for the subprocess.
-function selfSyncSourceRootsForClients(clientsCsv, options = {}) {
-  const enabled = new Set(String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
-  const rootsByClient = {};
-  if (enabled.has('cursor')) {
-    const sourceRoots = cursorDesktopWatchRoots(options).filter(dirExists);
-    if (sourceRoots.length > 0) rootsByClient.cursor = sourceRoots;
-  }
-  if (enabled.has('antigravity')) {
-    const sourceRoots = [...new Set(antigravityDataRoots(options.homeDir || os.homedir()).filter(dirExists))];
-    if (sourceRoots.length > 0) rootsByClient.antigravity = sourceRoots;
-  }
-  return rootsByClient;
-}
-
-function antigravitySummaryWatchSources(options = {}) {
-  return antigravityConversationSummaryCandidates({
-    home: options.homeDir || os.homedir(),
-    env: options.env || process.env
-  }).map((candidate) => {
-    const file = canonicalWatchFilePath(candidate);
-    return { file, dir: path.dirname(file) };
-  });
-}
-
-function watchClientRootsForClients(clientsCsv, options = {}) {
-  const rootsByClient = {};
-  const customScanPaths = normalizeCustomScanPaths(options.customScanPaths, {
-    platform: options.platform || process.platform
-  });
-  for (const [client, dirs] of Object.entries(clientWatchCandidates(clientsCsv, options))) {
-    // Cursor and Antigravity's built-in roots are caches written by our own
-    // self-sync. A custom root is external input, so it must remain watchable.
-    const candidates = SELF_SYNCED_CLIENTS.has(client)
-      ? dirs.filter((dir) => customScanPaths[client]?.includes(dir))
-      : dirs;
-    const existing = [...new Set(candidates.filter(dirExists))];
-    if (existing.length > 0) rootsByClient[client] = existing;
-  }
-  for (const [client, dirs] of Object.entries(selfSyncSourceRootsForClients(clientsCsv, options))) {
-    rootsByClient[client] = [...new Set([...(rootsByClient[client] || []), ...dirs])];
-  }
-  // The Antigravity CLI writes parse-local SQLite that tokscale reads directly,
-  // so it is also safe to watch and shares the umbrella client id. The filter
-  // expands that id to antigravity-cli when the targeted scan runs.
-  const enabled = new Set(String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
-  const antigravityCliDir = antigravityCliDataDir(options);
-  if (enabled.has('antigravity') && dirExists(antigravityCliDir)) {
-    rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), antigravityCliDir])];
-  }
-  if (enabled.has('antigravity')) {
-    // Watch the parent so a summary DB or WAL created after startup is seen.
-    // Its policy below admits only those exact files, never the surrounding tree.
-    const summaryDirs = antigravitySummaryWatchSources(options).map(({ dir }) => dir).filter(dirExists);
-    if (summaryDirs.length > 0) {
-      rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...summaryDirs])];
-    }
-  }
-  if (enabled.has('reasonix')) {
-    const nativeRoots = reasonixNativeSessionWatchRoots();
-    const existingNativeRoots = nativeRoots.filter(dirExists);
-    if (existingNativeRoots.length > 0) {
-      rootsByClient.reasonix = [...new Set([...(rootsByClient.reasonix || []), ...existingNativeRoots])];
-    }
-  }
-  return rootsByClient;
-}
-
-function watchPathsForClients(clientsCsv, options = {}) {
-  return [...new Set(Object.values(watchClientRootsForClients(clientsCsv, options)).flat())];
-}
-
-// The same roots, but as attribution prefixes rather than watch targets. The two
-// differ for exact-file sources: a custom Copilot exporter or summary database
-// has to be *watched* by its parent (the file can appear later), while attributing by that
-// parent would be wrong — it is an arbitrary user-chosen path, and one pointing
-// at a file in $HOME would make every other client's event also target copilot,
-// turning each targeted scan into a two-client scan. The exact file attributes
-// instead. The parent survives only when another copilot source already owns it
-// (an exporter written straight into ~/.copilot), so `otel/` keeps its prefix.
-// Takes the watch roots when the caller already has them: setupWatchers() needs
-// both maps from one probe, and deriving them from two separate dirExists sweeps
-// would let a directory created between the two land in one map and not the
-// other — the same "two derivations of one thing" trap the exporter had.
-function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options = {}) {
-  const rootsByClient = watchRoots || watchClientRootsForClients(clientsCsv, options);
-  const attributed = { ...rootsByClient };
-  if (rootsByClient.senpi) {
-    const sources = options.senpiSources || senpiWatchSources(options);
-    attributed.senpi = [...sources.targets.map(target => target.path), ...(normalizeCustomScanPaths(options.customScanPaths, options).senpi || [])];
-  }
-  const exporter = copilotExporterWatch(os.homedir());
-  if (exporter && rootsByClient.copilot) {
-    const exporterDir = path.resolve(exporter.dir);
-    const ownedByOtherSource = new Set(
-      (clientSourceRoots(clientsCsv, options).copilot || [])
-        .filter((root) => root.id !== 'copilot-otel-exporter')
-        .map((root) => path.resolve(root.dir))
-    );
-    const copilot = rootsByClient.copilot
-      .filter((root) => path.resolve(root) !== exporterDir || ownedByOtherSource.has(exporterDir));
-    copilot.push(exporter.canonicalFile);
-    attributed.copilot = [...new Set(copilot)];
-  }
-  if (rootsByClient.antigravity) {
-    const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
-    const usageRoots = new Set([
-      ...antigravityDataRoots(options.homeDir || os.homedir()), antigravityCliDataDir(options),
-      ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
-    ].map(canonicalRoot));
-    const summaries = antigravitySummaryWatchSources(options);
-    const summaryDirs = new Set(summaries.map(({ dir }) => dir));
-    const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));
-    const antigravity = rootsByClient.antigravity.filter((dir) => !summaryDirs.has(canonicalRoot(dir)) || usageRoots.has(canonicalRoot(dir)));
-    for (const { file, dir } of summaries) {
-      if (watched.has(dir)) antigravity.push(file, `${file}-wal`);
-    }
-    attributed.antigravity = [...new Set(antigravity)];
-  }
-  return attributed;
-}
-
-function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null) {
-  if (!filePath) return [];
-  const resolved = path.resolve(filePath);
-  const matched = [];
-  for (const [client, roots] of Object.entries(rootsByClient || {})) {
-    if (ignoreByClient?.[client]?.(resolved)) continue;
-    if (roots.some((root) => {
-      const resolvedRoot = path.resolve(root);
-      return resolved === resolvedRoot || resolved.startsWith(resolvedRoot + path.sep);
-    })) matched.push(client);
-  }
-  return matched;
-}
-
-// Hermes database totals also use direct logs/agent.log* siblings as per-call
-// date evidence. Keep those narrow lanes and dynamically created WAL/SHM files
-// under each home/profile watch root, while pruning the Desktop runtime and
-// unrelated logs/cache (issue #38's unbounded polling regression).
-const HERMES_DB_FILES = new Set(['state.db', 'state.db-wal', 'state.db-shm']);
-// OpenClaw keeps each agent's usage sources in a small set of lanes under
-// ~/.openclaw/agents/<agentId>: legacy/published JSONL under sessions/, doctor
-// migration archives beside it, the current per-agent SQLite store, and Codex
-// app-server rollouts under agent/codex-home and the legacy per-profile CLI
-// homes at agent/cli-auth/codex/<profile>. The rest of an agent directory is
-// runtime/workspace state and can contain dependency trees large enough to make
-// chokidar allocate thousands of directory watches. Keep the official source
-// lanes live; Tokscale's periodic full scan remains the fallback for a
-// non-standard JSONL placed elsewhere under agents/.
-const OPENCLAW_TRANSCRIPT_DIRS = new Set(['sessions', 'session-sqlite-import-archive']);
-const OPENCLAW_AGENT_DB_WATCH_PATTERN = /^openclaw-agent\.sqlite(?:-(?:wal|shm))?$/;
-// Both Codex homes an agent can own — `agent/codex-home` and the legacy
-// `agent/cli-auth/codex/<profile>` — expose their rollouts under the same two
-// directory names, so one set covers both.
-const OPENCLAW_CODEX_HOME_DIRS = new Set(['sessions', 'archived_sessions']);
-// OpenCode discovers only direct opencode.db / opencode-<channel>.db files.
-// WAL/SHM are not database inputs to tokscale, but they are the live-write
-// signals that must remain watched so a transaction committed before a
-// checkpoint refreshes the usage view.
-const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[A-Za-z0-9._-]+)?\.db(?:-(?:wal|shm))?$/;
-// MiMo keeps a multi-gigabyte log/ tree alongside its SQLite state files.
-// A plain recursive watch of ~/.local/share/mimocode storms the watcher (every
-// SQLite WAL/SHM transaction is a chokidar event, the log dir holds thousands
-// of rotated files). Tokscale discovers mimocode.db and
-// mimocode-<channel>.db directly under each data root; the sidecars are not
-// parsed but must stay watched so a write through WAL/SHM triggers a refresh.
-// Keep the home dir watched but ignore everything except that direct db family.
-// The home root itself stays watched so a freshly created database or sidecar
-// still surfaces on the next top-level readdir.
-const MIMO_DB_WATCH_PATTERN = /^mimocode(?:-[A-Za-z0-9._-]+)?\.db(?:-(?:wal|shm))?$/;
-// Kiro CLI and Zed expose one SQLite database at a known path. Keep their
-// parent dirs watched so the database can appear after startup, but do not
-// recurse through the application data trees around them.
-const KIRO_DB_WATCH_PATTERN = /^data\.sqlite3(?:-(?:wal|shm))?$/;
-const ZED_DB_WATCH_PATTERN = /^threads\.db(?:-(?:wal|shm))?$/;
-// Copilot is two exact databases directly under ~/.copilot, not one: `data.db`
-// (desktop) and `session-store.db` (CLI, tokscale's copilot_session_store
-// parser). Both are `path.is_file()` reads upstream, so the directory stays the
-// watch root and each file rides along with its WAL/SHM sidecars. Leaving
-// session-store.db out of this pattern prunes it from the watcher, so CLI usage
-// would only appear on the next full tick instead of within the refresh window.
-const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-(?:wal|shm))?$/;
-const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-(?:wal|shm))?$/;
-const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-(?:wal|shm))?$/;
-const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-(?:wal|shm))?$/;
-// Bounded to sessions.db directly under each *default* Devin CLI root; the WAL
-// and SHM sidecars ride along as the live-write signal, as with every other
-// direct-database client. Tokscale's own discovery walks those roots to any
-// depth, so a nested sessions.db still counts toward usage — it just does not
-// get a watcher or a health check, which matches where the product actually
-// installs. The acp-events roots stay recursive event trees.
-const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
-const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
-const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
-// Tokscale scans only these two CodeBuddy extension log subtrees. Keep their
-// recursive layout intact, but prune unrelated siblings under Logs before
-// chokidar allocates watches for them.
-const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
-// Which parts of an Antigravity IDE home are worth an event. Not "what tokscale
-// parses" — tokscale gets the token data over RPC from the running language
-// server and only reads `brain/`+`conversations/` to enumerate session ids.
-// These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. The rest of the home is runtime and
-// cache material (bin/, builtin/, crashes/, antigravity_state.pbtxt …) that
-// would make every background write a scan trigger.
-const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
-const ANTIGRAVITY_SOURCE_FILES = new Set(['agyhub_summaries_proto.pb']);
-// `brain/` is watched one level deep only. Its children are per-session working
-// dirs holding plans, uploads and screenshots — on a 26-session home that is
-// ~508 directories and ~780 files for ~4 changes a week, while the actual
-// per-turn signal is `conversations/<id>.db-wal`. Recursing costs an inotify
-// descriptor per directory on Linux, which is what makes the ENOSPC fallback to
-// polling (sticky for the process) more likely, and once polling that whole tree
-// gets stat'd every interval — the Hermes runaway of issue #38 in miniature.
-// Watching `brain/` itself still catches a new session directory appearing.
-const ANTIGRAVITY_SHALLOW_SOURCE_DIRS = new Set(['brain']);
-
-// A watch policy answers one question about one source root: given a path
-// inside it, does this source want the event? It never sees the root itself,
-// which is always kept, so `parts` is a non-empty relative path already split.
-//
-// Roots overlap. An explicit CODEX_HOME can sit inside another client's data
-// root, a custom Copilot exporter can name a file inside OpenCode's, and two
-// clients can resolve to the same directory outright. chokidar's `ignored` is
-// global to the instance, so every root containing a path shares one answer for
-// it, and the only safe one is the union of what they read: prune when EVERY
-// containing root declines the path, keep it as soon as one wants it.
-//
-// This replaced an ordered chain of per-client branches in which the first
-// matching root answered for all of them, so overlap resolved by declaration
-// order rather than by what tokscale reads. A bounded root pruned an
-// equally-rooted recursive source out of existence, two bounded roots resolved
-// by whichever branch was written first, and the exporter needed its own checks
-// hoisted above the chain to survive a broader root declared over it.
-const KEEP_EVERYTHING = () => false;
-const EMPTY_SET = new Set();
-
-// A custom root is whatever directory the user picked, and in practice that can
-// be a whole projects folder (#857: ~1.1M files, mostly dependency and VCS
-// trees). No agent writes a transcript into these, but every one of their
-// directories costs a watch descriptor, and every file a stat once polling
-// takes over. Tokscale still walks them, so a full scan misses nothing; only
-// the live trigger is pruned. Built-in recursive roots keep their contract
-// untouched, since their shape is the client's own.
-const CUSTOM_ROOT_PRUNED_DIRS = new Set([
-  '.git', '.hg', '.svn', 'node_modules', '.venv', 'venv', '__pycache__', '.tox'
-]);
-const pruneDependencyTrees = (parts) => parts.some((part) => CUSTOM_ROOT_PRUNED_DIRS.has(part));
-
-function ignoreDesktopTranscriptPath(parts, resolved) {
-  const marker = parts.indexOf('.claude');
-  const discovery = marker < 0 ? parts : parts.slice(0, marker);
-  if (pruneDependencyTrees(discovery)) return true;
-  if (marker >= 0 && parts.length > marker + 1
-    && !['projects', 'transcripts'].includes(parts[marker + 1])) return true;
-
-  const root = parts.reduce((parent) => path.dirname(parent), resolved);
-  let current = root;
-  for (let index = 0; index < parts.length; index += 1) {
-    current = path.join(current, parts[index]);
-    let stat;
-    try { stat = fs.lstatSync(current); } catch (_) {
-      // A removed directory or transcript must still invalidate the scan.
-      // Missing entries cannot cause chokidar to descend into a new tree.
-      return marker < 0 || parts.length <= marker + 2 ? false : !resolved.endsWith('.jsonl');
-    }
-    const laneRoot = marker >= 0 && index === marker + 1;
-    const transcriptFile = marker >= 0 && index === parts.length - 1 && index > marker + 1;
-    if (stat.isSymbolicLink()) {
-      // WalkDir does not follow discovery/.claude or interior directory links.
-      // Its explicitly discovered scan root and individual file links do work.
-      if (!laneRoot && !transcriptFile) return true;
-      try { stat = fs.statSync(current); } catch (error) {
-        // A previously admitted link can outlive its target. Keep its removal
-        // signal; a missing target cannot cause traversal outside the source.
-        const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
-        return !missing || (!laneRoot && !resolved.endsWith('.jsonl'));
-      }
-      if (laneRoot ? !stat.isDirectory() : !stat.isFile()) return true;
-    }
-    if (index < parts.length - 1 || !transcriptFile) {
-      if (!stat.isDirectory()) return true;
-    } else if (!stat.isDirectory() && (!stat.isFile() || !resolved.endsWith('.jsonl'))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Tokscale opens one exact database directly under this root instead of walking
-// it. Keep the direct children it names — including the WAL/SHM sidecars, which
-// are the live-write signal even though tokscale never parses them as databases
-// — so a database created later is still discovered, and never recurse into the
-// runtime files beside it.
-function directChildOnly(isSource) {
-  return (parts) => parts.length > 1 || !isSource(parts[0]);
-}
-
-// Every source root of every tracked client, paired with its policy. Bounded
-// roots are counted so a client set with nothing to prune can skip the matcher
-// entirely rather than hand chokidar a predicate that always answers false.
-function watchPolicyEntries(clientsCsv, options = {}) {
-  const candidates = clientWatchCandidates(clientsCsv, options);
-  const customScanPaths = normalizeCustomScanPaths(options.customScanPaths, {
-    platform: options.platform || process.platform
-  });
-  // canonicalWatchPath must be applied here too: chokidar reports events under
-  // whatever root it was handed, so a matcher built on the uncanonicalised path
-  // would stop matching on Windows and silently un-prune the Hermes runtime
-  // (issue #38) while the watch itself still worked.
-  const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
-  const entries = [];
-  const claimed = new Map();
-  let boundedCount = 0;
-  const customRoots = new Map(Object.entries(customScanPaths).map(([client, dirs]) => [
-    client,
-    new Set(dirs.map(canonicalRoot))
-  ]));
-  // Same-root duplicates within one client (Kiro's cased globalStorage spellings,
-  // Zed's per-platform roots) collapse here. Duplicates ACROSS clients must not:
-  // two policies on one directory is precisely the overlap the union resolves,
-  // which is why `claimed` is keyed per client — an identical path under two
-  // clients would otherwise let the bounded one swallow the recursive one, the
-  // very failure this table replaced.
-  const bound = (client, dirs, policy) => {
-    if (!claimed.has(client)) claimed.set(client, new Set());
-    const seen = claimed.get(client);
-    // Built-in policies describe each client's default directory shape. A
-    // custom root follows Tokscale's recursive extra-root contract instead,
-    // even when it belongs to a client whose default root is tightly pruned.
-    const boundedDirs = dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
-    for (const dir of boundedDirs) seen.add(dir);
-    for (const root of new Set(boundedDirs.map(canonicalRoot))) {
-      entries.push({ root, prefix: root + path.sep, policy });
-      boundedCount += 1;
-    }
-  };
-  const withBasename = (client, basename) =>
-    (candidates[client] || []).filter((dir) => path.basename(dir) === basename);
-
-  if (candidates.senpi) {
-    const sources = options.senpiSources || senpiWatchSources(options);
-    const targets = sources.targets.map(target => ({ ...target, path: canonicalRoot(target.path) }));
-    bound('senpi', candidates.senpi, (_parts, file) => !targets.some(target =>
-      file === target.path || target.path.startsWith(file + path.sep)
-      || (target.recursive && file.startsWith(target.path + path.sep))
-      || (target.projectChildren && file.startsWith(target.path + path.sep)
-        && (() => {
-          const parts = path.relative(target.path, file).split(path.sep);
-          return parts.length === 1 || (parts[1] === 'senpi-task'
-            && (parts.length === 2 || parts[2] === 'children'));
-        })())));
-  }
-
-  // Hermes: SQLite totals and per-call logs provide usage and date evidence. Each explicit
-  // watch root — the home AND every profile dir under it — is kept by the
-  // matcher itself, so a profile's own database still reports.
-  bound('hermes', candidates.hermes || [], (parts) => {
-    if (HERMES_DB_FILES.has(parts[parts.length - 1])) return false;
-    // Cross-day allocation reads direct logs/agent.log* siblings of state.db.
-    // Keep rotation/create/remove events, but never recurse into runtime logs.
-    return !(parts[0] === 'logs' && (parts.length === 1
-      || (parts.length === 2 && parts[1].startsWith('agent.log'))));
-  });
-
-  // Desktop contains VM/runtime files beside its retained `.claude` trees.
-  // Keep dynamic discovery ancestors, pruning dependency/VCS trees. Link
-  // handling differs between discovery, scan roots and individual JSONL files.
-  // IndexedDB roots and external blob trees are separate.
-  const desktopRoots = clientSourceRoots(clientsCsv, options).claude || [];
-  bound('claude', desktopRoots.filter(({ id, dir }) => id === 'claude-desktop-transcripts' && dirExists(dir)).map(({ dir }) => dir),
-    ignoreDesktopTranscriptPath);
-
-  bound('openclaw', candidates.openclaw || [], (parts) => {
-    // The first level is the dynamic agent id. Keep it so newly created agents
-    // can expose one of the bounded source lanes below.
-    if (parts.length === 1) return false;
-    if (OPENCLAW_TRANSCRIPT_DIRS.has(parts[1])) return false;
-    if (parts[1] !== 'agent') return true;
-
-    // Keep the parent so a fresh SQLite store, codex-home or cli-auth home can
-    // appear after startup, then limit its contents to those sources.
-    if (parts.length === 2) return false;
-    if (parts.length === 3) {
-      return parts[2] !== 'codex-home'
-        && parts[2] !== 'cli-auth'
-        && !OPENCLAW_AGENT_DB_WATCH_PATTERN.test(parts[2]);
-    }
-    if (parts[2] === 'codex-home') return !OPENCLAW_CODEX_HOME_DIRS.has(parts[3]);
-    if (parts[2] !== 'cli-auth') return true;
-    // Only `cli-auth/codex/<profile>` is a Codex home; `cli-auth/<other>` is an
-    // authentication profile Tokscale never reads. The profile level is kept so
-    // a login added after startup still reports, and `history.jsonl` beside its
-    // session dirs is pruned the same way it is under codex-home.
-    if (parts[3] !== 'codex') return true;
-    if (parts.length <= 5) return false;
-    return !OPENCLAW_CODEX_HOME_DIRS.has(parts[5]);
-  });
-
-  bound('copilot', withBasename('copilot', '.copilot'), (parts) => {
-    if (parts[0] === 'otel') return false;
-    if (parts[0] === 'session-state') {
-      // Native CLI sessions can appear after the watcher starts. Keep their
-      // discovery directories and direct legacy JSONL files, but prune each
-      // session's plans, checkpoints and other non-usage content.
-      return parts.length > 2 && !(parts.length === 3 && parts[2] === 'events.jsonl');
-    }
-    if (parts.length === 1) return !COPILOT_DB_WATCH_PATTERN.test(parts[0]);
-    return true;
-  });
-  bound('copilot', withBasename('copilot', 'workspaceStorage'), (parts) => {
-    if (parts.length === 1) return false; // workspace hash dir
-    if (parts[1] === 'chatSessions') return false;
-    if (parts.length === 2 && parts[1] === 'workspace.json') return false;
-    return true;
-  });
-  bound('copilot', withBasename('copilot', 'emptyWindowChatSessions'),
-    (parts) => parts.length !== 1 || !parts[0].endsWith('.jsonl'));
-  // Tokscale ingests exactly the file COPILOT_OTEL_FILE_EXPORTER_PATH names
-  // (`path.is_file()`, no glob), but that file need not exist yet, so its parent
-  // is what gets watched. The parent is an arbitrary user-chosen directory and
-  // can be $HOME — everything in it except that one file is pruned, and
-  // watchAttributionRootsForClients keeps it from becoming a copilot prefix.
-  const exporter = copilotExporterWatch(os.homedir());
-  if (exporter) bound('copilot', [exporter.dir], (_parts, resolved) => resolved !== exporter.canonicalFile);
-
-  const cursorEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('cursor');
-  // Cursor owns this source; Tokscale only reads its credentials/titles and
-  // writes a separate usage cache. Never descend into extension storage, and
-  // never watch the wal-index our own read-only SQLite queries can recreate.
-  bound('cursor', cursorEnabled ? options.cursorDesktopRoots || cursorDesktopWatchRoots(options) : [],
-    directChildOnly(isCursorDesktopStateWrite));
-
-  const antigravityEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('antigravity');
-  bound('antigravity', antigravityEnabled ? antigravityDataRoots(options.homeDir || os.homedir()) : [], (parts) => {
-    if (parts.length === 1) {
-      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]) && !ANTIGRAVITY_SOURCE_FILES.has(parts[0]);
-    }
-    const firstChild = parts[0];
-    if (!ANTIGRAVITY_SOURCE_DIRS.has(firstChild)) return true;
-    // brain/<session> is kept (a new session shows up there); brain/<session>/**
-    // is not — see ANTIGRAVITY_SHALLOW_SOURCE_DIRS.
-    if (ANTIGRAVITY_SHALLOW_SOURCE_DIRS.has(firstChild)) return parts.length > 2;
-    return false;
-  });
-  if (antigravityEnabled) {
-    for (const { file, dir } of antigravitySummaryWatchSources(options)) {
-      const name = path.basename(file);
-      bound('antigravity', [dir], directChildOnly((child) => child === name || child === `${name}-wal`));
-    }
-  }
-
-  const reasonixEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('reasonix');
-  bound(
-    'reasonix',
-    reasonixEnabled ? reasonixNativeSessionWatchRoots().filter(dirExists) : [],
-    (_parts, resolved) => {
-      if (isReasonixNativeSessionSidecar(resolved)) return false;
-      try {
-        if (fs.statSync(resolved).isDirectory()) return false;
-      } catch (_) {
-        // A removed sidecar is still delivered by chokidar; other removed
-        // files do not need to invalidate the native-session cache.
-      }
-      return true;
-    }
-  );
-
-  // Prime's sessionDir may be cwd or the whole home. Its normal root sessions
-  // are direct JSONL files; RLM transcripts are artifacts/<parent>/sub-*/*.jsonl.
-  // Bound live traversal to that layout, while full Tokscale scans remain
-  // recursive. Explicit extra scan roots keep the custom-root policy below.
-  if (candidates['prime-agent']) {
-    const roots = clientSourceRoots('prime-agent', options)['prime-agent'];
-    const isTranscript = (name) => name.endsWith('.jsonl') && name !== 'rlm-subagents.jsonl';
-    bound('prime-agent', roots.filter(({ id }) => id === 'prime-agent-sessions').map(({ dir }) => dir),
-      directChildOnly(isTranscript));
-    bound('prime-agent', roots.filter(({ id }) => id === 'prime-agent-artifacts').map(({ dir }) => dir), (parts, resolved) => {
-      if (pruneDependencyTrees(parts)) return true;
-      if (parts.length === 1) {
-        try { return !fs.statSync(resolved).isDirectory(); } catch (_) {
-          // Removed parents can contain transcripts; keep their removal signal.
-          return false;
-        }
-      }
-      if (!parts[1].startsWith('sub-')) return true;
-      if (parts.length === 2) return false;
-      return parts.length !== 3 || !isTranscript(parts[2]);
-    });
-  }
-
-  // Command Code recursively stores session transcripts below projects/, but
-  // checkpoint streams use the same JSONL suffix and are explicitly skipped by
-  // Tokscale. Keep directories for traversal and ordinary JSONL files (including
-  // removed paths), while pruning checkpoints and unrelated project metadata.
-  bound('commandcode', candidates.commandcode || [], (_parts, resolved) => {
-    const name = path.basename(resolved);
-    if (name.endsWith('.jsonl') && !name.endsWith('.checkpoints.jsonl')) return false;
-    try {
-      if (fs.statSync(resolved).isDirectory()) return false;
-    } catch (_) {
-      // Removed transcript paths are handled by the suffix check above.
-    }
-    return true;
-  });
-
-  bound('opencode', candidates.opencode || [], (parts) => {
-    if (parts.length === 1) {
-      // Keep the root's readdir visible for newly created channel DBs, but
-      // do not descend into unrelated app files or directories.
-      return parts[0] !== 'storage' && !OPENCODE_DB_WATCH_PATTERN.test(parts[0]);
-    }
-    if (parts[0] !== 'storage') return true;
-    if (parts.length === 2) return parts[1] !== 'message';
-    if (parts[1] !== 'message') return true;
-    // Tokscale's legacy OpenCode source is storage/message/*/*.json. Keep
-    // the message root, one session directory, and its direct JSON files;
-    // prune deeper runtime trees before chokidar allocates more watches.
-    if (parts.length === 3) return false;
-    if (parts.length === 4) return !parts[3].endsWith('.json');
-    return true;
-  });
-
-  // Tokscale reads only direct children of each MiMo root, so log/* and every
-  // other recursive subtree is pruned before chokidar descends into it.
-  bound('mimo', candidates.mimo || [], directChildOnly((name) => MIMO_DB_WATCH_PATTERN.test(name)));
-  bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
-  bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
-  bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
-  bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
-  bound('devin', withBasename('devin', 'cli'), directChildOnly((name) => DEVIN_CLI_DB_WATCH_PATTERN.test(name)));
-  // The dual-source Grok scanner derives exactly logs/unified.jsonl from each
-  // Grok home.
-  bound('grok', withBasename('grok', 'logs'), directChildOnly((name) => name === GROK_UNIFIED_LOG_FILE));
-  // ZCode v2 is a direct SQLite path, not a recursive project source.
-  bound('zcode', withBasename('zcode', 'db'), directChildOnly((name) => ZCODE_DB_WATCH_PATTERN.test(name)));
-  bound('kiro', withBasename('kiro', 'kiro-cli'), directChildOnly((name) => KIRO_DB_WATCH_PATTERN.test(name)));
-  bound('zed', withBasename('zed', 'threads'), directChildOnly((name) => ZED_DB_WATCH_PATTERN.test(name)));
-  bound('codebuddy', withBasename('codebuddy', 'Logs'), (parts) => !CODEBUDDY_EXTENSION_SOURCE_DIRS.has(parts[0]));
-
-  // Everything left is a recursive transcript tree: tokscale walks it, so every
-  // path inside it is a potential source. Copilot's built-in roots are bounded
-  // above, but its custom roots still follow Tokscale's recursive extra-root
-  // contract. The self-synced cache roots are never handed to chokidar in the
-  // first place. The parse-local Antigravity CLI dir is added back explicitly —
-  // it shares the umbrella client id but is written by `agy`, not by our sync.
-  // Candidates are bare paths, so a client that names its own built-in root as
-  // a custom path too would read as custom twice over. Whether a root is
-  // built-in comes from the source list instead, which still says so.
-  const builtInBySource = new Map(Object.entries(clientSourceRoots(clientsCsv, options)).map(([client, roots]) => [
-    client,
-    new Set(roots.filter((root) => !root.custom).map((root) => canonicalRoot(root.dir)))
-  ]));
-  const isCustomOnly = (client, root) => Boolean(customRoots.get(client)?.has(root))
-    && !builtInBySource.get(client)?.has(root);
-  const recursive = [
-    ...Object.entries(candidates)
-      .flatMap(([client, dirs]) => dirs
-        .filter((dir) => (
-          (client !== 'copilot' || customRoots.get(client)?.has(canonicalRoot(dir)))
-          && (!SELF_SYNCED_CLIENTS.has(client) || customScanPaths[client]?.includes(dir))
-          && !(claimed.get(client) || EMPTY_SET).has(dir)
-        ))
-        .map((dir) => ({ root: canonicalRoot(dir), custom: isCustomOnly(client, canonicalRoot(dir)) }))),
-    ...(antigravityEnabled && dirExists(antigravityCliDataDir(options))
-      ? [{ root: canonicalRoot(antigravityCliDataDir(options)), custom: false }]
-      : [])
-  ];
-  // A directory that is a built-in root for any client keeps everything, even
-  // where it is also named as a custom root, by that client or another: the
-  // built-in contract is the one that must hold.
-  const builtInRoots = new Set(recursive.filter((entry) => !entry.custom).map((entry) => entry.root));
-  for (const root of builtInRoots) {
-    entries.push({ root, prefix: root + path.sep, policy: KEEP_EVERYTHING });
-  }
-  for (const root of new Set(recursive.filter((entry) => entry.custom).map((entry) => entry.root))) {
-    if (builtInRoots.has(root)) continue;
-    entries.push({ root, prefix: root + path.sep, policy: pruneDependencyTrees });
-    boundedCount += 1;
-  }
-  return { entries, boundedCount };
-}
-
-function watchIgnoreMatcher(clientsCsv, options = {}) {
-  const { entries, boundedCount } = watchPolicyEntries(clientsCsv, options);
-  if (boundedCount === 0) return undefined;
-  return (target) => {
-    const resolved = path.resolve(target);
-    let contained = false;
-    for (const { root, prefix, policy } of entries) {
-      // A watch root is a source in its own right — a Hermes profile dir inside
-      // the Hermes home, the parent of a database created later — so it survives
-      // whatever the roots around it would say about a path at that depth.
-      if (resolved === root) return false;
-      if (!resolved.startsWith(prefix)) continue;
-      contained = true;
-      if (!policy(path.relative(root, resolved).split(path.sep), resolved)) return false;
-    }
-    return contained; // a path under no source root at all is never ignored
-  };
 }
 
 // Whether each tracked client has at least one data directory on disk. Takes
@@ -2277,10 +2229,13 @@ function deriveClientHealth(clientsCsv, allTimePeriod, options = {}) {
     const activityDay = activityDays[client];
     if (activityDay) entry.data.lastActivityDay = activityDay;
     const overall = deriveClientOverall(entry);
+    // Tools displays this check separately from the official path count, even
+    // on a healthy device that would otherwise omit the breakdown.
+    if ((overall !== 'healthy' && detected.length < checks.length)
+        || checks.some(check => check.id === ANTIGRAVITY_ACP_SOURCE_ID)) {
+      entry.source.checks = checks.map(({ id, exists }) => ({ id, exists }));
+    }
     if (overall !== 'healthy') {
-      if (checks.length > 0 && detected.length < checks.length) {
-        entry.source.checks = checks.map(({ id, exists }) => ({ id, exists }));
-      }
       const codes = [];
       // Only "nothing at all" is a fault. A client's roots are alternatives, not
       // dependencies — Antigravity's IDE cache, native sources and CLI data are
@@ -2386,39 +2341,31 @@ function pricingFingerprint(options = {}) {
   return hash.digest('hex');
 }
 
-function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, qoderCnDbPath = '', qoderCnProjectsDir = '', customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, catpawRevision = catpawSourcesFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
-  // Deterministic string that captures the config inputs anchor correctness
-  // depends on. When this changes, the persisted anchor is invalidated.
-  const qoderCn = String(qoderCnDbPath || '').trim();
-  const qoderCnPart = qoderCn ? `|qodercn:${path.resolve(qoderCn)}` : '';
-  const qoderCnProjects = String(qoderCnProjectsDir || '').trim();
-  const qoderCnProjectsPart = qoderCnProjects ? `|qodercnProjects:${path.resolve(qoderCnProjects)}` : '';
+function antigravityAcpScanPaths(normalizedClients, options) {
+  return normalizedClients.split(',').includes('antigravity')
+    ? discoverAntigravityAcpPaths({ ...options, env: options.env || options.sessionMetadataDeps?.env })
+    : [];
+}
+
+function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
+  const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
+  return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
+}
+
+function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
+  // Source changes invalidate the persisted anchor before any Today delta.
+  const qoderCnProjectsPart = normalizeClientsCsv(clientsCsv).split(',').includes('qodercn')
+    ? `|qodercnProjects:${clientSourceRoots('qodercn', sourceOptions).qodercn[0].dir}` : '';
   // Custom scan paths change which files Tokscale reads, so an anchor captured
   // before a path was added or removed must not be reused. Empty when none are
   // configured, keeping the fingerprint (and existing anchors) stable for the
   // common case.
+  const qoderPart = normalizeClientsCsv(clientsCsv).split(',').includes('qoder')
+    ? `|qoder:${clientSourceRoots('qoder', sourceOptions).qoder[0].dir}` : '';
   const scanKey = customScanPathsFingerprint(customScanPaths);
   const scanPart = scanKey ? `|scan:${scanKey}` : '';
-  const catpawPart = catpawRevision ? `|catpaw:${catpawRevision}` : '';
-  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnPart}${qoderCnProjectsPart}${scanPart}${catpawPart}|pricing:${pricingRevision}`;
-}
-
-function qoderCnSourcesForClients(clientsCsv, options = {}) {
-  if (!normalizeClientsCsv(clientsCsv).split(',').includes('qodercn')) return { dbPath: '', projectsDir: '' };
-  const paths = qoderCnDataPaths({
-    homeDir: options.homeDir,
-    platform: options.platform || process.platform,
-    env: options.env || process.env
-  });
-  return { dbPath: paths.dbPaths[0] || '', projectsDir: paths.projectsDir || '' };
-}
-
-function qoderCnDbPathForClients(clientsCsv, options = {}) {
-  return qoderCnSourcesForClients(clientsCsv, options).dbPath;
-}
-
-function qoderCnProjectsDirForClients(clientsCsv, options = {}) {
-  return qoderCnSourcesForClients(clientsCsv, options).projectsDir;
+  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
 }
 
 // The one place that decides whether a persisted anchor may be reused, shared by
@@ -2430,9 +2377,23 @@ function qoderCnProjectsDirForClients(clientsCsv, options = {}) {
 // the moment it was written, or null when that moment cannot be trusted: the
 // collector still reuses the periods then and simply forces a full scan, while
 // a seed has nothing to stand on and declines.
+//
+// `allowEarlierDay` is for the seed alone. The collector derives month/allTime
+// by adding a fresh Today to the anchor's, which is only exact on the anchor's
+// own day. A seed is only shown until the first scan of this run replaces it,
+// so yesterday's snapshot still serves it; its periodWindows then let
+// aggregation drop the windows that have since ended.
+//
+// `allowRepricing` is the seed's too. The pricing revision covers the price
+// catalogs and the tokscale binary, which an app update always replaces, so
+// for the collector it rightly forces a rescan. The seed only needs the same
+// clients, sources and windows: the tokens it shows are last-known values, and
+// so are costs at the previous prices, until the first scan reprices them.
 function collectorAnchorTrust(saved, options = {}) {
-  const { clients = '', allTimeSince = '', projectsEnabled = true, qoderCnDbPath = '', qoderCnProjectsDir = '', customScanPaths = null, now = new Date() } = options;
-  if (!saved || saved.dateKey !== localTodayKey(now)) return null;
+  const { clients = '', allTimeSince = '', projectsEnabled = true, customScanPaths = null, now = new Date() } = options;
+  if (!saved || typeof saved.dateKey !== 'string') return null;
+  const todayKey = localTodayKey(now);
+  if (saved.dateKey !== todayKey && !(options.allowEarlierDay === true && saved.dateKey < todayKey)) return null;
   if (saved.calendarKey !== collectionCalendarKey(now)) return null;
   if (!saved.today || !saved.month || !saved.allTime) return null;
   // A flat provenance ledger cannot prove each period's project source.
@@ -2440,8 +2401,14 @@ function collectorAnchorTrust(saved, options = {}) {
   // Old Cursor anchors preserve `default` in their broad-period model maps;
   // applying a new `cursor-auto` Today delta to them would split one mode.
   if (normalizeClientsCsv(clients).split(',').includes('cursor') && saved.cursorAutoModelVersion !== 1) return null;
-  const pricingRevision = options.pricingRevision ?? pricingFingerprint(options);
-  if (saved.configFingerprint !== configFingerprint(clients, allTimeSince, projectsEnabled, qoderCnDbPath, qoderCnProjectsDir, customScanPaths, pricingRevision, options)) return null;
+  const fingerprintAt = (revision) => configFingerprint(clients, allTimeSince, projectsEnabled, customScanPaths, revision, options);
+  if (saved.configFingerprint !== fingerprintAt(options.pricingRevision ?? pricingFingerprint(options))) {
+    if (options.allowRepricing !== true) return null;
+    // configFingerprint ends with the pricing revision, so everything else
+    // matches exactly when the anchor's own revision reproduces it.
+    const anchorPricing = /\|pricing:([0-9a-f]+)$/.exec(String(saved.configFingerprint || ''))?.[1];
+    if (!anchorPricing || saved.configFingerprint !== fingerprintAt(anchorPricing)) return null;
+  }
   const parsed = Date.parse(saved.fullScanAt || '');
   const capturedAtMs = Number.isFinite(parsed) && parsed <= now.getTime() ? parsed : null;
   return { capturedAtMs };
@@ -2451,7 +2418,7 @@ function collectorAnchorTrust(saved, options = {}) {
 // valid, so a long-running session periodically rescans month/allTime
 // and picks up any changes that the delta-derivation might miss.
 const FULL_SCAN_INTERVAL_MS = 60 * 60 * 1000;
-const SESSION_IDENTITY_VERSION = 2;
+const SESSION_IDENTITY_VERSION = 3;
 
 // Ceiling on how long an unbroken run of watch events may keep deferring the
 // tick. Every event clears the pending debounce timer and re-arms a fresh one,
@@ -2462,218 +2429,6 @@ const SESSION_IDENTITY_VERSION = 2;
 // the promised 3-5s refresh, so the ceiling only ever fires where the promise
 // was already broken.
 const WATCH_MAX_WAIT_MS = 5000;
-
-// Escape hatch for filesystems that never deliver native events — network
-// mounts, some FUSE drivers, container bind mounts. chokidar has its own
-// CHOKIDAR_USEPOLLING override, but that is chokidar's surface, not ours: it
-// is undocumented for our users and can change with a dependency bump, so
-// support asks would have no stable answer. Resolved here rather than in each
-// entry point so the widget and the headless agent cannot drift apart.
-// Tri-state on purpose: unset must fall through to the caller's value, which
-// is why parseBoolean's fallback semantics don't fit. The default is native on
-// every platform — chokidar 4 has no per-platform backend left to differ on,
-// and the failure cases it cannot cover are handled by the watch-descriptor
-// fallback below rather than by pre-emptively polling everywhere.
-//
-// Returns undefined when unset, which is what keeps that tri-state readable to
-// callers that need to tell "no opinion" from an explicit "never poll".
-function watchPollingEnvOverride(env = process.env) {
-  const raw = String(env.TOKEN_MONITOR_WATCH_POLLING ?? '').trim().toLowerCase();
-  if (!raw) return undefined;
-  return !['0', 'false', 'no', 'off'].includes(raw);
-}
-
-// Whether the environment rules polling out, resolved in the same order as
-// resolveWatchUsePolling so the two can never disagree about who decides.
-function watchPollingForbidden(env = process.env) {
-  const chokidarOverride = chokidarPollingEnv(env);
-  if (chokidarOverride !== undefined) return chokidarOverride === false;
-  return watchPollingEnvOverride(env) === false;
-}
-
-function resolveWatchUsePolling(preferred, env = process.env) {
-  // chokidar's own variable overrides whatever we pass it, so it has to win
-  // here too or diagnostics would report native events while chokidar polls.
-  const chokidarOverride = chokidarPollingEnv(env);
-  if (chokidarOverride !== undefined) return chokidarOverride;
-  const override = watchPollingEnvOverride(env);
-  if (override !== undefined) return override;
-  if (typeof preferred === 'boolean') return preferred;
-  return false;
-}
-
-// Kernel watch descriptors are a per-user budget shared with every other
-// watcher on the machine (inotify on Linux, file descriptors on macOS/BSD), and
-// editors are the usual heavy consumer — a busy Linux desktop can hand us
-// ENOSPC on startup through no fault of ours. chokidar reports that
-// asynchronously on the watcher, so without this the watch would just stop
-// delivering events and live mode would silently decay to hourly
-// reconciliation. Polling needs no descriptors at all, which makes it the
-// correct degraded mode rather than merely a slower one. An explicit
-// TOKEN_MONITOR_WATCH_POLLING=0 opts out: with native events now the default
-// everywhere, suppressing this fallback is the only thing that direction of the
-// override still does.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE']);
-
-// Polling needs no descriptors, but it holds a stat watcher per path and stats
-// every one of them each interval, so its cost grows with the tree rather than
-// with activity. Over a tree large enough to have exhausted the descriptors in
-// the first place, that took the app down (#857: the main process grew by
-// ~1.7 GB/min polling ~1.1M paths). Past this many entries the watcher is
-// dropped instead and the interval loop collects on its own. A heavy user's
-// default roots measured about 5.6k entries, so the limit leaves real headroom.
-const WATCH_POLLING_ENTRY_LIMIT = 20000;
-
-// Counts what chokidar would watch — the same roots through the same ignore
-// matcher — and stops as soon as the count passes `limit`, so a million-entry
-// tree costs no more than a small one. opendir rather than readdir, because a
-// single flat directory can itself hold the whole tree.
-// Overlapping roots walk each lexical directory once, just as chokidar does.
-//
-// Symlinked directories are followed, as chokidar follows them by default, and
-// every link is walked on its own: chokidar dedupes by the link's own path, not
-// its target, so two links into one tree are two trees to poll. Nothing here
-// dedupes cycles either. A link back into its own ancestry stops resolving at
-// the kernel's symlink limit (ELOOP), which is where chokidar stops too, and
-// failing that the counter itself ends the walk — refusing to poll, which is
-// the safe answer for a tree chokidar could not finish either.
-function watchEntriesExceed(dirs, ignored, limit) {
-  let count = 0;
-  const pending = dirs.map((dir) => path.resolve(dir));
-  const visited = new Set();
-  while (pending.length > 0) {
-    const dir = pending.pop();
-    if (visited.has(dir)) continue;
-    visited.add(dir);
-    let handle;
-    try { handle = fs.opendirSync(dir); } catch (_) { continue; }
-    try {
-      let entry;
-      while ((entry = handle.readSync()) !== null) {
-        const entryPath = path.join(dir, entry.name);
-        if (ignored?.(entryPath)) continue;
-        count += 1;
-        if (count > limit) return true;
-        if (entry.isDirectory()) {
-          pending.push(entryPath);
-        } else if (entry.isSymbolicLink()) {
-          try {
-            if (fs.statSync(entryPath).isDirectory()) pending.push(entryPath);
-          } catch (_) {
-            // A dangling or looping link is one entry and nothing below it.
-          }
-        }
-      }
-    } catch (_) {
-      // A directory removed or made unreadable mid-walk is simply not counted.
-    } finally {
-      handle.closeSync();
-    }
-  }
-  return false;
-}
-
-// chokidar reads CHOKIDAR_USEPOLLING after the options it is handed and lets it
-// win, so the polling mode it actually runs can differ from the one we asked
-// for. Parsed exactly as chokidar 4 parses it; undefined when unset.
-function chokidarPollingEnv(env = process.env) {
-  const raw = env.CHOKIDAR_USEPOLLING;
-  if (raw === undefined) return undefined;
-  const lower = String(raw).toLowerCase();
-  if (lower === 'false' || lower === '0') return false;
-  if (lower === 'true' || lower === '1') return true;
-  return Boolean(lower);
-}
-
-// Reported in place of a watcher when polling would cover more than the limit,
-// or when the owner required polling and the environment forbids it. The
-// collector answers either by dropping to interval collection.
-const WATCH_POLLING_LIMIT_CODE = 'watch-polling-limit';
-const WATCH_POLLING_UNAVAILABLE_CODE = 'watch-polling-unavailable';
-const WATCH_REFUSAL_CODES = new Set([WATCH_POLLING_LIMIT_CODE, WATCH_POLLING_UNAVAILABLE_CODE]);
-
-// The one place a chokidar instance is created, in the watch process and in the
-// in-process fallback alike. The bound lives here rather than in the collector
-// because the host can switch to polling on its own (a watch process that never
-// confirmed its exit), and a check the host can route around bounds nothing.
-function openWatch(chokidar, config = {}) {
-  const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
-    customScanPaths: config.customScanPaths,
-    cursorDesktopRoots: config.cursorDesktopRoots,
-    homeDir: config.homeDir,
-    env: config.env,
-    senpiSources: config.senpiSources
-  }), config.usageDirs || config.dirs || [], config.activitySources || []);
-  const limit = Number.isInteger(config.pollingEntryLimit) && config.pollingEntryLimit >= 0
-    ? config.pollingEntryLimit
-    : WATCH_POLLING_ENTRY_LIMIT;
-  // Bounded on the mode that will really run, through the same resolver every
-  // other watch decision uses: CHOKIDAR_USEPOLLING, then our own override, then
-  // what was asked for.
-  const usePolling = resolveWatchUsePolling(config.usePolling === true);
-  // `requirePolling` is not a preference: the host sets it when native
-  // descriptors from a previous watcher may still be held, so falling through
-  // to native here would put two sets in flight. Not watching is the safe answer.
-  if (config.requirePolling === true && !usePolling) {
-    const error = new Error('polling required but forbidden by the environment');
-    error.code = WATCH_POLLING_UNAVAILABLE_CODE;
-    throw error;
-  }
-  if (usePolling && watchEntriesExceed(config.dirs || [], ignored, limit)) {
-    const error = new Error(`over ${limit} paths to poll`);
-    error.code = WATCH_POLLING_LIMIT_CODE;
-    throw error;
-  }
-  return chokidar.watch(config.dirs, watcherOptions(usePolling, ignored));
-}
-
-function watcherOptions(usePolling, ignored) {
-  return {
-    ignoreInitial: true,
-    persistent: true,
-    ...(usePolling
-      ? { usePolling: true, interval: 2000, binaryInterval: 5000 }
-      : { usePolling: false }),
-    ...(ignored ? { ignored } : {}),
-    awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 }
-  };
-}
-
-// Clients whose SQLite wal-index sidecar our own read-only scan recreates.
-//
-// Opening a WAL database read-only still maps the shared-memory index, and
-// SQLite rewrites <db>-shm when it does. That write is indistinguishable from a
-// real data change to a filesystem watcher, so watching the sidecar re-triggers
-// the scan that caused it: watch event -> targeted scan -> shm write -> watch
-// event, forever. Measured on darwin for zcode: 0 shm changes while idle over
-// 40s, then 20 of 20 consecutive tokscale zcode --today scans rewrote
-// db.sqlite-shm. The same shape was already fixed for Qoder CN (#301), where it
-// was 142 events/5min with the client stopped. Antigravity keeps one database
-// per conversation, so each scan rewrites every one of their sidecars: with the
-// app closed, 0 changes over 15s idle, then 37 of 37 conversations' .db-shm on
-// each of 5 consecutive scans. A widget that uploads every tick then republished
-// its unchanged record to the Hub about every 2 s.
-//
-// Only the sidecar is dropped. The real data signal lives in the database and
-// its -wal, so a genuine change still produces an event; a client whose scan was
-// measured NOT to rewrite its sidecar (mimo) is deliberately absent here, and
-// adding a client to this list asserts a measurement rather than a hunch.
-// Cherry Studio, CatPaw and Goose also rewrite their wal-index on repeated read-only WAL scans.
-// Cursor's read-only desktop credential/title queries change state.vscdb-shm too.
-const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze(['antigravity', 'catpaw', 'cherrystudio', 'cursor', 'goose', 'qodercn', 'zcode']);
-
-function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}) {
-  // Match SQLite's wal-index suffix, not one client's database basename: ZCode's
-  // file is db.sqlite-shm, whose name does not contain '.db-'. The suffix is
-  // required to be one of the SQLite extensions this collector's clients use, so
-  // the match cannot widen into an unrelated '-shm' sidecar, and it never matches
-  // the -wal or the database itself.
-  const name = path.basename(String(filePath || ''));
-  if (!/^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-shm$/.test(name)) return false;
-  const resolved = path.resolve(filePath);
-  return SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
-    .some((root) => resolved.startsWith(path.resolve(root) + path.sep)));
-}
 
 function startCollector(options) {
   const {
@@ -2703,17 +2458,24 @@ function startCollector(options) {
   const runtimeAbortController = new AbortController();
   const runtimeSignal = runtimeAbortController.signal;
   let startBarrier = options.startBarrier ? Promise.resolve(options.startBarrier) : null;
+  let ampImport = null;
+  let initialAmpSync = null;
+  let ampCacheRevision = 0;
+  let publishedAmpCacheRevision = 0;
+  let cursorRestartRead = null;
   const trackedClients = new Set(normalizeClientsCsv(clients).split(',').filter(Boolean));
-  const reasonixNativeSessionsEnabled = options.reasonixNativeSessionsEnabled === true;
-  const reasonixNativeSessionCache = reasonixNativeSessionsEnabled && trackedClients.has('reasonix')
-    ? options.reasonixNativeSessionCache || createReasonixNativeSessionCache({
-      env: options.env || process.env,
-      homeDir: options.homeDir || os.homedir(),
-      platform: options.platform || process.platform,
-      cwdDir: options.cwdDir || process.cwd(),
-      projectIdentity
-    })
-    : null;
+  const ampCacheDir = trackedClients.has('amp')
+    ? path.join(tokscaleConfigDir(), 'amp-cache', 'threads') : null;
+  let publishedAmpCacheMarker = null;
+  function ampCacheMarker() {
+    if (!ampCacheDir) return null;
+    // Tokscale atomically replaces each export. The directory changes when
+    // either this collector or another local process publishes an export.
+    try {
+      const { ino, mtimeNs } = fs.statSync(ampCacheDir, { bigint: true });
+      return `${ino}:${mtimeNs}`;
+    } catch (_) { return null; }
+  }
   const deviceOsInfo = options.osInfo === undefined
     ? hostOsInfo()
     : normalizeOsInfo(options.osInfo);
@@ -2726,17 +2488,13 @@ function startCollector(options) {
     platform: options.platform,
     cwdDir: options.cwdDir
   };
-  const qoderCnSources = qoderCnSourcesForClients(normalizedClients, {
-    homeDir: options.homeDir,
-    platform: options.platform,
-    env: options.env
-  });
-  const qoderCnDbPath = qoderCnSources.dbPath;
-  const qoderCnProjectsDir = qoderCnSources.projectsDir;
   let tickInFlight = false;
   let idleWaiters = [];
   let tickPending = false;
   let pendingForceHistory = false;
+  let pendingRefreshTodayHistory = false;
+  let pendingAllowHistoryReconciliation = false;
+  let pendingRefreshWsl = false;
   let pendingRolloverHistoryRetry = false;
   let pendingForceSelfSync = null;
   let pendingSourceSelfSync = null;
@@ -2751,6 +2509,8 @@ function startCollector(options) {
   let pendingTargetClients = null;
   let pendingActivityRevision = null;
   let lastHistoryAt = 0;
+  let lastTodayHistoryAt = 0;
+  let historyBaseline = null;
   let lastHistoryAttemptAt = 0;
   let lastHistorySuccessAt = 0;
   let lastHistoryFailureCode = null;
@@ -2780,7 +2540,8 @@ function startCollector(options) {
   // later full/history tick instead of losing it at the tick boundary.
   let liveDailyHistoryDays = {};
   let pricingRevision = pricingFingerprint(options);
-  let sourceRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
+  let antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
   let lastFullScanAt = 0;
   let pendingWaiters = [];
   let debounceTimer = null;
@@ -2806,6 +2567,8 @@ function startCollector(options) {
   let watchFallbackCode = null;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
+  let antigravitySourceScanDue = false;
+  let antigravityStartupSync = null;
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
   // Source events waiting on the shared throttle, and the timer that comes back
@@ -2851,11 +2614,33 @@ function startCollector(options) {
         timeZone: context.calendar.split('|')[0]
       };
       const next = {};
-      // Keep all three windows and History on one cache/account generation.
-      for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
-        next[period] = await scan({ ...input, flags });
-        throwIfAborted(signal);
-        applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+      // Keep all windows and History on one cache/account generation. The
+      // windowed scan also supplies the native-range days; an injected or
+      // older scanner keeps the three serial scans and no days.
+      const windows = !options.runTokscale && isTokscaleWindowDay(allTimeSince) && isTokscaleWindowDay(context.day)
+        ? fullTickWindows(context.day, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true)
+        : null;
+      const reports = windows
+        ? await runTokscaleWindows({ ...input, windows, commandTimeoutMs: allTimeScanTimeoutMs(options) })
+        : null;
+      throwIfAborted(signal);
+      if (reports) {
+        // Keep available days. The collector checks each range's coverage.
+        assertWindowReports(reports, windows.slice(0, 3));
+        const days = {};
+        for (const { name } of windows) {
+          if (!Array.isArray(reports[name]?.entries)) continue;
+          applyTokscaleSessionMetadata(reports[name], { resolveProjects: options.projectsEnabled !== false });
+          if (name === 'today' || name === 'month' || name === 'allTime') next[name] = reports[name];
+          else days[name] = reports[name];
+        }
+        if (Object.keys(days).length > 0) next.days = days;
+      } else {
+        for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
+          next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
+          throwIfAborted(signal);
+          applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+        }
       }
       next.graph = null;
       if (historyEnabled) {
@@ -2876,6 +2661,16 @@ function startCollector(options) {
       return next;
     },
     onChange({ changed }) {
+      // The revision starts over with the process. The first read after a
+      // restart counts as published when it is the usage the anchor was built
+      // from, so a valid anchor keeps its Today-only tick.
+      if (publishedCursorRevision === -1 && anchor?.cursorSnapshotKey
+        && snapshotUsageKey(cursorSource.getSnapshot()) === anchor.cursorSnapshotKey) {
+        publishedCursorRevision = cursorSource.getSnapshot().revision;
+        changed = false;
+      }
+      // The restart tick waiting on this read collects it next.
+      if (cursorRestartRead) return;
       if (!stopped) void runTick('cursor-cache', {
         ...(changed ? { forceHistory: true } : { todayOnly: true, targetClients: ['cursor'] }),
         cursorSnapshotRefresh: true
@@ -2888,6 +2683,16 @@ function startCollector(options) {
   let initialCollectionComplete = false;
   const watchers = [];
   let watchedDirectoryKey = null;
+  // A custom Codex root's watch policy depends on whether it is a Codex home
+  // yet. It becomes one when Codex first writes there, usually between hourly
+  // full scans, so successful Today ticks recheck it too and rebuild the
+  // watcher on a change; otherwise idle title lookups re-trigger collection
+  // until the next full scan.
+  let watchedCodexHomes = '';
+  const customCodexHomes = () => (trackedClients.has('codex')
+    ? (normalizeCustomScanPaths(sourceOptions.customScanPaths, { platform: sourceOptions.platform || process.platform }).codex || [])
+      .map((dir) => path.resolve(canonicalWatchPath(dir))).filter(isCodexHome)
+    : []);
   // Sticky: once the kernel has refused us watch descriptors, every later
   // rebuild (a client gaining or losing a data directory) stays on polling for
   // the rest of the process. Retrying native events on each rebuild would just
@@ -2942,15 +2747,16 @@ function startCollector(options) {
   // valid for today and configFingerprint matches, only --today is scanned
   // and month/allTime are derived via applyPeriodDelta.
   const anchorPath = path.join(sharedDataDir(), 'collector-anchor.json');
-  if (options.anchorPersistenceEnabled !== false) {
+  let pendingAnchorWrite;
+  let anchorWrites;
+  function restoreAnchor() {
+    if (options.anchorPersistenceEnabled === false) return;
     try {
       const saved = readJson(anchorPath, null);
       const trust = collectorAnchorTrust(saved, {
         clients,
         allTimeSince,
         projectsEnabled: options.projectsEnabled,
-        qoderCnDbPath,
-        qoderCnProjectsDir,
         customScanPaths: options.customScanPaths,
         pricingRevision,
         ...sourceOptions
@@ -2967,6 +2773,11 @@ function startCollector(options) {
           todayT3Titles: saved.todayT3Titles,
           catalogTitleSources: saved.catalogTitleSources,
           catalogProjects: saved.catalogProjects,
+          ...(typeof saved.cursorSnapshotKey === 'string' ? { cursorSnapshotKey: saved.cursorSnapshotKey } : {}),
+          ...(saved.nativePastRanges && typeof saved.nativePastRanges === 'object' ? { nativePastRanges: saved.nativePastRanges } : {}),
+          ...(options.dailySessionSyncEnabled === true && saved.dailySessionPastDays
+            && typeof saved.dailySessionPastDays === 'object' && !Array.isArray(saved.dailySessionPastDays)
+            ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
           // Per-client partitions are deliberately rebuilt by the first
           // anchored all-client tick after restart. Persisted partitions
           // could be stale for clients that changed while the app was down.
@@ -2985,12 +2796,38 @@ function startCollector(options) {
     } catch (_) {}
   }
 
-  function persistAnchor(tickPricingRevision, tickSourceRevision) {
+  async function drainAnchorWrites() {
+    while (pendingAnchorWrite !== undefined) {
+      const contents = pendingAnchorWrite;
+      pendingAnchorWrite = undefined;
+      const tempPath = `${anchorPath}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        await fs.promises.mkdir(path.dirname(anchorPath), { recursive: true });
+        await fs.promises.writeFile(tempPath, contents, { flag: 'wx', mode: 0o600, flush: true });
+        // Windows can temporarily deny replacement while another process reads the file.
+        for (const retryDelay of [25, 50, 100, 0]) {
+          try {
+            await fs.promises.rename(tempPath, anchorPath);
+            break;
+          } catch (error) {
+            if (!retryDelay || (error.code !== 'EPERM' && error.code !== 'EBUSY')) throw error;
+            await delay(retryDelay);
+          }
+        }
+      } catch (error) {
+        // The previous anchor remains readable if a write or replacement fails.
+        if (error.code !== 'EEXIST') await fs.promises.unlink(tempPath).catch(() => {});
+      }
+    }
+    anchorWrites = undefined;
+  }
+
+  function queueAnchorWrite(tickPricingRevision, tickSourceRevision) {
     if (options.anchorPersistenceEnabled === false) return;
     try {
-      // Bind the baseline to the scanned inputs, even if another account appears before the write.
-      fs.mkdirSync(path.dirname(anchorPath), { recursive: true });
-      fs.writeFileSync(anchorPath, JSON.stringify({
+      // Snapshot this tick's baseline before later ticks can mutate it. While
+      // a write is in flight, only the latest pending snapshot is retained.
+      pendingAnchorWrite = JSON.stringify({
         dateKey: anchor.dateKey,
         calendarKey: anchor.calendarKey,
         sessionIdentityVersion: anchor.sessionIdentityVersion,
@@ -3006,9 +2843,15 @@ function startCollector(options) {
         wslStatus: wslStatusAnchor,
         ...(anchor.nativeSessions ? { nativeSessions: anchor.nativeSessions } : {}),
         ...(anchor.nativeProjects ? { nativeProjects: anchor.nativeProjects } : {}),
-        configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, qoderCnDbPath, qoderCnProjectsDir, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
+        ...(anchor.cursorSnapshotKey ? { cursorSnapshotKey: anchor.cursorSnapshotKey } : {}),
+        // Watch ticks after a restart reuse the anchor; without its past days
+        // the native ranges would wait for the next full scan.
+        ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
+        ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
+        configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
-      }));
+      });
+      anchorWrites ||= drainAnchorWrites();
     } catch (_) {}
   }
 
@@ -3044,9 +2887,28 @@ function startCollector(options) {
   }
 
   const pricingChangedDuringScan = Symbol('pricing changed during scan');
-  const catpawSourcesChangedDuringScan = Symbol('CatPaw sources changed during scan');
+  const sourcesChangedDuringScan = Symbol('scan sources changed during scan');
 
   async function performTick(reason, tickOptions = {}) {
+    const ampImportInProgress = Boolean(ampImport);
+    const tickAmpCacheRevision = ampCacheRevision;
+    const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
+    const ampHistoryChanged = !ampImportInProgress
+      && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
+    if (ampHistoryChanged) {
+      // An export can update older threads. Keep demanding a full scan until
+      // the import has been published, even if the first scan fails.
+      tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
+    }
+    // A startup scan can read the existing cache while the deferred sync
+    // uses the same targeted catch-up path as an Antigravity source change.
+    const skipAntigravitySync = options.deferAntigravityStartupSync === true
+      && !initialCollectionComplete
+      && trackedClients.has('antigravity')
+      && !selfSyncSelected(tickOptions.forceSelfSync, 'antigravity')
+      && !selfSyncSelected(tickOptions.sourceSelfSync, 'antigravity')
+      && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
+      && antigravityDataPresent(options.homeDir || os.homedir());
     const visibilityRevision = codexVisibilityRevision;
     const tickStartedAt = Date.now();
     const collectedAt = collectionDate(options.now);
@@ -3056,9 +2918,10 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
-    const tickSourceRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
-    const catpawSourcesChanged = tickSourceRevision !== sourceRevision;
-    if (pricingChanged || catpawSourcesChanged || timezoneChanged) {
+    antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+    const sourcesChanged = tickSourceRevision !== sourceRevision;
+    if (pricingChanged || sourcesChanged || timezoneChanged) {
       anchor = null;
       wslAnchor = null;
       wslStatusAnchor = null;
@@ -3071,13 +2934,37 @@ function startCollector(options) {
     // The previous live DAY becomes durable history at local midnight. Finalize
     // it before publishing the new day, even when the normal History interval
     // is not due yet, so fixed ranges never wait for the next scheduled graph.
-    const localDayRolledOver = Boolean(anchor?.dateKey && anchor.dateKey !== todayKey);
+    const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
+    const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    let includeHistory = shouldIncludeHistory(
+    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
+    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
+    const targeted = tickOptions.todayOnly && anchor?.dateKey === todayKey && targetAnchorReady;
+    const coversStartupSync = !targeted || requestedTargetClients.length === 0 || requestedTargetClients.includes('antigravity');
+    // Only startup imports can make the initial historical snapshot stale.
+    // Promote the covering tick before selecting ranges, including when a
+    // manual refresh takes the queued sync or a publication needs a retry.
+    const reconcileAntigravityStartup = coversStartupSync && (
+      antigravityStartupSync === 'synced'
+      || (antigravityStartupSync === 'pending'
+        && antigravityDataPresent(options.homeDir || os.homedir())
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0)
+    );
+    if (reconcileAntigravityStartup) tickOptions = { ...tickOptions, todayOnly: false };
+    const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
+      || pricingChanged || sourcesChanged || timezoneChanged;
+    if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
+      || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+    const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
+      || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
+    // Leave scheduled reconciliation due when a manual refresh has a usable baseline.
+    const explicitTodayHistory = tickOptions.todayOnly && tickOptions.refreshTodayHistory
+      && !tickOptions.allowHistoryReconciliation && historyBaseline;
+    let includeHistory = (forceHistory || (historyNeedsReconciliation && !explicitTodayHistory)) && shouldIncludeHistory(
       collectedAt.getTime(),
       lastHistoryAt,
       historyIntervalMs,
-      Boolean(tickOptions.forceHistory) || localDayRolledOver || pricingChanged || catpawSourcesChanged || timezoneChanged,
+      forceHistory,
       historyEnabled
     );
     if (includeHistory) {
@@ -3085,8 +2972,6 @@ function startCollector(options) {
       lastHistoryAttemptAt = tickStartedAt;
     }
     let historyScanSucceeded = !includeHistory;
-    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
-    const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
     let anchored = Boolean(tickOptions.todayOnly && anchor && anchor.dateKey === todayKey);
     const refreshWsl = Boolean(tickOptions.refreshWsl);
     const hadPreviousFailure = tickHadFailure;
@@ -3101,6 +2986,7 @@ function startCollector(options) {
       const tickCursorSnapshot = cursorSource?.getSnapshot();
       if (tickCursorSnapshot && tickCursorSnapshot.revision !== publishedCursorRevision) {
         anchored = false;
+        historyBaseline = null;
         includeHistory = historyEnabled;
         historyScanSucceeded = !includeHistory;
         if (includeHistory) {
@@ -3108,11 +2994,34 @@ function startCollector(options) {
           lastHistoryAttemptAt = tickStartedAt;
         }
       }
+      const baseline = historyBaseline;
+      const refreshTodayHistory = !includeHistory && baseline
+        && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, tickOptions.refreshTodayHistory === true, historyEnabled);
+      if (refreshTodayHistory) lastTodayHistoryAt = collectedAt.getTime();
       let captured = null;
+      let nextHistoryBaseline = null;
       let tickLocalView = null;
-      let catpawSourceChangeObserved = false;
+      let sourceChangeObserved = false;
+      const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      const scansAntigravity = trackedClients.has('antigravity')
+        && (targetClients.length === 0 || targetClients.includes('antigravity'));
+      const antigravityAcknowledged = !skipAntigravitySync
+        && scansAntigravity
+        && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
+        ? sourceSyncQueue.acknowledge(['antigravity']) : [];
+      const consumedSourceSync = mergeSelfSyncSelection(
+        mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync),
+        antigravityAcknowledged
+      ) || [];
+      // A covering tick can update the cache, then discard its scan before
+      // publication. Keep recovery due until Antigravity is published.
+      if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
+        antigravitySourceScanDue = true;
+      }
       const summary = await collectUsageOnce({
         ...options,
+        ampSyncManaged: true,
+        antigravityAcpPaths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
@@ -3127,6 +3036,8 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        historyBaseline: refreshTodayHistory ? baseline : null,
+        onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
         customPricingActive: Object.keys(readJson(options.pricingPath || customPricingPath({ env: tokscaleEnvWithBlanksDropped(process.env) }), {})?.models || {}).length > 0,
         // Capture after the runtime's transformUsage hook so the archive uses
@@ -3144,8 +3055,10 @@ function startCollector(options) {
         } : null,
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
-        reasonixNativeSessionsEnabled,
-        reasonixNativeSessionCache,
+        skipAntigravitySync,
+        onAntigravitySynced: () => {
+          if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
+        },
         codexLocalUsageStore: codexLocalSource?.store || options.codexLocalUsageStore,
         onCodexLocalUsageComputed: (view) => {
           if (visibilityRevision !== codexVisibilityRevision) return;
@@ -3156,11 +3069,8 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(
-          mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync) || [],
-          kind
-        ),
-        targetClients: anchored && targetAnchorReady ? requestedTargetClients : [],
+        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
+        targetClients,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
@@ -3169,12 +3079,12 @@ function startCollector(options) {
         refreshWsl: anchored ? refreshWsl : false,
         onAnchorComputed: (x) => { captured = x; },
         onProgress: (partial) => {
-          if (catpawSourcesFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) catpawSourceChangeObserved = true;
+          if (scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) sourceChangeObserved = true;
           if (visibilityRevision !== codexVisibilityRevision) return;
           if (visibilityRevision !== publishedCodexVisibilityRevision) return;
           if (!partial.today) return;
           if (pricingChanged || pricingFingerprint(options) !== tickPricingRevision
-              || catpawSourcesChanged || catpawSourceChangeObserved) return;
+              || sourcesChanged || sourceChangeObserved) return;
           try {
             if (typeof onPreview === 'function') {
               // Frozen WSL snapshot, gated so a cross-day/cross-month full scan
@@ -3187,6 +3097,10 @@ function startCollector(options) {
                 ...(deviceOsInfo.name ? { osName: deviceOsInfo.name } : {}),
                 ...(deviceOsInfo.version ? { osVersion: deviceOsInfo.version } : {}),
                 updatedAt: partial.updatedAt,
+                // The scan's own windows, fixed at its start, so a scan that runs
+                // past midnight still reports the day it collected. DeviceState
+                // applies them only to the periods this preview carries.
+                ...(partial.periodWindows ? { periodWindows: partial.periodWindows } : {}),
                 agentVersion, agentRuntime,
                 trackedClients: (clients || '').split(',').filter(Boolean),
                 // Merge the frozen WSL snapshot into today (as month/allTime do
@@ -3233,7 +3147,7 @@ function startCollector(options) {
       // A visibility change queues a fresh projection, but must neither stop
       // the observer nor publish an in-flight result under the old selection.
       if (visibilityRevision !== codexVisibilityRevision) return false;
-      if (includeHistory && !summary.history
+      if (includeHistory && !summary.history && lastHistoryFailureCode !== 'codex-local-usage-read-failed'
         && (!codexDotsVisible || visibilityRevision !== publishedCodexVisibilityRevision)) {
         // An empty successful graph normally omits history so DeviceState can
         // keep its last snapshot. A visibility change must replace that old
@@ -3241,10 +3155,10 @@ function startCollector(options) {
         // created hidden collector must do the same after replacement/fallback:
         // its local revision starts at zero, but DeviceState keeps old history.
         summary.history = historyScanSucceeded ? normalizeHistory([], { todayKey }) : null;
+        if (summary.history) nextHistoryBaseline = { contributions: [] };
       }
-      if (catpawSourceChangeObserved
-          || catpawSourcesFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) {
-        return catpawSourcesChangedDuringScan;
+      if (sourceChangeObserved || scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) {
+        return sourcesChangedDuringScan;
       }
       // A settings save can land between the serial period scans. Discard that
       // mixed result and replay all windows against one pricing revision.
@@ -3260,7 +3174,9 @@ function startCollector(options) {
       for (const [client, entry] of Object.entries(summary.clientHealth?.clients || {})) {
         if (entry.data?.lastActivityDay) activityDaysAnchor[client] = entry.data.lastActivityDay;
       }
+      let anchorChanged = false;
       if (!anchored && captured) {
+        const cursorSnapshotKey = snapshotUsageKey(tickCursorSnapshot);
         anchor = {
           dateKey: todayKey,
           calendarKey: tickCalendarKey,
@@ -3274,31 +3190,44 @@ function startCollector(options) {
           catalogTitleSources: captured.catalogTitleSources,
           catalogProjects: captured.catalogProjects,
           ...(captured.nativeSessions ? { nativeSessions: captured.nativeSessions } : {}),
-          ...(captured.nativeProjects ? { nativeProjects: captured.nativeProjects } : {})
+          ...(captured.nativeProjects ? { nativeProjects: captured.nativeProjects } : {}),
+          ...(captured.nativePastRanges ? { nativePastRanges: captured.nativePastRanges } : {}),
+          ...(captured.dailySessionPastDays ? { dailySessionPastDays: captured.dailySessionPastDays } : {}),
+          ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
         wslAnchor = captured.wslBundle;
         wslStatusAnchor = captured.wslStatus || null;
         lastFullScanAt = Date.now();
-        persistAnchor(tickPricingRevision, tickSourceRevision);
+        anchorChanged = true;
       } else if (anchored && captured) {
         const identitiesUpgraded = anchor.sessionIdentityVersion !== captured.sessionIdentityVersion;
         if (identitiesUpgraded) {
           for (const period of ['today', 'month', 'allTime']) {
-            for (const [key, session] of Object.entries(anchor[period]?.sessions || {})) {
-              const resolved = captured.windowsPeriods[period]?.sessions?.[key];
-              for (const field of ['nativeSessionId', 't3ThreadId']) {
-                if (resolved?.[field]) session[field] = resolved[field];
-              }
-              // Commit the confirmed link with its namespace before advancing
-              // the migration version; later watch ticks do not revisit history.
-              if (resolved?.parentSessionId) {
-                session.parentSessionId = resolved.parentSessionId;
-                if (resolved.parentClient && resolved.parentClient !== session.client) session.parentClient = resolved.parentClient;
-                else delete session.parentClient;
-              }
+            copySessionLinks(captured.windowsPeriods[period], anchor[period]);
+          }
+          if (captured.nativePastRanges) anchor.nativePastRanges = captured.nativePastRanges;
+          anchor.sessionIdentityVersion = captured.sessionIdentityVersion;
+        }
+        const revokedLinks = captured.revokedT3ThreadKeys || [];
+        const changedLinks = captured.changedT3ThreadKeys || [];
+        if (revokedLinks.length || changedLinks.length) {
+          for (const period of Object.values(anchor.dailySessionPastDays || {})) {
+            for (const key of revokedLinks) {
+              const row = period?.sessions?.[key];
+              if (row) revokeT3SessionLinks(row);
             }
           }
-          anchor.sessionIdentityVersion = captured.sessionIdentityVersion;
+          for (const period of ['today', 'month', 'allTime']) {
+            for (const key of revokedLinks) {
+              const row = anchor[period]?.sessions?.[key];
+              if (row) refreshT3SessionLinks(row, captured.windowsPeriods[period]?.sessions?.[key], true);
+            }
+            for (const key of changedLinks) {
+              const row = anchor[period]?.sessions?.[key];
+              if (row) refreshT3SessionLinks(row, captured.windowsPeriods[period]?.sessions?.[key]);
+            }
+          }
+          if (captured.nativePastRanges) anchor.nativePastRanges = captured.nativePastRanges;
         }
         // Keep the rolling per-client today partitions fresh for targeted
         // watch ticks. WSL stays independently frozen between interval ticks.
@@ -3348,10 +3277,31 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        if (titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded) persistAnchor(tickPricingRevision, tickSourceRevision);
+        anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
+          || revokedLinks.length > 0 || changedLinks.length > 0;
       }
-      const transformedSummary = await onUpdate?.(summary, reason);
+      // A publication failure must leave reconciliation due at the normal
+      // History interval, even when the graph itself succeeded.
+      if (includeHistory) historyBaseline = null;
+      let transformedSummary;
+      try {
+        transformedSummary = await onUpdate?.(summary, reason);
+      } finally {
+        if (anchorChanged) queueAnchorWrite(tickPricingRevision, tickSourceRevision);
+      }
+      if (includeHistory) {
+        // Only restore the old baseline when publication kept the old History.
+        const reconciled = nextHistoryBaseline || (summary.history ? null : baseline);
+        historyBaseline = historyScanSucceeded && reconciled
+          ? { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() }
+          : reconciled;
+      }
+      if (nextHistoryBaseline) lastTodayHistoryAt = collectedAt.getTime();
       if (tickCursorSnapshot) publishedCursorRevision = tickCursorSnapshot.revision;
+      if (historyScanSucceeded && !ampImportInProgress) {
+        publishedAmpCacheRevision = tickAmpCacheRevision;
+        publishedAmpCacheMarker = tickAmpCacheMarker;
+      }
       publishedCodexVisibilityRevision = visibilityRevision;
       const visibleSummary = transformedSummary && typeof transformedSummary === 'object'
         ? transformedSummary
@@ -3378,7 +3328,7 @@ function startCollector(options) {
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before
             // the next tick or local-day rollover.
-            writeEnabled: !anchored || includeHistory
+            writeEnabled: !anchored || includeHistory || refreshTodayHistory
               || anchor?.dateKey !== visibleDateKey
               ? options.dailyHistoryArchiveWriteEnabled
               : false
@@ -3393,6 +3343,10 @@ function startCollector(options) {
       lastTickDurationMs = Math.max(0, tickFinishedAt - tickStartedAt);
       lastTickFailureCode = null;
       tickHadFailure = false;
+      if (scansAntigravity) {
+        antigravitySourceScanDue = false;
+        if (!anchored && antigravityStartupSync === 'synced') antigravityStartupSync = null;
+      }
       if (hadPreviousFailure) {
         emitDiagnosticEvent({
           subsystem: 'collector',
@@ -3402,10 +3356,14 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || trackedClients.has('senpi')) setupWatchers();
+      if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       if (Number.isFinite(tickOptions.activityRevision)) {
         collectedActivityRevision = Math.max(collectedActivityRevision, tickOptions.activityRevision);
         initialCollectionComplete = true;
+      }
+      if (skipAntigravitySync) {
+        antigravityStartupSync = 'pending';
+        sourceSyncQueue.schedule('antigravity');
       }
       return true;
     } catch (error) {
@@ -3453,12 +3411,17 @@ function startCollector(options) {
     if (activityUpdate) await activityUpdate;
     if (stopped || runtimeSignal.aborted) return false;
     if (startBarrier) {
-      const barrier = startBarrier;
-      try {
-        await barrier;
-      } finally {
-        if (startBarrier === barrier) startBarrier = null;
-      }
+      await startBarrier;
+      if (stopped || runtimeSignal.aborted) return false;
+    }
+    if (trackedClients.has('amp') && options.awaitInitialAmpSync && !initialCollectionComplete) {
+      initialAmpSync ||= startAmpImport(['amp']).promise;
+      await initialAmpSync;
+      if (stopped || runtimeSignal.aborted) return false;
+    } else if (trackedClients.has('amp') && selfSyncSelected(tickOptions.forceSelfSync, 'amp')) {
+      const job = startAmpImport(tickOptions.forceSelfSync);
+      job.joinedByRefresh = true;
+      await job.promise;
       if (stopped || runtimeSignal.aborted) return false;
     }
     if (cursorSource) {
@@ -3467,6 +3430,17 @@ function startCollector(options) {
         // Context/explicit waits are outside tickInFlight. Other tools keep
         // collecting while a requested Cursor refresh owns its separate lane.
         if (!cursorSource.contextMatches(context)) await cursorSource.ensureContext(context);
+        // After a restart the anchor may already hold the cached Cursor usage.
+        // Read the cache once before deciding the scope; onChange adopts a
+        // match. Gate on the snapshot, not on publication: every completed
+        // read schedules a tick, so a failed reconcile would otherwise loop.
+        if (publishedCursorRevision === -1 && anchor?.cursorSnapshotKey
+          && cursorSource.getSnapshot().revision === 0) {
+          // whenIdle() waits on this read: the tick has not entered tickInFlight yet.
+          const read = cursorSource.readCache(context).catch(() => {});
+          cursorRestartRead = read;
+          try { await read; } finally { if (cursorRestartRead === read) cursorRestartRead = null; }
+        }
         const targets = normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean);
         const cursorSelected = !tickOptions.todayOnly || targets.length === 0 || targets.includes('cursor')
           || selfSyncSelected(tickOptions.forceSelfSync, 'cursor') || selfSyncSelected(tickOptions.sourceSelfSync, 'cursor');
@@ -3499,9 +3473,16 @@ function startCollector(options) {
       ? tickOptions.activityRevision
       : activityRevision;
     const effectiveTickOptions = { ...tickOptions, activityRevision: tickActivityRevision };
+    // Capture the per-pass History result before draining any later ticks.
+    const response = (result) => tickOptions.reportHistoryOutcome && result
+      ? { ok: true, historyFailed: result.historyFailed }
+      : Boolean(result);
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
+      pendingRefreshTodayHistory ||= tickOptions.refreshTodayHistory === true;
+      pendingAllowHistoryReconciliation ||= tickOptions.refreshTodayHistory !== true;
+      pendingRefreshWsl ||= tickOptions.refreshWsl === true;
       pendingRolloverHistoryRetry = pendingRolloverHistoryRetry
         || Boolean(tickOptions.rolloverHistoryRetry);
       pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, tickOptions.forceSelfSync);
@@ -3513,18 +3494,18 @@ function startCollector(options) {
       pendingActivityRevision = pendingActivityRevision === null
         ? tickActivityRevision
         : Math.max(pendingActivityRevision, tickActivityRevision);
-      return new Promise((resolve) => pendingWaiters.push(resolve));
+      return new Promise((resolve) => pendingWaiters.push(result => resolve(response(result))));
     }
     tickInFlight = true;
     let inputReplayUsed = false;
     const performWithInputReplay = async (tickReason, scanOptions) => {
       const result = await performTick(tickReason, scanOptions);
-      if ((result !== pricingChangedDuringScan && result !== catpawSourcesChangedDuringScan) || inputReplayUsed || stopped) return result;
+      if ((result !== pricingChangedDuringScan && result !== sourcesChangedDuringScan) || inputReplayUsed || stopped) return result;
       inputReplayUsed = true;
       // At most one automatic replay belongs to this initiating tick, including
       // its coalesced work. A second mismatch waits for a normal tick; neither
       // mixed result is published. Already acknowledged source sync stays consumed.
-      return performTick(result === pricingChangedDuringScan ? 'pricing-change' : 'catpaw-source-change', {
+      return performTick(result === pricingChangedDuringScan ? 'pricing-change' : 'scan-source-change', {
         ...scanOptions,
         forceHistory: true,
         todayOnly: false,
@@ -3540,8 +3521,12 @@ function startCollector(options) {
         acknowledgedSourceSync: mergeSelfSyncSelection(effectiveTickOptions.acknowledgedSourceSync,
           sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(effectiveTickOptions.forceSelfSync) : effectiveTickOptions.forceSelfSync))
       });
+      const initialOutcome = initialResult === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false;
       while (tickPending && !stopped) {
         const forceHistory = pendingForceHistory;
+        const refreshTodayHistory = pendingRefreshTodayHistory;
+        const allowHistoryReconciliation = pendingAllowHistoryReconciliation;
+        const refreshWsl = pendingRefreshWsl;
         const rolloverHistoryRetry = pendingRolloverHistoryRetry;
         const forceSelfSync = pendingForceSelfSync;
         const sourceSelfSync = pendingSourceSelfSync;
@@ -3554,6 +3539,9 @@ function startCollector(options) {
         pendingWaiters = [];
         tickPending = false;
         pendingForceHistory = false;
+        pendingRefreshTodayHistory = false;
+        pendingAllowHistoryReconciliation = false;
+        pendingRefreshWsl = false;
         pendingRolloverHistoryRetry = false;
         pendingForceSelfSync = null;
         pendingSourceSelfSync = null;
@@ -3563,6 +3551,9 @@ function startCollector(options) {
         const acknowledgedSourceSync = sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(forceSelfSync) : forceSelfSync);
         const result = await performWithInputReplay('coalesced', {
           forceHistory,
+          refreshTodayHistory,
+          allowHistoryReconciliation,
+          refreshWsl,
           rolloverHistoryRetry,
           forceSelfSync,
           sourceSelfSync,
@@ -3571,9 +3562,9 @@ function startCollector(options) {
           targetClients,
           ...(activityRevision === null ? {} : { activityRevision })
         });
-        resolveWaiters(waiters, result === true);
+        resolveWaiters(waiters, result === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false);
       }
-      return initialResult === true;
+      return response(initialOutcome);
     } finally {
       tickInFlight = false;
       if (idleWaiters.length > 0) {
@@ -3636,10 +3627,11 @@ function startCollector(options) {
       // its sync drops to the short floor instead of waiting out the idle
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
+      const targetClients = takeWatchClients();
       runTick(reason, {
         todayOnly: true,
-        targetClients: takeWatchClients(),
-        sourceSelfSync: sourceSyncQueue.takeDue()
+        targetClients,
+        sourceSelfSync: sourceSyncQueue.takeDue(targetClients)
       });
     }, delayMs);
   }
@@ -3704,9 +3696,12 @@ function startCollector(options) {
 
   function setupWatchers() {
     if (!watchEnabled || watchIntervalFallback) return;
-    const watchOptions = trackedClients.has('senpi')
-      ? { ...sourceOptions, senpiSources: senpiWatchSources(sourceOptions) }
-      : sourceOptions;
+    const watchOptions = {
+      ...sourceOptions,
+      antigravityAcpPaths,
+      codexHomes: customCodexHomes(),
+      ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
+    };
     // Canonicalise before anything derives from these roots, so the paths handed
     // to chokidar and the paths clientsForWatchPath matches against are the same
     // strings. Resolving only one of the two would silently break attribution.
@@ -3718,25 +3713,28 @@ function startCollector(options) {
       Object.entries(watchRoots)
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
+    const copilotExporter = rootsByClient.copilot ? copilotExporterWatch(os.homedir()) : null;
+    const attributionOptions = { ...watchOptions, copilotExporter };
     // Watch targets and attribution prefixes are the same list everywhere except
     // a custom Copilot exporter, whose parent must be watched without becoming a
     // copilot prefix. Canonicalised through the same function so both still
     // compare equal to the paths chokidar reports.
     const attributionRootsByClient = Object.fromEntries(
-      Object.entries(watchAttributionRootsForClients(clients, watchRoots, watchOptions))
+      Object.entries(watchAttributionRootsForClients(clients, watchRoots, attributionOptions))
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    // Another client's policy may keep an event under a broad Prime root.
-    // Attribute it using Prime's own source policy, not the global union.
-    const attributionIgnores = rootsByClient['prime-agent']
-      ? { 'prime-agent': watchIgnoreMatcher('prime-agent', watchOptions) } : null;
+    // The shared watcher keeps the union of overlapping sources. An event
+    // retained for one client must not collect or self-sync another client
+    // whose own source policy rejects it.
+    const attributionIgnores = Object.fromEntries(Object.keys(rootsByClient)
+      .map(client => [client, watchIgnoreMatcher(client, attributionOptions)]));
     // A subset of the same roots, matched separately so a write to a client's
     // parse-local data cannot pass for a write to its self-sync source.
     const sourceSyncRootsByClient = Object.fromEntries(
       Object.entries(selfSyncSourceRootsForClients(clients, sourceOptions))
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const summaryFiles = new Set(antigravitySummaryWatchSources(sourceOptions)
+    const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
     const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
     const activitySources = options.sessionActivityPolling === false ? [] : activityWatchSources(trackedClients, {
@@ -3745,8 +3743,20 @@ function startCollector(options) {
       target: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.target)),
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
-    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources]);
+    watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
+    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes]);
     if (directoryKey === watchedDirectoryKey) return;
+    const t3ContextFiles = new Map();
+    const t3ContextStamps = new Map();
+    for (const source of activitySources) {
+      if (path.basename(source.target) !== 'statev2.sqlite' || !source.clients.includes('antigravity')) continue;
+      t3ContextFiles.set(comparablePath(source.target), source.target);
+      t3ContextFiles.set(comparablePath(`${source.target}-wal`), source.target);
+      t3ContextStamps.set(source.target, readT3AntigravityContextStamp(source.target, options.sessionMetadataDeps));
+    }
+    // Initial adds are suppressed, so remember an existing exporter name
+    // before the first event arrives. It may be an unlink.
+    copilotExporter?.rememberExistingAlias();
     closeWatchers();
     if (dirs.length === 0) {
       watchedDirectoryKey = directoryKey;
@@ -3755,7 +3765,7 @@ function startCollector(options) {
       log('No watchable client data directories found; relying on fallback interval only.');
       return;
     }
-    function handleWatchEvent(event, filePath) {
+    function handleWatchEvent(event, filePath, unlinkedExporter) {
       // The quit path leaves the watcher open (see stop), so events can still
       // arrive after the collector is done with them.
       if (stopped) return;
@@ -3763,10 +3773,20 @@ function startCollector(options) {
       // the collector cannot re-trigger itself. See
       // SELF_WATCHED_SQLITE_SIDECAR_CLIENTS for the measured per-client evidence.
       if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient)) return;
-      const eventClients = clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores);
+      const eventClients = clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
       const activityClients = activityClientsForPath(filePath, activitySources);
       if (activityClients.length || eventClients.some(isSessionActivityClient)) {
         activityScheduler?.request();
+      }
+      // T3 also writes activity and other providers to this database. Refresh
+      // Antigravity usage metadata only when its context projection changes.
+      const contextFile = t3ContextFiles.get(comparablePath(path.resolve(filePath || '.')));
+      if (contextFile) {
+        const stamp = readT3AntigravityContextStamp(contextFile, options.sessionMetadataDeps);
+        if (stamp !== undefined && stamp !== t3ContextStamps.get(contextFile)) {
+          t3ContextStamps.set(contextFile, stamp);
+          if (!eventClients.includes('antigravity')) eventClients.push('antigravity');
+        }
       }
       // The read-only T3 reader can recreate -shm itself. Neither it nor other
       // activity-only writes are token usage, so they cannot request a scan.
@@ -3780,21 +3800,9 @@ function startCollector(options) {
           ? activityRevision
           : Math.max(pendingActivityRevision, activityRevision);
       }
-      if (
-        reasonixNativeSessionCache
-        && isReasonixNativeSessionSidecar(filePath)
-        && isReasonixNativeSessionPath(
-          filePath,
-          typeof reasonixNativeSessionCache.sessionRoots === 'function'
-            ? reasonixNativeSessionCache.sessionRoots()
-            : reasonixNativeSessionWatchRoots()
-        )
-      ) {
-        reasonixNativeSessionCache.invalidate(filePath);
-      }
-      for (const client of clientsForWatchPath(filePath, sourceSyncRootsByClient)) {
-        // Catalog changes refresh labels, not the RPC usage cache.
-        if (client === 'antigravity' && summaryFiles.has(path.resolve(filePath))) continue;
+      for (const client of clientsForWatchPath(filePath, sourceSyncRootsByClient, attributionIgnores)) {
+        // Catalog and context changes only refresh session metadata.
+        if (client === 'antigravity' && antigravityMetadataFiles.has(path.resolve(filePath))) continue;
         // Another client's scan root may overlap the desktop store. Its unrelated
         // files can request a local scan, but only database/WAL writes earn a
         // Cursor cloud sync.
@@ -3819,9 +3827,12 @@ function startCollector(options) {
           activitySources,
           clients,
           customScanPaths: sourceOptions.customScanPaths,
+          antigravityAcpPaths,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
           env: sourceOptions.env,
+          cwdDir: sourceOptions.cwdDir,
+          codexHomes: watchOptions.codexHomes,
           senpiSources: watchOptions.senpiSources,
           usePolling,
           pollingEntryLimit: watchPollingEntryLimit
@@ -3853,14 +3864,45 @@ function startCollector(options) {
     }
   }
 
+  function startAmpImport(forceSelfSync = null) {
+    if (ampImport) return ampImport;
+    const job = { joinedByRefresh: false, promise: null };
+    ampImport = job;
+    job.promise = Promise.resolve(startBarrier).then(() => {
+      throwIfAborted(runtimeSignal);
+      return syncAmpForCollection({ ...options, forceSelfSync }, runtimeSignal, () => emitDiagnosticEvent({
+        subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'amp-sync'
+      }));
+    }).then(result => {
+      if (result?.changed) ampCacheRevision += 1;
+      return result;
+    }).catch(error => {
+      if (!runtimeSignal.aborted) log(`Amp sync failed: ${error.message}`);
+      return null;
+    }).finally(() => { ampImport = null; });
+    return job;
+  }
+
   function loop() {
     if (stopped) return;
+    const awaitAmp = options.awaitInitialAmpSync === true && !initialCollectionComplete && trackedClients.has('amp');
+    // Amp can have new server-side threads without a local watch event. Kick
+    // off its import independently, including in Smart mode while locally idle.
+    if (trackedClients.has('amp') && !ampImport && !awaitAmp) {
+      const job = startAmpImport();
+      void job.promise.then(result => {
+        if (stopped || job.joinedByRefresh) return;
+        if (result?.changed || ampCacheMarker() !== publishedAmpCacheMarker) return runTick('source-sync');
+        if (result) return runTick('client:amp', { todayOnly: true, targetClients: ['amp'] });
+      });
+    }
     const activityRevisionAtStart = activityRevision;
     // Native watchers are an optimization, not the source of truth. Always
     // retain the hourly reconciliation path for missed events, newly created
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
-    const fullScanDue = calendarChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
+    const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
+    const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
@@ -3869,6 +3911,9 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !antigravitySourceScanDue &&
+      antigravityStartupSync !== 'synced' &&
+      (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
       intervalTimer = setTimeout(loop, intervalMs);
@@ -3879,7 +3924,6 @@ function startCollector(options) {
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
     const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
-    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue() : null;
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync
@@ -3888,6 +3932,7 @@ function startCollector(options) {
     // name the client, but that tracks the IDE writing rather than the sync
     // landing, so targeting alone would still miss the sync output.
     const targetClients = activityGated ? takeWatchClients(selfSyncedClients) : [];
+    const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue(anchorToday ? targetClients : []) : null;
     runTick('interval', {
       ...(anchorToday ? { todayOnly: true, refreshWsl: true, targetClients } : {}),
       ...(sourceSelfSync ? { sourceSelfSync } : {}),
@@ -3949,14 +3994,14 @@ function startCollector(options) {
   }
 
   function whenIdle() {
-    // startCollector() calls loop() synchronously before returning this handle,
-    // so runTick's reaction to this same barrier is always registered first.
-    // It clears startBarrier before this continuation asks again; the regression
-    // test pins that startup ordering because reversing it would microtask-spin.
+    // The barrier starts the first interval tick before these waiters resume.
     if (startBarrier) return Promise.resolve(startBarrier).then(() => whenIdle());
+    // The waiting tick resumes and enters tickInFlight before this continuation asks again.
+    if (cursorRestartRead) return cursorRestartRead.then(() => whenIdle());
     const usageIdle = !tickInFlight ? Promise.resolve() : new Promise((resolve) => idleWaiters.push(resolve));
     return usageIdle.then(() => activityUpdate).then(() => stopped
-      ? Promise.all([pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle()]) : undefined);
+      ? Promise.all([anchorWrites, pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle(), ampImport?.promise])
+      : anchorWrites);
   }
 
   function getDiagnostics() {
@@ -4000,8 +4045,19 @@ function startCollector(options) {
     };
   }
 
+  if (!startBarrier) restoreAnchor();
   setupWatchers();
-  loop();
+  if (startBarrier) {
+    // The preceding in-process collector can still be replacing the file.
+    startBarrier = startBarrier.then(() => {
+      startBarrier = null;
+      if (stopped) return;
+      restoreAnchor();
+      loop();
+    });
+  } else {
+    loop();
+  }
   // Injected scans own their pricing in tests/embedders. Production downloads
   // run independently of usage ticks, never once per model or source event.
   if (!options.runTokscale || options.refreshPricingCatalog) {
@@ -4094,6 +4150,7 @@ module.exports = {
   applySessionTimestamps: applySessionMetadata,
   projectIdentity,
   projectPathFromJsonl,
+  archivedHistory,
   collectHistoryOnce,
   collectUsageOnce,
   clientActivityDaysFromHistory,
@@ -4108,11 +4165,10 @@ module.exports = {
   computePeriodWindows,
   collectionCalendarKey,
   collectorAnchorTrust,
+  matchingNativePastRanges,
+  composeNativeRanges,
   pricingFingerprint,
   configFingerprint,
-  qoderCnDbPathForClients,
-  qoderCnProjectsDirForClients,
-  qoderCnSourcesForClients,
   deriveClientHealth,
   deriveClientStatus,
   mergeClientActivityDays,

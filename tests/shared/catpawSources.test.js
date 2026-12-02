@@ -151,7 +151,7 @@ test('account database additions and removals invalidate persisted and cold-star
   const options = { ...f.options, clients: 'catpaw', allTimeSince: '2024-01-01', pricingRevision: 'fixed', now: new Date() };
   const saved = {
     dateKey: localTodayKey(options.now), calendarKey: collectionCalendarKey(options.now), today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod(),
-    configFingerprint: configFingerprint('catpaw', options.allTimeSince, true, '', '', null, 'fixed', options),
+    configFingerprint: configFingerprint('catpaw', options.allTimeSince, true, null, 'fixed', options),
     fullScanAt: options.now.toISOString()
   };
   assert.ok(collectorAnchorTrust(saved, options));
@@ -160,7 +160,7 @@ test('account database additions and removals invalidate persisted and cold-star
   fs.writeFileSync(f.account('added'), '');
   assert.equal(collectorAnchorTrust(saved, options), null);
   assert.equal(deviceRecordFromAnchor(saved, seedOptions), null);
-  saved.configFingerprint = configFingerprint('catpaw', options.allTimeSince, true, '', '', null, 'fixed', options);
+  saved.configFingerprint = configFingerprint('catpaw', options.allTimeSince, true, null, 'fixed', options);
   fs.unlinkSync(f.account('added'));
   assert.equal(collectorAnchorTrust(saved, options), null);
 });
@@ -273,19 +273,19 @@ test('persisted CatPaw anchors retain the source set used by the scan', async t 
     })),
     anchorPersistenceEnabled: true
   };
-  const mkdirSync = fs.mkdirSync;
+  const mkdir = fs.promises.mkdir;
   let added = false;
-  const mkdir = t.mock.method(fs, 'mkdirSync', (dir, ...args) => {
+  const mkdirMock = t.mock.method(fs.promises, 'mkdir', (dir, ...args) => {
     if (!added && dir === f.options.homeDir) {
       added = true;
       fs.writeFileSync(f.account('after-scan'), '');
     }
-    return mkdirSync(dir, ...args);
+    return mkdir(dir, ...args);
   });
   let handle = startCollector(options);
   t.after(() => handle.stop());
   await handle.whenIdle();
-  mkdir.mock.restore();
+  mkdirMock.mock.restore();
   handle.stop();
   const saved = JSON.parse(fs.readFileSync(path.join(f.options.homeDir, 'collector-anchor.json'), 'utf8'));
   assert.equal(added, true);

@@ -48,7 +48,7 @@ const CLIENT_SOURCE_STATES = Object.freeze(['detected', 'missing', 'unknown']);
 
 // `direct` is the common case: tokscale parses the client's own files and there
 // is no fetch step to succeed or fail. Only the self-synced clients
-// (cursor / antigravity) ever report `idle` / `pending` / `ok` / `failed`.
+// report `idle` / `pending` / `ok` / `failed`.
 //
 // `unknown` is never produced — it is where an unrecognised value lands. It must
 // exist as its own state precisely because `direct` is a positive claim: a
@@ -212,6 +212,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'hermes-home',
   'hermes-profile',
   'jcode-sessions',
+  'junie-sessions',
   'kilo-db',
   'kilocode-tasks',
   'kimi-code-sessions',
@@ -227,12 +228,14 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'muse-sessions',
   'omp-sessions',
   'opencode-data',
+  'opencodereview-sessions',
   'openclaw-agents',
   'pi-sessions',
   'prime-agent-artifacts',
   'prime-agent-sessions',
   'proma-sessions',
-  'qodercn-db',
+  'qoder-projects',
+  'qodercn-db', // Accept older device snapshots; this source is no longer probed.
   'qodercn-projects',
   REASONIX_SOURCE_CHECK_ID,
   'qwen-projects',
@@ -241,6 +244,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'senpi-sessions',
   'senpi-task-children',
   'tokscale-antigravity-cache',
+  't3-antigravity-acp',
   'tokscale-cursor-cache',
   'unsloth-db',
   'vscode-empty-window-sessions',

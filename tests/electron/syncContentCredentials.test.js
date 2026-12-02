@@ -13,7 +13,8 @@ test('pending title cleanup stores old connection credentials only in the existi
   try {
     const store = new CredentialStore(dir);
     store.replaceSettingsCredentials({ secret: 'current-hub-secret' });
-    const context = { mode: 'client', url: 'https://old.example', secret: 'old-hub-secret', deviceId: 'one' };
+    const context = { mode: 'client', url: 'https://old.example', secret: 'old-hub-secret', deviceId: 'one',
+      owner: '00000000-0000-4000-8000-000000000001' };
     const queue = createSyncContentCredentialQueue(() => store);
     context.identity = queue.resolveIdentity(context);
     queue.save(context);
@@ -231,13 +232,13 @@ function admissionDiskFixture() {
       request: async (captured, route, method, body) => {
         requests.push({ ...captured, route, method, body });
         if (route === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
-        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled);
+        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled, body.owner, body.claim);
         if (body.enabled && enableResponseHold) {
           const held = enableResponseHold;
           checkpoint('remote-on');
-          return held.then(() => ({ status: 200, body: policy }));
+          return held.then(() => ({ status: 200, body: { ok: true, ...policy } }));
         }
-        return { status: 200, body: policy };
+        return { status: 200, body: { ok: true, ...policy } };
       }
     });
   }
@@ -278,6 +279,8 @@ test('actual private-store restart revokes held remote admission after switching
     void runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity: runtime.status().identity });
     await serverCommitted;
     assert.equal(f.remotePolicy().enabled, true);
+    const owner = f.requests.find(request => request.body?.claim).body.owner;
+    assert.equal(f.remotePolicy().owner, owner);
     assert.equal(f.saved().enabled.sessionTitles, false);
     assert.equal(f.saved().pendingTitleCleanup.length, 1);
     assert.equal(Object.keys(f.privateDocument().credentials.hub.syncTitleCleanup).length, 1);
@@ -293,6 +296,7 @@ test('actual private-store restart revokes held remote admission after switching
       assert.equal(request.secret, 'old-private');
       assert.equal(request.deviceId, 'one');
       assert.equal(request.body.enabled, false);
+      assert.equal(request.body.owner, owner);
     }
     assert.equal(f.remotePolicy().enabled, false);
     assert.equal(runtime.status().enabled.sessionTitles, false);
@@ -387,4 +391,43 @@ test('actual private-store local OFF defeats a delayed response after the server
     if (release) release();
     fs.rmSync(f.dir, { recursive: true, force: true });
   }
+});
+
+
+test('presentation identities persist privately without reviving optional-sync consent identities', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'presentation-binding-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new CredentialStore(dir);
+  const queue = () => createSyncContentCredentialQueue(() => new CredentialStore(dir));
+  const context = { mode: 'client', url: 'https://hub.example', secret: 'private-original', deviceId: 'one' };
+  const original = queue().resolveIdentity(context);
+  assert.equal(queue().resolvePresentationIdentity(context), original, 'existing journals retain their opaque binding');
+  for (const patch of [{ url: 'https://other.example' }, { secret: 'private-replacement' }, { deviceId: 'two' }, { mode: 'host' }]) {
+    const other = { ...context, ...patch };
+    assert.notEqual(queue().resolvePresentationIdentity(other), original);
+    assert.equal(queue().resolvePresentationIdentity(context), original);
+    queue().resolveIdentity(other);
+    assert.notEqual(queue().resolveIdentity(context), original, 'presentation reuse cannot restore the former consent identity');
+    assert.equal(queue().resolvePresentationIdentity(context), original);
+  }
+  assert.equal(queue().resolvePresentationIdentity({ ...context, mode: 'local' }), '');
+  assert.equal(store.settingsCredentials().accountPresentationIdentities, undefined, 'private bindings never enter settings');
+  assert.match(original, /^[a-f0-9-]{36}$/);
+});
+
+test('failed presentation binding persistence is retried without exposing an uncommitted identity', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'presentation-binding-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new CredentialStore(dir);
+  const queue = createSyncContentCredentialQueue(() => store);
+  const context = { mode: 'client', url: 'https://hub.example', secret: 'private', deviceId: 'one' };
+  const before = store.readDocument();
+  const write = store.writeDocument.bind(store);
+  t.mock.method(store, 'writeDocument', () => { throw new Error('write denied'); });
+  assert.throws(() => queue.resolvePresentationIdentity(context), /write denied/);
+  assert.deepEqual(new CredentialStore(dir).readDocument(), before);
+  t.mock.method(store, 'writeDocument', write);
+  const committed = queue.resolvePresentationIdentity(context);
+  const reloaded = createSyncContentCredentialQueue(() => new CredentialStore(dir));
+  assert.equal(reloaded.resolvePresentationIdentity(context), committed);
 });

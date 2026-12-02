@@ -35,7 +35,7 @@ test('selection resolves host palette and all tokens; style-only selection and c
   const runtime = { resolveSkin: ref => { assert.equal(ref, skin.ref); return skin; } };
   const result = h.preparePluginSkinSettings({ pluginSkinRef: skin.ref }, current, runtime);
   assert.deepEqual(plain(result.authorSkin), { ref: skin.ref, appearance: tokens });
-  assert.deepEqual(plain(result.patch), { themeColors: { chart: '#abcdef', accent: '#654321' }, vendorColors: { existing: '#123456', custom: '#abcdef' } });
+  assert.deepEqual(plain(result.patch), { macGlassFollowSystem: false, themeColors: { chart: '#abcdef', accent: '#654321' }, vendorColors: { existing: '#123456', custom: '#abcdef' } });
   delete skin.colors; delete skin.vendorColors;
   assert.deepEqual(plain(h.preparePluginSkinSettings({ pluginSkinRef: skin.ref }, current, runtime).patch), current);
   delete skin.appearance;
@@ -46,6 +46,7 @@ test('protected snapshot cannot be forged; command is standalone and main-frame-
   const h = helpers({ mainWindow }); const event = { sender, senderFrame: sender.mainFrame };
   h.assertPluginSkinRequest(event, { pluginSkinRef: 'author/mono' });
   h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {} });
+  h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {}, macGlassFollowSystem: false });
   assert.throws(() => h.assertPluginSkinRequest(event, { pluginSkinRef: null, vendorColors: {} }), /standalone/);
   assert.throws(() => h.assertPluginSkinRequest({ sender: {}, senderFrame: {} }, { pluginSkinRef: null, themeColors: {} }), /main window/);
   for (const patch of [{ pluginAuthorSkin: null }, { pluginAuthorSkin: { ref: 'author/mono', appearance: tokens } }, { pluginSkinRef: 'author/mono', themeColors: {} }]) {
@@ -82,7 +83,7 @@ test('actual settings candidate and saveSettings rollback commit palette + snaps
   let fail = true; const writes = [];
   Object.assign(h, { settings: structuredClone(old), previousSettingsState: structuredClone(old), persistedSettingsSnapshot: structuredClone(old),
     cloneSettingsSnapshot: structuredClone, normalizeSyncContentState: value => value || {}, syncContentContext: value => value,
-    contentRuntime: { beforeDestinationChange() {} }, ensureCredentialStore: () => ({ readDocument: () => ({}), replaceSettingsCredentials() {}, writeDocument() {} }), settingsPath: file, refreshTrayContextMenu() {}, reportCredentialStorageError() {},
+    contentRuntime: { beforeDestinationChange() {} }, migrateAccountSlots: () => ({}), LIMIT_PROVIDER_REGISTRY: [], ensureCredentialStore: () => ({ readDocument: () => ({}), replaceSettingsCredentials() {}, writeDocument() {} }), settingsPath: file, refreshTrayContextMenu() {}, reportCredentialStorageError() {},
     persistSettingsAndCredentials: args => persistSettingsAndCredentials({ ...args, writeSettings: (target, value) => { if (fail) throw Error('disk full'); writePrivateJsonAtomic(target, value); writes.push(structuredClone(value)); } }) });
   vm.runInContext(extract(main, 'saveSettings'), h);
   h.skinSelection = selection; h.normalizedPatch = selection.patch;
