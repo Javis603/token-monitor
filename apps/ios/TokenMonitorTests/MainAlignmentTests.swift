@@ -16,7 +16,7 @@ struct MainAlignmentTests {
     }
 
     @Test func accountPresentationUsesProviderAndRegionalKeys() throws {
-        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"alibaba","accountKey":"a","region":"cn","accountEmail":"first@example.com"},{"provider":"alibaba","accountKey":"a","region":"intl"}]}"#)
+        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"alibaba","accountKey":"a","region":"cn","accountEmail":"first@example.com"},{"provider":"alibaba","accountKey":"a","region":"intl","accountEmail":"first@example.com"}]}"#)
         let document = try decode(AccountPresentationDocument.self, #"{"revision":2,"value":{"alibaba":{"labels":{"a:intl":"Work","a:cn":""},"order":["a:intl","a:cn"]}}}"#)
         let rows = try #require(document.apply(to: summary)?.providers)
         #expect(Set(rows.map(\.id)).count == 2)
