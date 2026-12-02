@@ -1863,12 +1863,18 @@ function withClaudePathHints(env = process.env, platform = process.platform) {
   };
 }
 
+function nonNegativeSeconds(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 function claudePtyPythonScript() {
   return `
 import errno, fcntl, json, os, pty, re, select, signal, stat, struct, subprocess, sys, termios, time
 cmd = os.environ.get("TOKEN_MONITOR_CLAUDE_COMMAND_PATH", "claude")
 cwd = os.environ.get("TOKEN_MONITOR_CLAUDE_PROBE_DIR") or os.getcwd()
 timeout = float(os.environ.get("TOKEN_MONITOR_CLAUDE_CLI_TIMEOUT", "35"))
+command_delay = float(os.environ.get("TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS", "5"))
+settle_delay = float(os.environ.get("TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS", "2"))
 slash_command = os.environ.get("TOKEN_MONITOR_CLAUDE_SLASH_COMMAND", "/usage")
 exit_marker = os.environ.get("TOKEN_MONITOR_CLAUDE_EXIT_MARKER_REGEX", "currentsession.*?[0-9]{1,3}(?:\\\\.[0-9]+)?%")
 exit_pattern = re.compile(exit_marker) if exit_marker else None
@@ -2002,7 +2008,7 @@ try:
                 last_enter = now
         if io_closed:
             break
-        if not sent_cmd and now - start > 5 and input_prompt(buf):
+        if not sent_cmd and now - start > command_delay and input_prompt(buf):
             if not write_master(slash_bytes):
                 break
             sent_cmd = True
@@ -2013,7 +2019,7 @@ try:
             last_enter = now
         if sent_cmd and exit_pattern is not None and exit_pattern.search(scan) and matched_at is None:
             matched_at = now
-        if matched_at is not None and now - matched_at >= 2:
+        if matched_at is not None and now - matched_at >= settle_delay:
             break
     sys.stdout.buffer.write(buf)
 finally:
@@ -2072,6 +2078,8 @@ async function runClaudePosixProbe(slashCommand, exitMarkerRegex, deps = {}, dir
     TOKEN_MONITOR_CLAUDE_PROBE_ARGS: JSON.stringify(directArgs || CLAUDE_PROBE_ARGS),
     TOKEN_MONITOR_CLAUDE_NONINTERACTIVE: directArgs ? '1' : '0',
     TOKEN_MONITOR_CLAUDE_CLI_TIMEOUT: String(deps.claudeCliTimeoutSeconds || 35),
+    TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS: String(nonNegativeSeconds(deps.claudeCliCommandDelaySeconds, 5)),
+    TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS: String(nonNegativeSeconds(deps.claudeCliSettleSeconds, 2)),
     TOKEN_MONITOR_CLAUDE_SLASH_COMMAND: slashCommand,
     TOKEN_MONITOR_CLAUDE_EXIT_MARKER_REGEX: exitMarkerRegex || ''
   };

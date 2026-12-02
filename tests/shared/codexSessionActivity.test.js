@@ -14,6 +14,7 @@ const presentation = require('../../src/electron/renderer/edgeDock/presentation'
 const rows = require('../../src/electron/renderer/sessionRows');
 const archive = require('../../src/shared/usage/sessionUsageArchive');
 const { serializeSyncPayload } = require('../../src/shared/syncPayload');
+const { withTransaction } = require('../helpers/sqliteFixture');
 
 const now = Date.parse('2026-10-08T12:00:00Z');
 const boot = now - 120_000;
@@ -39,23 +40,27 @@ function fixture(t) {
   const runtimeFile = path.join(t3Dir, 'server-runtime.json');
   fs.writeFileSync(runtimeFile, JSON.stringify({ version: 1, pid: 1234, startedAt: new Date(boot).toISOString() }));
   const db = new DatabaseSync(path.join(t3Dir, 'statev2.sqlite'));
-  db.exec(`
-    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, updated_at TEXT);
-    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider TEXT, status TEXT, last_run_ordinal INTEGER, updated_at TEXT, payload_json TEXT);
-    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, provider_thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT);
-    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, provider_thread_id TEXT, run_id TEXT, status TEXT, completed_at TEXT);
-    CREATE TABLE orchestration_v2_projection_runtime_requests (node_id TEXT, thread_id TEXT, status TEXT, resolved_at TEXT, kind TEXT, created_at TEXT, payload_json TEXT);
-  `);
-  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)').run('app', 'T3 title', new Date(now).toISOString());
-  db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-    'provider', 'app', 'codex', 'custom-codex', 'active', 1, new Date(now).toISOString(), JSON.stringify({ nativeThreadRef: { nativeId } }));
-  db.prepare('INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, ordinal, status, requested_at) VALUES (?, ?, ?, ?, ?)').run('run', 'provider', 1, 'running', new Date(now - 5000).toISOString());
-  db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?, NULL)').run('node', 'app', 'provider', 'run', 'waiting');
-  db.prepare('INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, ?, NULL, ?, ?, ?)').run(
-    'node', 'app', 'pending', 'user_input', new Date(now - 1000).toISOString(), JSON.stringify({ responseCapability: { type: 'live' }, prompt: 'PRIVATE' }));
+  withTransaction(db, () => {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, updated_at TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider TEXT, status TEXT, last_run_ordinal INTEGER, updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, provider_thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT);
+      CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, provider_thread_id TEXT, run_id TEXT, status TEXT, completed_at TEXT);
+      CREATE TABLE orchestration_v2_projection_runtime_requests (node_id TEXT, thread_id TEXT, status TEXT, resolved_at TEXT, kind TEXT, created_at TEXT, payload_json TEXT);
+    `);
+    db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)').run('app', 'T3 title', new Date(now).toISOString());
+    db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      'provider', 'app', 'codex', 'custom-codex', 'active', 1, new Date(now).toISOString(), JSON.stringify({ nativeThreadRef: { nativeId } }));
+    db.prepare('INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, ordinal, status, requested_at) VALUES (?, ?, ?, ?, ?)').run('run', 'provider', 1, 'running', new Date(now - 5000).toISOString());
+    db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?, NULL)').run('node', 'app', 'provider', 'run', 'waiting');
+    db.prepare('INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, ?, NULL, ?, ?, ?)').run(
+      'node', 'app', 'pending', 'user_input', new Date(now - 1000).toISOString(), JSON.stringify({ responseCapability: { type: 'live' }, prompt: 'PRIVATE' }));
+  });
   const catalog = new DatabaseSync(path.join(home, '.codex', 'state_5.sqlite'));
-  catalog.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER, title TEXT)');
-  catalog.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(nativeId, file, Math.floor(now / 1000), 'Native title');
+  withTransaction(catalog, () => {
+    catalog.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER, title TEXT)');
+    catalog.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(nativeId, file, Math.floor(now / 1000), 'Native title');
+  });
   t.after(() => { if (db.isOpen) db.close(); if (catalog.isOpen) catalog.close(); fs.rmSync(home, { recursive: true, force: true }); });
   const options = { homeDir: home, env: {}, now, readProcessStarts: async () => new Map([[1234, boot - 1000]]) };
   const key = 'codex:' + id;

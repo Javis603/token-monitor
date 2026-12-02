@@ -10,6 +10,7 @@ let sqlite = null;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 
 const metadata = require('../../src/shared/providers/codex/sessionMetadata');
+const { withTransaction } = require('../helpers/sqliteFixture');
 const maybe = sqlite ? test : test.skip;
 const tmpDirs = [];
 
@@ -22,18 +23,20 @@ function makeDb(rows, schema = 'full') {
   tmpDirs.push(root);
   const file = path.join(root, 'state_5.sqlite');
   const db = new sqlite.DatabaseSync(file);
-  if (schema === 'minimal') {
-    db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT)');
-    const insert = db.prepare('INSERT INTO threads (id, title) VALUES (?, ?)');
-    for (const row of rows) insert.run(row.id, row.title || '');
-  } else {
-    db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, preview TEXT, first_user_message TEXT, title TEXT, model TEXT, thread_source TEXT, source TEXT, reasoning_effort TEXT)');
-    const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    for (const row of rows) insert.run(
-      row.id, row.name || '', row.preview || '', row.firstUserMessage || '', row.title || '',
-      row.model || '', row.threadSource || '', row.source || '', row.effort || ''
-    );
-  }
+  withTransaction(db, () => {
+    if (schema === 'minimal') {
+      db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT)');
+      const insert = db.prepare('INSERT INTO threads (id, title) VALUES (?, ?)');
+      for (const row of rows) insert.run(row.id, row.title || '');
+    } else {
+      db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, preview TEXT, first_user_message TEXT, title TEXT, model TEXT, thread_source TEXT, source TEXT, reasoning_effort TEXT)');
+      const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (const row of rows) insert.run(
+        row.id, row.name || '', row.preview || '', row.firstUserMessage || '', row.title || '',
+        row.model || '', row.threadSource || '', row.source || '', row.effort || ''
+      );
+    }
+  });
   db.close();
   return file;
 }
@@ -47,16 +50,18 @@ function makeT3Db(rows, { cursorColumn = 'resume_cursor_json', deletedColumn = '
   const file = targetFile || path.join(root, 'state.sqlite');
   const db = new sqlite.DatabaseSync(file);
   const deleted = deletedColumn ? `, ${deletedColumn} TEXT` : '';
-  db.exec(`CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, title TEXT${deleted})`);
-  db.exec(`CREATE TABLE provider_session_runtime (thread_id TEXT PRIMARY KEY, provider_name TEXT, ${cursorColumn} TEXT)`);
-  for (const row of rows) {
-    const columns = deletedColumn ? `(thread_id, title, ${deletedColumn})` : '(thread_id, title)';
-    const placeholders = deletedColumn ? '(?, ?, ?)' : '(?, ?)';
-    const values = deletedColumn ? [row.t3ThreadId, row.title, row.deletedAt || null] : [row.t3ThreadId, row.title];
-    db.prepare(`INSERT INTO projection_threads ${columns} VALUES ${placeholders}`).run(...values);
-    db.prepare(`INSERT INTO provider_session_runtime (thread_id, provider_name, ${cursorColumn}) VALUES (?, ?, ?)`)
-      .run(row.t3ThreadId, row.providerName || 'codex', JSON.stringify({ threadId: row.codexThreadId }));
-  }
+  withTransaction(db, () => {
+    db.exec(`CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, title TEXT${deleted})`);
+    db.exec(`CREATE TABLE provider_session_runtime (thread_id TEXT PRIMARY KEY, provider_name TEXT, ${cursorColumn} TEXT)`);
+    for (const row of rows) {
+      const columns = deletedColumn ? `(thread_id, title, ${deletedColumn})` : '(thread_id, title)';
+      const placeholders = deletedColumn ? '(?, ?, ?)' : '(?, ?)';
+      const values = deletedColumn ? [row.t3ThreadId, row.title, row.deletedAt || null] : [row.t3ThreadId, row.title];
+      db.prepare(`INSERT INTO projection_threads ${columns} VALUES ${placeholders}`).run(...values);
+      db.prepare(`INSERT INTO provider_session_runtime (thread_id, provider_name, ${cursorColumn}) VALUES (?, ?, ?)`)
+        .run(row.t3ThreadId, row.providerName || 'codex', JSON.stringify({ threadId: row.codexThreadId }));
+    }
+  });
   db.close();
   return file;
 }
@@ -67,16 +72,18 @@ function makeT3V2Db(rows, stateDir) {
   fs.mkdirSync(root, { recursive: true });
   const file = path.join(root, 'statev2.sqlite');
   const db = new sqlite.DatabaseSync(file);
-  db.exec('CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, default_provider TEXT, deleted_at TEXT, updated_at TEXT)');
-  db.exec('CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, driver TEXT, provider_session_id TEXT, payload_json TEXT)');
-  rows.forEach((row, index) => {
-    db.prepare('INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)')
-      .run(row.t3ThreadId, row.title, row.defaultProvider || 'codex', row.deletedAt || null, row.updatedAt || '2026-10-04T00:00:00Z');
-    db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?)')
-      .run(`provider-${index}`, row.t3ThreadId, row.provider || 'codex', row.driver || 'codex',
-        'provider-session:provider-instance:codex:shared', row.payload ?? JSON.stringify({
-          nativeThreadRef: { driver: row.driver || 'codex', nativeId: row.codexThreadId }
-        }));
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, default_provider TEXT, deleted_at TEXT, updated_at TEXT)');
+    db.exec('CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, driver TEXT, provider_session_id TEXT, payload_json TEXT)');
+    rows.forEach((row, index) => {
+      db.prepare('INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)')
+        .run(row.t3ThreadId, row.title, row.defaultProvider || 'codex', row.deletedAt || null, row.updatedAt || '2026-10-04T00:00:00Z');
+      db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?)')
+        .run(`provider-${index}`, row.t3ThreadId, row.provider || 'codex', row.driver || 'codex',
+          'provider-session:provider-instance:codex:shared', row.payload ?? JSON.stringify({
+            nativeThreadRef: { driver: row.driver || 'codex', nativeId: row.codexThreadId }
+          }));
+    });
   });
   db.close();
   return file;

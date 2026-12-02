@@ -2,6 +2,12 @@
 
 Run `npm run verify` for lint and the Node test suite. Run `npm run test:coverage` to execute the same suite with JavaScript coverage. Both commands require the project's supported Node version and installed development dependencies.
 
+## CI selection and time-zone tests
+
+The time-zone job runs every test file not listed in `tests/timezone-exempt.json` at each sampled UTC offset. Exemptions come from probe evidence collected by `scripts/ci/tz-probe.js`, and every time-zone job first re-proves them with `node scripts/ci/timezone-manifest.js --check`. When that check fails because a file started reaching local time or `env:TZ`, regenerate the manifest on Linux with `node scripts/ci/timezone-manifest.js --write` and commit the result; generation refuses other platforms because exemptions are platform-dependent. New test files are covered by default because unlisted files are time-zone-sensitive until proven otherwise.
+
+`scripts/ci/plan.js` decides which CI jobs a change needs. Docs-only pull requests — documentation under `docs/` in supported Markdown/image formats, or root-level Markdown files — run only the Ubuntu/Node 24 test leg. The Widget job runs when packaged paths (`build.files` in `package.json`) or Widget/build inputs change, and on main. The `CI result` job is the single check that summarises all planned jobs.
+
 ## Coverage reports
 
 Coverage uses [c8](https://github.com/bcoe/c8) as a development dependency around the existing `node:test` runner. Node 22 and 24's built-in test coverage reports only loaded files; c8's `all` option also includes source files that the tests never load, at zero coverage. This keeps untested entry points in the denominator without a custom coverage collector or a test-framework migration.

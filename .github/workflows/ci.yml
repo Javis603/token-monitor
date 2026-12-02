@@ -4,35 +4,66 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # PRs supersede their own runs; every main push keeps a unique group so a
+  # burst of merges never drops a pending run.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  TEST_REPORTERS: >-
+    --test-reporter=spec --test-reporter-destination=stdout
+    --test-reporter=./scripts/ci/test-timing-reporter.js
+
 jobs:
+  plan:
+    # Decides which jobs this change needs (scripts/ci/plan.js). Anything other
+    # than a docs-only pull request runs everything; a planner error fails the
+    # run instead of skipping work.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      timezones: ${{ steps.plan.outputs.timezones }}
+      widget: ${{ steps.plan.outputs.widget }}
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          # The merge base of base...head must be local for the diff.
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+      - id: plan
+        run: node scripts/ci/plan.js
+
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.node-version }})
+    needs: plan
     runs-on: ${{ matrix.os }}
     # Bound stalled test runs instead of waiting for GitHub's six-hour default.
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        # Exercise the minimum Node where chokidar 6 runs, plus Node 24 on every OS.
-        os: [ubuntu-latest]
-        node-version: ['22.22.0', '24']
-        include:
-          - os: windows-latest
-            node-version: '22.22.0'
-          - os: macos-latest
-            node-version: '24'
-          - os: windows-latest
-            node-version: '24'
+      # Exercise the minimum Node where chokidar 6 runs, plus Node 24 on every
+      # OS; the legs are listed in scripts/ci/plan.js (LEGS).
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -40,20 +71,30 @@ jobs:
       - name: Verify vendored worker shared code is in sync
         # Drift check is OS-independent; running it once on Linux avoids
         # false positives from Windows CRLF checkout vs the LF sync writes.
-        if: runner.os == 'Linux'
+        if: matrix.static
         run: |
           npm run sync:worker
           git diff --exit-code worker/src/shared \
             || { echo "::error::worker/src/shared is stale — run 'npm run sync:worker' and commit."; exit 1; }
-      - run: npm run lint
-      - run: npm run typecheck
+      - if: matrix.static
+        run: npm run lint
+      - if: matrix.static
+        run: npm run typecheck
       - name: Run tests with coverage
         id: coverage
-        if: runner.os == 'Linux' && matrix.node-version == '24'
-        run: npm run test:coverage
+        if: matrix.coverage
+        run: npx c8 node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
       - name: Run tests
-        if: runner.os != 'Linux' || matrix.node-version != '24'
-        run: npm test
+        if: ${{ !matrix.coverage }}
+        run: node --test $TEST_REPORTERS --test-reporter-destination=test-timing.json "tests/**/*.test.js"
+      - name: Upload test timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-timing-${{ runner.os }}-node${{ matrix.node-version }}
+          path: test-timing.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload coverage reports
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -75,51 +116,64 @@ jobs:
     # This is a list rather than "UTC plus one other" because each offset failed
     # a different subset of the suite (#481): +02 and +10 were green while +07
     # was not, and Kathmandu is here because +05:45 is not a whole hour.
+    #
+    # Files listed in tests/timezone-exempt.json reach no local-time API at
+    # all (scripts/ci/tz-probe.js), so they run once in the os × node matrix
+    # only. Every other file, including any new one, runs at every offset.
+    needs: plan
+    if: needs.plan.outputs.timezones == 'true'
     runs-on: ubuntu-latest
-    # Allow for seven sequential suite runs while still bounding stalls.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Run the suite at several UTC offsets
-        # Overlap I/O and real timer waits inside each suite without adding
-        # runners or running multiple timezone suites simultaneously.
+      - name: Confirm the time-zone guard rejects an unknown zone
         run: |
+          if TZ=Invalid/Zone node scripts/ci/tz-guard.js; then
+            echo "::error::scripts/ci/tz-guard.js accepted an invalid zone"; exit 1
+          fi
+      - name: Re-prove that exempt files never use local time
+        run: node scripts/ci/timezone-manifest.js --check
+      - name: Run time-zone-sensitive files at several UTC offsets
+        # Each zone gets its own runner process tree, so no two suites share a TZ.
+        run: |
+          mapfile -t files < <(node scripts/ci/timezone-manifest.js --list-sensitive)
+          echo "${#files[@]} time-zone-sensitive test files"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no time-zone-sensitive files listed"; exit 1; }
           for tz in Asia/Ho_Chi_Minh Asia/Kathmandu Pacific/Chatham America/Los_Angeles Pacific/Honolulu Pacific/Pago_Pago Pacific/Kiritimati; do
             echo "::group::TZ=$tz"
-            TZ="$tz" node --test --test-concurrency=8 "tests/**/*.test.js"
+            TZ="$tz" node scripts/ci/tz-guard.js
+            TZ="$tz" node --test --test-concurrency=8 $TEST_REPORTERS \
+              --test-reporter-destination="test-timing-${tz//\//-}.json" "${files[@]}"
             echo "::endgroup::"
           done
-
-  mac-widget:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Upload test timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - name: Run macOS Widget Node tests
-        run: >-
-          node --test
-          tests/shared/macWidgetSnapshot.test.js
-          tests/electron/macWidgetBridge.test.js
-          tests/electron/macWidgetDeepLink.test.js
-          tests/electron/macWidgetHistory.test.js
-          tests/electron/macWidgetHistoryStore.test.js
-          tests/electron/macWidgetSnapshotController.test.js
-          tests/electron/macWidgetSnapshotLane.test.js
-          tests/electron/macWidgetLaunchServicesRecovery.test.js
-          tests/electron/macWidgetReloader.test.js
-          tests/electron/macWidgetSigning.test.js
-          tests/electron/macosProvisioning.test.js
-          tests/electron/macWidgetIntegration.test.js
-          tests/electron/macWidgetVerifier.test.js
+          name: test-timing-timezones
+          path: test-timing-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  widget:
+    name: mac-widget
+    needs: plan
+    # Runs when a packaged path, the Widget build or this workflow changes, and
+    # on every push to main.
+    if: needs.plan.outputs.widget == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
       - name: Run native macOS Widget tests
         run: >-
           xcodebuild
@@ -128,17 +182,12 @@ jobs:
           -destination 'platform=macOS'
           test
           CODE_SIGNING_ALLOWED=NO
-      - name: Build and verify arm64 Widget extension
-        env:
-          TOKEN_MONITOR_WIDGET_ARCH: arm64
-        run: |
-          npm run build:mac-widget
-          test -d build/macos-widget/TokenMonitorWidget.appex
-          test -x build/macos-widget/TokenMonitorWidgetReloader
-          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
-          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "arm64"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
-      - name: Package and verify a complete local Widget app
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Package and verify a complete arm64 local Widget app
         env:
           TOKEN_MONITOR_WIDGET_ENABLED: '1'
           TOKEN_MONITOR_WIDGET_ARCH: arm64
@@ -149,15 +198,10 @@ jobs:
         run: |
           npm run pack:mac:widget
           npm run verify:mac:widget-app
-      - name: Build and verify x64 Widget extension
-        env:
-          TOKEN_MONITOR_WIDGET_ARCH: x64
-        run: |
-          npm run build:mac-widget
           test -d build/macos-widget/TokenMonitorWidget.appex
           test -x build/macos-widget/TokenMonitorWidgetReloader
-          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
-          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "arm64"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
       - name: Package and verify a complete x64 local Widget app
         env:
@@ -170,5 +214,25 @@ jobs:
         run: |
           npm run pack:mac:widget:x64
           npm run verify:mac:widget-app -- "dist/mac-x64/mac/Token Monitor.app"
-      - name: Check Widget CI diff
-        run: git diff --check
+          test -d build/macos-widget/TokenMonitorWidget.appex
+          test -x build/macos-widget/TokenMonitorWidgetReloader
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
+          test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
+
+  result:
+    # The single check to require: it fails unless every job the plan asked
+    # for succeeded and every job it skipped really was skipped.
+    name: CI result
+    needs: [plan, test, timezones, widget]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci/gate.js
