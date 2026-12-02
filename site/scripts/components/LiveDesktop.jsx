@@ -376,7 +376,11 @@ function FullDesktop() {
       <div
         id="desktop-tray-window" hidden={!compact && !trayOpen}
         className="desktop-window app-window app-window--widget"
-        style={{ left: widgetLeft + "px", top: widgetTop + "px", transform: "scale(" + scale + ")" }}
+        style={{
+          left: widgetLeft, top: widgetTop, transform: "scale(" + scale + ")",
+          "--wallpaper-left": -widgetLeft / scale + "px", "--wallpaper-top": -widgetTop / scale + "px",
+          "--wallpaper-width": size.width / scale + "px", "--wallpaper-height": size.height / scale + "px"
+        }}
       >
         <iframe ref={widgetRef} onLoad={() => setWidgetReady(true)} src={src} title={t("desktop.widgetTitle", "Token Monitor, running live in your browser")} width={WIDGET.width} height={WIDGET.height} />
       </div>

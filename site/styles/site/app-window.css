@@ -29,6 +29,26 @@
 }
 .app-window--widget iframe { width: 340px; height: 650px; border-radius: 14px; }
 
+/* The tray sits over static wallpaper. Frost a matching slice locally so an
+   animated dock card cannot invalidate part of the tray's backdrop. */
+.desktop-window.app-window--widget {
+  overflow: hidden;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.desktop-window.app-window--widget::before {
+  content: "";
+  position: absolute;
+  left: var(--wallpaper-left);
+  top: var(--wallpaper-top);
+  width: var(--wallpaper-width);
+  height: var(--wallpaper-height);
+  z-index: -1;
+  pointer-events: none;
+  background: var(--demo-wallpaper);
+  filter: var(--vibrancy-hud);
+}
+
 .app-window--dashboard {
   --app-scale: 1;
   width: 100%;

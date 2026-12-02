@@ -1,4 +1,4 @@
-import { MacMenuBar, renderMenuQuotas } from "./MacMenuBar.jsx";
+import { MacClock, MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   formatCompact,
@@ -100,7 +100,7 @@ export default function SurfacesBento() {
           <div className="bento-card-head">
             <div>
               <h3>{t("surfaces.menubar.title", "Menu bar & tray composer")}</h3>
-              <p>{t("surfaces.menubar.body", "Check the remaining quota and reset times for Codex and Claude at a glance.")}</p>
+              <p>{t("surfaces.menubar.body", "Check the remaining quota and reset times for Antigravity and Claude at a glance.")}</p>
             </div>
 
           </div>
@@ -108,11 +108,20 @@ export default function SurfacesBento() {
           {loadRenderer && <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
             src={"app/src/electron/renderer/index.html?lang=" + encodeURIComponent(lang)}
             onLoad={() => setFrameReady(n => n + 1)} title="Menu bar renderer" />}
-          <MacMenuBar tray={
-            <span className="desktop-tray-item">
-              {trayImage && <img className="native-tray-image" src={trayImage} alt={t("surfaces.menubar.title", "Menu bar")} />}
-            </span>
-          } />
+          <div className="composer-desktop">
+            <div className="composer-menubar">
+              <span className="composer-menu-left">
+                <img src="assets/icons/os-apple.svg" alt="" width="13" height="13" />
+                <strong>Token Monitor</strong>
+                {["file", "edit", "view"].map(key => <span key={key}>{t("menubar." + key)}</span>)}
+              </span>
+              <span className="composer-menu-right">
+                {trayImage && <img className="native-tray-image" src={trayImage} alt={t("surfaces.menubar.title")} />}
+                <MacStatusIcons />
+                <MacClock compact />
+              </span>
+            </div>
+          </div>
 
           <div className="bento-presets" role="group" aria-label={t("surfaces.menubar.title", "Menu bar")}>
             {["pct", "reset", "bars"].map(mode => (

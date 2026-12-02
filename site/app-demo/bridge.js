@@ -280,6 +280,8 @@ function demoHistoryPayload(key, width, opening, renderToken, language) {
     };
   });
   if (!windows.length) return null;
+  var palette = { ...vendors.vendorColors(), ...settings.vendorColors };
+  var colorId = provider.provider === "factory" ? "droid" : provider.provider;
   return {
     persistent: true,
     range: { grain: "day", day: new Date(now).toISOString().slice(0, 10) },
@@ -294,7 +296,7 @@ function demoHistoryPayload(key, width, opening, renderToken, language) {
     updatedAt: provider.updatedAt,
     locale: language || (settings.language && settings.language !== "auto" ? settings.language : "en"),
     textScale: 1,
-    color: "#8eb8ff",
+    color: palette[colorId] || palette.default,
     interfaceFont: "",
     layoutWidth: width,
     renderToken: renderToken,

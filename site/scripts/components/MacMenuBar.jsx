@@ -14,23 +14,18 @@ export function renderMenuQuotas(app, stats, preset = "pct") {
     }
     items.push(item);
   }
-  for (var provider of ["codex", "claude"]) {
+  for (var provider of ["antigravity", "claude"]) {
     if (items.length) add("spacer");
     add("providerIcon", provider);
-    var multipleWindows = (stats.limits?.providers.find(account => account.provider === provider)?.windows.length || 0) > 1;
-    if (preset === "bars") add(multipleWindows ? "doubleBar" : "singleBar", provider);
-    else if (preset === "reset" && !multipleWindows) add("percentReset", provider);
-    else {
-      add(multipleWindows ? "doublePercent" : "percent", provider);
-      if (preset === "reset") add("doubleReset", provider);
-    }
+    add(preset === "bars" ? "doubleBar" : "doublePercent", provider);
+    if (preset === "reset") add("doubleReset", provider);
   }
   var colors = { text: "#fff", fill: "#fff", track: "rgba(255,255,255,.3)" };
   return app.renderCustomTrayLayout(stats, { version: api.VERSION, items }, 44, colors,
     { templateIconColor: colors.text });
 }
 
-function MacStatusIcons() {
+export function MacStatusIcons() {
   return <span className="mac-status-icons" aria-hidden="true">
     <svg viewBox="0 0 24 18" fill="currentColor">
       <path d="M.6 4.8a18 18 0 0 1 22.8 0l-2.1 2.5a14.7 14.7 0 0 0-18.6 0Zm4 4.8a11.7 11.7 0 0 1 14.8 0l-2.2 2.5a8.3 8.3 0 0 0-10.4 0Zm4.2 4.8a5.1 5.1 0 0 1 6.4 0l-2.6 3a.8.8 0 0 1-1.2 0Z" />
@@ -42,8 +37,8 @@ function MacStatusIcons() {
     </svg>
   </span>;
 }
-export function MacMenuBar({ tray, hidden }) {
-  const { t, lang } = useSiteLang();
+export function MacClock({ compact = false }) {
+  const { lang } = useSiteLang();
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const tick = window.setInterval(() => setNow(new Date()), 15000);
@@ -51,7 +46,15 @@ export function MacMenuBar({ tray, hidden }) {
   }, []);
 
   const time = { hour: "numeric", minute: "2-digit" };
-  const full = { weekday: "short", month: "short", day: "numeric", ...time };
+  const full = compact ? { weekday: "short", ...time } : { weekday: "short", month: "short", day: "numeric", ...time };
+  return <time className="desktop-menu-clock" dateTime={now.toISOString()}>
+    <span className="desktop-menu-clock-full">{now.toLocaleString(lang, full)}</span>
+    {compact && <span className="desktop-menu-clock-short">{now.toLocaleString(lang, time)}</span>}
+  </time>;
+}
+
+export function MacMenuBar({ tray, hidden }) {
+  const { t } = useSiteLang();
   return <div className="desktop-menubar" hidden={hidden}>
     <span className="desktop-menubar-left">
       <img src="assets/icons/os-apple.svg" alt="" width="14" height="14" />
@@ -63,10 +66,7 @@ export function MacMenuBar({ tray, hidden }) {
     <span className="desktop-menubar-right">
       {tray}
       <MacStatusIcons />
-      <time className="desktop-menu-clock" dateTime={now.toISOString()}>
-        <span className="desktop-menu-clock-full">{now.toLocaleString(lang, full)}</span>
-        <span className="desktop-menu-clock-short">{now.toLocaleString(lang, time)}</span>
-      </time>
+      <MacClock />
     </span>
   </div>;
 }

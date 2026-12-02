@@ -230,39 +230,42 @@
 
 /* Menu bar composer */
 .bento-menubar { container-type: inline-size; }
-.bento-menubar .desktop-menubar {
-  position: relative;
-  border-radius: 7px;
-  background-image: linear-gradient(90deg, rgba(6, 9, 15, .12), rgba(6, 9, 15, .54) 55%), var(--demo-wallpaper);
-  background-size: 100% 640px;
-  background-position: center top;
-  background-repeat: no-repeat;
+.composer-desktop {
+  border-radius: 9px;
+  background: radial-gradient(ellipse at 74% 5%, #293746, transparent 58%), linear-gradient(120deg, #101720, #192129 62%, #11151d);
+  min-height: 100px;
 }
-.bento-menubar .desktop-menubar-left { flex: 1 1 auto; min-width: 0; }
-.bento-menubar .desktop-menubar-left strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.bento-menubar .desktop-menubar-right { flex: 0 0 auto; max-width: calc(100% - 26px); }
-.bento-menubar .desktop-menu-labels {
-  flex-wrap: wrap;
-  min-width: 0;
-  max-height: 1lh;
-  overflow: hidden;
-  row-gap: 0;
+.composer-menubar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 0 12px;
+  color: rgba(255, 255, 255, .94);
+  font: 500 .68rem/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  white-space: nowrap;
 }
-.bento-menubar .desktop-tray-item { background: rgba(255,255,255,.14); }
-@container (max-width: 500px) {
-  .bento-menubar .desktop-menu-labels { display: none; }
+.composer-menu-left, .composer-menu-right { display: inline-flex; align-items: center; }
+.composer-menu-left { min-width: 0; gap: 14px; }
+.composer-menu-left img { flex: none; filter: brightness(0) invert(1); }
+.composer-menu-left strong { overflow: hidden; text-overflow: ellipsis; }
+.composer-menu-right { min-width: 0; gap: 10px; }
+.composer-menu-right .native-tray-image { min-width: 0; }
+.composer-menu-right .mac-status-icons { font-size: 13px; gap: 10px; }
+@container (max-width: 560px) {
+  .composer-menu-left > span { display: none; }
 }
-@container (max-width: 455px) {
-  .bento-menubar .desktop-menubar { padding-inline: 12px; }
-  .bento-menubar :is(.desktop-menubar-left, .desktop-menubar-right, .mac-status-icons) { gap: 10px; }
-  .bento-menubar .desktop-menu-clock-full { display: none; }
-  .bento-menubar .desktop-menu-clock-short { display: inline; }
+@container (max-width: 410px) {
+  .composer-menu-left strong, .composer-menubar .desktop-menu-clock-full { display: none; }
+  .composer-menubar .desktop-menu-clock-short { display: inline; }
 }
-@container (max-width: 380px) {
-  .bento-menubar .desktop-menubar-left strong { display: none; }
+@container (max-width: 330px) {
+  .composer-menubar .desktop-menu-clock { display: none; }
 }
-@container (max-width: 300px) {
-  .bento-menubar .desktop-menu-clock { display: none; }
+@container (max-width: 260px) {
+  .composer-menubar { padding-inline: 8px; gap: 8px; }
+  .composer-menu-right, .composer-menu-right .mac-status-icons { gap: 6px; }
 }
 .surface-mock.bubble { position: relative; gap: 12px; }
 .bub-glass { border: 0; color: var(--ink); }

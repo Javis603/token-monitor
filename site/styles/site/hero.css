@@ -564,7 +564,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
-.live-desktop, .hero-stage, .bento-menubar {
+.live-desktop, .hero-stage {
   --demo-wallpaper:
     radial-gradient(ellipse 108% 96% at 95% 113%,
       #11162c 36%, #243657 54%, #445a80 64%, #9995ab 68%, #f5cabb 69%, transparent 70%),
