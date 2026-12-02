@@ -910,10 +910,14 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     emitEvent('probe-start', lane.provider, { reason: intent.reason, probes: activeProbes() });
     let reportedRetryAfterMs = null;
     try {
+      const { deviceId } = config;
       const resolved = deps.resolveConfigSnapshot
         ? await deps.resolveConfigSnapshot(cloneValue(intent.scope), cloneValue(config))
         : config;
       const configSnapshot = cloneValue(resolved || config);
+      // The registered device belongs to the runtime's envelope. A fresh
+      // credential/settings snapshot may not carry that identity.
+      if (deviceId !== undefined) configSnapshot.deviceId = deviceId;
       configSnapshot.limitProviders = [lane.provider];
       if (intent.accountScoped || (lane.provider === 'minimax' && intent.scope.source === 'api')) {
         configSnapshot.limitRefreshScope = cloneValue(intent.scope);

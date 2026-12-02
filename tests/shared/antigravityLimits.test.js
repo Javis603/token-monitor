@@ -1068,11 +1068,14 @@ for (const cliUnavailable of ['missing', 'timeout']) test(`Antigravity keeps the
 });
 
 test('Antigravity hides RPC cache while CLI is live and preserves it for fallback', async t => {
+  const { hashKey } = require('../../src/shared/hashKey');
+  const deviceId = 'registered-alt-device';
   let cli = false;
   let email = 'first@example.com';
   let now = Date.now();
   const windows = [{ kind: 'weekly', name: 'Gemini weekly', remainingFraction: 0.75 }];
-  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], deviceId }, {
+    resolveConfigSnapshot: () => ({}),
     autoStart: false, autoRetry: false, now: () => now,
     antigravityCliQuota: async () => cli ? { windows } : null,
     antigravityProbe: async () => ({ accountEmail: email, windows })
@@ -1087,7 +1090,9 @@ test('Antigravity hides RPC cache while CLI is live and preserves it for fallbac
   email = 'second@example.com';
   await refresh();
   cli = true;
-  assert.deepEqual((await refresh()).map(row => row.source), ['cli']);
+  const cliRows = await refresh();
+  assert.deepEqual(cliRows.map(row => row.source), ['cli']);
+  assert.equal(cliRows[0].accountKey, hashKey('antigravity', 'agy-cli', deviceId));
   const [diagnostics] = runtime.getDiagnostics().providers;
   assert.equal(diagnostics.lastFailureCode, null);
   assert.equal(diagnostics.lastFailureDetail, null);
