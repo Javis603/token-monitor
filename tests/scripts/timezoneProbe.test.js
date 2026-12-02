@@ -552,6 +552,17 @@ test('inherited child and worker environments must retain the recorded owner', (
   assert.ok(run.reasons.has('worker-uninstrumented'));
 });
 
+test('node children are checked against a replaced process environment', (t) => {
+  const run = runFixture(t, `
+    const assert = require('node:assert/strict');
+    process.env = {};
+    const child = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
+    assert.equal(child.status, 0, child.error?.message);
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('child-uninstrumented:node'));
+});
+
 test('child probe output must be absolute and child launch options are read by Node', (t) => {
   const relative = runFixture(t, `
     const path = require('node:path');

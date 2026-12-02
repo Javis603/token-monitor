@@ -355,8 +355,8 @@ function inspectChild(kind, command, args) {
     record('child-uninstrumented:node');
     return;
   }
-  const effectiveEnv = envDescriptor ? envDescriptor.value : realProcessEnvironment;
   withoutEnvReadRecording(() => {
+    const effectiveEnv = envDescriptor?.value || process.env;
     if (!envHasNodeOptions(effectiveEnv) || !envHasProbeOutput(effectiveEnv) || !envHasProbeOwner(effectiveEnv)) {
       record('child-uninstrumented:node');
     }
