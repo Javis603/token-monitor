@@ -64,6 +64,7 @@ struct LimitProviderOrderEditor: View {
         .scrollContentBackground(.hidden)
         .background { AppBackground() }
         .navigationTitle("AI Limits")
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
         .toolbar {

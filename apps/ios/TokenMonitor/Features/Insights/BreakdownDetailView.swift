@@ -37,6 +37,7 @@ struct BreakdownDetailView: View {
             .refreshable { await store.refresh() }
         }
         .navigationTitle(Text(LocalizedStringKey(kind.title)))
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
     }

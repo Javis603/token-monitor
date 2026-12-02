@@ -19,12 +19,18 @@ extension UsageHistory {
                 + 28 * exp(-pow((Double(offset % 31) - 17) / 2.2, 2))
             let variation = Double((offset * 13) % 9) - 4
             let tokens = offset % 19 == 0 ? 0 : max(0, baseline + burst + variation) * 1_000_000
+            let cost = tokens / 1_000_000 * (0.75 + Double(offset % 5) * 0.03)
+            let share = 0.6 + 0.2 * sin(phase * 0.17)
+            let codex = HistoryDay.Amount(tokens: tokens * share, cost: cost * share)
+            let claude = HistoryDay.Amount(tokens: tokens * (1 - share), cost: cost * (1 - share))
             return HistoryDay(
                 date: dayFormatter.string(from: date),
                 tokens: tokens,
-                cost: tokens / 1_000_000 * (0.75 + Double(offset % 5) * 0.03),
+                cost: cost,
                 messages: 120 + Double(offset * 4),
-                activeTimeMs: tokens / 1_000_000 * 240_000
+                activeTimeMs: tokens / 1_000_000 * 240_000,
+                perClient: ["codex": codex, "claude": claude],
+                perModel: ["gpt-5.5": codex, "claude-opus-4.5": claude]
             )
         }
         let monthly = (0..<6).map { offset in

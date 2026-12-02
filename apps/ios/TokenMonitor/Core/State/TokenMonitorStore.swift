@@ -35,7 +35,7 @@ final class TokenMonitorStore {
     @ObservationIgnored
     private var configuration: HubConfiguration?
 
-    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private(set) var generation = UUID()
     @ObservationIgnored private var publication = 0
     @ObservationIgnored private var historyRevision: String?
     @ObservationIgnored private var refreshID: UUID?
@@ -97,6 +97,17 @@ final class TokenMonitorStore {
         displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
     }
 
+    func dashboardDevices() async throws -> [DashboardHistorySource] {
+        guard let configuration else { return [] }
+        return try await client.fetchDashboardDevices(configuration: configuration)
+    }
+
+    func dashboardRange(deviceID: String, selection: String, dates: ClosedRange<String>, revision: String) async throws -> UsagePeriod? {
+        guard let configuration else { return nil }
+        return try await client.fetchDashboardRange(deviceID: deviceID, selection: selection, dates: dates,
+                                                   revision: revision, configuration: configuration)
+    }
+
     func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>) -> TokenMonitorSharedPayload.Snapshot? {
         guard configuration != nil, let stats else { return nil }
         return .make(stats: stats, history: currentHistory, limitProviderOrder: limitProviderOrder,
@@ -120,22 +131,32 @@ final class TokenMonitorStore {
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let resolver = modelAliases.resolver(modelIDs: modelIDs)
-        displayPeriods = (stats.periods ?? [:]).mapValues { period in
-            var result = period
-            result.models = ModelAliasSettings.fold(period.models, using: resolver)
-            result.modelCosts = ModelAliasSettings.fold(period.modelCosts, using: resolver)
-            result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
-            result.sessions = period.sessions?.map { key, session in
-                var result = session
-                if session.client == "cursor" {
-                    result.grokBotSession = session.isGrokBot(key: key) || botIDs.contains(session.identityKey(fallback: key))
-                }
-                result.latestModel = session.latestModel.map { resolver[$0] ?? $0 }
-                result.models = ModelAliasSettings.fold(session.models, using: resolver)
-                return (key, result)
-            }.reduce(into: [String: SessionUsage]()) { $0[$1.0] = $1.1 }
-            return result
+        displayPeriods = (stats.periods ?? [:]).mapValues { project($0, resolver: resolver, botIDs: botIDs) }
+    }
+
+    func dashboardDisplayPeriod(_ period: UsagePeriod) -> UsagePeriod {
+        let ids = Array((period.models ?? [:]).keys) + (period.sessions ?? [:]).values.flatMap {
+            Array(($0.models ?? [:]).keys) + [$0.latestModel].compactMap { $0 }
         }
+        let resolver = modelAliases.resolver(modelIDs: ids)
+        return project(period, resolver: resolver, botIDs: Set(stats?.grokBotSessionIds ?? []))
+    }
+
+    private func project(_ period: UsagePeriod, resolver: [String: String], botIDs: Set<String>) -> UsagePeriod {
+        var result = period
+        result.models = ModelAliasSettings.fold(period.models, using: resolver)
+        result.modelCosts = ModelAliasSettings.fold(period.modelCosts, using: resolver)
+        result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
+        result.sessions = period.sessions?.map { key, session in
+            var result = session
+            if session.client == "cursor" {
+                result.grokBotSession = session.isGrokBot(key: key) || botIDs.contains(session.identityKey(fallback: key))
+            }
+            result.latestModel = session.latestModel.map { resolver[$0] ?? $0 }
+            result.models = ModelAliasSettings.fold(session.models, using: resolver)
+            return (key, result)
+        }.reduce(into: [String: SessionUsage]()) { $0[$1.0] = $1.1 }
+        return result
     }
 
     private func syncModelAliases(configuration: HubConfiguration, generation: UUID) {

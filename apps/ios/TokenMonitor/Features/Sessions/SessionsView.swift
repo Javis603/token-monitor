@@ -65,7 +65,12 @@ struct SessionsView: View {
                 .refreshable { await store.refresh() }
             }
         }
-        .modifier(RootPageHeader("Sessions") { periodPicker })
+        .safeAreaInset(edge: .top, spacing: 0) {
+            periodPicker
+                .padding(.horizontal, DesignTokens.screenPadding)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .modifier(RootPageHeader("Sessions"))
         .searchable(text: $query, prompt: "Search sessions")
         .onAppear {
             guard !initializedPeriod else { return }

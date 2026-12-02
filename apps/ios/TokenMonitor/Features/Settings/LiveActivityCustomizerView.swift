@@ -93,6 +93,7 @@ struct LiveActivityCustomizerView: View {
         }
         .background { AppBackground() }
         .navigationTitle("Live Activity")
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
         .sheet(isPresented: $editing) {
@@ -793,6 +794,7 @@ struct LiveActivityCustomizerView: View {
         NavigationStack {
             Form { sourceFields }
                 .navigationTitle(sourceTitle)
+                .toolbar { AppNavigationItems() }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

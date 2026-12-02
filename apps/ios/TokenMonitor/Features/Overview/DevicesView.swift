@@ -31,6 +31,7 @@ struct DevicesView: View {
             .refreshable { await store.refresh() }
         }
         .navigationTitle("Devices")
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
     }

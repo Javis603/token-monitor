@@ -21,12 +21,21 @@ The source is available here under the repository's [MIT license](../../LICENSE)
 
 The app does not collect usage by itself: run Token Monitor Desktop or the headless agent on the machines running your tools. Remote Live Activity updates additionally require Hub APNs configuration; ordinary foreground usage/limits and cached widgets do not.
 
+## Usage Dashboard
+
+The **Overview** tab opens the Usage Dashboard. The device selector and Overview/Trends switch stay visible as the cards scroll. The usage period stays in that bar on Overview. Use the refresh button in the navigation bar or pull down on the cards to fetch the latest Hub readings. The overview combines token accounting, live speed, account quotas, an interactive activity chart, lifetime statistics, sessions and usage by tool or model. Drag the 3D activity chart to rotate it or switch to Live Flow or the 2D calendar. In **Trends**, select a chart range to explore stacked bars, K-line candles and daily readings.
+
+In a wide iPad window the activity chart and quotas share a fixed-height row above the lifetime totals. Scroll inside the quota card to see more accounts, or tap its heading to open AI Limits. In a narrower iPad window the chart spans the page. Phone-sized windows and accessibility text sizes stack the cards. Account quotas always describe the current Hub accounts. Device-specific history and fixed periods depend on the records available from the connected Hub.
+
+## iPad dashboard layout
+
+AI Limits and Insights arrange cards in two equal columns when the iPad content viewport is at least 900 points wide and wider than it is tall. Portrait, narrower multitasking windows, iPhone and accessibility text sizes retain one column. Connection notices and footer controls remain full width. Cards follow the shortest column in the configured order, leaving no row-height gaps beneath shorter neighbors.
+
 ## Screenshots
 
 Debug sample data on an iPhone Simulator; the readings are illustrative. These are repository previews, not App Store screenshots or physical-device acceptance evidence.
 
 <p>
-  <img src="docs/screenshots/overview.png" width="280" alt="Overview with sample token usage, quota cards and recent sessions">
   <img src="docs/screenshots/limits.png" width="280" alt="AI Limits showing sample provider quota windows and plan labels">
 </p>
 
@@ -45,6 +54,8 @@ The app reads:
 - `GET /api/stats`
 - `GET /api/stats/stream`
 - `GET /api/history`
+- `GET /api/devices` for device-specific history
+- `GET /api/fixed-ranges` for device-reported period totals and session details
 - `GET /api/subscriptions` (read-only shared billing records)
 - `POST /api/live-activities/register` and `DELETE /api/live-activities/{activityID}` for ActivityKit push-token registration
 
@@ -56,7 +67,7 @@ The display language can follow the system or be set to English, Traditional Chi
 
 ## Quota presentation
 
-The Limits screen preserves the existing Liquid Glass card for each provider group, and Overview keeps its shared quota card. Account dividers remain inside the cards. Quota readings use compact system text with monospaced digits; paired headers adapt together when space is limited, keeping the meters aligned. Fixed quota labels (Session, Weekly, Monthly, Reset), percentages, countdown units and freshness follow the desktop English presentation; navigation, settings and explanatory details remain localized. It preserves the desktop window relationships: primary Session/Weekly lanes sit side by side, lone lanes and Monthly/additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible rather than disappearing.
+The Limits screen uses one Liquid Glass card per provider group. The dashboard shows a compact quota preview with a link to Limits. Account dividers remain inside the cards. Quota readings use compact system text with monospaced digits; paired headers adapt together when space is limited, keeping the meters aligned. Fixed quota labels (Session, Weekly, Monthly, Reset), percentages, countdown units and freshness follow the desktop English presentation; navigation, settings and explanatory details remain localized. It preserves the desktop window relationships: primary Session/Weekly lanes sit side by side, lone lanes and Monthly/additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible rather than disappearing.
 
 Authenticated `resetCredits` data adds the available reset count and sorted expiry countdowns beneath each account. An anchored popover shows exact dates and Claude grant coverage/restrictions without opening a full-page sheet. Missing or zero available counts do not create a reset row. Quota countdowns retain days/hours or hours/minutes and refresh every minute.
 
@@ -68,7 +79,7 @@ The Home Screen gallery offers Liquid Glass, Transparent and Solid widgets with 
 
 Widgets read the latest App Group snapshot. The app publishes while connected, and iOS may run a background refresh; WidgetKit and Background Tasks choose their own update budgets. A widget timeline is not a continuous Hub connection. Remote Live Activity updates require a Hub/Worker built from this iOS branch, APNs configuration and a successful push-token registration. Older Hub builds without `/api/live-activities/register` retain foreground updates but cannot enable remote pushes. Use a Hub/Worker built from the integrated source for remote updates. A simulator build or local Activity update does not verify remote delivery.
 
-The icon-only native tab bar provides Overview, Limits, Sessions, Insights and Settings with Desktop vector artwork and localized accessibility names. Overview defaults to three recent interactive sessions, prioritizing running sessions, and its Sections editor can reorder or hide that block. Sessions deep links open the root tab. Settings keeps Hub first, followed by compact Live Activity and Widgets rows showing their purpose and status. Full previews and controls live in their customizer pages; Widget counts reflect WidgetKit’s current configurations, with unavailable results kept distinct from zero. A dismissible Overview invitation appears when both surfaces are unused.
+The icon-only native tab bar provides Overview, Limits, Sessions, Insights and Settings with Desktop vector artwork and localized accessibility names. Sessions deep links open the root tab. Settings keeps Hub first, followed by compact Live Activity and Widgets rows showing their purpose and status. Full previews and controls live in their customizer pages; Widget counts reflect WidgetKit’s current configurations, with unavailable results kept distinct from zero.
 
 The Sessions screen shows bounded today/month summaries from authenticated Hub stats, with tool, model and project search. It does not fetch conversation transcripts. Canonical titles appear only if the sending device and Hub have enabled title sync. Omitted session detail is disclosed while aggregate totals remain complete.
 
@@ -76,7 +87,7 @@ Codex and Claude rows show the recorded reasoning effort beside the model, inclu
 
 The app requests SSE stream v3 and applies session observation clocks to existing aggregate and device sessions without replacing their state, usage or transcript timestamps. Older Hubs retain their full-snapshot fallback. Ollama wallet balances stay monetary without an inferred quota meter, while included credits retain their reported percentage.
 
-Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The optional live speed beside the Overview brand mark uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: without consecutive timed samples it shows a dash, and an idle reading dims before clearing.
+Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The dashboard’s live velocity card uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: without consecutive timed samples it shows a dash, and an idle reading dims before clearing.
 
 ## Distribution preparation
 
@@ -117,13 +128,15 @@ Live Activity preview samples are isolated from operational snapshots. Starting 
 
 ### Desktop feature alignment
 
-Settings → Customize → Overview controls the number of Tools, Models, Sessions and Devices independently (1–50), retaining the native defaults of 3/3/3/4. Running and waiting sessions remain visible beyond the configured preview count. These are local display preferences.
+In **Settings → Customize → Usage Dashboard**, choose whether to show live velocity and quotas, and set how many tools, models, sessions and devices appear in each preview. The workspace preview uses the session row count. Choose **Show all** on a card to see its remaining rows.
 
 AI Limits shows source-currency Today/Month spending beneath account windows when the Hub supplies balance spend metadata. The details popover includes the other reported periods; unknown periods stay absent and zero stays visible.
 
-Tap the live-speed reading beside the Overview brand, or open Models, to inspect model timing grouped by device. Each device retains concurrent model samples for eight seconds, uses their matched duration for its headline, and falls back to the device delta when attribution is missing or inconsistent. Device rates add across the fleet; model aliases combine matching counters for display. Missing timing has an explicit empty state.
+Tap the reading on the dashboard’s **Live velocity** card to switch between output tokens per second and total tokens per minute. The device selector also applies to the live reading and its model list. **All devices** combines the rates of reporting devices.
 
 Settings → Subscriptions reads the selected Hub's shared subscription document. Records retain their original currency and billing cadence, account email masking, anchored renewal dates, cancellation boundaries and top-up history. The monthly equivalent uses the Desktop display rates and billing rules, including this calendar month's top-ups. Edit records in Desktop. The app refreshes after authenticated subscription-version changes, keeps failures distinct from an empty list, and clears records on Hub changes. No subscription write endpoint is exposed by iOS.
+
+Token abbreviations can be selected in Settings → Language & Region → Token units: Follow language (default), K / M / B, or 万 / 亿. The choice is saved on each device and shared with Home Screen widgets, Lock Screen widgets and Live Activities. Exact-count details remain unabridged.
 
 ### Automatic Live Activity
 

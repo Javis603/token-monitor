@@ -26,74 +26,69 @@ struct SectionHeader<Accessory: View>: View {
     }
 }
 
-/// A shared compact title inside the system navigation bar for the root tabs.
-struct RootPageHeader<Controls: View, BrandAccessory: View>: ViewModifier {
+/// Shared by each navigation destination, including the root of presented sheets.
+struct AppNavigationItems: ToolbarContent {
+    var refreshAdditionalData: (() -> Void)? = nil
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Image("VendorTokenMonitor")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 24, height: 24)
+                .foregroundStyle(.primary)
+                .accessibilityLabel(Text(verbatim: "Token Monitor"))
+        }
+        .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .topBarTrailing) {
+            HubRefreshButton(refreshAdditionalData: refreshAdditionalData)
+        }
+    }
+}
+
+private struct HubRefreshButton: View {
+    @Environment(TokenMonitorStore.self) private var store: TokenMonitorStore?
+    let refreshAdditionalData: (() -> Void)?
+
+    var body: some View {
+        Button {
+            guard let store else { return }
+            Task {
+                refreshAdditionalData?()
+                await store.refresh()
+            }
+        } label: {
+            if store?.isRefreshing == true {
+                ProgressView()
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .accessibilityLabel("Refresh")
+        .disabled(store == nil || store?.isRefreshing == true || store?.phase == .idle)
+    }
+}
+
+/// An intrinsic title leaves the system room for back navigation and window controls.
+struct RootPageHeader: ViewModifier {
     let title: LocalizedStringKey
-    let brandMark: String?
-    let brandAccessory: BrandAccessory
-    let controls: Controls
-    @State private var contentWidth: CGFloat = 0
 
-    init(
-        _ title: LocalizedStringKey,
-        brandMark: String? = nil,
-        @ViewBuilder brandAccessory: () -> BrandAccessory,
-        @ViewBuilder controls: () -> Controls
-    ) {
-        self.title = title
-        self.brandMark = brandMark
-        self.brandAccessory = brandAccessory()
-        self.controls = controls()
-    }
-
-    init(
-        _ title: LocalizedStringKey,
-        brandMark: String? = nil,
-        @ViewBuilder controls: () -> Controls
-    ) where BrandAccessory == EmptyView {
-        self.init(title, brandMark: brandMark, brandAccessory: { EmptyView() }, controls: controls)
-    }
-
-    init(_ title: LocalizedStringKey) where Controls == EmptyView, BrandAccessory == EmptyView {
-        self.init(title) { EmptyView() }
-    }
+    init(_ title: LocalizedStringKey) { self.title = title }
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { width in
-                contentWidth = width
-            }
             .navigationTitle(Text(title))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarVisibility(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    HStack(spacing: 0) {
-                        Group {
-                            if let brandMark {
-                                Text(verbatim: brandMark)
-                                    .font(.system(.title2, design: .monospaced).weight(.bold))
-                                    .accessibilityLabel(Text(verbatim: "Token Monitor"))
-                            } else {
-                                Text(title)
-                                    .font(.title2.weight(.semibold))
-                            }
-                        }
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .layoutPriority(1)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 8)
-                        brandAccessory
-                        Spacer(minLength: 8)
-                        controls
-                    }
-                    .frame(width: contentWidth > 0
-                        ? max(0, contentWidth - 2 * DesignTokens.screenPadding)
-                        : nil)
+                    Text(title)
+                        .font(.title2.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityAddTraits(.isHeader)
                 }
+                AppNavigationItems()
             }
     }
 }

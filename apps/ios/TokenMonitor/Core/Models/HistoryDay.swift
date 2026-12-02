@@ -8,6 +8,14 @@ nonisolated struct HistoryDay: Decodable, Identifiable, Sendable {
     let activeTimeMs: Double?
     var unpricedTokens: Double? = nil
 
+    var perClient: [String: Amount]? = nil
+    var perModel: [String: Amount]? = nil
+
+    nonisolated struct Amount: Decodable, Sendable {
+        let tokens: Double?
+        let cost: Double?
+    }
+
     var id: String { date ?? "unknown-day" }
 
     var localDateValue: Date? {

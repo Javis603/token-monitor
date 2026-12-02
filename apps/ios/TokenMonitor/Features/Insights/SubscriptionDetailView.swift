@@ -44,6 +44,7 @@ struct SubscriptionDetailView: View {
             }
         }
         .navigationTitle(String(localized: "Subscription details", table: "AppAlignment"))
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
         .background { AppBackground() }

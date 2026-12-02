@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import TokenMonitor
 
@@ -188,5 +189,180 @@ private actor AlignmentSubscriptionClient: HubDataClient {
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory { .empty }
     func statsStream(configuration: HubConfiguration) async -> AsyncThrowingStream<HubStats, any Error> {
         AsyncThrowingStream { $0.finish() }
+    }
+}
+
+// Exercise real card placement at landscape, portrait, narrow and accessibility sizes.
+@MainActor
+private final class DashboardFrameRecorder {
+    var frames: [Int: CGRect] = [:]
+}
+
+@MainActor
+@Suite(.serialized)
+struct DashboardLayoutTests {
+
+    @Test func usageDashboardAdaptsToAvailableWidthAndTextSize() {
+        let cases: [(CGFloat, Bool, DashboardWidth)] = [
+            (390, false, .compact),   // iPhone portrait
+            (507, false, .compact),   // iPad narrow window
+            (719, false, .compact),
+            (720, false, .regular),
+            (820, false, .regular),   // iPad portrait
+            (1_039, false, .regular),
+            (1_040, false, .wide),
+            (1_180, false, .wide),    // iPad landscape
+            (1_180, true, .compact)
+        ]
+        for (width, accessibility, expected) in cases {
+            #expect(DashboardWidth.resolve(width: width, accessibility: accessibility) == expected)
+        }
+    }
+
+    @Test func cardColumnsFollowViewportAndTextSize() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let cases: [(CGSize, DynamicTypeSize, Int, Int?)] = [
+            (CGSize(width: 1180, height: 760), .large, isPad ? 2 : 1, nil),
+            (CGSize(width: 820, height: 1100), .large, 1, nil),
+            (CGSize(width: 390, height: 760), .large, 1, nil),
+            (CGSize(width: 1180, height: 760), .accessibility3, 1, nil),
+            // Exercise uneven-height masonry even on CI's iPhone simulator.
+            (CGSize(width: 1180, height: 760), .large, 2, 2)
+        ]
+        for (size, typeSize, columnCount, forcedColumns) in cases {
+            let recorder = DashboardFrameRecorder()
+            let content = DashboardScrollView { columns in
+                DashboardCardLayout(columns: forcedColumns ?? columns) {
+                    ForEach(0..<4) { index in
+                        Color.blue.frame(height: [40.0, 160, 60, 80][index])
+                            .onGeometryChange(for: CGRect.self) { geometry in
+                                geometry.frame(in: .named("dashboard-grid-test"))
+                            } action: { frame in
+                                recorder.frames[index] = frame
+                            }
+                    }
+                }
+                .coordinateSpace(name: "dashboard-grid-test")
+            }
+            .environment(\.dynamicTypeSize, typeSize)
+            .environment(\.horizontalSizeClass, size.width >= 700 ? .regular : .compact)
+            .frame(width: size.width, height: size.height)
+            let host = UIHostingController(rootView: content)
+            host.safeAreaRegions = []
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previousKeyWindow?.makeKey()
+            }
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(400))
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(200))
+            let first = try #require(recorder.frames[0])
+            let second = try #require(recorder.frames[1])
+            let third = try #require(recorder.frames[2])
+            #expect(abs(first.width - second.width) < 1)
+            if columnCount == 2 {
+                #expect(abs(first.minY - second.minY) < 1)
+                #expect(second.minX > first.maxX)
+                #expect(first.width < size.width * 0.55)
+                // The next card follows the shorter column, not the tall neighbor.
+                #expect(abs(third.minX - first.minX) < 1)
+                #expect(abs(third.minY - first.maxY - 24) < 1)
+            } else {
+                #expect(abs(first.minX - second.minX) < 1)
+                #expect(second.minY > first.maxY)
+                #expect(first.width > size.width * 0.8)
+            }
+            print("DASHBOARD_GEOMETRY \(size) \(typeSize) columns=\(columnCount): \(first), \(second)")
+        }
+    }
+
+    @Test func dashboardHomeControlsStayVisibleWhenResizedAndScrolled() async throws {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try #require(scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let suiteName = "DashboardHeader-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let preferences = AppPreferences(defaults: defaults, snapshotStore: .init(fileURL: nil))
+        let store = TokenMonitorStore.preview
+
+        func content(size: CGSize) -> some View {
+            NavigationStack { OverviewView(selectedTab: .constant(.overview)) }
+                .environment(store)
+                .environment(preferences)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .environment(\.dynamicTypeSize, .large)
+                .environment(\.horizontalSizeClass, size.width >= 700 ? .regular : .compact)
+                .frame(width: size.width, height: size.height)
+        }
+        let host = UIHostingController(rootView: content(size: scene.coordinateSpace.bounds.size))
+        host.safeAreaRegions = []
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        for width: CGFloat in [1180, 390, 820] {
+            let size = CGSize(width: width, height: 660)
+            let viewport = CGRect(origin: .zero, size: size)
+            host.rootView = content(size: size)
+            window.frame = viewport
+            host.view.frame = viewport
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(400))
+            // A managed scene can reassert the physical window size during layout.
+            host.view.frame = viewport
+            host.view.layoutIfNeeded()
+
+            let scroll = try #require(descendants(of: UIScrollView.self, in: host.view).first {
+                $0.bounds.width > width * 0.8 && $0.contentSize.height - $0.bounds.height > 150
+            })
+            let top = -scroll.adjustedContentInset.top
+            scroll.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+            host.view.layoutIfNeeded()
+            let segments = descendants(of: UISegmentedControl.self, in: host.view)
+            let pages = try #require(segments.first { picker in
+                (0..<picker.numberOfSegments).contains {
+                    (picker.titleForSegment(at: $0) ?? picker.actionForSegment(at: $0)?.title) == "Trends"
+                }
+            })
+            var header = [pages]
+            if width >= 720 {
+                let periods = try #require(segments.first { $0.numberOfSegments == DashboardPeriod.allCases.count })
+                header.append(periods)
+            }
+            let before = header.map { $0.convert($0.bounds, to: host.view) }
+            for frame in before { #expect(viewport.insetBy(dx: -1, dy: -1).contains(frame)) }
+
+            scroll.setContentOffset(CGPoint(x: 0, y: top + 144), animated: false)
+            try await Task.sleep(for: .milliseconds(100))
+            host.view.layoutIfNeeded()
+            #expect(scroll.contentOffset.y - top > 140)
+            for (picker, frame) in zip(header, before) {
+                let after = picker.convert(picker.bounds, to: host.view)
+                #expect(abs(after.minY - frame.minY) < 1)
+                #expect(viewport.insetBy(dx: -1, dy: -1).contains(after))
+            }
+        }
+    }
+
+    private func descendants<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+        guard !view.isHidden && view.alpha > 0.01 else { return [] }
+        let children = view.subviews.flatMap { descendants(of: type, in: $0) }
+        return (view as? T).map { [$0] + children } ?? children
     }
 }

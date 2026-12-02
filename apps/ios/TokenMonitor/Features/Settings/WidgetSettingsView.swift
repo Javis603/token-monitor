@@ -79,6 +79,7 @@ struct WidgetSettingsView: View {
         .scrollContentBackground(.hidden)
         .background { AppBackground() }
         .navigationTitle("Widgets")
+        .toolbar { AppNavigationItems() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
         .tint(DesignTokens.accent)

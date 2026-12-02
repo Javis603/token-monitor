@@ -10,6 +10,11 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
     let clientCosts: [String: Double]?
     var models: [String: Double]?
     var modelCosts: [String: Double]?
+    struct Project: Decodable, Sendable {
+        let label: String?
+        let tokens: Double?
+    }
+    var projects: [String: Project]? = nil
     var sessions: [String: SessionUsage]? = nil
     var sessionDetailsOmitted: Int? = nil
     var sessionActivity: [String: LiveSessionActivity]? = nil
