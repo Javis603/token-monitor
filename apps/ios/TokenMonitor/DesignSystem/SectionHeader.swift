@@ -75,7 +75,7 @@ struct RootPageHeader<Controls: View, BrandAccessory: View>: ViewModifier {
                             if let brandMark {
                                 Text(verbatim: brandMark)
                                     .font(.system(.title2, design: .monospaced).weight(.bold))
-                                    .accessibilityLabel(Text(verbatim: "Token Monitor"))
+                                    .accessibilityLabel(Text(title))
                             } else {
                                 Text(title)
                                     .font(.title2.weight(.semibold))

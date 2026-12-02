@@ -12,7 +12,7 @@ struct SubscriptionsView: View {
                 Section {
                     Label(String(localized: "Subscriptions unavailable", table: "AppAlignment"), systemImage: "wifi.exclamationmark")
                     Text(error).font(.caption).foregroundStyle(.secondary)
-                    Button("Retry") { state.refresh() }
+                    Button("Retry") { Task { await state.refresh() } }
                 }
             }
             if state.isStale {
@@ -60,6 +60,6 @@ struct SubscriptionsView: View {
         .scrollContentBackground(.hidden)
         .background { AppBackground() }
         .task { store.subscriptions.observe(revision: store.stats?.subscriptionsUpdatedAt) }
-        .refreshable { store.subscriptions.refresh() }
+        .refreshable { await store.subscriptions.refresh() }
     }
 }

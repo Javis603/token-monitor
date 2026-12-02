@@ -10,7 +10,7 @@ struct DeviceListCard: View {
             Label("No devices reported", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 .font(.subheadline).foregroundStyle(.secondary)
         } else {
-            let active = devices.filter { ($0.period(period).totalTokens ?? 0) > 0 }
+            let active = devices.filter { $0.period(period).totalTokens != 0 }
             VStack(alignment: .leading, spacing: 14) {
                 if active.isEmpty {
                     Text("No device usage in this period").font(.subheadline).foregroundStyle(.secondary)

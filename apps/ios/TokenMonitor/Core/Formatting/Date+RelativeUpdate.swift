@@ -6,20 +6,8 @@ nonisolated extension Date {
         locale: Locale = .autoupdatingCurrent
     ) -> String {
         let seconds = max(0, referenceDate.timeIntervalSince(self))
-        let unit: String
-        let value: Int
-        if seconds < 60 {
-            return localizedUpdate(value: 0, unit: "now", locale: locale)
-        } else if seconds < 3_600 {
-            unit = "m"
-            value = max(1, Int(seconds / 60))
-        } else if seconds < 86_400 {
-            unit = "h"
-            value = max(1, Int(seconds / 3_600))
-        } else {
-            unit = "d"
-            value = max(1, Int(seconds / 86_400))
-        }
+        if seconds < 45 { return localizedUpdate(value: 0, unit: "now", locale: locale) }
+        let (value, unit) = ageValue(seconds: seconds)
         return localizedUpdate(value: value, unit: unit, locale: locale)
     }
 
@@ -55,7 +43,7 @@ nonisolated extension Date {
             let traditional = identifier.contains("hant")
                 || identifier.contains("tw")
                 || identifier.contains("hk")
-            if seconds < 60 { return "剛剛" }
+            if seconds < 45 { return traditional ? "剛剛" : "刚刚" }
             let (value, unit) = ageValue(seconds: seconds)
             let localizedUnit: String = switch unit {
             case "m": traditional ? "分鐘" : "分钟"
@@ -65,28 +53,26 @@ nonisolated extension Date {
             return "\(value) \(localizedUnit)前"
         }
         if identifier.hasPrefix("ja") {
-            if seconds < 60 { return "たった今" }
+            if seconds < 45 { return "たった今" }
             let (value, unit) = ageValue(seconds: seconds)
             return "\(value)\(unit == "m" ? "分" : unit == "h" ? "時間" : "日")前"
         }
         if identifier.hasPrefix("ko") {
-            if seconds < 60 { return "방금" }
+            if seconds < 45 { return "방금" }
             let (value, unit) = ageValue(seconds: seconds)
             return "\(value)\(unit == "m" ? "분" : unit == "h" ? "시간" : "일") 전"
         }
-        if seconds < 60 { return "just now" }
+        if seconds < 45 { return "just now" }
         let (value, unit) = ageValue(seconds: seconds)
         return "\(value)\(unit) ago"
     }
 
     private func ageValue(seconds: Double) -> (Int, String) {
-        if seconds < 3_600 {
-            return (max(1, Int(seconds / 60)), "m")
-        }
-        if seconds < 86_400 {
-            return (max(1, Int(seconds / 3_600)), "h")
-        }
-        return (max(1, Int(seconds / 86_400)), "d")
+        let minutes = Int((seconds / 60).rounded())
+        if minutes < 60 { return (minutes, "m") }
+        let hours = Int((Double(minutes) / 60).rounded())
+        if hours < 24 { return (hours, "h") }
+        return (Int((Double(hours) / 24).rounded()), "d")
     }
 
     private func localizedUpdate(value: Int, unit: String, locale: Locale) -> String {

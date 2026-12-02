@@ -19,10 +19,11 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
     let stale: Bool?
     var resetCredits: ProviderResetCredits? = nil
     var actionRequired: String? = nil
+    var accountKeyAliases: [String]? = nil
     var region: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case provider, accountKey, accountLabel, planLabel, accountName, accountEmail, workspaceKind
+        case provider, accountKeyAliases, accountKey, accountLabel, planLabel, accountName, accountEmail, workspaceKind
         case status, source, sourceDetail, updatedAt, windows, balanceUsd, balance, sourceDeviceId
         case stale, resetCredits, actionRequired, region
     }

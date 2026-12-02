@@ -12,8 +12,17 @@ struct SharedSnapshotStoreTests {
         preferences.widgetPeriod = "month"
         try store.updatePreferences(preferences)
         try store.updateSnapshot(.make(stats: .sample, history: .empty))
+        var envelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        envelope["snapshot"] = "damaged snapshot"
+        let damaged = try JSONSerialization.data(withJSONObject: envelope)
+        try damaged.write(to: fileURL)
         try store.clearSnapshot()
         #expect(try store.load().snapshot == nil)
+        #expect(try store.load().preferences == preferences)
+        try damaged.write(to: fileURL)
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: .sample, history: .empty)
+        try store.updateSnapshot(snapshot)
+        #expect(try store.load().snapshot == snapshot)
         #expect(try store.load().preferences == preferences)
         try Data("broken cache".utf8).write(to: fileURL)
         try store.clearSnapshot()
@@ -24,6 +33,7 @@ struct SharedSnapshotStoreTests {
     func roundTripsVersionedPrivacySafePayload() throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let fileURL = directory.appending(path: "surfaces.json")
         let store = SharedSnapshotStore(fileURL: fileURL)
         let snapshot = TokenMonitorSharedPayload.Snapshot(

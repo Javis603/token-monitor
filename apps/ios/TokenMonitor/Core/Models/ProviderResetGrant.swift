@@ -18,6 +18,7 @@ nonisolated struct ProviderResetGrant: Decodable, Sendable {
         }.map { key in
             switch key {
             case "five_hour": "Session"
+            case "seven_day_oauth_apps": "OAuth apps weekly"
             case "seven_day": "Weekly"
             case "seven_day_overage_included": "Fable weekly"
             default: key.replacingOccurrences(of: "seven_day_", with: "")

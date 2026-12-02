@@ -62,7 +62,12 @@ struct DeviceRow: View {
 
     private var usage: UsagePeriod { device.period(period) }
     private var deviceOS: String {
-        [device.osName, device.osVersion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        let version = device.agentVersion.flatMap { version -> String? in
+            guard !version.isEmpty else { return nil }
+            return version.hasPrefix("v") ? version : "v" + version
+        }
+        return [device.osName, device.osVersion, version]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
     private var deviceMark: some View {
         Group {

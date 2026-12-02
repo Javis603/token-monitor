@@ -31,7 +31,7 @@ struct SubscriptionDetailView: View {
             }
             if record.isTopUp {
                 Section(String(localized: "Top-ups", table: "AppAlignment")) {
-                    ForEach((record.topUps ?? []).sorted { $0.date > $1.date }) { payment in
+                    ForEach(Array((record.topUps ?? []).sorted { $0.date > $1.date }.enumerated()), id: \.offset) { _, payment in
                         LabeledContent(payment.date) {
                             Text(verbatim: MetricFormatter.currency(payment.amountMinor / 100, code: record.currency))
                                 .monospacedDigit()

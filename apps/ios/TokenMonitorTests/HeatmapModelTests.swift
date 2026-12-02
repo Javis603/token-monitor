@@ -4,7 +4,8 @@ import Testing
 
 struct HeatmapModelTests {
     @Test func includesTodaysReadingAtLocalMidnight() {
-        let calendar = Calendar.current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
         let today = calendar.startOfDay(for: .now)
         let components = calendar.dateComponents([.year, .month, .day], from: today)
         let dayKey = String(format: "%04d-%02d-%02d", components.year!, components.month!, components.day!)
@@ -18,7 +19,7 @@ struct HeatmapModelTests {
     @Test
     func usesDesktopHeatmapIntensityThresholds() throws {
         let referenceDate = try #require(
-            ISO8601DateFormatter().date(from: "2026-07-31T12:00:00Z")
+            Date.hubDay(from: "2026-07-31", timeZone: .current)?.addingTimeInterval(12 * 3600)
         )
         let days = [
             HistoryDay(
@@ -30,7 +31,7 @@ struct HeatmapModelTests {
             ),
             HistoryDay(
                 date: "2026-07-27",
-                tokens: 75,
+                tokens: 10,
                 cost: 7.5,
                 messages: nil,
                 activeTimeMs: nil
@@ -44,7 +45,7 @@ struct HeatmapModelTests {
             ),
             HistoryDay(
                 date: "2026-07-29",
-                tokens: 25,
+                tokens: 5,
                 cost: 2.5,
                 messages: nil,
                 activeTimeMs: nil
@@ -72,15 +73,15 @@ struct HeatmapModelTests {
         )
 
         #expect(intensities[100] == 4)
-        #expect(intensities[75] == 4)
+        #expect(intensities[10] == 1)
         #expect(intensities[50] == 3)
-        #expect(intensities[25] == 2)
+        #expect(intensities[5] == 1)
         #expect(intensities[1] == 1)
         #expect(model.activeDays == 5)
         #expect(model.peakValue == 100)
     }
     @Test func distinguishesMissingHistoryFromReportedZeroAndExcludesFutureDays() throws {
-        let referenceDate = try #require(ISO8601DateFormatter().date(from: "2026-07-31T12:00:00Z"))
+        let referenceDate = try #require(Date.hubDay(from: "2026-07-31", timeZone: .current)?.addingTimeInterval(12 * 3600))
         let days = [
             HistoryDay(date: "2026-07-30", tokens: 0, cost: nil, messages: nil, activeTimeMs: nil),
             HistoryDay(date: "2026-08-01", tokens: 999, cost: 10, messages: nil, activeTimeMs: nil)

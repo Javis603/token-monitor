@@ -13,6 +13,10 @@ struct SubscriptionRow: View {
             }
             if let plan = record.planName, !plan.isEmpty { Text(plan).font(.subheadline) }
             if record.isTopUp {
+                if let latest = record.topUps?.max(by: { $0.date < $1.date }) {
+                    Text(verbatim: "\(latest.date) · \(MetricFormatter.currency(latest.amountMinor / 100, code: record.currency))")
+                        .monospacedDigit()
+                }
                 Text(String(localized: "Top-ups", table: "AppAlignment")).font(.caption).foregroundStyle(.secondary)
             } else if let amount = record.amountMinor, amount.isFinite, amount >= 0 {
                 Text(verbatim: MetricFormatter.currency(amount / 100, code: record.currency))

@@ -134,66 +134,27 @@ nonisolated enum ProviderPresentation {
 
     static func modelVendor(for model: String) -> String? {
         let name = model.lowercased()
-        if name == "auto" || name == "cursor-auto" {
-            return "cursor"
-        }
-        if name.contains("claude")
-            || name.contains("anthropic")
-            || name.contains("sonnet")
-            || name.contains("opus")
-            || name.contains("haiku") {
-            return "claude"
-        }
-        if name.contains("gpt")
-            || name.contains("openai")
-            || name.contains("codex")
-            || name.contains("chatgpt")
-            || name.range(of: #"^o[134](?:-|$)"#, options: .regularExpression) != nil {
-            return "codex"
-        }
-        if name.contains("gemini") || name.contains("gemma") || name.contains("google") {
-            return "gemini"
-        }
-        if name.contains("grok") || name.contains("xai") {
-            return "grok"
-        }
-        if name.contains("deepseek") {
-            return "deepseek"
-        }
-        if name.contains("llama") || name.contains("meta") {
-            return "meta"
-        }
-        if name.contains("inkling") { return "thinkingmachines" }
-        if name.contains("mistral") || name.contains("mixtral") || name.contains("codestral") {
-            return "mistral"
-        }
-        if name.contains("qwen") || name.contains("qwq") || name.contains("qvq") {
-            return "qwen"
-        }
-        if name.contains("kimi") || name.contains("moonshot") {
-            return "kimi"
-        }
-        if name.contains("chatglm")
-            || name.contains("glm-")
-            || name.contains("z.ai")
-            || name.contains("zhipu") {
-            return "zai"
-        }
-        if name.contains("cohere") || name.contains("command-r") {
-            return "cohere"
-        }
-        if name.contains("mimo") || name.contains("xiaomi") {
-            return "xiaomi"
-        }
-        if name.contains("minimax") || name.contains("abab") {
-            return "minimax"
-        }
-        if name.contains("doubao") || name.hasPrefix("seed-") {
-            return "doubao"
-        }
-        if name == "big-pickle" {
-            return "opencode"
-        }
+        if name.range(of: #"^(cursor-)?auto$"#, options: .regularExpression) != nil { return "cursor" }
+        if name.range(of: #"claude|anthropic|sonnet|opus|haiku"#, options: .regularExpression) != nil { return "claude" }
+        if name.range(of: #"gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt"#, options: .regularExpression) != nil { return "codex" }
+        if name.range(of: #"gemini|gemma|google"#, options: .regularExpression) != nil { return "gemini" }
+        if name.range(of: #"grok|xai"#, options: .regularExpression) != nil { return "grok" }
+        if name.range(of: #"deepseek"#, options: .regularExpression) != nil { return "deepseek" }
+        if name.range(of: #"nemotron|nvidia"#, options: .regularExpression) != nil { return "nvidia" }
+        if name.range(of: #"llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)"#, options: .regularExpression) != nil { return "meta" }
+        if name.range(of: #"mistral|mixtral|codestral"#, options: .regularExpression) != nil { return "mistral" }
+        if name.range(of: #"qwen|qwq|qvq|qmodel"#, options: .regularExpression) != nil { return "qwen" }
+        if name.range(of: #"kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)"#, options: .regularExpression) != nil { return "kimi" }
+        if name.range(of: #"chatglm|\bglm-|\bzai\b|z\.ai|zhipu"#, options: .regularExpression) != nil { return "zai" }
+        if name.range(of: #"cohere|command-r"#, options: .regularExpression) != nil { return "cohere" }
+        if name.range(of: #"mimo|xiaomi"#, options: .regularExpression) != nil { return "xiaomi" }
+        if name.range(of: #"minimax|\babab"#, options: .regularExpression) != nil { return "minimax" }
+        if name.range(of: #"doubao|\bseed(?:-|$)"#, options: .regularExpression) != nil { return "doubao" }
+        if name.range(of: #"stepfun|step-"#, options: .regularExpression) != nil { return "stepfun" }
+        if name.range(of: #"hy\d|hunyuan"#, options: .regularExpression) != nil { return "hunyuan" }
+        if name.range(of: #"^swe[-_]|devin|cognition"#, options: .regularExpression) != nil { return "devin" }
+        if name.range(of: #"inkling|thinking[ -]?machines"#, options: .regularExpression) != nil { return "thinkingmachines" }
+        if name.range(of: #"^big-pickle$"#, options: .regularExpression) != nil { return "opencode" }
         return nil
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 struct BreakdownList: View {
     let kind: BreakdownKind
     let entries: [BreakdownEntry]
-    let total: Double
+    let total: Double?
     let limit: Int
 
     var body: some View {

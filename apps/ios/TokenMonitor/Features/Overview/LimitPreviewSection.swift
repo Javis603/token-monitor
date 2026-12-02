@@ -15,12 +15,13 @@ struct LimitPreviewSection: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .contentShape(.rect.inset(by: -10))
+                .frame(minWidth: DesignTokens.controlHeight, minHeight: DesignTokens.controlHeight)
+                .contentShape(.rect)
             }
 
             SurfaceCard {
                 if groups.isEmpty {
-                    Label("No limit data from this Hub", systemImage: "gauge.open.with.lines.needle.33percent")
+                    Label("No visible limits", systemImage: "gauge.open.with.lines.needle.33percent")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {

@@ -18,7 +18,20 @@ nonisolated struct SharedSnapshotStore: Sendable {
             return TokenMonitorSharedPayload()
         }
         let data = try Data(contentsOf: fileURL)
-        let payload = try JSONDecoder().decode(TokenMonitorSharedPayload.self, from: data)
+        let decoder = JSONDecoder()
+        let payload: TokenMonitorSharedPayload
+        do {
+            payload = try decoder.decode(TokenMonitorSharedPayload.self, from: data)
+        } catch is DecodingError {
+            // Recover independently readable preferences when the snapshot is damaged.
+            struct Envelope: Decodable {
+                let version: Int
+                let preferences: TokenMonitorSharedPayload.Preferences
+            }
+            guard let envelope = try? decoder.decode(Envelope.self, from: data),
+                  envelope.version == TokenMonitorSharedPayload.currentVersion else { return .init() }
+            return .init(preferences: envelope.preferences)
+        }
         guard payload.version == TokenMonitorSharedPayload.currentVersion else {
             return TokenMonitorSharedPayload()
         }
@@ -33,7 +46,7 @@ nonisolated struct SharedSnapshotStore: Sendable {
 
     func clearSnapshot() throws {
         // Clearing must also recover a damaged cache, while keeping any readable preferences.
-        var payload = (try? load()) ?? TokenMonitorSharedPayload()
+        var payload = try load()
         payload.snapshot = nil
         try save(payload)
     }

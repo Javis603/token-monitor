@@ -32,12 +32,19 @@ final class SystemSurfaceStatus {
 
     /// Re-reads placed configurations — call on appear and whenever the scene
     /// returns to the foreground. A failure clears `widgetCount` back to nil.
+    private var latestRequest = UUID()
+
     func refresh() async {
+        let request = UUID()
+        latestRequest = request
         do {
-            widgetCount = try await configurationKinds()
+            let count = try await configurationKinds()
                 .filter(Self.ownedWidgetKinds.contains)
                 .count
+            guard latestRequest == request else { return }
+            widgetCount = count
         } catch {
+            guard latestRequest == request else { return }
             widgetCount = nil
         }
     }

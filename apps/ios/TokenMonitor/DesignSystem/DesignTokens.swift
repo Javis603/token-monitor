@@ -7,8 +7,12 @@ enum DesignTokens {
     static let rowLineSpacing = 2.0
     static let rowBarSpacing = 6.0
     static let rowDividerSpacing = 10.0
-    static let contextCaution = Color(red: 241 / 255, green: 217 / 255, blue: 115 / 255)
-    static let contextLow = Color(red: 244 / 255, green: 160 / 255, blue: 115 / 255)
+    static func contextCaution(_ scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(red: 0.47, green: 0.34, blue: 0.04) : Color(red: 241 / 255, green: 217 / 255, blue: 115 / 255)
+    }
+    static func contextLow(_ scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(red: 0.58, green: 0.24, blue: 0.08) : Color(red: 244 / 255, green: 160 / 255, blue: 115 / 255)
+    }
     static let sectionTitle = Font.headline
 
     static let screenPadding = 20.0

@@ -28,7 +28,7 @@ struct BreakdownDetailView: View {
                                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                                     if index > 0 { Divider() }
                                     BreakdownItem(kind: kind, entry: entry,
-                                                  total: store.currentPeriod.totalTokens ?? 0,
+                                                  total: store.currentPeriod.totalTokens,
                                                   barMaximum: maximum, showsCost: true)
                                 }
                             }

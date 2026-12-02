@@ -34,7 +34,7 @@ extension TokenMonitorSharedPayload.Snapshot {
                 )
             },
             todayDate: reportDate.map { WidgetActivityModel.dayKey(for: $0) } ?? "",
-            sourceStale: stats.allSourcesStale,
+            sourceStale: stats.allSourcesStale == true || sourceDate.map { now.timeIntervalSince($0) >= 900 } != false,
             agents: agents(from: stats, now: now),
             recent: recent(from: stats)
         )

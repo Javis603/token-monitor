@@ -9,8 +9,8 @@ extension UsageHistory {
         dayFormatter.timeZone = calendar.timeZone
         dayFormatter.dateFormat = "yyyy-MM-dd"
         let today = calendar.startOfDay(for: .now)
-        let start = calendar.date(byAdding: .day, value: -209, to: today) ?? today
-        let daily = (0..<210).map { offset in
+        let start = calendar.date(byAdding: .day, value: -364, to: today) ?? today
+        let daily = (0..<365).map { offset in
             let date = calendar.date(byAdding: .day, value: offset, to: start) ?? start
             // Illustrative history includes quiet days, clustered work and occasional peaks.
             let phase = Double(offset)
@@ -45,7 +45,7 @@ extension UsageHistory {
                 totalCost: 5_025.25,
                 activeDays: Double(daily.count { ($0.tokens ?? 0) > 0 }),
                 activeDaysComplete: true,
-                currentStreak: 18,
+                currentStreak: Double(daily.reversed().prefix { ($0.tokens ?? 0) > 0 }.count),
                 longestStreak: 42,
                 peakDayTokens: daily.compactMap(\.tokens).max(),
                 favoriteModel: "gpt-5.5",

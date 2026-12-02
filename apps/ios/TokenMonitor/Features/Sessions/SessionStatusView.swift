@@ -8,9 +8,10 @@ struct SessionStatusView: View {
     @ScaledMetric(relativeTo: .caption2) private var meterWidth = 16.0
     @ScaledMetric(relativeTo: .caption2) private var statusFontSize = 9.0
 
+    @Environment(\.colorScheme) private var scheme
     private var used: Double? { session.contextUsedPercent(at: now) }
     private var minutes: Int? { session.cacheMinutesRemaining(at: now) }
-    private var tone: Color { (used ?? 0) >= 90 ? DesignTokens.contextLow : (used ?? 0) >= 70 ? DesignTokens.contextCaution : .secondary }
+    private var tone: Color { (used ?? 0) >= 90 ? DesignTokens.contextLow(scheme) : (used ?? 0) >= 70 ? DesignTokens.contextCaution(scheme) : .secondary }
 
     var body: some View {
         if used != nil || minutes != nil {

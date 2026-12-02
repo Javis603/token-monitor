@@ -33,8 +33,8 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
     /// Latest activity across the header, group members and aggregate rows —
     /// the clock every surface sorts by.
     var lastActivity: Date {
-        session?.lastActivity
-            ?? members.lazy.compactMap { $0.session.lastActivity }.max()
+        members.lazy.compactMap { $0.session.lastActivity }.max()
+            ?? session?.lastActivity
             ?? reviews.first?.value.lastActivity
             ?? .distantPast
     }

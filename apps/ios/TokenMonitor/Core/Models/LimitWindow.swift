@@ -14,6 +14,7 @@ nonisolated struct LimitWindow: Decodable, Identifiable, Sendable {
     let detail: String?
     let currency: String?
     let showMeter: Bool?
+    var productId: String? = nil
     var limitId: String? = nil
     var additional: Bool? = nil
     var windowMinutes: Double? = nil
@@ -22,6 +23,10 @@ nonisolated struct LimitWindow: Decodable, Identifiable, Sendable {
 
     func displayLabel(providerID: String?) -> String {
         let explicit = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if providerID == "cursor", explicit.lowercased() == "included usage" {
+            if kind == "weekly" { return "Weekly" }
+            if kind == "billing" { return "Monthly" }
+        }
         if !explicit.isEmpty { return explicit }
         switch kind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "session":
@@ -35,7 +40,7 @@ nonisolated struct LimitWindow: Decodable, Identifiable, Sendable {
     }
 
     var id: String {
-        [limitId, kind, metric, label, additional.map(String.init), windowMinutes.map { String($0) }]
+        [productId, limitId, kind, metric, label, additional.map(String.init), windowMinutes.map { String($0) }]
             .compactMap { $0 }
             .joined(separator: ":")
     }

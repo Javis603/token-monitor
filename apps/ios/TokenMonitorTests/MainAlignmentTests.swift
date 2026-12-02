@@ -24,6 +24,20 @@ struct MainAlignmentTests {
         #expect(rows.map(\.accountTitle) == ["Work", "first@example.com"])
     }
 
+    @Test func rotatedAccountLabelsRespectCanonicalOwnership() throws {
+        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"codex","accountKey":"a","accountKeyAliases":["b","old"]},{"provider":"codex","accountKey":"b","accountKeyAliases":["old"]}]}"#)
+        let document = try decode(AccountPresentationDocument.self, #"{"revision":3,"value":{"codex":{"labels":{"old":"Personal","b":"Work"}}}}"#)
+        let rows = try #require(document.apply(to: summary)?.providers)
+        #expect(rows.map(\.presentationLabel) == ["Personal", "Work"])
+    }
+
+    @Test func invalidHubSchemesDoNotBecomeHosts() {
+        for text in ["https:/hub.example.com", "http:example.org"] {
+            #expect(HubConfiguration.make(urlText: text, secret: "") == nil)
+        }
+        #expect(HubConfiguration.make(urlText: "localhost:17321", secret: "")?.baseURL.host == "localhost")
+    }
+
     @Test func fixedRangeKeepsDuplicatedParentsAndChildrenTogetherBySource() throws {
         let period = try decode(UsagePeriod.self, #"{"sessions":{"claude:p":{"client":"claude","sessionId":"p","totalTokens":20},"claude:c":{"client":"claude","sessionId":"c","parentSessionId":"p","totalTokens":3}}}"#)
         let aggregate = UsagePeriod.aggregateFixedRange(["A": period, "B": period])

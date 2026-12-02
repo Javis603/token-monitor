@@ -3,12 +3,6 @@ name: iOS
 on:
   push:
     branches: [main]
-    paths:
-      - 'apps/ios/**'
-      - 'src/shared/**'
-      - 'src/hub/**'
-      - 'worker/src/**'
-      - '.github/workflows/ios.yml'
   pull_request:
     paths:
       - 'apps/ios/**'

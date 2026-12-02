@@ -26,8 +26,13 @@ nonisolated struct AccountPresentationDocument: Decodable, Sendable {
             let rows = (grouped[id] ?? []).sorted {
                 (order.firstIndex(of: $0.selectionKey) ?? Int.max) < (order.firstIndex(of: $1.selectionKey) ?? Int.max)
             }
+            let canonical = Set(rows.map(\.selectionKey))
             for var provider in rows {
-                if let label = group?.labels?[provider.selectionKey], !label.isEmpty {
+                let aliases = (provider.accountKeyAliases ?? []).map {
+                    id == "alibaba" ? "\($0):\(provider.region ?? "cn")" : $0
+                }.filter { !canonical.contains($0) }
+                let labelKeys = [provider.selectionKey] + aliases
+                if let label = labelKeys.lazy.compactMap({ group?.labels?[$0] }).first, !label.isEmpty {
                     provider.presentationLabel = label
                 }
                 result.append(provider)

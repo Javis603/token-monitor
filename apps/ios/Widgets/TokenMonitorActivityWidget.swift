@@ -7,13 +7,10 @@ import WidgetKit
 // only; the layout, currency and language come from the app group, so the
 // device decides presentation whichever Hub sent the update.
 struct TokenMonitorActivityWidget: Widget {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TokenMonitorActivityAttributes.self) { context in
-            ActivityLockScreenView(context: activityContext(context))
-                // A clear tint exposes the iOS 26 host glass. Accessibility uses the host default.
-                .activityBackgroundTint(reduceTransparency ? nil : .clear)
+            AccessibleLockScreenActivity(context: activityContext(context))
                 .widgetURL(URL(string: "tokenmonitor://overview"))
         } dynamicIsland: { context in
             let activity = activityContext(context)
@@ -49,5 +46,14 @@ struct TokenMonitorActivityWidget: Widget {
             isStale: context.isStale
                 || context.state.sourceStale == true
         )
+    }
+}
+
+private struct AccessibleLockScreenActivity: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let context: ActivityContext
+    var body: some View {
+        ActivityLockScreenView(context: context)
+            .activityBackgroundTint(reduceTransparency ? nil : .clear)
     }
 }

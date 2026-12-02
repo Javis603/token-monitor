@@ -99,8 +99,6 @@ struct HeatmapModel: Equatable {
         let readings = valuesByDate.values.map { value(for: $0, metric: metric) }
             .filter { $0.isFinite && $0 >= 0 }
         let peak = readings.max() ?? .nan
-        // Quartiles over the days that actually had usage, desktop-style ramp.
-        let thresholds = quartiles(of: readings.filter { $0 > 0 })
 
         let weeks = (0..<max(1, weekCount)).map { weekIndex in
             let cells = (0..<7).map { dayIndex in
@@ -118,7 +116,7 @@ struct HeatmapModel: Equatable {
                     date: date,
                     tokens: tokens,
                     cost: cost,
-                    intensity: intensity(for: value, thresholds: thresholds),
+                    intensity: WidgetActivityModel.desktopIntensity(for: value, peak: peak),
                     isFuture: date > endDate,
                     hasData: day != nil
                 )
@@ -133,36 +131,6 @@ struct HeatmapModel: Equatable {
             },
             peakValue: peak
         )
-    }
-
-    /// First-quartile / median / third-quartile of sorted positive values —
-    /// the boundaries between the four heat levels.
-    private static func quartiles(of values: [Double]) -> (Double, Double, Double)? {
-        guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
-        func quantile(_ p: Double) -> Double {
-            sorted[Int((Double(sorted.count - 1) * p).rounded())]
-        }
-        return (quantile(0.25), quantile(0.5), quantile(0.75))
-    }
-
-    private static func intensity(
-        for value: Double,
-        thresholds: (Double, Double, Double)?
-    ) -> Int {
-        guard let thresholds, value > 0, value.isFinite else {
-            return 0
-        }
-        if value >= thresholds.2 {
-            return 4
-        }
-        if value >= thresholds.1 {
-            return 3
-        }
-        if value >= thresholds.0 {
-            return 2
-        }
-        return 1
     }
 
     private static func value(

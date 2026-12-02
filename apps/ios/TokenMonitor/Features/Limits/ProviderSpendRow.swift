@@ -11,7 +11,7 @@ struct ProviderSpendRow: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             layout {
-                Text(verbatim: "Spend").foregroundStyle(.secondary)
+                Text("Spend").foregroundStyle(.secondary)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 Text(verbatim: summary).monospacedDigit()
                 if entries.count > summaryEntries.count {
@@ -24,7 +24,7 @@ struct ProviderSpendRow: View {
                         VStack(alignment: .leading, spacing: 12) {
                             PopoverHeader(LocalizedStringKey(String(localized: "Spending details", table: "AppAlignment")))
                             ForEach(entries, id: \.label) { entry in
-                                LabeledContent(entry.label) {
+                                LabeledContent(LocalizedStringKey(entry.label)) {
                                     Text(verbatim: money(entry.amount)).monospacedDigit()
                                 }
                             }
@@ -43,8 +43,9 @@ struct ProviderSpendRow: View {
         let preferred = entries.filter { $0.label == "Today" || $0.label == "Month" }
         return preferred.isEmpty ? Array(entries.prefix(2)) : preferred
     }
+    @Environment(\.locale) private var locale
     private var summary: String {
-        summaryEntries.map { "\($0.label) \(money($0.amount))" }.joined(separator: " · ")
+        summaryEntries.map { "\(String(localized: String.LocalizationValue($0.label), locale: locale)) \(money($0.amount))" }.joined(separator: " · ")
     }
     private func money(_ amount: Double) -> String {
         MetricFormatter.currency(amount, code: provider.balance?.currency ?? "USD")

@@ -17,7 +17,11 @@ nonisolated struct ModelAliasSettings: Decodable, Sendable {
                                   uniquingKeysWith: { first, _ in first })
         var automatic: [String: String] = [:]
         if modelAliasGrouping == "duplicates" || modelAliasGrouping == "prefix" {
-            let ids = Set(modelIDs.filter { !$0.isEmpty })
+            var ids = Set<String>()
+            for id in modelIDs where !id.isEmpty && id.utf16.count <= 256 {
+                ids.insert(id)
+                if ids.count == 16_384 { break }
+            }
             let groups = Dictionary(grouping: ids) { Self.key(Self.leaf($0)) }
             for (identity, group) in groups where modelAliasGrouping == "prefix" || group.count > 1 {
                 guard let first = group.sorted(by: { Self.precedes($0, $1, identity: identity) }).first else { continue }

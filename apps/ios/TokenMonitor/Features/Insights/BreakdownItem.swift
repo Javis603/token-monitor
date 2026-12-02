@@ -3,7 +3,7 @@ import SwiftUI
 struct BreakdownItem: View {
     let kind: BreakdownKind
     let entry: BreakdownEntry
-    let total: Double
+    let total: Double?
     var barMaximum: Double? = nil
     var showsCost = false
 
@@ -20,7 +20,7 @@ struct BreakdownItem: View {
             layout {
                 Text(kind.displayName(for: entry.id))
                     .font(DesignTokens.rowTitle)
-                    .lineLimit(1).truncationMode(.tail)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1).truncationMode(.tail)
                     .padding(.leading, markInset)
                     .overlay(alignment: .leading) {
                         Image(kind.assetName(for: entry.id))
@@ -34,11 +34,11 @@ struct BreakdownItem: View {
                     Text(showsCost ? MetricFormatter.exactTokens(entry.value) : MetricFormatter.tokens(entry.value))
                         .font(DesignTokens.rowValue)
                     if showsCost {
-                        Text(MetricFormatter.compactUsageCost(entry.cost, unpricedTokens: entry.unpricedTokens,
-                                                              currency: preferences.currency))
+                        Text(entry.cost.map { MetricFormatter.compactUsageCost($0, unpricedTokens: entry.unpricedTokens,
+                                                              currency: preferences.currency) } ?? "—")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                    } else {
+                    } else if let total {
                         Text(MetricFormatter.percent(UsageRowPresentation.share(entry.value, total: total) * 100))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -46,7 +46,7 @@ struct BreakdownItem: View {
                 .monospacedDigit()
                 .fixedSize(horizontal: true, vertical: false)
             }
-            UsageMeter(value: entry.value, maximum: barMaximum ?? total, color: kind.color(for: entry.id))
+            UsageMeter(value: entry.value, maximum: barMaximum ?? total ?? 0, color: kind.color(for: entry.id))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)

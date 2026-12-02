@@ -54,7 +54,7 @@ struct OverviewView: View {
                                         BreakdownCard(
                                             kind: .tool,
                                             entries: store.currentPeriod.clientEntries,
-                                            total: store.currentPeriod.totalTokens ?? 0, limit: preferences.homeCount("tool")
+                                            total: store.currentPeriod.totalTokens, limit: preferences.homeCount("tool")
                                         )
                                     }
                                 case .models:
@@ -62,7 +62,7 @@ struct OverviewView: View {
                                         BreakdownCard(
                                             kind: .model,
                                             entries: store.currentPeriod.modelEntries,
-                                            total: store.currentPeriod.totalTokens ?? 0, limit: preferences.homeCount("model")
+                                            total: store.currentPeriod.totalTokens, limit: preferences.homeCount("model")
                                         )
                                     }
                                 case .devices:

@@ -33,7 +33,7 @@ def glyph(frame):
         h = round(h * 50 * 1.15 * (1 - 0.6 * curve(t)))
         x = i * 275
         y = round(460 - h / 2)
-        r = 75
+        r = min(75, h // 2)
         w = 150
         shape = [(x + r, y + h, 1), (x + w, y + h, 0), (x + w, y + h - r, 1), (x + w, y + r, 1), (x + w, y, 0), (x + r, y, 1), (x, y, 0), (x, y + r, 1), (x, y + h - r, 1), (x, y + h, 0)]
         pts.extend(((a, b) for a, b, _ in shape))

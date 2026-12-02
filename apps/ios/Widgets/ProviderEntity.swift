@@ -17,7 +17,9 @@ struct ProviderEntity: AppEntity {
 
 struct ProviderEntityQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [ProviderEntity] {
-        ([allProviders] + availableProviders()).filter { identifiers.contains($0.id) }
+        identifiers.map { id in
+            id == "all" ? allProviders : ProviderEntity(id: id, name: WidgetPresentation.displayName(for: id))
+        }
     }
 
     func suggestedEntities() async throws -> [ProviderEntity] {

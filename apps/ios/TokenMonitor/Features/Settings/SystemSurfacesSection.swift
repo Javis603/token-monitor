@@ -23,9 +23,15 @@ struct SystemSurfacesSection: View {
                         .foregroundStyle(hasLiveError ? DesignTokens.critical : Color.secondary)
                 }
             }
-            .task { await surfaces.refresh() }
+            .task {
+                liveActivity.refreshStatus()
+                await surfaces.refresh()
+            }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await surfaces.refresh() } }
+                if phase == .active {
+                    liveActivity.refreshStatus()
+                    Task { await surfaces.refresh() }
+                }
             }
 
             NavigationLink {

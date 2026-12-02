@@ -27,6 +27,8 @@ extension Date {
         guard let value else {
             return nil
         }
+        let pattern = expectedComponents == 3 ? #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"# : #"\A[0-9]{4}-[0-9]{2}\z"#
+        guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
         let parts = value.split(separator: "-").compactMap { Int($0) }
         guard parts.count == expectedComponents else {
             return nil
@@ -39,6 +41,6 @@ extension Date {
         components.year = parts[0]
         components.month = parts[1]
         components.day = expectedComponents == 3 ? parts[2] : 1
-        return components.date
+        return components.isValidDate ? components.date : nil
     }
 }

@@ -25,7 +25,9 @@ final class ConnectionSettings {
     ) {
         self.defaults = defaults
         self.keychain = keychain
-        let previous = defaults.string(forKey: "hubURL") ?? ""
+        let stored = defaults.string(forKey: "hubURL") ?? ""
+        let legacy = defaults.array(forKey: "savedHubURLs") == nil
+        let previous = legacy ? (HubConfiguration.make(urlText: stored, secret: "")?.baseURL.absoluteString ?? stored) : stored
         activeURL = previous
         hubURL = previous
         savedURLs = defaults.stringArray(forKey: "savedHubURLs") ?? (previous.isEmpty ? [] : [previous])
@@ -115,6 +117,8 @@ extension ConnectionSettings {
             )
         )
         settings.hubURL = "https://hub.example.com"
+        settings.activeURL = settings.hubURL
+        settings.savedURLs = [settings.hubURL]
         settings.secret = "preview-secret"
         return settings
     }

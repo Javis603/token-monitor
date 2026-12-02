@@ -24,7 +24,7 @@ struct BackgroundReviewGroupRow: View {
                                 let time = latest.value.lastActivity.map {
                                     $0.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                                 } ?? "—"
-                                Text("Recent \(time) · \(MetricFormatter.tokens(latest.value.measuredTokens ?? 0))")
+                                Text("Recent \(time) · \(latest.value.measuredTokens.map { MetricFormatter.tokens($0) } ?? "—")")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                             Group {
@@ -39,7 +39,7 @@ struct BackgroundReviewGroupRow: View {
                     }
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
                     VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: DesignTokens.rowLineSpacing) {
-                        Text(MetricFormatter.exactTokens(entry.tokens ?? 0)).font(DesignTokens.rowValue)
+                        Text(entry.tokens.map { MetricFormatter.exactTokens($0) } ?? "—").font(DesignTokens.rowValue)
                         if let cost = entry.cost {
                             Text(MetricFormatter.compactUsageCost(cost, unpricedTokens: entry.unpricedTokens,
                                                                   currency: preferences.currency))

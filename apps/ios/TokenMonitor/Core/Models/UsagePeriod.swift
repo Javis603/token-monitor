@@ -83,7 +83,7 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
     var clientEntries: [BreakdownEntry] {
         (clients ?? [:])
             .map { key, value in
-                BreakdownEntry(id: key, value: value, cost: clientCosts?[key] ?? 0,
+                BreakdownEntry(id: key, value: value, cost: clientCosts?[key],
                                unpricedTokens: clientUnpricedTokens?[key] ?? 0)
             }
             .sorted { lhs, rhs in
@@ -94,7 +94,7 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
     var modelEntries: [BreakdownEntry] {
         (models ?? [:])
             .map { key, value in
-                BreakdownEntry(id: key, value: value, cost: modelCosts?[key] ?? 0,
+                BreakdownEntry(id: key, value: value, cost: modelCosts?[key],
                                unpricedTokens: modelUnpricedTokens?[key] ?? 0)
             }
             .sorted { lhs, rhs in

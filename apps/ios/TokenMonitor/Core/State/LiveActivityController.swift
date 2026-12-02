@@ -45,6 +45,8 @@ final class LiveActivityController {
         isActive = !Activity<TokenMonitorActivityAttributes>.activities.isEmpty
     }
 
+    func refreshStatus() { isActive = !Activity<TokenMonitorActivityAttributes>.activities.isEmpty }
+
     func configure(_ configuration: HubConfiguration?) {
         guard !configured || self.configuration != configuration else { return }
         let active = Activity<TokenMonitorActivityAttributes>.activities

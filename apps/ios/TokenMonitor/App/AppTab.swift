@@ -14,7 +14,11 @@ enum AppTab: Hashable {
 
         switch url.host?.lowercased() {
         case "overview":
-            self = url.path.lowercased() == "/sessions" ? .sessions : .overview
+            switch url.path.lowercased() {
+            case "", "/": self = .overview
+            case "/sessions": self = .sessions
+            default: return nil
+            }
         case "sessions":
             self = .sessions
         case "limits":

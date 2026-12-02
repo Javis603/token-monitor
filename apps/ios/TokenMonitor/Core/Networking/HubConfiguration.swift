@@ -10,6 +10,8 @@ nonisolated struct HubConfiguration: Codable, Equatable, Sendable {
             return nil
         }
         if !candidate.contains("://") {
+            let lower = candidate.lowercased()
+            guard !lower.hasPrefix("http:"), !lower.hasPrefix("https:") else { return nil }
             candidate = "http://\(candidate)"
         }
         guard

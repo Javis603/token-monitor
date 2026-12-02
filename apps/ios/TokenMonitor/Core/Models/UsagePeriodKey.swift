@@ -2,8 +2,7 @@ import Foundation
 
 nonisolated enum UsagePeriodKey: String, CaseIterable, Identifiable, Sendable {
     case today
-    case yesterday, week, last7, last30
-    case month
+    case yesterday, week, last7, month, last30
     case allTime
 
     var isFixed: Bool { [.yesterday, .week, .last7, .last30].contains(self) }

@@ -58,7 +58,7 @@ struct ResetCreditsDetail: View {
             }
             if let end = Date.hubTimestamp(from: grant.endsAt) {
                 detailRow("Expires") { dateValue(end) }
-                if end <= .now { Text("Expired").foregroundStyle(.secondary) }
+                if grant.paused != true && end <= .now { Text("Expired").foregroundStyle(.secondary) }
             } else {
                 Text("No expiry").foregroundStyle(.secondary)
             }

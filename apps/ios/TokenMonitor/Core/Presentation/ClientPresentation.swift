@@ -5,9 +5,10 @@ nonisolated enum ClientPresentation {
         switch client.lowercased() {
         case "claude": "Claude Code"
         case "codex": "Codex"
-        case "hermes": "Hermes"
+        case "hermes": "Hermes Agent"
         case "cursor": "Cursor"
         case "antigravity": "Antigravity"
+        case "openclaw": "OpenClaw"
         case "opencode": "OpenCode"
         case "copilot": "GitHub Copilot"
         case "micode": "MiMo Code"

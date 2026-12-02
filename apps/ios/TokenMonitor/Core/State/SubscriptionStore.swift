@@ -29,7 +29,10 @@ final class SubscriptionStore {
     func observe(revision: String?) {
         // A missing stamp is no news; an explicit empty stamp describes an unwritten list.
         if let revision {
-            if revision != latestRevision { isUnsupported = false }
+            if revision != latestRevision {
+                isUnsupported = false
+                retryAfter = .distantPast
+            }
             latestRevision = revision
         }
         let needsUpdate = latestRevision.map { $0 > (document?.updatedAt ?? "") } ?? false
@@ -39,7 +42,11 @@ final class SubscriptionStore {
               task == nil || requestedRevision != latestRevision else { return }
         load()
     }
-    func refresh() { retryAfter = .distantPast; load() }
+    func refresh() async {
+        retryAfter = .distantPast
+        load()
+        await task?.value
+    }
 
     private func load() {
         guard let configuration else { return }
