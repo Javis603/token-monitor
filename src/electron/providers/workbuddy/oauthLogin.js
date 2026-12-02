@@ -3,6 +3,10 @@
 const { realmConfig, normalizeCredential, verifyIdentity, authRequest, authError,
   boundedOperation, isSuccessCode } = require('../../../shared/providers/workbuddy/oauth');
 
+// Match the WorkBuddy desktop version used by Magpie. Tencent uses the
+// User-Agent to select the sign-in origin and the URL version to enable WeCom.
+const CHINA_BROWSER_LOGIN_VERSION = '5.9.3';
+
 function validateLoginUrl(value, state, realm) {
   const config = realmConfig(realm);
   try {
@@ -30,12 +34,16 @@ async function runWorkbuddyOAuthLogin(options = {}) {
     const request = (path, extra = {}) => authRequest(realm, path, {
       fetch, signal: loginSignal, timeoutMs: requestTimeoutMs, ...extra
     });
-    const initial = await request(`/v2/plugin/auth/state?platform=${config.platform}`, { method: 'POST' });
+    const initial = await request(`/v2/plugin/auth/state?platform=${config.platform}`, {
+      method: 'POST',
+      ...(realm === 'cn' ? { headers: { 'User-Agent': `WorkBuddy/${CHINA_BROWSER_LOGIN_VERSION}` } } : {})
+    });
     const state = initial?.data?.state;
     if (!isSuccessCode(initial.code) || typeof state !== 'string' || !state || state.length > 2048
       || /[\x00-\x20\x7f]/.test(state)) throw authError('INVALID_STATE');
-    const url = validateLoginUrl(initial.data.authUrl, state, realm);
-    try { await boundedOperation(() => openExternal(url), { signal: loginSignal, timeoutMs: requestTimeoutMs }); }
+    const url = new URL(validateLoginUrl(initial.data.authUrl, state, realm));
+    if (realm === 'cn') url.searchParams.set('version', CHINA_BROWSER_LOGIN_VERSION);
+    try { await boundedOperation(() => openExternal(url.toString()), { signal: loginSignal, timeoutMs: requestTimeoutMs }); }
     catch (error) {
       if (['CANCELED', 'TIMEOUT'].includes(error?.code)) throw authError(error.code);
       throw authError('BROWSER_UNAVAILABLE');
