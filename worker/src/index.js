@@ -1,6 +1,6 @@
 import {
   buildLiveActivityContentState,
-  liveActivityRefreshAt,
+  liveActivityRefreshAt, recoverActivityDevice,
   normalizeLiveActivityRegistration
 } from './shared/liveActivity.js';
 import { createLiveActivityPushClient } from './liveActivityPush.js';
@@ -302,7 +302,10 @@ export class HubDO {
         }
         return jsonResponse(200, { complete });
       }));
-      if (result.ok && (await result.clone().json()).complete) this.queueBroadcast();
+      if (result.ok && (await result.clone().json()).complete) {
+        this.queueBroadcast();
+        this.scheduleLiveActivityPush();
+      }
       return result;
     }
     if (request.method !== 'GET') return jsonResponse(405, { error: 'method_not_allowed' });
@@ -568,9 +571,19 @@ export class HubDO {
     }).then(async () => {
       this.liveActivityPushPending = false;
       this.lastLiveActivityPushAt = Date.now();
-      const stats = await this.getStats();
+      const registrations = (await this.listLiveActivities()).filter(row => row.preferences?.liveActivityEnabled !== false);
+      if (!registrations.length) return;
+      const now = Date.now();
+      const devices = await this.listDevices();
+      for (const [i, device] of devices.entries()) {
+        if (!device.sessionDetailsOmitted) continue;
+        const index = await this.state.storage.get(`fixedRanges:${device.deviceId}`);
+        devices[i] = await recoverActivityDevice(device, index,
+          page => this.state.storage.get(fixedRangePageKey(device.deviceId, index.revision, page)), now);
+      }
+      const stats = aggregateDevices(devices, this.staleAfterMs, now);
       await this.scheduleLiveActivityRefresh(stats);
-      await this.pushLiveActivityStats(stats);
+      await this.pushLiveActivityStats(stats, registrations);
     }).catch((error) => {
       console.warn(`ActivityKit push update failed: ${error.message}`);
     }).finally(() => {
@@ -595,8 +608,8 @@ export class HubDO {
     await this.liveActivityPushPromise;
   }
 
-  async pushLiveActivityStats(stats) {
-    const registrations = await this.listLiveActivities();
+  async pushLiveActivityStats(stats, registrations) {
+    registrations ??= await this.listLiveActivities();
     if (!registrations.length || !this.apns.enabled) return;
     const results = await Promise.allSettled(registrations.map(async (registration) => {
       if (registration.preferences?.liveActivityEnabled === false) {

@@ -38,8 +38,9 @@ nonisolated struct SharedSnapshotStore: Sendable {
         return payload
     }
 
-    func updateSnapshot(_ snapshot: TokenMonitorSharedPayload.Snapshot) throws {
+    func updateSnapshot(_ snapshot: TokenMonitorSharedPayload.Snapshot, owner: Data? = nil) throws {
         var payload = try load()
+        payload.snapshotOwner = owner
         payload.snapshot = snapshot
         try save(payload)
     }
@@ -47,6 +48,7 @@ nonisolated struct SharedSnapshotStore: Sendable {
     func clearSnapshot() throws {
         // Clearing must also recover a damaged cache, while keeping any readable preferences.
         var payload = try load()
+        payload.snapshotOwner = nil
         payload.snapshot = nil
         try save(payload)
     }

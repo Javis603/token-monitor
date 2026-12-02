@@ -581,3 +581,62 @@ test('pending ACP observations reach authenticated devices and expire without in
   assert.equal(liveActivityRefreshAt(stats, now), now + 30000);
   assert.equal(mergeDeviceRecord(record, { ...summary, nativeSessions: undefined }).pendingAntigravityActivity, undefined);
 });
+
+test('push uses complete daily session detail or marks activity unknown without changing accounting', async () => {
+  const { aggregateDevices, normalizeDeviceRecord } = require('../../src/shared/usage');
+  const { dailyRangeKeys, encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
+  const { recoverActivityDevice } = require('../../src/shared/liveActivity');
+  const observedAt = '2026-12-02T12:00:00Z';
+  const now = Date.parse(observedAt);
+  const day = '2026-12-02';
+  const period = { totalTokens: 51, sessions: {
+    'codex:work': {client: 'codex', sessionId: 'work', totalTokens: 51, lastUsedAt: observedAt}
+  } };
+  const device = normalizeDeviceRecord({
+    deviceId: 'desk', updatedAt: observedAt, today: {totalTokens: 51}, month: {totalTokens: 51},
+    sessionDetailsOmitted: { today: 1, month: 1 },
+    periodWindows: { today: { key: day, endsAt: '2026-12-03T00:00:00Z' },
+      month: { key: '2026-12', endsAt: '2027-01-01T00:00:00Z' } }
+  });
+  const dates = dailyRangeKeys({start: '2026-11-02', end: day});
+  const snapshot = { ...encodeFixedRangeSnapshot({ dailySessionPeriods:
+    Object.fromEntries(dates.map(key => [key, key === day ? period : {totalTokens: 0}])) },
+  {maxPageBytes: 65536}), observedAt: device.updatedAt, revision: 'current' };
+  const state = dev => buildLiveActivityContentState(aggregateDevices([dev], 60000, now), {}, now);
+  const incomplete = state(device);
+  assert.equal(incomplete.agents.incomplete, true);
+  assert.equal(incomplete.recent, undefined);
+  const recovered = await recoverActivityDevice(device, snapshot, i => snapshot.pages[i], now);
+  assert.equal(state(recovered).agents.running, 1);
+  assert.equal(state(recovered).recent.client, 'codex');
+  assert.equal(state(recovered).agents.incomplete, undefined);
+  assert.deepEqual(state(recovered).usage, incomplete.usage);
+  const stale = await recoverActivityDevice(device, {...snapshot, observedAt: 'stale'}, i => snapshot.pages[i], now);
+  assert.equal(state(stale).agents.incomplete, true);
+  const missing = await recoverActivityDevice(device, snapshot, () => undefined, now);
+  assert.equal(state(missing).agents.incomplete, true);
+});
+
+test('resumed pending Antigravity replaces archived presentation while preserving measured usage', () => {
+  const now = Date.now();
+  const observedAt = new Date(now).toISOString();
+  const stats = { devices: [{pendingAntigravityActivity:{abc:observedAt}}], periods: {today:{
+    totalTokens:155, sessions:{'antigravity:abc':{client:'antigravity',sessionId:'abc',totalTokens:155,
+      archived:true,lastUsedAt:observedAt}}
+  }}};
+  const state = buildLiveActivityContentState(stats, {}, now);
+  assert.equal(state.agents.running, 1);
+  assert.equal(state.usage.today.tokens, 155);
+  assert.equal(buildLiveActivityContentState(stats, {}, now + 30000).agents.running, 0);
+});
+
+test('explicit Alibaba plan survives crowded regional selections; old unscoped keys still resolve', () => {
+  const accounts = Array.from({length:9}, (_, i) => ({provider:'alibaba',
+    accountKey:i < 2 ? 'uid' : 'other-'+i, region:i === 1 ? 'intl' : 'cn',
+    windows:[{kind:'weekly', remainingPercent:i === 1 ? 99 : i}]}));
+  const stats = {limits:{providers:accounts}};
+  const select = key => buildLiveActivityContentState(stats,
+    {preferences:{providerIDs:['alibaba'],accountKeys:[key]}}).quotas;
+  assert(select('uid:intl').some(row => row.accountKey === 'uid' && row.region === 'intl'));
+  assert(select('uid').some(row => row.accountKey === 'uid' && row.region === 'cn'));
+});

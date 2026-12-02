@@ -39,7 +39,7 @@ nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
             if fits(withoutPlans) { return withoutPlans }
             let accounts = Set(accountKeys), providers = Set(providerIDs)
             func priority(_ quota: Quota) -> Int {
-                if let key = quota.accountKey, accounts.contains(key) { return 0 }
+                if let key = quota.accountKey, (accounts.contains(key) || quota.selectionKey.map(accounts.contains) == true) { return 0 }
                 return providers.contains(quota.providerID) ? 1 : 2
             }
             let ordered = withoutPlans.quotas.enumerated().sorted {
@@ -89,6 +89,10 @@ nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
         struct Quota: Codable, Hashable, Sendable {
             var providerID: String
             var accountKey: String?
+            var region: String? = nil
+            var selectionKey: String? {
+                ActivitySource.selectionKey(provider: providerID, accountKey: accountKey, region: region)
+            }
             var planLabel: String?
             var updatedAt: Date?
             var stale: Bool?
@@ -114,6 +118,7 @@ nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
             var clients: [String]
             /// Optional for cached states and Hubs written before automatic mode.
             var waiting: Int? = nil
+            var incomplete: Bool? = nil
 
             static let none = Agents(running: 0, clients: [])
         }
@@ -167,6 +172,11 @@ nonisolated struct LiveActivityLayout: Codable, Hashable, Sendable {
         var value: Value = .remaining
         var period: Period = .today
         var scope: Scope = .all
+
+        static func selectionKey(provider: String, accountKey: String?, region: String?) -> String? {
+            guard provider == "alibaba", let region, let accountKey else { return accountKey }
+            return "\(accountKey):\(region)"
+        }
 
         init(providerID: String? = nil, automatic: Automatic = .lowest, accountKey: String? = nil,
              window: Window = .primary, value: Value = .remaining, period: Period = .today, scope: Scope = .all) {

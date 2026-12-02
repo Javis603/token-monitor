@@ -31,9 +31,9 @@ struct TokenMonitorWidgetEntry: TimelineEntry {
     var preferredLimit: TokenMonitorSharedPayload.Limit? {
         if let providerID {
             // A missing configured provider must not silently show another account.
-            return snapshot?.limits.first { $0.providerID == providerID && !$0.windows.isEmpty }
+            return orderedLimits.first { $0.providerID == providerID && !$0.windows.isEmpty }
         }
-        return snapshot?.limits.filter { !$0.windows.isEmpty }.min { lhs, rhs in
+        return orderedLimits.filter { !$0.windows.isEmpty }.min { lhs, rhs in
             let left = lhs.windows.compactMap(\.remainingPercent).min() ?? 101
             let right = rhs.windows.compactMap(\.remainingPercent).min() ?? 101
             return left < right
@@ -75,7 +75,7 @@ struct TokenMonitorWidgetEntry: TimelineEntry {
     /// Larger families keep the desktop order; only the small headline uses
     /// the most constrained account when selection is automatic.
     var orderedLimits: [TokenMonitorSharedPayload.Limit] {
-        (snapshot?.limits ?? []).filter { providerID == nil || $0.providerID == providerID }
+        (snapshot?.visibleLimits(for: preferences) ?? []).filter { providerID == nil || $0.providerID == providerID }
     }
 
     var hasData: Bool {

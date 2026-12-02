@@ -111,7 +111,9 @@ struct SessionsView: View {
             }
         }
         .modifier(RootPageHeader("Sessions") { periodPicker })
-        .task(id: store.rangeRequest(period)) { await store.loadRange(period) }
+        .task(id: period.isFixed ? store.rangeRequest(period) : nil) {
+            if period.isFixed { await store.loadRange(period) }
+        }
         .searchable(text: $query, prompt: "Search sessions")
         .onAppear {
             guard !initializedPeriod else { return }

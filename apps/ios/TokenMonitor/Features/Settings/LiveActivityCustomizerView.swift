@@ -744,6 +744,10 @@ struct LiveActivityCustomizerView: View {
                 LabeledContent("Account") {
                     Picker("Account", selection: source.accountKey) {
                         Text("Lowest remaining").tag(String?.none)
+                        if let key = source.wrappedValue.accountKey, providerID == "alibaba",
+                           accounts(for: providerID).contains(where: { $0.rawKey == key }) {
+                            Text(verbatim: key).tag(Optional(key))
+                        }
                         ForEach(accounts(for: providerID), id: \.id) { account in
                             Text(verbatim: account.title).tag(Optional(account.id))
                         }
@@ -827,13 +831,18 @@ struct LiveActivityCustomizerView: View {
     }
 
     /// A provider's accounts as Limits shows them, honouring email masking.
-    private func accounts(for providerID: String) -> [(id: String, title: String)] {
+    private func accounts(for providerID: String) -> [(id: String, rawKey: String, title: String)] {
         ((store.stats ?? .sample).limits?.providers ?? [])
             .filter { $0.normalizedProviderID == providerID }
             .compactMap { provider in
                 guard let key = provider.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !key.isEmpty else { return nil }
-                return (key, provider.accountTitle(maskingEmails: preferences.masksAccountEmails))
+                let title = provider.accountTitle(maskingEmails: preferences.masksAccountEmails)
+                if providerID == "alibaba" {
+                    let region = provider.region ?? "cn"
+                    return (provider.selectionKey, key, "\(title) · \(region.uppercased())")
+                }
+                return (key, key, title)
             }
     }
 

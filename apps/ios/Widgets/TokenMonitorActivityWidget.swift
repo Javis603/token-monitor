@@ -17,19 +17,25 @@ struct TokenMonitorActivityWidget: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     ActivityExpandedLeading(context: activity)
+                        .environment(\.locale, activity.locale)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     ActivityExpandedTrailing(context: activity)
+                        .environment(\.locale, activity.locale)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     ActivityExpandedBottom(context: activity)
+                        .environment(\.locale, activity.locale)
                 }
             } compactLeading: {
                 ActivityCompactItemView(context: activity, slot: activity.layout.compactLeading)
+                    .environment(\.locale, activity.locale)
             } compactTrailing: {
                 ActivityCompactItemView(context: activity, slot: activity.layout.compactTrailing)
+                    .environment(\.locale, activity.locale)
             } minimal: {
                 ActivityMinimalView(context: activity)
+                    .environment(\.locale, activity.locale)
             }
             .keylineTint(ActivityPalette.quotaTint(activity.reading(activity.layout.compactLeading.source)?.quota.providerID))
             .widgetURL(URL(string: "tokenmonitor://overview"))
@@ -54,6 +60,7 @@ private struct AccessibleLockScreenActivity: View {
     let context: ActivityContext
     var body: some View {
         ActivityLockScreenView(context: context)
+            .environment(\.locale, context.locale)
             .activityBackgroundTint(reduceTransparency ? nil : .clear)
     }
 }

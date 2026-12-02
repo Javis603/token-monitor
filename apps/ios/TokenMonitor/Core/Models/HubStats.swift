@@ -49,8 +49,14 @@ nonisolated struct HubStats: Decodable, Sendable {
         }
     }
 
-    func usageDevices(for period: UsagePeriodKey) -> [DeviceSnapshot] {
-        (devices ?? []).sorted { lhs, rhs in
+    func usageDevices(for period: UsagePeriodKey, now: Date = .now) -> [DeviceSnapshot] {
+        (devices ?? []).map { original in
+            var device = original
+            if device.periods?[period.rawValue] != nil, device.periodExpired(period, at: now) {
+                device.periods?[period.rawValue] = .empty
+            }
+            return device
+        }.sorted { lhs, rhs in
             let left = lhs.period(period).totalTokens
             let right = rhs.period(period).totalTokens
             let leftValue = left.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
@@ -101,12 +107,19 @@ extension HubStats {
             for (id, observedAt) in device.pendingAntigravityActivity ?? [:] {
                 let key = "antigravity:\(id)"
                 let live = LiveSessionActivity(state: "running", observedAt: observedAt)
-                guard measured[key] == nil, live.expiryAt(now: now) != nil,
+                guard measured[key] == nil || measured[key]?.isArchived == true,
+                      live.expiryAt(now: now) != nil,
                       live.canReplace(sessions[key]?.liveActivity, now: now) else { continue }
-                var row = SessionUsage(client: "antigravity", sessionId: id, title: nil, projectLabel: nil,
+                var row = measured[key] ?? SessionUsage(client: "antigravity", sessionId: id, title: nil, projectLabel: nil,
                     totalTokens: 0, costUsd: 0, messageCount: nil, outputTokens: nil,
                     timedOutputTokens: nil, timedDurationMs: nil, lastUsedAt: nil, startedAt: observedAt,
                     contextTokens: nil, contextWindow: nil, turnEnded: nil, tokenDataUnavailable: true)
+                // The retained accounting record can belong to a previous
+                // archived run. Only the new ACP lease proves it is active.
+                row.archived = false
+                row.deleted = false
+                row.sourceDeleted = false
+                row.startedAt = row.startedAt ?? observedAt
                 row.liveActivity = live
                 row.native = true
                 row.sourceDeviceName = device.displayName
@@ -115,5 +128,77 @@ extension HubStats {
         }
         today.sessions = sessions
         periods?["today"] = today
+    }
+}
+
+extension HubStats {
+    /// Replace each recovered device's inline project contribution as a whole.
+    /// Daily pages contain complete project totals, including inline sessions.
+    mutating func recoverPeriodDetails(_ key: UsagePeriodKey, readings: [String: UsagePeriod],
+                                       now: Date = .now) -> [String: [String]] {
+        let name = key.rawValue
+        guard var usage = periods?[name] else { return [:] }
+        var remaining = sessionDetailsOmitted?[name] ?? 0
+        var owners: [String: [String]] = [:]
+        var projects: [String: ProjectUsage] = [:]
+        var projectsIncomplete = false
+        for device in devices ?? [] where !device.periodExpired(key, at: now) {
+            let inline = device.period(key)
+            var deviceProjects = inline.projects
+            if let expected = device.sessionDetailsOmitted?[name], expected > 0 {
+                let reading = readings[device.id]
+                let missing = reading?.sessions?.filter { inline.sessions?[$0.key] == nil }
+                if let reading, (reading.sessionDetailsOmitted ?? 0) == 0,
+                   let missing, missing.count <= expected {
+                    remaining -= missing.count
+                    for (id, row) in missing {
+                        owners[id, default: []].append(device.displayName)
+                        if let prior = usage.sessions?[id] {
+                            // A local pending overlay is not measured accounting.
+                            var combined = prior.combiningUsage(with: row)
+                            if prior.native == true, prior.liveActivity?.expiryAt(now: now) != nil {
+                                combined.native = true
+                                combined.liveActivity = prior.liveActivity
+                                combined.archived = false
+                                combined.deleted = false
+                                combined.sourceDeleted = false
+                            }
+                            usage.sessions?[id] = combined
+                        } else {
+                            if usage.sessions == nil { usage.sessions = [:] }
+                            usage.sessions?[id] = row
+                        }
+                    }
+                    if let full = reading.projects, reading.projectDetailsUnavailable != true {
+                        deviceProjects = full
+                    } else { projectsIncomplete = true }
+                } else { projectsIncomplete = true }
+            }
+            for (id, row) in deviceProjects ?? [:] {
+                if projects[id] == nil { projects[id] = row } else { projects[id]?.add(row) }
+            }
+        }
+        usage.projects = projects
+        usage.projectDetailsUnavailable = projectsIncomplete
+        usage.sessionDetailsOmitted = max(0, remaining)
+        periods?[name] = usage
+        sessionDetailsOmitted?[name] = usage.sessionDetailsOmitted
+        return owners
+    }
+
+    /// A background launch has no foreground range loader. Recover the same
+    /// revision-pinned source pages before publishing its system snapshots.
+    mutating func recoverSystemSurfaceDetails(client: any HubDataClient, configuration: HubConfiguration,
+                                              now: Date = .now) async {
+        for key in [UsagePeriodKey.today, .month] where (sessionDetailsOmitted?[key.rawValue] ?? 0) > 0 {
+            var readings: [String: UsagePeriod] = [:]
+            for device in devices ?? [] where (device.sessionDetailsOmitted?[key.rawValue] ?? 0) > 0 {
+                guard !Task.isCancelled else { return }
+                guard !device.periodExpired(key, at: now), let rev = fixedRangeRevisions?[device.id] else { continue }
+                readings[device.id] = try? await client.fetchFixedRange(key, device: device, revision: rev,
+                                                                        now: now, configuration: configuration)
+            }
+            _ = recoverPeriodDetails(key, readings: readings, now: now)
+        }
     }
 }

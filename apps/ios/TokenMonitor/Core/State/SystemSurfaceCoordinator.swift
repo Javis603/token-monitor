@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import BackgroundTasks
 import WidgetKit
 
@@ -20,6 +21,7 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
     private var lastLiveActivityUpdateAt: Date?
 
     private var configuration: HubConfiguration?
+    private var snapshotOwner: Data?
     private var generation = UUID()
     private var publication = 0
     private var configured = false
@@ -64,9 +66,11 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         latestSnapshot = nil
         lastWidgetReloadAt = nil
         lastLiveActivityUpdateAt = nil
-        // The cache has no destination identity. Clear on first configuration too,
-        // rather than showing a previous Hub's data before the first response.
-        try? snapshotStore.clearSnapshot()
+        snapshotOwner = configuration.map(Self.cacheOwner)
+        let payload = try? snapshotStore.load()
+        if snapshotOwner == nil || snapshotOwner != payload?.snapshotOwner {
+            try? snapshotStore.clearSnapshot()
+        }
         reloadWidgets()
         liveActivityController.configure(configuration)
         if configuration == nil {
@@ -74,6 +78,21 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         } else {
             scheduleBackgroundRefresh()
         }
+    }
+
+    // Keep URLs and credentials out of the shared cache. A key in the private
+    // app domain prevents testing candidate credentials against the owner tag.
+    private static func cacheOwner(_ configuration: HubConfiguration) -> Data {
+        let keyName = "systemSurfaceOwnerKey"
+        let key: SymmetricKey
+        if let data = UserDefaults.standard.data(forKey: keyName) {
+            key = SymmetricKey(data: data)
+        } else {
+            key = SymmetricKey(size: .bits256)
+            UserDefaults.standard.set(key.withUnsafeBytes { Data($0) }, forKey: keyName)
+        }
+        let identity = configuration.baseURL.absoluteString + "\0" + configuration.secret
+        return Data(HMAC<SHA256>.authenticationCode(for: Data(identity.utf8), using: key))
     }
 
     func scheduleBackgroundRefresh() {
@@ -93,6 +112,7 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         let publication = publication
         do {
             var stats = try await client.fetchStats(configuration: configuration)
+            await stats.recoverSystemSurfaceDetails(client: client, configuration: configuration)
             stats.includePendingActivity()
             if let revision = stats.syncSettingsRevisions?["limitAccountPresentation"], revision > 0 {
                 guard let document = try await client.fetchAccountPresentation(configuration: configuration),
@@ -118,12 +138,10 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         let preferences = (try? snapshotStore.load().preferences) ?? .default
         let snapshot = TokenMonitorSharedPayload.Snapshot.make(
             stats: stats,
-            history: history,
-            limitProviderOrder: preferences.limitProviderOrder ?? [],
-            hiddenLimitProviders: Set(preferences.hiddenLimitProviders ?? [])
+            history: history
         )
         do {
-            try snapshotStore.updateSnapshot(snapshot)
+            try snapshotStore.updateSnapshot(snapshot, owner: snapshotOwner)
         } catch { return }
         latestSnapshot = snapshot
         if shouldUpdate(lastWidgetReloadAt, minimumInterval: widgetInterval) {

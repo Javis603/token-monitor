@@ -120,7 +120,11 @@ struct AppShellView: View {
         .sensoryFeedback(.selection, trigger: selectedTab) { oldTab, newTab in
             oldTab != newTab && scenePhase == .active
         }
-        .task(id: store.rangeRequest(store.selectedPeriod)) { await store.loadRange(store.selectedPeriod) }
+        .task(id: store.rangeRequest(.today)) { await store.loadRange(.today) }
+        .task(id: store.rangeRequest(.month)) { await store.loadRange(.month) }
+        .task(id: store.selectedPeriod.isFixed ? store.rangeRequest(store.selectedPeriod) : nil) {
+            if store.selectedPeriod.isFixed { await store.loadRange(store.selectedPeriod) }
+        }
         .onOpenURL { url in
             guard let tab = AppTab(url: url) else {
                 return

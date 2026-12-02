@@ -258,3 +258,17 @@ test('Worker delta ingest advances upload revision and pushes reconstructed usag
     await Promise.all(kept);
   }
 });
+
+test('Worker skips device reads and expiry alarms when no activity can receive a push', async () => {
+  const { hub, kept } = await makeHub();
+  hub.apns = {enabled:true};
+  let deviceReads = 0;
+  let alarms = 0;
+  hub.listDevices = async () => { deviceReads++; return []; };
+  hub.state.storage.setAlarm = async () => { alarms++; };
+  hub.state.storage.deleteAlarm = async () => { alarms++; };
+  hub.scheduleLiveActivityPush();
+  await Promise.all(kept);
+  assert.equal(deviceReads, 0);
+  assert.equal(alarms, 0);
+});

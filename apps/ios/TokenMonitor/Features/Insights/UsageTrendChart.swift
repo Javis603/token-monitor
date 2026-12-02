@@ -11,6 +11,7 @@ struct UsageTrendChart: View {
     @Environment(\.locale) private var locale
 
     let days: [HistoryDay]
+    let rangeLabel: String
     let metric: TrendMetric
     @Binding var selection: Date?
     @State private var selectionFeedback = UISelectionFeedbackGenerator()
@@ -69,7 +70,7 @@ struct UsageTrendChart: View {
         .chartXScale(domain: dateRange)
         .chartYScale(domain: 0...upperBound)
         .chartXSelection(value: snappedSelection)
-        .accessibilityLabel("\(metric.label) trend for the last \(validDays.count) days")
+        .accessibilityLabel(Text("\(Text(LocalizedStringKey(metric.label))), \(Text(LocalizedStringKey(rangeLabel)))"))
     }
 
     private var lineColor: Color { DesignTokens.trendLine(for: colorScheme) }

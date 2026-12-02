@@ -17,6 +17,9 @@ extension TokenMonitorSharedPayload.Snapshot {
         // Aggregate periods belong to the Hub frame's day, not the last device
         // observation. The Hub can expire today to zero without another ingest.
         let reportDate = Date.hubTimestamp(from: stats.updatedAt).flatMap { $0 <= now ? $0 : nil }
+        let incomplete = ["today", "month"].contains { (stats.sessionDetailsOmitted?[$0] ?? 0) > 0 }
+        var activity = agents(from: stats, now: now)
+        activity.incomplete = incomplete ? true : nil
         return TokenMonitorSharedPayload.Snapshot(
             updatedAt: sourceDate ?? .distantPast,
             today: usage(from: stats.period(.today)),
@@ -35,8 +38,8 @@ extension TokenMonitorSharedPayload.Snapshot {
             },
             todayDate: reportDate.map { WidgetActivityModel.dayKey(for: $0) } ?? "",
             sourceStale: stats.allSourcesStale == true || sourceDate.map { now.timeIntervalSince($0) >= 900 } != false,
-            agents: agents(from: stats, now: now),
-            recent: recent(from: stats)
+            agents: activity,
+            recent: incomplete ? nil : recent(from: stats)
         )
     }
 
@@ -163,6 +166,7 @@ extension TokenMonitorSharedPayload.Snapshot {
                 windows: windows,
                 sourceStale: provider.stale,
                 accountKey: provider.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+                region: providerID == "alibaba" ? (provider.region ?? "cn") : nil,
                 maskedAccountLabel: provider.presentationLabel ?? provider.accountEmail.flatMap { email in
                     // Reject malformed email-like identity rather than leaking
                     // an unmasked value from maskEmailAddress's fallback.

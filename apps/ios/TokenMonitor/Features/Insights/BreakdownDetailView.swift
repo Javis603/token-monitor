@@ -7,6 +7,8 @@ struct BreakdownDetailView: View {
 
     var body: some View {
         @Bindable var store = store
+        let entries = entries
+        let maximum = UsageRowPresentation.maximum(entries.map(\.value))
         ZStack {
             AppBackground()
             ScrollView {
@@ -53,5 +55,4 @@ struct BreakdownDetailView: View {
         }
     }
 
-    private var maximum: Double { UsageRowPresentation.maximum(entries.map(\.value)) }
 }

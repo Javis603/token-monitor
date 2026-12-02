@@ -4,6 +4,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
     static let currentVersion = 1
 
     var version: Int
+    var snapshotOwner: Data?
     var snapshot: Snapshot?
     var preferences: Preferences
 
@@ -31,6 +32,15 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
         var agents: TokenMonitorActivityAttributes.ContentState.Agents? = nil
         /// The most recently used client and its share of usage, for Live Activity slots.
         var recent: TokenMonitorActivityAttributes.ContentState.Recent? = nil
+
+        func visibleLimits(for preferences: Preferences) -> [Limit] {
+            let hidden = Set(preferences.hiddenLimitProviders ?? [])
+            let order = preferences.limitProviderOrder ?? []
+            // The stored rows already have catalog and intra-account order.
+            return limits.filter { !hidden.contains($0.providerID) }.sorted {
+                (order.firstIndex(of: $0.providerID) ?? .max) < (order.firstIndex(of: $1.providerID) ?? .max)
+            }
+        }
 
         func usage(for period: String) -> Usage {
             switch period {
@@ -84,6 +94,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
         let windows: [LimitWindow]
         var sourceStale: Bool? = nil
         var accountKey: String? = nil
+        var region: String? = nil
         /// Pre-masked by the app; never a raw email or credential.
         var maskedAccountLabel: String? = nil
     }

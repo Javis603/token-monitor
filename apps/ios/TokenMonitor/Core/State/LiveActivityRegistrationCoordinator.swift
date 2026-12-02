@@ -38,6 +38,14 @@ final class LiveActivityRegistrationCoordinator {
     private var retiredIDs: Set<String> = []
     private var pendingCleanup: [LiveActivityBinding] = []
     private var operation: Task<Void, Never>?
+    private struct Acknowledgement {
+        let pushToken: Data
+        let preferences: LiveActivityRegistrationPayload.Preferences
+        let pushEnabled: Bool
+        let receivedAt: Date
+    }
+
+    private var acknowledged: [String: Acknowledgement] = [:]
     private var configured = false
 
     init(client: any LiveActivityClient = HubClient(),
@@ -65,6 +73,7 @@ final class LiveActivityRegistrationCoordinator {
             for (id, destination) in bindings { queueCleanup(id, destination) }
             bindings.removeAll()
         }
+        acknowledged.removeAll()
         configured = true
         generation = UUID()
         self.configuration = configuration
@@ -72,6 +81,7 @@ final class LiveActivityRegistrationCoordinator {
     }
 
     func retire(activityID: String) {
+        acknowledged.removeValue(forKey: activityID)
         retiredIDs.insert(activityID)
         if let destination = bindings.removeValue(forKey: activityID) {
             queueCleanup(activityID, destination)
@@ -80,6 +90,7 @@ final class LiveActivityRegistrationCoordinator {
     }
 
     func retireAll() {
+        acknowledged.removeAll()
         generation = UUID()
         for (id, destination) in bindings { queueCleanup(id, destination) }
         bindings.removeAll()
@@ -103,6 +114,14 @@ final class LiveActivityRegistrationCoordinator {
             guard !self.pendingCleanup.contains(where: { $0.id == activityID && $0.configuration == configuration }) else {
                 throw HubClientError.invalidResponse
             }
+            let submitted = LiveActivityRegistrationPayload.Preferences(preferences)
+            if let last = self.acknowledged[activityID],
+               last.pushToken == pushToken, last.preferences == submitted,
+               Date.now.timeIntervalSince(last.receivedAt) < 900 {
+                return last.pushEnabled
+            }
+            // An ambiguous POST can replace a previously acknowledged record.
+            self.acknowledged.removeValue(forKey: activityID)
             // Include failed/ambiguous POSTs in cleanup: the response can fail
             // after the server has durably accepted the registration.
             self.bindings[activityID] = configuration
@@ -117,6 +136,8 @@ final class LiveActivityRegistrationCoordinator {
                     await self.cleanup()
                     return nil
                 }
+                self.acknowledged[activityID] = Acknowledgement(pushToken: pushToken,
+                    preferences: submitted, pushEnabled: enabled, receivedAt: .now)
                 return enabled
             } catch {
                 if self.generation != generation || self.bindings[activityID] != configuration {

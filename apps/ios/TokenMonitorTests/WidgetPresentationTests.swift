@@ -89,6 +89,23 @@ struct WidgetPresentationTests {
         #expect(entry.preferredLimit?.id == "codex-pro")
     }
 
+    @Test func visibilityAndOrderFollowPreferencesWithoutAnotherHubFrame() {
+        let entry = limitsEntry(providerID: nil)
+        func updated(_ order: [String], hidden: [String]) -> TokenMonitorWidgetEntry {
+            var preferences = entry.preferences
+            preferences.limitProviderOrder = order
+            preferences.hiddenLimitProviders = hidden
+            return TokenMonitorWidgetEntry(date: entry.date, snapshot: entry.snapshot, preferences: preferences,
+                content: "limits", period: "today", providerID: nil,
+                showsCost: false, showsUpdateTime: true, ink: .recommended)
+        }
+        let hidden = updated(["codex", "claude"], hidden: ["codex"])
+        #expect(hidden.orderedLimits.map(\.id) == ["claude"])
+        #expect(hidden.preferredLimit?.id == "claude")
+        #expect(updated(["codex", "claude"], hidden: []).orderedLimits.map(\.id)
+                == ["codex-pro", "codex-free", "codex-plus", "claude"])
+    }
+
     @Test func unavailableSelectedProviderDoesNotShowAnotherProvider() {
         let entry = limitsEntry(providerID: "cursor")
         #expect(entry.orderedLimits.isEmpty)

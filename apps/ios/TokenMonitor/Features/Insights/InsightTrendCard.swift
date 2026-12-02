@@ -32,6 +32,12 @@ struct InsightTrendCard: View {
             }
         }
 
+        func dateWindow(endingAt date: Date, calendar: Calendar = .current) -> ClosedRange<Date> {
+            let end = calendar.startOfDay(for: date)
+            let start = calendar.date(byAdding: .day, value: 1 - dayCount, to: end) ?? end
+            return start...end
+        }
+
         var aggregatesWeekly: Bool { self != .days30 }
 
         var label: String {
@@ -67,7 +73,7 @@ struct InsightTrendCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                UsageTrendChart(days: buckets, metric: activeMetric, selection: $selection)
+                UsageTrendChart(days: buckets, rangeLabel: activeRange.label, metric: activeMetric, selection: $selection)
                     .frame(height: compact ? chartHeight * 0.75 : chartHeight)
             }
         }
@@ -155,15 +161,10 @@ struct InsightTrendCard: View {
     /// Days in range with a finite, non-negative value for the metric —
     /// missing days are gaps, not zeros.
     private var validDays: [HistoryDay] {
-        let calendar = Calendar.current
-        guard let cutoff = calendar.date(
-            byAdding: .day,
-            value: -activeRange.dayCount,
-            to: calendar.startOfDay(for: .now)
-        ) else { return [] }
+        let window = activeRange.dateWindow(endingAt: .now)
         return (history.daily ?? [])
             .filter { day in
-                guard let date = day.localDateValue, date >= cutoff else { return false }
+                guard let date = day.localDateValue, window.contains(date) else { return false }
                 let value = activeMetric == .tokens ? day.tokens : day.cost
                 return value.map { $0.isFinite && $0 >= 0 } ?? false
             }

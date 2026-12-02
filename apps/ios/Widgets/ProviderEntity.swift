@@ -33,7 +33,8 @@ struct ProviderEntityQuery: EntityQuery {
     }
 
     private func availableProviders() -> [ProviderEntity] {
-        let limits = (try? SharedSnapshotStore().load().snapshot?.limits) ?? []
+        guard let payload = try? SharedSnapshotStore().load() else { return [] }
+        let limits = payload.snapshot?.visibleLimits(for: payload.preferences) ?? []
         return limits
             .reduce(into: [String: ProviderEntity]()) { result, limit in
                 result[limit.providerID] = ProviderEntity(

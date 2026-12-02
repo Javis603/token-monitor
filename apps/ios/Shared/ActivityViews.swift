@@ -80,7 +80,7 @@ struct ActivityContext {
         result.mode = .custom
         let fresh = !isStale && state.sourceStale != true
             && state.updatedAt <= now && now.timeIntervalSince(state.updatedAt) < 900
-        if fresh && (state.agents.running > 0 || (state.agents.waiting ?? 0) > 0) {
+        if fresh && state.agents.incomplete != true && (state.agents.running > 0 || (state.agents.waiting ?? 0) > 0) {
             result.compactLeading = .init(style: .agentIcons)
             result.compactTrailing = .init(style: .activity)
             result.minimal = .providerIcon
@@ -98,7 +98,7 @@ struct ActivityContext {
                 return (quota, window, percent)
             }
         }).min(by: { $0.2 < $1.2 }) {
-            var source = ActivitySource(providerID: alert.0.providerID, accountKey: alert.0.accountKey,
+            var source = ActivitySource(providerID: alert.0.providerID, accountKey: alert.0.selectionKey,
                 window: ActivitySource.Window(rawValue: alert.1.kind ?? "") ?? .primary)
             source.windowLabel = alert.1.label
             result.compactLeading = .init(style: .ring, source: source)
@@ -161,6 +161,7 @@ struct ActivityContext {
             if let label = source.windowLabel { return quota.windows.first { $0.label == label } }
             return Self.window(in: quota, source.window)
         }
+        if source.providerID == nil, source.automatic == .recent, state.agents.incomplete == true, state.recent == nil { return nil }
         var candidates = state.quotas
         if let id = providerID(for: source) {
             let matches = candidates.filter { $0.providerID == id }
@@ -169,7 +170,7 @@ struct ActivityContext {
             if !matches.isEmpty || source.providerID != nil { candidates = matches }
         }
         if let key = source.accountKey {
-            candidates = candidates.filter { $0.accountKey == key }
+            candidates = candidates.filter { $0.selectionKey == key || $0.accountKey == key }
         }
         // A stale low balance must not outrank a healthy reading. Named
         // stale accounts remain selectable and are labelled at their source.
@@ -240,7 +241,8 @@ struct ActivityContext {
         guard let window else { return "—" }
         if window.creditsAmount != nil { return percentText(window, value) }
         guard fraction(window, value) != nil else { return "—" }
-        return "\(percentText(window, value)) \(value == .used ? "used" : "left")"
+        let percent = percentText(window, value)
+        return localizedReading(value == .used ? "%@ used" : "%@ left", percent)
     }
 
     private func moneyText(_ amount: Double, _ window: ActivityState.Window) -> String {
@@ -251,7 +253,18 @@ struct ActivityContext {
     }
 
     func resetText(_ window: ActivityState.Window?) -> String? {
-        window?.resetsAt.map { ResetCountdown.text(to: $0, now: now) }
+        window?.resetsAt.map { ResetCountdown.text(to: $0, now: now, locale: locale) }
+    }
+
+    func resetLabel(_ text: String) -> String {
+        localizedReading("Reset %@", text)
+    }
+
+    private func localizedReading(_ key: String, _ value: String) -> String {
+        let language = ResetCountdown.language(for: locale)
+        let bundle = Bundle.main.url(forResource: language, withExtension: "lproj").flatMap(Bundle.init(url:))
+        let format = bundle?.localizedString(forKey: key, value: key, table: nil) ?? key
+        return String(format: format, locale: locale, value)
     }
 
     func exactTokensText(_ usage: ActivityState.PeriodUsage) -> String {
@@ -493,7 +506,7 @@ struct ActivityWindowColumn: View {
             .font(.caption.monospacedDigit())
             .lineLimit(1)
             ActivityMeter(fraction: context.fraction(window, value), tint: ActivityPalette.quotaTint(quota.providerID))
-            Text(verbatim: context.resetText(window).map { "Reset \($0)" } ?? " ")
+            Text(verbatim: context.resetText(window).map(context.resetLabel) ?? " ")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -580,7 +593,7 @@ struct ActivityRunningLabel: View {
     let isStale: Bool
 
     var body: some View {
-        if agents.running > 0 || (agents.waiting ?? 0) > 0 {
+        if agents.incomplete == true || agents.running > 0 || (agents.waiting ?? 0) > 0 {
             ActivityWorkStatus(agents: agents, updatedAt: updatedAt, isStale: isStale)
         }
     }
@@ -674,8 +687,16 @@ struct ActivityAgentIcons: View {
     let agents: ActivityState.Agents
 
     var body: some View {
+        if agents.incomplete == true {
+            ActivityUnknownWork()
+        } else {
+            icons
+        }
+    }
+
+    private var icons: some View {
         let clients = Array(agents.clients.prefix(3))
-        ZStack(alignment: .leading) {
+        return ZStack(alignment: .leading) {
             ForEach(Array(clients.enumerated()), id: \.offset) { index, client in
                 ActivityMark(providerID: client, size: 19)
                     .padding(1)
@@ -697,7 +718,9 @@ struct ActivityAgentsMark: View {
     let agents: ActivityState.Agents
 
     var body: some View {
-        if agents.running > 0 || (agents.waiting ?? 0) > 0 {
+        if agents.incomplete == true {
+            ActivityUnknownWork()
+        } else if agents.running > 0 || (agents.waiting ?? 0) > 0 {
             HStack(spacing: 4) {
                 ActivityMark(providerID: agents.clients.first, size: 16)
                 if (agents.waiting ?? 0) > 0 {
@@ -800,7 +823,7 @@ struct ActivityExpandedTrailing: View {
                         .lineLimit(1)
                 }
             case .usage:
-                if context.state.agents.running > 0 {
+                if context.state.agents.incomplete == true || context.state.agents.running > 0 {
                     ActivityRunningLabel(agents: context.state.agents, updatedAt: context.state.updatedAt,
                                          isStale: context.sourceIsStale(nil))
                 } else {
@@ -859,7 +882,7 @@ struct ActivityExpandedBottom: View {
                     }
                     Spacer(minLength: 6)
                     if let reset = context.resetText(reading.window) {
-                        Text(verbatim: "Reset \(reset)").foregroundStyle(.secondary)
+                        Text(verbatim: context.resetLabel(reset)).foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption.monospacedDigit())

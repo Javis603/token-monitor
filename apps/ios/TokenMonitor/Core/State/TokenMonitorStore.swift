@@ -82,6 +82,9 @@ final class TokenMonitorStore {
         let aggregate = readings.count == devices.count ? UsagePeriod.aggregateFixedRange(readings) : .unknown
         fixedReadings[period] = RangeReading(key: request, devices: readings, aggregate: aggregate)
         projectModelNames()
+        if !period.isFixed, let stats {
+            await systemSurfaces.publish(stats: surfaceStats(stats), history: currentHistory, configuration: configuration)
+        }
     }
 
     func usageDevices(for period: UsagePeriodKey) -> [DeviceSnapshot] {
@@ -200,7 +203,8 @@ final class TokenMonitorStore {
                 return pagedProjects[device.id]?.revision != revision
             }
         }
-        return (stats.periodProjectsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
+        return (currentPeriod.sessionDetailsOmitted ?? stats.sessionDetailsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
+            || (stats.periodProjectsOmitted?[selectedPeriod.rawValue] ?? 0) > 0
             || currentPeriod.historyOnlyDetails == true || currentPeriod.projectDetailsUnavailable == true
     }
 
@@ -224,9 +228,22 @@ final class TokenMonitorStore {
         return displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
     }
 
+    private var surfacePeriods: [String: UsagePeriod] = [:]
+
+    private func surfaceStats(_ original: HubStats) -> HubStats {
+        var snapshot = original
+        for key in [UsagePeriodKey.today, .month] {
+            guard let projected = surfacePeriods[key.rawValue],
+                  let omitted = projected.sessionDetailsOmitted else { continue }
+            snapshot.periods?[key.rawValue] = projected
+            snapshot.sessionDetailsOmitted?[key.rawValue] = omitted
+        }
+        return snapshot
+    }
+
     func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>) -> TokenMonitorSharedPayload.Snapshot? {
         guard configuration != nil, let stats else { return nil }
-        return .make(stats: stats, history: currentHistory, limitProviderOrder: limitProviderOrder,
+        return .make(stats: surfaceStats(stats), history: currentHistory, limitProviderOrder: limitProviderOrder,
                      hiddenLimitProviders: hiddenLimitProviders)
     }
 
@@ -249,30 +266,13 @@ final class TokenMonitorStore {
         for (key, reading) in fixedReadings where reading.key == rangeRequest(key) {
             if key.isFixed {
                 periods[key.rawValue] = reading.aggregate
-            } else if var usage = periods[key.rawValue] {
-                // Inline accounting and pending activity stay authoritative. Rebuild
-                // only identities recovered from pages, including other devices'
-                // contributions when the same session key exists on both.
-                var recovered: [String: SessionUsage] = [:]
-                var remaining = usage.sessionDetailsOmitted ?? 0
-                for device in stats.devices ?? [] {
-                    guard let day = reading.devices[device.id], (day.sessionDetailsOmitted ?? 0) == 0,
-                          let rows = day.sessions, let expected = reading.key.omissions[device.id] else { continue }
-                    let inline = device.period(key).sessions ?? [:]
-                    let missing = rows.filter { inline[$0.key] == nil }
-                    remaining -= min(expected, missing.count)
-                    for (id, row) in missing {
-                        recoveredOwners[key.rawValue, default: [:]][id, default: []].append(device.displayName)
-                        if let prior = recovered[id] ?? usage.sessions?[id] {
-                            recovered[id] = prior.combiningUsage(with: row)
-                        } else { recovered[id] = row }
-                    }
-                }
-                usage.sessions = (usage.sessions ?? [:]).merging(recovered) { _, row in row }
-                usage.sessionDetailsOmitted = max(0, remaining)
-                periods[key.rawValue] = usage
+            } else {
+                var recovered = stats
+                recoveredOwners[key.rawValue] = recovered.recoverPeriodDetails(key, readings: reading.devices)
+                periods[key.rawValue] = recovered.periods?[key.rawValue]
             }
         }
+        surfacePeriods = periods
         if !pagedProjects.isEmpty {
             let revisions = eligibleProjectRevisions
             pagedProjects = pagedProjects.filter { revisions[$0.key] == $0.value.revision }
@@ -378,7 +378,7 @@ final class TokenMonitorStore {
             self.accountPresentation = document
             latest.limits = document.apply(to: self.rawLimits)
             self.stats = latest
-            await self.systemSurfaces.publish(stats: latest, history: self.currentHistory, configuration: configuration)
+            await self.systemSurfaces.publish(stats: self.surfaceStats(latest), history: self.currentHistory, configuration: configuration)
         }
     }
 
@@ -400,6 +400,7 @@ final class TokenMonitorStore {
         generation = UUID()
         pagedProjects = [:]
         fixedReadings = [:]
+        surfacePeriods = [:]
         publication = 0
         refreshID = nil
         isRefreshing = false
@@ -509,7 +510,7 @@ final class TokenMonitorStore {
         subscriptions.observe(revision: incoming.subscriptionsUpdatedAt)
         phase = .live
         // Publish stats immediately; history must not block fresh usage or widgets.
-        await systemSurfaces.publish(stats: projected, history: currentHistory, configuration: configuration)
+        await systemSurfaces.publish(stats: surfaceStats(projected), history: currentHistory, configuration: configuration)
         guard isCurrent(generation), self.publication == publication else { return }
         let needsHistory = history == nil || incoming.historyRevision != historyRevision
         guard needsHistory else { return }
@@ -528,7 +529,7 @@ final class TokenMonitorStore {
                 self.historyRequestID = nil
                 // Use the latest usage/freshness frame, never the frame that started history.
                 if let latest = self.stats {
-                    await self.systemSurfaces.publish(stats: latest, history: loaded, configuration: configuration)
+                    await self.systemSurfaces.publish(stats: self.surfaceStats(latest), history: loaded, configuration: configuration)
                 }
             } catch {
                 guard let self, self.isCurrent(generation), self.historyRequestID == requestID else { return }

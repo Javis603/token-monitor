@@ -17,12 +17,15 @@ private actor ControlledActivityClient: LiveActivityClient {
     private var pending: [CheckedContinuation<Bool, any Error>] = []
     private(set) var posts: [HubConfiguration] = []
     private(set) var deletes: [HubConfiguration] = []
+    private var automaticallyAcknowledge = false
+    func setAutomaticallyAcknowledge(_ value: Bool) { automaticallyAcknowledge = value }
     var deleteFails = false
     func setDeleteFailure(_ fails: Bool) { deleteFails = fails }
     func registerLiveActivity(activityID: String, pushToken: Data,
         preferences: TokenMonitorSharedPayload.Preferences,
         configuration: HubConfiguration) async throws -> Bool {
         posts.append(configuration)
+        if automaticallyAcknowledge { return true }
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
     func unregisterLiveActivity(activityID: String, configuration: HubConfiguration) async throws {
@@ -101,6 +104,37 @@ struct LiveActivityRegistrationTests {
         coordinator.configure(nil)
         try #require(await coreEventually { journal.entries.isEmpty })
         #expect(await client.deletes.allSatisfy { $0 == a })
+    }
+
+    @Test func registrationsReuseAcceptedWirePreferencesAndRetryAmbiguousChanges() async throws {
+        let client = ControlledActivityClient()
+        let coordinator = LiveActivityRegistrationCoordinator(client: client, bindingStore: MemoryBindingStore())
+        coordinator.configure(destination("a"))
+        var preferences = TokenMonitorSharedPayload.Preferences.default
+        preferences.liveActivityEnabled = true
+        func submit(_ preferences: TokenMonitorSharedPayload.Preferences) -> Task<Bool?, any Error> {
+            Task { try await coordinator.register(activityID: "id", pushToken: Data([1]), preferences: preferences) }
+        }
+        let initial = submit(preferences)
+        let concurrent = submit(preferences)
+        try #require(await coreEventually { await client.posts.count == 1 })
+        await client.setAutomaticallyAcknowledge(true)
+        await client.complete(0)
+        #expect(try await initial.value == true)
+        #expect(try await concurrent.value == true)
+        preferences.currencyCode = "JPY"
+        #expect(try await submit(preferences).value == true)
+        #expect(await client.posts.count == 1)
+        await client.setAutomaticallyAcknowledge(false)
+        preferences.hiddenLimitProviders = ["codex"]
+        let changed = submit(preferences)
+        try #require(await coreEventually { await client.posts.count == 2 })
+        await client.complete(1, result: .failure(HubClientError.invalidResponse))
+        await #expect(throws: (any Error).self) { try await changed.value }
+        let retry = submit(preferences)
+        try #require(await coreEventually { await client.posts.count == 3 })
+        await client.complete(2)
+        #expect(try await retry.value == true)
     }
 
     @Test func journalFailurePreventsSendingAPushToken() async throws {

@@ -47,7 +47,7 @@ const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = requir
 
 const {
   buildLiveActivityContentState,
-  liveActivityRefreshAt,
+  liveActivityRefreshAt, recoverActivityDevice,
   normalizeLiveActivityRegistration
 } = require('../shared/liveActivity');
 const { createLiveActivityPushClientFromEnv } = require('./liveActivityPush');
@@ -178,6 +178,7 @@ function createHub({
     }
     if (statsListeners.size > 0) notifyStatsListeners('fixed-ranges');
     queueStatsBroadcast();
+    if (store.devices[id]?.sessionDetailsOmitted) scheduleLiveActivityPush();
   }
   const bindHost = resolveBindHost(host, secret);
   const uploadBaselines = createUploadBaselines();
@@ -374,15 +375,28 @@ function createHub({
       liveActivityPushPending = false;
       lastLiveActivityPushAt = Date.now();
       // Build at dispatch, not ingest time: a coalesced batch must use latest data.
-      const stats = getStats();
-      scheduleLiveActivityRefresh(stats);
-      liveActivityPushPromise = pushLiveActivityStats(stats)
+      liveActivityPushPromise = dispatchLiveActivityUpdates()
         .catch((error) => logger.warn?.(`ActivityKit push update failed: ${error.message}`))
         .finally(() => {
           liveActivityPushPromise = null;
           if (liveActivityPushPending) scheduleLiveActivityPush();
         });
     }, waitMs);
+  }
+
+  async function dispatchLiveActivityUpdates() {
+    const devices = [];
+    const now = Date.now();
+    for (const device of Object.values(store.devices)) {
+      const snapshot = device.sessionDetailsOmitted && getFixedRanges(device.deviceId);
+      devices.push(snapshot
+        ? await recoverActivityDevice(device, snapshot, page => snapshot.pages[page], now)
+        : device);
+    }
+    if (stopped) return;
+    const stats = aggregateDevices(devices, staleAfterMs, now);
+    scheduleLiveActivityRefresh(stats);
+    await pushLiveActivityStats(stats);
   }
 
   // A running session that goes quiet changes the island's agent count without

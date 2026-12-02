@@ -84,6 +84,78 @@ struct TokenMonitorStoreTests {
         #expect(store.currentPeriod.sessionDetailsOmitted == 0)
     }
 
+    @Test func recoveredProjectsReplaceOnlyThePagedDeviceAndRestoreSystemActivity() async throws {
+        let client = ControlledHubClient()
+        let surfaces = RecordingSurfaces()
+        let store = TokenMonitorStore(client: client, systemSurfaces: surfaces)
+        let now = Date.now
+        let at = now.ISO8601Format()
+        let day = SharedSubscription.dayString(now)
+        let raw = """
+        {"periods":{"today":{"totalTokens":70,"projects":{"app":{"label":"App","tokens":40,"clients":{"codex":40}}}}},
+         "sessionDetailsOmitted":{"today":1},"fixedRangeRevisions":{"b":"r"},
+         "devices":[{"deviceId":"a","periods":{"today":{"projects":{"app":{"label":"App","tokens":30,"clients":{"codex":30}}}}}},
+         {"deviceId":"b","sessionDetailsOmitted":{"today":1},"periodWindows":{"today":{"key":"\(day)","endsAt":"2099-01-01T00:00:00Z"}},
+          "periods":{"today":{"projects":{"app":{"label":"App","tokens":10,"clients":{"codex":10}}},
+          "sessions":{"codex:old":{"client":"codex","totalTokens":10}}}}}]}
+        """
+        var stats = try JSONDecoder().decode(HubStats.self, from: Data(raw.utf8))
+        let page = try JSONDecoder().decode(UsagePeriod.self, from: Data("""
+        {"projects":{"app":{"label":"App","tokens":40,"clients":{"codex":40}}},
+         "sessions":{"codex:old":{"client":"codex","totalTokens":10},
+                     "codex:fresh":{"client":"codex","sessionId":"fresh","totalTokens":30,"lastUsedAt":"\(at)"}}}
+        """.utf8))
+        await client.supplyRange(page)
+        store.configure(configuration("test"))
+        defer { store.configure(nil) }
+        try #require(await coreEventually { await client.requestCount == 1 })
+        await client.complete(0, stats)
+        try #require(await coreEventually { store.phase == .live })
+        let initial = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now)
+        #expect(initial.agents?.incomplete == true)
+        #expect(initial.recent == nil)
+        #expect(store.projectDetailsIncomplete)
+        await store.loadRange(.today)
+        #expect(store.currentPeriod.projects?["app"]?.tokens == 70)
+        #expect(!store.projectDetailsIncomplete)
+        let published = try #require(surfaces.published.last?.1)
+        let recovered = TokenMonitorSharedPayload.Snapshot.make(stats: published, history: .empty, now: now)
+        #expect(recovered.agents?.incomplete == nil)
+        #expect(recovered.agents?.running == 1)
+        #expect(recovered.recent?.client == "codex")
+        await stats.recoverSystemSurfaceDetails(client: client, configuration: configuration("test"), now: now)
+        #expect(stats.period(.today).projects?["app"]?.tokens == 70)
+        #expect(stats.sessionDetailsOmitted?["today"] == 0)
+    }
+
+    @Test func devicePeriodUsesSourceWindowThenLegacyUTC() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-12-01T12:00:00Z"))
+        let stats = try JSONDecoder().decode(HubStats.self, from: Data("""
+        {"devices":[{"deviceId":"reported","updatedAt":"2026-11-30T23:00:00Z","periodWindows":{
+           "today":{"endsAt":"2026-12-01T11:00:00Z"},"month":{"endsAt":"2027-01-01T00:00:00Z"}},
+           "periods":{"today":{"totalTokens":12},"month":{"totalTokens":21},"allTime":{"totalTokens":42}}},
+          {"deviceId":"legacy","updatedAt":"2026-11-30T23:00:00Z","periods":{"month":{"totalTokens":8}}}]}
+        """.utf8))
+        #expect(stats.usageDevices(for: .today, now: now).first { $0.id == "reported" }?.period(.today).totalTokens == 0)
+        #expect(stats.usageDevices(for: .month, now: now).map { $0.period(.month).totalTokens } == [21, 0])
+        #expect(stats.usageDevices(for: .allTime, now: now).first?.period(.allTime).totalTokens == 42)
+    }
+
+    @Test func resumedArchivedAntigravityKeepsCountersAndExpiresWithLease() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-12-02T12:00:00Z"))
+        var stats = try JSONDecoder().decode(HubStats.self, from: Data("""
+        {"periods":{"today":{"totalTokens":42,"sessions":{"antigravity:x":{"client":"antigravity","sessionId":"x",
+          "archived":true,"lastUsedAt":"2026-12-02T11:59:00Z","totalTokens":42,"costUsd":2}}}},
+         "devices":[{"deviceId":"a","pendingAntigravityActivity":{"x":"2026-12-02T12:00:00Z"}}]}
+        """.utf8))
+        stats.includePendingActivity(now: now)
+        let row = try #require(stats.period(.today).sessions?["antigravity:x"])
+        #expect(row.totalTokens == 42 && row.costUsd == 2)
+        #expect(row.activityState(at: now) == .running)
+        #expect(row.activityState(at: now.addingTimeInterval(30)) == .idle)
+        #expect(TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now).agents?.running == 1)
+    }
+
     @Test func connectionNoticeSuppressesTransientRetriesAndStaysVisibleUntilRecovery() async throws {
         let store = TokenMonitorStore(systemSurfaces: RecordingSurfaces(), connectionNoticeDelay: .milliseconds(30))
         store.stats = try stats(10)

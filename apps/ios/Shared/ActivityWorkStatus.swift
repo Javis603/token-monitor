@@ -23,6 +23,14 @@ struct ActivityWorkStatus: View {
     }
 
     var body: some View {
+        if agents.incomplete == true {
+            ActivityUnknownWork()
+        } else {
+            measuredStatus
+        }
+    }
+
+    private var measuredStatus: some View {
         HStack(spacing: 6) {
             if agents.running == 1 && (agents.waiting ?? 0) == 0 {
                 ActivityWaveform(updatedAt: updatedAt, isStale: isStale, tint: tint)
@@ -77,5 +85,12 @@ nonisolated private struct ActivityWaitingGlyph: Shape {
         path.addLine(to: CGPoint(x: 10.5, y: 6.5))
         return path.applying(CGAffineTransform(scaleX: rect.width / 16, y: rect.height / 16)
             .concatenating(.init(translationX: rect.minX, y: rect.minY)))
+    }
+}
+
+
+struct ActivityUnknownWork: View {
+    var body: some View {
+        Text(verbatim: "—").accessibilityLabel(Text("Session details unavailable"))
     }
 }

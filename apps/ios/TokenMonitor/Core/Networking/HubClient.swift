@@ -98,12 +98,7 @@ actor HubClient: HubDataClient, LiveActivityClient {
         let payload = LiveActivityRegistrationPayload(
             activityID: activityID,
             token: pushToken.map { String(format: "%02x", $0) }.joined(),
-            preferences: .init(
-                liveActivityEnabled: preferences.liveActivityEnabled,
-                hiddenLimitProviders: preferences.hiddenLimitProviders ?? [],
-                providerIDs: preferences.liveLayout.referencedProviderIDs,
-                accountKeys: preferences.liveLayout.referencedAccountKeys
-            )
+            preferences: .init(preferences)
         )
         var request = request(
             path: "api/live-activities/register",
@@ -324,11 +319,18 @@ actor HubClient: HubDataClient, LiveActivityClient {
 
 /// Only data choices cross to the Hub; presentation stays in the app group.
 nonisolated struct LiveActivityRegistrationPayload: Encodable, Sendable {
-    struct Preferences: Encodable, Sendable {
+    struct Preferences: Encodable, Equatable, Sendable {
         let liveActivityEnabled: Bool
         let hiddenLimitProviders: [String]
         let providerIDs: [String]
         let accountKeys: [String]
+
+        init(_ preferences: TokenMonitorSharedPayload.Preferences) {
+            liveActivityEnabled = preferences.liveActivityEnabled
+            hiddenLimitProviders = preferences.hiddenLimitProviders ?? []
+            providerIDs = preferences.liveLayout.referencedProviderIDs
+            accountKeys = preferences.liveLayout.referencedAccountKeys
+        }
     }
 
     let activityID: String

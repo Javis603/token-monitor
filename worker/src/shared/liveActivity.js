@@ -10,6 +10,9 @@
 // needs a Hub change. Keep the field names identical to the Swift
 // TokenMonitorActivityAttributes.ContentState.
 
+const { dailyRangeKeys, decodeFixedRangePeriod, rangesMatchDeviceDay } = require('./fixedRangeSync');
+const { hasCurrentFixedRangeObservation } = require('./fixedRangeUploads');
+const { mergePeriods, isPeriodExpired } = require('./usage');
 const { creditsMeterPercent } = require('./limits/balanceDisplay');
 const { LIMIT_PROVIDER_IDS } = require('./limits/providers');
 const { limitWindowLabel } = require('./limits/windowLabels');
@@ -157,6 +160,12 @@ function rankedProviders(stats, preferences) {
 
 // The records a push carries: the three most constrained, then each named
 // provider's lowest accounts, named accounts and the recent client's records.
+function matchesAccount(provider, key) {
+  const account = normalizedString(provider.accountKey, 128);
+  return account === key || (provider.provider === 'alibaba' && account
+    && key === account + ':' + (provider.region || 'cn'));
+}
+
 function liveActivityProviders(stats, preferences, recentClient) {
   const ranked = rankedProviders(stats, preferences);
   // Explicit accounts cannot be displaced by automatic/provider fillers.
@@ -165,7 +174,7 @@ function liveActivityProviders(stats, preferences, recentClient) {
     if (provider && !selected.includes(provider) && selected.length < MAX_QUOTAS) selected.push(provider);
   };
   for (const key of preferences?.accountKeys || []) {
-    add(ranked.find((provider) => normalizedString(provider.accountKey, 128) === key));
+    add(ranked.find((provider) => matchesAccount(provider, key)));
   }
   ranked.slice(0, RANKED_QUOTAS).forEach(add);
   const named = [...(preferences?.providerIDs || []), recentClient].filter(Boolean);
@@ -176,6 +185,48 @@ function liveActivityProviders(stats, preferences, recentClient) {
       .slice(0, MAX_ACCOUNTS_PER_PROVIDER).forEach(add);
   }
   return ranked.filter((provider) => selected.includes(provider));
+}
+
+// Each activity snapshot uses only rows matching the same device observation.
+// Fetch one daily slice at a time from the persisted revision. Inline rows
+// remain authoritative, including their more recent live observations.
+async function recoverActivityDevice(device, index, readPage, nowMs) {
+  const day = device.periodWindows?.today?.key;
+  if (!index?.revision || !hasCurrentFixedRangeObservation(device)
+    || index.observedAt !== device.updatedAt || !day || !Object.hasOwn(index.ranges, day)
+    || !rangesMatchDeviceDay(index.ranges, day)) return device;
+
+  const omitted = { ...device.sessionDetailsOmitted };
+  const names = ['today', 'month'].filter(name => omitted[name] > 0 && !isPeriodExpired(device, name, nowMs));
+  if (!names.length) return device;
+  const dates = dailyRangeKeys({ start: names.includes('month') ? day.slice(0, 7) + '-01' : day, end: day });
+  const slices = [];
+  let today;
+  let monthComplete = true;
+  for (const date of dates) {
+    const range = index.ranges[date];
+    if (!range || range.start !== date || range.end !== date || !range.sessions) continue;
+    const pages = await Promise.all(Array.from({ length: range.pageCount }, (_, i) => readPage(range.firstPage + i)));
+    const slice = pages.every(Array.isArray) ? decodeFixedRangePeriod(index.ranges, pages, date) : null;
+    if (slice) {
+      const rows = { sessions: slice.sessions };
+      slices.push(rows);
+      if (date === day) today = rows;
+    } else {
+      monthComplete = false;
+    }
+  }
+  const periods = { ...device.periods };
+  for (const name of names) {
+    if (name === 'month' && !monthComplete) continue;
+    const inline = periods[name]?.sessions || {};
+    const paged = name === 'today' ? today?.sessions || {} : mergePeriods(...slices).sessions;
+    const missing = Object.entries(paged).filter(([key]) => !Object.hasOwn(inline, key));
+    if (missing.length > omitted[name]) continue;
+    periods[name] = { ...periods[name], sessions: { ...inline, ...Object.fromEntries(missing) } };
+    omitted[name] -= missing.length;
+  }
+  return { ...device, periods, sessionDetailsOmitted: omitted };
 }
 
 function sourceTimestamp(value, nowMs) {
@@ -259,6 +310,7 @@ function liveActivityQuota(provider, nowMs) {
   const providerID = normalizedProvider(provider.provider);
   return compact({
     providerID,
+    region: providerID === 'alibaba' ? provider.region || 'cn' : null,
     accountKey: normalizedString(provider.accountKey, 128) || null,
     planLabel: normalizedString(provider.planLabel) || normalizedString(provider.accountLabel) || null,
     updatedAt: appleSeconds(sourceTimestamp(provider.updatedAt, nowMs)),
@@ -354,7 +406,12 @@ function activitySessionRows(stats, nowMs) {
     }
   }
   for (const [key, session] of pendingActivityRows(stats, nowMs)) {
-    if (!records.has(key)) records.set(key, session);
+    const existing = records.get(key);
+    if (!existing) records.set(key, session);
+    else if (isArchivedSession(existing)) {
+      records.set(key, { ...existing, ...session, lastUsedAt: session.startedAt,
+        archived: false, deleted: false, sourceDeleted: false });
+    }
   }
   const botIDs = new Set(stats?.grokBotSessionIds || []);
   return [...records].map(([key, value]) => {
@@ -421,7 +478,8 @@ function fitLiveActivityContentState(state, preferences = {}) {
   const result = { ...state, quotas: [] };
   const accounts = new Set(preferences.accountKeys || []);
   const providers = new Set(preferences.providerIDs || []);
-  const priority = (quota) => accounts.has(quota.accountKey) ? 0 : providers.has(quota.providerID) ? 1 : 2;
+  const priority = (quota) => (accounts.has(quota.accountKey) || (quota.providerID === 'alibaba'
+    && accounts.has(quota.accountKey + ':' + (quota.region || 'cn')))) ? 0 : providers.has(quota.providerID) ? 1 : 2;
   const ordered = quotas.map((quota, index) => ({ quota, index }))
     .sort((left, right) => priority(left.quota) - priority(right.quota) || left.index - right.index);
   const admitted = new Map();
@@ -452,7 +510,8 @@ function liveActivityPushBody(contentState, timestamp) {
 
 function buildLiveActivityContentState(stats, registration, nowMs = Date.now()) {
   const preferences = registration?.preferences || {};
-  const recent = liveRecent(stats);
+  const incomplete = ['today', 'month'].some(name => stats?.sessionDetailsOmitted?.[name] > 0);
+  const recent = incomplete ? null : liveRecent(stats);
   return fitLiveActivityContentState(compact({
     ...activitySource(stats, nowMs),
     usage: {
@@ -462,13 +521,14 @@ function buildLiveActivityContentState(stats, registration, nowMs = Date.now()) 
     recent,
     quotas: liveActivityProviders(stats, preferences, recent?.client)
       .map((provider) => liveActivityQuota(provider, nowMs)),
-    agents: liveAgents(stats, nowMs)
+    agents: { ...liveAgents(stats, nowMs), ...(incomplete ? { incomplete: true } : {}) }
   }), preferences);
 }
 
 module.exports = {
   MAX_CONTENT_STATE_BYTES,
   fitLiveActivityContentState,
+  recoverActivityDevice,
   liveActivityPushBody,
   liveActivityRefreshAt,
   liveActivityStaleDate,

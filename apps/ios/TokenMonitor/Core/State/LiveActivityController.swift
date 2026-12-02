@@ -49,6 +49,7 @@ final class LiveActivityController {
 
     func configure(_ configuration: HubConfiguration?) {
         guard !configured || self.configuration != configuration else { return }
+        latestPreferences = (try? SharedSnapshotStore().load().preferences) ?? .default
         let active = Activity<TokenMonitorActivityAttributes>.activities
         let restored = registrations.restore(Set(active.map(\.id)), at: configuration)
         configured = true
@@ -211,7 +212,7 @@ final class LiveActivityController {
         activityID: String,
         preferences: TokenMonitorSharedPayload.Preferences
     ) async {
-        guard configuration != nil else {
+        guard configuration != nil, preferences.liveActivityEnabled else {
             return
         }
         let generation = generation
@@ -266,7 +267,7 @@ final class LiveActivityController {
             || sourceDate == .distantPast
             || now.timeIntervalSince(sourceDate) >= 900
         let limits = selectedLimits(
-            snapshot.limits,
+            snapshot.visibleLimits(for: preferences),
             providerIDs: preferences.liveLayout.referencedProviderIDs,
             accountKeys: preferences.liveLayout.referencedAccountKeys,
             recentClient: snapshot.recent?.client
@@ -280,6 +281,7 @@ final class LiveActivityController {
                 State.Quota(
                     providerID: limit.providerID,
                     accountKey: limit.accountKey,
+                    region: limit.region,
                     planLabel: limit.planLabel,
                     updatedAt: limit.updatedAt,
                     stale: limit.sourceStale == true || (limit.status ?? "ok") != "ok",
@@ -343,7 +345,11 @@ final class LiveActivityController {
             guard let limit, selected.count < 8, !selected.contains(where: { $0.id == limit.id }) else { return }
             selected.append(limit)
         }
-        for key in accountKeys { add(ranked.first { $0.accountKey == key }) }
+        for key in accountKeys {
+            add(ranked.first {
+                $0.accountKey == key || ActivitySource.selectionKey(provider: $0.providerID, accountKey: $0.accountKey, region: $0.region) == key
+            })
+        }
         ranked.prefix(3).forEach(add)
         let named = providerIDs + [recentClient].compactMap(\.self)
         for id in named { add(ranked.first { $0.providerID == id }) }

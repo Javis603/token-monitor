@@ -127,7 +127,7 @@ struct SourceFreshnessTests {
         #expect(state.recent?.client == "cursor")
         #expect(state.recent?.today.tokens == 400)
 
-        let context = ActivityContext(state: state, layout: LiveActivityLayout(), isStale: false, now: now)
+        let context = ActivityContext(state: state, layout: LiveActivityLayout(), languageCode: "en", isStale: false, now: now)
         // Automatic lowest: the tightest primary window anywhere.
         #expect(context.reading(.init())?.quota.accountKey == "b")
         // Primary prefers the session window; secondary is the next one.
@@ -144,6 +144,23 @@ struct SourceFreshnessTests {
         // Used flips the reading.
         let used = try #require(context.reading(.init(providerID: "claude", value: .used)))
         #expect(context.valueText(used.window, used.value) == "10% used")
+    }
+
+    @Test func activitySourcesSelectRegionalAccountAndLocalizeItsReading() throws {
+        let now = Date.now
+        let stats = try decode("""
+        {"limits":{"providers":[
+          {"provider":"alibaba","accountKey":"a","region":"intl","windows":[{"kind":"weekly","remainingPercent":10}]},
+          {"provider":"alibaba","accountKey":"a","region":"cn","windows":[{"kind":"weekly","remainingPercent":80}]}]}}
+        """)
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now)
+        let state = LiveActivityController.contentState(snapshot: snapshot, preferences: .default, now: now)
+        let context = ActivityContext(state: state, layout: .init(), languageCode: "ja", isStale: false, now: now)
+        let cn = try #require(context.reading(.init(providerID: "alibaba", accountKey: "a:cn")))
+        #expect(cn.window.remainingPercent == 80)
+        #expect(context.reading(.init(providerID: "alibaba", accountKey: "a"))?.window.remainingPercent == 10)
+        #expect(context.valueText(cn.window) == "残り80%")
+        #expect(context.resetLabel("3分") == "3分後にリセット")
     }
 
     @Test func activityAgentsCountRunningSessionsAndSpeedFollowsTimedOutput() throws {
