@@ -42,21 +42,21 @@ nonisolated enum SessionActivityState: Sendable {
 nonisolated struct SessionUsage: Decodable, Sendable {
     let client: String?
     let sessionId: String?
-    let title: String?
-    let projectLabel: String?
-    let totalTokens: Double?
-    let costUsd: Double?
-    let messageCount: Int?
-    let outputTokens: Double?
-    let timedOutputTokens: Double?
-    let timedDurationMs: Double?
+    var title: String?
+    var projectLabel: String?
+    var totalTokens: Double?
+    var costUsd: Double?
+    var messageCount: Int?
+    var outputTokens: Double?
+    var timedOutputTokens: Double?
+    var timedDurationMs: Double?
     let lastUsedAt: String?
-    let startedAt: String?
+    var startedAt: String?
     var models: [String: Double]?
-    let contextTokens: Double?
-    let contextWindow: Double?
+    var contextTokens: Double?
+    var contextWindow: Double?
     let turnEnded: Bool?
-    let tokenDataUnavailable: Bool?
+    var tokenDataUnavailable: Bool?
     var inputTokens: Double? = nil
     var cacheReadTokens: Double? = nil
     var cacheWriteTokens: Double? = nil
@@ -75,6 +75,37 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     var unpricedTokens: Double? = nil
     var reasoningEffort: String? = nil
     var latestModel: String? = nil
+
+    /// Daily pages split one conversation across calendar days. Accumulate usage
+    /// while retaining the freshest transcript metadata and context reading.
+    func combiningUsage(with other: Self) -> Self {
+        let newer = (lastUsedAt ?? "") > (other.lastUsedAt ?? "") ? self : other
+        let older = (lastUsedAt ?? "") > (other.lastUsedAt ?? "") ? other : self
+        var row = newer
+        func sum<T: AdditiveArithmetic>(_ a: T?, _ b: T?) -> T? {
+            a == nil ? b : (a ?? .zero) + (b ?? .zero)
+        }
+        row.startedAt = [startedAt, other.startedAt].compactMap { $0 }.min()
+        row.totalTokens = sum(totalTokens, other.totalTokens)
+        row.costUsd = sum(costUsd, other.costUsd)
+        row.messageCount = sum(messageCount, other.messageCount)
+        row.inputTokens = sum(inputTokens, other.inputTokens)
+        row.outputTokens = sum(outputTokens, other.outputTokens)
+        row.cacheReadTokens = sum(cacheReadTokens, other.cacheReadTokens)
+        row.cacheWriteTokens = sum(cacheWriteTokens, other.cacheWriteTokens)
+        row.timedOutputTokens = sum(timedOutputTokens, other.timedOutputTokens)
+        row.timedDurationMs = sum(timedDurationMs, other.timedDurationMs)
+        row.unpricedTokens = sum(unpricedTokens, other.unpricedTokens)
+        row.models = (models ?? [:]).merging(other.models ?? [:], uniquingKeysWith: +)
+        row.title = newer.title ?? older.title
+        row.projectLabel = newer.projectLabel ?? older.projectLabel
+        if (newer.contextWindow ?? 0) == 0 {
+            row.contextWindow = older.contextWindow
+            row.contextTokens = older.contextTokens
+        }
+        if (row.totalTokens ?? 0) > 0 { row.tokenDataUnavailable = false }
+        return row
+    }
 
     /// Latest recorded main-session model, independent of usage share and liveness.
     static func modelSummary(latest: String?, entries: [BreakdownEntry]) -> String? {

@@ -289,6 +289,22 @@ nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Se
             client?.urlProtocolDidFinishLoading(self)
             return
         }
+        if url.host == "daily.test" {
+            let daily = query.contains(URLQueryItem(name: "daily", value: "1"))
+            let body: String
+            if !daily {
+                body = #"{"revision":"v1","ranges":{}}"#
+            } else if query.contains(URLQueryItem(name: "page", value: "0")) {
+                body = #"{"rows":[["2026-12-01","sessions","codex:s",{"client":"codex","totalTokens":42}]]}"#
+            } else {
+                body = #"{"revision":"v1","ranges":{"2026-12-01":{"start":"2026-12-01","end":"2026-12-01","firstPage":0,"pageCount":1,"sessions":1,"totals":{"totalTokens":42}}}}"#
+            }
+            let response = HTTPURLResponse(url: url, statusCode: authorized ? 200 : 403, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let isPage = query.contains(URLQueryItem(name: "page", value: "0"))
         let validPage = url.host == "ok.test" && query.contains(URLQueryItem(name: "revision", value: "v1"))
         let status = authorized && (!isPage || validPage) ? 200 : 404
@@ -358,6 +374,22 @@ private final class MemoryHubSecret: HubSecretStore {
 
 
 extension MainAlignmentTests {
+    @Test func dailyPagesRecoverInlineOmissionsAndYesterdayAfterMidnight() async throws {
+        let options = URLSessionConfiguration.ephemeral
+        options.protocolClasses = [RangeFixtureProtocol.self]
+        let client = HubClient(session: URLSession(configuration: options))
+        let config = try #require(HubConfiguration.make(urlText: "https://daily.test", secret: "sample"))
+        let stats = try decode(HubStats.self, #"{"sessionDetailsOmitted":{"today":1,"month":1},"devices":[{"deviceId":"a/b","sessionDetailsOmitted":{"today":1,"month":1},"periodWindows":{"timeZone":"Asia/Hong_Kong","today":{"key":"2026-12-01","endsAt":"2026-12-01T16:00:00Z"}}}]}"#)
+        let device = try #require(stats.devices?.first)
+        #expect(stats.sessionDetailsOmitted == device.sessionDetailsOmitted)
+        for (period, timestamp) in [(UsagePeriodKey.today,"2026-12-01T12:00:00Z"), (.month,"2026-12-02T12:00:00Z"), (.yesterday,"2026-12-02T12:00:00Z")] {
+            let now = try #require(Date.hubTimestamp(from: timestamp))
+            let result = try await client.fetchFixedRange(period, device: device, revision: "v1", now: now, configuration: config)
+            #expect(result.sessions?["codex:s"]?.totalTokens == 42)
+            #expect(result.totalTokens == 42)
+        }
+    }
+
     @Test func lifetimeProjectPagesRequireTheAdvertisedDigest() async throws {
         let options = URLSessionConfiguration.ephemeral
         options.protocolClasses = [RangeFixtureProtocol.self]

@@ -40,7 +40,7 @@ struct OverviewView: View {
                                         grokBotIDs: SessionListEntry.grokBotIDs(
                                             stats.periods ?? [:],
                                             authoritative: stats.grokBotSessionIds),
-                                        detailsUnavailable: store.selectedPeriod.isFixed && (sessionPeriod.totalTokens == nil || sessionPeriod.historyOnlyDetails == true || (sessionPeriod.sessionDetailsOmitted ?? 0) > 0),
+                                        detailsUnavailable: (sessionPeriod.sessionDetailsOmitted ?? 0) > 0 || (store.selectedPeriod.isFixed && (sessionPeriod.totalTokens == nil || sessionPeriod.historyOnlyDetails == true)),
                                         limit: preferences.homeCount("session"),
                                         showAll: showSessions
                                     )

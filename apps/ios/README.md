@@ -45,7 +45,7 @@ The app reads:
 - `GET /api/stats`
 - `GET /api/stats/stream`
 - `GET /api/history`
-- `GET /api/fixed-ranges` for revisioned per-device totals, sessions and projects, with retained History from `GET /api/devices` when a range is unavailable
+- `GET /api/fixed-ranges` for revisioned per-device totals, sessions and projects, including daily pages for omitted Today and This month sessions, with retained History from `GET /api/devices` when a range is unavailable
 - `GET /api/all-time-projects` for paged project breakdowns when a device omits them from stats
 - `GET /api/sync/settings/limitAccountPresentation` for shared account names and order
 - `GET /api/subscriptions` (read-only shared billing records)

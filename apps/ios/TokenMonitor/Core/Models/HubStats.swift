@@ -12,6 +12,7 @@ nonisolated struct HubStats: Decodable, Sendable {
     var syncSettingsRevisions: [String: Int]? = nil
     var deviceHistoryRevision: String? = nil
     var allTimeProjectRevisions: [String: String]? = nil
+    var sessionDetailsOmitted: [String: Int]? = nil
     var periodProjectsOmitted: [String: Int]? = nil
     var fixedRangeRevisions: [String: String]? = nil
     var grokBotSessionIds: [String]? = nil

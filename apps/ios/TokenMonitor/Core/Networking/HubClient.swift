@@ -172,11 +172,45 @@ actor HubClient: HubDataClient, LiveActivityClient {
     }
 
     func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod {
-        let items = [URLQueryItem(name: "deviceId", value: device.id)]
-        let index = try await fetch(FixedRangeIndex.self, path: "api/fixed-ranges", query: items, configuration: configuration)
-        guard let dates = device.rangeDates(period, now: now), let slice = index.ranges[period.rawValue],
-              index.revision == revision, slice.start == dates.start, slice.end == dates.end,
-              (0...32).contains(slice.firstPage), (0...(32 - slice.firstPage)).contains(slice.pageCount),
+        guard var dates = device.rangeDates(period, now: now) else { throw HubClientError.invalidResponse }
+        if period == .month, let sourceDay = device.periodWindows?.today?.key, sourceDay < dates.end {
+            dates.end = sourceDay
+        }
+        var items = [URLQueryItem(name: "deviceId", value: device.id)]
+        // Use the Hub's canonical named aggregation when it covers the requested
+        // dates. After a source rolls over, or for Today/Month, select daily slices.
+        if period.isFixed {
+            let index = try await fetch(FixedRangeIndex.self, path: "api/fixed-ranges", query: items, configuration: configuration)
+            guard index.revision == revision else { throw HubClientError.invalidResponse }
+            if let slice = index.ranges[period.rawValue], slice.start == dates.start, slice.end == dates.end {
+                return try await readSlice(slice, name: period.rawValue, items: items, limit: 32, device: device,
+                                           revision: revision, configuration: configuration)
+            }
+        }
+        items.append(URLQueryItem(name: "daily", value: "1"))
+        let daily = try await fetch(FixedRangeIndex.self, path: "api/fixed-ranges", query: items, configuration: configuration)
+        guard daily.revision == revision, let start = Date.hubDay(from: dates.start),
+              let end = Date.hubDay(from: dates.end) else { throw HubClientError.invalidResponse }
+        let count = Int(end.timeIntervalSince(start) / 86400) + 1
+        let keys = daily.ranges.keys.filter { $0 >= dates.start && $0 <= dates.end }.sorted()
+        guard (1...31).contains(count), keys.count == count else { throw HubClientError.invalidResponse }
+        var days: [String: UsagePeriod] = [:]
+        var sessions: [String: SessionUsage] = [:]
+        for key in keys {
+            guard let slice = daily.ranges[key], slice.start == key, slice.end == key else { throw HubClientError.invalidResponse }
+            let day = try await readSlice(slice, name: key, items: items, limit: 64, device: device,
+                                          revision: revision, configuration: configuration)
+            days[key] = day
+            sessions.merge(day.sessions ?? [:]) { $0.combiningUsage(with: $1) }
+        }
+        var result = UsagePeriod.aggregateFixedRange(days)
+        result.sessions = sessions
+        return result
+    }
+
+    private func readSlice(_ slice: FixedRangeIndex.Slice, name: String, items: [URLQueryItem], limit: Int,
+                           device: DeviceSnapshot, revision: String, configuration: HubConfiguration) async throws -> UsagePeriod {
+        guard (0...limit).contains(slice.firstPage), (0...(limit - slice.firstPage)).contains(slice.pageCount),
               slice.sessions >= 0 else { throw HubClientError.invalidResponse }
         var usage = slice.totals
         var projects: [String: ProjectUsage] = [:]
@@ -186,7 +220,7 @@ actor HubClient: HubDataClient, LiveActivityClient {
                 let query = items + [URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "revision", value: revision)]
                 let result = try await fetch(FixedRangePage.self, path: "api/fixed-ranges", query: query, configuration: configuration)
                 for row in result.rows {
-                    guard row.range == period.rawValue else { throw HubClientError.invalidResponse }
+                    guard row.range == name else { throw HubClientError.invalidResponse }
                     if let project = row.project, projects.updateValue(project, forKey: row.key) != nil { throw HubClientError.invalidResponse }
                     if var session = row.session {
                         session.sourceDeviceName = device.displayName

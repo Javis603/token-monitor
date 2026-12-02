@@ -122,7 +122,7 @@ struct SessionsView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            if period.isFixed && (usage.totalTokens == nil || usage.historyOnlyDetails == true || (usage.sessionDetailsOmitted ?? 0) > 0) {
+            if (usage.sessionDetailsOmitted ?? 0) > 0 || (period.isFixed && (usage.totalTokens == nil || usage.historyOnlyDetails == true)) {
                 Label("Session details unavailable", systemImage: "clock")
             } else if !query.isEmpty || tool != nil {
                 Label("No matching sessions", systemImage: "magnifyingglass")
@@ -149,7 +149,7 @@ struct SessionsView: View {
                 }
             }
         } description: {
-            if period.isFixed {
+            if period.isFixed || (usage.sessionDetailsOmitted ?? 0) > 0 {
                 Text(LocalizedStringKey(period.title))
             } else if !query.isEmpty || tool != nil {
                 Text("Try another tool, model, project, or session title.")

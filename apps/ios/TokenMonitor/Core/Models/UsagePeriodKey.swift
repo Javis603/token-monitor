@@ -9,11 +9,13 @@ nonisolated enum UsagePeriodKey: String, CaseIterable, Identifiable, Sendable {
     var isFixed: Bool { [.yesterday, .week, .last7, .last30].contains(self) }
 
     func window(now: Date, zone: TimeZone) -> (start: String, end: String)? {
-        guard isFixed else { return nil }
+        guard self != .allTime else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let today = calendar.startOfDay(for: now)
         let days = switch self {
+        case .today: 0
+        case .month: calendar.component(.day, from: today) - 1
         case .yesterday: 1
         case .week: (calendar.component(.weekday, from: today) + 5) % 7
         case .last7: 6

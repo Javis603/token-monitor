@@ -31,13 +31,16 @@ final class TokenMonitorStore {
         let generation: UUID
         let historyRevision: String?
         let fallbackObservations: [String?]
+        let omissions: [String: Int]
         let refresh: Int
     }
     private var fixedReadings: [UsagePeriodKey: RangeReading] = [:]
     private var rangeRefresh = 0
 
     func rangeRequest(_ period: UsagePeriodKey) -> RangeRequest? {
-        guard period.isFixed, let stats else { return nil }
+        guard let stats else { return nil }
+        let omitted = stats.sessionDetailsOmitted?[period.rawValue] ?? 0
+        guard period.isFixed || ((period == .today || period == .month) && omitted > 0) else { return nil }
         let devices = (stats.devices ?? []).sorted { $0.id < $1.id }
         let days = devices.map { device in
             device.rangeDates(period, now: .now)?.end ?? ""
@@ -45,7 +48,14 @@ final class TokenMonitorStore {
         return RangeRequest(period: period, deviceIDs: devices.map(\.id), revisions: stats.fixedRangeRevisions ?? [:],
                             days: days, generation: generation, historyRevision: stats.deviceHistoryRevision ?? stats.historyRevision,
                             fallbackObservations: devices.filter { stats.fixedRangeRevisions?[$0.id] == nil }.map(\.updatedAt),
-                            refresh: rangeRefresh)
+                            omissions: Dictionary(uniqueKeysWithValues: devices.compactMap { device in
+                                guard let count = device.sessionDetailsOmitted?[period.rawValue], count > 0,
+                                      let current = device.rangeDates(period, now: .now)?.end,
+                                      let uploaded = device.periodWindows?.today?.key,
+                                      period == .month ? current.prefix(7) == uploaded.prefix(7) : current == uploaded
+                                else { return nil }
+                                return (device.id, count)
+                            }), refresh: rangeRefresh)
     }
 
     func loadRange(_ period: UsagePeriodKey) async {
@@ -55,11 +65,12 @@ final class TokenMonitorStore {
         var readings: [String: UsagePeriod] = [:]
         for device in devices {
             guard !Task.isCancelled else { return }
+            guard period.isFixed || request.omissions[device.id] != nil else { continue }
             guard let revision = request.revisions[device.id] else { continue }
             readings[device.id] = try? await client.fetchFixedRange(period, device: device, revision: revision,
                                                                     now: now, configuration: configuration)
         }
-        if readings.count < devices.count, !Task.isCancelled {
+        if period.isFixed, readings.count < devices.count, !Task.isCancelled {
             let records = (try? await client.fetchDevices(configuration: configuration)) ?? []
             for device in devices where readings[device.id] == nil {
                 if let record = records.first(where: { $0.id == device.id && $0.updatedAt == device.updatedAt }) {
@@ -231,8 +242,34 @@ final class TokenMonitorStore {
     private func projectModelNames() {
         guard let stats else { displayPeriods = [:]; return }
         var periods = stats.periods ?? [:]
+        for (name, omitted) in stats.sessionDetailsOmitted ?? [:] {
+            periods[name]?.sessionDetailsOmitted = omitted
+        }
         for (key, reading) in fixedReadings where reading.key == rangeRequest(key) {
-            periods[key.rawValue] = reading.aggregate
+            if key.isFixed {
+                periods[key.rawValue] = reading.aggregate
+            } else if var usage = periods[key.rawValue] {
+                // Inline accounting and pending activity stay authoritative. Rebuild
+                // only identities recovered from pages, including other devices'
+                // contributions when the same session key exists on both.
+                var recovered: [String: SessionUsage] = [:]
+                var remaining = usage.sessionDetailsOmitted ?? 0
+                for device in stats.devices ?? [] {
+                    guard let day = reading.devices[device.id], (day.sessionDetailsOmitted ?? 0) == 0,
+                          let rows = day.sessions, let expected = reading.key.omissions[device.id] else { continue }
+                    let inline = device.period(key).sessions ?? [:]
+                    let missing = rows.filter { inline[$0.key] == nil }
+                    remaining -= min(expected, missing.count)
+                    for (id, row) in missing {
+                        if let prior = recovered[id] ?? usage.sessions?[id] {
+                            recovered[id] = prior.combiningUsage(with: row)
+                        } else { recovered[id] = row }
+                    }
+                }
+                usage.sessions = (usage.sessions ?? [:]).merging(recovered) { _, row in row }
+                usage.sessionDetailsOmitted = max(0, remaining)
+                periods[key.rawValue] = usage
+            }
         }
         if !pagedProjects.isEmpty {
             let revisions = eligibleProjectRevisions
