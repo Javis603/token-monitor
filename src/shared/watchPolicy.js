@@ -270,12 +270,6 @@ const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-(?:wal|shm))?$/
 const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-(?:wal|shm))?$/;
 const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-(?:wal|shm))?$/;
 const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-(?:wal|shm))?$/;
-// Bounded to sessions.db directly under each *default* Devin CLI root; the WAL
-// and SHM sidecars ride along as the live-write signal, as with every other
-// direct-database client. Tokscale's own discovery walks those roots to any
-// depth, so a nested sessions.db still counts toward usage — it just does not
-// get a watcher or a health check, which matches where the product actually
-// installs. The acp-events roots stay recursive event trees.
 const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
@@ -671,7 +665,16 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
-  bound('devin', withBasename('devin', 'cli'), directChildOnly((name) => DEVIN_CLI_DB_WATCH_PATTERN.test(name)));
+  bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
+    if (parts[0] === 'sessions') {
+      return parts.length > 2 && !(parts.length === 3 && ['log.jsonl', 'meta.json'].includes(parts[2]));
+    }
+    return parts.length > 1 || !DEVIN_CLI_DB_WATCH_PATTERN.test(parts[0]);
+  });
+  bound('devin', sourceRoots('devin', 'devin-cli-sessions'), (parts) =>
+    parts.length > 1 && !(parts.length === 2 && ['log.jsonl', 'meta.json'].includes(parts[1])));
+  bound('devin', sourceRoots('devin', 'devin-desktop-acp'),
+    recursiveSourceFiles(name => /(?:\.ndjson|\.db(?:-wal)?)$/.test(name)));
   // The dual-source Grok scanner derives exactly logs/unified.jsonl from each
   // Grok home.
   bound('grok', withBasename('grok', 'logs'), directChildOnly((name) => name === GROK_UNIFIED_LOG_FILE));

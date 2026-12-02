@@ -1276,6 +1276,29 @@ test('extractUsageFromTokscale folds disjoint Codex reasoning into the public ou
   assert.equal(period.sessions['cursor:cursor-active'].models['cursor-auto'], 3);
 });
 
+test('saved Antigravity model totals and costs match their client and session rows after a rename', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const model = 'gemini-4-neon';
+  const period = normalizePeriod({
+    timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000, outputTokens: 25,
+    modelThroughput: {
+      [old]: { timedTokens: 100, timedOutputTokens: 20, timedDurationMs: 600 },
+      [model]: { timedTokens: 40, timedOutputTokens: 5, timedDurationMs: 400 }
+    },
+    totalTokens: 140, models: { [old]: 100, [model]: 40 }, modelCosts: { [old]: 1, [model]: 0.4 },
+    modelOutputs: { [old]: 20, [model]: 5 }, clientModels: { 'antigravity-cli': { [old]: 100, [model]: 40 } },
+    clientModelCosts: { 'antigravity-cli': { [old]: 1, [model]: 0.4 } },
+    sessions: { 'antigravity:s': { client: 'antigravity', sessionId: 's', totalTokens: 140, models: { [old]: 100, [model]: 40 } } }
+  });
+  assert.deepEqual(Object.entries(period.models), [[model, 140]]);
+  assert.equal(period.modelOutputs[model], 25);
+  assert.equal(period.modelCosts[model], 1.4);
+  assert.equal(period.clientModels.antigravity[model], 140);
+  assert.equal(period.sessions['antigravity:s'].models[model], 140);
+  assert.deepEqual(normalizePeriod(period).models, period.models);
+  assert.deepEqual(Object.entries(period.modelThroughput), [[model, { timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000 }]]);
+});
+
 test('extractUsageFromTokscale maps Cursor `default` to cursor-auto without touching other clients', () => {
   // tokscale's JSON usage cache renames Cursor Auto requests from `auto` to
   // `default`; both must fold onto cursor-auto so history is not split in two.

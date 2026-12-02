@@ -17,6 +17,7 @@ const { resolveReasonixStatsDir, REASONIX_SOURCE_CHECK_ID } = require('./provide
 const { resolveDshSessionsDir, DSH_SOURCE_CHECK_ID } = require('./providers/dsh/paths');
 const {
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   devinCliDbDirs,
   devinDesktopAcpDirs
@@ -564,16 +565,6 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('lmstudio', ['lmstudio-server-logs', path.join(lmStudioHome, 'server-logs')]);
   const unslothHome = nonBlankEnvPath('UNSLOTH_STUDIO_HOME', path.join(home, '.unsloth', 'studio'), env);
   add('unsloth', ['unsloth-db', unslothHome, path.join(unslothHome, 'studio.db')]);
-  // Devin (Cognition): tokscale splits the product into two scanners, both
-  // mirrored here — devin-cli reads `devin/cli/sessions.db` under the XDG data
-  // root on every platform plus %APPDATA%/devin/cli on Windows and the
-  // unconditional home-relative AppData/Roaming spelling
-  // (scanner.rs devin_cli_additional_roots); devin-desktop reads the ACP
-  // `acp-events` NDJSON dirs across the macOS Application Support root, both
-  // .config casings, and the Windows Roaming roots
-  // (devin_desktop_additional_roots). The bare `devin` id is ours alone —
-  // tokscaleClientMapping expands it to the two tokscale ids, and the db root
-  // pins sessions.db as the source since the scanner resolves that exact file.
   const devinRoots = {
     cli: devinCliDbDirs({ homeDir: tokscaleHome, platform, env }),
     desktop: devinDesktopAcpDirs({ homeDir: tokscaleHome, platform, env })
@@ -581,6 +572,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add(
     'devin',
     ...devinRoots.cli.map((dir) => [DEVIN_CLI_SOURCE_CHECK_ID, dir, path.join(dir, 'sessions.db')]),
+    ...devinRoots.cli.map((dir) => [DEVIN_CLI_SESSIONS_CHECK_ID, (platform === 'win32' ? path.win32 : path.posix).join(dir, 'sessions')]),
     ...devinRoots.desktop.map((dir) => [DEVIN_DESKTOP_SOURCE_CHECK_ID, dir])
   );
   // fx (vercel-labs): one home-relative `~/.fx/sessions` tree on every

@@ -1,5 +1,5 @@
 ---
-summary: "Devin (Cognition) usage: CLI sessions.db plus Desktop acp-events ACP logs."
+summary: "Devin (Cognition) usage: CLI session logs and SQLite databases, plus Desktop ACP stores."
 ids: [devin]
 read_when:
   - Changing Devin source detection or watch behavior
@@ -21,15 +21,9 @@ The widget supports multiple accounts, each with its own token and organization.
 
 ## Sources
 
-**Devin CLI** stores one `sessions.db` SQLite database. Tokscale reads it under the XDG data root (`$XDG_DATA_HOME/devin/cli/sessions.db`, fallback `~/.local/share/devin/cli/sessions.db`) on every platform, plus `%APPDATA%/devin/cli/sessions.db` and the home-relative `AppData/Roaming/devin/cli/sessions.db` on Windows. Token usage comes from assistant `message_nodes.chat_message` JSON (`metadata.metrics`); `metadata.generation_model` names the model, and the `adaptive` routing value is not a real model id.
+**Devin CLI** writes per-session `sessions/<id>/log.jsonl` and `meta.json`. Older versions store messages in `sessions.db`. The CLI data directory is `$XDG_DATA_HOME/devin/cli` (default `~/.local/share/devin/cli`) or the Windows equivalent under `%APPDATA%`. Usage comes from assistant message metrics.
 
-**Devin Desktop** writes ACP event logs under `acp-events`: `~/Library/Application Support/Devin/User/acp-events` on macOS, `~/.config/Devin/User/acp-events` (and the lowercase `devin` spelling) on Linux, `%APPDATA%/Devin/User/acp-events` on Windows. Tokscale reads `usage_update` events from those logs. When a session appears in both sources the CLI database is authoritative.
-
-Devin Desktop builds that write per-session databases under `acp-messages/` instead are not a Tokscale source; only `acp-events` is scanned.
-
-## Desktop coverage
-
-Desktop usage is only as complete as the connected ACP agent. Tokens come from the `usage_update` events an agent writes into the NDJSON stream, which agents such as Cascade/Windsurf, claude-code and opencode do. Devin Desktop's own default `devin-cloud` agent does not: that usage is metered server-side and leaves no local record, and Tokscale has no account-level API source for it. A default Devin Desktop install therefore has a discoverable `acp-events` directory and still reports zero Desktop tokens. Treat that as the source's limit rather than a detection failure — Devin CLI usage is unaffected.
+**Devin Desktop** stores ACP usage updates in per-session SQLite files under `User/acp-messages` or NDJSON under `User/acp-events`. Both the `Devin` and `devin` directory names are supported under macOS Application Support, the Linux config root, and Windows Roaming. Desktop totals depend on locally recorded usage updates. Server-side usage with no local token counts cannot be measured from these files.
 
 ## Session metadata
 
