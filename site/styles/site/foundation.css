@@ -159,7 +159,7 @@ code { font-family: var(--mono); }
 }
 .nav-docs-link:hover, .nav-github-link:hover, .nav-icon-btn:hover { color: var(--ink); background: rgba(255, 255, 255, 0.06); }
 .nav-github-link .ico { width: 16px; height: 16px; flex: none; }
-.nav-github-count { color: var(--ink-mute); font-variant-numeric: tabular-nums; }
+.nav-github-count { font-variant-numeric: tabular-nums; }
 .nav-cta {
   display: inline-flex;
   align-items: center;
