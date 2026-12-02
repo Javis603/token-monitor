@@ -399,7 +399,7 @@ function throughputFor(deviceId, now) {
   return { totals: totals, modelThroughput: modelThroughput };
 }
 
-function statsWithThroughputAt(stats, at) {
+export function demoStatsWithThroughputAt(stats, at) {
   var when = new Date(at);
   var totals = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
   var aggregateModels = {};
@@ -427,19 +427,6 @@ function statsWithThroughputAt(stats, at) {
       today: Object.assign({}, stats.periods?.today, totals, { modelThroughput: aggregateModels })
     })
   });
-}
-
-// Synthetic observations of the same deterministic signal, oldest first. The
-// dashboard's rate tracker accepts them through its ordinary stats-push path
-// and thereby starts with the same multi-minute sample history a long-running
-// App would already have accumulated.
-export function demoRateBackfillStats(stats, now, count = 61, stepMs = 4000) {
-  var end = now instanceof Date ? now.getTime() : Number(now);
-  var frames = [];
-  for (var back = count - 1; back >= 0; back--) {
-    frames.push(statsWithThroughputAt(stats, end - back * stepMs));
-  }
-  return frames;
 }
 
 export function demoLiveRateSample(now) {

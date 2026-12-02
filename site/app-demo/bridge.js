@@ -7,7 +7,7 @@
 // dock host (scripts/components/RealEdgeDock.jsx) plays the main process: it
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
-import { DEMO_UPDATE_MS, demoLiveRateSample, demoRateBackfillStats, demoStats } from "./demoFleet.js";
+import { DEMO_UPDATE_MS, demoLiveRateSample, demoStatsWithThroughputAt, demoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
@@ -383,17 +383,26 @@ if (window.location.pathname.indexOf("/limits/history.html") !== -1) {
 }
 
 // ---- Bridge -----------------------------------------------------------------
-var rateBackfillScheduled = false;
-function scheduleRateBackfill() {
-  if (rateBackfillScheduled || surface || window.location.pathname.indexOf("/dashboard/") === -1) return;
-  rateBackfillScheduled = true;
-  var seed = current;
-  var frames = demoRateBackfillStats(seed.stats, new Date(), 31, DEMO_UPDATE_MS);
-  frames.forEach(function (frame, index) {
-    window.setTimeout(function () {
-      if (current === seed) emit("onStatsPush", { event: "stats", data: { stats: clone(frame) } });
-    }, 120 + index * 24);
-  });
+var rateHistorySeeded = false;
+function seedDashboardRates() {
+  if (rateHistorySeeded || surface || window.location.pathname.indexOf("/dashboard/") === -1) return;
+  if (typeof observeStatsRates !== "function" || typeof rateHistory === "undefined" || typeof deviceRateTrackers === "undefined") return;
+  rateHistorySeeded = true;
+  // The dashboard's classic script shares this page scope. Seed its reading
+  // baseline and chart directly, leaving the stream for real demo snapshots.
+  var now = Date.parse(current.records[0].updatedAt);
+  observeStatsRates(demoStatsWithThroughputAt(current.stats, now - DEMO_UPDATE_MS));
+  rateHistory.reset();
+  for (var device of deviceRateTrackers.values()) device.history.reset();
+  for (var offset = 31; offset > 0; offset--) {
+    var sampledAt = now - offset * DEMO_UPDATE_MS;
+    var sample = demoLiveRateSample(new Date(sampledAt));
+    var stamp = { sampledAt: sampledAt, revision: -sampledAt };
+    rateHistory.observe({ ...sample, ...stamp });
+    for (var reading of sample.devices) {
+      deviceRateTrackers.get(reading.id)?.history.observe({ ...reading, ...stamp });
+    }
+  }
 }
 
 var handlers = {
@@ -405,7 +414,7 @@ var handlers = {
     return settings;
   },
   "getStats": function () {
-    scheduleRateBackfill();
+    seedDashboardRates();
     return current.stats;
   },
   "openDashboard": function () {
