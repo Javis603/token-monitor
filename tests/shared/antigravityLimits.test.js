@@ -548,6 +548,42 @@ test('switching Antigravity from CLI-only to Auto retires CLI when managed OAuth
   ]);
 });
 
+test('switching Antigravity to Auto retires a keyless CLI status when Auto skips CLI', async (t) => {
+  for (const oauthAvailable of [true, false]) {
+    await t.test(oauthAvailable ? 'OAuth succeeds' : 'OAuth is rejected', async (t) => {
+      const runtime = createLimitsRuntime({
+        limitProviders: ['antigravity'],
+        antigravityManagedAccounts: [{
+          id: 'managed', accountEmail: 'oauth@example.com', credentials: { accessToken: 'fixture', projectId: 'fixture' }
+        }]
+      }, {
+        autoStart: false, autoRetry: false,
+        antigravityCliQuota: async () => null,
+        antigravityProbe: async () => { throw Object.assign(new Error('absent'), { status: 'notConfigured' }); },
+        fetch: async url => {
+          if (!oauthAvailable) return new Response('{}', { status: 401 });
+          if (url.endsWith(':loadCodeAssist')) return Response.json({});
+          assert.ok(url.endsWith(':retrieveUserQuotaSummary'), url);
+          return Response.json(quotaSummary);
+        }
+      });
+      t.after(() => runtime.stop());
+      const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'settings-change');
+      const rows = () => runtime.getSnapshot().providers.map(row => [row.source, row.status]);
+
+      await refresh();
+      assert.deepEqual(rows(), [['cli', 'notConfigured']]);
+      assert.ok(!runtime.getSnapshot().providers[0].accountKey);
+
+      runtime.reconfigure({ antigravityQuotaSource: 'auto' });
+      await refresh();
+      assert.deepEqual(rows(), [['oauth', oauthAvailable ? 'ok' : 'unauthorized']]);
+      const { lastFailureDetail } = runtime.getDiagnostics().providers[0];
+      assert.ok(!lastFailureDetail?.failures.some(failure => failure.kind === 'not-returned'));
+    });
+  }
+});
+
 test('Antigravity keeps the previous account read when a process switches accounts', async () => {
   let suffix = '';
   let rpcStatus = 200;

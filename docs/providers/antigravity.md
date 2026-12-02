@@ -102,7 +102,7 @@ Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared
 
 ### Source order
 
-Settings → Limits → Antigravity → Connection controls which sources this device queries.
+Settings → AI Tool Limits → Antigravity → Connection controls which sources this device queries.
 
 - **CLI only** (default) reads the currently signed-in CLI, even when managed accounts are enabled.
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
@@ -116,7 +116,7 @@ Local RPC probes try the running sources in this order. A desktop installation c
 2. CLI
 3. IDE
 
-When managed OAuth accounts exist, Token Monitor fetches enabled OAuth accounts and the local RPC snapshot concurrently. A successful local snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
+In **Auto** with enabled managed accounts, a successful local RPC snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
 When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding Google OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** reads only the signed-in `agy` CLI and pauses local OAuth and RPC polling on this device.
 

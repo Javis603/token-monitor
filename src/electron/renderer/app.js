@@ -14921,6 +14921,9 @@ function renderLimitProviderCheckboxesNow() {
   }
   const previousChildren = Array.from(els.limitProviderCheckboxes.children);
   const previousRows = Array.from(els.limitProviderCheckboxes.querySelectorAll('.limit-provider-row[data-provider]'));
+  const previousAntigravityConnection = els.limitProviderCheckboxes.querySelector(
+    '.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources'
+  );
   const focusedId = document.activeElement?.id || '';
   const reusableSettingInputs = new Map();
   for (const row of previousRows) {
@@ -15088,6 +15091,7 @@ function renderLimitProviderCheckboxesNow() {
     const hasOptions = Boolean(pluginModule?.credentials || pluginModule?.settingsView || accountGroup || settings || sources.length || usageItems.length);
     let optionsContainer = null;
     let optionsInner = null;
+    let connection = null;
     let main = null;
     // A fixed lead column, empty when there is nothing to expand, keeps every
     // icon and name on the same line.
@@ -15116,7 +15120,11 @@ function renderLimitProviderCheckboxesNow() {
       if (accountGroup) {
         accountGroup.classList.add('limit-provider-account-group');
       }
-      if (sources.length) optionsInner.append(limitProviderConnectionDetail(id, sources, isEnabled ? strictLocalProviderStatuses(id) : []));
+      if (sources.length) connection = limitProviderConnectionDetail(
+        id, sources, isEnabled ? strictLocalProviderStatuses(id) : [],
+        id === 'antigravity' ? previousAntigravityConnection : null
+      );
+      if (connection && !connection.isConnected) optionsInner.append(connection);
       optionsContainer.append(optionsInner);
       const toggleOptions = () => {
         const opening = state.limitProviderSettingsExpanded !== id;
@@ -15147,6 +15155,7 @@ function renderLimitProviderCheckboxesNow() {
     else groups.rows.append(row);
     // `moveBefore()` preserves focus and edit state while reparenting. Its
     // destination must already be connected, so the row is mounted first.
+    if (connection?.isConnected) moveLimitProviderLiveNode(optionsInner, connection);
     moveLimitProviderLiveNode(actions, accountStatus);
     moveLimitProviderLiveNode(optionsInner, accountGroup);
     prioritizeLimitProviderAccounts(accountGroup);
@@ -15417,8 +15426,9 @@ function limitProviderAccountStatus(providerId) {
 }
 
 // Where to get a credential lives in the add-account editor, beside its form.
-function limitProviderConnectionDetail(id, sources, readings) {
+function limitProviderConnectionDetail(id, sources, readings, existingCard = null) {
   let extra = {};
+  let controlsSignature;
   if (id === 'antigravity') {
     const mode = state.settings?.antigravityQuotaSource || 'cli';
     if (mode !== 'auto') {
@@ -15426,12 +15436,21 @@ function limitProviderConnectionDetail(id, sources, readings) {
       readings = readings.filter(reading => reading.source === mode);
     }
     extra = antigravityConnectionControls();
+    controlsSignature = JSON.stringify([currentLocale(), mode, state.antigravityQuotaSourcePending]);
   }
-  return window.TokenMonitorConnectionPresentation.createConnectionCard({
+  const card = window.TokenMonitorConnectionPresentation.createConnectionCard({
     document, t, sources, readings,
     liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id),
     ...extra
   });
+  if (!controlsSignature || !card) return card;
+  card.dataset.controlsSignature = controlsSignature;
+  // Keep the mounted selector and any open popover through reading updates.
+  if (existingCard?.dataset.controlsSignature === controlsSignature) {
+    existingCard.querySelector('.connection-source-list').replaceWith(card.querySelector('.connection-source-list'));
+    return existingCard;
+  }
+  return card;
 }
 
 function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
@@ -15524,16 +15543,8 @@ window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
   if (!card) return;
   const sources = limitProviderPresentationApi.connectionSources(id, state.settings?.limitConnectionSources || []);
   const readings = enabledLimitProviderSet().has(id) ? strictLocalProviderStatuses(id) : [];
-  const next = limitProviderConnectionDetail(id, sources, readings);
-  if (id === 'antigravity') {
-    const currentList = card.querySelector('.connection-source-list');
-    const nextList = next.querySelector('.connection-source-list');
-    if (currentList && nextList) {
-      currentList.replaceWith(nextList);
-      return;
-    }
-  }
-  card.replaceWith(next);
+  const next = limitProviderConnectionDetail(id, sources, readings, card);
+  if (next !== card) card.replaceWith(next);
 });
 
 // Single entry point for the provider options accordion. The drag gesture also

@@ -36,7 +36,8 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.doesNotMatch(html, /settings\.antigravity\.(?:description|localAccountNote)/);
   assert.match(app, /function renderAntigravityStatus\(\)/);
   assert.match(app, /t\('settings\.antigravity\.notConfigured'\)/);
-  assert.match(app, /sources.length\) optionsInner.append\(limitProviderConnectionDetail/);
+  assert.match(app, /if \(sources.length\) connection = limitProviderConnectionDetail\(/);
+  assert.match(app, /moveLimitProviderLiveNode\(optionsInner, connection\)/);
   assert.match(app, /window\.tokenMonitor\.antigravity\.setAccountEnabled/);
   assert.match(app, /window\.tokenMonitor\.antigravity\.removeAccount/);
   // Several Antigravity accounts render as the shared group, by account count
@@ -193,6 +194,7 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   };
   const context = {
     state,
+    currentLocale: () => 'en',
     t: (key, params) => translate('en', key, params),
     els: {
       limitProviderCheckboxes: {
@@ -291,6 +293,7 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(byId.get('antigravityQuotaSourceConfirmButton')?.textContent, translate('en', 'settings.limits.antigravityQuotaSource.confirmAction'));
   assert.equal(findNodes(renderedPanel, node => node.className === 'limit-provider-confirm-notice')[0], noticeBefore);
   assert.equal(findNodes(renderedPanel, node => node.id === 'antigravityQuotaSourceSelect')[0], selectBefore);
+  assert.equal(context.limitProviderConnectionDetail('antigravity', antigravitySources, localReadings, renderedPanel), renderedPanel);
 
   // Auto -> CLI saves immediately without confirmation and clears pending confirmation.
   selectBefore.value = 'cli';
@@ -350,6 +353,7 @@ test('collapsing or switching away from Antigravity removes the confirmation not
   };
   const context = {
     state,
+    currentLocale: () => 'en',
     t: (key, params) => translate('en', key, params),
     els: {
       limitProviderCheckboxes: {

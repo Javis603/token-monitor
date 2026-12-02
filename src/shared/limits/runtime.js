@@ -785,7 +785,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     for (const removal of removals) {
       let identityKey = rowIdentityKey({ ...removal, provider: lane.provider });
       if (removal.replacementAccount) { replacementRemovals.push(removal); continue; }
-      if (identityKey === `${lane.provider}:*`) { removeAnonymous = true; continue; }
+      if (identityKey === `${lane.provider}:*`) {
+        if (!removal.source) { removeAnonymous = true; continue; }
+        // A source-specific removal can retire its unaddressed status even
+        // when the configured replacement has yet to return usable quota.
+        const previous = lane.identities.get(identityKey);
+        if (dispatch.accountScoped || (previous?.lastGood || previous?.lastAttempt?.row)?.source !== removal.source) continue;
+      }
       if (dispatch.accountScoped && identityKey !== dispatch.identityKey
         && !rowMatchesScope({ ...removal, provider: lane.provider }, dispatch.scope)) continue;
       if (apiOnly && !belongsToApi(identityKey)) continue;

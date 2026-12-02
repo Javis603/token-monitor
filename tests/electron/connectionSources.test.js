@@ -47,7 +47,7 @@ function renderConnection(id, readings = [], rowLanes = new Set(), mode = undefi
   const opened = [];
   const saved = [];
   const state = { settings: { limitConnectionSources: limitConnectionSourcesForRenderer(), antigravityQuotaSource: mode }, antigravityQuotaSourcePending: '' };
-  const context = { state, document, els: {}, enabledLimitProviderSet: () => new Set(), strictLocalProviderStatuses: () => [], limitProviderPresentationApi: presentation, renderLimitProviderCheckboxes() {}, saveSettings: async patch => saved.push({ ...patch }), t: (key, params) => translate('en', key, params),
+  const context = { state, document, els: {}, currentLocale: () => 'en', enabledLimitProviderSet: () => new Set(), strictLocalProviderStatuses: () => [], limitProviderPresentationApi: presentation, renderLimitProviderCheckboxes() {}, saveSettings: async patch => saved.push({ ...patch }), t: (key, params) => translate('en', key, params),
     window: { TokenMonitorConnectionPresentation: require('../../src/electron/renderer/limits/connectionPresentation'), TokenMonitorAccountSlotsPanel: { liveSourceIds: () => rowLanes, onLiveSourcesChange() {} }, tokenMonitor: { openExternal: url => opened.push(url) } } };
   vm.runInNewContext(source + '\nthis.renderConnection = limitProviderConnectionDetail;', context);
   const panel = context.renderConnection(id, LIMIT_PROVIDER_ACCOUNTS.find(entry => entry.id === id).sources, readings);

@@ -283,6 +283,9 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   const removal = anonymousRpcRemoval(local, options, deps);
   if (removal) providers.push(removal);
   if (!scope) {
+    if (previousRows.some(old => old.provider === 'antigravity' && old.source === 'cli' && !old.accountKey)) {
+      providers.push({ provider: 'antigravity', source: 'cli', removed: true });
+    }
     const replacement = providers.find(row => row.status === 'ok');
     providers.push(...(replacement
       ? retireLocalSource(replacement, 'cli')
