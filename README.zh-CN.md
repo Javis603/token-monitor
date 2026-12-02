@@ -11,13 +11,13 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/Javis603/token-monitor/releases"><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&style=flat-square&label=release&color=22c55e" alt="最新发布" /></a>
-    <a href="https://github.com/Javis603/token-monitor/releases"><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?style=flat-square&color=22c55e" alt="总下载量" /></a>
-    <img src="https://img.shields.io/badge/Windows-10%2B-0078D4?style=flat-square" alt="Windows 10 或更新" />
-    <img src="https://img.shields.io/badge/macOS-13%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 或更新" />
-    <img src="https://img.shields.io/badge/Linux-x64-64748b?style=flat-square&logo=linux&logoColor=white" alt="Linux x64" />
-    <a href="https://discord.gg/HmdNVVvw5P"><img src="https://img.shields.io/discord/1344259784219689031?color=5865F2&label=Discord&logo=discord&logoColor=white&style=flat-square" alt="Discord"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-A855F7?style=flat-square" alt="许可证：MIT" /></a>
+    <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
+    <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="最新发布" /></picture></a>
+    <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="总下载量" /></picture></a>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 或更新" /></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 或更新" /></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Linux-x64-4c566a?style=flat&logo=linux&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Linux-x64-d8dee9?style=flat&logo=linux&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Linux-x64-d8dee9?style=flat&logo=linux&logoColor=2e3440&labelColor=e5e9f0" alt="Linux x64" /></picture>
+    <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/License-MIT-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/License-MIT-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/License-MIT-d8dee9?style=flat&labelColor=e5e9f0" alt="许可证：MIT" /></picture></a>
 </p>
 
 <p align="center">
@@ -252,7 +252,7 @@ Token Monitor 对 Token 用量、账户额度和 session 明细分别支持：
 | <img src=".github/assets/tools-icon/proma.png" width="28" alt="Proma" /> | Proma | `~/.proma/` (`agent-sessions/`, `sdk-config/sessions/`, `sdk-config/projects/`), `~/.proma-dev/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/catpaw.png" width="28" alt="CatPaw" /> | CatPaw | `<platform-app-data>/` (`catpaw-moon/`, `catpaw-overseas/`, `catpaw-memory-*.db`) | ✅ | — | — |
 | <img src=".github/assets/tools-icon/qoder.png" width="28" alt="Qoder" /> | Qoder | `~/.qoder/projects/**/*.jsonl` (global), `~/.qoder-cn/projects/**/*.jsonl` (CN) | ✅ | ✅ | — |
-| <img src=".github/assets/tools-icon/reasonix.png" width="28" alt="Reasonix" /> | Reasonix | `~/.reasonix/`（`stats/`、`sessions/`、`projects/*/sessions/`） | ✅ | — | — |
+| <img src=".github/assets/tools-icon/reasonix.png" width="28" alt="Reasonix" /> | Reasonix | `~/.reasonix/`（`stats/`、`sessions/`、`projects/*/sessions/`） | ✅ | — | ✅ |
 | <img src=".github/assets/tools-icon/deepseek.png" width="28" alt="DeepSeek" /> | DeepSeek / DeepSeek Harness | `~/.dsh/sessions/`（`session.jsonl`、`session.jsonl.zstd`） | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/cherrystudio.png" width="28" alt="Cherry Studio" /> | Cherry Studio | `<platform-app-data>/CherryStudio/`（`Data/Agents/.claude/projects/` V2、`.claude/projects/` legacy） | ✅ | — | — |
 | <img src=".github/assets/tools-icon/lmstudio.png" width="28" alt="LM Studio" /> | LM Studio | `~/.lmstudio/server-logs/**/*.log` | ✅ | — | — |
@@ -286,7 +286,7 @@ Token Monitor 对 Token 用量、账户额度和 session 明细分别支持：
 - 上表为默认路径。Token Monitor 与 Tokscale 遵循相同的环境变量覆盖：`~/.local/share/` 下的路径跟随 `$XDG_DATA_HOME`，各工具另有 `$CODEX_HOME`、`$GEMINI_CLI_HOME`、`$SENPI_CODING_AGENT_DIR`、`$SENPI_CODING_AGENT_SESSION_DIR`、`$GROK_HOME`、`$HERMES_HOME`、`$GOOSE_PATH_ROOT`、`$KIMI_CODE_HOME`、`$UNSLOTH_STUDIO_HOME`、`$LM_STUDIO_HOME`、`$DSH_HOME`、`$REASONIX_STATE_HOME`、`$REASONIX_HOME` 以及 `$CLINE_*` 系列。
 - Gemini CLI 在本机支持 `$GEMINI_CLI_HOME`；WSL 仅检测 Linux 默认的 `~/.gemini/tmp/`。新安装默认追踪；已有保存工具列表的用户须在 Settings → tools 启用。
 - Muse Code 订阅额度通过 Muse Code 1.4.13+ 的 `muse usage --json` 和现有登录读取。未提供额度或使用 API 密钥计费时，无法显示额度百分比。详见 [Muse 数据来源说明](docs/providers/muse.md)。
-- Goose 的跨日用量仍计入会话创建日；暂不支持远程 goosed 与自定义扫描路径。详见 [Goose 数据来源说明](docs/providers/goose.md)。
+- Goose 用量按账本中记录的实际调用日期统计。没有原始调用日期的历史用量，仍计入会话创建日。暂不支持远程 goosed 与自定义扫描路径。详见 [Goose 数据来源说明](docs/providers/goose.md)。
 - CatPaw 默认关闭，可在 Settings → tools 中启用；读取 macOS 和 Windows 上国内版与外区版助手的数据库。路径与验证边界见 [CatPaw 数据来源说明](docs/providers/catpaw.md)。
 - OmO Native 同时统计 OmO Native 与独立 Senpi 的本机 session 记录。全新安装会跟踪它；已保存的工具选择在升级后不会自动加上，请在 Settings → tools 中启用 OmO Native。见 [OmO Native 数据来源说明](docs/providers/senpi.md)。 部分子任务记录只计入用量，暂不支持 Session Detail。
 - LM Studio 追踪目前仅涵盖服务器日志中记录的 OpenAI 兼容 `/v1/chat/completions` 和 `/v1/responses` 请求。通过 LM Studio 内置 Chat 界面发起的对话，以及原生 `/api/v1/chat` 请求均不包括在内。
@@ -310,16 +310,16 @@ Token Monitor 对 Token 用量、账户额度和 session 明细分别支持：
 | 功能 | 支持的工具／来源 | 补充说明 |
 |---------|-------------------------|------------|
 | 会话标题 | Claude Code, Codex, OpenCode, Cursor, Antigravity, Cline CLI, Factory Droid, Kimi CLI, Grok Build, Pi, Oh My Pi, OmO Native, MiMo, ZCode, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness, Cherry Studio, Devin CLI, fx, MiniMax Code | — |
-| 每次提示／回复的用量与工具调用 | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness | 明细仅在本地读取，不会同步。 |
+| 每次提示／回复的用量与工具调用 | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | 明细仅在本地读取，不会同步。 |
 | 上下文用量／剩余空间 | Claude Code, Codex, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | Claude Code 的上下文上限根据模型估算。 |
 | 缓存用量／会话缓存命中率 | 提供缓存字段的来源，例如 Claude Code, Codex, OpenCode, Cursor, Kimi, Pi, Oh My Pi, OmO Native, DeepSeek Harness | 有缓存用量数据时才显示命中率。 |
 | 缓存剩余时间估算 | Claude Code | 根据记录中的缓存层级估算为 5 分钟或 1 小时。 |
 | 输出速度／Token 消耗速率 | Claude Code, Codex, OpenCode, Antigravity, Kimi, GitHub Copilot, Pi, Oh My Pi, OmO Native, Kilo CLI, MiMo Code/MiMo Desktop, Muse Code, ZCode CLI, Kiro, DeepSeek Harness, Devin CLI | `tok/s` 为输出速度，`tok/min` 为总 Token 消耗速率；计时可能包含等待。 |
 | 会话模型与推理强度 | Claude Code, Codex | 仅显示会话中明确记录的模型与推理强度。 |
-| 推理 Token 数 | Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness | — |
-| 回合开始／完成识别 | Claude Code, Codex, OpenCode, Cursor, CodeBuddy, WorkBuddy, DeepSeek Harness | 依据工具记录的回合信号。其他工具或缺少有效信号时，最后活动后约 10 分钟内估算为运行中。 |
-| 原生运行中／等待输入状态 | Claude Code, Codex | — |
-| 父会话／子代理分组 | Codex, Antigravity, Oh My Pi, ZCode；具有可验证父会话链接的 T3 Code 会话 | Claude Code 的分组通过 T3 Code 提供。 |
+| 推理 Token 数 | Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | — |
+| 回合开始／完成识别 | Claude Code, Codex, OpenCode, Cursor, Antigravity, CodeBuddy, WorkBuddy, DeepSeek Harness | 依据工具记录的回合信号。其他工具或缺少有效信号时，最后活动后约 10 分钟内估算为运行中。 |
+| 原生运行中／等待输入状态 | Claude Code, Codex, Antigravity | T3 Code 内的 Antigravity ACP 仅报告运行中和空闲状态。 |
+| 父会话／子代理分组 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；具有可验证父会话链接的 T3 Code 会话 | Claude Code 的分组通过 T3 Code 提供。 |
 | 同一对话的续接记录分组 | Codex；具有已验证线程链接的 T3 Code 会话 | — |
 | 切换本地账号 | Codex | 可切换至已添加到 Token Monitor 的账号。 |
 | 额度重置时间／倒计时 | 提供重置时间的来源，例如 Claude Code, Codex, OpenCode, Cursor, Antigravity | — |

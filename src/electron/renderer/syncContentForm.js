@@ -40,7 +40,8 @@
     let message = '';
     const text = (key, params) => t(`settings.sync.content.${key}`, params);
     const errorKey = error => ['unsupported', 'unreachable', 'conflict', 'cleanup_pending', 'hub_changed', 'unauthorized'].includes(error) ? error : 'unreachable';
-    const available = () => Boolean(status?.supported && status.identity && !['unreachable', 'unsupported', 'unauthorized', 'hub_changed'].includes(status.error));
+    const connectionErrors = ['unreachable', 'unsupported', 'unauthorized', 'hub_changed'];
+    const available = () => Boolean(status?.supported && status.identity && !connectionErrors.includes(status.connectionError));
 
     function restoreDecisionFocus() {
       const saved = pendingFocus;
@@ -65,6 +66,7 @@
     function render() {
       const mode = settings?.hubMode || 'local';
       const shared = mode === 'host' || mode === 'client';
+      el('Automatic').hidden = !shared;
       el('Options').hidden = !shared;
       el('LocalNote').hidden = shared;
       el('HostRow').hidden = mode !== 'host';
@@ -73,10 +75,9 @@
       for (const kind of KINDS) {
         inputs[kind].checked = status?.enabled?.[kind] === true;
         inputs[kind].disabled = busy || !status?.identity || (!inputs[kind].checked && (!available()
-          || (kind === 'sessionTitles' && (!status.serverTitlesEnabled || status.pendingTitleCleanup))));
+          || (kind === 'sessionTitles' && (!status.serverTitlesEnabled || status.currentTitleCleanupPending))));
       }
-      // The collapsed row says how many optional kinds this device shares, once
-      // the Hub has reported them; local mode has nothing to count.
+      // The count reflects saved selections, including while the Hub is offline.
       const enabledCount = shared && status ? KINDS.filter(kind => status.enabled?.[kind] === true).length : null;
       el('Summary').hidden = enabledCount === null;
       el('Summary').textContent = enabledCount === null ? '' : text('enabledCount', { count: enabledCount, total: KINDS.length });
@@ -84,15 +85,23 @@
       el('TitleNote').hidden = !el('TitleUnavailable').hidden;
       el('TitleHelp').hidden = el('TitleUnavailable').hidden;
       if (el('TitleUnavailable').hidden) closeHelp();
-      el('Cleanup').hidden = !status?.pendingTitleCleanup;
+      const cleanupPending = status?.currentTitleCleanupPending;
+      el('Cleanup').hidden = !cleanupPending;
+      inputs.sessionTitles.setAttribute('aria-describedby', 'syncContentStatus syncContentTitleUnavailable'
+        + (cleanupPending ? ' syncContentCleanup' : ''));
       el('CleanupRetry').disabled = busy || !available();
-      const issue = message || (shared && (!status || status.error) ? (status ? errorKey(status.error) : 'checking') : '');
-      el('Status').textContent = issue ? text(issue) : '';
+      const noticeMessage = message === 'cleanup_pending' && !cleanupPending ? '' : message;
+      const syncError = status ? status.error && errorKey(status.error) : 'checking';
+      const issue = noticeMessage || (shared ? status?.connectionError
+        || (syncError === 'cleanup_pending' && !cleanupPending ? '' : syncError) : '');
+      el('EmptyNote').hidden = enabledCount !== 0 || !available() || Boolean(issue);
+      const paused = enabledCount > 0 && issue === status?.connectionError && connectionErrors.includes(issue);
+      el('Status').textContent = paused ? text('paused', { reason: text(issue) }) : issue ? text(issue) : '';
       el('Status').hidden = !issue;
       el('Notice').hidden = !issue || issue === 'cleanup_pending';
       el('DialogStatus').textContent = message ? text(message) : '';
       el('DialogStatus').hidden = !message;
-      el('Retry').hidden = !shared || !issue || issue === 'checking' || issue === 'cleanup_pending';
+      el('Retry').hidden = !shared || !issue || issue === 'checking' || issue === 'cleanup_pending' || issue === 'hostSaveFailed';
       el('Retry').disabled = busy || Boolean(request);
       for (const suffix of ['Confirm', 'UseServer', 'Publish']) el(suffix).disabled = busy || message === 'conflict' || message === 'hub_changed';
       el('DialogRetry').hidden = !message;
@@ -126,7 +135,7 @@
         } catch (_) {
           if (epoch === generation && revision === pushRevision) {
             message = 'unreachable';
-            if (status) status = { ...status, error: 'unreachable' };
+            if (status) status = { ...status, connectionError: 'unreachable' };
           }
         }
       })();
@@ -203,7 +212,7 @@
         if (epoch !== generation) { message = 'hub_changed'; return; }
         if (!available()) return;
         if (kind === 'sessionTitles') {
-          if (!status.serverTitlesEnabled || status.pendingTitleCleanup) return;
+          if (!status.serverTitlesEnabled || status.currentTitleCleanupPending) return;
           if (!status.destination) { message = 'unreachable'; return; }
           showDecision(kind);
           return;
@@ -260,7 +269,8 @@
       const enabled = el('HostPermission').checked;
       render();
       return run(async () => {
-        await saveSettings({ hubSyncSessionTitles: enabled });
+        try { await saveSettings({ hubSyncSessionTitles: enabled }); }
+        catch (_) { message = 'hostSaveFailed'; return; }
         settings = getSettings() || {};
         await refresh();
       });

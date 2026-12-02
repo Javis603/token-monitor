@@ -47,7 +47,7 @@ class Node {
   click() { const result = this.listeners.click?.({ detail: 0 }); if (this.attributes.popovertarget) { const menu = this.document.getElementById(this.attributes.popovertarget); if (menu.popoverOpen) menu.hidePopover(); else menu.showPopover(); } return result; }
   key(key, altKey = false) { return this.listeners.keydown?.({ key, altKey, preventDefault() {}, stopPropagation() {} }); }
 }
-function harness(translateMessage = t, providerId = 'qoder', loginAction, maskEmail) {
+function harness(translateMessage = t, providerId = 'qoder', loginAction, maskEmail, copyToClipboard) {
   const document = { defaultView: { innerWidth: 400, innerHeight: 400, addEventListener() {}, removeEventListener() {} }, addEventListener() {}, removeEventListener() {}, moves: 0, createElement: tag => new Node(tag, document), createTextNode: text => ({ textContent: text }), getElementById: id => document.root.querySelector(`#${id}`) };
   const calls = []; let verdict = { saved: true, verdict: 'valid', accounts: [] };
   const records = [{ id: 'a', label: 'Zulu', fingerprint: 'aa', accountKey: 'ka', enabled: true }, { id: 'b', label: 'Alpha', fingerprint: 'bb', accountKey: 'kb', enabled: false }];
@@ -62,7 +62,7 @@ function harness(translateMessage = t, providerId = 'qoder', loginAction, maskEm
   const defaultForm = createCredentialPanel(limitAccountFormsForRenderer().find(f => f.id === providerId), { document, translate: t, onToggle() {}, onClear() {}, onOpen() {}, onRefresh() {}, onSave() {} });
   for (const child of [...defaultForm.querySelector('.cursor-settings-details').children]) defaultPanel.append(child);
   host.append(defaultPanel);
-  const panel = createPanel({ loginAction, maskEmail, defaultPanel, form: limitAccountFormsForRenderer().find(f => f.id === providerId), label: 'Qoder', document, t: translateMessage, ipc, forms: { createCredentialPanel, resolveOpenUrl }, preserveScroll: fn => fn(), onChanged() {}, openExternal() {} });
+  const panel = createPanel({ loginAction, maskEmail, copyToClipboard, defaultPanel, form: limitAccountFormsForRenderer().find(f => f.id === providerId), label: 'Qoder', document, t: translateMessage, ipc, forms: { createCredentialPanel, resolveOpenUrl }, preserveScroll: fn => fn(), onChanged() {}, openExternal() {} });
   host.append(panel.element);
   document.root = host;
   const update = () => panel.update(slots, [{ accountKey: 'ka', status: 'unauthorized', updatedAt: new Date().toISOString() }], true);
@@ -469,6 +469,36 @@ test('stored slots then an unowned local default precede remote accounts in aggr
   const row = (accountKey, sourceDeviceId) => ({ provider: 'qoder', accountKey, sourceDeviceId });
   const rows = [row('remote-a', 'remote'), row('b', 'local'), row('remote-b', 'remote'), row('default', 'local'), row('a', 'local')];
   assert.deepEqual(applyAccountOrder(rows, { qoder: [{ accountKey: 'a' }, { accountKey: 'b' }] }, 'local').map(row => row.accountKey), ['a', 'b', 'default', 'remote-a', 'remote-b']);
+});
+
+test('Antigravity CLI readings use the synchronized label of the reporting device', () => {
+  const rows = ['mac-a', 'mac-b'].map(sourceDeviceId => ({
+    provider: 'antigravity', source: 'cli', accountKey: `cli-${sourceDeviceId}`, sourceDeviceId
+  }));
+  const presentation = { antigravity: { labels: { 'cli-mac-a': 'Work', 'cli-mac-b': 'Personal' } } };
+  for (const localDeviceId of ['mac-a', 'mac-b']) {
+    const slots = { antigravity: [{ accountKey: `cli-${localDeviceId}` }] };
+    const shown = applyAccountOrder(rows, slots, localDeviceId, presentation);
+    assert.deepEqual(Object.fromEntries(shown.map(row => [row.sourceDeviceId, row.accountDisplayName])), {
+      'mac-a': 'Work', 'mac-b': 'Personal'
+    });
+    assert.equal(shown[0].sourceDeviceId, localDeviceId);
+    assert.deepEqual(applyAccountOrder(rows, slots, localDeviceId, {
+      antigravity: { ...presentation.antigravity, order: ['cli-mac-b', 'cli-mac-a'] }
+    }).map(row => row.sourceDeviceId), ['mac-b', 'mac-a']);
+  }
+});
+
+test('Antigravity Settings can sort a remote CLI row before its local peer', () => {
+  const h = harness();
+  const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
+    document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
+  h.document.root.append(panel.element);
+  const local = { id: 'local-cli', source: 'local-cli', accountKey: 'cli-mac-a', enabled: true };
+  const remote = { provider: 'antigravity', source: 'cli', accountKey: 'cli-mac-b', sourceDeviceId: 'mac-b', status: 'ok' };
+  panel.update([local], [], { records: [remote], localDeviceId: 'mac-a', presentation: { order: ['cli-mac-b', 'cli-mac-a'] } });
+  const rows = panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:cli-mac-b', 'local-cli']);
 });
 
 test('stale translations describe data rather than expired credentials', () => {
@@ -1083,6 +1113,155 @@ test('Copilot browser choice carries only host and flowId; cancelling fences sta
   assert.equal(h.document.getElementById('copilotSlotDraftcopilotApiTokenInput').value, 'new-draft');
 });
 
+test('Copilot browser sign-in keeps the device code visible and copyable through polling without error styling', async () => {
+  const requests = [];
+  const copied = [];
+  let status, finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const loginAction = {
+    signIn: request => { requests.push(request); return pending; },
+    cancelSignIn() {},
+    onLoginStatus: listener => { status = listener; return () => {}; }
+  };
+  const h = harness(t, 'copilot', loginAction, undefined, (...args) => { copied.push(args); return true; });
+  h.panel.openEditor(null);
+  const signingIn = h.click(h.panel.element, t('settings.copilot.signIn'));
+  const { flowId } = requests[0];
+  const editor = h.panel.element.querySelector('.slot-editor');
+  const verdict = h.document.getElementById('copilotSlotDraftVerdict');
+
+  status({ flowId, phase: 'requesting' });
+  const loginStatus = editor.querySelector('.slot-login-status');
+  assert.ok(loginStatus && !loginStatus.classList.contains('hidden'));
+  assert.equal(loginStatus.attributes.role, 'status');
+  assert.equal(loginStatus.textContent, t('settings.copilot.loginStarting'));
+  assert.equal(verdict.textContent, '');
+
+  status({ flowId, phase: 'authorize', userCode: 'WXYZ-5678', copiedToClipboard: true });
+  assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+  assert.ok(loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
+  assert.equal(verdict.textContent, '');
+
+  const focusedCopyButton = loginStatus.querySelector('.slot-login-copy');
+  focusedCopyButton.focus();
+  status({ flowId, phase: 'polling', userCode: 'WXYZ-5678', copiedToClipboard: true });
+  assert.ok(loginStatus.querySelector('.slot-login-copy') === focusedCopyButton);
+  assert.equal(h.document.activeElement, focusedCopyButton);
+  assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+  assert.ok(loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
+  assert.ok(loginStatus.textContent.includes(t('settings.copilot.polling')));
+  assert.equal(verdict.textContent, '');
+
+  const copyButton = loginStatus.querySelector('.slot-login-copy');
+  assert.ok(copyButton);
+  await copyButton.click();
+  assert.deepEqual(copied, [['WXYZ-5678']]);
+
+  status({ flowId, phase: 'polling' });
+  assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+
+  status({ flowId, phase: 'success', userCode: 'WXYZ-5678' });
+  assert.equal(loginStatus.querySelector('.slot-login-code'), undefined);
+  assert.equal(loginStatus.textContent, t('settings.copilot.loginSuccess'));
+  assert.equal(verdict.textContent, '');
+
+  finish({ ok: true, flowId });
+  await signingIn;
+});
+
+test('Copilot browser sign-in uses manual-entry copy when clipboard copy fails and moves errors to verdict', async () => {
+  const requests = [];
+  let status, finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const loginAction = {
+    signIn: request => { requests.push(request); return pending; },
+    cancelSignIn() {},
+    onLoginStatus: listener => { status = listener; return () => {}; }
+  };
+  const h = harness(t, 'copilot', loginAction);
+  h.panel.openEditor(null);
+  const signingIn = h.click(h.panel.element, t('settings.copilot.signIn'));
+  const { flowId } = requests[0];
+  const editor = h.panel.element.querySelector('.slot-editor');
+  const verdict = h.document.getElementById('copilotSlotDraftVerdict');
+
+  status({ flowId, phase: 'authorize', userCode: 'MNO1-2345', copiedToClipboard: false });
+  status({ flowId, phase: 'polling', userCode: 'MNO1-2345', copiedToClipboard: false });
+  const loginStatus = editor.querySelector('.slot-login-status');
+  assert.equal(loginStatus.querySelector('.slot-login-code')?.textContent, 'MNO1-2345');
+  assert.ok(loginStatus.textContent.includes(t('settings.copilot.authorizeManual', { code: 'MNO1-2345' })));
+  assert.ok(!loginStatus.textContent.includes('copied'));
+  assert.equal(verdict.textContent, '');
+
+  status({ flowId, phase: 'error', error: 'GitHub sign-in timed out.' });
+  assert.equal(loginStatus.classList.contains('hidden'), true);
+  assert.equal(verdict.textContent, 'GitHub sign-in timed out.');
+
+  finish({ ok: false, error: 'GitHub sign-in timed out.', flowId });
+  await signingIn;
+  assert.equal(verdict.textContent, 'GitHub sign-in timed out.');
+});
+
+function pendingCopilotLogin(copyToClipboard) {
+  let flowId, status;
+  const h = harness(t, 'copilot', {
+    signIn: request => {
+      flowId = request.flowId;
+      return new Promise(() => {});
+    },
+    cancelSignIn() {},
+    onLoginStatus: listener => { status = listener; return () => {}; }
+  }, undefined, copyToClipboard);
+  h.panel.openEditor(null);
+  h.click(h.panel.element, t('settings.copilot.signIn'));
+  return Object.assign(h, {
+    report: (phase, copiedToClipboard = true) => status({ flowId, phase, userCode: 'WXYZ-5678', copiedToClipboard }),
+    loginStatus: h.panel.element.querySelector('.slot-login-status')
+  });
+}
+
+test('Copilot keeps the polling code after a rejected manual token', async () => {
+  const h = pendingCopilotLogin();
+  h.report('polling');
+  h.verdict = { saved: false, verdict: 'invalid', status: 'unauthorized' };
+  const input = h.document.getElementById('copilotSlotDraftcopilotApiTokenInput');
+  input.value = 'fixture-rejected-token';
+  await h.document.getElementById('copilotSlotDraftCredentialSubmit').click();
+
+  assert.equal(input.attributes['aria-invalid'], 'true');
+  assert.equal(h.loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+  assert.ok(h.loginStatus.querySelector('.slot-login-copy'));
+  assert.equal(h.loginStatus.classList.contains('hidden'), false);
+  const verdict = h.document.getElementById('copilotSlotDraftVerdict');
+  const rejected = verdict.textContent;
+  assert.ok(rejected);
+  h.report('polling');
+  assert.equal(verdict.textContent, rejected);
+});
+
+for (const source of ['IPC', 'browser clipboard']) {
+  test(`Copilot keeps the code and reports a failed ${source} copy`, async () => {
+    let fails = true;
+    const h = pendingCopilotLogin(source === 'IPC' ? async () => !fails : undefined);
+    h.document.defaultView.navigator = { clipboard: { async writeText() {
+      if (fails) throw new Error('Clipboard unavailable');
+    } } };
+    h.report('authorize', false);
+    await h.loginStatus.querySelector('.slot-login-copy').click();
+    const failure = t('settings.copilot.copyCodeFailed', { code: 'WXYZ-5678' });
+    assert.ok(h.loginStatus.textContent.includes(failure));
+
+    h.report('polling', false);
+    assert.ok(h.loginStatus.textContent.includes(failure));
+    assert.equal(h.loginStatus.querySelector('.slot-login-code')?.textContent, 'WXYZ-5678');
+
+    fails = false;
+    await h.loginStatus.querySelector('.slot-login-copy').click();
+    assert.ok(h.loginStatus.textContent.includes(t('settings.copilot.authorize', { code: 'WXYZ-5678' })));
+    assert.ok(!h.loginStatus.textContent.includes(failure));
+  });
+}
+
 test('token providers say token in the replace and fix actions', () => {
   for (const [id, expected] of [['copilot', /Replace token/], ['qoder', /Replace cookie/], ['openrouter', /Replace API key/]]) {
     const h = harness(t, id);
@@ -1168,6 +1347,15 @@ const remoteFixture = () => ({ records: [
   { provider: 'qoder', accountKey: 'owned', accountKeyAliases: ['old'], sourceDeviceId: 'other' },
   { provider: 'qoder', accountKey: 'unknown-local', sourceDeviceId: 'local' }
 ], devices: [{ deviceId: 'other', displayName: 'Office Mac' }], localDeviceId: 'local', presentation: {} });
+
+test('remote rows keep their saved position under an account key alias', () => {
+  const h = harness(), context = remoteFixture();
+  context.records[0].accountKeyAliases = ['previous-r1'];
+  context.presentation.order = ['previous-r1', 'default'];
+  h.panel.update(h.slots, [], context);
+  const rows = h.panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.equal(rows[0].dataset.slotId, 'remote:other:r1');
+});
 
 test('remote rows share the list with device labels and presentation-only menu commands', async () => {
   const h = harness(), context = remoteFixture();

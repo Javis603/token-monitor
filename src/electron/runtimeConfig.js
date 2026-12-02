@@ -11,6 +11,7 @@ const { normalizeSyncUploadIntervalMs } = require('../shared/syncUploadInterval'
 const { normalizeCustomScanPaths } = require('../shared/customScanPaths');
 const { limitProviderSettingKeys } = require('../shared/limits/accounts');
 const { normalizeCursorAccountIds } = require('../shared/providers/cursor/account');
+const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { limitsAccountConfig } = require('./limits/accountSettings');
 const { networkProxySource } = require('./networkProxy');
 
@@ -45,7 +46,7 @@ const USAGE_STRUCTURAL_KEYS = Object.freeze([
 const USAGE_CONFIG_FINGERPRINT_KEYS = Object.freeze([
   'clients',
   'codexDotsEnabled',
-  'nativeRangesEnabled',
+  'nativeRangesEnabled', 'dailySessionSyncEnabled',
   'weekStartsOn',
   'customScanPaths',
   'allTimeSince',
@@ -70,7 +71,7 @@ const LIMITS_RECONFIGURE_KEYS = Object.freeze([
   'cursorManualAccountIds',
   'opencodeLocalLimitsEnabled',
   'claudeCliFallbackEnabled',
-  'antigravityLocalLimitsEnabled'
+  'antigravityQuotaSource'
 ]);
 const SINK_STRUCTURAL_KEYS = Object.freeze(['syncUploadIntervalMs']);
 // Derived from the account declarations: every watched field plus a
@@ -115,7 +116,6 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     dailyHistoryArchiveEnabled: settings.sessionUsageArchiveEnabled !== false,
     dailyHistoryArchiveWriteEnabled: context.dailyHistoryArchiveWriteEnabled,
     projectsEnabled: settings.projectsEnabled !== false,
-    reasonixNativeSessionsEnabled: context.reasonixNativeSessionsEnabled === true,
     historyIntervalMs: context.historyIntervalMs ?? settings.historyIntervalMs,
     watchEnabled: context.watchEnabled,
     // Deliberately passed through as a tri-state rather than coerced: undefined
@@ -125,8 +125,10 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     watchTriggersCollection: context.watchTriggersCollection !== false,
     intervalRequiresActivity: Boolean(context.intervalRequiresActivity),
     watchDebounceMs: Number(context.watchDebounceMs || 1500),
+    deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,
     nativeRangesEnabled: context.nativeRangesEnabled === true,
+    dailySessionSyncEnabled: context.dailySessionSyncEnabled === true,
     ...(Number.isInteger(context.weekStartsOn) ? { weekStartsOn: context.weekStartsOn } : {}),
     onError: context.onError,
     logger: context.logger
@@ -150,7 +152,7 @@ function limitsConfigFromSettings(settings = {}, context = {}) {
     limitsRefreshMs: normalizeLimitsRefreshMs(settings.limitsRefreshMs),
     claudePrepaidBalanceEnabled: settings.claudePrepaidBalanceEnabled !== false,
     claudeCliFallbackEnabled: settings.claudeCliFallbackEnabled !== false,
-    antigravityLocalLimitsEnabled: settings.antigravityLocalLimitsEnabled !== false,
+    antigravityQuotaSource: normalizeAntigravityQuotaSource(settings.antigravityQuotaSource),
     opencodeLocalLimitsEnabled: settings.opencodeLocalLimitsEnabled === true,
     opencodeAmbientEnabled: settings.opencodeAmbientEnabled !== false,
     // Every declared account field: settings lane, declared env fallbacks,
@@ -241,9 +243,9 @@ function classifySettingsChange(previous = {}, next = {}) {
   for (const [provider, keys] of Object.entries(LIMIT_PROVIDER_SETTING_KEYS)) {
     if (!changedAny(previous, next, keys)) continue;
     // A source preference does not change OAuth account identity. Antigravity
-    // separately retires its local RPC rows when detection is turned off.
+    // separately retires the rows excluded by the new source preference.
     const sourcePreference = provider === 'claude' ? 'claudeCliFallbackEnabled'
-      : provider === 'antigravity' ? 'antigravityLocalLimitsEnabled' : '';
+      : provider === 'antigravity' ? 'antigravityQuotaSource' : '';
     const preserveReadings = sourcePreference
       && !changedAny(previous, next, keys.filter((key) => key !== sourcePreference));
     limitScopes.push({ provider, ...(preserveReadings ? { preserveReadings: true } : {}) });

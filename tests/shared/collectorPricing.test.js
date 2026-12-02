@@ -146,6 +146,7 @@ test('watch reprices all windows and history after add, edit, zero, remove and r
   }
   const beforeRestart = calls;
   handle.stop();
+  await handle.whenIdle();
   handle = startCollector(options);
   await handle.whenIdle();
   assert.equal(calls - beforeRestart, 1, 'same pricing revision reuses the persisted anchor');

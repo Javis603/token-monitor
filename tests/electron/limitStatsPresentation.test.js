@@ -80,20 +80,21 @@ function statsWithDevices(devices) {
   };
 }
 
-test('disabling Antigravity RPC hides cached local rows and preserves remote RPC and OAuth', () => {
+test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
   const row = (source, accountKey, accountEmail = '') => ({
     provider: 'antigravity', source, accountKey, accountEmail, updatedAt, status: 'ok',
     windows: [{ kind: 'weekly', usedPercent: 25 }]
   });
   const localRpc = row('rpc', 'local');
+  const localCli = row('cli', 'local-cli');
   const oauth = row('oauth', 'saved', 'oauth@example.com');
   const remoteRpc = row('rpc', 'remote');
   const stats = statsWithDevices([
-    deviceWithProviders('local-device', [localRpc, oauth]),
+    deviceWithProviders('local-device', [localRpc, localCli, oauth]),
     deviceWithProviders('remote-device', [remoteRpc])
   ]);
-  const options = { localDeviceId: 'local-device', syncActive: true, antigravityLocalLimitsEnabled: false };
-  assert.equal(projectLimitStatsForDisplay(stats, { ...options, antigravityLocalLimitsEnabled: true }), stats);
+  const options = { localDeviceId: 'local-device', syncActive: true, antigravityQuotaSource: 'oauth' };
+  assert.equal(projectLimitStatsForDisplay(stats, { ...options, antigravityQuotaSource: 'auto' }), stats);
   const visible = projectLimitStatsForDisplay(stats, options);
   assert.deepEqual(visible.devices[0].limits.providers, [oauth]);
   assert.equal(visible.devices[1], stats.devices[1]);
@@ -102,6 +103,12 @@ test('disabling Antigravity RPC hides cached local rows and preserves remote RPC
   assert.deepEqual(projectLimitStatsForDisplay(cachedAggregate, options).limits.providers, visible.limits.providers);
   const aggregateOnly = { limits: stats.limits };
   assert.deepEqual(projectLimitStatsForDisplay(aggregateOnly, options).limits.providers, visible.limits.providers);
+  const cliOnly = projectLimitStatsForDisplay(stats, { ...options, antigravityQuotaSource: 'cli' });
+  assert.deepEqual(cliOnly.devices[0].limits.providers, [localCli]);
+  assert.equal(cliOnly.devices[1], stats.devices[1]);
+  const defaultSource = projectLimitStatsForDisplay(stats, { localDeviceId: 'local-device', syncActive: true });
+  assert.deepEqual(defaultSource.devices[0].limits.providers, [localCli]);
+  assert.equal(defaultSource.devices[1], stats.devices[1]);
 });
 
 // Snapshot of the limits fields retained by Hubs before component provenance

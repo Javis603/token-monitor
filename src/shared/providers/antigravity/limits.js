@@ -5,12 +5,15 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 // this folder. Reached through providerFetchers() in src/shared/limits/collector.js.
 
 const antigravityOAuth = require('./oauth');
+const { readAntigravityCliQuota } = require('./cliQuota');
+const { normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
   normalizeLimitProvider
 } = require('../../limits/core');
 const { hashKey } = require('../../hashKey');
+const { defaultDeviceId } = require('../../config');
 const {
   cleanPlanText,
   nowIso,
@@ -42,11 +45,13 @@ function antigravityPlanLabelFromParts(...parts) {
   return planLabelFromParts(raw);
 }
 
-function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = null } = {}) {
+function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = null, deviceId } = {}) {
   const updatedAt = nowIso(nowMs ?? Date.now());
   const accountEmail = String(snapshot?.accountEmail || account?.accountEmail || '').trim().toLowerCase();
   const accountLabel = snapshot?.accountPlan ? antigravityPlanLabelFromParts(snapshot.accountPlan) : '';
-  const accountKeySeed = accountEmail || snapshot?.accountPlan || account?.id || 'default';
+  const accountKey = source === 'cli' ? hashKey('antigravity', 'agy-cli', deviceId || defaultDeviceId())
+    : accountEmail ? antigravityOAuth.accountKey(accountEmail)
+      : hashKey('antigravity', snapshot?.accountPlan || account?.id || 'default');
   const legacyPools = source === 'oauth' ? snapshot?.pools || [] : [];
   const windows = Array.isArray(snapshot?.windows)
     ? snapshot.windows.map((window) => ({
@@ -72,7 +77,7 @@ function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = nul
       }));
   const row = normalizeLimitProvider({
     provider: 'antigravity',
-    accountKey: accountEmail ? antigravityOAuth.accountKey(accountEmail) : hashKey('antigravity', accountKeySeed),
+    accountKey,
     accountLabel,
     accountEmail,
     source,
@@ -204,7 +209,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   if (options.antigravityAccountSlots?.length) options = { ...options, antigravityManagedAccounts: mergedOwnerAccounts(options, 'antigravity', options.antigravityManagedAccounts || []).map(account => ({ ...account, credentials: account.credentials })) };
   const nowMs = (deps.now || Date.now)();
   const probeFn = deps.antigravityProbe || antigravityProbe.probe;
-  const localEnabled = options.antigravityLocalLimitsEnabled !== false;
+  const quotaSource = normalizeAntigravityQuotaSource(options.antigravityQuotaSource);
   const scope = options.limitRefreshScope?.provider === 'antigravity' ? options.limitRefreshScope : null;
   const allManagedAccounts = antigravityOAuth.normalizeManagedAccounts(
     options.antigravityManagedAccounts || deps.antigravityManagedAccounts,
@@ -218,19 +223,58 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   // Every configured managed account, disabled ones included: a remembered
   // local address the user already manages (or switched off) is not offered a
-  // second time as a separate identity. Also skip when local detection is off
-  // or the refresh is scoped to a single account (which uses OAuth only).
+  // second time as a separate identity. Only the local RPC source reports this
+  // device's own sign-in, so this applies when that source may be probed and
+  // the refresh is not scoped to a single account (which uses OAuth only).
   const managedKeys = new Set(allManagedAccounts.map((account) => account.accountKey).filter(Boolean));
-  const remembered = localEnabled && !scope ? rememberedLocalAccount(deps) : null;
+  const remembered = quotaSource === 'auto' && !scope ? rememberedLocalAccount(deps) : null;
   const rememberedOffered = remembered && !managedKeys.has(remembered.accountKey) ? remembered : null;
 
-  if (localEnabled && accounts.length === 0 && !scope) {
+  // The official usage report is anonymous. Do not substitute it for a
+  // managed Google account, even when only one account is configured.
+  const previousRows = options.previousLimits?.providers || [];
+  const retireLocalSource = (row, source) => row?.status === 'ok'
+    ? previousRows.filter(old => old.provider === 'antigravity' && old.source === source
+      && old.accountKey && old.accountKey !== row.accountKey)
+      .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true,
+        replacementAccount: { accountKey: row.accountKey } }))
+    : [];
+
+  if (quotaSource === 'cli' && scope) return [];
+
+  if (quotaSource === 'cli' || (quotaSource === 'auto' && accounts.length === 0 && !scope)) {
+    const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
+    let cliStatus = 'notConfigured';
+    try {
+      const cli = await readCli(deps);
+      if (cli) {
+        const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
+        const removals = retireLocalSource(reading, 'cli');
+        return removals.length ? [reading, ...removals] : reading;
+      }
+    } catch (error) {
+      if (deps.signal?.aborted) throw error;
+      deps.noteLimitFailure?.(error, { source: 'cli' });
+      cliStatus = providerStatusFromError(error);
+    }
+    const previousCli = previousRows.find(row => row.provider === 'antigravity'
+      && row.source === 'cli' && row.windows?.length);
+    const staleCli = previousCli && { ...previousCli, status: 'unavailable' };
+    if (quotaSource === 'cli') {
+      return staleCli || normalizeLimitProvider({
+        provider: 'antigravity', source: 'cli', status: cliStatus, updatedAt: nowIso(nowMs), windows: []
+      });
+    }
     try {
       const reading = mapAntigravitySnapshot(await probeFn(deps), { nowMs, source: 'rpc' });
       observeLocalAccount(reading, deps);
+      if (staleCli && reading.status !== 'ok') return staleCli;
       const removal = anonymousRpcRemoval(reading, options, deps);
-      return removal ? [reading, removal] : reading;
+      const removals = retireLocalSource(reading, 'cli');
+      if (removal) removals.push(removal);
+      return removals.length ? [reading, ...removals] : reading;
     } catch (error) {
+      if (deps.signal?.aborted) throw error;
       const base = {
         provider: 'antigravity',
         source: 'rpc',
@@ -251,16 +295,20 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
               status: providerStatusFromError(failure?.error)
             });
           });
-        if (rows.length) return rows.length === 1 ? rows[0] : rows;
+        if (rows.length) {
+          if (staleCli) return [staleCli, ...rows];
+          return rows.length === 1 ? rows[0] : rows;
+        }
         if (previous.some(row => row.windows.length)) status = 'unavailable';
       } else deps.noteLimitFailure?.(error, { source: 'rpc' });
+      if (staleCli) return staleCli;
       if (rememberedOffered) return rememberedLocalProvider(rememberedOffered, status, nowMs);
       return normalizeLimitProvider({ ...base, status });
     }
   }
 
   let localError = null;
-  const localPromise = scope || !localEnabled
+  const localPromise = scope || quotaSource !== 'auto'
     ? Promise.resolve(null)
     : probeFn(deps).then(
         (snapshot) => mapAntigravitySnapshot(snapshot, { nowMs, source: 'rpc' }),
@@ -305,6 +353,17 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   }
   const removal = anonymousRpcRemoval(local, options, deps);
   if (removal) providers.push(removal);
+  if (!scope) {
+    if (previousRows.some(old => old.provider === 'antigravity' && old.source === 'cli' && !old.accountKey)) {
+      providers.push({ provider: 'antigravity', source: 'cli', removed: true });
+    }
+    const replacement = providers.find(row => row.status === 'ok');
+    providers.push(...(replacement
+      ? retireLocalSource(replacement, 'cli')
+      : previousRows
+        .filter(old => old.provider === 'antigravity' && old.source === 'cli' && old.accountKey)
+        .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true }))));
+  }
   return providers;
 }
 

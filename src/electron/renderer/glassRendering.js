@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
   function clampOpacity(value) {
     const parsed = value == null ? NaN : Number(value);
-    const opacity = Number.isFinite(parsed) ? parsed : 68;
+    const opacity = Number.isFinite(parsed) ? parsed : 35;
     return Math.max(0, Math.min(100, opacity)) / 100;
   }
 
@@ -37,6 +37,7 @@
     const type = MATERIAL_TYPES.has(value?.type) ? value.type : 'transparent';
     return {
       type,
+      colorScheme: value?.colorScheme === 'light' || value?.colorScheme === 'dark' ? value.colorScheme : undefined,
       reducedTransparency: value?.reducedTransparency === true,
       highContrast: value?.highContrast === true,
       fallbackReason: value?.fallbackReason == null ? null : String(value.fallbackReason),

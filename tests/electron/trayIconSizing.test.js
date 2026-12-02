@@ -18,7 +18,7 @@ const {
   trayIconOpaqueBounds,
   trimTrayIconPadding,
   windowsTrayIconHeight
-} = require('../../src/electron/tray');
+} = require('../helpers/trayWithElectronStub');
 
 // A 4-bytes-per-pixel buffer with one opaque rectangle, i.e. what
 // nativeImage.toBitmap() hands back for a renderer-composed tray icon.

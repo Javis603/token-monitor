@@ -34,12 +34,25 @@ function disposeGlass(entry, options) {
   }
 }
 
+function publishState(win, entry, state) {
+  if (JSON.stringify(entry.state) !== JSON.stringify(state)) {
+    entry.state = state;
+    if (!win.webContents.isDestroyed()) win.webContents.send('appearance:nativeMaterial', state);
+  }
+}
+
 function syncNativeMaterialVisibility(win, options, platform = process.platform, deps = {}) {
-  if (!win || win.isDestroyed?.() || platform !== 'darwin') return;
+  if (!win || win.isDestroyed?.()) return;
   const entry = entryFor(win);
   const {
-    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape
+    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, tintBackground, colorScheme, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape
   } = typeof options === 'boolean' ? { enabled: options } : (options || {});
+  const resolvedScheme = colorScheme ?? (dark ? 'dark' : 'light');
+  if (platform !== 'darwin') {
+    publishState(win, entry, { type: 'transparent', colorScheme: resolvedScheme, reducedTransparency: false, highContrast: false,
+      fallbackReason: null, liquidGlassSupported: false });
+    return;
+  }
   // Reduce Transparency replaces only the system material. With System Glass
   // off, the CSS glass and background image stay under the user's sliders.
   const reducedTransparency = Boolean(enabled) && systemReduced;
@@ -63,7 +76,7 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
     try {
       setVibrancy(null);
       if (!entry.glass) entry.glass = (deps.createGlass || createMacLiquidGlass)(win, { shaped: Boolean(shape) });
-      entry.glass.update({ dark, radius, style, tintOpacity, ...(shape ? { shape } : {}) });
+      entry.glass.update({ dark, radius, style, tintOpacity, ...(tintBackground ? { tintBackground } : {}), ...(shape ? { shape } : {}) });
     } catch (error) {
       entry.failed = error.message;
       console.warn(`[native-material] Liquid Glass unavailable: ${error.message}`);
@@ -78,16 +91,14 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   // Shaped retained cards install and mask their material before first reveal,
   // and keep that same container between opacity-only dismissals.
   setVibrancy(type === 'vibrancy' && (visible || Boolean(shape)) ? 'hud' : null);
-  const state = { type, reducedTransparency, highContrast, fallbackReason: entry.failed, liquidGlassSupported: supported };
-  if (JSON.stringify(entry.state) !== JSON.stringify(state)) {
-    entry.state = state;
-    if (!win.webContents.isDestroyed()) win.webContents.send('appearance:nativeMaterial', state);
-  }
+  publishState(win, entry, { type, colorScheme: resolvedScheme, reducedTransparency, highContrast, fallbackReason: entry.failed, liquidGlassSupported: supported });
 }
 
 function attachNativeMaterialVisibility(win, getOptions, platform = process.platform, deps = {}) {
-  if (platform !== 'darwin') return;
   const sync = () => syncNativeMaterialVisibility(win, getOptions(), platform, deps);
+  // Other platforms only need the initial palette and nativeTheme updates.
+  // Windows may transfer the same webContents to a new host.
+  if (platform !== 'darwin') { sync(); return; }
   for (const event of ['show', 'restore', 'hide', 'minimize']) win.on(event, sync);
   win.webContents.on('did-finish-load', () => {
     sync();

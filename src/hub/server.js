@@ -1,18 +1,26 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
+
 const http = require('node:http');
+const {
+  createFixedRangeUploads, fixedRangeRequestPages, retireFixedRangeSnapshot, rememberFixedRangeObservation,
+  hasCurrentFixedRangeObservation, withoutFixedRangeObservation
+} = require('../shared/fixedRangeUploads');
+const { createProjectUploads, projectSnapshotMatches, projectPageResponse, expandProjectPage } = require('../shared/projectPages');
+const { dailyRangeKeys, decodeFixedRangePeriod, legacyFixedRangeView, rangesMatchDeviceDay, redactDailyRangeSnapshot, removedPagedClients, restorePagedClientSessions, FIXED_RANGE_HEADER, FIXED_RANGE_VERSION } = require('../shared/fixedRangeSync');
 const { UPLOAD_HEADER, UPLOAD_VERSION, createUploadBaselines } = require('../shared/uploadDelta');
 const path = require('node:path');
 const { URL } = require('node:url');
 const {
-  aggregateDevices,
-  mergeSyncDeviceRecord,
+  mergePeriods, aggregateDevices,
+  mergeSyncDeviceRecord, restoreDeviceHistory,
   aggregateHistory,
   stripSessionTextFromDeviceRecord
 } = require('../shared/usage');
 const {
   SHARED_SYNC_KINDS, emptySharedSyncDocument, nextSharedSyncDocument,
-  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, acceptsSessionTitles
+  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, acceptsSessionTitles, parseTitlePolicyRequest, updateTitlePolicy
 } = require('../shared/syncContent');
 const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
@@ -76,6 +84,92 @@ function createHub({
   store.devices = Object.assign(Object.create(null), store.devices);
   store.syncTitlePolicies = Object.assign(Object.create(null), store.syncTitlePolicies || {});
   store.syncSettings = Object.assign(Object.create(null), store.syncSettings || {});
+  store.fixedRanges = Object.assign(Object.create(null), store.fixedRanges || {});
+  const fixedRangeUploads = createFixedRangeUploads();
+  store.projectPages = Object.assign(Object.create(null), store.projectPages || {});
+  const projectUploads = createProjectUploads();
+  function getProjectPages(id) {
+    const snapshot = store.projectPages[id];
+    return projectSnapshotMatches(store.devices[id], snapshot) ? snapshot : undefined;
+  }
+
+  function acceptProjectPage(id, payload) {
+    const published = store.projectPages[id];
+    const expanded = expandProjectPage(payload, published?.revision, published?.pages[payload?.page]);
+    if (!expanded) return { status: 409 };
+    const result = projectUploads.accept(id, expanded, store.devices[id], published);
+    if (!result.snapshot) return result;
+    if (createHash('sha256').update(JSON.stringify(result.snapshot.pages.flat())).digest('hex') !== result.snapshot.revision) {
+      return { status: 400 };
+    }
+    const previous = store.projectPages[id];
+    store.projectPages[id] = result.snapshot;
+    try { queuePersist(); } catch (error) {
+      if (previous) store.projectPages[id] = previous;
+      else delete store.projectPages[id];
+      throw error;
+    }
+    if (statsListeners.size > 0) notifyStatsListeners('all-time-projects');
+    queueStatsBroadcast();
+    return result;
+  }
+
+  const legacyRangeViews = new WeakMap();
+  function getFixedRanges(id) {
+    const snapshot = store.fixedRanges[id];
+    const device = store.devices[id];
+    return snapshot?.revision && hasCurrentFixedRangeObservation(device)
+      && snapshot.observedAt === device.updatedAt
+      && rangesMatchDeviceDay(snapshot.ranges, device.periodWindows?.today?.key) ? snapshot : undefined;
+  }
+
+  function readFixedRange(id, name, window, revision) {
+    const snapshot = getFixedRanges(id);
+    if (!snapshot || snapshot.revision !== revision) return null;
+    const daily = !Object.hasOwn(snapshot.ranges, name);
+    const names = daily ? dailyRangeKeys(window) : [name];
+    if (!names.length) return null;
+    const periods = [];
+    for (const key of names) {
+      const range = snapshot.ranges[key];
+      if (range?.start !== (daily ? key : window.start) || range.end !== (daily ? key : window.end)) return null;
+      const decoded = decodeFixedRangePeriod(snapshot.ranges, snapshot.pages.slice(range.firstPage, range.firstPage + range.pageCount), key);
+      if (!decoded) return null;
+      periods.push(decoded);
+    }
+    return daily ? mergePeriods(...periods) : periods[0];
+  }
+
+  function acceptFixedRange(deviceId, payload) {
+    const pages = fixedRangeRequestPages(payload);
+    if (!pages) return { status: 400 };
+    const preserveTitles = acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[deviceId], pages[0]?.sessionTitleSyncGeneration);
+    const previous = store.fixedRanges[deviceId];
+    let result;
+    for (const page of pages) {
+      const published = previous && previous.revision === page?.revision ? {
+        ...previous,
+        pageCount: previous.pages.length,
+        rows: previous.pages.length === 0 && page.page === 0 ? [] : previous.pages[page.page]
+      } : previous;
+      result = fixedRangeUploads.accept(deviceId, page, store.devices[deviceId], preserveTitles, published);
+      if (result.status !== 200) return result;
+    }
+    if (result.snapshot) publishFixedRanges(deviceId, result.snapshot);
+    return result;
+  }
+
+  function publishFixedRanges(id, snapshot) {
+    const previous = store.fixedRanges[id];
+    store.fixedRanges[id] = snapshot;
+    try { queuePersist(); } catch (error) {
+      if (previous) store.fixedRanges[id] = previous;
+      else delete store.fixedRanges[id];
+      throw error;
+    }
+    if (statsListeners.size > 0) notifyStatsListeners('fixed-ranges');
+    queueStatsBroadcast();
+  }
   const bindHost = resolveBindHost(host, secret);
   const uploadBaselines = createUploadBaselines();
   let persistTimer = null;
@@ -85,16 +179,23 @@ function createHub({
 
   // Apply the permission at startup, including records from offline devices.
   // Keep disabled policies as tombstones so re-enabling cannot reuse old tokens.
-  const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies]);
+  const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
   for (const [id, policy] of Object.entries(store.syncTitlePolicies)) {
-    if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = nextTitlePolicy(policy, false);
+    if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = suspendTitlePolicy(policy);
   }
   for (const [id, record] of Object.entries(store.devices)) {
     store.devices[id] = stripSessionTextFromDeviceRecord(record, {
       preserveSessionTitles: serverTitlesEnabled && normalizeTitlePolicy(store.syncTitlePolicies[id]).enabled
     });
   }
-  if (JSON.stringify([store.devices, store.syncTitlePolicies]) !== beforeCleanup) persist();
+  for (const id of Object.keys(store.fixedRanges)) {
+    const snapshot = store.fixedRanges[id];
+    if (snapshot.titleGeneration && !acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[id], snapshot.titleGeneration)) {
+      store.fixedRanges[id] = redactDailyRangeSnapshot(snapshot, store.devices[id]?.periodWindows?.today?.key)
+        || retireFixedRangeSnapshot(snapshot);
+    }
+  }
+  if (JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]) !== beforeCleanup) persist();
 
   function persist() {
     store.version = 1;
@@ -128,6 +229,15 @@ function createHub({
     stats.historyPreview = historyPreview(history);
     stats.historyRevision = historyRevision(history);
     stats.deviceHistoryRevision = deviceHistoryRevision(Object.values(store.devices));
+    stats.allTimeProjectRevisions = Object.fromEntries(Object.keys(store.projectPages).flatMap(id => {
+      const snapshot = getProjectPages(id);
+      return snapshot ? [[id, snapshot.revision]] : [];
+    }));
+    stats.fixedRangeRevisions = Object.fromEntries(Object.keys(store.fixedRanges)
+      .flatMap(id => {
+        const snapshot = getFixedRanges(id);
+        return snapshot ? [[id, snapshot.revision]] : [];
+      }));
     // The version of the shared subscription list, never the list itself. A
     // device compares it against the copy it holds and re-reads only when it has
     // been overtaken, so learning about another device's edit costs nothing in
@@ -142,7 +252,7 @@ function createHub({
   }
 
   function getDevices() {
-    return Object.values(store.devices);
+    return Object.values(store.devices).map(withoutFixedRangeObservation);
   }
 
   const sseClients = new Set();
@@ -245,20 +355,33 @@ function createHub({
     return ingestRecord(payload);
   }
 
-  function ingestRecord(payload) {
+  function ingestRecord(payload, { historyOnly = false } = {}) {
     if (!payload || (!payload.deviceId && !payload.id)) {
       throw new Error('deviceId_required');
     }
     const deviceId = String(payload.deviceId || payload.id);
-    uploadBaselines.forget(deviceId);
-    const record = mergeSyncDeviceRecord(store.devices[deviceId], { ...payload, receivedAt: new Date().toISOString() }, {
+    if (!historyOnly) uploadBaselines.forget(deviceId);
+    const previous = store.devices[deviceId];
+    const removed = removedPagedClients(previous, payload);
+    const published = removed.length ? getFixedRanges(deviceId) : null;
+    const previousWithSessions = published
+      ? restorePagedClientSessions(previous, published.ranges, published.pages, removed) : previous;
+    const record = historyOnly ? restoreDeviceHistory(previous, payload) : mergeSyncDeviceRecord(previousWithSessions, { ...payload, receivedAt: new Date().toISOString() }, {
       preserveSessionTitles: acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[deviceId], payload.sessionTitleSyncGeneration)
     });
+    rememberFixedRangeObservation(record, previous);
+    const projectsChanged = (previous?.projectsEnabled !== false) !== (record.projectsEnabled !== false);
+    const dayChanged = previous?.periodWindows?.today?.key !== record.periodWindows?.today?.key;
+    if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
+    const snapshot = store.fixedRanges[deviceId];
+    if (projectsChanged && snapshot?.revision) store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
+    if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
+    if (record.projectsEnabled === false) delete store.projectPages[deviceId];
     store.devices[record.deviceId] = record;
     queuePersist();
     if (statsListeners.size > 0) notifyStatsListeners('ingest');
     queueStatsBroadcast();
-    return record;
+    return withoutFixedRangeObservation(record);
   }
 
   function deleteDevice(deviceId) {
@@ -266,16 +389,24 @@ function createHub({
     // Commit deletion and revocation together, keeping a generation tombstone.
     const previousPolicy = store.syncTitlePolicies[deviceId];
     const previousDevice = store.devices[deviceId];
+    const previousRanges = store.fixedRanges[deviceId];
+    const previousProjects = store.projectPages[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = nextTitlePolicy(previousPolicy, false);
     delete store.devices[deviceId];
+    delete store.fixedRanges[deviceId];
+    delete store.projectPages[deviceId];
     try { persist(); } catch (error) {
       if (previousPolicy) store.syncTitlePolicies[deviceId] = previousPolicy;
       else delete store.syncTitlePolicies[deviceId];
       if (previousDevice) store.devices[deviceId] = previousDevice;
+      if (previousRanges) store.fixedRanges[deviceId] = previousRanges;
+      if (previousProjects) store.projectPages[deviceId] = previousProjects;
       store.savedAt = previousSavedAt;
       throw error;
     }
+    fixedRangeUploads.discard(deviceId);
+    projectUploads.discard(deviceId);
     broadcastStats('delete');
   }
 
@@ -307,27 +438,35 @@ function createHub({
     return next;
   }
 
-  function setSyncTitlePolicy(deviceId, enabled) {
+  function setSyncTitlePolicy(deviceId, enabled, owner, claim) {
     if (enabled === true && !serverTitlesEnabled) {
       const error = new Error('session title sync is disabled on the server');
       error.code = 'forbidden';
       throw error;
     }
     const previous = store.syncTitlePolicies[deviceId];
-    const next = nextTitlePolicy(previous, enabled);
-    if (enabled && normalizeTitlePolicy(previous).enabled) return next;
+    const { current: next, changed: policyChanged } = updateTitlePolicy(previous, enabled, owner, claim);
+    if (!policyChanged) return next;
     uploadBaselines.forget(deviceId);
     const previousDevice = store.devices[deviceId];
+    const previousRanges = store.fixedRanges[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = next;
-    if (!enabled && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
+    const scrubTitles = !enabled || (claim && previous?.owner !== owner);
+    if (scrubTitles && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
+    if (scrubTitles && previousRanges?.titleGeneration) {
+      store.fixedRanges[deviceId] = redactDailyRangeSnapshot(previousRanges, previousDevice?.periodWindows?.today?.key)
+        || retireFixedRangeSnapshot(previousRanges);
+    }
     try { persist(); } catch (error) {
       if (previous) store.syncTitlePolicies[deviceId] = previous;
       else delete store.syncTitlePolicies[deviceId];
       if (previousDevice) store.devices[deviceId] = previousDevice;
+      if (previousRanges) store.fixedRanges[deviceId] = previousRanges;
       store.savedAt = previousSavedAt;
       throw error;
     }
+    fixedRangeUploads.discard(deviceId);
     broadcastStats('sync-titles');
     return next;
   }
@@ -419,6 +558,70 @@ function createHub({
 
     if (!isAuthorized(req, secret)) return sendJson(res, 401, { error: 'unauthorized' });
 
+    if (url.pathname === '/api/all-time-projects') {
+      const id = url.searchParams.get('deviceId') || '';
+      if (!id) return sendJson(res, 400, { error: 'deviceId_required' });
+      if (req.method === 'PUT') {
+        let payload;
+        try {
+          payload = await readJsonBody(req);
+        } catch (error) {
+          if (error.code === 'payload_too_large') return sendJson(res, 413, { error: 'payload_too_large' });
+          return sendJson(res, 400, { error: 'invalid_json' });
+        }
+        const { status, complete } = acceptProjectPage(id, payload);
+        return sendJson(res, status, status === 200 ? { complete } : { error: 'project_page_rejected' });
+      }
+      if (req.method === 'GET') {
+        const snapshot = getProjectPages(id);
+        const { status, body, page } = projectPageResponse(snapshot, url.searchParams.get('revision'), url.searchParams.get('page'));
+        return sendJson(res, status, body ?? (status === 200 ? { rows: snapshot.pages[page] } : { error: 'project_page_unavailable' }));
+      }
+    }
+
+    if (url.pathname === '/api/fixed-ranges') {
+      const deviceId = url.searchParams.get('deviceId') || '';
+      if (!deviceId) return sendJson(res, 400, { error: 'deviceId_required' });
+      if (req.method === 'PUT') {
+        try {
+          const payload = await readJsonBody(req);
+          const { status, complete } = acceptFixedRange(deviceId, payload);
+          return sendJson(res, status, status === 200 ? { complete } : {
+            error: status === 409 ? 'fixed_range_revision_mismatch' : 'bad_fixed_range_page'
+          });
+        } catch (error) {
+          const status = error.code === 'payload_too_large' ? 413 : 400;
+          return sendJson(res, status, { error: status === 413 ? 'payload_too_large' : 'bad_fixed_range_page' });
+        }
+      }
+      if (req.method === 'GET') {
+        const snapshot = getFixedRanges(deviceId);
+        if (!snapshot) {
+          return sendJson(res, 404, { error: 'not_found' });
+        }
+        let view = snapshot;
+        const day = store.devices[deviceId]?.periodWindows?.today?.key;
+        if (url.searchParams.get('daily') !== '1' && Object.hasOwn(snapshot.ranges, day)) {
+          let legacy = legacyRangeViews.get(snapshot);
+          if (!legacy) {
+            legacy = legacyFixedRangeView(snapshot.ranges, snapshot.pages, day);
+            legacyRangeViews.set(snapshot, legacy);
+          }
+          view = { ...snapshot, ...legacy };
+        }
+        if (!url.searchParams.has('page')) {
+          const { pages: _pages, retiredRevisions: _retired, ...index } = view;
+          return sendJson(res, 200, index);
+        }
+        if (url.searchParams.get('revision') !== snapshot.revision) {
+          return sendJson(res, 409, { error: 'fixed_range_revision_mismatch' });
+        }
+        const page = url.searchParams.get('page');
+        const rows = /^(0|[1-9]\d*)$/.test(page) ? view.pages[Number(page)] : null;
+        return rows ? sendJson(res, 200, { rows }) : sendJson(res, 404, { error: 'not_found' });
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/sync/content') return sendJson(res, 200, getSyncContent());
 
     const settingsMatch = url.pathname.match(/^\/api\/sync\/settings\/(modelAliases|customPricing|limitAccountPresentation)$/);
@@ -428,15 +631,14 @@ function createHub({
       try {
         const payload = await readJsonBody(req);
         if (settingsMatch) return sendJson(res, 200, { ok: true, ...setSyncSettings(settingsMatch[1], payload) });
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-          || Object.keys(payload).some((key) => key !== 'enabled') || typeof payload.enabled !== 'boolean') {
-          return sendJson(res, 400, { error: 'bad_request', message: 'enabled must be a boolean' });
-        }
-        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), payload.enabled);
+        const { enabled, owner, claim } = parseTitlePolicyRequest(payload);
+        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), enabled, owner, claim);
         return sendJson(res, 200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return sendJson(res, 409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return sendJson(res, 403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return sendJson(res, 403, { error: error.code, message: error.message });
+        }
         if (error.code === 'payload_too_large') {
           res.shouldKeepAlive = false;
           return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
@@ -500,17 +702,39 @@ function createHub({
       return;
     }
 
-    if (req.method === 'POST' && ['/api/ingest', '/api/ingest/delta'].includes(url.pathname)) {
+    if (req.method === 'POST' && ['/api/ingest', '/api/ingest/delta', '/api/ingest/compact'].includes(url.pathname)) {
       try {
         const incoming = await readJsonBody(req);
-        const delta = url.pathname === '/api/ingest/delta';
+        const compact = url.pathname === '/api/ingest/compact';
+        const delta = compact || url.pathname === '/api/ingest/delta';
         const payload = delta ? uploadBaselines.prepare(incoming) : incoming;
-        const record = ingestRecord(payload);
-        const upload = delta || req.headers[UPLOAD_HEADER] === UPLOAD_VERSION
+        if (compact) {
+          const published = getFixedRanges(payload.deviceId);
+          const day = payload.periodWindows?.today?.key;
+          if (!published || published.observedAt !== payload.updatedAt || !Object.hasOwn(published.ranges, day)) {
+            return sendJson(res, 409, { error: 'fixed_range_revision_mismatch' });
+          }
+        }
+        const record = ingestRecord(payload, { historyOnly: compact });
+        const upload = !compact && (delta || req.headers[UPLOAD_HEADER] === UPLOAD_VERSION)
           ? uploadBaselines.commit(record.deviceId, stripSessionTextFromDeviceRecord(payload, {
               preserveSessionTitles: acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[record.deviceId], payload.sessionTitleSyncGeneration)
             })) : undefined;
-        const response = { ok: true, deviceId: record.deviceId, ...(upload ? { upload } : {}) };
+        const response = {
+          ok: true, deviceId: record.deviceId,
+          ...(req.headers[FIXED_RANGE_HEADER] === FIXED_RANGE_VERSION ? {
+            fixedRanges: 1, fixedRangeDelta: 1, fixedRangeBatch: 1, fixedRangeIndexDelta: 1, dailySessionRanges: 1,
+            fixedRangeRevision: getFixedRanges(record.deviceId)?.revision ?? null
+          } : {}),
+          ...(record.allTimeProjectsRevision ? {
+            allTimeProjectPages: 1, allTimeProjectsRevision: getProjectPages(record.deviceId)?.revision ?? null
+          } : {}),
+          ...(upload ? { upload } : {}),
+          ...(!compact && payload.history?.dailyTotalsOmitted > 0 && payload.history.dailyTotalsRevision
+            && payload.history.dailyTotalsRevision === record.history?.dailyTotalsRevision
+            && record.history.summary?.activeDaysComplete === true
+            ? { historyCalendarRetained: true } : {})
+        };
         return sendJson(res, 200, wantsMinimalResponse(req) ? response : { ...response, stats: getStats() });
       } catch (error) {
         if (error.status) return sendJson(res, error.status, { error: error.code });
@@ -622,7 +846,10 @@ function createHub({
 
   return {
     start, stop, server, getStats, getHistory, getDevices, ingest, deleteDevice, onStats, bindHost,
-    getSubscriptions, setSubscriptions, getSyncContent, getSyncSettings, setSyncSettings, setSyncTitlePolicy
+    getSubscriptions, setSubscriptions, getSyncContent, getSyncSettings, setSyncSettings, setSyncTitlePolicy,
+    acceptProjectPage,
+    getProjectPages,
+    acceptFixedRange, readFixedRange, restoreHistory: payload => ingestRecord(payload, { historyOnly: true })
   };
 }
 
@@ -651,7 +878,7 @@ if (require.main === module) {
     });
   }
   hub.start().then(() => {
-    console.log(`Token Monitor hub listening on http://${hub.bindHost}:${port}`);
+    console.log(`Token Monitor hub listening on http://${hub.bindHost}:${hub.server.address().port}`);
     console.log(`Data file: ${dataFile}`);
     console.log(`Persistence interval: ${persistIntervalMs}ms`);
     if (!secret) {

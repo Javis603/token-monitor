@@ -38,19 +38,49 @@
     muted: '#a3adbb'
   };
 
-  // Curated one-click themes. Each is a full palette — accent + background tint
-  // + text + muted swap together, so picking one changes the whole mood, not
-  // just the accent. All stay dark (the stylesheet's overlays/borders assume a
-  // dark base); a true light mode is a separate, larger piece of work. The
-  // non-default themes borrow from well-known palettes for a familiar feel.
-  // Three themes: the shipped graphite default (also the reset point), a
-  // near-black "Carbon", and a light "Paper". Paper relies on the light-mode
-  // flip in themeCssVarEntries() so borders/panels stay visible on a pale base.
+  // Light and Dark use monochrome accents and the default chart blue. Backgrounds and cards
+  // are hue-free: Liquid Glass amplifies any tint hue, so a warm off-white
+  // turned beige. Their surfaces (RGB triplets) apply while the preset
+  // background is kept; any other background uses the generic light/dark
+  // surfaces in themeCssVarEntries(). Dark cards sit lighter than the
+  // background, so elevation reads as lightness.
   const THEME_PRESETS = [
-    { id: 'default', colors: { ...DEFAULT_THEME } },
-    { id: 'obsidian', colors: { accent: '#e6e8ec', chart: DEFAULT_THEME.chart, bg: '#0b0c0e', text: '#eceef2', muted: '#8f949c' } },
-    { id: 'porcelain', colors: { accent: '#2563eb', chart: DEFAULT_THEME.chart, bg: '#f6f7f9', text: '#1c1f26', muted: '#5b626d' } }
+    {
+      id: 'light',
+      swatch: '#ffffff',
+      colors: { accent: '#1f1e1c', chart: DEFAULT_THEME.chart, bg: '#ffffff', text: '#1f1e1c', muted: '#54524e' },
+      surfaces: { overlay: '31, 30, 28', line: '31, 30, 28', panel: '255, 255, 255', sunken: '191, 191, 191' }
+    },
+    {
+      id: 'dark',
+      swatch: '#121212',
+      colors: { accent: '#ecebe8', chart: DEFAULT_THEME.chart, bg: '#121212', text: '#ecebe8', muted: '#a3a19f' },
+      surfaces: { overlay: '236, 235, 232', line: '236, 235, 232', panel: '30, 30, 30', sunken: '6, 6, 6' }
+    },
+    { id: 'default', colors: { ...DEFAULT_THEME } }
   ];
+
+  // The built-in theme a manual palette started from; per-color resets restore
+  // its values. Stored palettes predating it are relative to Classic.
+  function normalizeThemeBase(value) {
+    return THEME_PRESETS.some(preset => preset.id === value) ? value : 'default';
+  }
+
+  function defaultFollowSystemAppearance(saved) {
+    return !saved?.pluginAuthorSkin && Object.keys(normalizeOverrides(saved?.themeColors, INTERFACE_COLOR_KEYS)).length === 0;
+  }
+
+  function themePaletteKey(settings, systemScheme) {
+    if (!systemScheme || settings?.macGlassFollowSystem === false) return 'themeColors';
+    return systemScheme === 'dark' ? 'macGlassDarkColors' : 'macGlassLightColors';
+  }
+
+  function themePalette(settings, key) {
+    if (key === 'themeColors') return settings?.themeColors;
+    const id = key === 'macGlassDarkColors' ? 'dark' : 'light';
+    const base = THEME_PRESETS.find(preset => preset.id === id).colors;
+    return { ...base, ...normalizeOverrides(settings?.[key], INTERFACE_COLOR_KEYS) };
+  }
 
   // Surface RGBs used when the background is light, so overlays/borders read as
   // subtle dark-on-light, the settings/tooltip card becomes a white card, and
@@ -182,10 +212,11 @@
     // render with invisible borders and washed-out panels. Null falls back to
     // the dark :root defaults.
     const light = isLightHex(clean.bg);
-    entries.push({ name: '--overlay-rgb', value: light ? LIGHT_OVERLAY_RGB : null });
-    entries.push({ name: '--line-rgb', value: light ? LIGHT_LINE_RGB : null });
-    entries.push({ name: '--panel-rgb', value: light ? LIGHT_PANEL_RGB : null });
-    entries.push({ name: '--sunken-rgb', value: light ? LIGHT_SUNKEN_RGB : null });
+    const surfaces = THEME_PRESETS.find(preset => preset.surfaces && preset.colors.bg === clean.bg)?.surfaces;
+    entries.push({ name: '--overlay-rgb', value: surfaces?.overlay || (light ? LIGHT_OVERLAY_RGB : null) });
+    entries.push({ name: '--line-rgb', value: surfaces?.line || (light ? LIGHT_LINE_RGB : null) });
+    entries.push({ name: '--panel-rgb', value: surfaces?.panel || (light ? LIGHT_PANEL_RGB : null) });
+    entries.push({ name: '--sunken-rgb', value: surfaces?.sunken || (light ? LIGHT_SUNKEN_RGB : null) });
     // Semantic success stays green regardless of the custom accent. Use a
     // darker green on pale themes so status text and borders keep their
     // contrast instead of inheriting the user's interaction colour.
@@ -228,6 +259,10 @@
     THEME_VAR_MAP,
     DEFAULT_THEME,
     THEME_PRESETS,
+    defaultFollowSystemAppearance,
+    normalizeThemeBase,
+    themePaletteKey,
+    themePalette,
     VENDOR_ORDER,
     VENDOR_LABELS,
     isValidHex,

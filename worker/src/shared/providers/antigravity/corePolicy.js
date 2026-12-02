@@ -35,6 +35,7 @@ function windowRank(window, order) {
 // Anonymous RPC observations belong to their source device.
 /** @param {any} row @param {string} key @param {boolean} configured */
 function aggregateKey(row, key, configured) {
+  if (row.status === 'notConfigured' && !row.accountKey && row.windows.length === 0) return key;
   return row.accountEmail && configured ? key : `${key}:device:${row.sourceDeviceId || ''}`;
 }
 /** @param {any} row @param {string} key */

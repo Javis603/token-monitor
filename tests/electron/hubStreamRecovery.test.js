@@ -66,7 +66,7 @@ function streamFixture(t, { pendingHeaders = false, ignoreAbort = false } = {}) 
     sendPush() {},
     setLatestHubStatsCache: stats => { cached = stats; },
     requestSyncDisplayStats: () => snapshots.push(cached),
-    fetch(_url, { signal }) {
+    fetchFromHub(_url, { signal }) {
       const connection = { signal };
       connections.push(connection);
       if (pendingHeaders) return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
@@ -231,16 +231,18 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
   const context = vm.createContext({
     hubModeGeneration: 1, settings: { hubMode: 'client' }, mode: 'sync', streamConnected: true,
     latestHubStatsReceivedAt: new Date().toISOString(), lastCollectedDevice: null, HUB_STREAM_CACHE_FRESH_MS: 5 * 60 * 1000,
-    Date, Boolean, currentHubStatsIdentity: () => 'client|hub', ownsUsageRuntime: () => false,
+    Date, AbortSignal, Boolean, currentHubStatsIdentity: () => 'client|hub', ownsUsageRuntime: () => false,
     effectiveHubConfig: () => ({ url: 'https://hub.invalid', secret: 's' }),
     currentHubStatsCache: () => cached, hubModeRequestIsCurrent: () => true, setLatestHubStatsCache() {},
     composeLocalSyncSummary: stats => stats, injectLocalDeviceStatus: stats => stats,
-    async fetch() { downloads++; return { ok: true, json: async () => ({ devices: [], marker: 'rest' }) }; }
+    async fetchFromHub() { downloads++; return { ok: true, json: async () => ({ devices: [], marker: 'rest' }) }; }
   });
   vm.runInContext(fetchSource, context);
-  const fallback = { streamCache: true };
+  let cacheHits = 0;
+  const fallback = { streamCache: true, onStreamCacheHit() { cacheHits++; } };
   assert.equal((await context.fetchStats(fallback)).marker, 'stream');
   assert.equal(downloads, 0, 'fresh stream data needs no full download');
+  assert.equal(cacheHits, 1);
   assert.equal((await context.fetchStats()).marker, 'rest', 'other reads, such as deletion checks, still read the Hub');
   assert.equal((await context.fetchStats({ force: true })).marker, 'rest', 'manual refresh still reads the Hub');
   context.latestHubStatsReceivedAt = new Date(Date.now() - 5 * 60 * 1000 - 1).toISOString();
@@ -249,4 +251,5 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
   context.streamConnected = false;
   assert.equal((await context.fetchStats(fallback)).marker, 'rest', 'a disconnected stream falls back to the Hub');
   assert.equal(downloads, 4);
+  assert.equal(cacheHits, 1, 'fresh Hub reads do not report a cache hit');
 });

@@ -69,10 +69,11 @@ function dom() {
 function status(patch = {}) {
   return { identity: 'hub-one', destination: 'hub.example:17321', supported: true, serverTitlesEnabled: true,
     enabled: { sessionTitles: false, modelAliases: false, customPricing: false },
-    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, error: '', ...patch };
+    revisions: { modelAliases: 2, customPricing: 4 }, pendingTitleCleanup: false, currentTitleCleanupPending: false,
+    error: '', connectionError: '', ...patch };
 }
 
-function fixture({ initial = status(), preview = {}, mode = 'client' } = {}) {
+function fixture({ initial = status(), preview = {}, mode = 'client', rejectSave = false } = {}) {
   const document = dom();
   let current = initial;
   let settings = { hubMode: mode, hubSyncSessionTitles: false };
@@ -86,11 +87,15 @@ function fixture({ initial = status(), preview = {}, mode = 'client' } = {}) {
       current = { ...current, enabled: { ...current.enabled, [patch.kind]: patch.enabled } };
       return { ok: true, status: current };
     },
-    retrySyncContentCleanup: async () => { calls.cleanup += 1; current = { ...current, pendingTitleCleanup: false, error: '' }; return { ok: true, status: current }; },
+    retrySyncContentCleanup: async () => {
+      calls.cleanup += 1;
+      current = { ...current, pendingTitleCleanup: false, currentTitleCleanupPending: false, error: '' };
+      return { ok: true, status: current };
+    },
     onSyncContentPush: callback => { push = callback; return () => { push = null; }; }
   };
   const form = api.createSyncContentForm({ document, bridge, t: (key, params) => i18n.translate('en', key, params),
-    saveSettings: async patch => { calls.saves.push(patch); settings = { ...settings, ...patch }; form.syncSettings(); }, getSettings: () => settings });
+    saveSettings: async patch => { calls.saves.push(patch); if (rejectSave) throw Error('save failed'); settings = { ...settings, ...patch }; form.syncSettings(); }, getSettings: () => settings });
   const get = suffix => document.getElementById(`syncContent${suffix}`);
   return { document, bridge, form, get, calls,
     server(next) { current = next; },
@@ -110,13 +115,20 @@ test('the form initializes before the asynchronous settings query has returned',
 test('the collapsed row counts the optional kinds this device shares', async () => {
   const f = fixture();
   assert.equal(f.get('Summary').hidden, true);
+  assert.equal(f.get('Automatic').hidden, false);
   await f.form.refresh();
   assert.equal(f.get('Summary').hidden, false);
   assert.equal(f.get('Summary').textContent, '0/3 on');
+  assert.equal(f.get('EmptyNote').hidden, false);
   f.push(status({ enabled: { sessionTitles: true, modelAliases: false, customPricing: true } }));
   assert.equal(f.get('Summary').textContent, '2/3 on');
+  assert.equal(f.get('EmptyNote').hidden, true);
   f.settings({ hubMode: 'local' });
   assert.equal(f.get('Summary').hidden, true);
+  assert.equal(f.get('Automatic').hidden, true);
+  f.settings({ hubMode: 'icloud' });
+  assert.equal(f.get('Automatic').hidden, true);
+  assert.equal(f.get('Options').hidden, true);
 });
 
 test('all optional checkboxes default off and stay disabled until a supported status arrives', async () => {
@@ -191,16 +203,37 @@ test('identity, destination or saved connection changes invalidate consent', asy
 test('failed title cleanup applies the confirmed off status and keeps the removal warning', async () => {
   const f = fixture({ initial: status({ enabled: { sessionTitles: true } }) });
   await f.form.refresh();
-  f.bridge.configureSyncContent = async patch => ({ ok: false, error: 'cleanup_pending', status: status({ enabled: { sessionTitles: patch.enabled }, pendingTitleCleanup: true, error: 'cleanup_pending' }) });
+  f.bridge.configureSyncContent = async patch => ({ ok: false, error: 'cleanup_pending', status: status({
+    enabled: { sessionTitles: patch.enabled }, pendingTitleCleanup: true, currentTitleCleanupPending: true, error: 'cleanup_pending'
+  }) });
   await f.get('sessionTitles').change(false);
   assert.equal(f.get('sessionTitles').checked, false);
   assert.equal(f.get('sessionTitles').disabled, true);
   assert.equal(f.get('Cleanup').hidden, false);
+  assert.match(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
   assert.equal(f.get('Notice').hidden, true, 'cleanup keeps its dedicated warning without a duplicate notice');
   assert.match(f.get('Status').textContent, /previously shared titles/);
   await f.get('CleanupRetry').click();
   assert.equal(f.calls.cleanup, 1);
   assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('sessionTitles').disabled, false);
+});
+
+test('cleanup at a previous Hub leaves the current switch usable without showing the cleanup prompt', async () => {
+  const f = fixture({ initial: status({ pendingTitleCleanup: true, error: 'cleanup_pending' }) });
+  await f.form.refresh();
+  assert.equal(f.get('sessionTitles').disabled, false);
+  assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('Status').hidden, true);
+  assert.doesNotMatch(f.get('sessionTitles')['aria-describedby'], /\bsyncContentCleanup\b/);
+
+  await f.get('sessionTitles').change(true);
+  assert.equal(f.get('Dialog').open, true);
+  await f.get('Confirm').click();
+  assert.deepEqual(f.calls.configure, [{ kind: 'sessionTitles', enabled: true, confirmed: true, identity: 'hub-one' }]);
+  assert.equal(f.get('sessionTitles').checked, true);
+  assert.equal(f.get('Cleanup').hidden, true);
+  assert.equal(f.get('Status').hidden, true);
 });
 
 test('an offline device can revoke title sync immediately without waiting for discovery', async () => {
@@ -210,7 +243,9 @@ test('an offline device can revoke title sync immediately without waiting for di
   f.bridge.getSyncContentStatus = async () => { throw Error('must not delay revocation'); };
   f.bridge.configureSyncContent = async patch => {
     f.calls.configure.push(patch);
-    return { ok: false, error: 'cleanup_pending', status: status({ enabled: { sessionTitles: false }, pendingTitleCleanup: true, error: 'cleanup_pending' }) };
+    return { ok: false, error: 'cleanup_pending', status: status({
+      enabled: { sessionTitles: false }, pendingTitleCleanup: true, currentTitleCleanupPending: true, error: 'cleanup_pending'
+    }) };
   };
   await f.get('sessionTitles').change(false);
   assert.equal(f.calls.configure.length, 1);
@@ -324,14 +359,38 @@ test('unreachable and authentication errors disable unavailable controls and off
   assert.match(f.get('Status').textContent, /Check your connection and reload/);
   assert.doesNotMatch(f.get('Status').textContent, /secret transport/);
   assert.equal(f.get('modelAliases').disabled, true);
-  f.bridge.getSyncContentStatus = async () => status({ error: 'unauthorized' });
+  f.bridge.getSyncContentStatus = async () => status({ connectionError: 'unauthorized' });
   await f.get('Retry').click();
   assert.match(f.get('Status').textContent, /Check the saved connection/);
   assert.equal(f.get('customPricing').disabled, true);
 });
 
+test('a connection failure shows paused sync without undoing any selections', async () => {
+  const enabled = { sessionTitles: true, modelAliases: true, customPricing: true };
+  const f = fixture({ initial: status({ enabled }) });
+  await f.form.refresh();
+  for (const error of ['unreachable', 'unauthorized']) {
+    f.push(status({ enabled, connectionError: error }));
+    assert.equal(f.get('Summary').textContent, '3/3 on');
+    assert.match(f.get('Status').textContent, /^Additional sync paused\./);
+    for (const kind of Object.keys(enabled)) assert.equal(f.get(kind).checked, true);
+  }
+  f.push(status({ enabled }));
+  assert.equal(f.get('Notice').hidden, true);
+});
+
+test('a failed host permission save does not report paused sync', async () => {
+  const enabled = { sessionTitles: false, modelAliases: true, customPricing: true };
+  const f = fixture({ mode: 'host', rejectSave: true, initial: status({ enabled }) });
+  await f.form.refresh();
+  await f.get('HostPermission').change(true);
+  assert.match(f.get('Status').textContent, /^Could not save the Hub permission/);
+  assert.equal(f.get('HostPermission').checked, false);
+  assert.equal(f.get('modelAliases').checked, true);
+});
+
 test('all bundled locales contain sync content messages and matching parameters', () => {
-  const keys = Object.keys(i18n.MESSAGES.en).filter(key => key.startsWith('settings.sync.content.'));
+  const keys = Object.keys(i18n.MESSAGES.en).filter(key => /^settings\.sync\.(content|automatic)\./.test(key));
   for (const locale of Object.keys(i18n.MESSAGES)) for (const key of keys) {
     assert.ok(Object.hasOwn(i18n.MESSAGES[locale], key), `${locale}: ${key}`);
     assert.ok(i18n.MESSAGES[locale][key].trim());
