@@ -7,9 +7,11 @@ function validateLoginUrl(value, state, realm) {
   const config = realmConfig(realm);
   try {
     const url = new URL(value);
+    const allowedOrigin = url.origin === config.origin
+      || (realm === 'cn' && url.origin === 'https://www.workbuddy.cn');
     // URL.port erases explicit :443. Check the raw authority as well.
-    if (typeof value !== 'string' || !value.startsWith(`${config.origin}/`)
-      || url.origin !== config.origin || url.pathname !== '/login'
+    if (typeof value !== 'string' || !value.startsWith(`${url.origin}/`)
+      || !allowedOrigin || url.pathname !== '/login'
       || url.username || url.password || url.port || url.hash
       || url.searchParams.getAll('state').length !== 1 || url.searchParams.get('state') !== state
       || url.searchParams.getAll('platform').length !== 1 || url.searchParams.get('platform') !== config.platform) {
