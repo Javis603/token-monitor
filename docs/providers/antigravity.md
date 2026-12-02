@@ -163,13 +163,13 @@ Managed OAuth accounts use a normalized Google email to derive their stable `acc
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-Anonymous local RPC rows are different: even if their local fallback hashes match, `aggregateLimits()` must scope them to the originating device. Preserve this invariant in both the Node and Worker copies of the aggregation logic.
+Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 
-When changing normalized limits behavior:
+When changing these rules, keep Node and Worker aggregation in sync:
 
-1. edit `src/shared/limits/core.js`;
-2. run `npm run sync:worker` to regenerate `worker/src/shared/limits/core.js`;
-3. add coverage for same-account deduplication and anonymous cross-device separation.
+1. Edit `aggregateKey()` in [Antigravity's shared aggregation policy](../../src/shared/providers/antigravity/corePolicy.js).
+2. Run `npm run update:hub-build` to update the build marker and regenerate the Worker copy.
+3. Cover same-account deduplication, anonymous cross-device separation, and consolidated sign-in statuses.
 
 ## Settings and credentials
 
