@@ -3,58 +3,58 @@
   "modeNote": "\"override\": ensure-vendored-tokscale.js swaps in the pinned fork build described below, and the two verify-vendored-tokscale*.js gates run against it. \"upstream\": ensure-vendored-tokscale.js no-ops (no download or replacement) and the plain npm-installed tokscale is authoritative — but both verify-vendored-tokscale*.js gates keep running, now against that npm-installed binary, so CI still fails if it doesn't actually cover DEFAULT_CLIENTS or regressed DSH parsing. `override` remains required while Token Monitor depends on downstream functionality the installed upstream release does not provide. The upstream scanner and DSH patches may be retired once equivalent fixes ship officially; the session/workspace reporting capability is a persistent Token Monitor requirement, so flipping to `upstream` is correct only when an official release provides an equivalent report surface. Without it the collector still runs (the scan falls back to `client,session,model` and the file-reading resolvers answer), but scan-backed session timestamps and project attribution narrow to the clients that have a resolver. The pin fields (commit/releaseTag/platforms) stay in place either way, so flipping back to \"override\" for a future upstream lag is editing this file again rather than re-adding infrastructure; baseVersion is not one of them — it tracks the installed dependency in both modes (see baseVersionNote). While the client catalog has forkOnly clients (CatPaw, Qoder CN), \"upstream\" fails verify-vendored-tokscale-clients.js by design: the upstream binary does not accept those fork-owned client ids, and failing closed beats silently reporting zero usage for them.",
   "upstream": "junhoyeo/tokscale",
   "fork": "Javis603/tokscale",
-  "commit": "e113fcd66967f7e8606e142c035a7a0ef55e8228",
-  "commitTitle": "fix(vibe): keep unprojected journal usage out of daily history",
+  "commit": "6a559fe7c4efccb2149cdbf77c44184867b5d581",
+  "commitTitle": "feat(report): include hourly token totals in JSON model reports",
   "baseVersion": "4.24.0",
   "baseVersionNote": "The npm-installed @tokscale/cli-<platform> package version this manifest is aligned with. It tracks the dependency in BOTH modes, and two gates enforce that: ensure-vendored-tokscale.js refuses to swap under \"override\" when the installed package reports something else, and verify-vendored-tokscale-release.js (plus its real-manifest test, so npm run verify catches it too) rejects any manifest whose baseVersion disagrees with @tokscale/cli optionalDependencies. So a tokscale bump always has to touch this file — either pin a new build or flip the mode — instead of silently leaving a stale override in place.",
   "releaseRepo": "Javis603/tokscale",
-  "releaseTag": "token-monitor-e113fcd6",
-  "reason": "Retains the fork's session/workspace reports, parent links, performance timing, custom-price authority and fork-only clients on the 4.24.0 npm baseline, based on upstream 51e97730. Includes Antigravity protobuf token corrections, BB mirror deduplication, OMP routing attribution and Kimi K3.1 Pro pricing. International Qoder and Qoder CN share upstream transcript assembly and request reconciliation, with independent opt-in source partitions and reported tokens only. Unresolved auto model metadata upgrades from later reported model/provider/pricing identities without changing session IDs. Completed counters, Gemini inclusive prompts and inclusive generated-output envelopes reconcile before cache and reasoning are split; independently reported reasoning remains additive. The CN adapter preserves released JSONL session identities, inclusive-input normalization, bounded reads and last-complete-read fallback while retiring legacy SQLite collection and its database override. JSONL cache snapshots migrate into per-source-root caches; explicit --home scans ignore host overrides, permitting isolated CN WSL collection. Retired database anchors require a fresh scan. User databases and archive files are not deleted. Existing fork source-cache and Claude history boundaries remain intact. Keeps Qoder in one downstream patch, including the inclusive-reasoning snapshot correction. Provider-specific cache generations invalidate prior successful parses and retain compatible last-good JSONL fallback; other clients retain their generic cache wire format. Cross-file international request reconciliation prefers explicitly split input/cache buckets over unsplit copies, matching same-file assembly; per-file cache representation is unchanged. Includes upstream OpenClaw SQLite transcript archives with live/exported transcript deduplication and parser-cache invalidation. Capy remains upstream source only and is not registered as a Token Monitor tracked client. Restores desktop usage sync for Antigravity 2.34.0 and reports upstream Gemini 4 model identities while retaining raw Antigravity routes for saved custom pricing. Reads relocated MiniMax Code stores through TOKSCALE_EXTRA_DIRS and deduplicates usage shared with the original store. Includes upstream Pi session names, Zed native ChatGPT subscription usage, Kimi native response timing and GPT-6.2 long-context pricing. Preserves Pi saved-name clears across report windows and live refreshes. Reports several date windows from one scan, so a full tick reads Today, Month and All Time in one call. Date-limited Codex reports skip cached history that cannot affect the report, and oversized compressed rollouts are checked before allocating discarded usage rows. This reduces watch scan memory while preserving deduplication, attribution, and source diagnostics. Reuses unchanged Antigravity CLI and IDE conversation DB snapshots in model reports, including T3 Code ACP roots scanned by the CLI adapter. Active WAL databases still receive a full scan; Graph and submission retain source recounts. Reports native Hermes delegated parents and last activity. Logged calls supply per-request pricing tiers and latency while database usage totals remain authoritative. Date-bounded local graphs reuse eligible Codex deduplication and coverage metadata while preserving incomplete-pricing diagnostics. Restores usage reporting for Mistral Vibe 3.x unified sessions while retaining legacy session support. Dates Goose usage from the per-call ledger, preserves undated legacy totals without double-counting and invalidates stale Tokscale TUI aggregates. Includes Devin CLI session logs and Desktop ACP SQLite usage, copied WorkBuddy call deduplication, and Vibe journal reasoning and post-snapshot completions. Goose ledger-only models retain their usage. Unrestricted reports retain undated Vibe journal balances; daily History uses dated projections.",
+  "releaseTag": "token-monitor-6a559fe7",
+  "reason": "Retains the fork's session/workspace reports, parent links, performance timing, custom-price authority and fork-only clients on the 4.24.0 npm baseline, based on upstream 51e97730. Includes Antigravity protobuf token corrections, BB mirror deduplication, OMP routing attribution and Kimi K3.1 Pro pricing. International Qoder and Qoder CN share upstream transcript assembly and request reconciliation, with independent opt-in source partitions and reported tokens only. Unresolved auto model metadata upgrades from later reported model/provider/pricing identities without changing session IDs. Completed counters, Gemini inclusive prompts and inclusive generated-output envelopes reconcile before cache and reasoning are split; independently reported reasoning remains additive. The CN adapter preserves released JSONL session identities, inclusive-input normalization, bounded reads and last-complete-read fallback while retiring legacy SQLite collection and its database override. JSONL cache snapshots migrate into per-source-root caches; explicit --home scans ignore host overrides, permitting isolated CN WSL collection. Retired database anchors require a fresh scan. User databases and archive files are not deleted. Existing fork source-cache and Claude history boundaries remain intact. Keeps Qoder in one downstream patch, including the inclusive-reasoning snapshot correction. Provider-specific cache generations invalidate prior successful parses and retain compatible last-good JSONL fallback; other clients retain their generic cache wire format. Cross-file international request reconciliation prefers explicitly split input/cache buckets over unsplit copies, matching same-file assembly; per-file cache representation is unchanged. Includes upstream OpenClaw SQLite transcript archives with live/exported transcript deduplication and parser-cache invalidation. Capy remains upstream source only and is not registered as a Token Monitor tracked client. Restores desktop usage sync for Antigravity 2.34.0 and reports upstream Gemini 4 model identities while retaining raw Antigravity routes for saved custom pricing. Reads relocated MiniMax Code stores through TOKSCALE_EXTRA_DIRS and deduplicates usage shared with the original store. Includes upstream Pi session names, Zed native ChatGPT subscription usage, Kimi native response timing and GPT-6.2 long-context pricing. Preserves Pi saved-name clears across report windows and live refreshes. Reports several date windows from one scan, so a full tick reads Today, Month and All Time in one call. Date-limited Codex reports skip cached history that cannot affect the report, and oversized compressed rollouts are checked before allocating discarded usage rows. This reduces watch scan memory while preserving deduplication, attribution, and source diagnostics. Reuses unchanged Antigravity CLI and IDE conversation DB snapshots in model reports, including T3 Code ACP roots scanned by the CLI adapter. Active WAL databases still receive a full scan; Graph and submission retain source recounts. Reports native Hermes delegated parents and last activity. Logged calls supply per-request pricing tiers and latency while database usage totals remain authoritative. Date-bounded local graphs reuse eligible Codex deduplication and coverage metadata while preserving incomplete-pricing diagnostics. Restores usage reporting for Mistral Vibe 3.x unified sessions while retaining legacy session support. Dates Goose usage from the per-call ledger, preserves undated legacy totals without double-counting and invalidates stale Tokscale TUI aggregates. Includes Devin CLI session logs and Desktop ACP SQLite usage, copied WorkBuddy call deduplication, and Vibe journal reasoning and post-snapshot completions. Goose ledger-only models retain their usage. Unrestricted reports retain undated Vibe journal balances; daily History uses dated projections. Windowed and Today scans can return recent hourly totals for the local Dashboard.",
   "platforms": {
     "android-arm64": {
       "package": "@tokscale/cli-android-arm64",
       "asset": "tokscale-android-arm64",
-      "sha256": "606b4e5bedcd1b8062b4760182483ced9da7b9ede44f15a8fd467af62c9c16a9"
+      "sha256": "c4c1fb83f9ad9d453fd36bb30c467a4afa1b57ea334aded5d7b39fa8d9a17037"
     },
     "darwin-arm64": {
       "package": "@tokscale/cli-darwin-arm64",
       "asset": "tokscale-darwin-arm64",
-      "sha256": "8af3f77b787c23fe2d45ea63d13f36c902fede8ec7025dd8be0ca4402e5da1e1"
+      "sha256": "5f1f0a4f1684e08b7ada51ce009a61c11238f9bc197c6d6b8b37ca8353a31790"
     },
     "darwin-x64": {
       "package": "@tokscale/cli-darwin-x64",
       "asset": "tokscale-darwin-x64",
-      "sha256": "e392b90f80798ba867343da59fca48fe6cd73c09540787a08905d7e373b85a3a"
+      "sha256": "b2dbbae322f8d547dacd77fcb90fdd680744cfdcc3385e10deb1bbb498f8c23f"
     },
     "linux-arm64": {
       "package": "@tokscale/cli-linux-arm64-gnu",
       "asset": "tokscale-linux-arm64",
-      "sha256": "e06d95591fdfaa6d5cd3feb82c23218e1ce147a91326cac0f79736137fdd8a89"
+      "sha256": "b7025400af180d0f61f466511e60dae3ffe79afc31fe0a496a2cbb5726bb6c7e"
     },
     "linux-arm64-musl": {
       "package": "@tokscale/cli-linux-arm64-musl",
       "asset": "tokscale-linux-arm64-musl",
-      "sha256": "23a9bc6b99217fe592139ae9e41219773866186de277d0ff5a095a22a1757139"
+      "sha256": "3ce12485d468abe9e90895678ce974ab316d8fc2df14bc7f5f6a20c1acaddc9b"
     },
     "linux-x64": {
       "package": "@tokscale/cli-linux-x64-gnu",
       "asset": "tokscale-linux-x64",
-      "sha256": "7139fd028e821b8f7d8da42b09638a1911994f3d624d6d55f31f2c8a31bdbdac"
+      "sha256": "7b10bb0c73d295f8160e543fdc84cc7c34caae0a9035cac8ba0f8d351d6cba3c"
     },
     "linux-x64-musl": {
       "package": "@tokscale/cli-linux-x64-musl",
       "asset": "tokscale-linux-x64-musl",
-      "sha256": "8da64c1901dcb9fdb590b918b032e64b58a630242aefe336248f58a20613d8ae"
+      "sha256": "675c9324bb30834a1f99cec866c6c5cc7698d62729b9380173cf66a3ec3c7eb1"
     },
     "win32-arm64": {
       "package": "@tokscale/cli-win32-arm64-msvc",
       "asset": "tokscale-win32-arm64.exe",
-      "sha256": "5467e9f582f6a29bad8e45b829238706c813df2a674e7acb95bf05da2466d125"
+      "sha256": "1ffdbeef8adc302bced128e5d4b4d055484e28b81525b72eea999f1ff80d6807"
     },
     "win32-x64": {
       "package": "@tokscale/cli-win32-x64-msvc",
       "asset": "tokscale-win32-x64.exe",
-      "sha256": "cc0fc1b0cc531646dcef61959a1173421c1b659fe65f01b7915ed5fd24f0061e"
+      "sha256": "9e982e8fe7a68471ad62c1a9ad2c2641ee9adcbaa61b588521eab58d7ce6f045"
     }
   }
 }

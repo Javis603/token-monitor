@@ -1769,7 +1769,7 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   };
   const uiContext = {
     els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, legend: legendEl },
-    state: { range: '7', soloKey: null, trendMetric: 'tokens' },
+    state: { range: '7', dailyRange: '7', soloKey: null, trendMetric: 'tokens' },
     charts,
     document: { activeElement: focusTarget },
     todayKey: () => '2026-11-26',
@@ -1785,19 +1785,24 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => k
   };
   vm.runInNewContext(js.slice(js.indexOf('function findByDataset'), js.indexOf('\nfunction renderTrends')), uiContext);
-  uiContext.renderDailyLedger({
+  const ledgerOverview = {
     dailyLedger: [
       { date: '2026-11-26', tokens: 300, cost: 1, deltaPercent: null },
       { date: '2026-11-10', tokens: 100, cost: 0.5, deltaPercent: null }
     ]
-  });
+  };
+  uiContext.renderDailyLedger(ledgerOverview);
   assert.match(ledgerEl.innerHTML, /2026-11-26/);
   assert.doesNotMatch(ledgerEl.innerHTML, /2026-11-10/);
   assert.equal(focusCalls, 1, 'keyboard focus should restore onto matching rebuilt ledger row');
+  const dailyMarkup = ledgerEl.innerHTML;
+  uiContext.state.range = '24h';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(ledgerEl.innerHTML, dailyMarkup, 'hourly chart selection preserves the daily ledger even without hourly data');
 
   uiContext.document.activeElement = legendRow;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });
-  assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
+  assert.equal(focusCalls, 3, 'keyboard focus should restore onto matching rebuilt legend row');
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -3397,6 +3402,9 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       activityPane: makeEl(),
       heatmap: makeEl(),
       chart: chartEl,
+      rangeSelect: makeEl(),
+      hourlyReading: makeEl(),
+      hourlyCoverage: makeEl(),
       legend: makeEl(),
       dailyLedger: dailyLedgerEl,
       ledgerMeta: makeEl(),
@@ -3410,6 +3418,8 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       workModeBtns: [],
       tooltip: { matches: () => false, classList: { contains: () => true } }
     },
+    RANGES: ['7', '30', '90', '365', 'all'],
+    syncSegIndicator() {},
     modelApi: dashboardModel,
     charts,
     deviceRateTracker: { getSample: () => null },
@@ -3457,7 +3467,8 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     document: { hidden: false, querySelector: () => null }
   };
 
-  const snippet = js.slice(js.indexOf('function renderLegend('), js.indexOf('\nfunction renderBreakdown('))
+  const snippet = js.slice(js.indexOf('function populateRangeSelect('), js.indexOf('\nfunction displayColor('))
+    + '\n' + js.slice(js.indexOf('function renderLegend('), js.indexOf('\nfunction renderBreakdown('))
     + '\n'
     + js.slice(js.indexOf('function renderDeviceSelector('), js.indexOf('\nfunction animateMetricText('))
     + '\n'
@@ -3511,6 +3522,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   context.state.statsMode = 'local';
   context.renderNow();
   assert.ok(scopeClasses.has('hidden'), 'local mode hides the header device shortcut');
+  assert.match(context.els.rangeSelect.innerHTML, /data-val="24h"/);
   assert.equal(context.state.overview?.dailyLedger?.[0]?.tokens, 900);
   context.state.statsMode = 'sync';
 

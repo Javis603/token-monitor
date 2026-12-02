@@ -51,6 +51,8 @@ const els = {
   tabsContainer: document.querySelector('.dash-tabs'),
   tabs: Array.from(document.querySelectorAll('.dash-tab')),
   trendsPane: document.getElementById('trendsPane'),
+  hourlyReading: document.getElementById('dashHourlyReading'),
+  hourlyCoverage: document.getElementById('dashHourlyCoverage'),
   activityPane: document.getElementById('activityPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
@@ -160,6 +162,7 @@ const state = {
   selectedDeviceId: 'all',
   deviceMenuOpen: false,
   range: '30',
+  dailyRange: '30',
   stackBy: 'client',
   mode: 'bars',
   trendMetric: 'tokens',
@@ -744,16 +747,22 @@ function populatePeriodSelect() {
 }
 
 function populateRangeSelect() {
-  els.rangeSelect.innerHTML = RANGES.map((r) =>
-    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" data-val="${r}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
+  const ranges = isSyncedStatsContext() ? RANGES : ['24h', ...RANGES];
+  if (!ranges.includes(state.range)) state.range = state.dailyRange;
+  els.rangeSelect.innerHTML = ranges.map((r) =>
+    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" aria-pressed="${r === state.range}" data-val="${r}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
   ).join('');
   els.rangeSelect.querySelectorAll('.range-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       if (state.range === e.target.dataset.val) return;
       hideTooltip();
       state.range = e.target.dataset.val;
+      if (state.range !== '24h') state.dailyRange = state.range;
       state.motion = 'range';
-      els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => b.classList.toggle('active', b === e.target));
+      els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
       syncSegIndicator(els.rangeSelect);
       render();
     });
@@ -868,10 +877,11 @@ function renderLegend(model) {
 
 function renderDailyLedger(overview) {
   if (!els.dailyLedger) return;
+  const range = state.range === '24h' ? state.dailyRange : state.range;
   const allRows = overview?.dailyLedger || [];
   let rows = allRows;
-  if (state.range !== 'all') {
-    const rangeDays = Math.max(1, Number(state.range) || 0);
+  if (range !== 'all') {
+    const rangeDays = Math.max(1, Number(range) || 0);
     const calendarWindow = charts.dailyWindow
       ? charts.dailyWindow(allRows, { days: rangeDays, todayKey: todayKey() })
       : [];
@@ -895,7 +905,7 @@ function renderDailyLedger(overview) {
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
     + `</div>`;
-  const scope = JSON.stringify([state.range, state.selectedDeviceId]);
+  const scope = JSON.stringify([range, state.selectedDeviceId]);
   const lastPage = Math.ceil(rows.length / 60) - 1;
   const page = state.ledgerPage?.scope === scope ? Math.min(state.ledgerPage.index, lastPage) : 0;
   const start = page * 60;
@@ -951,7 +961,64 @@ function patchDashboardMarkup(container, html, beforePatch) {
   return true;
 }
 
+function renderHourlyUsage() {
+  const usage = state.stats?.localRecentTokenUsage;
+  const coverage = !usage ? t('dashboard.hourly.unavailable') : usage.incomplete ? t('dashboard.hourly.partial') : '';
+  els.hourlyCoverage.hidden = !coverage;
+  els.hourlyCoverage.textContent = coverage;
+  const bars = usage?.bars || [];
+  if (!bars.length) {
+    patchDashboardMarkup(els.chart, '');
+    els.hourlyReading.textContent = '';
+    return;
+  }
+  const labels = new Intl.DateTimeFormat(state.locale, { hour: 'numeric', minute: '2-digit' });
+  const tooltip = new Intl.DateTimeFormat(state.locale, {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'shortOffset'
+  });
+  const number = new Intl.NumberFormat(state.locale);
+  const { w, h } = chartSize();
+  const series = bars.map(bar => ({
+    start: bar.start,
+    perClient: bar.tokens === null ? {} : { total: { tokens: bar.tokens } }
+  }));
+  const model = charts.dailyBarsChart(series, {
+    width: w, height: h, labelKey: 'start', gap: 0.3, padTop: 10, padRight: 14, padBottom: 24, padLeft: 56
+  });
+  const descriptions = bars.map(bar => {
+    const value = bar.tokens === null ? t('dashboard.hourly.unavailable') : `${number.format(bar.tokens)} ${t('dashboard.heatmap.tokens')}`;
+    return `${tooltip.formatRange(bar.start, bar.end)} · ${value}`;
+  });
+  const html = charts.barsChartSvg(model, {
+    yTicks: 4, formatTick: formatCompact, colorFor: () => 'var(--accent)',
+    axisLabel: (bar, i) => i % 6 === 0 ? labels.format(bar.label) : '',
+    titleOf: bar => descriptions[bar.index]
+  });
+  if (patchDashboardMarkup(els.chart, html)) {
+    for (const hit of els.chart.querySelectorAll('.bar-hover')) {
+      hit.setAttribute('role', 'button');
+      hit.setAttribute('tabindex', '0');
+      hit.setAttribute('aria-label', descriptions[Number(hit.dataset.i)]);
+    }
+    const selected = els.chart.querySelector(':focus');
+    els.hourlyReading.textContent = selected?.getAttribute('aria-label') || descriptions.at(-1);
+  }
+}
+
 function renderTrends() {
+  const offersHourly = Boolean(els.rangeSelect.querySelector('[data-val="24h"]'));
+  if (offersHourly !== !isSyncedStatsContext()) populateRangeSelect();
+  const hourly = state.range === '24h';
+  els.chart.classList.toggle('dash-hourly-chart', hourly);
+  els.hourlyReading.hidden = !hourly;
+  if (hourly) {
+    state.chartKind = 'hourly';
+    state.chartModel = null;
+    els.legend.replaceChildren();
+    renderHourlyUsage();
+    return;
+  }
+  els.hourlyCoverage.hidden = true;
   const previousKind = state.chartKind;
   const entering = lastRenderedTab !== state.tab;
   const entryMotion = entering || state.motion === 'entry';
@@ -5628,6 +5695,14 @@ window.addEventListener('keydown', (ev) => {
 els.refreshBtn.addEventListener('click', () => { void manualRefresh(); });
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
+
+for (const type of ['click', 'focusin', 'pointerover']) {
+  els.chart.addEventListener(type, event => {
+    if (state.chartKind !== 'hourly') return;
+    const hit = event.target.closest('.bar-hover');
+    if (hit) els.hourlyReading.textContent = hit.getAttribute('aria-label');
+  });
+}
 
 els.chart.addEventListener('mousemove', (ev) => {
   const hit = ev.target.closest('.bar-hover');
