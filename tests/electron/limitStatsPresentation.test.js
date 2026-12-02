@@ -80,16 +80,17 @@ function statsWithDevices(devices) {
   };
 }
 
-test('disabling Antigravity RPC hides cached local rows and preserves remote RPC and OAuth', () => {
+test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
   const row = (source, accountKey, accountEmail = '') => ({
     provider: 'antigravity', source, accountKey, accountEmail, updatedAt, status: 'ok',
     windows: [{ kind: 'weekly', usedPercent: 25 }]
   });
   const localRpc = row('rpc', 'local');
+  const localCli = row('cli', 'local-cli');
   const oauth = row('oauth', 'saved', 'oauth@example.com');
   const remoteRpc = row('rpc', 'remote');
   const stats = statsWithDevices([
-    deviceWithProviders('local-device', [localRpc, oauth]),
+    deviceWithProviders('local-device', [localRpc, localCli, oauth]),
     deviceWithProviders('remote-device', [remoteRpc])
   ]);
   const options = { localDeviceId: 'local-device', syncActive: true, antigravityLocalLimitsEnabled: false };

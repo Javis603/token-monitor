@@ -1,9 +1,9 @@
 ---
-summary: "Antigravity provider notes: token/session tracking, local RPC quota probing, standalone OAuth, identity, and aggregation."
+summary: "Antigravity provider notes: token/session tracking, CLI and RPC quota probing, standalone OAuth, identity, and aggregation."
 ids: [antigravity]
 read_when:
   - Adding or changing Antigravity token or session tracking
-  - Changing Antigravity local RPC or standalone OAuth quota collection
+  - Changing Antigravity CLI, local RPC, or standalone OAuth quota collection
   - Debugging duplicate Antigravity accounts or cross-device aggregation
   - Changing Antigravity credentials, artifact discovery, or endpoint fallbacks
 ---
@@ -15,7 +15,7 @@ Antigravity appears in Token Monitor in two independent data planes. Keep them s
 | Data plane | What it measures | Primary runtime | Inputs |
 | --- | --- | --- | --- |
 | Token/session activity | Local model-token activity attributed to Antigravity | Shared usage collector through `tokscale` | Local Antigravity conversation data and the Token Monitor-managed tokscale cache |
-| Limits/quota | Remaining Google account quota and reset windows | Shared limits runtime | A running local Antigravity RPC endpoint, or standalone Google OAuth accounts |
+| Limits/quota | Remaining Google account quota and reset windows | Shared limits runtime | Signed-in Antigravity CLI, a running local RPC endpoint, or standalone Google OAuth accounts |
 
 An OAuth account is not a token-history source. Likewise, finding local Antigravity sessions does not identify the Google account that owns a quota row.
 
@@ -94,12 +94,15 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 ## Limits and quota
 
-Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports two sources:
+Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. local RPC from a running Antigravity app, CLI, or IDE process;
-2. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
+1. the installed Antigravity CLI’s print-mode `/usage` report;
+2. local RPC from a running Antigravity app, CLI, or IDE process;
+3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
 ### Source order
+
+Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. If the CLI fails temporarily and RPC supplies no fresh reading, the last CLI quota stays visible as unavailable. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -109,7 +112,7 @@ Local RPC probes try the running sources in this order. A desktop installation c
 
 When managed OAuth accounts exist, Token Monitor fetches enabled OAuth accounts and the local RPC snapshot concurrently. A successful local snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
-An account-scoped manual refresh fetches only the requested OAuth account. With no managed accounts, normal collection uses local RPC when enabled. Under **Settings → AI Tool Limits → Antigravity**, **Automatically detect local Antigravity accounts** is on by default. Turning it off stops local RPC quota collection on this device and removes its cached RPC quota rows. Saved OAuth accounts continue to refresh according to their enabled state.
+An account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity**, **Automatically detect local Antigravity accounts** is on by default. Turning it off stops both local quota readers on this device and removes their cached quota rows. Saved OAuth accounts continue to refresh according to their enabled state.
 
 ### Local RPC
 
@@ -158,13 +161,15 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 
 Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. An identified local RPC row uses the same derivation, allowing RPC/OAuth deduplication and cross-device collapse for the same account.
 
-Anonymous local RPC rows are different: even if their local fallback hashes match, `aggregateLimits()` must scope them to the originating device. Preserve this invariant in both the Node and Worker copies of the aggregation logic.
+The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-When changing normalized limits behavior:
+Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 
-1. edit `src/shared/limits/core.js`;
-2. run `npm run sync:worker` to regenerate `worker/src/shared/limits/core.js`;
-3. add coverage for same-account deduplication and anonymous cross-device separation.
+When changing these rules, keep Node and Worker aggregation in sync:
+
+1. Edit `aggregateKey()` in [Antigravity's shared aggregation policy](../../src/shared/providers/antigravity/corePolicy.js).
+2. Run `npm run update:hub-build` to update the build marker and regenerate the Worker copy.
+3. Cover same-account deduplication, anonymous cross-device separation, and consolidated sign-in statuses.
 
 ## Settings and credentials
 

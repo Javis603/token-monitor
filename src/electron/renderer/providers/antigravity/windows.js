@@ -35,10 +35,7 @@
         windows.append(groupNode);
       }
     } else {
-      const weeklyWindows = windowsForKind(provider, 'weekly');
-      const visibleWindows = weeklyWindows.length > 0
-        ? weeklyWindows.filter(presentationApi.antigravityQuotaWindowVisible)
-        : [null];
+      const visibleWindows = windowsForKind(provider, 'weekly').filter(presentationApi.antigravityQuotaWindowVisible);
       for (const quotaWindow of visibleWindows) {
         const node = limitWindowNode(providerWindowLabel(provider, quotaWindow, 'Weekly'), quotaWindow, color, 0.78);
         node.classList.add('limit-window-wide');

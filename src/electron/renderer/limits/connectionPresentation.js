@@ -20,7 +20,7 @@
   /**
    * The declared source a reading came through, or null when its provenance
    * does not name one. `sourceDetail` is the finer lane (Codex RPC reports
-   * `app` or `cli` there), so it wins over `source`.
+   * `app` or `cli` there), so it normally wins over `source`.
    * @param {AccountSource[]} sources @param {Reading | null | undefined} reading
    */
   function sourceForReading(sources, reading) {
@@ -29,7 +29,10 @@
     if (!reading.source && !reading.sourceDetail) return null;
     const detail = String(reading.sourceDetail || '').toLowerCase();
     const source = String(reading.source || '').toLowerCase();
-    return (detail && sources.find(entry => entry.id === detail)) || sources.find(entry => entry.id === source) || null;
+    const declared = sources.find(entry => entry.id === source);
+    // An explicit desktop RPC lane also covers RPC served by a CLI process.
+    if (source === 'rpc' && declared?.kind === 'desktop') return declared;
+    return (detail && sources.find(entry => entry.id === detail)) || declared || null;
   }
 
   /**

@@ -471,6 +471,36 @@ test('stored slots then an unowned local default precede remote accounts in aggr
   assert.deepEqual(applyAccountOrder(rows, { qoder: [{ accountKey: 'a' }, { accountKey: 'b' }] }, 'local').map(row => row.accountKey), ['a', 'b', 'default', 'remote-a', 'remote-b']);
 });
 
+test('Antigravity CLI readings use the synchronized label of the reporting device', () => {
+  const rows = ['mac-a', 'mac-b'].map(sourceDeviceId => ({
+    provider: 'antigravity', source: 'cli', accountKey: `cli-${sourceDeviceId}`, sourceDeviceId
+  }));
+  const presentation = { antigravity: { labels: { 'cli-mac-a': 'Work', 'cli-mac-b': 'Personal' } } };
+  for (const localDeviceId of ['mac-a', 'mac-b']) {
+    const slots = { antigravity: [{ accountKey: `cli-${localDeviceId}` }] };
+    const shown = applyAccountOrder(rows, slots, localDeviceId, presentation);
+    assert.deepEqual(Object.fromEntries(shown.map(row => [row.sourceDeviceId, row.accountDisplayName])), {
+      'mac-a': 'Work', 'mac-b': 'Personal'
+    });
+    assert.equal(shown[0].sourceDeviceId, localDeviceId);
+    assert.deepEqual(applyAccountOrder(rows, slots, localDeviceId, {
+      antigravity: { ...presentation.antigravity, order: ['cli-mac-b', 'cli-mac-a'] }
+    }).map(row => row.sourceDeviceId), ['mac-b', 'mac-a']);
+  }
+});
+
+test('Antigravity Settings can sort a remote CLI row before its local peer', () => {
+  const h = harness();
+  const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
+    document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
+  h.document.root.append(panel.element);
+  const local = { id: 'local-cli', source: 'local-cli', accountKey: 'cli-mac-a', enabled: true };
+  const remote = { provider: 'antigravity', source: 'cli', accountKey: 'cli-mac-b', sourceDeviceId: 'mac-b', status: 'ok' };
+  panel.update([local], [], { records: [remote], localDeviceId: 'mac-a', presentation: { order: ['cli-mac-b', 'cli-mac-a'] } });
+  const rows = panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:cli-mac-b', 'local-cli']);
+});
+
 test('stale translations describe data rather than expired credentials', () => {
   for (const [locale, expected] of [['en', 'Stale'], ['zh-TW', '資料未更新'], ['zh-CN', '数据未更新'], ['ja', '古いデータ']]) assert.equal(translate(locale, 'settings.slots.stale'), expected);
 });
@@ -1317,6 +1347,15 @@ const remoteFixture = () => ({ records: [
   { provider: 'qoder', accountKey: 'owned', accountKeyAliases: ['old'], sourceDeviceId: 'other' },
   { provider: 'qoder', accountKey: 'unknown-local', sourceDeviceId: 'local' }
 ], devices: [{ deviceId: 'other', displayName: 'Office Mac' }], localDeviceId: 'local', presentation: {} });
+
+test('remote rows keep their saved position under an account key alias', () => {
+  const h = harness(), context = remoteFixture();
+  context.records[0].accountKeyAliases = ['previous-r1'];
+  context.presentation.order = ['previous-r1', 'default'];
+  h.panel.update(h.slots, [], context);
+  const rows = h.panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
+  assert.equal(rows[0].dataset.slotId, 'remote:other:r1');
+});
 
 test('remote rows share the list with device labels and presentation-only menu commands', async () => {
   const h = harness(), context = remoteFixture();
