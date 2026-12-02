@@ -496,11 +496,15 @@ private struct DashboardSkyline: View {
         let spanX = weeks * abs(c) + 7 * abs(s)
         let spanY = (weeks * abs(s) + 7 * abs(c)) * elevation
         let maxHeight = 5.0
-        let scale = min((size.width - 16) / spanX, (size.height - 25) / (spanY + maxHeight * vertical)) * zoom
-        guard scale > 0 else { return ([], Path(), []) }
+        let widthScale = (size.width - 16) / spanX
+        let heightScale = min(widthScale, (size.height - 25) / (spanY + maxHeight * vertical)) * zoom
+        // The fixed-height panel keeps the annual timeline wide while fitting depth and tower heights vertically.
+        // Cap the horizontal scale at one year's width so turning the calendar edge-on still foreshortens it.
+        let horizontalScale = fitsPanel ? min(widthScale, (size.width - 16) / weeks) * zoom : heightScale
+        guard heightScale > 0, horizontalScale > 0 else { return ([], Path(), []) }
         func point(_ x: Double, _ z: Double, _ height: Double) -> CGPoint {
-            CGPoint(x: size.width / 2 + (x * c - z * s) * scale,
-                    y: size.height / 2 - 8 + ((x * s + z * c) * elevation + (maxHeight / 2 - height) * vertical) * scale)
+            CGPoint(x: size.width / 2 + (x * c - z * s) * horizontalScale,
+                    y: size.height / 2 - 8 + ((x * s + z * c) * elevation + (maxHeight / 2 - height) * vertical) * heightScale)
         }
         func face(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Path {
             Path { path in

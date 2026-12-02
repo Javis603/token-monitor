@@ -39,7 +39,8 @@ struct UsageDashboardView: View {
                             if showsTrends {
                                 DashboardTrends(history: snapshot.history, columns: layout == .wide ? 2 : 1)
                             } else {
-                                overview(snapshot, layout: layout, width: width)
+                                overview(snapshot, layout: layout, width: width,
+                                         landscape: window.size.width > window.size.height)
                             }
                         }
                     }
@@ -152,9 +153,10 @@ struct UsageDashboardView: View {
         }
     }
 
-    private func overview(_ snapshot: DashboardSnapshot, layout: DashboardWidth, width: CGFloat) -> some View {
-        let panelHeight: CGFloat? = layout == .wide ? 260 : nil
-        return VStack(spacing: layout == .wide ? 12 : 16) {
+    private func overview(_ snapshot: DashboardSnapshot, layout: DashboardWidth, width: CGFloat,
+                          landscape: Bool) -> some View {
+        let panelHeight: CGFloat? = layout == .wide && landscape && showsQuotas ? 260 : nil
+        return VStack(spacing: panelHeight == nil ? 16 : 12) {
             band(sideBySide: layout != .compact, width: width, share: layout == .wide ? 0.65 : 0.56, showsSecondary: showsVelocity) {
                 DashboardHero(snapshot: snapshot)
             } secondary: {
