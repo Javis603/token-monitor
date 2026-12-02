@@ -81,15 +81,10 @@
       && (probe.provider !== 'alibaba' || !probe.account.region || clean(row?.region).toLowerCase() === probe.account.region);
   }
 
-  function localCliPresentationKey(provider, source, deviceId) {
-    return provider === 'antigravity' && source === 'cli' ? deviceId || '' : '';
-  }
-
   return {
     accountIdentityDescriptor,
     accountSelectionKey,
     accountIdentityField,
-    localCliPresentationKey,
     probeAccount,
     probeCoversRow,
     rowMatchesScope,

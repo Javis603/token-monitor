@@ -53,13 +53,9 @@ function renderAntigravityStatus() {
     localAccounts: () => {
       const reading = host.strictLocalProviderStatuses('antigravity').find(row => row.source === 'cli' && row.accountKey);
       if (!reading || state.settings?.antigravityLocalLimitsEnabled === false) return [];
-      const deviceId = host.getAccountContext().localDeviceId;
-      // The anonymous quota key is shared. Scope presentation to this device.
-      const presentationKey = window.TokenMonitorLimitAccountScope.localCliPresentationKey('antigravity', reading.source, deviceId);
       return [{
         id: 'local-cli', source: 'local-cli', accountKey: reading.accountKey, enabled: true,
-        accountName: t('settings.sync.panel.thisDevice'), presentationKey,
-        canRename: Boolean(presentationKey), canMove: Boolean(presentationKey), canPause: false, removable: false
+        accountName: t('settings.sync.panel.thisDevice'), canPause: false, removable: false
       }];
     },
     status: { element: () => document.getElementById('antigravityAccountStatus'), empty: () => t('settings.antigravity.notConfigured') }

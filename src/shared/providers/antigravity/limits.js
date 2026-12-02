@@ -12,6 +12,7 @@ const {
   normalizeLimitProvider
 } = require('../../limits/core');
 const { hashKey } = require('../../hashKey');
+const { defaultDeviceId } = require('../../config');
 const {
   cleanPlanText,
   nowIso,
@@ -43,12 +44,13 @@ function antigravityPlanLabelFromParts(...parts) {
   return planLabelFromParts(raw);
 }
 
-function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = null } = {}) {
+function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = null, deviceId } = {}) {
   const updatedAt = nowIso(nowMs ?? Date.now());
   const accountEmail = String(snapshot?.accountEmail || account?.accountEmail || '').trim().toLowerCase();
   const accountLabel = snapshot?.accountPlan ? antigravityPlanLabelFromParts(snapshot.accountPlan) : '';
-  const accountKeySeed = accountEmail
-    || (source === 'cli' ? 'agy-cli' : snapshot?.accountPlan || account?.id || 'default');
+  const accountKey = source === 'cli' ? hashKey('antigravity', 'agy-cli', deviceId || defaultDeviceId())
+    : accountEmail ? antigravityOAuth.accountKey(accountEmail)
+      : hashKey('antigravity', snapshot?.accountPlan || account?.id || 'default');
   const legacyPools = source === 'oauth' ? snapshot?.pools || [] : [];
   const windows = Array.isArray(snapshot?.windows)
     ? snapshot.windows.map((window) => ({
@@ -74,7 +76,7 @@ function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = nul
       }));
   const row = normalizeLimitProvider({
     provider: 'antigravity',
-    accountKey: accountEmail ? antigravityOAuth.accountKey(accountEmail) : hashKey('antigravity', accountKeySeed),
+    accountKey,
     accountLabel,
     accountEmail,
     source,
@@ -185,7 +187,11 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
     try {
       const cli = await readCli(deps);
-      if (cli) return mapAntigravitySnapshot(cli, { nowMs, source: 'cli' });
+      if (cli) {
+        const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
+        const removals = retireLocalSource(reading, 'cli');
+        return removals.length ? [reading, ...removals] : reading;
+      }
     } catch (error) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });

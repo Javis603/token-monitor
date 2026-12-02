@@ -473,18 +473,18 @@ test('stored slots then an unowned local default precede remote accounts in aggr
 
 test('Antigravity CLI readings use the synchronized label of the reporting device', () => {
   const rows = ['mac-a', 'mac-b'].map(sourceDeviceId => ({
-    provider: 'antigravity', source: 'cli', accountKey: 'shared-cli-key', sourceDeviceId
+    provider: 'antigravity', source: 'cli', accountKey: `cli-${sourceDeviceId}`, sourceDeviceId
   }));
-  const presentation = { antigravity: { labels: { 'mac-a': 'Work', 'mac-b': 'Personal' } } };
+  const presentation = { antigravity: { labels: { 'cli-mac-a': 'Work', 'cli-mac-b': 'Personal' } } };
   for (const localDeviceId of ['mac-a', 'mac-b']) {
-    const slots = { antigravity: [{ accountKey: 'shared-cli-key', presentationKey: localDeviceId }] };
+    const slots = { antigravity: [{ accountKey: `cli-${localDeviceId}` }] };
     const shown = applyAccountOrder(rows, slots, localDeviceId, presentation);
     assert.deepEqual(Object.fromEntries(shown.map(row => [row.sourceDeviceId, row.accountDisplayName])), {
       'mac-a': 'Work', 'mac-b': 'Personal'
     });
     assert.equal(shown[0].sourceDeviceId, localDeviceId);
     assert.deepEqual(applyAccountOrder(rows, slots, localDeviceId, {
-      antigravity: { ...presentation.antigravity, order: ['mac-b', 'mac-a'] }
+      antigravity: { ...presentation.antigravity, order: ['cli-mac-b', 'cli-mac-a'] }
     }).map(row => row.sourceDeviceId), ['mac-b', 'mac-a']);
   }
 });
@@ -494,11 +494,11 @@ test('Antigravity Settings can sort a remote CLI row before its local peer', () 
   const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
     document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
   h.document.root.append(panel.element);
-  const local = { id: 'local-cli', source: 'local-cli', accountKey: 'same-key', presentationKey: 'mac-a', enabled: true };
-  const remote = { provider: 'antigravity', source: 'cli', accountKey: 'same-key', sourceDeviceId: 'mac-b', status: 'ok' };
-  panel.update([local], [], { records: [remote], localDeviceId: 'mac-a', presentation: { order: ['mac-b', 'mac-a'] } });
+  const local = { id: 'local-cli', source: 'local-cli', accountKey: 'cli-mac-a', enabled: true };
+  const remote = { provider: 'antigravity', source: 'cli', accountKey: 'cli-mac-b', sourceDeviceId: 'mac-b', status: 'ok' };
+  panel.update([local], [], { records: [remote], localDeviceId: 'mac-a', presentation: { order: ['cli-mac-b', 'cli-mac-a'] } });
   const rows = panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId);
-  assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:same-key', 'local-cli']);
+  assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:cli-mac-b', 'local-cli']);
 });
 
 test('stale translations describe data rather than expired credentials', () => {

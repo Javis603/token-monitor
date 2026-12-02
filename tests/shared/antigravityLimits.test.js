@@ -1014,7 +1014,9 @@ test('fetchAntigravityLimits keeps OAuth-only groups when service names share a 
 });
 
 test('local Antigravity uses CLI quota before RPC', async () => {
-  const result = await fetchAntigravityLimits({
+  const { hashKey } = require('../../src/shared/hashKey');
+  const probe = deviceId => fetchAntigravityLimits({
+    deviceId,
     previousLimits: {
       providers: [{ provider: 'antigravity', source: 'rpc', accountKey: 'old-local' }]
     }
@@ -1025,7 +1027,12 @@ test('local Antigravity uses CLI quota before RPC', async () => {
     }),
     antigravityProbe: async () => assert.fail('successful CLI must skip RPC')
   });
+  const result = await probe('test-device-a');
   assert.equal(result.source, 'cli');
+  assert.equal(result.accountEmail, '');
+  assert.equal(result.accountKey, hashKey('antigravity', 'agy-cli', 'test-device-a'));
+  assert.equal((await probe('test-device-a')).accountKey, result.accountKey);
+  assert.notEqual((await probe('test-device-b')).accountKey, result.accountKey);
   assert.equal(result.windows[0].remainingPercent, 75);
 });
 

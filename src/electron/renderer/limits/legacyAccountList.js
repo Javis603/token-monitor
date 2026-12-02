@@ -48,8 +48,7 @@
       return result;
     };
     const permission = (/** @type {any} */ account) => ({
-      rename: Boolean(account?.accountKey) && account?.canRename !== false,
-      move: Boolean(account?.accountKey) && account?.canMove !== false,
+      rename: Boolean(account?.accountKey), move: Boolean(account?.accountKey),
       replace: Boolean(options.edit) && account?.canReplace !== false && account?.source !== 'environment' && account?.source !== 'remote',
       setEnabled: Boolean(options.enabled) && account?.canPause !== false,
       remove: Boolean(options.remove) && account?.removable !== false
@@ -82,10 +81,7 @@
       statusReading: options.statusReading, sourceText: (/** @type {any} */ account, /** @type {any} */ reading) => account.source === 'remote' ? '' : options.sourceLabel?.(account, reading) || account.sourceName || '', secondaryText: options.secondaryText, detailText: options.detailText,
       ipc: {
         /** @param {string} _provider @param {string} id @param {string} value */
-        rename: (_provider, id, value) => {
-          const row = accounts.find(account => account.id === id);
-          return savePresentation(row?.presentationKey || row?.accountKey, 'rename', value);
-        },
+        rename: (_provider, id, value) => savePresentation(accounts.find(row => row.id === id)?.accountKey, 'rename', value),
         /** @param {string} _provider @param {string} id @param {boolean} value */
         setEnabled: (_provider, id, value) => mutate(options.enabled, id, value),
         /** @param {string} _provider @param {string} id */
