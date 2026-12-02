@@ -25,8 +25,8 @@ struct MainAlignmentTests {
     }
 
     @Test func rotatedAccountLabelsRespectCanonicalOwnership() throws {
-        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"codex","accountKey":"a","accountKeyAliases":["b","old"]},{"provider":"codex","accountKey":"b","accountKeyAliases":["old"]}]}"#)
-        let document = try decode(AccountPresentationDocument.self, #"{"revision":3,"value":{"codex":{"labels":{"old":"Personal","b":"Work"}}}}"#)
+        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"codex","accountKey":"a","accountKeyAliases":["b","old","unique"]},{"provider":"codex","accountKey":"b","accountKeyAliases":["old"]}]}"#)
+        let document = try decode(AccountPresentationDocument.self, #"{"revision":3,"value":{"codex":{"labels":{"old":"Ambiguous","unique":"Personal","b":"Work"}}}}"#)
         let rows = try #require(document.apply(to: summary)?.providers)
         #expect(rows.map(\.presentationLabel) == ["Personal", "Work"])
     }
@@ -226,6 +226,26 @@ struct MainAlignmentTests {
         state.configure(nil)
         #expect(state.document == nil)
     }
+    @Test func manualRefreshWaitsForSupersedingSubscriptionRevision() async throws {
+        let client = AlignmentSubscriptionClient()
+        let store = SubscriptionStore(client: client)
+        store.configure(HubConfiguration(baseURL: URL(string: "https://fixture.example")!, secret: ""))
+        var finished = false
+        let refresh = Task {
+            await store.refresh()
+            finished = true
+        }
+        try #require(await coreEventually { await client.count == 1 })
+        store.observe(revision: "2")
+        try #require(await coreEventually { await client.count == 2 })
+        await client.complete(0, revision: "1")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!finished)
+        await client.complete(1, revision: "2")
+        await refresh.value
+        #expect(store.document?.updatedAt == "2")
+    }
+
     @Test func subscriptionReadFailuresKeepLastDocumentAndBoundRetry() async throws {
         let client = AlignmentSubscriptionClient()
         let state = SubscriptionStore(client: client)

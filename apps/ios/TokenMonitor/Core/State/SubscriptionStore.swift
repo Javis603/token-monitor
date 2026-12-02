@@ -45,7 +45,10 @@ final class SubscriptionStore {
     func refresh() async {
         retryAfter = .distantPast
         load()
-        await task?.value
+        let destination = configuration
+        while configuration == destination, !Task.isCancelled, let pending = task {
+            await pending.value
+        }
     }
 
     private func load() {
