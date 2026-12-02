@@ -3685,6 +3685,55 @@ p.settings-list-group-label { padding: 2px 0 0; }
 .settings-panel .limit-provider-options-inner > .limit-provider-settings-list .settings-item-desc {
   padding-bottom: 0;
 }
+.settings-panel .limit-provider-options-inner > .limit-provider-settings-list > .limit-provider-select-item {
+  gap: 6px 12px;
+}
+.settings-panel .limit-provider-confirm-notice {
+  flex-basis: 100%;
+  order: 4;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 176, 46, 0.32);
+  border-radius: 8px;
+  background: rgba(255, 176, 46, 0.08);
+}
+.settings-panel .limit-provider-confirm-notice > .settings-note {
+  margin: 0 0 8px;
+  color: var(--text);
+  line-height: 1.45;
+}
+.limit-provider-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.settings-panel .limit-provider-confirm-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--sunken-rgb), 0.5);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.625rem;
+  line-height: 1.3;
+}
+.settings-panel .limit-provider-confirm-actions button:hover {
+  border-color: var(--line-strong);
+  background: rgba(var(--overlay-rgb), 0.08);
+}
+.settings-panel .limit-provider-confirm-actions button:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.65);
+  outline-offset: 2px;
+}
+.settings-panel .limit-provider-confirm-actions .limit-provider-confirm-accept {
+  border-color: rgba(255, 176, 46, 0.45);
+  background: rgba(255, 176, 46, 0.16);
+  color: var(--text);
+  font-weight: 500;
+}
+.settings-panel .limit-provider-confirm-actions .limit-provider-confirm-accept:hover {
+  background: rgba(255, 176, 46, 0.24);
+}
 .limit-provider-usage-items {
   display: grid;
   gap: 4px;

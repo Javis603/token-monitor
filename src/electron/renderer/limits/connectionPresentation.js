@@ -40,10 +40,10 @@
    * always automatic; the card names the sources and marks those that fresh
    * readings on this device actually came through.
    * @param {{ document: Document, t: (key: string, params?: Record<string, string>) => string,
-   * sources: AccountSource[], readings?: Reading[], liveSourceIds?: Iterable<string> }} options
+   * sources: AccountSource[], readings?: Reading[], liveSourceIds?: Iterable<string>, summaryText?: string }} options
    * `liveSourceIds` are lanes the account rows attribute to connected accounts.
    */
-  function createConnectionCard({ document, t, sources, readings = [], liveSourceIds = [] }) {
+  function createConnectionCard({ document, t, sources, readings = [], liveSourceIds = [], summaryText = '' }) {
     /** @param {string} tag @param {string} className @param {string} [text] */
     const node = (tag, className, text = '') => {
       const el = document.createElement(tag);
@@ -63,7 +63,7 @@
     const primary = manual.find(source => source.kind === 'apiKey') || (sources.length === 1 ? manual[0] : null);
     const automatic = !primary || alternatives.length > 1 || sources.some(source => !MANUAL_KINDS.includes(source.kind));
     const mixed = automatic && complements.length > 0 && alternatives.length <= 1;
-    copy.append(node('span', 'settings-item-desc', t(mixed ? 'settings.limits.sources.mixedSummary' : automatic
+    copy.append(node('span', 'settings-item-desc', summaryText || t(mixed ? 'settings.limits.sources.mixedSummary' : automatic
       ? alternatives.length > 1 ? 'settings.limits.sources.auto' : 'settings.limits.sources.detectSummary'
       : primary?.kind === 'apiKey' ? 'settings.limits.sources.manualApi' : 'settings.limits.sources.manualWeb')));
 

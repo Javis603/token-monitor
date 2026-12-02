@@ -346,7 +346,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -14471,7 +14471,8 @@ function renderSettingsListGroups(list, { id, enabledCount, disabled, filtering,
 // falling back to the document.
 function restoreSettingsListFocus(focusedId) {
   if (!focusedId || document.activeElement !== document.body) return;
-  const target = document.getElementById(focusedId);
+  const target = document.getElementById(focusedId)
+    || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
   const control = target?.hidden && target.matches('.settings-reset-button')
@@ -14924,11 +14925,11 @@ function renderLimitProviderCheckboxesNow() {
   const reusableSettingInputs = new Map();
   for (const row of previousRows) {
     const providerId = row.dataset?.provider || '';
-    const settings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
+    const checkboxSettings = (LIMIT_PROVIDER_SETTINGS[providerId] || []).filter((setting) => setting.kind !== 'select');
     const inputs = row.querySelectorAll?.(
       ':scope > .accordion-animated-container .limit-provider-settings-list > .settings-item > input[type="checkbox"]'
     ) || [];
-    settings.forEach((setting, index) => {
+    checkboxSettings.forEach((setting, index) => {
       const input = inputs[index];
       if (input) reusableSettingInputs.set(`${providerId}:${setting.key}`, input);
     });
@@ -15417,8 +15418,17 @@ function limitProviderAccountStatus(providerId) {
 
 // Where to get a credential lives in the add-account editor, beside its form.
 function limitProviderConnectionDetail(id, sources, readings) {
+  let summaryText = '';
+  if (id === 'antigravity') {
+    const mode = state.settings?.antigravityQuotaSource || 'cli';
+    if (mode !== 'auto') {
+      sources = sources.filter(source => source.id === mode);
+      readings = readings.filter(reading => reading.source === mode);
+      summaryText = t(`settings.limits.antigravityQuotaSource.${mode}`);
+    }
+  }
   return window.TokenMonitorConnectionPresentation.createConnectionCard({
-    document, t, sources, readings,
+    document, t, sources, readings, summaryText,
     liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id)
   });
 }
@@ -15438,6 +15448,7 @@ window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
 // inside the disclosure's own click handler.
 function setLimitProviderSettingsExpanded(providerId) {
   state.limitProviderSettingsExpanded = providerId || '';
+  if (state.limitProviderSettingsExpanded !== 'antigravity') state.antigravityQuotaSourcePending = '';
   const rows = els.limitProviderCheckboxes?.querySelectorAll('.limit-provider-row[data-provider]') || [];
   for (const row of rows) {
     const disclosure = row.querySelector('.limit-provider-main');
@@ -15465,12 +15476,6 @@ const LIMIT_PROVIDER_SETTINGS = {
     descKey: 'settings.limits.claudeCliFallbackDesc',
     defaultValue: true
   }],
-  antigravity: [{
-    key: 'antigravityLocalLimitsEnabled',
-    titleKey: 'settings.limits.antigravityLocalLimits',
-    descKey: 'settings.limits.antigravityLocalLimitsDesc',
-    defaultValue: true
-  }],
   codex: [{
     key: 'codexResetForecastEnabled',
     titleKey: 'settings.limits.codexResetForecast',
@@ -15488,6 +15493,18 @@ const LIMIT_PROVIDER_SETTINGS = {
     titleKey: 'settings.limits.opencodeLocalLimits',
     descKey: 'settings.limits.opencodeLocalLimitsDesc',
     defaultValue: false
+  }],
+  antigravity: [{
+    kind: 'select',
+    key: 'antigravityQuotaSource',
+    id: 'antigravityQuotaSourceSelect',
+    titleKey: 'settings.limits.antigravityQuotaSource',
+    defaultValue: 'cli',
+    options: ['cli', 'auto', 'oauth'].map((value) => ({
+      value,
+      labelKey: `settings.limits.antigravityQuotaSource.${value}`,
+      descKey: `settings.limits.antigravityQuotaSource.${value}Desc`
+    }))
   }]
 };
 
@@ -15527,6 +15544,8 @@ function limitProviderSettingsRenderSignature(readingDevices) {
       [...enabledLimitProviderSet()].sort(),
       limitProviderOrderApi.orderedLimitProviders(desktopLimitProviders(), settings.limitProviderOrder).map(({ id }) => id),
       settings.deviceId || '',
+      settings.antigravityQuotaSource,
+      state.antigravityQuotaSourcePending,
       settingValues,
       state.limitProviderSettingsExpanded
     ],
@@ -15542,10 +15561,114 @@ function limitProviderSettingsRenderSignature(readingDevices) {
   });
 }
 
+function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
+  if (nextValue === currentValue || nextValue === 'cli') return false;
+  if (currentValue === 'oauth' && nextValue === 'auto') return false;
+  return nextValue === 'auto' || nextValue === 'oauth';
+}
+
+function limitProviderSelectItem(setting) {
+  const item = document.createElement('div');
+  item.className = 'settings-item limit-provider-select-item';
+  const copy = document.createElement('span');
+  copy.className = 'settings-item-text';
+  const title = document.createElement('label');
+  title.className = 'settings-item-title';
+  title.htmlFor = setting.id;
+  title.textContent = t(setting.titleKey);
+  copy.append(title);
+
+  const select = document.createElement('select');
+  select.id = setting.id;
+  const descId = `${setting.id}Desc`;
+  select.setAttribute('aria-describedby', descId);
+  for (const opt of setting.options) {
+    const option = document.createElement('option');
+    option.value = opt.value;
+    option.textContent = t(opt.labelKey);
+    option.dataset.selectDescription = opt.descKey;
+    select.append(option);
+  }
+  const currentValue = state.settings?.[setting.key] || setting.defaultValue || setting.options[0]?.value || '';
+  if (setting.key === 'antigravityQuotaSource' && state.antigravityQuotaSourcePending === currentValue) {
+    state.antigravityQuotaSourcePending = '';
+  }
+  select.value = currentValue;
+
+  const desc = document.createElement('span');
+  desc.id = descId;
+  desc.className = 'settings-note settings-item-desc';
+  const activeOption = setting.options.find((opt) => opt.value === currentValue) || setting.options[0];
+  desc.textContent = activeOption ? t(activeOption.descKey) : '';
+
+  select.addEventListener('change', () => {
+    const nextValue = select.value;
+    if (setting.key === 'antigravityQuotaSource' && antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue)) {
+      state.antigravityQuotaSourcePending = nextValue;
+      select.value = currentValue;
+      renderLimitProviderCheckboxes();
+      return;
+    }
+    if (setting.key === 'antigravityQuotaSource') state.antigravityQuotaSourcePending = '';
+    saveSettings({ [setting.key]: nextValue }).catch(() => {
+      select.value = state.settings?.[setting.key] || setting.defaultValue || '';
+    });
+  });
+
+  item.append(copy, select, desc);
+  const pending = setting.key === 'antigravityQuotaSource' ? state.antigravityQuotaSourcePending : '';
+  if (pending === 'auto' || pending === 'oauth') {
+    const notice = document.createElement('div');
+    notice.className = 'limit-provider-confirm-notice';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.className = 'settings-note';
+    message.textContent = t(
+      pending === 'oauth'
+        ? 'settings.limits.antigravityQuotaSource.confirmOauth'
+        : 'settings.limits.antigravityQuotaSource.confirmAuto'
+    );
+    const actions = document.createElement('div');
+    actions.className = 'limit-provider-confirm-actions';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.id = 'antigravityQuotaSourceConfirmButton';
+    confirm.className = 'limit-provider-confirm-accept';
+    confirm.textContent = t('settings.limits.antigravityQuotaSource.confirmAction');
+    confirm.addEventListener('click', () => {
+      const wasFocused = document.activeElement === confirm;
+      state.antigravityQuotaSourcePending = '';
+      saveSettings({ [setting.key]: pending }).then(() => {
+        if (wasFocused && document.activeElement === document.body) {
+          document.getElementById(setting.id)?.focus({ preventScroll: true });
+        }
+      }).catch(() => {});
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.id = 'antigravityQuotaSourceCancelButton';
+    cancel.className = 'limit-provider-confirm-cancel';
+    cancel.textContent = t('settings.common.cancel');
+    cancel.addEventListener('click', () => {
+      state.antigravityQuotaSourcePending = '';
+      renderLimitProviderCheckboxes();
+      document.getElementById(setting.id)?.focus({ preventScroll: true });
+    });
+    actions.append(confirm, cancel);
+    notice.append(message, actions);
+    item.append(notice);
+  }
+  return item;
+}
+
 function limitProviderSettingsList(providerId, settings, reusableInputs = null) {
   const list = document.createElement('div');
   list.className = 'settings-nested-list limit-provider-settings-list';
   for (const setting of settings) {
+    if (setting.kind === 'select') {
+      list.append(limitProviderSelectItem(setting));
+      continue;
+    }
     // Same shape as Start at login: the description is a sibling of the input,
     // not part of the title cell, so the switch stays on the title's line and
     // the note wraps full-width underneath instead of squeezing it onto its own

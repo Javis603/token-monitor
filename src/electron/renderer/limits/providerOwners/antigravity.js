@@ -50,9 +50,15 @@ function renderAntigravityStatus() {
     remove: account => window.tokenMonitor.antigravity.removeAccount(account.id),
     changed: result => { if (result.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => state.antigravitySignInBusy,
     readings: () => host.localProviderStatuses('antigravity'),
+    statusReading: (account, reading) => (
+      account.source !== 'local-cli' && account.source !== 'remote'
+        && (state.settings?.antigravityQuotaSource || 'cli') === 'cli'
+        ? { status: 'disabled' }
+        : reading
+    ),
     localAccounts: () => {
       const reading = host.strictLocalProviderStatuses('antigravity').find(row => row.source === 'cli' && row.accountKey);
-      if (!reading || state.settings?.antigravityLocalLimitsEnabled === false) return [];
+      if (!reading || state.settings?.antigravityQuotaSource === 'oauth') return [];
       return [{
         id: 'local-cli', source: 'local-cli', accountKey: reading.accountKey, enabled: true,
         accountName: t('settings.sync.panel.thisDevice'), canPause: false, removable: false

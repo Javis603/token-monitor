@@ -18,7 +18,7 @@
         searchable: models ? true : displayPresets ? false : 'auto',
         searchLabel: () => t('trayComposer.search'),
         emptyLabel: () => t('settings.search.noMatches'),
-        minPopupWidth: models ? 260 : 0,
+        minPopupWidth: models ? 260 : select.id === 'antigravityQuotaSourceSelect' ? 250 : 0,
         // The Hub picker is a left-aligned line inside the sync status card.
         align: select.id === 'hubProfileSelect' ? 'start' : 'end',
         getOptionMeta(option) {
