@@ -306,7 +306,7 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(findNodes(renderedPanel, node => node.className === 'settings-item-desc').length, 0);
 });
 
-test('collapsing or switching away from Antigravity removes the confirmation notice and disarms stale clicks', async () => {
+test('leaving Antigravity disarms confirmation and reselecting the same mode restores it', async () => {
   const vm = require('node:vm');
   const { LIMIT_PROVIDER_ACCOUNTS } = require('../../src/shared/limits/accounts');
   const { limitConnectionSourcesForRenderer } = require('../../src/electron/limits/accountSettings');
@@ -321,6 +321,10 @@ test('collapsing or switching away from Antigravity removes the confirmation not
     app.indexOf('function limitProviderConnectionDetail('),
     app.indexOf('// Single entry point for the provider options')
   );
+  const signatureDef = app.slice(
+    app.indexOf('const LIMIT_PROVIDER_SETTINGS = {'),
+    app.indexOf('function limitProviderSettingsList(')
+  );
   const byId = new Map();
   let removedNodes = 0;
   let renderedPanel = null;
@@ -333,7 +337,9 @@ test('collapsing or switching away from Antigravity removes the confirmation not
     append(...children) { this.children.push(...children); },
     setAttribute(k, v) { this.attributes[k] = String(v); },
     addEventListener(event, cb) { this.listeners[event] = cb; },
-    remove() { removedNodes++; },
+    querySelector(selector) { return findNode(this, selector); },
+    replaceWith() {},
+    remove() { this.removed = true; removedNodes++; },
     focus() {}
   });
   const saved = [];
@@ -342,11 +348,12 @@ test('collapsing or switching away from Antigravity removes the confirmation not
     antigravityQuotaSourcePending: '',
     limitProviderSettingsExpanded: 'antigravity'
   };
-  const findNotice = () => {
-    const queue = renderedPanel ? [renderedPanel] : [];
+  const findNode = (root, selector) => {
+    const queue = root ? [root] : [];
     while (queue.length) {
       const node = queue.shift();
-      if (node.className === 'limit-provider-confirm-notice') return node;
+      if (node.removed) continue;
+      if (node.className.split(' ').includes(selector.slice(1))) return node;
       if (Array.isArray(node.children)) queue.push(...node.children);
     }
     return null;
@@ -357,11 +364,18 @@ test('collapsing or switching away from Antigravity removes the confirmation not
     t: (key, params) => translate('en', key, params),
     els: {
       limitProviderCheckboxes: {
-        querySelector: (selector) => selector.includes('limit-provider-confirm-notice') ? findNotice() : null,
+        querySelector: (selector) => selector.endsWith('.limit-provider-confirm-notice')
+          ? findNode(renderedPanel, '.limit-provider-confirm-notice') : renderedPanel,
         querySelectorAll: () => []
       }
     },
     accountShellApi: { setDisclosureBody() {} },
+    enabledLimitProviderSet: () => new Set(['antigravity']),
+    desktopLimitProviders: () => [{ id: 'antigravity' }],
+    limitProviderOrderApi: { orderedLimitProviders: providers => providers },
+    limitProviderUsageItemRows: () => [],
+    strictLocalProviderStatuses: () => [],
+    limitProviderQuery: () => '',
     document: {
       body: { id: 'body' },
       activeElement: null,
@@ -377,12 +391,14 @@ test('collapsing or switching away from Antigravity removes the confirmation not
       Object.assign(state.settings, patch);
     },
     renderLimitProviderCheckboxes: () => {
-      byId.clear();
-      renderedPanel = context.limitProviderConnectionDetail('antigravity', antigravitySources, []);
+      const signature = context.limitProviderSettingsRenderSignature({});
+      if (state.limitProviderRenderSignature === signature) return;
+      renderedPanel = context.limitProviderConnectionDetail('antigravity', antigravitySources, [], renderedPanel);
+      state.limitProviderRenderSignature = signature;
     }
   };
   vm.runInNewContext(
-    `${expandDef}\n${connectionDef}\nthis.setLimitProviderSettingsExpanded = setLimitProviderSettingsExpanded;\nthis.limitProviderConnectionDetail = limitProviderConnectionDetail;`,
+    `${expandDef}\n${connectionDef}\n${signatureDef}`,
     context
   );
 
@@ -403,6 +419,14 @@ test('collapsing or switching away from Antigravity removes the confirmation not
     staleConfirm.listeners.click();
     await new Promise(setImmediate);
     assert.equal(saved.length, 0);
+
+    context.setLimitProviderSettingsExpanded('antigravity');
+    byId.get('antigravityQuotaSourceSelect').value = pendingMode;
+    byId.get('antigravityQuotaSourceSelect').listeners.change();
+    const notice = findNode(renderedPanel, '.limit-provider-confirm-notice');
+    assert.ok(notice, 'the confirmation should reappear without a readings update');
+    assert.notEqual(byId.get('antigravityQuotaSourceConfirmButton'), staleConfirm);
+    byId.get('antigravityQuotaSourceCancelButton').listeners.click();
   }
 });
 

@@ -15554,7 +15554,13 @@ function setLimitProviderSettingsExpanded(providerId) {
   state.limitProviderSettingsExpanded = providerId || '';
   if (state.limitProviderSettingsExpanded !== 'antigravity' && state.antigravityQuotaSourcePending) {
     state.antigravityQuotaSourcePending = '';
-    els.limitProviderCheckboxes?.querySelector('.limit-provider-row[data-provider="antigravity"] .limit-provider-confirm-notice')?.remove();
+    const card = els.limitProviderCheckboxes?.querySelector('.limit-provider-row[data-provider="antigravity"] .limit-provider-connection-sources');
+    if (card) {
+      card.querySelector('.limit-provider-confirm-notice')?.remove();
+      delete card.dataset.controlsSignature;
+    }
+    // The DOM changed outside the renderer, so the same choice must render again.
+    state.limitProviderRenderSignature = '';
   }
   const rows = els.limitProviderCheckboxes?.querySelectorAll('.limit-provider-row[data-provider]') || [];
   for (const row of rows) {
