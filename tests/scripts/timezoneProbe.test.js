@@ -693,6 +693,25 @@ test('node:sqlite date and time spellings are detected in independent fixtures',
   }
 });
 
+test('node:sqlite SQL tag stores are conservatively treated as timezone sensitive', (t) => {
+  const { DatabaseSync } = require('node:sqlite');
+  if (typeof DatabaseSync.prototype.createTagStore !== 'function') {
+    t.skip('SQLite SQL tag stores are unavailable on this Node version');
+    return;
+  }
+
+  const run = runFixture(t, `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    const sql = ["SELECT date(0, 'unixepoch', 'localtime')"];
+    sql.raw = [...sql];
+    db.createTagStore().get(sql);
+    db.close();
+  `);
+  assertCleanRun(run);
+  assert.ok(run.reasons.has('sqlite:createTagStore'));
+});
+
 test('node:sqlite plain columns and parameters stay clean', (t) => {
   const columnOnly = runFixture(t, `
     const { DatabaseSync } = require('node:sqlite');

@@ -190,10 +190,8 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
   const signal = controller && deps.signal
     ? AbortSignal.any([deps.signal, controller.signal])
     : controller?.signal;
-  let timeoutError;
   const timer = controller ? setTimeout(() => {
-    timeoutError = requestTimeoutError(`${url} timed out`);
-    controller.abort(timeoutError);
+    controller.abort(requestTimeoutError(`${url} timed out`));
   }, timeoutMs) : null;
   try {
     const response = await fetchFn(url, { headers, ...(signal ? { signal } : {}) });
@@ -217,7 +215,7 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
     }
     return await response.json();
   } catch (error) {
-    if (error?.name === 'AbortError' && timeoutError && signal.reason === timeoutError) throw timeoutError;
+    if (error?.name === 'AbortError' && signal?.aborted) throw signal.reason;
     throw error;
   } finally {
     if (timer) clearTimeout(timer);

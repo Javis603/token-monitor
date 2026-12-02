@@ -694,12 +694,13 @@ try {
       return /\blocaltime\b/i.test(text) || /\b(?:date|time|datetime|strftime|julianday|unixepoch)\s*\(/i.test(text);
     });
   };
-  for (const name of ['exec', 'prepare']) {
+  for (const name of ['exec', 'prepare', 'createTagStore']) {
     const original = proto?.[name];
     if (typeof original !== 'function' || original.__tzProbeWrapped) continue;
-    const wrapped = function (sql, ...args) {
-      if (sensitiveSql(sql)) record(`sqlite:${name}`);
-      return original.call(this, sql, ...args);
+    const wrapped = function (...args) {
+      // Tag stores execute SQL internally, bypassing the wrapped prepare method.
+      if (name === 'createTagStore' || sensitiveSql(args[0])) record(`sqlite:${name}`);
+      return Reflect.apply(original, this, args);
     };
     Object.defineProperty(wrapped, '__tzProbeWrapped', { value: true });
     proto[name] = wrapped;
