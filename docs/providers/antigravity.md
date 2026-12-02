@@ -163,7 +163,7 @@ Managed OAuth accounts use a normalized Google email to derive their stable `acc
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-Anonymous local RPC rows are different: even if their local fallback hashes match, `aggregateLimits()` must scope them to the originating device. Preserve this invariant in both the Node and Worker copies of the aggregation logic.
+Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single status without a quota bar in Limits.
 
 When changing normalized limits behavior:
 

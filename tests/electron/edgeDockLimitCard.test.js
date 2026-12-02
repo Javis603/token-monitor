@@ -2841,6 +2841,20 @@ test('Antigravity OAuth legacy fallback keeps unknown, exhausted and numeric quo
   assert.deepEqual(provider, before, 'hidden legacy pools retain their source data');
 });
 
+test('Antigravity shows the sign-in status without an empty quota bar', () => {
+  const view = dockView();
+  const provider = { provider: 'antigravity', status: 'notConfigured', windows: [] };
+  const card = view.renderLimitProviderSolo('antigravity', 'Antigravity', provider, '#4285F4');
+  assert.ok(card.text.includes('Not signed in'), card.text);
+  assert.equal(cardRows(card).length, 0);
+
+  const keyed = view.renderProviderWindows({ ...provider, accountKey: 'rpc-account' }, '#4285F4');
+  assert.deepEqual(cardRows(keyed).map(rowTitle), ['Weekly']);
+
+  const unavailable = view.renderProviderWindows({ ...provider, status: 'unavailable' }, '#4285F4');
+  assert.deepEqual(cardRows(unavailable).map(rowTitle), ['Weekly']);
+});
+
 test('Antigravity hides an all-unknown legacy pool without adding a placeholder quota', () => {
   const provider = normalizeLimitProvider({ provider: 'antigravity', windows: [
     { kind: 'weekly', label: 'Gemini 4 Argon', usedPercent: null, resetsAt: '2030-06-03T04:00:00Z' }

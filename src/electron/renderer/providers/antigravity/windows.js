@@ -9,6 +9,7 @@
   const { document, tagUsageItem, limitWindowNode, usageItems, windowsForKind, presentationApi, providerWindowLabel } = deps;
 
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) {
+    if (provider.status === 'notConfigured' && !provider.accountKey && !provider.windows?.length) return;
     windows.classList.add('limit-windows-antigravity');
     const quotaGroups = antigravityQuotaGroups(provider);
     if (quotaGroups.length > 0) {
