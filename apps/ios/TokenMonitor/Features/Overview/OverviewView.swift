@@ -23,6 +23,22 @@ struct OverviewView: View {
                             spacing: DesignTokens.sectionSpacing
                         ) {
                             ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
+                            NavigationLink {
+                                UsageDashboardView()
+                            } label: {
+                                HStack {
+                                    Label("Usage Dashboard", systemImage: "chart.xyaxis.line")
+                                        .font(.headline)
+                                    Spacer()
+                                    Image(systemName: "chevron.forward")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: DesignTokens.controlHeight)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+
                             DashboardCardLayout(columns: columns) {
                                 ForEach(visibleSections) { section in
                                     switch section {

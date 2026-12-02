@@ -201,6 +201,24 @@ private final class DashboardFrameRecorder {
 @MainActor
 @Suite(.serialized)
 struct DashboardLayoutTests {
+
+    @Test func usageDashboardAdaptsToAvailableWidthAndTextSize() {
+        let cases: [(CGFloat, Bool, DashboardWidth)] = [
+            (390, false, .compact),   // iPhone portrait
+            (507, false, .compact),   // iPad narrow window
+            (719, false, .compact),
+            (720, false, .regular),
+            (820, false, .regular),   // iPad portrait
+            (1_039, false, .regular),
+            (1_040, false, .wide),
+            (1_180, false, .wide),    // iPad landscape
+            (1_180, true, .compact)
+        ]
+        for (width, accessibility, expected) in cases {
+            #expect(DashboardWidth.resolve(width: width, accessibility: accessibility) == expected)
+        }
+    }
+
     @Test func cardColumnsFollowViewportAndTextSize() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)

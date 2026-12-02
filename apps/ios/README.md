@@ -21,6 +21,12 @@ The source is available here under the repository's [MIT license](../../LICENSE)
 
 The app does not collect usage by itself: run Token Monitor Desktop or the headless agent on the machines running your tools. Remote Live Activity updates additionally require Hub APNs configuration; ordinary foreground usage/limits and cached widgets do not.
 
+## Usage Dashboard
+
+Open **Overview → Usage Dashboard**. Choose all devices or a single device, then a period. The overview combines token accounting, live speed, account quotas, an interactive activity chart, lifetime statistics, sessions and usage by tool or model. Drag the 3D activity chart to rotate it or switch to Live Flow or the 2D calendar. In **Trends**, select a chart range to explore stacked bars, K-line candles and daily readings.
+
+In a wide iPad window the activity chart sits beside quotas. In a narrower iPad window the chart spans the page. Phone-sized windows and accessibility text sizes stack the cards. Account quotas always describe the current Hub accounts. Device-specific history and fixed periods depend on the records available from the connected Hub.
+
 ## iPad dashboard layout
 
 Overview, AI Limits and Insights arrange cards in two equal columns when the iPad content viewport is at least 900 points wide and wider than it is tall. Portrait, narrower multitasking windows, iPhone and accessibility text sizes retain one column. Overview keeps the configured section order, and connection notices and footer controls remain full width. Cards follow the shortest column in the configured order, leaving no row-height gaps beneath shorter neighbors.

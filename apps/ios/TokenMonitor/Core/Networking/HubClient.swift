@@ -3,12 +3,18 @@ import Foundation
 nonisolated protocol HubDataClient: Sendable {
     func fetchStats(configuration: HubConfiguration) async throws -> HubStats
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory
+    func fetchDashboardDevices(configuration: HubConfiguration) async throws -> [DashboardHistorySource]
+    func fetchDashboardRange(deviceID: String, selection: String, dates: ClosedRange<String>, revision: String,
+                             configuration: HubConfiguration) async throws -> UsagePeriod?
     func fetchModelAliases(configuration: HubConfiguration) async throws -> ModelAliasDocument?
     func fetchSubscriptions(configuration: HubConfiguration) async throws -> SubscriptionDocument?
     func statsStream(configuration: HubConfiguration) async -> AsyncThrowingStream<HubStats, any Error>
 }
 
 extension HubDataClient {
+    func fetchDashboardDevices(configuration: HubConfiguration) async throws -> [DashboardHistorySource] { [] }
+    func fetchDashboardRange(deviceID: String, selection: String, dates: ClosedRange<String>, revision: String,
+                             configuration: HubConfiguration) async throws -> UsagePeriod? { nil }
     func fetchModelAliases(configuration: HubConfiguration) async throws -> ModelAliasDocument? { nil }
     func fetchSubscriptions(configuration: HubConfiguration) async throws -> SubscriptionDocument? { nil }
 }
@@ -55,6 +61,42 @@ actor HubClient: HubDataClient, LiveActivityClient {
 
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory {
         try await fetch(UsageHistory.self, path: "api/history", configuration: configuration)
+    }
+
+    func fetchDashboardDevices(configuration: HubConfiguration) async throws -> [DashboardHistorySource] {
+        struct Response: Decodable { let devices: [DashboardHistorySource] }
+        return try await fetch(Response.self, path: "api/devices", configuration: configuration).devices
+    }
+
+    func fetchDashboardRange(deviceID: String, selection: String, dates: ClosedRange<String>, revision: String,
+                             configuration: HubConfiguration) async throws -> UsagePeriod? {
+        let query = [URLQueryItem(name: "deviceId", value: deviceID), URLQueryItem(name: "revision", value: revision)]
+        // Older and current Hubs both expose named ranges without the daily=1 flag.
+        let index = try await fetch(DashboardRangeIndex.self, path: "api/fixed-ranges", configuration: configuration, query: query)
+        guard index.revision == revision, let range = index.ranges[selection],
+              range.start == dates.lowerBound, range.end == dates.upperBound,
+              (0...32).contains(range.firstPage), (0...(32 - range.firstPage)).contains(range.pageCount)
+        else { return nil }
+        var sessions: [String: SessionUsage] = [:]
+        var projects: [String: UsagePeriod.Project] = [:]
+        for offset in 0..<range.pageCount {
+            try Task.checkCancellation()
+            let page = try await fetch(DashboardRangePage.self, path: "api/fixed-ranges", configuration: configuration,
+                                       query: query + [URLQueryItem(name: "page", value: String(range.firstPage + offset))])
+            for entry in page.rows {
+                guard entry.range == selection else { return nil }
+                if let session = entry.session {
+                    guard sessions.updateValue(session, forKey: entry.key) == nil else { return nil }
+                } else if let project = entry.project {
+                    guard projects.updateValue(project, forKey: entry.key) == nil else { return nil }
+                }
+            }
+        }
+        guard sessions.count == range.sessions, projects.count == range.projects else { return nil }
+        var result = range.totals
+        result.sessions = sessions
+        result.projects = projects
+        return result
     }
 
     func fetchModelAliases(configuration: HubConfiguration) async throws -> ModelAliasDocument? {
@@ -156,17 +198,19 @@ actor HubClient: HubDataClient, LiveActivityClient {
     private func fetch<Value: Decodable & Sendable>(
         _ type: Value.Type,
         path: String,
-        configuration: HubConfiguration
+        configuration: HubConfiguration,
+        query: [URLQueryItem] = []
     ) async throws -> Value {
         let (data, response) = try await session.data(
-            for: request(path: path, configuration: configuration), delegate: redirectGuard
+            for: request(path: path, configuration: configuration, query: query), delegate: redirectGuard
         )
         try Self.validate(response)
         return try decoder.decode(type, from: data)
     }
 
-    private func request(path: String, configuration: HubConfiguration) -> URLRequest {
-        var request = URLRequest(url: configuration.baseURL.appending(path: path))
+    private func request(path: String, configuration: HubConfiguration, query: [URLQueryItem] = []) -> URLRequest {
+        let url = configuration.baseURL.appending(path: path)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpShouldHandleCookies = false

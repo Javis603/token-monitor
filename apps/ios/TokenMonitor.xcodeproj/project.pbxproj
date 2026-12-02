@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C3454F8388A020F24F3A1DE7 /* UsageDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3EBED3575E3571F2393185B /* UsageDashboardView.swift */; };
+		095D8B2EB10AD7054FE15216 /* DashboardScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6B1E1E08648F902119D06C /* DashboardScope.swift */; };
+		F23B1F6D9CBA390AF416DEDF /* DashboardSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7908884495DFBB6051972F8E /* DashboardSummary.swift */; };
+		D4E958AD73C40FF21062003F /* DashboardActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2FBC37BA6CCA97A3E5B44CA /* DashboardActivity.swift */; };
+		2D2CFBEC91596F656538CAC3 /* DashboardQuotas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7687E33EA73667171481FC8B /* DashboardQuotas.swift */; };
+		A86672CF4B12ACDC7D43F075 /* DashboardLifetime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A273FCBD5C4EF30A9F681A7F /* DashboardLifetime.swift */; };
+		74119FB6181E7C766F9FB31B /* DashboardTrends.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36FA24A59EE728A016C053ED /* DashboardTrends.swift */; };
 		A51100000000000000000001 /* ActivityWave.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A51100000000000000000003 /* ActivityWave.ttf */; };
 		A17000000000000000000002 /* ActivityAutomation.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A17000000000000000000001 /* ActivityAutomation.xcstrings */; };
 		6CD74ABCA4474BAF78FB5DF6 /* AppAlignment.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = CE62F50C31A95E10D40DFA17 /* AppAlignment.xcstrings */; };
@@ -235,6 +242,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A3EBED3575E3571F2393185B /* UsageDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageDashboardView.swift; sourceTree = "<group>"; };
+		BF6B1E1E08648F902119D06C /* DashboardScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardScope.swift; sourceTree = "<group>"; };
+		7908884495DFBB6051972F8E /* DashboardSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardSummary.swift; sourceTree = "<group>"; };
+		E2FBC37BA6CCA97A3E5B44CA /* DashboardActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardActivity.swift; sourceTree = "<group>"; };
+		7687E33EA73667171481FC8B /* DashboardQuotas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardQuotas.swift; sourceTree = "<group>"; };
+		A273FCBD5C4EF30A9F681A7F /* DashboardLifetime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardLifetime.swift; sourceTree = "<group>"; };
+		36FA24A59EE728A016C053ED /* DashboardTrends.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTrends.swift; sourceTree = "<group>"; };
 		A51100000000000000000003 /* ActivityWave.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Fonts/TokenMonitorActivityWave.ttf; sourceTree = "<group>"; };
 		A17000000000000000000001 /* ActivityAutomation.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = "ActivityAutomation.xcstrings"; sourceTree = "<group>"; };
 		CE62F50C31A95E10D40DFA17 /* AppAlignment.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = "AppAlignment.xcstrings"; sourceTree = "<group>"; };
@@ -490,9 +504,24 @@
 			path = TokenMonitorTests;
 			sourceTree = "<group>";
 		};
+		0A93B0F837BF124232A86EBA /* Dashboard */ = {
+			isa = PBXGroup;
+			children = (
+				A3EBED3575E3571F2393185B /* UsageDashboardView.swift */,
+				BF6B1E1E08648F902119D06C /* DashboardScope.swift */,
+				7908884495DFBB6051972F8E /* DashboardSummary.swift */,
+				E2FBC37BA6CCA97A3E5B44CA /* DashboardActivity.swift */,
+				7687E33EA73667171481FC8B /* DashboardQuotas.swift */,
+				A273FCBD5C4EF30A9F681A7F /* DashboardLifetime.swift */,
+				36FA24A59EE728A016C053ED /* DashboardTrends.swift */,
+			);
+			path = Dashboard;
+			sourceTree = "<group>";
+		};
 		0A878BDE3F10CE3B14F91E54 /* Features */ = {
 			isa = PBXGroup;
 			children = (
+				0A93B0F837BF124232A86EBA /* Dashboard */,
 				DA913478CA918FEB2DA29615 /* Insights */,
 				76C75215FF3A559B5D8AD15D /* Limits */,
 				658EA8BF3372544500CE00DA /* Overview */,
@@ -1026,6 +1055,13 @@
 				643478983D9CAE8F4BFCDA8C /* InsightMetricCard.swift in Sources */,
 				938D1AE0E397670880CECED2 /* LifetimeCard.swift in Sources */,
 				5170C46D91407453349C1BAC /* InsightTrendCard.swift in Sources */,
+				C3454F8388A020F24F3A1DE7 /* UsageDashboardView.swift in Sources */,
+				095D8B2EB10AD7054FE15216 /* DashboardScope.swift in Sources */,
+				F23B1F6D9CBA390AF416DEDF /* DashboardSummary.swift in Sources */,
+				D4E958AD73C40FF21062003F /* DashboardActivity.swift in Sources */,
+				2D2CFBEC91596F656538CAC3 /* DashboardQuotas.swift in Sources */,
+				A86672CF4B12ACDC7D43F075 /* DashboardLifetime.swift in Sources */,
+				74119FB6181E7C766F9FB31B /* DashboardTrends.swift in Sources */,
 				F68DD571094490C2A6FA79E6 /* InsightsView.swift in Sources */,
 				A848CF51B0B80989A908CF0C /* KeychainError.swift in Sources */,
 				97C5BA50B970F1768E24AFE3 /* KeychainStore.swift in Sources */,

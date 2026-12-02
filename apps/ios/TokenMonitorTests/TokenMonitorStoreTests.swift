@@ -308,3 +308,60 @@ extension TokenMonitorStoreTests {
         #expect(store.stats?.period(.today).modelThroughput?["vendor/a"]?.timedOutputTokens == 200)
     }
 }
+
+@Suite @MainActor
+struct DashboardScopeTests {
+    @Test func deviceAndCalendarScopes() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-12-01T16:30:00Z"))
+        #expect(DashboardPeriod.today.dates(ending: "2026-02-31") == nil)
+        #expect(DashboardPeriod.week.dates(ending: "2026-12-01") == "2026-11-30"..."2026-12-01")
+        #expect(DashboardPeriod.last30.dates(ending: "2026-12-01") == "2026-11-02"..."2026-12-01")
+        let devices = try JSONDecoder().decode([DeviceSnapshot].self, from: Data("""
+        [{"deviceId":"a","periods":{"today":{"totalTokens":12}},"periodWindows":{"today":{"key":"2026-12-02","endsAt":"2026-12-02T16:00:00Z"}}},
+         {"deviceId":"b","periods":{"today":{"totalTokens":7}},"periodWindows":{"today":{"key":"2026-12-01","endsAt":"2026-12-01T16:00:00Z"}}}]
+        """.utf8))
+        let histories = try JSONDecoder().decode([DashboardHistorySource].self, from: Data("""
+        [{"deviceId":"a","historyAvailable":true,"history":{"daily":[{"date":"2026-12-02","tokens":10,"messages":3}]}},
+         {"deviceId":"b","historyAvailable":true,"history":{"daily":[{"date":"2026-12-01","tokens":4,"messages":5}]}}]
+        """.utf8))
+        let byID = Dictionary(uniqueKeysWithValues: histories.map { ($0.deviceId, $0) })
+        let store = TokenMonitorStore()
+        let dates = ["a": "2026-12-02", "b": "2026-12-01"]
+        let fleet = DashboardSnapshot.make(store: store, selection: .last7, deviceID: nil, devices: devices,
+                                           histories: byID, exactRanges: [:], days: dates, now: now)
+        #expect(fleet.messages == 8)
+        let first = DashboardSnapshot.make(store: store, selection: .today, deviceID: "a", devices: [devices[0]],
+                                           histories: byID, exactRanges: [:], days: dates, now: now)
+        #expect(first.period.totalTokens == 12)
+        #expect(first.history.daily?.first?.tokens == 10)
+        let expired = DashboardSnapshot.make(store: store, selection: .today, deviceID: "b", devices: [devices[1]],
+                                             histories: [:], exactRanges: [:], days: dates, now: now)
+        #expect(expired.period.totalTokens == nil)
+        #expect(expired.history.daily?.isEmpty == true)
+        let incomplete = DashboardSnapshot.make(store: store, selection: .last7, deviceID: nil, devices: devices,
+                                                histories: ["a": histories[0]], exactRanges: [:], days: dates, now: now)
+        #expect(incomplete.period.totalTokens == nil)
+    }
+
+    @Test func fixedRangeWireAndCollidingSessionKeys() throws {
+        let index = try JSONDecoder().decode(DashboardRangeIndex.self, from: Data("""
+        {"revision":"r1","ranges":{"last7":{"start":"2026-11-26","end":"2026-12-02","totals":{"totalTokens":35},
+        "sessions":1,"projects":0,"firstPage":0,"pageCount":1}}}
+        """.utf8))
+        let page = try JSONDecoder().decode(DashboardRangePage.self, from: Data("""
+        {"rows":[["last7","sessions","s",{"client":"codex","sessionId":"s"}],["last7","projects","/path",{"label":"Proj","tokens":4}]]}
+        """.utf8))
+        let session = try #require(page.rows.first?.session)
+        var a = try #require(index.ranges["last7"]?.totals)
+        var b = a
+        a.sessions = ["s": session, "0:s": session]
+        b.sessions = ["s": session]
+        a.projects = ["/path": try #require(page.rows.last?.project)]
+        b.projects = ["/path": .init(label: "Proj", tokens: 3), "/other": .init(label: "Proj", tokens: 2)]
+        let sum = DashboardSnapshot.combined([a, b])
+        #expect(sum.projects?["/path"]?.tokens == 7)
+        #expect(sum.projects?["/other"]?.tokens == 2)
+        #expect(sum.totalTokens == 70)
+        #expect(sum.sessions?.count == 3)
+    }
+}
