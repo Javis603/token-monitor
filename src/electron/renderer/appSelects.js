@@ -19,8 +19,8 @@
         searchLabel: () => t('trayComposer.search'),
         emptyLabel: () => t('settings.search.noMatches'),
         minPopupWidth: models ? 260 : select.id === 'antigravityQuotaSourceSelect' ? 250 : 0,
-        // The Hub picker is a left-aligned line inside the sync status card.
-        align: select.id === 'hubProfileSelect' ? 'start' : 'end',
+        // The Hub and Antigravity pickers are left-aligned inside their cards.
+        align: select.id === 'hubProfileSelect' || select.id === 'antigravityQuotaSourceSelect' ? 'start' : 'end',
         getOptionMeta(option) {
           const descriptionKey = option.dataset.selectDescription;
           const font = /^(interfaceFontPreset|displayFontPreset)$/.test(select.id);

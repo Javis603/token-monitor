@@ -107,7 +107,6 @@ test('Antigravity account copy is complete in every locale', () => {
     assert.equal(i18n.split(`'${key}'`).length - 1, 6, `${key} should exist in all bundled locales`);
   }
   for (const locale of Object.keys(MESSAGES)) {
-    assert.ok(String(MESSAGES[locale]['settings.limits.antigravityQuotaSource'] || '').trim(), `${locale} missing settings.limits.antigravityQuotaSource`);
     for (const suffix of ['auto', 'autoDesc', 'cli', 'cliDesc', 'oauth', 'oauthDesc', 'confirmAuto', 'confirmOauth', 'confirmAction']) {
       const key = `settings.limits.antigravityQuotaSource.${suffix}`;
       assert.ok(String(MESSAGES[locale][key] || '').trim(), `${locale} missing ${key}`);
@@ -128,49 +127,93 @@ test('Antigravity quota source defaults to CLI on fresh installs and upgrades', 
   assert.equal(normalizeAntigravityQuotaSource(undefined), 'cli');
 });
 
-test('Antigravity quota source card shows active risk description and confirms higher-risk switches inline', async () => {
+test('Antigravity Connection card embeds the quota source selector and confirms higher-risk switches inline', async () => {
   const vm = require('node:vm');
+  const { LIMIT_PROVIDER_ACCOUNTS } = require('../../src/shared/limits/accounts');
+  const { limitConnectionSourcesForRenderer } = require('../../src/electron/limits/accountSettings');
+  const presentation = require('../../src/electron/renderer/limits/providerPresentation');
+  const connectionPresentation = require('../../src/electron/renderer/limits/connectionPresentation');
   const { translate } = require('../../src/electron/renderer/i18n');
   const app = read('src/electron/renderer/app.js');
   const settingsDef = app.slice(
     app.indexOf('const LIMIT_PROVIDER_SETTINGS = {'),
     app.indexOf('function limitProviderSettingsRenderSignature(')
   );
-  const renderDef = app.slice(
-    app.indexOf('function antigravityQuotaSourceNeedsConfirmation('),
-    app.indexOf('// The checklist of what a provider\'s card draws')
+  const connectionDef = app.slice(
+    app.indexOf('function limitProviderConnectionDetail('),
+    app.indexOf('// Single entry point for the provider options')
   );
   const byId = new Map();
   let focusedNode = null;
-  const makeNode = (tag) => {
-    const node = {
-      tag, className: '', children: [], dataset: {}, attributes: {}, textContent: '', value: '',
-      listeners: {},
-      set id(v) { this._id = v; if (v) byId.set(v, this); },
-      get id() { return this._id || ''; },
-      append(...children) { this.children.push(...children); },
-      setAttribute(k, v) { this.attributes[k] = String(v); },
-      addEventListener(event, cb) { this.listeners[event] = cb; },
-      focus() { focusedNode = this; }
-    };
-    return node;
-  };
+  const makeNode = (tag) => ({
+    tag, className: '', children: [], dataset: {}, attributes: {}, textContent: '', value: '',
+    listeners: {},
+    set id(v) { this._id = v; if (v) byId.set(v, this); },
+    get id() { return this._id || ''; },
+    append(...children) { this.children.push(...children); },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    addEventListener(event, cb) { this.listeners[event] = cb; },
+    querySelector(selector) {
+      const cls = selector.startsWith('.') ? selector.slice(1) : '';
+      const queue = [...this.children];
+      while (queue.length) {
+        const next = queue.shift();
+        if (cls && String(next.className || '').split(/\s+/).includes(cls)) return next;
+        if (Array.isArray(next.children)) queue.push(...next.children);
+      }
+      return null;
+    },
+    replaceWith() {},
+    focus() { focusedNode = this; }
+  });
   const saved = [];
-  const state = { settings: {}, antigravityQuotaSourcePending: '' };
-  let renderedList = null;
+  let localReadings = [];
+  let liveLanes = new Set();
+  let liveChangeHandler = null;
+  let renderedPanel = null;
+  const antigravitySources = LIMIT_PROVIDER_ACCOUNTS.find(entry => entry.id === 'antigravity').sources;
+  const state = {
+    settings: { limitConnectionSources: limitConnectionSourcesForRenderer() },
+    antigravityQuotaSourcePending: ''
+  };
   const renderCurrent = () => {
     byId.clear();
-    renderedList = context.limitProviderSettingsList('antigravity', context.LIMIT_PROVIDER_SETTINGS.antigravity);
-    return renderedList;
+    renderedPanel = context.limitProviderConnectionDetail('antigravity', antigravitySources, localReadings);
+    return renderedPanel;
+  };
+  const findNodes = (root, predicate) => {
+    const out = [];
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (predicate(node)) out.push(node);
+      if (Array.isArray(node.children)) node.children.forEach(walk);
+    };
+    walk(root);
+    return out;
   };
   const context = {
     state,
-    t: (key) => translate('en', key),
+    t: (key, params) => translate('en', key, params),
+    els: {
+      limitProviderCheckboxes: {
+        querySelector: (selector) => selector.includes('data-provider="antigravity"') ? renderedPanel : null
+      }
+    },
+    enabledLimitProviderSet: () => new Set(['antigravity']),
+    strictLocalProviderStatuses: () => localReadings,
+    limitProviderPresentationApi: presentation,
     document: {
       body: { id: 'body' },
       get activeElement() { return focusedNode || this.body; },
       getElementById: (id) => byId.get(id) || null,
       createElement: makeNode
+    },
+    window: {
+      TokenMonitorConnectionPresentation: connectionPresentation,
+      TokenMonitorAccountSlotsPanel: {
+        liveSourceIds: () => liveLanes,
+        onLiveSourcesChange: (fn) => { liveChangeHandler = fn; }
+      }
     },
     saveSettings: async (patch) => {
       saved.push({ ...patch });
@@ -179,9 +222,10 @@ test('Antigravity quota source card shows active risk description and confirms h
     },
     renderLimitProviderCheckboxes: () => renderCurrent()
   };
-  vm.runInNewContext(`${settingsDef}\n${renderDef}\nthis.LIMIT_PROVIDER_SETTINGS = LIMIT_PROVIDER_SETTINGS;\nthis.limitProviderSettingsList = limitProviderSettingsList;`, context);
+  vm.runInNewContext(`${settingsDef}\n${connectionDef}\nthis.LIMIT_PROVIDER_SETTINGS = LIMIT_PROVIDER_SETTINGS;\nthis.limitProviderConnectionDetail = limitProviderConnectionDetail;`, context);
+  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity, undefined);
 
-  // Initial unset card defaults to CLI only + description without confirmation notice.
+  // Initial unset card defaults to CLI only inside the Connection card with no duplicate description.
   renderCurrent();
   const initialSelect = byId.get('antigravityQuotaSourceSelect');
   assert.ok(initialSelect);
@@ -192,7 +236,7 @@ test('Antigravity quota source card shows active risk description and confirms h
     'settings.limits.antigravityQuotaSource.autoDesc',
     'settings.limits.antigravityQuotaSource.oauthDesc'
   ]);
-  assert.equal(byId.get('antigravityQuotaSourceSelectDesc').textContent, translate('en', 'settings.limits.antigravityQuotaSource.cliDesc'));
+  assert.equal(findNodes(renderedPanel, node => node.className === 'settings-item-desc').length, 0);
   assert.equal(byId.get('antigravityQuotaSourceConfirmButton'), undefined);
 
   // CLI -> Auto does not save yet; opens inline confirmation and Cancel reverts cleanly.
@@ -203,7 +247,7 @@ test('Antigravity quota source card shows active risk description and confirms h
   assert.equal(byId.get('antigravityQuotaSourceSelect').value, 'cli');
   assert.ok(byId.get('antigravityQuotaSourceConfirmButton'));
   assert.ok(byId.get('antigravityQuotaSourceCancelButton'));
-  assert.equal(renderedList.children[0].children.at(-1).attributes.role, 'alert');
+  assert.equal(findNodes(renderedPanel, node => node.className === 'limit-provider-confirm-notice')[0]?.attributes.role, 'alert');
 
   byId.get('antigravityQuotaSourceCancelButton').listeners.click();
   assert.equal(saved.length, 0);
@@ -223,7 +267,6 @@ test('Antigravity quota source card shows active risk description and confirms h
   assert.deepEqual(saved, [{ antigravityQuotaSource: 'oauth' }]);
   assert.equal(state.antigravityQuotaSourcePending, '');
   assert.equal(byId.get('antigravityQuotaSourceSelect').value, 'oauth');
-  assert.equal(byId.get('antigravityQuotaSourceSelectDesc').textContent, translate('en', 'settings.limits.antigravityQuotaSource.oauthDesc'));
 
   // OAuth -> Auto saves immediately without confirmation.
   byId.get('antigravityQuotaSourceSelect').value = 'auto';
@@ -231,22 +274,132 @@ test('Antigravity quota source card shows active risk description and confirms h
   await new Promise(setImmediate);
   assert.deepEqual(saved.at(-1), { antigravityQuotaSource: 'auto' });
 
-  // Auto -> OAuth requires confirmation before persisting.
+  // Auto -> OAuth requires confirmation before persisting, and live source updates
+  // keep the selector and confirmation notice intact while swapping only the badge list.
   byId.get('antigravityQuotaSourceSelect').value = 'oauth';
   byId.get('antigravityQuotaSourceSelect').listeners.change();
   assert.equal(state.antigravityQuotaSourcePending, 'oauth');
   assert.equal(saved.length, 2);
-  assert.ok(byId.get('antigravityQuotaSourceConfirmButton'));
+  const noticeBefore = findNodes(renderedPanel, node => node.className === 'limit-provider-confirm-notice')[0];
+  const selectBefore = byId.get('antigravityQuotaSourceSelect');
+  let replacedListWith = null;
+  const oldList = renderedPanel.querySelector('.connection-source-list');
+  oldList.replaceWith = (nextList) => { replacedListWith = nextList; };
+  liveLanes = new Set(['oauth']);
+  liveChangeHandler('antigravity');
+  assert.ok(replacedListWith);
+  assert.equal(byId.get('antigravityQuotaSourceConfirmButton')?.textContent, translate('en', 'settings.limits.antigravityQuotaSource.confirmAction'));
+  assert.equal(findNodes(renderedPanel, node => node.className === 'limit-provider-confirm-notice')[0], noticeBefore);
+  assert.equal(findNodes(renderedPanel, node => node.id === 'antigravityQuotaSourceSelect')[0], selectBefore);
 
   // Auto -> CLI saves immediately without confirmation and clears pending confirmation.
-  byId.get('antigravityQuotaSourceSelect').value = 'cli';
-  byId.get('antigravityQuotaSourceSelect').listeners.change();
+  selectBefore.value = 'cli';
+  selectBefore.listeners.change();
   await new Promise(setImmediate);
   assert.deepEqual(saved.at(-1), { antigravityQuotaSource: 'cli' });
   assert.equal(state.antigravityQuotaSourcePending, '');
   assert.equal(byId.get('antigravityQuotaSourceConfirmButton'), undefined);
   assert.equal(byId.get('antigravityQuotaSourceSelect').value, 'cli');
-  assert.equal(byId.get('antigravityQuotaSourceSelectDesc').textContent, translate('en', 'settings.limits.antigravityQuotaSource.cliDesc'));
+  assert.equal(findNodes(renderedPanel, node => node.className === 'settings-item-desc').length, 0);
+});
+
+test('collapsing or switching away from Antigravity removes the confirmation notice and disarms stale clicks', async () => {
+  const vm = require('node:vm');
+  const { LIMIT_PROVIDER_ACCOUNTS } = require('../../src/shared/limits/accounts');
+  const { limitConnectionSourcesForRenderer } = require('../../src/electron/limits/accountSettings');
+  const connectionPresentation = require('../../src/electron/renderer/limits/connectionPresentation');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const app = read('src/electron/renderer/app.js');
+  const expandDef = app.slice(
+    app.indexOf('function setLimitProviderSettingsExpanded('),
+    app.indexOf('// Provider-scoped options, rendered under their own row')
+  );
+  const connectionDef = app.slice(
+    app.indexOf('function limitProviderConnectionDetail('),
+    app.indexOf('// Single entry point for the provider options')
+  );
+  const byId = new Map();
+  let removedNodes = 0;
+  let renderedPanel = null;
+  const antigravitySources = LIMIT_PROVIDER_ACCOUNTS.find(entry => entry.id === 'antigravity').sources;
+  const makeNode = (tag) => ({
+    tag, className: '', children: [], dataset: {}, attributes: {}, textContent: '', value: '',
+    listeners: {},
+    set id(v) { this._id = v; if (v) byId.set(v, this); },
+    get id() { return this._id || ''; },
+    append(...children) { this.children.push(...children); },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    addEventListener(event, cb) { this.listeners[event] = cb; },
+    remove() { removedNodes++; },
+    focus() {}
+  });
+  const saved = [];
+  const state = {
+    settings: { limitConnectionSources: limitConnectionSourcesForRenderer() },
+    antigravityQuotaSourcePending: '',
+    limitProviderSettingsExpanded: 'antigravity'
+  };
+  const findNotice = () => {
+    const queue = renderedPanel ? [renderedPanel] : [];
+    while (queue.length) {
+      const node = queue.shift();
+      if (node.className === 'limit-provider-confirm-notice') return node;
+      if (Array.isArray(node.children)) queue.push(...node.children);
+    }
+    return null;
+  };
+  const context = {
+    state,
+    t: (key, params) => translate('en', key, params),
+    els: {
+      limitProviderCheckboxes: {
+        querySelector: (selector) => selector.includes('limit-provider-confirm-notice') ? findNotice() : null,
+        querySelectorAll: () => []
+      }
+    },
+    accountShellApi: { setDisclosureBody() {} },
+    document: {
+      body: { id: 'body' },
+      activeElement: null,
+      getElementById: (id) => byId.get(id) || null,
+      createElement: makeNode
+    },
+    window: {
+      TokenMonitorConnectionPresentation: connectionPresentation,
+      TokenMonitorAccountSlotsPanel: { liveSourceIds: () => new Set(), onLiveSourcesChange() {} }
+    },
+    saveSettings: async (patch) => {
+      saved.push({ ...patch });
+      Object.assign(state.settings, patch);
+    },
+    renderLimitProviderCheckboxes: () => {
+      byId.clear();
+      renderedPanel = context.limitProviderConnectionDetail('antigravity', antigravitySources, []);
+    }
+  };
+  vm.runInNewContext(
+    `${expandDef}\n${connectionDef}\nthis.setLimitProviderSettingsExpanded = setLimitProviderSettingsExpanded;\nthis.limitProviderConnectionDetail = limitProviderConnectionDetail;`,
+    context
+  );
+
+  for (const [nextTarget, pendingMode] of [['', 'auto'], ['codex', 'oauth']]) {
+    state.limitProviderSettingsExpanded = 'antigravity';
+    context.renderLimitProviderCheckboxes();
+    byId.get('antigravityQuotaSourceSelect').value = pendingMode;
+    byId.get('antigravityQuotaSourceSelect').listeners.change();
+    assert.equal(state.antigravityQuotaSourcePending, pendingMode);
+    const staleConfirm = byId.get('antigravityQuotaSourceConfirmButton');
+    assert.ok(staleConfirm);
+    const priorRemovals = removedNodes;
+
+    context.setLimitProviderSettingsExpanded(nextTarget);
+    assert.equal(state.antigravityQuotaSourcePending, '');
+    assert.equal(removedNodes, priorRemovals + 1);
+
+    staleConfirm.listeners.click();
+    await new Promise(setImmediate);
+    assert.equal(saved.length, 0);
+  }
 });
 
 test('Antigravity settings use the device-specific key to rename and reorder the local CLI row', () => {

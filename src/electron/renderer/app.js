@@ -14925,7 +14925,7 @@ function renderLimitProviderCheckboxesNow() {
   const reusableSettingInputs = new Map();
   for (const row of previousRows) {
     const providerId = row.dataset?.provider || '';
-    const checkboxSettings = (LIMIT_PROVIDER_SETTINGS[providerId] || []).filter((setting) => setting.kind !== 'select');
+    const checkboxSettings = LIMIT_PROVIDER_SETTINGS[providerId] || [];
     const inputs = row.querySelectorAll?.(
       ':scope > .accordion-animated-container .limit-provider-settings-list > .settings-item > input[type="checkbox"]'
     ) || [];
@@ -15418,29 +15418,122 @@ function limitProviderAccountStatus(providerId) {
 
 // Where to get a credential lives in the add-account editor, beside its form.
 function limitProviderConnectionDetail(id, sources, readings) {
-  let summaryText = '';
+  let extra = {};
   if (id === 'antigravity') {
     const mode = state.settings?.antigravityQuotaSource || 'cli';
     if (mode !== 'auto') {
       sources = sources.filter(source => source.id === mode);
       readings = readings.filter(reading => reading.source === mode);
-      summaryText = t(`settings.limits.antigravityQuotaSource.${mode}`);
     }
+    extra = antigravityConnectionControls();
   }
   return window.TokenMonitorConnectionPresentation.createConnectionCard({
-    document, t, sources, readings, summaryText,
-    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id)
+    document, t, sources, readings,
+    liveSourceIds: window.TokenMonitorAccountSlotsPanel.liveSourceIds(id),
+    ...extra
   });
 }
 
+function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
+  if (nextValue === currentValue || nextValue === 'cli') return false;
+  if (currentValue === 'oauth' && nextValue === 'auto') return false;
+  return nextValue === 'auto' || nextValue === 'oauth';
+}
+
+function antigravityConnectionControls() {
+  const select = document.createElement('select');
+  select.id = 'antigravityQuotaSourceSelect';
+  select.className = 'connection-source-select';
+  for (const value of ['cli', 'auto', 'oauth']) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = t(`settings.limits.antigravityQuotaSource.${value}`);
+    option.dataset.selectDescription = `settings.limits.antigravityQuotaSource.${value}Desc`;
+    select.append(option);
+  }
+  const currentValue = state.settings?.antigravityQuotaSource || 'cli';
+  if (state.antigravityQuotaSourcePending === currentValue) {
+    state.antigravityQuotaSourcePending = '';
+  }
+  select.value = currentValue;
+  select.addEventListener('change', () => {
+    const nextValue = select.value;
+    if (antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue)) {
+      state.antigravityQuotaSourcePending = nextValue;
+      select.value = currentValue;
+      renderLimitProviderCheckboxes();
+      return;
+    }
+    state.antigravityQuotaSourcePending = '';
+    saveSettings({ antigravityQuotaSource: nextValue }).catch(() => {
+      select.value = state.settings?.antigravityQuotaSource || 'cli';
+    });
+  });
+
+  const pending = state.antigravityQuotaSourcePending;
+  let notice = null;
+  if (pending === 'auto' || pending === 'oauth') {
+    notice = document.createElement('div');
+    notice.className = 'limit-provider-confirm-notice';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.className = 'settings-note';
+    message.textContent = t(
+      pending === 'oauth'
+        ? 'settings.limits.antigravityQuotaSource.confirmOauth'
+        : 'settings.limits.antigravityQuotaSource.confirmAuto'
+    );
+    const actions = document.createElement('div');
+    actions.className = 'limit-provider-confirm-actions';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.id = 'antigravityQuotaSourceConfirmButton';
+    confirm.className = 'limit-provider-confirm-accept';
+    confirm.textContent = t('settings.limits.antigravityQuotaSource.confirmAction');
+    confirm.addEventListener('click', () => {
+      if (state.antigravityQuotaSourcePending !== pending) return;
+      const wasFocused = document.activeElement === confirm;
+      state.antigravityQuotaSourcePending = '';
+      saveSettings({ antigravityQuotaSource: pending }).then(() => {
+        if (wasFocused && document.activeElement === document.body) {
+          document.getElementById(select.id)?.focus({ preventScroll: true });
+        }
+      }).catch(() => {});
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.id = 'antigravityQuotaSourceCancelButton';
+    cancel.className = 'limit-provider-confirm-cancel';
+    cancel.textContent = t('settings.common.cancel');
+    cancel.addEventListener('click', () => {
+      state.antigravityQuotaSourcePending = '';
+      renderLimitProviderCheckboxes();
+      document.getElementById(select.id)?.focus({ preventScroll: true });
+    });
+    actions.append(confirm, cancel);
+    notice.append(message, actions);
+  }
+  return { control: select, controlLabelFor: select.id, notice };
+}
+
 // Account rows render after the provider list, so the lanes they attribute
-// arrive later; swap just that provider's card when they change.
+// arrive later; swap just that provider's card (or Antigravity's live list so
+// its open menu or confirmation stays intact) when they change.
 window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
   const card = els.limitProviderCheckboxes?.querySelector(`.limit-provider-row[data-provider="${id}"] .limit-provider-connection-sources`);
   if (!card) return;
   const sources = limitProviderPresentationApi.connectionSources(id, state.settings?.limitConnectionSources || []);
   const readings = enabledLimitProviderSet().has(id) ? strictLocalProviderStatuses(id) : [];
-  card.replaceWith(limitProviderConnectionDetail(id, sources, readings));
+  const next = limitProviderConnectionDetail(id, sources, readings);
+  if (id === 'antigravity') {
+    const currentList = card.querySelector('.connection-source-list');
+    const nextList = next.querySelector('.connection-source-list');
+    if (currentList && nextList) {
+      currentList.replaceWith(nextList);
+      return;
+    }
+  }
+  card.replaceWith(next);
 });
 
 // Single entry point for the provider options accordion. The drag gesture also
@@ -15448,7 +15541,10 @@ window.TokenMonitorAccountSlotsPanel.onLiveSourcesChange((id) => {
 // inside the disclosure's own click handler.
 function setLimitProviderSettingsExpanded(providerId) {
   state.limitProviderSettingsExpanded = providerId || '';
-  if (state.limitProviderSettingsExpanded !== 'antigravity') state.antigravityQuotaSourcePending = '';
+  if (state.limitProviderSettingsExpanded !== 'antigravity' && state.antigravityQuotaSourcePending) {
+    state.antigravityQuotaSourcePending = '';
+    els.limitProviderCheckboxes?.querySelector('.limit-provider-row[data-provider="antigravity"] .limit-provider-confirm-notice')?.remove();
+  }
   const rows = els.limitProviderCheckboxes?.querySelectorAll('.limit-provider-row[data-provider]') || [];
   for (const row of rows) {
     const disclosure = row.querySelector('.limit-provider-main');
@@ -15493,18 +15589,6 @@ const LIMIT_PROVIDER_SETTINGS = {
     titleKey: 'settings.limits.opencodeLocalLimits',
     descKey: 'settings.limits.opencodeLocalLimitsDesc',
     defaultValue: false
-  }],
-  antigravity: [{
-    kind: 'select',
-    key: 'antigravityQuotaSource',
-    id: 'antigravityQuotaSourceSelect',
-    titleKey: 'settings.limits.antigravityQuotaSource',
-    defaultValue: 'cli',
-    options: ['cli', 'auto', 'oauth'].map((value) => ({
-      value,
-      labelKey: `settings.limits.antigravityQuotaSource.${value}`,
-      descKey: `settings.limits.antigravityQuotaSource.${value}Desc`
-    }))
   }]
 };
 
@@ -15561,114 +15645,10 @@ function limitProviderSettingsRenderSignature(readingDevices) {
   });
 }
 
-function antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue) {
-  if (nextValue === currentValue || nextValue === 'cli') return false;
-  if (currentValue === 'oauth' && nextValue === 'auto') return false;
-  return nextValue === 'auto' || nextValue === 'oauth';
-}
-
-function limitProviderSelectItem(setting) {
-  const item = document.createElement('div');
-  item.className = 'settings-item limit-provider-select-item';
-  const copy = document.createElement('span');
-  copy.className = 'settings-item-text';
-  const title = document.createElement('label');
-  title.className = 'settings-item-title';
-  title.htmlFor = setting.id;
-  title.textContent = t(setting.titleKey);
-  copy.append(title);
-
-  const select = document.createElement('select');
-  select.id = setting.id;
-  const descId = `${setting.id}Desc`;
-  select.setAttribute('aria-describedby', descId);
-  for (const opt of setting.options) {
-    const option = document.createElement('option');
-    option.value = opt.value;
-    option.textContent = t(opt.labelKey);
-    option.dataset.selectDescription = opt.descKey;
-    select.append(option);
-  }
-  const currentValue = state.settings?.[setting.key] || setting.defaultValue || setting.options[0]?.value || '';
-  if (setting.key === 'antigravityQuotaSource' && state.antigravityQuotaSourcePending === currentValue) {
-    state.antigravityQuotaSourcePending = '';
-  }
-  select.value = currentValue;
-
-  const desc = document.createElement('span');
-  desc.id = descId;
-  desc.className = 'settings-note settings-item-desc';
-  const activeOption = setting.options.find((opt) => opt.value === currentValue) || setting.options[0];
-  desc.textContent = activeOption ? t(activeOption.descKey) : '';
-
-  select.addEventListener('change', () => {
-    const nextValue = select.value;
-    if (setting.key === 'antigravityQuotaSource' && antigravityQuotaSourceNeedsConfirmation(currentValue, nextValue)) {
-      state.antigravityQuotaSourcePending = nextValue;
-      select.value = currentValue;
-      renderLimitProviderCheckboxes();
-      return;
-    }
-    if (setting.key === 'antigravityQuotaSource') state.antigravityQuotaSourcePending = '';
-    saveSettings({ [setting.key]: nextValue }).catch(() => {
-      select.value = state.settings?.[setting.key] || setting.defaultValue || '';
-    });
-  });
-
-  item.append(copy, select, desc);
-  const pending = setting.key === 'antigravityQuotaSource' ? state.antigravityQuotaSourcePending : '';
-  if (pending === 'auto' || pending === 'oauth') {
-    const notice = document.createElement('div');
-    notice.className = 'limit-provider-confirm-notice';
-    notice.setAttribute('role', 'alert');
-    const message = document.createElement('p');
-    message.className = 'settings-note';
-    message.textContent = t(
-      pending === 'oauth'
-        ? 'settings.limits.antigravityQuotaSource.confirmOauth'
-        : 'settings.limits.antigravityQuotaSource.confirmAuto'
-    );
-    const actions = document.createElement('div');
-    actions.className = 'limit-provider-confirm-actions';
-    const confirm = document.createElement('button');
-    confirm.type = 'button';
-    confirm.id = 'antigravityQuotaSourceConfirmButton';
-    confirm.className = 'limit-provider-confirm-accept';
-    confirm.textContent = t('settings.limits.antigravityQuotaSource.confirmAction');
-    confirm.addEventListener('click', () => {
-      const wasFocused = document.activeElement === confirm;
-      state.antigravityQuotaSourcePending = '';
-      saveSettings({ [setting.key]: pending }).then(() => {
-        if (wasFocused && document.activeElement === document.body) {
-          document.getElementById(setting.id)?.focus({ preventScroll: true });
-        }
-      }).catch(() => {});
-    });
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.id = 'antigravityQuotaSourceCancelButton';
-    cancel.className = 'limit-provider-confirm-cancel';
-    cancel.textContent = t('settings.common.cancel');
-    cancel.addEventListener('click', () => {
-      state.antigravityQuotaSourcePending = '';
-      renderLimitProviderCheckboxes();
-      document.getElementById(setting.id)?.focus({ preventScroll: true });
-    });
-    actions.append(confirm, cancel);
-    notice.append(message, actions);
-    item.append(notice);
-  }
-  return item;
-}
-
 function limitProviderSettingsList(providerId, settings, reusableInputs = null) {
   const list = document.createElement('div');
   list.className = 'settings-nested-list limit-provider-settings-list';
   for (const setting of settings) {
-    if (setting.kind === 'select') {
-      list.append(limitProviderSelectItem(setting));
-      continue;
-    }
     // Same shape as Start at login: the description is a sibling of the input,
     // not part of the title cell, so the switch stays on the title's line and
     // the note wraps full-width underneath instead of squeezing it onto its own

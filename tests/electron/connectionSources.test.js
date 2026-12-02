@@ -42,42 +42,54 @@ test('provider headers omit connection capabilities while expanded options keep 
 
 function renderConnection(id, readings = [], rowLanes = new Set(), mode = undefined) {
   const nodes = [];
-  const document = { getElementById: () => null, createTextNode(textContent) { return { textContent }; }, createElement(tag) { const node = { tag, className: '', children: [], dataset: {}, attributes: {}, textContent: '', append(...children) { this.children.push(...children); }, setAttribute(key, value) { this.attributes[key] = value; }, addEventListener(event, callback) { this[event] = callback; } }; nodes.push(node); return node; } };
+  const document = { getElementById: () => null, createTextNode(textContent) { return { textContent }; }, createElement(tag) { const node = { tag, className: '', children: [], dataset: {}, attributes: {}, textContent: '', value: '', append(...children) { this.children.push(...children); }, setAttribute(key, value) { this.attributes[key] = value; }, addEventListener(event, callback) { this[event] = callback; }, querySelector() { return null; }, replaceWith() {} }; nodes.push(node); return node; } };
   const source = app.slice(app.indexOf('function limitProviderConnectionDetail('), app.indexOf('// Single entry point for the provider options'));
   const opened = [];
   const saved = [];
-  const state = { settings: { limitConnectionSources: limitConnectionSourcesForRenderer(), antigravityQuotaSource: mode } };
-  const context = { state, document, saveSettings: async patch => saved.push({ ...patch }), t: (key, params) => translate('en', key, params),
+  const state = { settings: { limitConnectionSources: limitConnectionSourcesForRenderer(), antigravityQuotaSource: mode }, antigravityQuotaSourcePending: '' };
+  const context = { state, document, els: {}, enabledLimitProviderSet: () => new Set(), strictLocalProviderStatuses: () => [], limitProviderPresentationApi: presentation, renderLimitProviderCheckboxes() {}, saveSettings: async patch => saved.push({ ...patch }), t: (key, params) => translate('en', key, params),
     window: { TokenMonitorConnectionPresentation: require('../../src/electron/renderer/limits/connectionPresentation'), TokenMonitorAccountSlotsPanel: { liveSourceIds: () => rowLanes, onLiveSourcesChange() {} }, tokenMonitor: { openExternal: url => opened.push(url) } } };
   vm.runInNewContext(source + '\nthis.renderConnection = limitProviderConnectionDetail;', context);
   const panel = context.renderConnection(id, LIMIT_PROVIDER_ACCOUNTS.find(entry => entry.id === id).sources, readings);
   const list = nodes.find(node => node.className.split(' ').includes('connection-source-list'));
   const items = nodes.filter(node => node.className.split(' ').includes('connection-source-item'));
-  return { panel, nodes, opened, list, items, saved,
+  const select = nodes.find(node => node.id === 'antigravityQuotaSourceSelect') || null;
+  const label = nodes.find(node => node.tag === 'label' && node.htmlFor === 'antigravityQuotaSourceSelect') || null;
+  return { panel, nodes, opened, list, items, saved, select, label,
     names: items.map(item => item.children.find(child => child.className === 'connection-source-name')?.textContent || null),
     live: items.filter(item => item.className.includes('is-live')).map(item => item.dataset.kind),
     joints: nodes.filter(node => node.className === 'connection-source-joint').map(node => node.textContent),
     summary: nodes.find(node => node.className === 'settings-item-desc')?.textContent };
 }
 
-test('connection cards remain read-only summaries and Antigravity reflects its selected source mode', () => {
-  for (const { id } of LIMIT_PROVIDER_ACCOUNTS) {
+test('connection cards remain read-only summaries while Antigravity embeds its source selector', () => {
+  for (const { id } of LIMIT_PROVIDER_ACCOUNTS.filter(entry => entry.id !== 'antigravity')) {
     const { nodes } = renderConnection(id, [{ status: 'ok', source: 'oauth' }]);
     assert.ok(!nodes.some(node => ['select', 'option', 'details', 'button'].includes(node.tag)), id);
   }
   const defaultCard = renderConnection('antigravity', [{ status: 'ok', source: 'rpc' }], new Set(['rpc']));
   assert.deepEqual(defaultCard.names, ['CLI']);
-  assert.equal(defaultCard.summary, 'CLI only');
+  assert.equal(defaultCard.summary, undefined);
+  assert.equal(defaultCard.label?.textContent, translate('en', 'settings.limits.connection.title'));
+  assert.equal(defaultCard.select?.value, 'cli');
+  assert.deepEqual(defaultCard.select?.children.map(option => option.value), ['cli', 'auto', 'oauth']);
+  assert.deepEqual(defaultCard.select?.children.map(option => option.dataset.selectDescription), [
+    'settings.limits.antigravityQuotaSource.cliDesc',
+    'settings.limits.antigravityQuotaSource.autoDesc',
+    'settings.limits.antigravityQuotaSource.oauthDesc'
+  ]);
   assert.deepEqual(defaultCard.live, []);
 
   const autoCard = renderConnection('antigravity', [{ status: 'ok', source: 'cli' }], new Set(), 'auto');
   assert.deepEqual(autoCard.names, ['CLI', null, null]);
-  assert.equal(autoCard.summary, translate('en', 'settings.limits.sources.auto'));
+  assert.equal(autoCard.summary, undefined);
+  assert.equal(autoCard.select?.value, 'auto');
   assert.deepEqual(autoCard.live, ['cli']);
 
   const cliCard = renderConnection('antigravity', [{ status: 'ok', source: 'rpc' }], new Set(['rpc']), 'cli');
   assert.deepEqual(cliCard.names, ['CLI']);
-  assert.equal(cliCard.summary, 'CLI only');
+  assert.equal(cliCard.summary, undefined);
+  assert.equal(cliCard.select?.value, 'cli');
   assert.deepEqual(cliCard.live, []);
 
   const oauthIgnoredLocal = renderConnection('antigravity', [
@@ -85,12 +97,14 @@ test('connection cards remain read-only summaries and Antigravity reflects its s
     { status: 'ok', source: 'cli' }
   ], new Set(['rpc']), 'oauth');
   assert.deepEqual(oauthIgnoredLocal.names, ['OAuth']);
-  assert.equal(oauthIgnoredLocal.summary, 'Linked accounts only');
+  assert.equal(oauthIgnoredLocal.summary, undefined);
+  assert.equal(oauthIgnoredLocal.select?.value, 'oauth');
   assert.deepEqual(oauthIgnoredLocal.live, []);
 
   const oauthFresh = renderConnection('antigravity', [{ status: 'ok', source: 'oauth' }], new Set(), 'oauth');
   assert.deepEqual(oauthFresh.names, ['OAuth']);
-  assert.equal(oauthFresh.summary, 'Linked accounts only');
+  assert.equal(oauthFresh.summary, undefined);
+  assert.equal(oauthFresh.select?.value, 'oauth');
   assert.deepEqual(oauthFresh.live, ['oauth']);
 });
 
@@ -175,8 +189,10 @@ test('Antigravity distinguishes CLI quota from RPC served by the CLI', () => {
 test('summaries describe ordered, detected, mixed and manual collection', () => {
   assert.equal(renderConnection('ollama').summary, 'Auto · try sources in order');
   assert.equal(renderConnection('kiro').summary, translate('en', 'settings.limits.sources.detectSummary'));
-  assert.equal(renderConnection('antigravity').summary, 'CLI only');
-  assert.equal(renderConnection('antigravity', [], new Set(), 'auto').summary, translate('en', 'settings.limits.sources.auto'));
+  assert.equal(renderConnection('antigravity').summary, undefined);
+  assert.equal(renderConnection('antigravity').select?.value, 'cli');
+  assert.equal(renderConnection('antigravity', [], new Set(), 'auto').summary, undefined);
+  assert.equal(renderConnection('antigravity', [], new Set(), 'auto').select?.value, 'auto');
   for (const id of ['workbuddy', 'cursor']) assert.equal(renderConnection(id).summary, translate('en', 'settings.limits.sources.mixedSummary'), id);
   assert.equal(renderConnection('deepseek', [{ source: 'web', status: 'ok' }]).summary, 'Paste an API key');
   assert.ok(JSON.stringify(limitAccountFormsForRenderer().find(entry => entry.id === 'deepseek')).includes('settings.deepseek.webTokenNote'));

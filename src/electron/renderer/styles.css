@@ -3685,13 +3685,8 @@ p.settings-list-group-label { padding: 2px 0 0; }
 .settings-panel .limit-provider-options-inner > .limit-provider-settings-list .settings-item-desc {
   padding-bottom: 0;
 }
-.settings-panel .limit-provider-options-inner > .limit-provider-settings-list > .limit-provider-select-item {
-  gap: 6px 12px;
-}
 .settings-panel .limit-provider-confirm-notice {
-  flex-basis: 100%;
-  order: 4;
-  margin-top: 4px;
+  margin-top: 10px;
   padding: 8px 10px;
   border: 1px solid rgba(255, 176, 46, 0.32);
   border-radius: 8px;
@@ -11488,11 +11483,15 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .slot-remote-note { max-width: 190px; padding: 6px 10px; white-space: normal; }
 /* Connection metadata stays compact; explanations belong to the source menu. */
 .limit-provider-connection-sources { min-width: 0; container-type: inline-size; }
-.connection-source-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--overlay-rgb), .025); }
+.connection-source-card { padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--overlay-rgb), .025); }
+.connection-source-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .connection-source-copy { flex: 1 1 auto; min-width: min-content; }
 .connection-source-copy .settings-item-title { font-size: .6875rem; font-weight: 500; line-height: 1.4; }
+.settings-panel .connection-source-copy .settings-item-title { color: var(--text); }
 .connection-source-copy .settings-item-title, .connection-source-copy .settings-item-desc { display: block; }
 .connection-source-copy .settings-item-desc { margin-top: 3px; font-size: .59375rem; line-height: 1.4; }
+.settings-panel .connection-source-copy .connection-source-select,
+.settings-panel .connection-source-copy .select-control-trigger { width: auto; max-width: 100%; margin-top: 6px; padding: 3px 8px 3px 9px; border-radius: 7px; font-size: .625rem; line-height: 1.35; }
 .connection-source-actions > .settings-item-desc:empty { display: none; }
 .connection-source-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .connection-source-list { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px 5px; color: var(--readable-muted); font-size: .65625rem; font-weight: 500; line-height: 1.4; }
@@ -11511,7 +11510,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 :is(.connection-source-item, .slot-source-icon)[data-kind="file"] { --source-icon: url("icons/sources/file.svg"); }
 :is(.connection-source-item, .slot-source-icon)[data-kind="oauth"] { --source-icon: url("icons/sources/lock.svg"); }
 @container (max-width: 300px) {
-  .connection-source-card { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .connection-source-main { align-items: flex-start; flex-direction: column; gap: 8px; }
   .connection-source-actions { align-items: flex-start; max-width: 100%; text-align: left; }
   .connection-source-list { justify-content: flex-start; }
 }
