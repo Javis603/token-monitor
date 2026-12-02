@@ -263,6 +263,10 @@ code { font-family: var(--mono); }
 .btn-primary:active { transform: translateY(0) scale(0.985); }
 .btn-os { width: 16px; height: 16px; filter: brightness(0); }
 
+html:not([data-platform="mac"]) [data-macos-install],
+html:not([data-platform]) [data-smart-icon],
+html[data-platform="generic"] [data-smart-icon] { display: none; }
+
 .copy-command {
   display: inline-flex;
   align-items: center;

@@ -25,8 +25,10 @@ const viewIconNames = ["session"];
 const actionIconNames = ["zap", "search", "shield-check", "check"];
 const deviceIconNames = ["laptop", "mini", "workstation", "server"];
 const assets = [
-  ["assets/app.png", "assets/app.png"], // full app icon used by the Discord mockup
-  ["assets/icon.png", "assets/icon.png"], // nav brand mark (glass sigma)
+  ["assets/app.png", "assets/app.png"],
+  ["assets/icon.png", "assets/icon.png"],
+  ["assets/app-small.webp", "assets/app-small.webp"],
+  ["assets/brand-small.png", "assets/brand-small.png"],
   ["assets/quota-alerts-icon.svg", "assets/quota-alerts-icon.svg"],
   ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
   ...iconNames.map((name) => [`assets/icons/${name}.svg`, `assets/icons/${name}.svg`]),

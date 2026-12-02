@@ -1,15 +1,34 @@
 import { MacClock, MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   formatCompact,
   formatCurrency,
   useSiteLang
 } from "../telemetryStore.js";
 import WidgetGallery from "./WidgetGallery.jsx";
-import { BrandIcon } from "../sharedUi.jsx";
+import { BrandIcon, useVisibleDemo } from "../sharedUi.jsx";
 
 function secondsSinceLaunch() {
   return Math.max(0, Math.floor((Date.now() - Date.UTC(2026, 4, 19)) / 1000));
+}
+
+function DiscordElapsed() {
+  var [elapsedSec, setElapsedSec] = useState(secondsSinceLaunch);
+
+  useEffect(function runDiscordClock() {
+    var timer = window.setInterval(() => setElapsedSec(secondsSinceLaunch()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  function fmtElapsed(totalSec) {
+    var h = Math.floor(totalSec / 3600);
+    var m = Math.floor((totalSec % 3600) / 60);
+    var s = totalSec % 60;
+    var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+    return `${pad(h)}:${pad(m)}:${pad(s)}`;
+  }
+
+  return fmtElapsed(elapsedSec);
 }
 
 function SessionPreview({ sessions, title }) {
@@ -30,8 +49,6 @@ function SessionPreview({ sessions, title }) {
 }
 
 export default function SurfacesBento() {
-  var { read, subscribe } = window.tokenMonitorSiteDemo;
-  var demo = useSyncExternalStore(subscribe, read);
   var { t, lang } = useSiteLang();
 
   // Menu bar composer state
@@ -40,6 +57,7 @@ export default function SurfacesBento() {
   // Floating bubble state
   var [bubbleMode, setBubbleMode] = useState("bars");
   var previewHost = useRef(null);
+  var demo = useVisibleDemo(previewHost);
   var previewRef = useRef(null);
   var [loadRenderer, setLoadRenderer] = useState(false);
   useEffect(function loadPreviewOnApproach() {
@@ -75,22 +93,6 @@ export default function SurfacesBento() {
     }
     setActivity({ top, topName: snapshot.periods.day.tools[0]?.displayName || top, sessions, snapshot, tokens: today.totalTokens, cost: today.costUsd, windows: quota?.windows || [] });
   }, [frameReady, preset, demo]);
-
-  // Discord elapsed seconds
-  var [elapsedSec, setElapsedSec] = useState(secondsSinceLaunch);
-
-  useEffect(function runDiscordClock() {
-    var timer = window.setInterval(() => setElapsedSec(secondsSinceLaunch()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  function fmtElapsed(totalSec) {
-    var h = Math.floor(totalSec / 3600);
-    var m = Math.floor((totalSec % 3600) / 60);
-    var s = totalSec % 60;
-    var pad = function (n) { return n < 10 ? "0" + n : String(n); };
-    return `${pad(h)}:${pad(m)}:${pad(s)}`;
-  }
 
   return (
     <div className="surfaces-bento-stack" ref={previewHost}>
@@ -182,14 +184,14 @@ export default function SurfacesBento() {
             <div className="d-status"><span>{t("surfaces.discord.playing", "Playing")}</span><span className="d-dots">···</span></div>
             <div className="d-body">
               <div className="d-icon">
-                <img className="d-logo" src="assets/app.png" alt="" width="54" height="54" />
+                <img className="d-logo" loading="lazy" src="assets/app-small.webp" alt="" width="54" height="54" />
                 <span className="d-badge">{activity && <img src={`assets/icons/tray-${activity.top}.svg`} alt="" />}</span>
               </div>
               <div className="d-text">
                 <span className="d-app">Token Monitor</span>
                 <span className="d-detail">{activity && activity.topName + " · " + formatCompact(activity.tokens) + " tokens"}</span>
                 <small>{activity && t("surfaces.discord.costToday").replace("{cost}", formatCurrency(activity.cost))}</small>
-                <span className="d-time"><svg className="d-pad" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="6" x2="10" y1="11" y2="11"></line><line x1="8" x2="8" y1="9" y2="13"></line><line x1="15" x2="15.01" y1="12" y2="12"></line><line x1="18" x2="18.01" y1="10" y2="10"></line><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.544-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"></path></svg>{fmtElapsed(elapsedSec)}</span>
+                <span className="d-time"><svg className="d-pad" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="6" x2="10" y1="11" y2="11"></line><line x1="8" x2="8" y1="9" y2="13"></line><line x1="15" x2="15.01" y1="12" y2="12"></line><line x1="18" x2="18.01" y1="10" y2="10"></line><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.544-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"></path></svg><DiscordElapsed /></span>
               </div>
             </div>
           </div>

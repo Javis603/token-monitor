@@ -55,6 +55,11 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
   });
   await cp(path.join(repoRoot, "assets/icons"), path.join(appRoot, "assets/icons"), { recursive: true });
 
+  // All four frames use the same translation dictionaries. Keep one cacheable
+  // script and retain its original position among each renderer's globals.
+  const bundleDir = path.join(appRoot, BUNDLE_DIR);
+  const rendererDir = path.join(repoRoot, BUNDLE_DIR);
+  await writeFile(path.join(bundleDir, "i18n.js"), await concatScripts(repoRoot, rendererDir, ["i18n.js"]));
   for (const page of PAGES) {
     const pagePath = path.join(repoRoot, page);
     const pageDir = path.dirname(pagePath);
@@ -63,18 +68,28 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     const headScripts = [...head.matchAll(SCRIPT_TAG)].map((match) => match[1]);
     const bodyScripts = [...body.matchAll(SCRIPT_TAG)].map((match) => match[1]);
     const name = bundleName(page);
-    const bundleDir = path.join(appRoot, BUNDLE_DIR);
     const relBundle = path.relative(path.dirname(path.join(appRoot, page)), bundleDir) || ".";
     // The Edge Dock page also renders the Notch, whose data the App builds in
     // its main process; only that page carries those builders.
     const bridgeFile = page.includes("/edgeDock/") ? "bridge-dock.js" : "bridge.js";
     const relBridge = path.relative(path.dirname(path.join(appRoot, page)), path.join(appRoot, bridgeFile));
     await writeFile(path.join(bundleDir, `${name}.head.js`), await concatScripts(repoRoot, pageDir, headScripts));
-    await writeFile(path.join(bundleDir, `${name}.body.js`), await concatScripts(repoRoot, pageDir, bodyScripts));
+    const i18nIndex = bodyScripts.findIndex(src => path.resolve(pageDir, src) === path.join(rendererDir, "i18n.js"));
+    if (i18nIndex < 0) throw new Error("Missing renderer translations in " + page);
+    async function writePart(suffix, sources) {
+      if (!sources.length) return null;
+      const file = `${name}.${suffix}.js`;
+      await writeFile(path.join(bundleDir, file), await concatScripts(repoRoot, pageDir, sources));
+      return file;
+    }
+    const scripts = [
+      await writePart("before-i18n", bodyScripts.slice(0, i18nIndex)),
+      "i18n.js",
+      await writePart("body", bodyScripts.slice(i18nIndex + 1))
+    ].filter(Boolean);
     const firstBodyScript = body.search(SCRIPT_TAG);
-    if (firstBodyScript < 0) throw new Error("Missing renderer scripts in " + page);
     const rewrittenBody = body.slice(0, firstBodyScript)
-      + `    <script src="${relBundle}/${name}.body.js?v=${assetVersion}"></script>\n`
+      + scripts.map(file => `    <script src="${relBundle}/${file}?v=${assetVersion}"></script>\n`).join("")
       + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");
     const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "").replace(/(<head>\n?)/, `$1    <script src="${relBridge}?v=${assetVersion}"></script>\n    <script src="${relBundle}/${name}.head.js?v=${assetVersion}"></script>\n`);
     await mkdir(path.dirname(path.join(appRoot, page)), { recursive: true });

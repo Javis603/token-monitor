@@ -5,7 +5,7 @@ import { useMediaQuery } from "../sharedUi.jsx";
  * MIT + Commons Clause License Condition v1.0.
  * Full notice: THIRD_PARTY_NOTICES.md
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Mesh, Program, Renderer, Triangle } from "ogl";
 
 const VERTEX_SHADER = `
@@ -119,7 +119,7 @@ function SideRays({
     var resizeObserver;
     try {
       renderer = new Renderer({
-        dpr: Math.min(window.devicePixelRatio || 1, 1.5),
+        dpr: Math.min(window.devicePixelRatio || 1, 1),
         alpha: true,
         antialias: false
       });
@@ -166,9 +166,16 @@ function SideRays({
       uniforms.iResolution.value = [width * renderer.dpr, height * renderer.dpr];
     }
 
+    // The diffuse background moves slowly. Keep its clock in real time while
+    // letting text, scrolling and the interactive frames use the display rate.
+    var frameInterval = 1000 / 30;
+    var nextDraw = 0;
     function loop(time) {
-      uniforms.iTime.value = time * 0.001;
-      renderer.render({ scene: mesh });
+      if (time + 0.5 >= nextDraw) {
+        uniforms.iTime.value = time * 0.001;
+        renderer.render({ scene: mesh });
+        nextDraw = Math.max(nextDraw + frameInterval, time + frameInterval - 0.5);
+      }
       frame = requestAnimationFrame(loop);
     }
 

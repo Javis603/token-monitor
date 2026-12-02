@@ -483,6 +483,41 @@ test("renderer bundling consumes through the actual script end tag", () => {
   assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
 });
 
+test("download prompts follow the desktop OS including mobile browsers with desktop platform hints", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const source = await readFile(new URL("_site/app.js", root), "utf8");
+  const platformFor = runInNewContext(source + "\ndesktopDownloadPlatform", {
+    document: { addEventListener() {} }
+  });
+  for (const [navigator, platform] of [
+    [{ platform: "MacIntel" }, "mac"],
+    [{ userAgentData: { platform: "macOS" } }, "mac"],
+    [{ platform: "Win32", maxTouchPoints: 10 }, "windows"],
+    [{ platform: "Linux x86_64" }, "linux"],
+    [{ platform: "Linux x86_64", userAgentData: { platform: "Linux", mobile: false }, maxTouchPoints: 5 }, "generic"],
+    [{ platform: "iPhone", userAgent: "iPhone like Mac OS X" }, "generic"],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, "generic"],
+    [{ platform: "Linux armv8l", userAgent: "Linux; Android 15" }, "generic"],
+    [{ userAgentData: { platform: "Android", mobile: true } }, "generic"],
+    [{ platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, "generic"],
+    [{}, "generic"]
+  ]) assert.equal(platformFor(navigator), platform, JSON.stringify(navigator));
+});
+
+test("the live preview pages reuse the same versioned translation script", async () => {
+  const scripts = new Set();
+  for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
+    const url = new URL(`_site/app/src/electron/renderer/${page}`, root);
+    const html = await readFile(url, "utf8");
+    const urls = [...html.matchAll(SCRIPT_TAG)].map(match => new URL(match[1], url));
+    const translations = urls.filter(script => script.pathname.endsWith("/i18n.js"));
+    assert.equal(translations.length, 1, page);
+    assert.ok(translations[0].searchParams.get("v"), page);
+    scripts.add(translations[0].href);
+  }
+  assert.equal(scripts.size, 1);
+});
+
 test("archived periods include today's attribution and report only observed throughput", () => {
   const { stats, history } = demoStats(new Date(2026, 11, 1, 13));
   assert.equal(stats.periods.month.costUsd.toFixed(2), history.monthly.at(-1).cost.toFixed(2));

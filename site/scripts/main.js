@@ -42,6 +42,19 @@ function setupGitHubStars() {
   });
 }
 
+function desktopDownloadPlatform(nav) {
+  var agent = nav.userAgent || "";
+  var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
+  // Desktop-mode tablets can report macOS or Linux. Offer the release chooser
+  // for those ambiguous touch devices, including touchscreen Linux desktops.
+  if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|cros|windows phone/i.test(agent)
+      || (/mac|linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
+  if (/windows|^win/.test(hint)) return "windows";
+  if (/mac/.test(hint)) return "mac";
+  if (/linux|x11/.test(hint)) return "linux";
+  return "generic";
+}
+
 /* The primary download follows the visitor's OS, then upgrades itself to the
    exact latest GitHub Release asset when the API is reachable. macOS keeps the
    release chooser as its safe fallback because Safari does not reliably expose
@@ -55,20 +68,9 @@ function setupSmartDownloads() {
   var apiUrl = "https://api.github.com/repos/Javis603/token-monitor/releases/latest";
   var cacheKey = "token-monitor-latest-release-v1";
   var cacheMaxAge = 60 * 60 * 1000;
-  var platform = detectPlatform();
+  var platform = desktopDownloadPlatform(window.navigator);
   var architecture = "";
   var assets = [];
-
-  function detectPlatform() {
-    var hint = "";
-    try {
-      hint = String((window.navigator.userAgentData && window.navigator.userAgentData.platform) || window.navigator.platform || window.navigator.userAgent || "").toLowerCase();
-    } catch (e) {}
-    if (hint.indexOf("win") !== -1) return "windows";
-    if (hint.indexOf("mac") !== -1 || hint.indexOf("iphone") !== -1 || hint.indexOf("ipad") !== -1) return "mac";
-    if (hint.indexOf("linux") !== -1 || hint.indexOf("x11") !== -1) return "linux";
-    return "generic";
-  }
 
   function iconFor(key) {
     if (key === "windows") return "assets/icons/os-windows.svg";

@@ -12,6 +12,8 @@ import { prefersReducedMotion, silhouetteMask } from "../sharedUi.jsx";
 // motion frame — while the page itself renders the panel from the App's code.
 var PAGE = "app/src/electron/renderer/edgeDock/index.html?surface=notch";
 var NM = NotchGeo.NOTCH_METRICS;
+// The open native panel and its shoulders fit on this logical desktop.
+export const NOTCH_STAGE_MIN_WIDTH = 700;
 var SCREEN_HEIGHT = 420;
 // The panel caps its height at 38% of the display, as on a real screen; the
 // stage shows the top of a MacBook-sized display.
@@ -123,10 +125,10 @@ export default function RealNotch({ embedded = false, compact = false }) {
   useEffect(function trackWidth() {
     var el = stageRef.current;
     if (!el || typeof ResizeObserver !== "function") return undefined;
-    var observer = new ResizeObserver(function () { setWidth(Math.max(compact ? 380 : 700, Math.round(el.clientWidth))); });
+    var observer = new ResizeObserver(function () { setWidth(Math.max(NOTCH_STAGE_MIN_WIDTH, Math.round(el.clientWidth))); });
     observer.observe(el);
     return function () { observer.disconnect(); };
-  }, [compact]);
+  }, []);
 
   useEffect(function menuClock() {
     function paint() {

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useMediaQuery } from "../sharedUi.jsx";
-import { useSiteLang, useTelemetry } from "../telemetryStore.js";
+import { useMediaQuery, useVisibleDemo } from "../sharedUi.jsx";
+import { useSiteLang } from "../telemetryStore.js";
 import { MacMenuBar, renderMenuQuotas } from "./MacMenuBar.jsx";
-import RealNotch from "./RealNotch.jsx";
+import RealNotch, { NOTCH_STAGE_MIN_WIDTH } from "./RealNotch.jsx";
 import RealEdgeDock from "./RealEdgeDock.jsx";
 
 // The first screen: a Mac desktop with the App running on it — the Notch at the
@@ -49,13 +49,15 @@ function CompactDesktop() {
   const stageRef = useRef(null);
   const [surface, setSurface] = useState("notch");
   const [width, setWidth] = useState(380);
-  const desktopWidth = Math.max(380, width);
-  const height = surface === "notch" ? 280 : 460;
+  const isNotch = surface === "notch";
+  const desktopWidth = Math.max(isNotch ? NOTCH_STAGE_MIN_WIDTH : 380, width);
   const scale = width / desktopWidth;
+  // Fit the whole native panel at one scale, keeping wallpaper below it.
+  const stageHeight = isNotch ? 280 : 460 * scale;
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
-    const measure = () => setWidth(stage.clientWidth);
+    const measure = () => { if (stage.clientWidth) setWidth(stage.clientWidth); };
     measure();
     if (typeof ResizeObserver !== "function") return undefined;
     const observer = new ResizeObserver(measure);
@@ -74,8 +76,8 @@ function CompactDesktop() {
           ))}
         </div>
       </div>
-      <div className="compact-desktop-stage" ref={stageRef} style={{ height: height * scale }}>
-        <div className="live-desktop" style={{ width: desktopWidth, height, transform: "scale(" + scale + ")" }}>
+      <div className="compact-desktop-stage" ref={stageRef} style={{ height: stageHeight }}>
+        <div className="live-desktop" style={{ width: desktopWidth, height: stageHeight / scale, transform: "scale(" + scale + ")" }}>
           <div className="desktop-wallpaper" aria-hidden="true" />
           {surface === "notch" ? <RealNotch embedded compact /> : <RealEdgeDock embedded />}
         </div>
@@ -97,7 +99,7 @@ function FullDesktop() {
   var [trayOpen, setTrayOpen] = useState(true);
   var [trayImage, setTrayImage] = useState("");
   var [widgetReady, setWidgetReady] = useState(false);
-  var telemetry = useTelemetry();
+  var demo = useVisibleDemo(deskRef);
   var widgetRef = useRef(null);
   var historyRef = useRef(null);
   var dismissHistoryRef = useRef(null);
@@ -139,7 +141,7 @@ function FullDesktop() {
   useEffect(() => {
     var app = widgetRef.current?.contentWindow;
     if (widgetReady && app?.renderCustomTrayLayout) setTrayImage(renderMenuQuotas(app, app.statsForTrayComposer()));
-  }, [widgetReady, telemetry.liveTick]);
+  }, [widgetReady, demo]);
 
   useEffect(() => {
     var button = trayRef.current;

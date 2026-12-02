@@ -22,7 +22,7 @@ function useDemoFrame(page, embed, titleKey) {
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
   }
   useEffect(syncLanguage, [lang]);
-  return { ref: frameRef, src, onLoad: syncLanguage, title: t(titleKey) };
+  return { ref: frameRef, src, loading: "lazy", onLoad: syncLanguage, title: t(titleKey) };
 }
 
 function DashboardView({ frameWidth }) {

@@ -508,17 +508,18 @@ window.setTimeout(function () {
   emit("onStatsPush", { event: "status", data: { connected: true, mode: "client" } });
 }, 0);
 function refreshDemo(snapshot) {
+  if (snapshot === current) return;
   current = snapshot;
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
   if (surface) renderDock();
 }
 if (demoHost) {
-  var unsubscribe = demoHost.subscribe(refreshDemo);
+  var section = window.frameElement?.closest("[data-react-island]");
+  var unsubscribe = demoHost.subscribe(refreshDemo, section);
   window.addEventListener("pagehide", function () { unsubscribe(); });
   window.addEventListener("pageshow", function (event) {
     if (!event.persisted) return;
-    unsubscribe = demoHost.subscribe(refreshDemo);
-    refreshDemo(demoHost.read());
+    unsubscribe = demoHost.subscribe(refreshDemo, section);
   });
 } else {
   window.setInterval(function () {

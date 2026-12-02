@@ -10,7 +10,7 @@
     <meta property="og:type" content="website">
     <meta property="og:image" content="assets/icon.png">
     <meta name="theme-color" content="#06070a">
-    <link rel="icon" href="assets/icon.png">
+    <link rel="icon" href="assets/brand-small.png">
     <script>document.documentElement.classList.add("js");</script>
     <!-- Development links; the build collapses them into site.css, which also
          carries the App's own notch and dashboard rules. -->
@@ -28,7 +28,7 @@
     <header class="site-header" data-site-header>
       <nav class="nav shell" aria-label="Primary" data-i18n-attr="aria-label:nav.primary">
         <a class="brand" href="#top" aria-label="Token Monitor home" data-i18n-attr="aria-label:nav.home">
-          <img class="brand-mark" src="assets/icon.png" alt="" width="36" height="36">
+          <img class="brand-mark" src="assets/brand-small.png" alt="" width="36" height="36">
           <span>Token Monitor</span>
         </a>
         <div class="nav-actions">
@@ -89,7 +89,7 @@
                 <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
                 <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
               </a>
-              <button type="button" class="copy-command" data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+              <button type="button" class="copy-command" data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
                 <span class="copy-command-prompt" aria-hidden="true">$</span>
                 <code>brew install --cask token-monitor</code>
                 <span class="copy-command-icon" aria-hidden="true">
@@ -174,7 +174,7 @@
       <section class="section closing" id="download" data-reveal>
         <div class="shell closing-inner">
           <div class="closing-glow" aria-hidden="true"></div>
-          <img class="closing-icon" src="assets/app.png" alt="" width="88" height="88">
+          <img class="closing-icon" loading="lazy" src="assets/app-small.webp" alt="" width="88" height="88">
           <h2 data-i18n="download.title">See where every token goes.</h2>
           <p class="section-lede" data-i18n="download.lede">Free and open source. Install in a minute; it starts tracking this machine with no account and no setup.</p>
 
@@ -183,7 +183,7 @@
               <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
               <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
             </a>
-            <button type="button" class="copy-command" data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+            <button type="button" class="copy-command" data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
               <span class="copy-command-prompt" aria-hidden="true">$</span>
               <code>brew install --cask token-monitor</code>
               <span class="copy-command-icon" aria-hidden="true">
@@ -223,7 +223,7 @@
     <footer class="site-footer">
       <div class="shell footer-inner">
         <div class="footer-brand">
-          <img src="assets/icon.png" alt="" width="28" height="28">
+          <img src="assets/brand-small.png" alt="" width="28" height="28">
           <div>
             <strong>Token Monitor</strong>
             <p data-i18n="footer.tagline">Local-first token, cost and limit tracking for AI coding tools.</p>
