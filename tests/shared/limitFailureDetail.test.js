@@ -59,8 +59,11 @@ test('failure detail separates what the published status collapses into unavaila
 });
 
 test('fetchJson preserves caller cancellation before fetch and while reading the body', async () => {
-  const reason = new Error('account refresh cancelled');
-  for (const abortBeforeFetch of [true, false]) {
+  for (const [abortBeforeFetch, reason] of [
+    [true, undefined],
+    [false, undefined],
+    [false, new Error('account refresh cancelled')]
+  ]) {
     const parent = new AbortController();
     if (abortBeforeFetch) parent.abort(reason);
     const request = fetchJson('https://example.test/usage', {}, {
@@ -73,7 +76,7 @@ test('fetchJson preserves caller cancellation before fetch and while reading the
         } };
       }
     });
-    await assert.rejects(request, (error) => error === reason);
+    await assert.rejects(request, (error) => error === parent.signal.reason);
   }
 });
 
