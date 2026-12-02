@@ -386,21 +386,37 @@ if (window.location.pathname.indexOf("/limits/history.html") !== -1) {
 var rateHistorySeeded = false;
 function seedDashboardRates() {
   if (rateHistorySeeded || surface || window.location.pathname.indexOf("/dashboard/") === -1) return;
-  if (typeof observeStatsRates !== "function" || typeof rateHistory === "undefined" || typeof deviceRateTrackers === "undefined") return;
+  if (typeof observeStatsRates !== "function" || typeof rateHistory === "undefined" || !rateHistory
+    || typeof deviceRateTrackers === "undefined" || !window.TokenMonitorTokenRate) return;
   rateHistorySeeded = true;
   // The dashboard's classic script shares this page scope. Seed its reading
   // baseline and chart directly, leaving the stream for real demo snapshots.
   var now = Date.parse(current.records[0].updatedAt);
   observeStatsRates(demoStatsWithThroughputAt(current.stats, now - DEMO_UPDATE_MS));
   rateHistory.reset();
-  for (var device of deviceRateTrackers.values()) device.history.reset();
-  for (var offset = 31; offset > 0; offset--) {
-    var sampledAt = now - offset * DEMO_UPDATE_MS;
-    var sample = demoLiveRateSample(new Date(sampledAt));
-    var stamp = { sampledAt: sampledAt, revision: -sampledAt };
-    rateHistory.observe({ ...sample, ...stamp });
-    for (var reading of sample.devices) {
-      deviceRateTrackers.get(reading.id)?.history.observe({ ...reading, ...stamp });
+  var replayTime;
+  function replayTracker() {
+    return window.TokenMonitorTokenRate.createLiveTokenRateGroupTracker({ now: () => replayTime, activeMs: 12000 });
+  }
+  function observeHistory(tracker, history, entries) {
+    var sample = tracker.observe(entries).sample;
+    if (sample && !sample.idle) history.observe({ ...sample, revision: -sample.sampledAt });
+  }
+  var fleetTracker = replayTracker();
+  var replayDevices = new Map();
+  for (var [id, device] of deviceRateTrackers) {
+    device.history.reset();
+    replayDevices.set(id, replayTracker());
+  }
+  for (var offset = 32; offset > 0; offset--) {
+    replayTime = now - offset * DEMO_UPDATE_MS;
+    var frame = demoStatsWithThroughputAt(current.stats, replayTime);
+    var entries = frame.devices.map(device => ({
+      id: device.deviceId, period: device.periods.today
+    }));
+    observeHistory(fleetTracker, rateHistory, entries);
+    for (var entry of entries) {
+      observeHistory(replayDevices.get(entry.id), deviceRateTrackers.get(entry.id).history, [entry]);
     }
   }
 }
