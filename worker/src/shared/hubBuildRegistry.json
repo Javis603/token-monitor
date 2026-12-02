@@ -620,15 +620,7 @@
       },
       {
         "revision": 155,
-        "buildId": "sha256:99bcd5e0fcf61d2427c1077b37d9c54c7c20cbd0743f896c8736d32bf3ea7da3"
-      },
-      {
-        "revision": 156,
-        "buildId": "sha256:31ea60d66557cb44a2699e2395856ad01b37b5741298bfe8283916a4bc1b9cc4"
-      },
-      {
-        "revision": 157,
-        "buildId": "sha256:ac95efd1bd1ef5f20dfdf9bc93beddb18756d97cc2b690e376af232eb1f60564"
+        "buildId": "sha256:7a7dcba7013c74dcc040abc414b5ef9050f1554cfdf835d91883334c3b31f9ce"
       }
     ],
     "node-hub": [

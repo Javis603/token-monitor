@@ -1041,9 +1041,9 @@ function reconcileRenamedGlobalModels(period, input) {
           const retained = Object.values(period.clientModelUnpricedTokens || {}).reduce((sum, models) => sum + (models[raw] || 0), 0);
           if (retained > 0) attributed = Math.max(0, unpriced - retained);
         }
-        // Without a client split, retain only what cannot fit in the other bucket.
+        // Without a client split, keep the saved attribution on the raw model up to its remaining token count.
         const toCanonical = Math.max(unpriced - retainedTokens, Math.min(attributed ?? 0, moved, unpriced));
-        const toRaw = attributed === undefined ? Math.max(0, unpriced - moved) : unpriced - toCanonical;
+        const toRaw = unpriced - toCanonical;
         if (toRaw) period.modelUnpricedTokens[raw] = toRaw;
         else delete period.modelUnpricedTokens[raw];
         if (toCanonical) period.modelUnpricedTokens[canonical] = (period.modelUnpricedTokens[canonical] || 0) + toCanonical;

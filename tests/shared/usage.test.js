@@ -1318,6 +1318,22 @@ test('a shared route moves its client-attributed unpriced tokens into the canoni
   }
 });
 
+test('a partial rename without client pricing preserves the saved model subtotal up to its remaining capacity', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [unpriced, expectedRaw] of [[30, 30], [75, 40]]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: unpriced, modelUnpricedTokens: { [raw]: unpriced }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, unpriced - expectedRaw);
+    assert.equal(period.unpricedTokens, unpriced);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
 test('a shared Antigravity rename leaves period timing available without claiming a zero model baseline', () => {
   const old = 'gemini-pro-orchestrator-neon';
   const timing = { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 600 };
