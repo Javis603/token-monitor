@@ -82,19 +82,43 @@ export default function HeroStage() {
   useLayoutEffect(function followPageScroll() {
     var frame = frameRef.current;
     if (compact || reducedMotion) return;
-    var pending = 0;
-    function update() {
-      pending = 0;
+    function scrollTilt() {
       var top = frame.getBoundingClientRect().top + window.scrollY;
       var duration = Math.max(1, top - window.innerHeight * 0.14);
       var remaining = 1 - Math.min(1, Math.max(0, window.scrollY / duration));
-      var eased = remaining * remaining * (3 - 2 * remaining);
-      frame.style.setProperty("--dashboard-tilt-amount", eased.toFixed(4));
+      return remaining * remaining * (3 - 2 * remaining);
+    }
+    var amount = scrollTilt();
+    var target = amount;
+    var pending = 0;
+    var lastFrame = null;
+    var needsMeasurement = false;
+    function paint() {
+      frame.style.setProperty("--dashboard-tilt-amount", amount.toFixed(4));
+    }
+    function update(now) {
+      pending = 0;
+      if (needsMeasurement) {
+        target = scrollTilt();
+        needsMeasurement = false;
+      }
+      // A long frame should pause the motion, not advance it by a large angle.
+      var elapsed = lastFrame === null ? 1000 / 60 : Math.min(now - lastFrame, 24);
+      amount += (target - amount) * (1 - Math.exp(-elapsed / 70));
+      if (Math.abs(target - amount) < 0.005) {
+        amount = target;
+        lastFrame = null;
+      } else {
+        lastFrame = now;
+        pending = requestAnimationFrame(update);
+      }
+      paint();
     }
     function schedule() {
+      needsMeasurement = true;
       if (!pending) pending = requestAnimationFrame(update);
     }
-    update();
+    paint();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     return function cleanup() {

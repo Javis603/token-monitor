@@ -391,6 +391,16 @@ test("six-language plugin guides use the first API and packageable manifest exam
 test("demo quota histories are continuous, current and fully attributed", () => {
   const now = new Date();
   const { stats } = demoStats(now);
+  const featured = {
+    codex: ["Pro", ["weekly"]],
+    opencode: ["Go", ["session", "weekly", "billing"]],
+    devin: ["Max", ["weekly"]]
+  };
+  for (const [id, [plan, kinds]] of Object.entries(featured)) {
+    const account = stats.limits.providers.find(provider => provider.provider === id);
+    assert.equal(account?.planLabel, plan, id);
+    assert.deepEqual(account.windows.map(window => window.kind), kinds, id);
+  }
   const windows = stats.limits.providers.flatMap(provider => (provider.windows || []).map(window => ({ provider, window })));
   assert.ok(windows.length >= 10);
   for (const { provider, window } of windows) {

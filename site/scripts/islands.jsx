@@ -6,6 +6,7 @@ import ToolsDirectory from "./components/ToolsDirectory.jsx";
 import SurfacesBento from "./components/SurfacesBento.jsx";
 import PluginsShowcase from "./components/PluginsShowcase.jsx";
 import SyncPrivacySection from "./components/SyncPrivacySection.jsx";
+import { DEMO_UPDATE_MS, demoStats } from "../app-demo/demoFleet.js";
 
 var ISLANDS = {
   "side-rays": SideRays,
@@ -15,6 +16,19 @@ var ISLANDS = {
   "surfaces-bento": SurfacesBento,
   "plugins-showcase": PluginsShowcase,
   "sync-privacy": SyncPrivacySection
+};
+
+// All embedded renderers read the same fleet. Build it once per live tick so
+// scrolling into a group of frames does not start several history builds.
+var demoSnapshot;
+var demoTick;
+window.tokenMonitorSiteDemoStats = function (now) {
+  var tick = Math.floor(now.getTime() / DEMO_UPDATE_MS);
+  if (tick !== demoTick) {
+    demoSnapshot = demoStats(now);
+    demoTick = tick;
+  }
+  return demoSnapshot;
 };
 
 function mountAllIslands() {
@@ -34,7 +48,7 @@ function mountAllIslands() {
           observer.disconnect();
           mount();
         }
-      }, { rootMargin: "600px" });
+      }, { rootMargin: "180px" });
       observer.observe(host.parentElement);
     } else {
       mount();

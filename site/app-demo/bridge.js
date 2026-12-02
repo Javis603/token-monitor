@@ -7,7 +7,7 @@
 // dock host (scripts/components/RealEdgeDock.jsx) plays the main process: it
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
-import { demoLiveRateSample, demoRateBackfillStats, demoStats } from "./demoFleet.js";
+import { DEMO_UPDATE_MS, demoLiveRateSample, demoRateBackfillStats, demoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
@@ -15,7 +15,17 @@ import { demoUsageHistory } from "./demoHistoryData.js";
 var params = new URLSearchParams(window.location.search);
 var surface = params.get("surface") || "";
 var listeners = Object.create(null);
-var current = demoStats(new Date());
+var readDemoStats = demoStats;
+try {
+  if (window.parent !== window && typeof window.parent.tokenMonitorSiteDemoStats === "function") {
+    readDemoStats = window.parent.tokenMonitorSiteDemoStats;
+  }
+} catch {
+  // The standalone preview can also be framed by a different origin.
+}
+var current = readDemoStats(new Date());
+var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
+var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
 var settings = demoSettings();
 var hostLayout = null;
 var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -51,7 +61,7 @@ function nativeMaterialState() {
 // defaultSettings()), following the website's language when it passes one.
 function demoSettings() {
   var lang = params.get("lang");
-  var demoLimitProviders = "claude,codex,antigravity";
+  var demoLimitProviders = DEMO_LIMIT_PROVIDERS.join(",");
   return Object.assign({}, __TM_DEFAULT_SETTINGS__, {
     vendorColors: Object.fromEntries(vendors.VENDOR_PRESENTATION
       .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
@@ -59,6 +69,7 @@ function demoSettings() {
     limitProviders: demoLimitProviders,
     limitProviderOrder: demoLimitProviders,
     homeLimitProviderOrder: demoLimitProviders,
+    homeLimitAccountCount: DEMO_LIMIT_PROVIDERS.length,
     dashboardQuotaProviderOrder: demoLimitProviders,
     dashboardFlowMode: "stagger"
   }, params.get("presentation") === "tray" ? { trayMode: true } : {}, lang ? { language: lang } : {});
@@ -105,13 +116,11 @@ function dockCells() {
   });
 }
 
-// The website's rail: today's usage, three accounts, sessions by tool and the
+// The website's rail: today's usage, quota accounts, sessions by tool and the
 // live rate — normalized by the App's own edgeDock/items.js.
 var DEMO_DOCK_ITEMS = [
   { type: "stat", metric: "today" },
-  { type: "limit", provider: "claude" },
-  { type: "limit", provider: "codex" },
-  { type: "limit", provider: "antigravity" },
+  ...DEMO_DOCK_LIMIT_PROVIDERS.map(provider => ({ type: "limit", provider })),
   { type: "stat", metric: "sessions", cellDetail: "clients" },
   { type: "stat", metric: "liveRate" }
 ];
@@ -214,10 +223,12 @@ if (surface === "rail") {
 }
 if (surface) {
   document.addEventListener("pointermove", function (event) {
-    if (!event.isPrimary) return;
-    toHost({ event: "pointer", x: event.clientX, y: event.clientY, ...dragDelta(event) });
+    if (!event.isPrimary || event.pointerType === "touch" && !railPress) return;
+    toHost({ event: "pointer", x: event.clientX, y: event.clientY, pointerType: event.pointerType, ...dragDelta(event) });
   });
-  document.addEventListener("pointerleave", function () { toHost({ event: "leave" }); });
+  document.addEventListener("pointerleave", function (event) {
+    if (event.pointerType !== "touch") toHost({ event: "leave" });
+  });
   document.documentElement.addEventListener("mouseleave", function () { toHost({ event: "leave" }); });
 }
 
@@ -484,10 +495,10 @@ window.setTimeout(function () {
 }, 0);
 window.setInterval(function () {
   if (document.hidden) return;
-  current = demoStats(new Date());
+  current = readDemoStats(new Date());
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
   if (surface) renderDock();
-}, 4000);
+}, DEMO_UPDATE_MS);
 
 if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
   emit("onNativeMaterialState", nativeMaterialState());
@@ -508,5 +519,8 @@ window.addEventListener("message", function (event) {
   } else if (event.data.type === "tm-demo-layout" && surface) {
     hostLayout = event.data.layout;
     renderDock();
+  } else if (event.data.type === "tm-demo-shape-frame" && surface === "bubble" && hostLayout?.shape) {
+    hostLayout.shape = event.data.shape;
+    emit("onShapeFrame", { shape: event.data.shape, side: event.data.side });
   }
 });

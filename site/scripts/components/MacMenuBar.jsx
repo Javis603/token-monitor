@@ -14,8 +14,13 @@ export function renderMenuQuotas(app, stats, preset = "pct") {
   for (var provider of ["codex", "claude"]) {
     if (items.length) add("spacer");
     add("providerIcon", provider);
-    add(preset === "bars" ? "doubleBar" : "doublePercent", provider);
-    if (preset === "reset") add("doubleReset", provider);
+    var multipleWindows = (stats.limits?.providers.find(account => account.provider === provider)?.windows.length || 0) > 1;
+    if (preset === "bars") add(multipleWindows ? "doubleBar" : "singleBar", provider);
+    else if (preset === "reset" && !multipleWindows) add("percentReset", provider);
+    else {
+      add(multipleWindows ? "doublePercent" : "percent", provider);
+      if (preset === "reset") add("doubleReset", provider);
+    }
   }
   var colors = { text: "#fff", fill: "#fff", track: "rgba(255,255,255,.3)" };
   return app.renderCustomTrayLayout(stats, { version: api.VERSION, items }, 44, colors,

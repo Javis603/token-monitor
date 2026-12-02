@@ -97,7 +97,7 @@ function framePayload(current, progress, expanded, slots) {
 // `embedded` puts the notch on a desktop the caller draws (LiveDesktop.jsx):
 // the caller owns the wallpaper and menu bar; the panel opens once to show
 // itself, then waits for the pointer.
-export default function RealNotch({ embedded = false }) {
+export default function RealNotch({ embedded = false, compact = false }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var frameRef = useRef(null);
@@ -109,7 +109,7 @@ export default function RealNotch({ embedded = false }) {
   var closeTimer = useRef(0);
   var [width, setWidth] = useState(1100);
   var [shape, setShape] = useState("auto");
-  var [expanded, setExpanded] = useState(false);
+  var [expanded, setExpanded] = useState(compact);
   var [ready, setReady] = useState(false);
   var [content, setContent] = useState({ height: 180, slots: { left: 17, right: 42 } });
   var [clock, setClock] = useState("");
@@ -123,10 +123,10 @@ export default function RealNotch({ embedded = false }) {
   useEffect(function trackWidth() {
     var el = stageRef.current;
     if (!el || typeof ResizeObserver !== "function") return undefined;
-    var observer = new ResizeObserver(function () { setWidth(Math.max(700, Math.round(el.clientWidth))); });
+    var observer = new ResizeObserver(function () { setWidth(Math.max(compact ? 380 : 700, Math.round(el.clientWidth))); });
     observer.observe(el);
     return function () { observer.disconnect(); };
-  }, []);
+  }, [compact]);
 
   useEffect(function menuClock() {
     function paint() {
@@ -205,14 +205,14 @@ export default function RealNotch({ embedded = false }) {
           if (previous.height === height && JSON.stringify(previous.slots) === JSON.stringify(slots)) return previous;
           return { height, slots };
         });
-      } else if (message.event === "pointer") {
+      } else if (!compact && message.event === "pointer") {
         var bounds = progressRef.current > 0.5 ? current.open : current.closed;
         var x = message.x + current.canvas.x;
         var y = message.y + current.canvas.y;
         var inside = x >= bounds.x - 6 && x <= bounds.x + bounds.width + 6 && y >= bounds.y && y <= bounds.y + bounds.height + 6;
         if (inside) { cancelClose(); setExpanded(true); }
         else { cancelClose(); closeTimer.current = window.setTimeout(function () { setExpanded(false); }, CLOSE_DELAY_MS); }
-      } else if (message.event === "leave") {
+      } else if (!compact && message.event === "leave") {
         cancelClose();
         closeTimer.current = window.setTimeout(function () { setExpanded(false); }, CLOSE_DELAY_MS);
       } else if (message.event === "press") {
@@ -224,7 +224,7 @@ export default function RealNotch({ embedded = false }) {
     }
     window.addEventListener("message", onMessage);
     return function () { window.removeEventListener("message", onMessage); window.clearTimeout(closeTimer.current); };
-  }, [current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
+  }, [compact, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
 
   useEffect(function followLanguage() {
     var frame = frameRef.current;

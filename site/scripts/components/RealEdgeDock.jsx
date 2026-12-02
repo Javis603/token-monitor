@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { silhouetteMask } from "../sharedUi.jsx";
+import { silhouetteMask, useMediaQuery } from "../sharedUi.jsx";
+import CardSpring from "../../../src/electron/cardSpring.js";
 import Geometry from "../../../src/electron/edgeDock/geometry.js";
 import Shapes from "../../../src/electron/renderer/edgeDock/shapes.js";
 import { useSiteLang } from "../telemetryStore.js";
@@ -14,6 +15,8 @@ var PAGE = "app/src/electron/renderer/edgeDock/index.html";
 var M = Geometry.EDGE_DOCK_METRICS;
 var STAGE_HEIGHT = 600;
 var CLOSE_DELAY_MS = 260;
+const CARD_FRAME_KEYS = ["x", "y", "width", "height", "tailY"];
+const { CARD_MOVE_MS, CARD_SPRING, advanceCardFrame } = CardSpring;
 
 function railShape(rail, side, floatingProgress) {
   var options = { width: rail.width, height: rail.height, side: side, floatingProgress, shoulder: M.shoulder, radius: M.railRadius };
@@ -26,7 +29,7 @@ function railShape(rail, side, floatingProgress) {
   };
 }
 
-function bubbleShape(bounds, side) {
+function bubbleShape(bounds, target, side) {
   var path = Shapes.toSvgPath(Shapes.bubbleCommands({
     width: bounds.width,
     height: bounds.height,
@@ -43,7 +46,7 @@ function bubbleShape(bounds, side) {
     d: path,
     outline: path,
     contentBounds: { y: 0, height: bounds.height },
-    contentTarget: { y: 0, height: bounds.height }
+    contentTarget: { y: target.y - bounds.y, height: target.height }
   };
 }
 
@@ -90,6 +93,11 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   var stageRef = useRef(null);
   var railRef = useRef(null);
   var bubbleRef = useRef(null);
+  var paintedBubble = useRef(null);
+  var bubbleMotion = useRef(null);
+  var bubbleAnimation = useRef(0);
+  var reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  var touchOnly = useMediaQuery("(hover: none)");
   var closeTimer = useRef(0);
   var [width, setWidth] = useState(960);
   var [stageHeight, setStageHeight] = useState(STAGE_HEIGHT);
@@ -123,6 +131,9 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   // Keep the last placed card onscreen while the renderer measures the next one.
   var placedIndex = cells.findIndex(cell => cell.id === measured?.cellId);
   var bubble = focus !== null && placedIndex >= 0 ? Geometry.edgeDockBubbleBounds({ railBounds: rail, cellIndex: placedIndex, height: measured.height, workArea: workArea, side: side, metrics: M }) : null;
+  var { x: bubbleX, y: bubbleY, width: bubbleWidth, height: bubbleHeight, tailY } = bubble || {};
+  var focusedId = cells[focus]?.id;
+  var maxCardHeight = stageHeight - menuBar - M.screenMargin * 2;
 
   useEffect(function trackWidth() {
     var el = stageRef.current;
@@ -154,20 +165,70 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     });
   }, [ready.rail, side, railMotion.progress, rail.height, rail.width, focus, cells, post]);
 
-  // Card render: the focused cell, placed once the page has measured it.
-  useEffect(function renderBubble() {
+  useLayoutEffect(() => () => cancelAnimationFrame(bubbleAnimation.current), []);
+
+  // A switch starts when the next card reports its size. Keep the renderer's
+  // content transition and the host's glass silhouette on the same frame.
+  useLayoutEffect(function renderBubble() {
     if (!ready.bubble) return;
-    var placed = bubble && measured && cells[focus] && measured.cellId === cells[focus].id ? measured : null;
-    post(bubbleRef.current, {
+    var iframe = bubbleRef.current;
+    var shell = iframe.parentElement;
+    var target = bubbleX === undefined ? null : { x: bubbleX, y: bubbleY, width: bubbleWidth, height: bubbleHeight, tailY };
+    var placed = target && measured.cellId === focusedId ? measured : null;
+    var previous = paintedBubble.current;
+    var motion = bubbleMotion.current;
+    var switching = previous && measured && previous.cellId !== measured.cellId;
+    var sameDestination = motion && target && CARD_FRAME_KEYS.every(key => motion.to[key] === target[key]);
+    var changes = previous && target && CARD_FRAME_KEYS.some(key => previous.frame[key] !== target[key]);
+    var moving = !reducedMotion && (sameDestination || (changes && (switching || motion)));
+
+    function paint(frame) {
+      var shape = bubbleShape(frame, target, side);
+      Object.assign(shell.style, {
+        left: frame.x + "px",
+        top: frame.y + "px",
+        width: frame.width + "px",
+        height: frame.height + "px",
+        clipPath: "path('" + shape.d + "')",
+        ...silhouetteMask(shape)
+      });
+      paintedBubble.current = { frame, cellId: measured.cellId };
+      return shape;
+    }
+
+    if (!moving || !sameDestination) {
+      cancelAnimationFrame(bubbleAnimation.current);
+      bubbleMotion.current = null;
+      if (moving) {
+        var from = previous.frame;
+        var next = {
+          keys: CARD_FRAME_KEYS, from, to: target, frame: from,
+          initialVelocity: motion?.velocity || {}, velocity: {}, startedAt: performance.now()
+        };
+        bubbleMotion.current = next;
+        function advance(now) {
+          var elapsed = now - next.startedAt;
+          var done = elapsed >= CARD_MOVE_MS;
+          var shape = paint(advanceCardFrame(next, elapsed, CARD_SPRING, done));
+          iframe.contentWindow.postMessage({ type: "tm-demo-shape-frame", shape, side }, window.location.origin);
+          if (done) bubbleMotion.current = null;
+          else bubbleAnimation.current = requestAnimationFrame(advance);
+        }
+        bubbleAnimation.current = requestAnimationFrame(advance);
+      }
+    }
+    if (!target) paintedBubble.current = null;
+    var frame = bubbleMotion.current?.frame || target;
+    post(iframe, {
       side: side,
-      shape: bubble ? bubbleShape(bubble, side) : null,
+      shape: frame ? paint(frame) : null,
       cellIndex: focus,
       placed: placed,
       reveal: reveal.current,
       cardWidth: M.bubbleWidth,
-      maxCardHeight: stageHeight - menuBar - M.screenMargin * 2
+      maxCardHeight: maxCardHeight
     });
-  }, [ready.bubble, side, focus, measured, reveal, bubble && bubble.height, bubble && bubble.tailY, post]);
+  }, [ready.bubble, side, focus, focusedId, measured, bubbleX, bubbleY, bubbleWidth, bubbleHeight, tailY, maxCardHeight, reducedMotion, post]);
 
   useEffect(function listen() {
     function cancelClose() { window.clearTimeout(closeTimer.current); }
@@ -213,26 +274,31 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
           followDrag(message);
           return;
         }
+        if (message.pointerType === "touch") return;
         var index = Geometry.edgeDockCellAt({ x: railRef.current.offsetLeft + message.x, y: railRef.current.offsetTop + message.y }, Object.assign({}, rail, { x: railRef.current.offsetLeft, y: railRef.current.offsetTop }), (kinds || []).length, M);
         if (index === null) { scheduleClose(); return; }
         cancelClose();
         selectCell(index);
       } else if (fromBubble && message.event === "pointer") {
         cancelClose();
-      } else if (message.event === "leave") {
+      } else if (!touchOnly && message.event === "leave") {
         scheduleClose();
       } else if (fromRail && message.event === "click" && Number.isInteger(message.cellIndex)) {
         cancelClose();
-        selectCell(message.cellIndex);
+        selectCell(touchOnly && activeCell.current === message.cellIndex ? null : message.cellIndex);
       } else if (fromBubble && message.event === "bubbleSize") {
-        setMeasured({ cellId: message.cellId, height: Math.round(message.height) });
+        if (cells[activeCell.current]?.id !== message.cellId || !Number.isFinite(message.height) || message.height <= 0) return;
+        var height = Math.min(Math.round(message.height), maxCardHeight);
+        setMeasured(previous => previous?.cellId === message.cellId && previous.height === height
+          ? previous
+          : { cellId: message.cellId, height });
       } else if (fromBubble && message.event === "dismiss") {
         selectCell(null);
       }
     }
     window.addEventListener("message", onMessage);
     return function () { window.removeEventListener("message", onMessage); cancelClose(); };
-  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells.length]);
+  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly]);
 
   useEffect(function followLanguage() {
     [railRef.current, bubbleRef.current].forEach(function (frame) {
@@ -241,9 +307,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   }, [lang, ready.rail, ready.bubble]);
 
   var railOutline = railShape(rail, side, railMotion.progress);
-  var bubbleOutline = bubble && bubbleShape(bubble, side);
   var railBox = { left: railMotion.x, top: rail.y, width: rail.width, height: rail.height };
-  var bubbleBox = bubble && { left: bubble.x, top: bubble.y, width: bubble.width, height: bubble.height };
   var frames = (
     <>
       <div
@@ -259,9 +323,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       </div>
       <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}
-        style={bubble
-          ? { ...bubbleBox, ...silhouetteMask(bubbleOutline), clipPath: "path('" + bubbleOutline.d + "')" }
-          : { left: (side === "right" ? rail.x - M.bubbleGap - M.bubbleWidth - M.bubbleTail : rail.x + rail.width + M.bubbleGap) + "px", top: rail.y + "px", width: M.bubbleWidth + M.bubbleTail + "px", height: "220px" }}
+        style={{ "--dock-bubble-width": M.bubbleWidth + M.bubbleTail + "px" }}
       >
         <iframe
           ref={bubbleRef}

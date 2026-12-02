@@ -6,6 +6,8 @@
 import usage from "../../src/shared/usage.js";
 import historyApi from "../../src/shared/history.js";
 
+export const DEMO_UPDATE_MS = 4000;
+
 var DAY_MS = 86400000;
 var HISTORY_DAYS = 548;
 var FLEET_TODAY_BASELINE = 1.12e9;
@@ -14,8 +16,8 @@ var FLEET_ALL_TIME_TARGET = 520e9;
 var CLIENT_MODELS = {
   claude: [["claude-fable-5-2", 0.82, 3], ["claude-sonnet-5", 0.18, 1.5]],
   codex: [["gpt-6.2-astra", 0.76, 1.25], ["gpt-5.6-mini", 0.24, 0.3]],
-  cursor: [["composer-2", 1, 0.9]],
-  opencode: [["grok-4.7", 0.78, 0.5], ["gpt-5.6-mini", 0.22, 0.3]],
+  cursor: [["grok-4.7", 1, 0.9]],
+  opencode: [["deepseek-v4.1-flash", 0.78, 0.5], ["gpt-5.6-mini", 0.22, 0.3]],
   kimi: [["kimi-k3", 1, 0.6]],
   copilot: [["gpt-5.6-mini", 0.64, 0.3], ["claude-sonnet-5", 0.36, 1.5]],
   antigravity: [["gemini-4-neon", 1, 1.1]],
@@ -286,11 +288,17 @@ function limitsFor(now) {
       { provider: "copilot", accountKey: "sha256:demo-copilot", accountEmail: "pilot@example.com", planLabel: "Pro", status: "ok", source: "api", updatedAt: stamp,
         windows: [{ kind: "billing", usedPercent: 28, resetsAt: at(15 * 1440 + 310) }] },
       { provider: "codex", accountKey: "sha256:demo-codex", accountEmail: "codex@example.com", planLabel: "Pro", status: "ok", source: "rpc", updatedAt: stamp,
-        windows: [{ kind: "session", windowMinutes: 300, usedPercent: 38, resetsAt: at(135) }, { kind: "weekly", usedPercent: 57, resetsAt: at(6 * 1440 + 600) }] },
+        windows: [{ kind: "weekly", windowMinutes: 10080, usedPercent: 57, resetsAt: at(6 * 1440 + 600) }] },
       { provider: "antigravity", accountKey: "sha256:demo-antigravity", accountEmail: "nova@example.com", planLabel: "Pro", status: "ok", source: "rpc", updatedAt: stamp,
         windows: [{ kind: "session", windowMinutes: 300, usedPercent: 12, resetsAt: at(260) }, { kind: "weekly", usedPercent: 22, resetsAt: at(5 * 1440 + 480) }] },
-      { provider: "opencode", accountKey: "sha256:demo-opencode", accountEmail: "oss@example.com", planLabel: "Team", status: "ok", source: "web", updatedAt: stamp,
-        windows: [{ kind: "session", windowMinutes: 300, usedPercent: 49, resetsAt: at(190) }, { kind: "weekly", usedPercent: 31, resetsAt: at(4 * 1440 + 420) }] }
+      { provider: "opencode", accountKey: "sha256:demo-opencode", accountEmail: "oss@example.com", planLabel: "Go", status: "ok", source: "web", updatedAt: stamp,
+        windows: [
+          { kind: "session", productId: "go", windowMinutes: 300, usedPercent: 4, resetsAt: at(131) },
+          { kind: "weekly", productId: "go", windowMinutes: 10080, usedPercent: 23, resetsAt: at(4 * 1440 + 1080) },
+          { kind: "billing", productId: "go", windowMinutes: 43200, usedPercent: 79, resetsAt: at(16 * 1440 + 1260) }
+        ] },
+      { provider: "devin", accountKey: "sha256:demo-devin", accountEmail: "devin@example.com", planLabel: "Max", status: "ok", source: "web", updatedAt: stamp,
+        windows: [{ kind: "weekly", windowMinutes: 10080, usedPercent: 84, resetsAt: at(4 * 1440 + 120) }] }
     ]
   };
 }

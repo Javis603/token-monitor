@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMediaQuery } from "../sharedUi.jsx";
 import { useSiteLang, useTelemetry } from "../telemetryStore.js";
 import { MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
 import RealNotch from "./RealNotch.jsx";
@@ -43,7 +44,52 @@ function initialHistoryState() {
   };
 }
 
+function CompactDesktop() {
+  const { t } = useSiteLang();
+  const stageRef = useRef(null);
+  const [surface, setSurface] = useState("notch");
+  const [width, setWidth] = useState(380);
+  const desktopWidth = Math.max(380, width);
+  const height = surface === "notch" ? 280 : 460;
+  const scale = width / desktopWidth;
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const measure = () => setWidth(stage.clientWidth);
+    measure();
+    if (typeof ResizeObserver !== "function") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <>
+      <div className="compact-desktop-controls">
+        <div className="pill-switch" role="group" aria-label={t("desktop.compact.notch") + " · " + t("desktop.compact.dock")}>
+          {["notch", "dock"].map(name => (
+            <button key={name} type="button" aria-pressed={surface === name}
+              className={surface === name ? "is-active" : ""}
+              onClick={() => setSurface(name)}>{t("desktop.compact." + name)}</button>
+          ))}
+        </div>
+      </div>
+      <div className="compact-desktop-stage" ref={stageRef} style={{ height: height * scale }}>
+        <div className="live-desktop" style={{ width: desktopWidth, height, transform: "scale(" + scale + ")" }}>
+          <div className="desktop-wallpaper" aria-hidden="true" />
+          {surface === "notch" ? <RealNotch embedded compact /> : <RealEdgeDock embedded />}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function LiveDesktop() {
+  const compact = useMediaQuery("(max-width: 900px)");
+  return compact ? <CompactDesktop /> : <FullDesktop />;
+}
+
+function FullDesktop() {
   var { t, lang } = useSiteLang();
   var deskRef = useRef(null);
   var trayRef = useRef(null);

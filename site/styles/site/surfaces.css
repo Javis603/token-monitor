@@ -73,8 +73,9 @@
   background: transparent;
   color-scheme: dark;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .dock-frame-shell--bubble.is-open { transition: top 360ms cubic-bezier(.2,.8,.2,1); }
+.dock-frame-shell--bubble {
+  width: var(--dock-bubble-width);
+  height: 220px;
 }
 .dock-frame-shell--bubble:not(.is-open) { visibility: hidden; pointer-events: none; }
 
