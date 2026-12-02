@@ -195,6 +195,10 @@ code { font-family: var(--mono); }
   right: 0;
   display: grid;
   min-width: 184px;
+  max-height: calc(100vh - 84px);
+  max-height: calc(100dvh - 84px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--hair-strong);
   border-radius: 8px;

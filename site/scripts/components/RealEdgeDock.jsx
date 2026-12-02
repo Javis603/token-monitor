@@ -105,7 +105,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     side: embedded ? "left" : "right", offset: Geometry.EDGE_DOCK_DEFAULT_OFFSET, floatingX: null
   });
   var drag = useRef(null);
-  var { side, floatingX } = placement;
+  var { side: dockSide, floatingX } = placement;
   var floating = floatingX !== null;
   var [kinds, setKinds] = useState(null);
   var [cells, setCells] = useState([]);
@@ -127,10 +127,13 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
 
   var workArea = { x: 0, y: menuBar, width: width, height: stageHeight - menuBar };
   var rail = Geometry.edgeDockRailBounds({ workArea: workArea, ...placement, cellKinds: kinds || undefined, cellCount: kinds ? kinds.length : 6, metrics: M });
+  var side = floating ? (rail.x + rail.width / 2 < width / 2 ? "left" : "right") : dockSide;
+  var cardSpace = side === "left" ? width - rail.x - rail.width : rail.x;
+  var cardWidth = Math.min(M.bubbleWidth, cardSpace - M.bubbleGap - M.bubbleTail - M.screenMargin);
   var railMotion = useRailMotion(rail.x, floating);
   // Keep the last placed card onscreen while the renderer measures the next one.
   var placedIndex = cells.findIndex(cell => cell.id === measured?.cellId);
-  var bubble = focus !== null && placedIndex >= 0 ? Geometry.edgeDockBubbleBounds({ railBounds: rail, cellIndex: placedIndex, height: measured.height, workArea: workArea, side: side, metrics: M }) : null;
+  var bubble = focus !== null && placedIndex >= 0 ? Geometry.edgeDockBubbleBounds({ railBounds: rail, cellIndex: placedIndex, height: measured.height, workArea: workArea, side: side, metrics: { ...M, bubbleWidth: cardWidth } }) : null;
   var { x: bubbleX, y: bubbleY, width: bubbleWidth, height: bubbleHeight, tailY } = bubble || {};
   var focusedId = cells[focus]?.id;
   var maxCardHeight = stageHeight - menuBar - M.screenMargin * 2;
@@ -225,10 +228,10 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       cellIndex: focus,
       placed: placed,
       reveal: reveal.current,
-      cardWidth: M.bubbleWidth,
+      cardWidth: cardWidth,
       maxCardHeight: maxCardHeight
     });
-  }, [ready.bubble, side, focus, focusedId, measured, bubbleX, bubbleY, bubbleWidth, bubbleHeight, tailY, maxCardHeight, reducedMotion, post]);
+  }, [ready.bubble, side, focus, focusedId, measured, bubbleX, bubbleY, bubbleWidth, bubbleHeight, tailY, cardWidth, maxCardHeight, reducedMotion, post]);
 
   useEffect(function listen() {
     function cancelClose() { window.clearTimeout(closeTimer.current); }
@@ -243,8 +246,8 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       setPlacement(Geometry.edgeDockPlacementForDrop({
         workArea, cellKinds: kinds, cellCount: cells.length,
         grabOffsetX: moving.grabOffsetX, grabOffsetY: moving.grabOffsetY,
-        pointer: { x: moving.originX + moving.grabOffsetX + moving.dx,
-          y: moving.originY + moving.grabOffsetY + moving.dy }
+        pointer: { x: moving.originX + moving.grabOffsetX + moving.dx / moving.scale,
+          y: moving.originY + moving.grabOffsetY + moving.dy / moving.scale }
       }));
     }
     function onMessage(event) {
@@ -262,7 +265,9 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       } else if (fromRail && message.event === "dragStart") {
         cancelClose();
         selectCell(null);
-        drag.current = { start: placement, originX: railRef.current.parentElement.offsetLeft, originY: rail.y, dx: 0, dy: 0,
+        var shell = railRef.current.parentElement;
+        drag.current = { start: placement, originX: shell.offsetLeft, originY: rail.y, dx: 0, dy: 0,
+          scale: shell.getBoundingClientRect().width / shell.offsetWidth,
           grabOffsetX: message.grabOffsetX, grabOffsetY: message.grabOffsetY };
       } else if (fromRail && (message.event === "dragEnd" || message.event === "dragCancel")) {
         if (!drag.current) return;
@@ -323,7 +328,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
       </div>
       <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}
-        style={{ "--dock-bubble-width": M.bubbleWidth + M.bubbleTail + "px" }}
+        style={{ "--dock-bubble-width": cardWidth + M.bubbleTail + "px" }}
       >
         <iframe
           ref={bubbleRef}

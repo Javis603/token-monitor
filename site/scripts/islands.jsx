@@ -18,18 +18,21 @@ var ISLANDS = {
   "sync-privacy": SyncPrivacySection
 };
 
-// All embedded renderers read the same fleet. Build it once per live tick so
-// scrolling into a group of frames does not start several history builds.
+// One clock and snapshot for all the rendered App frames on this page.
 var demoSnapshot;
-var demoTick;
-window.tokenMonitorSiteDemoStats = function (now) {
-  var tick = Math.floor(now.getTime() / DEMO_UPDATE_MS);
-  if (tick !== demoTick) {
-    demoSnapshot = demoStats(now);
-    demoTick = tick;
+var demoSubscribers = new Set();
+window.tokenMonitorSiteDemo = {
+  read() { return demoSnapshot ??= demoStats(new Date()); },
+  subscribe(listener) {
+    demoSubscribers.add(listener);
+    return () => demoSubscribers.delete(listener);
   }
-  return demoSnapshot;
 };
+window.setInterval(() => {
+  if (document.hidden || !demoSubscribers.size) return;
+  demoSnapshot = demoStats(new Date());
+  demoSubscribers.forEach(listener => listener(demoSnapshot));
+}, DEMO_UPDATE_MS);
 
 function mountAllIslands() {
   var nodes = document.querySelectorAll("[data-react-island]");

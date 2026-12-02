@@ -15,15 +15,13 @@ import { demoUsageHistory } from "./demoHistoryData.js";
 var params = new URLSearchParams(window.location.search);
 var surface = params.get("surface") || "";
 var listeners = Object.create(null);
-var readDemoStats = demoStats;
+var demoHost;
 try {
-  if (window.parent !== window && typeof window.parent.tokenMonitorSiteDemoStats === "function") {
-    readDemoStats = window.parent.tokenMonitorSiteDemoStats;
-  }
+  if (window.parent !== window) demoHost = window.parent.tokenMonitorSiteDemo;
 } catch {
   // The standalone preview can also be framed by a different origin.
 }
-var current = readDemoStats(new Date());
+var current = demoHost?.read() ?? demoStats(new Date());
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
 var settings = demoSettings();
@@ -389,10 +387,11 @@ var rateBackfillScheduled = false;
 function scheduleRateBackfill() {
   if (rateBackfillScheduled || surface || window.location.pathname.indexOf("/dashboard/") === -1) return;
   rateBackfillScheduled = true;
-  var frames = demoRateBackfillStats(current.stats, new Date(), 31, 4000);
+  var seed = current;
+  var frames = demoRateBackfillStats(seed.stats, new Date(), 31, DEMO_UPDATE_MS);
   frames.forEach(function (frame, index) {
     window.setTimeout(function () {
-      emit("onStatsPush", { event: "stats", data: { stats: clone(frame) } });
+      if (current === seed) emit("onStatsPush", { event: "stats", data: { stats: clone(frame) } });
     }, 120 + index * 24);
   });
 }
@@ -493,12 +492,24 @@ window.tokenMonitorTrustedPlugins = api("trusted");
 window.setTimeout(function () {
   emit("onStatsPush", { event: "status", data: { connected: true, mode: "client" } });
 }, 0);
-window.setInterval(function () {
-  if (document.hidden) return;
-  current = readDemoStats(new Date());
+function refreshDemo(snapshot) {
+  current = snapshot;
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
   if (surface) renderDock();
-}, DEMO_UPDATE_MS);
+}
+if (demoHost) {
+  var unsubscribe = demoHost.subscribe(refreshDemo);
+  window.addEventListener("pagehide", function () { unsubscribe(); });
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) return;
+    unsubscribe = demoHost.subscribe(refreshDemo);
+    refreshDemo(demoHost.read());
+  });
+} else {
+  window.setInterval(function () {
+    if (!document.hidden) refreshDemo(demoStats(new Date()));
+  }, DEMO_UPDATE_MS);
+}
 
 if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
   emit("onNativeMaterialState", nativeMaterialState());
