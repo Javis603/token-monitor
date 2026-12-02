@@ -2798,6 +2798,7 @@ test('Antigravity OAuth legacy fallback keeps unknown, exhausted and numeric quo
         clientId: 'client', clientSecret: 'secret', projectId: 'fixture-project' }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => { throw new Error('local RPC unavailable'); },
     fetch: async (url) => {
       let payload;
