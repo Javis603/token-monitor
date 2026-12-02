@@ -191,8 +191,8 @@ function setupSmartDownloads() {
     });
 }
 
-/* Language dropdown: hover/focus opens it on desktop, while native <details>
-   preserves click and touch operation. A small close delay bridges the visual
+/* Language dropdown: hover opens it on desktop, while native <details>
+   handles keyboard and touch. A small close delay bridges the visual
    gap between the icon and the floating menu without making it feel sticky. */
 function setupLangMenu() {
   var menu = document.querySelector("[data-lang-menu]");
@@ -226,7 +226,6 @@ function setupLangMenu() {
   menu.addEventListener("pointerleave", function () {
     if (hoverQuery && hoverQuery.matches) scheduleClose();
   });
-  menu.addEventListener("focusin", openMenu);
   menu.addEventListener("focusout", function () {
     window.setTimeout(function () {
       if (!menu.contains(document.activeElement)) closeMenu();
@@ -246,7 +245,10 @@ function setupLangMenu() {
   menu.addEventListener("click", function (e) {
     var t = e.target;
     while (t && t !== menu && !t.hasAttribute("data-lang")) t = t.parentElement;
-    if (t && t !== menu) closeMenu();
+    if (t && t !== menu) {
+      if (menu.contains(document.activeElement)) summary?.focus();
+      closeMenu();
+    }
   });
   document.addEventListener("click", function (e) {
     if (menu.hasAttribute("open") && !menu.contains(e.target)) closeMenu();
