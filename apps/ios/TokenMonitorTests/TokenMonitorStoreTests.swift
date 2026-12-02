@@ -16,6 +16,12 @@ private actor ControlledHubClient: HubDataClient {
     private var requests: [CheckedContinuation<HubStats, any Error>] = []
     private var streams: [String: AsyncThrowingStream<HubStats, any Error>.Continuation] = [:]
     private var historyRequests: [CheckedContinuation<UsageHistory, any Error>] = []
+    var recoveredRange: UsagePeriod?
+    func supplyRange(_ value: UsagePeriod) { recoveredRange = value }
+    func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod {
+        guard let recoveredRange else { throw HubClientError.invalidResponse }
+        return recoveredRange
+    }
     let holdHistory: Bool
     let holdAliases: Bool
     private var aliasRequests: [CheckedContinuation<ModelAliasDocument?, any Error>] = []
@@ -54,6 +60,30 @@ private actor ControlledHubClient: HubDataClient {
 
 @MainActor
 struct TokenMonitorStoreTests {
+    @Test func pagedAndInlineContributionsShareUsageWithoutADeviceLabel() async throws {
+        let client = ControlledHubClient()
+        let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
+        let row = #"{"client":"codex","totalTokens":10}"#
+        let inline = #"{"sessions":{"codex:s":\#(row)},"totalTokens":10}"#
+        let snapshot = try JSONDecoder().decode(HubStats.self, from: Data("""
+            {"periods":{"today":{"sessions":{"codex:s":\(row)},"totalTokens":20}},"sessionDetailsOmitted":{"today":1},"fixedRangeRevisions":{"b":"r"},
+             "devices":[{"deviceId":"a","periods":{"today":\(inline)}},{"deviceId":"b","sessionDetailsOmitted":{"today":1},
+             "periodWindows":{"today":{"key":"2026-12-01","endsAt":"2099-01-01T00:00:00Z"}}}]}
+            """.utf8))
+        let page = try JSONDecoder().decode(UsagePeriod.self, from: Data(inline.utf8))
+        await client.supplyRange(page)
+        store.configure(configuration("test"))
+        defer { store.configure(nil) }
+        try #require(await coreEventually { await client.requestCount == 1 })
+        await client.complete(0, snapshot)
+        try #require(await coreEventually { store.phase == .live })
+        await store.loadRange(.today)
+        let session = try #require(store.currentPeriod.sessions?["codex:s"])
+        #expect(session.totalTokens == 20)
+        #expect(session.sourceDeviceName == nil)
+        #expect(store.currentPeriod.sessionDetailsOmitted == 0)
+    }
+
     @Test func connectionNoticeSuppressesTransientRetriesAndStaysVisibleUntilRecovery() async throws {
         let store = TokenMonitorStore(systemSurfaces: RecordingSurfaces(), connectionNoticeDelay: .milliseconds(30))
         store.stats = try stats(10)

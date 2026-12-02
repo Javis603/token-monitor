@@ -242,6 +242,7 @@ final class TokenMonitorStore {
     private func projectModelNames() {
         guard let stats else { displayPeriods = [:]; return }
         var periods = stats.periods ?? [:]
+        var recoveredOwners: [String: [String: [String]]] = [:]
         for (name, omitted) in stats.sessionDetailsOmitted ?? [:] {
             periods[name]?.sessionDetailsOmitted = omitted
         }
@@ -261,6 +262,7 @@ final class TokenMonitorStore {
                     let missing = rows.filter { inline[$0.key] == nil }
                     remaining -= min(expected, missing.count)
                     for (id, row) in missing {
+                        recoveredOwners[key.rawValue, default: [:]][id, default: []].append(device.displayName)
                         if let prior = recovered[id] ?? usage.sessions?[id] {
                             recovered[id] = prior.combiningUsage(with: row)
                         } else { recovered[id] = row }
@@ -295,7 +297,7 @@ final class TokenMonitorStore {
         let resolver = modelAliases.resolver(modelIDs: modelIDs)
         displayPeriods = [:]
         for (name, period) in periods {
-            var owners: [String: [String]] = [:]
+            var owners = recoveredOwners[name] ?? [:]
             for device in stats.devices ?? [] {
                 for key in device.periods?[name]?.sessions?.keys ?? Dictionary<String, SessionUsage>().keys {
                     owners[key, default: []].append(device.displayName)
@@ -312,7 +314,7 @@ final class TokenMonitorStore {
             result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
             result.sessions = period.sessions?.map { key, session in
                 var result = session
-                if let names = owners[key], names.count == 1 { result.sourceDeviceName = names[0] }
+                if let names = owners[key] { result.sourceDeviceName = names.count == 1 ? names[0] : nil }
                 if session.client == "cursor" {
                     result.grokBotSession = session.isGrokBot(key: key) || botIDs.contains(session.identityKey(fallback: key))
                 }
