@@ -1299,6 +1299,25 @@ test('saved Antigravity model totals and costs match their client and session ro
   assert.deepEqual(Object.entries(period.modelThroughput), [[model, { timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000 }]]);
 });
 
+test('a shared route moves its client-attributed unpriced tokens into the canonical model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [oldUnpriced, antigravityUnpriced] of [[100, 60], [45, 15], [30, 0]]) {
+    const period = normalizePeriod({
+      totalTokens: 110, models: { [raw]: 100, [canonical]: 10 },
+      clientModels: { antigravity: { [raw]: 60, [canonical]: 10 }, codex: { [raw]: 40 } },
+      unpricedTokens: oldUnpriced + 5, modelUnpricedTokens: { [raw]: oldUnpriced, [canonical]: 5 },
+      clientModelUnpricedTokens: {
+        antigravity: { ...(antigravityUnpriced ? { [raw]: antigravityUnpriced } : {}), [canonical]: 5 }, codex: { [raw]: oldUnpriced - antigravityUnpriced }
+      }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], oldUnpriced - antigravityUnpriced);
+    assert.equal(period.modelUnpricedTokens[canonical], antigravityUnpriced + 5);
+    assert.equal(period.unpricedTokens, oldUnpriced + 5);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
 test('a shared Antigravity rename leaves period timing available without claiming a zero model baseline', () => {
   const old = 'gemini-pro-orchestrator-neon';
   const timing = { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 600 };

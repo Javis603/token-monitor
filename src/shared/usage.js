@@ -999,6 +999,7 @@ function renamedClientModelTotals(source, roundTokens) {
 }
 
 function reconcileRenamedGlobalModels(period, input) {
+  const renamedUnpriced = renamedClientModelTotals(input.clientModelUnpricedTokens, true);
   for (const [raw, { canonical, amount: moved }] of renamedClientModelTotals(input.clientModels, true)) {
     const available = Math.max(0, Math.round(asNumber(period.models[raw])));
     if (moved <= 0 || moved > available) continue;
@@ -1031,6 +1032,22 @@ function reconcileRenamedGlobalModels(period, input) {
         delete period[key][raw];
       }
     } else {
+      const unpriced = Math.min(period.modelUnpricedTokens?.[raw] || 0, available);
+      if (unpriced > 0) {
+        const retainedTokens = available - moved;
+        let attributed = renamedUnpriced.get(raw)?.amount;
+        if (attributed === undefined) {
+          // Maps are sparse: the only explicit unpriced share may belong to the client keeping the raw name.
+          const retained = Object.values(period.clientModelUnpricedTokens || {}).reduce((sum, models) => sum + (models[raw] || 0), 0);
+          if (retained > 0) attributed = Math.max(0, unpriced - retained);
+        }
+        // Without a client split, retain only what cannot fit in the other bucket.
+        const toCanonical = Math.max(unpriced - retainedTokens, Math.min(attributed ?? 0, moved, unpriced));
+        const toRaw = attributed === undefined ? Math.max(0, unpriced - moved) : unpriced - toCanonical;
+        if (toRaw) period.modelUnpricedTokens[raw] = toRaw;
+        else delete period.modelUnpricedTokens[raw];
+        if (toCanonical) period.modelUnpricedTokens[canonical] = (period.modelUnpricedTokens[canonical] || 0) + toCanonical;
+      }
       // The source period has one global component bucket for multiple
       // clients. Keep the token split, but do not invent a cache/output split.
       for (const key of ['modelCacheReads', 'modelCacheWrites', 'modelOutputs']) delete period[key][raw];
