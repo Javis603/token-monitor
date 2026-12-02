@@ -392,7 +392,7 @@ struct HubConnectionView: View {
                     Text("Hub URL")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField(text: Binding(get: { settings.hubURL }, set: settings.editURL), prompt: Text(verbatim: "https://your-hub.example")) {
+                    TextField(text: Binding(get: { settings.hubURL }, set: { settings.editURL($0) }), prompt: Text(verbatim: "https://your-hub.example")) {
                         Text("Hub URL")
                     }
                     .keyboardType(.URL)
