@@ -1034,15 +1034,17 @@ function reconcileRenamedGlobalModels(period, input) {
     } else {
       const unpriced = Math.min(period.modelUnpricedTokens?.[raw] || 0, available);
       if (unpriced > 0) {
-        const retainedTokens = available - moved;
-        let attributed = renamedUnpriced.get(raw)?.amount;
-        if (attributed === undefined) {
-          // Maps are sparse: the only explicit unpriced share may belong to the client keeping the raw name.
-          const retained = Object.values(period.clientModelUnpricedTokens || {}).reduce((sum, models) => sum + (models[raw] || 0), 0);
-          if (retained > 0) attributed = Math.max(0, unpriced - retained);
+        let rawCapacity = available - moved;
+        // A sparse client-model map only proves a client's raw share when it accounts for
+        // that client's full unpriced subtotal. Other retained clients keep their capacity.
+        for (const [client, prices] of Object.entries(period.clientModelUnpricedTokens || {})) {
+          const owned = period.clientModels[client]?.[raw] || 0;
+          if (owned && unpricedMapTotal(prices) === period.clientUnpricedTokens?.[client]) {
+            rawCapacity -= Math.max(0, owned - (prices[raw] || 0));
+          }
         }
-        // Without a client split, keep the saved attribution on the raw model up to its remaining token count.
-        const toCanonical = Math.max(unpriced - retainedTokens, Math.min(attributed ?? 0, moved, unpriced));
+        const attributed = renamedUnpriced.get(raw)?.amount || 0;
+        const toCanonical = Math.min(unpriced, moved, Math.max(attributed, unpriced - rawCapacity));
         const toRaw = unpriced - toCanonical;
         if (toRaw) period.modelUnpricedTokens[raw] = toRaw;
         else delete period.modelUnpricedTokens[raw];

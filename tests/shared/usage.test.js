@@ -1318,6 +1318,27 @@ test('a shared route moves its client-attributed unpriced tokens into the canoni
   }
 });
 
+test('a partial retained-client pricing map does not assign its missing tokens to the renamed model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [clientUnpricedTokens, expectedRaw] of [
+    [undefined, 30],
+    [{ codex: 30 }, 30],
+    [{ codex: 10, antigravity: 20 }, 10]
+  ]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: 30, modelUnpricedTokens: { [raw]: 30 }, clientUnpricedTokens,
+      clientModelUnpricedTokens: { codex: { [raw]: 10 } }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, 30 - expectedRaw);
+    assert.equal(period.unpricedTokens, 30);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
 test('a partial rename without client pricing preserves the saved model subtotal up to its remaining capacity', () => {
   const raw = 'gemini-pro-orchestrator-neon';
   const canonical = 'gemini-4-neon';
