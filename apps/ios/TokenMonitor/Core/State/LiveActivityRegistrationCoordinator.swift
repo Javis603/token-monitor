@@ -47,13 +47,27 @@ final class LiveActivityRegistrationCoordinator {
         do { pendingCleanup = try bindingStore.load() } catch { journalError = error }
     }
 
+    /// On cold launch, keep registrations still owned by an on-device activity
+    /// at the saved destination. Unmatched journal entries still need DELETE.
+    func restore(_ activeIDs: Set<String>, at destination: HubConfiguration?) -> Set<String> {
+        guard !configured, let destination else { return [] }
+        pendingCleanup.removeAll { entry in
+            guard activeIDs.contains(entry.id), entry.configuration == destination else { return false }
+            bindings[entry.id] = destination
+            return true
+        }
+        return Set(bindings.keys)
+    }
+
     func configure(_ configuration: HubConfiguration?) {
         guard !configured || self.configuration != configuration else { return }
+        if configured {
+            for (id, destination) in bindings { queueCleanup(id, destination) }
+            bindings.removeAll()
+        }
         configured = true
         generation = UUID()
         self.configuration = configuration
-        for (id, destination) in bindings { queueCleanup(id, destination) }
-        bindings.removeAll()
         scheduleCleanup()
     }
 

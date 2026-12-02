@@ -75,6 +75,7 @@ nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
         struct PeriodUsage: Codable, Hashable, Sendable {
             var tokens: Double?
             var costUSD: Double?
+            var unpricedTokens: Double? = nil
             /// Timed output tokens per second; nil when the period has no timed output.
             var outputTPS: Double?
         }

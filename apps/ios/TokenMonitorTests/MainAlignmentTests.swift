@@ -19,8 +19,27 @@ struct MainAlignmentTests {
         let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"alibaba","accountKey":"a","region":"cn","accountEmail":"first@example.com"},{"provider":"alibaba","accountKey":"a","region":"intl"}]}"#)
         let document = try decode(AccountPresentationDocument.self, #"{"revision":2,"value":{"alibaba":{"labels":{"a:intl":"Work","a:cn":""},"order":["a:intl","a:cn"]}}}"#)
         let rows = try #require(document.apply(to: summary)?.providers)
+        #expect(Set(rows.map(\.id)).count == 2)
         #expect(rows.map(\.region) == ["intl", "cn"])
         #expect(rows.map(\.accountTitle) == ["Work", "first@example.com"])
+    }
+
+    @Test func fixedRangeKeepsDuplicatedParentsAndChildrenTogetherBySource() throws {
+        let period = try decode(UsagePeriod.self, #"{"sessions":{"claude:p":{"client":"claude","sessionId":"p","totalTokens":20},"claude:c":{"client":"claude","sessionId":"c","parentSessionId":"p","totalTokens":3}}}"#)
+        let aggregate = UsagePeriod.aggregateFixedRange(["A": period, "B": period])
+        let rows = SessionListEntry.rows(aggregate.sessions ?? [:], now: .now)
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0.members.count == 2 && $0.subagentCount == 1 && $0.tokens == 23 })
+    }
+
+    @Test func widgetSnapshotPreservesPartialPricing() throws {
+        let stats = try decode(HubStats.self, #"{"periods":{"today":{"totalTokens":100,"costUsd":0,"unpricedTokens":100}}}"#)
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty)
+        let cached = try JSONDecoder().decode(TokenMonitorSharedPayload.Snapshot.self, from: JSONEncoder().encode(snapshot))
+        #expect(cached.today.unpricedTokens == 100)
+        let locale = Locale(identifier: "en_US")
+        #expect(WidgetPresentation.usageCost(0, unpricedTokens: 100, displayCode: "USD", locale: locale) == "—")
+        #expect(WidgetPresentation.usageCost(1, unpricedTokens: 50, displayCode: "USD", locale: locale).hasSuffix(" + ?"))
     }
 
     @Test func pendingActivityExpiresAndKeepsUsageUnchanged() throws {

@@ -161,6 +161,15 @@ for (const [runtime, api] of [
     );
   });
 
+  test(`${runtime} preserves missing prices for the period and most recent tool`, () => {
+    const today = { totalTokens: 150, costUsd: 1, unpricedTokens: 100,
+      clients: { codex: 100 }, clientCosts: { codex: 0 }, clientUnpricedTokens: { codex: 100 },
+      sessions: { session: { client: 'codex', lastUsedAt: new Date(now).toISOString() } } };
+    const state = api.buildLiveActivityContentState({ periods: { today } }, registration(), now);
+    assert.equal(state.usage.today.unpricedTokens, 100);
+    assert.deepEqual(state.recent.today, { tokens: 100, costUSD: 0, unpricedTokens: 100 });
+  });
+
   test(`${runtime} keeps reported zero separate from unknown tokens and cost`, () => {
     for (const value of [undefined, null, '', ' ', NaN, Infinity, 'invalid']) {
       const stats = { periods: { today: { totalTokens: value, costUsd: value } } };

@@ -47,11 +47,14 @@ final class LiveActivityController {
 
     func configure(_ configuration: HubConfiguration?) {
         guard !configured || self.configuration != configuration else { return }
+        let active = Activity<TokenMonitorActivityAttributes>.activities
+        let restored = registrations.restore(Set(active.map(\.id)), at: configuration)
         configured = true
         generation = UUID()
         self.configuration = configuration
         registrations.configure(configuration)
-        retireActivities()
+        retireActivities(keeping: restored)
+        for activity in active where restored.contains(activity.id) { observePushToken(for: activity) }
     }
 
     func setEnabled(
@@ -159,12 +162,12 @@ final class LiveActivityController {
         await endingTask?.value
     }
 
-    private func retireActivities() {
-        registrations.retireAll()
+    private func retireActivities(keeping restored: Set<String> = []) {
+        if restored.isEmpty { registrations.retireAll() }
         tokenTasks.values.forEach { $0.cancel() }
         tokenTasks.removeAll()
         pushTokens.removeAll()
-        let activities = Activity<TokenMonitorActivityAttributes>.activities.map { ActivityReference(activity: $0) }
+        let activities = Activity<TokenMonitorActivityAttributes>.activities.filter { !restored.contains($0.id) }.map { ActivityReference(activity: $0) }
         for reference in activities { registrations.retire(activityID: reference.activity.id) }
         let previous = endingTask
         endingTask = Task {
@@ -174,7 +177,7 @@ final class LiveActivityController {
             }
         }
         errorMessage = nil
-        isActive = false
+        isActive = !restored.isEmpty
         remoteUpdatesEnabled = false
         remoteUpdateMessage = nil
     }
@@ -252,6 +255,7 @@ final class LiveActivityController {
             State.PeriodUsage(
                 tokens: usage.tokens.isFinite ? usage.tokens : nil,
                 costUSD: usage.cost.isFinite ? usage.cost : nil,
+                unpricedTokens: usage.unpricedTokens,
                 outputTPS: usage.outputTokensPerSecond.map { ($0 * 10).rounded() / 10 }
             )
         }

@@ -199,7 +199,11 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     /// `session:<parentClient>:<parentSessionId>` — the key the parent row
     /// carries when it is visible in the same list, or nil for top-level
     /// sessions and for the aggregates that keep their own groups.
+    var groupingSource: String? = nil
+    var scopedParentKey: String? = nil
+
     var parentKey: String? {
+        if let scopedParentKey { return scopedParentKey }
         let parentId = parentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !parentId.isEmpty, !isBackgroundReview else { return nil }
         let parent = parentClient?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,14 +216,15 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     /// verified T3 thread, then the Codex native conversation UUID, then the
     /// accounting key itself.
     func conversationIdentity(key: String) -> String {
+        let scope = groupingSource.map { "source:\($0.utf8.count):\($0):" } ?? ""
         if let t3 = t3ThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !t3.isEmpty {
-            return "t3:\(t3)"
+            return scope + "t3:\(t3)"
         }
         if client == "codex",
            let native = nativeSessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !native.isEmpty {
-            return "codex:\(native)"
+            return scope + "codex:\(native)"
         }
-        return "session:\(key)"
+        return scope + "session:\(key)"
     }
 
     func cacheMinutesRemaining(at now: Date) -> Int? {

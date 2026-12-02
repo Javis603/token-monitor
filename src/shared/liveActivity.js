@@ -281,6 +281,7 @@ function periodUsage(period) {
   return compact({
     tokens: asNumber(period?.totalTokens),
     costUSD: asNumber(period?.costUsd),
+    unpricedTokens: asNumber(period?.unpricedTokens) || null,
     outputTPS: outputTokensPerSecond(period)
   });
 }
@@ -316,7 +317,8 @@ function liveRecent(stats) {
   if (!client) return null;
   const share = (period) => compact({
     tokens: asNumber(stats?.periods?.[period]?.clients?.[client]),
-    costUSD: asNumber(stats?.periods?.[period]?.clientCosts?.[client])
+    costUSD: asNumber(stats?.periods?.[period]?.clientCosts?.[client]),
+    unpricedTokens: asNumber(stats?.periods?.[period]?.clientUnpricedTokens?.[client]) || null
   });
   return { client, today: share('today'), month: share('month') };
 }

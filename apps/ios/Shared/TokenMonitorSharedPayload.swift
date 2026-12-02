@@ -53,6 +53,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
         let models: [Breakdown]
         // Availability metadata distinguishes unknown readings from measured zero.
         var tokensKnown: Bool? = nil
+        var unpricedTokens: Double? = nil
         var costKnown: Bool? = nil
         var tokenComponentsKnown: Bool? = nil
         var throughputKnown: Bool? = nil
@@ -164,7 +165,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
 nonisolated extension TokenMonitorSharedPayload.Usage {
     private enum CodingKeys: String, CodingKey {
         case tokens, cost, cacheReadTokens, outputTokens, tools, models
-        case tokensKnown, costKnown, tokenComponentsKnown, throughputKnown, unclassifiedTokens
+        case unpricedTokens, tokensKnown, costKnown, tokenComponentsKnown, throughputKnown, unclassifiedTokens
         case outputTokensPerSecond
     }
 
@@ -178,6 +179,7 @@ nonisolated extension TokenMonitorSharedPayload.Usage {
             tools: try values.decodeIfPresent([TokenMonitorSharedPayload.Breakdown].self, forKey: .tools) ?? [],
             models: try values.decodeIfPresent([TokenMonitorSharedPayload.Breakdown].self, forKey: .models) ?? [],
             tokensKnown: try values.decodeIfPresent(Bool.self, forKey: .tokensKnown),
+            unpricedTokens: try values.decodeIfPresent(Double.self, forKey: .unpricedTokens),
             costKnown: try values.decodeIfPresent(Bool.self, forKey: .costKnown),
             tokenComponentsKnown: try values.decodeIfPresent(Bool.self, forKey: .tokenComponentsKnown),
             throughputKnown: try values.decodeIfPresent(Bool.self, forKey: .throughputKnown),
@@ -196,6 +198,7 @@ nonisolated extension TokenMonitorSharedPayload.Usage {
         try values.encode(tools, forKey: .tools)
         try values.encode(models, forKey: .models)
         try values.encodeIfPresent(tokensKnown, forKey: .tokensKnown)
+        try values.encodeIfPresent(unpricedTokens, forKey: .unpricedTokens)
         try values.encodeIfPresent(costKnown, forKey: .costKnown)
         try values.encodeIfPresent(tokenComponentsKnown, forKey: .tokenComponentsKnown)
         try values.encodeIfPresent(throughputKnown, forKey: .throughputKnown)
@@ -210,7 +213,7 @@ nonisolated extension TokenMonitorSharedPayload.Usage {
         return equal(lhs.tokens, rhs.tokens) && equal(lhs.cost, rhs.cost)
             && equal(lhs.cacheReadTokens, rhs.cacheReadTokens) && equal(lhs.outputTokens, rhs.outputTokens)
             && lhs.tools == rhs.tools && lhs.models == rhs.models
-            && lhs.tokensKnown == rhs.tokensKnown && lhs.costKnown == rhs.costKnown
+            && lhs.unpricedTokens == rhs.unpricedTokens && lhs.tokensKnown == rhs.tokensKnown && lhs.costKnown == rhs.costKnown
             && lhs.tokenComponentsKnown == rhs.tokenComponentsKnown && lhs.throughputKnown == rhs.throughputKnown
             && lhs.unclassifiedTokens == rhs.unclassifiedTokens
             && lhs.outputTokensPerSecond == rhs.outputTokensPerSecond

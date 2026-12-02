@@ -57,7 +57,17 @@ nonisolated extension UsagePeriod {
         let keys = periods.values.flatMap { Array(($0.sessions ?? [:]).keys) }
         let counts = keys.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
         for (device, period) in periods {
-            for (key, row) in period.sessions ?? [:] {
+            for (key, value) in period.sessions ?? [:] {
+                var row = value
+                if periods.count > 1 {
+                    row.groupingSource = device
+                    if let parent = row.parentKey {
+                        let localKey = String(parent.dropFirst("session:".count))
+                        if period.sessions?[localKey] == nil || (counts[localKey] ?? 0) > 1 {
+                            row.scopedParentKey = "session:\(device.utf8.count):\(device):\(localKey)"
+                        }
+                    }
+                }
                 // Preserve canonical parent links except where two devices own
                 // the same key; those rows retain distinct source labels.
                 let identity = counts[key] == 1 ? key : "\(device.utf8.count):\(device):\(key)"

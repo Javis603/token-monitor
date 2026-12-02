@@ -40,6 +40,21 @@ struct LiveActivityRegistrationTests {
         HubConfiguration(baseURL: URL(string: "https://\(host).example")!, secret: host)
     }
 
+    @Test func coldLaunchRestoresOnlyLiveBindingsAtTheSavedDestination() async throws {
+        let client = ControlledActivityClient(), journal = MemoryBindingStore()
+        let home = destination("home"), work = destination("work")
+        let live = LiveActivityBinding(id: "live", configuration: home)
+        journal.entries = [live, .init(id: "foreign", configuration: work)]
+        let coordinator = LiveActivityRegistrationCoordinator(client: client, bindingStore: journal)
+        #expect(coordinator.restore(["live", "foreign"], at: home) == ["live"])
+        coordinator.configure(home)
+        try #require(await coreEventually { journal.entries == [live] })
+        #expect(await client.deletes == [work])
+        coordinator.configure(work)
+        try #require(await coreEventually { journal.entries.isEmpty })
+        #expect(await client.deletes == [work, home])
+    }
+
     @Test func latePostIsCleanedAtOriginalDestinationAndCannotReportRemoteEnabled() async throws {
         let client = ControlledActivityClient()
         let journal = MemoryBindingStore()

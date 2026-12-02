@@ -37,6 +37,7 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
     var id: String {
         [
             provider,
+            normalizedProviderID == "alibaba" ? (region ?? "cn") : nil,
             accountKey,
             accountEmail,
             accountName,

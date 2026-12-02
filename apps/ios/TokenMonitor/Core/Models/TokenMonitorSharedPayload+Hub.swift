@@ -55,7 +55,7 @@ extension TokenMonitorSharedPayload.Snapshot {
         guard let client = latest?.client else { return nil }
         func share(_ key: UsagePeriodKey) -> TokenMonitorActivityAttributes.ContentState.PeriodUsage {
             let period = stats.period(key)
-            return .init(tokens: period.clients?[client], costUSD: period.clientCosts?[client])
+            return .init(tokens: period.clients?[client], costUSD: period.clientCosts?[client], unpricedTokens: period.clientUnpricedTokens?[client])
         }
         return .init(client: client, today: share(.today), month: share(.month))
     }
@@ -116,6 +116,7 @@ extension TokenMonitorSharedPayload.Snapshot {
                 TokenMonitorSharedPayload.Breakdown(id: $0.id, value: $0.value)
             },
             tokensKnown: period.totalTokens != nil,
+            unpricedTokens: period.unpricedTokens,
             costKnown: period.costUsd != nil,
             tokenComponentsKnown: period.capabilities?.tokenComponents,
             throughputKnown: period.capabilities?.throughput,

@@ -265,7 +265,7 @@ struct ActivityContext {
 
     func costText(_ usage: ActivityState.PeriodUsage, compact: Bool = false) -> String {
         guard let cost = usage.costUSD else { return "—" }
-        return WidgetPresentation.currencyFromUSD(cost, displayCode: currencyCode, locale: locale, compact: compact)
+        return WidgetPresentation.usageCost(cost, unpricedTokens: usage.unpricedTokens, displayCode: currencyCode, locale: locale, compact: compact)
     }
 
     func speedText(_ source: ActivitySource) -> String? {

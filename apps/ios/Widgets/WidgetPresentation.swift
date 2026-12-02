@@ -157,6 +157,13 @@ nonisolated enum WidgetPresentation {
         return value.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(locale))
     }
 
+    static func usageCost(_ value: Double, unpricedTokens: Double?, displayCode: String, locale: Locale,
+                          compact: Bool = false) -> String {
+        let amount = currencyFromUSD(value, displayCode: displayCode, locale: locale, compact: compact)
+        guard (unpricedTokens ?? 0) > 0 else { return amount }
+        return value > 0 ? amount + " + ?" : "—"
+    }
+
     static func currencyFromUSD(_ value: Double, displayCode: String, locale: Locale = .autoupdatingCurrent,
                                 compact: Bool = false) -> String {
         currency(value, sourceCode: "USD", displayCode: displayCode, locale: locale, compact: compact)
