@@ -169,12 +169,10 @@ nonisolated enum WidgetPresentation {
             return value.formatted(.number.precision(.fractionLength(2)).locale(locale))
         }
         let display = displayCode.uppercased()
-        // Match the fixed display rates used by AppCurrency and the Hub.
-        let rates: [String: Double] = ["USD": 1, "TWD": 31.5, "HKD": 7.8, "CNY": 6.8]
-        let symbols = ["USD": "$", "TWD": "NT$", "HKD": "HK$", "CNY": "¥"]
-        if let sourceRate = rates[source], let displayRate = rates[display], let symbol = symbols[display] {
-            let converted = value / sourceRate * displayRate
-            let digits = compact && abs(converted) >= 100 ? 0 : 2
+        if let from = AppCurrency(rawValue: source), let to = AppCurrency(rawValue: display) {
+            let converted = value / from.rateFromUSD * to.rateFromUSD
+            let symbol = to.symbol
+            let digits = to == .jpy || to == .krw || (compact && abs(converted) >= 100) ? 0 : 2
             return symbol + converted.formatted(
                 .number.grouping(.automatic).precision(.fractionLength(digits)).locale(locale)
             )

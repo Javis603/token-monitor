@@ -5,3 +5,34 @@ nonisolated struct LimitsSummary: Decodable, Sendable {
     let refreshMs: Double?
     let providers: [LimitProvider]?
 }
+
+nonisolated struct AccountPresentationDocument: Decodable, Sendable {
+    struct Group: Decodable, Sendable {
+        let labels: [String: String]?
+        let order: [String]?
+    }
+    let revision: Int
+    let value: [String: Group]?
+
+    func apply(to summary: LimitsSummary?) -> LimitsSummary? {
+        guard let summary, let providers = summary.providers, let value else { return summary }
+        let grouped = Dictionary(grouping: providers, by: \.normalizedProviderID)
+        var seen = Set<String>()
+        var result: [LimitProvider] = []
+        for row in providers where seen.insert(row.normalizedProviderID).inserted {
+            let id = row.normalizedProviderID
+            let group = value[id]
+            let order = group?.order ?? []
+            let rows = (grouped[id] ?? []).sorted {
+                (order.firstIndex(of: $0.selectionKey) ?? Int.max) < (order.firstIndex(of: $1.selectionKey) ?? Int.max)
+            }
+            for var provider in rows {
+                if let label = group?.labels?[provider.selectionKey], !label.isEmpty {
+                    provider.presentationLabel = label
+                }
+                result.append(provider)
+            }
+        }
+        return LimitsSummary(updatedAt: summary.updatedAt, refreshMs: summary.refreshMs, providers: result)
+    }
+}

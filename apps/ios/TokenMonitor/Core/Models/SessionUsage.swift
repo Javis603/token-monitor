@@ -120,7 +120,9 @@ nonisolated struct SessionUsage: Decodable, Sendable {
 
     /// Clients whose collectors publish `sessionActivity` observations
     /// (`SESSION_ACTIVITY_CLIENTS` in shared/sessionActivityProviders.js).
-    private static let activityClients: Set<String> = ["claude", "codex"]
+    static let activityClients: Set<String> = ["claude", "codex", "antigravity"]
+    var native: Bool? = nil
+    var sourceDeviceName: String? = nil
 
     /// The live observation that currently applies, if any. The period's
     /// `sessionActivity` overlay is joined upstream by `UsagePeriod
@@ -146,6 +148,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
             default: break
             }
         }
+        if client == "antigravity" && native == true { return .idle }
         guard isRecent(at: now) else { return .idle }
         if turnEnded == true { return .ended }
         if isGrokBot(key: ""), turnEnded != false { return .idle }

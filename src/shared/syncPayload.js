@@ -237,6 +237,13 @@ function buildSyncPayload(summary, {
   }
   // Native session/project views are local-only presentation state and are
   // intentionally not part of the device wire contract.
+  // Publish only the pending activity identities on ordinary sync ticks. All
+  // native counters, titles and local-only session metadata stay on device.
+  const pending = Object.entries(summary.nativeSessions?.today || {}).flatMap(([, row]) =>
+    row?.client === 'antigravity' && row.native === true && row.tokenDataUnavailable === true
+      && row.liveActivity?.state === 'running' && typeof row.sessionId === 'string'
+      ? [[row.sessionId, row.liveActivity.observedAt]] : []);
+  if (pending.length) payload.pendingAntigravityActivity = Object.fromEntries(pending);
   delete payload.nativeSessions;
   delete payload.nativeProjects;
   // Native ranges are a local presentation of this machine's scan; the wire

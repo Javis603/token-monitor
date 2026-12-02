@@ -162,7 +162,7 @@ extension TokenMonitorSharedPayload.Snapshot {
                 windows: windows,
                 sourceStale: provider.stale,
                 accountKey: provider.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                maskedAccountLabel: provider.accountEmail.flatMap { email in
+                maskedAccountLabel: provider.presentationLabel ?? provider.accountEmail.flatMap { email in
                     // Reject malformed email-like identity rather than leaking
                     // an unmasked value from maskEmailAddress's fallback.
                     let value = email.trimmingCharacters(in: .whitespacesAndNewlines)

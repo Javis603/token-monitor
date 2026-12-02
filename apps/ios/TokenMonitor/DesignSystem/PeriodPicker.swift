@@ -9,7 +9,7 @@ struct PeriodPicker: View {
 
     var body: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if periods.count > 4 || dynamicTypeSize.isAccessibilitySize {
                 picker.pickerStyle(.menu)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if compact {

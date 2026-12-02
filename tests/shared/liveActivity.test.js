@@ -5,6 +5,7 @@ const test = require('node:test');
 
 const {
   buildLiveActivityContentState,
+  liveActivityRefreshAt,
   normalizeLiveActivityRegistration
 } = require('../../src/shared/liveActivity');
 
@@ -550,3 +551,24 @@ for (const [runtime, modulePath] of [
     }
   });
 }
+
+test('pending ACP observations reach authenticated devices and expire without increasing accounting totals', () => {
+  const { syncPayload } = require('../../src/shared/syncPayload');
+  const { aggregateDevices, mergeDeviceRecord } = require('../../src/shared/usage');
+  const now = Date.now();
+  const observedAt = new Date(now).toISOString();
+  const summary = { deviceId: 'source', updatedAt: observedAt, today: { totalTokens: 0 },
+    nativeSessions: { today: { 'antigravity:session': { sessionId: 'session', client: 'antigravity',
+      native: true, tokenDataUnavailable: true, title: 'private', liveActivity: { state: 'running', observedAt } } } } };
+  const wire = syncPayload(summary);
+  assert.deepEqual(wire.pendingAntigravityActivity, { session: observedAt });
+  assert.equal(wire.nativeSessions, undefined);
+  const record = mergeDeviceRecord(null, wire);
+  const stats = aggregateDevices([record], 60000, now);
+  assert.equal(stats.periods.today.totalTokens, 0);
+  assert.deepEqual(stats.periods.today.sessions && Object.keys(stats.periods.today.sessions), []);
+  assert.equal(buildLiveActivityContentState(stats, {}, now).agents.running, 1);
+  assert.equal(buildLiveActivityContentState(stats, {}, now + 30000).agents.running, 0);
+  assert.equal(liveActivityRefreshAt(stats, now), now + 30000);
+  assert.equal(mergeDeviceRecord(record, { ...summary, nativeSessions: undefined }).pendingAntigravityActivity, undefined);
+});

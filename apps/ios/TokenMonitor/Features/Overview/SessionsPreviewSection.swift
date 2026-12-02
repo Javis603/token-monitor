@@ -7,6 +7,7 @@ struct SessionsPreviewSection: View {
     let sessions: [String: SessionUsage]
     var activity: [String: LiveSessionActivity]? = nil
     var grokBotIDs: Set<String> = []
+    var detailsUnavailable = false
     var limit = 3
     let showAll: () -> Void
 
@@ -42,7 +43,7 @@ struct SessionsPreviewSection: View {
 
                 SurfaceCard {
                     if rows.isEmpty {
-                        Label("No sessions in this period", systemImage: "bubble.left.and.bubble.right")
+                        Label(detailsUnavailable ? "Session details unavailable" : "No sessions in this period", systemImage: "bubble.left.and.bubble.right")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {

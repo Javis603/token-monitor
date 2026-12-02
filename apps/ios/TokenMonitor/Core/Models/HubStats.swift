@@ -2,14 +2,16 @@ import Foundation
 
 nonisolated struct HubStats: Decodable, Sendable {
     let updatedAt: String?
-    let periods: [String: UsagePeriod]?
+    var periods: [String: UsagePeriod]?
     let devices: [DeviceSnapshot]?
-    let limits: LimitsSummary?
+    var limits: LimitsSummary?
     let historyPreview: UsageHistory?
     let historyRevision: String?
     let staleAfterMs: Double?
     let projectsIncomplete: Bool?
     var syncSettingsRevisions: [String: Int]? = nil
+    var deviceHistoryRevision: String? = nil
+    var fixedRangeRevisions: [String: String]? = nil
     var grokBotSessionIds: [String]? = nil
     var subscriptionsUpdatedAt: String? = nil
 
@@ -84,5 +86,31 @@ nonisolated struct HubStats: Decodable, Sendable {
                 return lhs.accountTitle.localizedStandardCompare(rhs.accountTitle) == .orderedAscending
             }
         }
+    }
+}
+
+extension HubStats {
+    mutating func includePendingActivity(now: Date = .now) {
+        guard var today = periods?["today"] else { return }
+        let measured = today.sessions ?? [:]
+        var sessions = measured
+        for device in devices ?? [] {
+            for (id, observedAt) in device.pendingAntigravityActivity ?? [:] {
+                let key = "antigravity:\(id)"
+                let live = LiveSessionActivity(state: "running", observedAt: observedAt)
+                guard measured[key] == nil, live.expiryAt(now: now) != nil,
+                      live.canReplace(sessions[key]?.liveActivity, now: now) else { continue }
+                var row = SessionUsage(client: "antigravity", sessionId: id, title: nil, projectLabel: nil,
+                    totalTokens: 0, costUsd: 0, messageCount: nil, outputTokens: nil,
+                    timedOutputTokens: nil, timedDurationMs: nil, lastUsedAt: nil, startedAt: observedAt,
+                    contextTokens: nil, contextWindow: nil, turnEnded: nil, tokenDataUnavailable: true)
+                row.liveActivity = live
+                row.native = true
+                row.sourceDeviceName = device.displayName
+                sessions[key] = row
+            }
+        }
+        today.sessions = sessions
+        periods?["today"] = today
     }
 }

@@ -5,6 +5,8 @@ nonisolated struct UsageHistory: Decodable, Sendable {
     let monthly: [HistoryMonth]?
     let summary: HistorySummary?
 
+    var dailyTotals: [HistoryDay]? = nil
+
     static let empty = UsageHistory(daily: [], monthly: [], summary: nil)
 
     /// Aggregate calendar buckets without dropping optional price uncertainty.
@@ -49,6 +51,7 @@ nonisolated struct UsageHistory: Decodable, Sendable {
             value = daily?.first { $0.date == dayKey }?.messages
         case .month:
             value = monthly?.first { $0.month == monthKey }?.messageCount
+        case .yesterday, .week, .last7, .last30: return nil
         case .allTime:
             value = summary?.messages
         }

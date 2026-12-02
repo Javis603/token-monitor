@@ -445,6 +445,8 @@ When the producer omits an oversized `allTime.projects` rollup, it can include `
 
 Authenticated stats expose the readable revisions as `allTimeProjectRevisions`. GET with `deviceId` returns the revision and page count. Fetch each zero-based `page` with the same `revision`, then verify the digest before using the rollup. The Hub removes the stored pages when the device is deleted or turns off Projects. Legacy readers continue to use the inline rollup and its omission marker.
 
+On an ordinary usage upload, a device may include `pendingAntigravityActivity`, a map of ACP session IDs to running observation timestamps before the first measured tokens. Authenticated stats retain up to 64 entries per device. Readers expire each observation after 30 seconds and prefer a measured session with the same identity. These observations carry no titles or accounting totals.
+
 ## `GET /api/stats`
 
 Returns aggregate stats for the widget.

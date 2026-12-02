@@ -1,14 +1,20 @@
 import Foundation
 
 nonisolated protocol HubDataClient: Sendable {
+    func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod
     func fetchStats(configuration: HubConfiguration) async throws -> HubStats
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory
+    func fetchDevices(configuration: HubConfiguration) async throws -> [DeviceSnapshot]
+    func fetchAccountPresentation(configuration: HubConfiguration) async throws -> AccountPresentationDocument?
     func fetchModelAliases(configuration: HubConfiguration) async throws -> ModelAliasDocument?
     func fetchSubscriptions(configuration: HubConfiguration) async throws -> SubscriptionDocument?
     func statsStream(configuration: HubConfiguration) async -> AsyncThrowingStream<HubStats, any Error>
 }
 
 extension HubDataClient {
+    func fetchDevices(configuration: HubConfiguration) async throws -> [DeviceSnapshot] { [] }
+    func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod { throw HubClientError.invalidResponse }
+    func fetchAccountPresentation(configuration: HubConfiguration) async throws -> AccountPresentationDocument? { nil }
     func fetchModelAliases(configuration: HubConfiguration) async throws -> ModelAliasDocument? { nil }
     func fetchSubscriptions(configuration: HubConfiguration) async throws -> SubscriptionDocument? { nil }
 }
@@ -53,6 +59,11 @@ actor HubClient: HubDataClient, LiveActivityClient {
         try await fetch(HubStats.self, path: "api/stats", configuration: configuration)
     }
 
+    func fetchDevices(configuration: HubConfiguration) async throws -> [DeviceSnapshot] {
+        struct Response: Decodable { let devices: [DeviceSnapshot] }
+        return try await fetch(Response.self, path: "api/devices", configuration: configuration).devices
+    }
+
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory {
         try await fetch(UsageHistory.self, path: "api/history", configuration: configuration)
     }
@@ -69,6 +80,10 @@ actor HubClient: HubDataClient, LiveActivityClient {
         do {
             return try await fetch(SubscriptionDocument.self, path: "api/subscriptions", configuration: configuration)
         } catch HubClientError.httpStatus(404) { return nil }
+    }
+
+    func fetchAccountPresentation(configuration: HubConfiguration) async throws -> AccountPresentationDocument? {
+        try await fetch(AccountPresentationDocument.self, path: "api/sync/settings/limitAccountPresentation", configuration: configuration)
     }
 
     func registerLiveActivity(
@@ -153,13 +168,47 @@ actor HubClient: HubDataClient, LiveActivityClient {
         }
     }
 
+    func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod {
+        let items = [URLQueryItem(name: "deviceId", value: device.id)]
+        let index = try await fetch(FixedRangeIndex.self, path: "api/fixed-ranges", query: items, configuration: configuration)
+        guard let dates = device.rangeDates(period, now: now), let slice = index.ranges[period.rawValue],
+              index.revision == revision, slice.start == dates.start, slice.end == dates.end,
+              (0...32).contains(slice.firstPage), (0...(32 - slice.firstPage)).contains(slice.pageCount),
+              slice.sessions >= 0 else { throw HubClientError.invalidResponse }
+        var usage = slice.totals
+        var sessions: [String: SessionUsage] = [:]
+        do {
+            for page in slice.firstPage..<(slice.firstPage + slice.pageCount) {
+                let query = items + [URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "revision", value: revision)]
+                let result = try await fetch(FixedRangePage.self, path: "api/fixed-ranges", query: query, configuration: configuration)
+                for row in result.rows {
+                    guard row.range == period.rawValue else { throw HubClientError.invalidResponse }
+                    if var session = row.session {
+                        session.sourceDeviceName = device.displayName
+                        guard sessions.updateValue(session, forKey: row.key) == nil else { throw HubClientError.invalidResponse }
+                    }
+                }
+            }
+            guard sessions.count == slice.sessions else { throw HubClientError.invalidResponse }
+            usage.sessions = sessions
+        } catch HubClientError.httpStatus(409) { throw HubClientError.httpStatus(409) }
+        catch {
+            try Task.checkCancellation()
+            usage.sessionDetailsOmitted = slice.sessions
+        }
+        return usage
+    }
+
     private func fetch<Value: Decodable & Sendable>(
         _ type: Value.Type,
         path: String,
+        query: [URLQueryItem] = [],
         configuration: HubConfiguration
     ) async throws -> Value {
+        var req = request(path: path, configuration: configuration)
+        if !query.isEmpty { req.url?.append(queryItems: query) }
         let (data, response) = try await session.data(
-            for: request(path: path, configuration: configuration), delegate: redirectGuard
+            for: req, delegate: redirectGuard
         )
         try Self.validate(response)
         return try decoder.decode(type, from: data)

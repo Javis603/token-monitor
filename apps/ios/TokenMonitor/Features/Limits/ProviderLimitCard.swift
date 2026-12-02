@@ -61,6 +61,7 @@ struct ProviderLimitCard: View {
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 4) }
                     planCellText(provider)
                 }
+                if let label = provider.presentationLabel { Text(verbatim: label).font(.footnote) }
                 freshnessLine(provider)
             }
             windows(for: provider)

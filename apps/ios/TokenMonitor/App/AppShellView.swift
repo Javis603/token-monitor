@@ -120,6 +120,7 @@ struct AppShellView: View {
         .sensoryFeedback(.selection, trigger: selectedTab) { oldTab, newTab in
             oldTab != newTab && scenePhase == .active
         }
+        .task(id: store.rangeRequest(store.selectedPeriod)) { await store.loadRange(store.selectedPeriod) }
         .onOpenURL { url in
             guard let tab = AppTab(url: url) else {
                 return

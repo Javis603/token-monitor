@@ -2,27 +2,57 @@ import Foundation
 
 nonisolated enum AppCurrency: String, CaseIterable, Identifiable, Sendable {
     case usd = "USD"
-    case twd = "TWD"
-    case hkd = "HKD"
+    case aud = "AUD"
+    case brl = "BRL"
+    case cad = "CAD"
+    case chf = "CHF"
     case cny = "CNY"
+    case eur = "EUR"
+    case gbp = "GBP"
+    case hkd = "HKD"
+    case inr = "INR"
+    case jpy = "JPY"
+    case krw = "KRW"
+    case sgd = "SGD"
+    case twd = "TWD"
 
     var id: String { rawValue }
 
     var symbol: String {
         switch self {
         case .usd: "$"
-        case .twd: "NT$"
-        case .hkd: "HK$"
+        case .aud: "A$"
+        case .brl: "R$"
+        case .cad: "CA$"
+        case .chf: "CHF "
         case .cny: "¥"
+        case .eur: "€"
+        case .gbp: "£"
+        case .hkd: "HK$"
+        case .inr: "₹"
+        case .jpy: "JP¥"
+        case .krw: "₩"
+        case .sgd: "S$"
+        case .twd: "NT$"
         }
     }
 
     var rateFromUSD: Double {
         switch self {
         case .usd: 1
-        case .twd: 31.5
-        case .hkd: 7.8
+        case .aud: 1.44
+        case .brl: 5.51
+        case .cad: 1.41
+        case .chf: 0.82
         case .cny: 6.8
+        case .eur: 0.89
+        case .gbp: 0.74
+        case .hkd: 7.8
+        case .inr: 93.62
+        case .jpy: 158
+        case .krw: 1380
+        case .sgd: 1.28
+        case .twd: 31.5
         }
     }
 
@@ -64,6 +94,7 @@ nonisolated enum AppCurrency: String, CaseIterable, Identifiable, Sendable {
         case (.twd, _): "New Taiwan Dollar"
         case (.hkd, _): "Hong Kong Dollar"
         case (.cny, _): "Chinese Yuan"
+        default: locale.localizedString(forCurrencyCode: rawValue) ?? rawValue
         }
         return "\(rawValue) — \(name)"
     }

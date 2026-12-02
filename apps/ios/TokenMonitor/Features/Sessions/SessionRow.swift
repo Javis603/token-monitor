@@ -46,6 +46,9 @@ struct SessionRow: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1).truncationMode(.tail)
                         .accessibilityElement(children: .combine)
                     }
+                    if let device = session.sourceDeviceName {
+                        Label(device, systemImage: "desktopcomputer").font(.caption2).foregroundStyle(.secondary)
+                    }
                     Text(activity).font(.caption2).foregroundStyle(.secondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         .minimumScaleFactor(0.9)
@@ -155,7 +158,7 @@ struct SessionRow: View {
 
     private var metrics: some View {
         VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: DesignTokens.rowLineSpacing) {
-            if let tokens = session.measuredTokens {
+            if let tokens = session.measuredTokens ?? (session.tokenDataUnavailable == true && session.totalTokens == 0 ? 0 : nil) {
                 Text(MetricFormatter.exactTokens(tokens)).font(DesignTokens.rowValue)
             } else {
                 Text("Tokens unavailable").font(.footnote).foregroundStyle(.secondary)

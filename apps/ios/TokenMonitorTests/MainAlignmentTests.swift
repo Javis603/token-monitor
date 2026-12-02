@@ -8,6 +8,47 @@ struct MainAlignmentTests {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
 
+    @Test func mixedSubscriptionCurrenciesAndWidgetPrecision() throws {
+        let doc = try decode(SubscriptionDocument.self, #"{"version":1,"updatedAt":"","subscriptions":[{"id":"a","provider":"codex","currency":"EUR","amountMinor":8900},{"id":"b","provider":"claude","currency":"JPY","amountMinor":15800}]}"#)
+        #expect(doc.monthlyTotalUSD(today: "2026-12-02") == 101)
+        #expect(MetricFormatter.currencyFromUSD(1, currency: .krw) == "₩1,380")
+        #expect(WidgetPresentation.currencyFromUSD(1, displayCode: "JPY", locale: Locale(identifier: "en_US")) == "JP¥158")
+    }
+
+    @Test func accountPresentationUsesProviderAndRegionalKeys() throws {
+        let summary = try decode(LimitsSummary.self, #"{"providers":[{"provider":"alibaba","accountKey":"a","region":"cn","accountEmail":"first@example.com"},{"provider":"alibaba","accountKey":"a","region":"intl"}]}"#)
+        let document = try decode(AccountPresentationDocument.self, #"{"revision":2,"value":{"alibaba":{"labels":{"a:intl":"Work","a:cn":""},"order":["a:intl","a:cn"]}}}"#)
+        let rows = try #require(document.apply(to: summary)?.providers)
+        #expect(rows.map(\.region) == ["intl", "cn"])
+        #expect(rows.map(\.accountTitle) == ["Work", "first@example.com"])
+    }
+
+    @Test func pendingActivityExpiresAndKeepsUsageUnchanged() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-12-02T12:00:00Z"))
+        var stats = try decode(HubStats.self, #"{"periods":{"today":{"totalTokens":42}},"devices":[{"deviceId":"studio","pendingAntigravityActivity":{"demo":"2026-12-02T12:00:00Z"}}]}"#)
+        stats.includePendingActivity(now: now)
+        let session = try #require(stats.period(.today).sessions?["antigravity:demo"])
+        #expect(stats.period(.today).totalTokens == 42)
+        #expect(session.sourceDeviceName == "studio")
+        #expect(session.activityState(at: now) == .running)
+        #expect(session.activityState(at: now.addingTimeInterval(30)) == .idle)
+        #expect(TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now).agents?.running == 1)
+    }
+
+    @Test func fixedRangesUseDeviceCalendarAndSeparateTotalsFromDetails() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-11-29T23:30:00Z"))
+        let hk = try #require(TimeZone(identifier: "Asia/Hong_Kong"))
+        #expect(UsagePeriodKey.week.window(now: now, zone: hk)?.start == "2026-11-30")
+        #expect(UsagePeriodKey.yesterday.window(now: now, zone: hk)?.end == "2026-11-29")
+        #expect(UsagePeriodKey.last30.window(now: now, zone: hk)?.start == "2026-11-01")
+        let period = try decode(UsagePeriod.self, #"{"totalTokens":20,"clients":{"codex":20},"costUsd":1,"sessionDetailsOmitted":3}"#)
+        let aggregate = UsagePeriod.aggregateFixedRange(["a": period, "b": period])
+        #expect(aggregate.totalTokens == 40)
+        #expect(aggregate.clients?["codex"] == 40)
+        #expect(aggregate.sessionDetailsOmitted == 6)
+        #expect(UsagePeriod.aggregateFixedRange([:]).totalTokens == nil)
+    }
+
     @Test func overviewCountsPreserveNativeDefaultsAndIndependentEdits() {
         let name = "MainAlignment-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
@@ -188,5 +229,60 @@ private actor AlignmentSubscriptionClient: HubDataClient {
     func fetchHistory(configuration: HubConfiguration) async throws -> UsageHistory { .empty }
     func statsStream(configuration: HubConfiguration) async -> AsyncThrowingStream<HubStats, any Error> {
         AsyncThrowingStream { $0.finish() }
+    }
+}
+
+extension MainAlignmentTests {
+    @Test func rangePagesPreserveTotalsWhenDetailsAreUnavailable() async throws {
+        let options = URLSessionConfiguration.ephemeral
+        options.protocolClasses = [RangeFixtureProtocol.self]
+        let client = HubClient(session: URLSession(configuration: options))
+        let device = try decode(DeviceSnapshot.self, #"{"deviceId":"a/b","displayName":"Studio","periodWindows":{"timeZone":"Asia/Hong_Kong","today":{"key":"2026-12-02","endsAt":"2026-12-02T16:00:00Z"}}}"#)
+        let now = try #require(Date.hubTimestamp(from: "2026-12-02T10:00:00Z"))
+        for missing in [false, true] {
+            let host = missing ? "missing.test" : "ok.test"
+            let config = try #require(HubConfiguration.make(urlText: "https://\(host)", secret: "sample"))
+            let usage = try await client.fetchFixedRange(.yesterday, device: device, revision: "v1", now: now, configuration: config)
+            #expect(usage.totalTokens == 42)
+            if missing {
+                #expect(usage.sessionDetailsOmitted == 1)
+                #expect(usage.sessions == nil)
+            } else {
+                #expect(usage.sessions?["codex:s"]?.sourceDeviceName == "Studio")
+            }
+        }
+    }
+
+    @Test func oldHubHistoryUsesLiveTodayOnlyOnceAndKeepsDetailUnknown() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-12-02T10:00:00Z"))
+        var device = try decode(DeviceSnapshot.self, #"{"historyAvailable":true,"history":{"daily":[{"date":"2026-12-01","tokens":5,"cost":1},{"date":"2026-12-02","tokens":3,"cost":1}]},"periods":{"today":{"totalTokens":7,"costUsd":2}},"periodWindows":{"timeZone":"Asia/Hong_Kong","today":{"key":"2026-12-02","endsAt":"2026-12-02T16:00:00Z"}}}"#)
+        let period = device.historyRange(.week, now: now)
+        #expect(period?.totalTokens == 12)
+        #expect(period?.costUsd == 3)
+        #expect(period?.historyOnlyDetails == true)
+        device.historyAvailable = false
+        #expect(device.historyRange(.week, now: now) == nil)
+    }
+}
+
+nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let authorized = request.value(forHTTPHeaderField: "Authorization") == "Bearer sample"
+            && url.path == "/api/fixed-ranges" && query.contains(URLQueryItem(name: "deviceId", value: "a/b"))
+        let isPage = query.contains(URLQueryItem(name: "page", value: "0"))
+        let validPage = url.host == "ok.test" && query.contains(URLQueryItem(name: "revision", value: "v1"))
+        let status = authorized && (!isPage || validPage) ? 200 : 404
+        let body = isPage
+            ? #"{"rows":[["yesterday","sessions","codex:s",{"client":"codex","totalTokens":42}]]}"#
+            : #"{"revision":"v1","ranges":{"yesterday":{"start":"2026-12-01","end":"2026-12-01","firstPage":0,"pageCount":1,"sessions":1,"totals":{"totalTokens":42}}}}"#
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

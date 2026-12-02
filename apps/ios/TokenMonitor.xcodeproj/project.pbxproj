@@ -62,6 +62,7 @@
 		7572320D603F9C1FA366DCD3 /* ActivityWorkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87CC6FD2187D1225E08B7337 /* ActivityWorkStatus.swift */; };
 		907F3BF6A4789D745D73ABC8 /* ActivityWaveform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31245DC3568F9249D0D23A4F /* ActivityWaveform.swift */; };
 		120000000000000000000053 /* LiveActivityCustomizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000043 /* LiveActivityCustomizerView.swift */; };
+		AC0000000000000000000099 /* AppCurrency.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000033 /* AppCurrency.swift */; };
 		120000000000000000000054 /* WidgetPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000016 /* WidgetPresentation.swift */; };
 		12000000000000000000001D /* SharedSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000007 /* SharedSnapshotStore.swift */; };
 		12000000000000000000001E /* TokenMonitorActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000008 /* TokenMonitorActivityAttributes.swift */; };
@@ -112,6 +113,7 @@
 		856EACD4A4AEF9613B9DE935 /* HubStats+Sample.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20FA5F2729465E56F3D222A7 /* HubStats+Sample.swift */; };
 		8DAB3DA0F9D2DD3B9DCE50D8 /* LimitsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688BF62BE23B46A2E27A160F /* LimitsView.swift */; };
 		907B1838EA879DB20AD723D0 /* UsagePeriodKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17439276EEA562BC9BF20A4A /* UsagePeriodKey.swift */; };
+		AB9900000000000000000001 /* FixedRange.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB9900000000000000000000 /* FixedRange.swift */; };
 		938D1AE0E397670880CECED2 /* LifetimeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D643293126EA86329465C5C /* LifetimeCard.swift */; };
 		97C5BA50B970F1768E24AFE3 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4943BE75BECA1A6ECEFE6F7 /* KeychainStore.swift */; };
 		A6AC339786A0FA6A18ABA432 /* PeriodPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CCFE7E5AB1522533EC5F8C5 /* PeriodPicker.swift */; };
@@ -304,6 +306,7 @@
 		120000000000000000000047 /* LimitProviderOrderEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LimitProviderOrderEditor.swift; sourceTree = "<group>"; };
 		120000000000000000000049 /* LimitProviderOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LimitProviderOrderTests.swift; sourceTree = "<group>"; };
 		17439276EEA562BC9BF20A4A /* UsagePeriodKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsagePeriodKey.swift; sourceTree = "<group>"; };
+		AB9900000000000000000000 /* FixedRange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixedRange.swift; sourceTree = "<group>"; };
 		17E754338B27452B51451EDD /* TokenMonitorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenMonitorApp.swift; sourceTree = "<group>"; };
 		1CFAC75BE4F19FEA45D7EA4E /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
 		D0F100000000000000000002 /* OverviewSectionOrderEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewSectionOrderEditor.swift; sourceTree = "<group>"; };
@@ -444,6 +447,7 @@
 				3A3F88B5E02BC6DBA3888A63 /* UsageHistory+Sample.swift */,
 				3F1C49F9A70D0608FE003A34 /* UsagePeriod.swift */,
 				17439276EEA562BC9BF20A4A /* UsagePeriodKey.swift */,
+				AB9900000000000000000000 /* FixedRange.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -934,6 +938,7 @@
 				12000000000000000000001F /* TokenMonitorSharedPayload.swift in Sources */,
 				120000000000000000000011 /* WidgetContentOption.swift in Sources */,
 				120000000000000000000012 /* WidgetPeriodOption.swift in Sources */,
+				AC0000000000000000000099 /* AppCurrency.swift in Sources */,
 				120000000000000000000016 /* WidgetPresentation.swift in Sources */,
 				120000000000000000000013 /* WidgetVisibilityOption.swift in Sources */,
 				1200000000000000000000A1 /* WidgetTextContrastOption.swift in Sources */,
@@ -1069,12 +1074,14 @@
 				120000000000000000000009 /* TokenMonitorSharedPayload.swift in Sources */,
 				183A37778D52EAC8012DC58B /* TokenMonitorStore.swift in Sources */,
 				120000000000000000000053 /* LiveActivityCustomizerView.swift in Sources */,
+				AC0000000000000000000000099 /* AppCurrency.swift in Sources */,
 				120000000000000000000054 /* WidgetPresentation.swift in Sources */,
 				ED754554A989A56EED7FF1D6 /* TrendMetric.swift in Sources */,
 				21374BF9412C4E972DB9552F /* UsageHistory+Sample.swift in Sources */,
 				41F77693A7793A94B5BAB359 /* UsageHistory.swift in Sources */,
 				16DC547A7773B3E4AB91F3F8 /* UsagePeriod.swift in Sources */,
 				907B1838EA879DB20AD723D0 /* UsagePeriodKey.swift in Sources */,
+				AB9900000000000000000001 /* FixedRange.swift in Sources */,
 				702669D174DD36A2AD2741A5 /* UsageTrendChart.swift in Sources */,
 				B7E3000000000000000000B2 /* WidgetUsageLayouts.swift in Sources */,
 				B7E3000000000000000000B4 /* WidgetLimitLayouts.swift in Sources */,

@@ -13,6 +13,79 @@ final class TokenMonitorStore {
     private(set) var connectionNoticePhase: ConnectionPhase = .live
     @ObservationIgnored private var connectionNoticeTask: Task<Void, Never>?
     @ObservationIgnored private let connectionNoticeDelay: Duration
+    @ObservationIgnored private var accountTask: Task<Void, Never>?
+    @ObservationIgnored private var requestedAccountRevision: Int?
+    private var accountPresentation: AccountPresentationDocument?
+    private var rawLimits: LimitsSummary?
+
+    private struct RangeReading {
+        let key: RangeRequest
+        let devices: [String: UsagePeriod]
+        let aggregate: UsagePeriod
+    }
+    struct RangeRequest: Equatable {
+        let period: UsagePeriodKey
+        let deviceIDs: [String]
+        let revisions: [String: String]
+        let days: [String]
+        let generation: UUID
+        let historyRevision: String?
+        let fallbackObservations: [String?]
+        let refresh: Int
+    }
+    private var fixedReadings: [UsagePeriodKey: RangeReading] = [:]
+    private var rangeRefresh = 0
+
+    func rangeRequest(_ period: UsagePeriodKey) -> RangeRequest? {
+        guard period.isFixed, let stats else { return nil }
+        let devices = (stats.devices ?? []).sorted { $0.id < $1.id }
+        let days = devices.map { device in
+            device.rangeDates(period, now: .now)?.end ?? ""
+        }
+        return RangeRequest(period: period, deviceIDs: devices.map(\.id), revisions: stats.fixedRangeRevisions ?? [:],
+                            days: days, generation: generation, historyRevision: stats.deviceHistoryRevision ?? stats.historyRevision,
+                            fallbackObservations: devices.filter { stats.fixedRangeRevisions?[$0.id] == nil }.map(\.updatedAt),
+                            refresh: rangeRefresh)
+    }
+
+    func loadRange(_ period: UsagePeriodKey) async {
+        guard let request = rangeRequest(period), fixedReadings[period]?.key != request,
+              let configuration, let devices = stats?.devices else { return }
+        let now = Date.now
+        var readings: [String: UsagePeriod] = [:]
+        for device in devices {
+            guard !Task.isCancelled else { return }
+            guard let revision = request.revisions[device.id] else { continue }
+            readings[device.id] = try? await client.fetchFixedRange(period, device: device, revision: revision,
+                                                                    now: now, configuration: configuration)
+        }
+        if readings.count < devices.count, !Task.isCancelled {
+            let records = (try? await client.fetchDevices(configuration: configuration)) ?? []
+            for device in devices where readings[device.id] == nil {
+                if let record = records.first(where: { $0.id == device.id && $0.updatedAt == device.updatedAt }) {
+                    readings[device.id] = record.historyRange(period, now: now)
+                }
+            }
+        }
+        guard !Task.isCancelled, rangeRequest(period) == request else { return }
+        let aggregate = readings.count == devices.count ? UsagePeriod.aggregateFixedRange(readings) : .unknown
+        fixedReadings[period] = RangeReading(key: request, devices: readings, aggregate: aggregate)
+        projectModelNames()
+    }
+
+    func usageDevices(for period: UsagePeriodKey) -> [DeviceSnapshot] {
+        guard period.isFixed else { return stats?.usageDevices(for: period) ?? [] }
+        let reading = fixedReadings[period]
+        let current = reading?.key == rangeRequest(period)
+        return (stats?.devices ?? []).map { original in
+            var device = original
+            var periods = device.periods ?? [:]
+            periods[period.rawValue] = current ? reading?.devices[device.id] : nil
+            device.periods = periods
+            return device
+        }.sorted { ($0.period(period).totalTokens ?? -1) > ($1.period(period).totalTokens ?? -1) }
+    }
+
     var selectedPeriod: UsagePeriodKey = .today
     var isRefreshing = false
     private var displayPeriods: [String: UsagePeriod] = [:]
@@ -94,7 +167,8 @@ final class TokenMonitorStore {
     }
 
     func displayPeriod(_ period: UsagePeriodKey) -> UsagePeriod {
-        displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
+        if period.isFixed, fixedReadings[period]?.key != rangeRequest(period) { return .unknown }
+        return displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
     }
 
     func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>) -> TokenMonitorSharedPayload.Snapshot? {
@@ -114,19 +188,31 @@ final class TokenMonitorStore {
 
     private func projectModelNames() {
         guard let stats else { displayPeriods = [:]; return }
-        let allPeriods = Array((stats.periods ?? [:]).values) + (stats.devices ?? []).flatMap { Array(($0.periods ?? [:]).values) }
+        var periods = stats.periods ?? [:]
+        for (key, reading) in fixedReadings where reading.key == rangeRequest(key) {
+            periods[key.rawValue] = reading.aggregate
+        }
+        let allPeriods = Array(periods.values) + (stats.devices ?? []).flatMap { Array(($0.periods ?? [:]).values) }
         let modelIDs = allPeriods.flatMap { period in
             Array((period.models ?? [:]).keys) + (period.sessions ?? [:]).values.flatMap { Array(($0.models ?? [:]).keys) + [$0.latestModel].compactMap { $0 } }
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let resolver = modelAliases.resolver(modelIDs: modelIDs)
-        displayPeriods = (stats.periods ?? [:]).mapValues { period in
+        displayPeriods = [:]
+        for (name, period) in periods {
+            var owners: [String: [String]] = [:]
+            for device in stats.devices ?? [] {
+                for key in device.periods?[name]?.sessions?.keys ?? Dictionary<String, SessionUsage>().keys {
+                    owners[key, default: []].append(device.displayName)
+                }
+            }
             var result = period
             result.models = ModelAliasSettings.fold(period.models, using: resolver)
             result.modelCosts = ModelAliasSettings.fold(period.modelCosts, using: resolver)
             result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
             result.sessions = period.sessions?.map { key, session in
                 var result = session
+                if let names = owners[key], names.count == 1 { result.sourceDeviceName = names[0] }
                 if session.client == "cursor" {
                     result.grokBotSession = session.isGrokBot(key: key) || botIDs.contains(session.identityKey(fallback: key))
                 }
@@ -134,7 +220,7 @@ final class TokenMonitorStore {
                 result.models = ModelAliasSettings.fold(session.models, using: resolver)
                 return (key, result)
             }.reduce(into: [String: SessionUsage]()) { $0[$1.0] = $1.1 }
-            return result
+            displayPeriods[name] = result
         }
     }
 
@@ -177,6 +263,23 @@ final class TokenMonitorStore {
         }
     }
 
+    private func syncAccounts(configuration: HubConfiguration, generation: UUID) {
+        guard let revision = stats?.syncSettingsRevisions?["limitAccountPresentation"],
+              revision != accountPresentation?.revision, revision != requestedAccountRevision else { return }
+        accountTask?.cancel()
+        requestedAccountRevision = revision
+        accountTask = Task { [weak self, client] in
+            let document = try? await client.fetchAccountPresentation(configuration: configuration)
+            guard let self, self.isCurrent(generation), self.requestedAccountRevision == revision else { return }
+            self.requestedAccountRevision = nil
+            guard let document, document.revision >= revision, var latest = self.stats else { return }
+            self.accountPresentation = document
+            latest.limits = document.apply(to: self.rawLimits)
+            self.stats = latest
+            await self.systemSurfaces.publish(stats: latest, history: self.currentHistory, configuration: configuration)
+        }
+    }
+
     var currentHistory: UsageHistory {
         history ?? stats?.historyPreview ?? .empty
     }
@@ -193,10 +296,16 @@ final class TokenMonitorStore {
         connectionNoticeTask = nil
         connectionNoticePhase = .live
         generation = UUID()
+        fixedReadings = [:]
         publication = 0
         refreshID = nil
         isRefreshing = false
         self.configuration = configuration
+        accountTask?.cancel()
+        accountTask = nil
+        accountPresentation = nil
+        requestedAccountRevision = nil
+        rawLimits = nil
         subscriptions.configure(configuration)
         aliasTask?.cancel()
         aliasTask = nil
@@ -223,6 +332,7 @@ final class TokenMonitorStore {
         guard let configuration, !isRefreshing else { return }
         let generation = generation
         let publication = publication
+        rangeRefresh += 1
         let id = UUID()
         refreshID = id
         isRefreshing = true
@@ -285,13 +395,18 @@ final class TokenMonitorStore {
         publication += 1
         let publication = publication
         liveRateTracker.observe(incoming, aliases: modelAliases, at: .now)
-        stats = incoming
+        rawLimits = incoming.limits
+        var projected = incoming
+        projected.includePendingActivity()
+        projected.limits = accountPresentation?.apply(to: rawLimits) ?? rawLimits
+        stats = projected
+        syncAccounts(configuration: configuration, generation: generation)
         projectModelNames()
         syncModelAliases(configuration: configuration, generation: generation)
         subscriptions.observe(revision: incoming.subscriptionsUpdatedAt)
         phase = .live
         // Publish stats immediately; history must not block fresh usage or widgets.
-        await systemSurfaces.publish(stats: incoming, history: currentHistory, configuration: configuration)
+        await systemSurfaces.publish(stats: projected, history: currentHistory, configuration: configuration)
         guard isCurrent(generation), self.publication == publication else { return }
         let needsHistory = history == nil || incoming.historyRevision != historyRevision
         guard needsHistory else { return }

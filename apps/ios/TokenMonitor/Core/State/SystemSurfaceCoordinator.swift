@@ -92,7 +92,13 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         let generation = generation
         let publication = publication
         do {
-            let stats = try await client.fetchStats(configuration: configuration)
+            var stats = try await client.fetchStats(configuration: configuration)
+            stats.includePendingActivity()
+            if let revision = stats.syncSettingsRevisions?["limitAccountPresentation"], revision > 0 {
+                guard let document = try await client.fetchAccountPresentation(configuration: configuration),
+                      document.revision >= revision else { return }
+                stats.limits = document.apply(to: stats.limits)
+            }
             guard !Task.isCancelled, self.generation == generation,
                   self.publication == publication else { return }
             let history = (try? await client.fetchHistory(configuration: configuration))

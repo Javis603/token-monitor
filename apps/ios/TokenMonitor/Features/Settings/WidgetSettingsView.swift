@@ -194,7 +194,7 @@ struct WidgetSettingsView: View {
 
             if preferences.wrappedValue.widgetContent == .overview {
                 Picker("Period", selection: preferences.widgetPeriod) {
-                    ForEach(UsagePeriodKey.allCases) { period in
+                    ForEach([UsagePeriodKey.today, .month, .allTime]) { period in
                         Text(LocalizedStringKey(period.title)).tag(period)
                     }
                 }

@@ -12,6 +12,7 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
     var modelCosts: [String: Double]?
     var sessions: [String: SessionUsage]? = nil
     var sessionDetailsOmitted: Int? = nil
+    var historyOnlyDetails: Bool? = nil
     var sessionActivity: [String: LiveSessionActivity]? = nil
     var capabilities: Capabilities? = nil
     var unclassifiedTokens: Double? = nil
@@ -105,7 +106,7 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
     /// and an observation must beat the merged `liveActivity` by `canReplace`.
     func sessionWithActivity(_ key: String, _ session: SessionUsage, now: Date = .now) -> SessionUsage {
         guard !session.isArchived,
-              ["claude", "codex"].contains(session.client ?? ""),
+              SessionUsage.activityClients.contains(session.client ?? ""),
               let observation = sessionActivity?[key],
               let state = observation.state, LiveSessionActivity.validStates.contains(state),
               observation.canReplace(session.liveActivity, now: now) else { return session }

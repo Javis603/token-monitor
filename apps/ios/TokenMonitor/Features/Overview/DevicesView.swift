@@ -35,7 +35,7 @@ struct DevicesView: View {
         .toolbarVisibility(.visible, for: .navigationBar)
     }
 
-    private var devices: [DeviceSnapshot] { store.stats?.usageDevices(for: store.selectedPeriod) ?? [] }
+    private var devices: [DeviceSnapshot] { store.usageDevices(for: store.selectedPeriod) }
     private var maximum: Double {
         UsageRowPresentation.maximum(devices.map { $0.period(store.selectedPeriod).totalTokens })
     }

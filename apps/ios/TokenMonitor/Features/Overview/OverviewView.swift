@@ -40,6 +40,7 @@ struct OverviewView: View {
                                         grokBotIDs: SessionListEntry.grokBotIDs(
                                             stats.periods ?? [:],
                                             authoritative: stats.grokBotSessionIds),
+                                        detailsUnavailable: store.selectedPeriod.isFixed && (sessionPeriod.totalTokens == nil || sessionPeriod.historyOnlyDetails == true || (sessionPeriod.sessionDetailsOmitted ?? 0) > 0),
                                         limit: preferences.homeCount("session"),
                                         showAll: showSessions
                                     )
@@ -70,7 +71,7 @@ struct OverviewView: View {
                                             SectionNavigationLink(title: "Devices") { DevicesView() }
                                         }
                                         SurfaceCard {
-                                            DeviceListCard(devices: stats.usageDevices(for: store.selectedPeriod), period: store.selectedPeriod, limit: preferences.homeCount("device"))
+                                            DeviceListCard(devices: store.usageDevices(for: store.selectedPeriod), period: store.selectedPeriod, limit: preferences.homeCount("device"))
                                         }
                                     }
                                 }

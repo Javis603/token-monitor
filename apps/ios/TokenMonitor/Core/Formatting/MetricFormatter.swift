@@ -23,7 +23,7 @@ nonisolated enum MetricFormatter {
         guard value.isFinite else { return "—" }
         let normalizedCode = normalizedCurrencyCode(code)
         let symbol = normalizedCode == "CREDITS" ? "" : (AppCurrency(rawValue: normalizedCode)?.symbol ?? normalizedCode + " ")
-        return symbol + decimalCurrency(value)
+        return symbol + ((normalizedCode == "JPY" || normalizedCode == "KRW") ? value.formatted(.number.precision(.fractionLength(0))) : decimalCurrency(value))
     }
 
     static func currencyFromUSD(
@@ -31,13 +31,13 @@ nonisolated enum MetricFormatter {
         currency: AppCurrency
     ) -> String {
         guard value.isFinite else { return "—" }
-        return currency.symbol + decimalCurrency(value * currency.rateFromUSD)
+        return Self.currency(value * currency.rateFromUSD, code: currency.rawValue)
     }
 
     static func usageCostFromUSD(_ value: Double, currency: AppCurrency) -> String {
         guard value.isFinite else { return "—" }
         let amount = (value * currency.rateFromUSD * 1_000_000).rounded() / 1_000_000
-        let digits = abs(amount) >= (currency == .usd ? 10 : 1) ? 2 : 4
+        let digits = (currency == .jpy || currency == .krw) ? 0 : abs(amount) >= (currency == .usd ? 10 : 1) ? 2 : 4
         return currency.symbol + amount.formatted(.number.precision(.fractionLength(digits)))
     }
 

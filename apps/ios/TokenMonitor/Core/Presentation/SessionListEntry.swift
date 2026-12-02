@@ -83,8 +83,9 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
     ) -> [SessionListEntry] {
         let ordered = sessions.filter { key, value in
             // Same session partition as desktop; background runs are source-tagged, never title-guessed.
+            !(value.native == true && value.tokenDataUnavailable == true && value.liveActivity?.expiryAt(now: now) == nil) &&
             !(value.client == "reasonix" && key.contains("reasonix-stats:")) &&
-            (includeZeroUsage || value.measuredTokens != 0) && (value.matches(query)
+            (includeZeroUsage || value.measuredTokens != 0 || value.liveActivity?.expiryAt(now: now) != nil || activity?[key]?.expiryAt(now: now) != nil) && (value.matches(query)
                 || (value.isBackgroundReview && "Codex Auto Review".localizedStandardContains(query))
                 || ((value.isGrokBot(key: key) || (value.client == "cursor" && grokBotIDs.contains(value.identityKey(fallback: key))))
                     && "Grok Bot".localizedStandardContains(query)))
@@ -103,7 +104,7 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
             var session = value
             if let observation = activity?[key],
                let state = observation.state, LiveSessionActivity.validStates.contains(state),
-               !session.isArchived, ["claude", "codex"].contains(session.client ?? ""),
+               !session.isArchived, SessionUsage.activityClients.contains(session.client ?? ""),
                observation.canReplace(session.liveActivity, now: now) {
                 session.liveActivity = observation
             }

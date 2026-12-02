@@ -323,6 +323,19 @@ function liveRecent(stats) {
 
 // Match the desktop's complete accounting source set before conversation grouping.
 // Local-only nativeSessions cannot be supplied by a remote Hub.
+function pendingActivityRows(stats, nowMs) {
+  const rows = new Map();
+  for (const device of stats?.devices || []) {
+    for (const [sessionId, observedAt] of Object.entries(device.pendingAntigravityActivity || {})) {
+      const key = `antigravity:${sessionId}`;
+      const session = { client: 'antigravity', sessionId, native: true, startedAt: observedAt,
+        liveActivity: { state: 'running', observedAt } };
+      if (liveActivityExpiryAt(session, nowMs) && !(rows.get(key)?.startedAt >= observedAt)) rows.set(key, session);
+    }
+  }
+  return rows;
+}
+
 function activitySessionRows(stats, nowMs) {
   const records = new Map();
   for (const periodKey of ['month', 'today']) {
@@ -334,6 +347,9 @@ function activitySessionRows(stats, nowMs) {
       if (!Number.isFinite(Date.parse(value?.lastUsedAt || value?.startedAt || ''))) continue;
       records.set(key, sessionWithActivity(period, key, value, nowMs));
     }
+  }
+  for (const [key, session] of pendingActivityRows(stats, nowMs)) {
+    if (!records.has(key)) records.set(key, session);
   }
   const botIDs = new Set(stats?.grokBotSessionIds || []);
   return [...records].map(([key, value]) => {
@@ -375,7 +391,7 @@ function liveAgents(stats, nowMs) {
 // When the running count next changes on its own. A session that goes quiet
 // writes nothing, so no ingest would trigger the push that clears it.
 function liveActivityRefreshAt(stats, nowMs = Date.now()) {
-  const expiries = sessionEntries(stats).flatMap((session) => {
+  const expiries = [...sessionEntries(stats), ...pendingActivityRows(stats, nowMs).values()].flatMap((session) => {
     // Shared with the desktop: a provider observation can override a recent
     // transcript as running, waiting or idle, then fall back when its lease ends.
     const lease = liveActivityExpiryAt(session, nowMs);

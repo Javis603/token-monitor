@@ -12,7 +12,16 @@ nonisolated struct DeviceSnapshot: Decodable, Identifiable, Sendable {
     let receivedAt: String?
     let ageMs: Double?
     let stale: Bool?
-    let periods: [String: UsagePeriod]?
+    struct Window: Decodable, Sendable {
+        struct Day: Decodable, Sendable { let key: String?; let endsAt: String? }
+        let timeZone: String?
+        let today: Day?
+    }
+    var historyAvailable: Bool? = nil
+    var history: UsageHistory? = nil
+    var pendingAntigravityActivity: [String: String]? = nil
+    var periodWindows: Window? = nil
+    var periods: [String: UsagePeriod]?
 
     var id: String {
         deviceId ?? hostname ?? "unknown-device"
@@ -28,7 +37,7 @@ nonisolated struct DeviceSnapshot: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case deviceId, hostname, platform, osName, osVersion, agentVersion
-        case updatedAt, receivedAt, ageMs, stale, periods
+        case updatedAt, receivedAt, ageMs, stale, periods, periodWindows, pendingAntigravityActivity, historyAvailable, history
         case name = "displayName"
     }
 

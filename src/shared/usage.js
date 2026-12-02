@@ -1448,6 +1448,16 @@ function normalizeDeviceRecord(record, options = {}) {
     periods: {},
     limits: normalizeLimitsSummary(record.limits)
   };
+  if (record.pendingAntigravityActivity && typeof record.pendingAntigravityActivity === 'object') {
+    const entries = [];
+    for (const [id, value] of Object.entries(record.pendingAntigravityActivity)) {
+      if (!id || id.length > 512 || /\s/u.test(id) || typeof value !== 'string') continue;
+      const observed = normalizeIsoTimestamp(value);
+      if (observed) entries.push([id, observed]);
+      if (entries.length === 64) break;
+    }
+    if (entries.length) normalized.pendingAntigravityActivity = Object.fromEntries(entries);
+  }
   if (hasOwn(record, 'osName')) normalized.osName = normalizeDeviceOsName(record.osName);
   if (hasOwn(record, 'deviceKind')) normalized.deviceKind = normalizeDeviceKind(record.deviceKind);
   if (hasOwn(record, 'osVersion')) normalized.osVersion = normalizeDeviceOsVersion(record.osVersion);
@@ -1692,6 +1702,8 @@ function mergeDeviceRecord(existing, incoming) {
     normalizedIncoming.deviceKind = normalizedExisting.deviceKind;
   }
   if (incoming?.limitsOnly === true) {
+    if (normalizedExisting.pendingAntigravityActivity) normalizedIncoming.pendingAntigravityActivity = normalizedExisting.pendingAntigravityActivity;
+    else delete normalizedIncoming.pendingAntigravityActivity;
     normalizedIncoming.periods = normalizedExisting.periods;
     normalizedIncoming.updatedAt = normalizedExisting.updatedAt;
     delete normalizedIncoming.allTimeTokensUnavailable;
@@ -2067,6 +2079,7 @@ function aggregateDevices(devices, staleAfterMs, nowMs = Date.now(), options = {
       ...(hasOwn(normalized, 'periodProjectsOmitted') ? { periodProjectsOmitted: normalized.periodProjectsOmitted } : {}),
       ...(hasOwn(normalized, 'syncUploadIntervalMs') ? { syncUploadIntervalMs: normalized.syncUploadIntervalMs } : {}),
       ...(hasOwn(normalized, 'periodWindows') ? { periodWindows: normalized.periodWindows } : {}),
+      ...(normalized.pendingAntigravityActivity ? { pendingAntigravityActivity: normalized.pendingAntigravityActivity } : {}),
       periods: normalized.periods,
       limits: normalized.limits
     });

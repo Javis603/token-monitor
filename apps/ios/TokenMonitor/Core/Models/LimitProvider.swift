@@ -21,6 +21,19 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
     var actionRequired: String? = nil
     var region: String? = nil
 
+    enum CodingKeys: String, CodingKey {
+        case provider, accountKey, accountLabel, planLabel, accountName, accountEmail, workspaceKind
+        case status, source, sourceDetail, updatedAt, windows, balanceUsd, balance, sourceDeviceId
+        case stale, resetCredits, actionRequired, region
+    }
+
+    var presentationLabel: String? = nil
+
+    var selectionKey: String {
+        guard let accountKey, !accountKey.isEmpty else { return "" }
+        return normalizedProviderID == "alibaba" ? "\(accountKey):\(region ?? "cn")" : accountKey
+    }
+
     var id: String {
         [
             provider,
@@ -43,6 +56,7 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
     }
 
     func accountTitle(maskingEmails masked: Bool) -> String {
+        if let presentationLabel, !presentationLabel.isEmpty { return presentationLabel }
         if let accountEmail, !accountEmail.isEmpty {
             return masked ? AccountIdentity.maskEmailAddress(accountEmail) : accountEmail
         }

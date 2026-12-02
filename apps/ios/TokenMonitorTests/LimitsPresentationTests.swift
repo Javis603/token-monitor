@@ -21,7 +21,7 @@ struct LimitsPresentationTests {
         let windows = value.displayWindows
         #expect(value.remainingPercent(for: windows[2]) == nil)
         #expect(value.lowestRemainingPercent == 50)
-        #expect(value.windowDetail(for: windows[0]) == "EUR 15.00 / EUR 20.00")
+        #expect(value.windowDetail(for: windows[0]) == "€15.00 / €20.00")
         #expect(LimitWindowSection.make(provider: value, windows: windows)[0].rows.map(\.count) == [1, 1, 1])
     }
 

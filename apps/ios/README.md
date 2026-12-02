@@ -45,6 +45,8 @@ The app reads:
 - `GET /api/stats`
 - `GET /api/stats/stream`
 - `GET /api/history`
+- `GET /api/fixed-ranges` for revisioned per-device totals and session pages, with retained History from `GET /api/devices` when a range is unavailable
+- `GET /api/sync/settings/limitAccountPresentation` for shared account names and order
 - `GET /api/subscriptions` (read-only shared billing records)
 - `POST /api/live-activities/register` and `DELETE /api/live-activities/{activityID}` for ActivityKit push-token registration
 
@@ -52,7 +54,7 @@ The shared secret is sent as a bearer token and is stored in the iOS Keychain. T
 
 When the Hub has APNs ActivityKit credentials configured, the app registers its Live Activity push token with the Hub. The Hub then sends remote updates while the app is suspended; without those credentials, local updates and the iOS background-refresh fallback still work.
 
-The display language can follow the system or be set to English, Traditional Chinese, Simplified Chinese, Japanese, or Korean. Costs can be shown in USD, TWD, HKD, or CNY using the same display rates as the Desktop app; USD uses the compact `$` symbol.
+The display language can follow the system or be set to English, Traditional Chinese, Simplified Chinese, Japanese, or Korean. The display currency and subscription conversion use the desktop currency catalogue and its built-in rates; USD uses the compact `$` symbol.
 
 ## Quota presentation
 
