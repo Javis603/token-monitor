@@ -229,15 +229,40 @@
 .sync-backend-pills button.is-active { color: var(--bg); background: var(--ink); border-color: transparent; }
 
 /* Menu bar composer */
-/* The App renderer paints the status item at 2x, just as it does for macOS. */
-.native-tray-image { display: block; width: auto; min-width: 0; height: 20px; max-width: 100%; object-fit: contain; }
 .bento-menubar { container-type: inline-size; }
-.bento-menubar .mac-menu-left, .bento-menubar .mac-clock { flex: none; }
-@container (max-width: 560px) {
-  .bento-menubar .mac-menu-label { display: none; }
+.bento-menubar .desktop-menubar {
+  position: relative;
+  border-radius: 7px;
+  background-image: linear-gradient(90deg, rgba(6, 9, 15, .12), rgba(6, 9, 15, .54) 55%), var(--demo-wallpaper);
+  background-size: 100% 640px;
+  background-position: center top;
+  background-repeat: no-repeat;
 }
-@container (max-width: 410px) {
-  .bento-menubar .mac-menu-left strong { display: none; }
+.bento-menubar .desktop-menubar-left { flex: 1 1 auto; min-width: 0; }
+.bento-menubar .desktop-menubar-left strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bento-menubar .desktop-menubar-right { flex: 0 0 auto; max-width: calc(100% - 26px); }
+.bento-menubar .desktop-menu-labels {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-height: 1lh;
+  overflow: hidden;
+  row-gap: 0;
+}
+.bento-menubar .desktop-tray-item { background: rgba(255,255,255,.14); }
+@container (max-width: 500px) {
+  .bento-menubar .desktop-menu-labels { display: none; }
+}
+@container (max-width: 455px) {
+  .bento-menubar .desktop-menubar { padding-inline: 12px; }
+  .bento-menubar :is(.desktop-menubar-left, .desktop-menubar-right, .mac-status-icons) { gap: 10px; }
+  .bento-menubar .desktop-menu-clock-full { display: none; }
+  .bento-menubar .desktop-menu-clock-short { display: inline; }
+}
+@container (max-width: 380px) {
+  .bento-menubar .desktop-menubar-left strong { display: none; }
+}
+@container (max-width: 300px) {
+  .bento-menubar .desktop-menu-clock { display: none; }
 }
 .surface-mock.bubble { position: relative; gap: 12px; }
 .bub-glass { border: 0; color: var(--ink); }
@@ -646,77 +671,6 @@
 .surface-mock.discord .d-time .d-pad { flex: none; width: 12px; height: 12px; }
 .surface-mock.ios { align-items: flex-start; }
 .surface-mock.ios .ios-sub { color: var(--muted); font-size: 0.78rem; }
-.surface-mock.mb {
-  display: block;
-  min-height: 100px;
-  padding: 0;
-  overflow: hidden;
-  background: none;
-}
-.surface-mock.mb .mac-desktop {
-  position: relative;
-  display: block;
-  min-height: 100px;
-  background: radial-gradient(ellipse at 74% 5%, #293746, transparent 58%), linear-gradient(120deg, #101720, #192129 62%, #11151d);
-}
-.surface-mock.mb .mac-menu-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0 12px;
-  color: rgba(255, 255, 255, .94);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-  font-size: .68rem;
-  line-height: 1;
-}
-.surface-mock.mb .mac-menu-left,
-.surface-mock.mb .mac-menu-right {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  white-space: nowrap;
-}
-.surface-mock.mb .mac-menu-left { gap: 14px; }
-.surface-mock.mb .mac-menu-right { gap: 10px; }
-.surface-mock.mb .mac-menu-left > strong { font-weight: 650; }
-.surface-mock.mb .mac-apple {
-  width: 13px;
-  height: 13px;
-  object-fit: contain;
-  filter: brightness(0) invert(1);
-}
-.surface-mock.mb .mac-menu-label {
-  color: rgba(255,255,255,.86);
-}
-.surface-mock.mb .mb-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: inherit;
-  font-family: var(--mono);
-  font-size: .76rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.surface-mock.mb .mb-mark { width: 15px; height: 15px; }
-.surface-mock.mb .mb-divider {
-  width: 1px;
-  height: 16px;
-  background: rgba(255,255,255,.18);
-}
-.surface-mock.mb .mb-reset {
-  color: rgba(255,255,255,.72);
-}
-.surface-mock.mb .mac-clock {
-  color: rgba(255,255,255,.94);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  white-space: nowrap;
-}
 .wdg-wall {
   position: relative;
   height: calc(var(--wdg-wall-h, 430px));

@@ -1,15 +1,5 @@
 /* Hero: a short centred statement over a single live stage for the App's
-   surfaces, on a near-black field lit by shader rays and the pointer. */
-@property --mx {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 72%;
-}
-@property --my {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 8%;
-}
+   surfaces, on a near-black field lit by shader rays. */
 .hero {
   position: relative;
   isolation: isolate;
@@ -37,16 +27,6 @@
   background:
     radial-gradient(ellipse at 78% 16%, rgba(91, 157, 255, 0.12), transparent 34%),
     radial-gradient(ellipse at 28% 62%, rgba(106, 80, 184, 0.08), transparent 42%);
-}
-.hero-pointer-light {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: radial-gradient(640px circle at var(--mx) var(--my), rgba(140, 175, 255, 0.07), transparent 60%);
-  transition: --mx 0.8s var(--ease-out), --my 0.8s var(--ease-out);
-  -webkit-mask-image: linear-gradient(180deg, #000 76%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 76%, transparent 100%);
 }
 .hero-grain {
   position: absolute;
@@ -287,8 +267,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   padding: 1px;
   border-radius: inherit;
   background:
-    radial-gradient(ellipse 60% 120% at 50% 0%, rgba(255, 255, 255, 0.95), rgba(150, 185, 255, 0.55) 35%, rgba(120, 160, 255, 0.18) 62%, transparent 82%),
-    linear-gradient(90deg, rgba(150, 185, 255, 0.38), rgba(255, 255, 255, 0.68) 50%, rgba(150, 185, 255, 0.38));
+    radial-gradient(ellipse 65% 120% at 50% 0%, rgba(205, 222, 250, 0.52), rgba(150, 185, 255, 0.22) 46%, transparent 78%),
+    linear-gradient(90deg, rgba(150, 185, 255, 0.3), rgba(215, 230, 255, 0.34) 50%, rgba(150, 185, 255, 0.3));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -302,28 +282,33 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   position: absolute;
   top: 0;
   left: 50%;
-  width: 280px;
-  height: 44px;
+  width: min(360px, 55%);
+  height: 22px;
   transform: translate(-50%, -50%);
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .hero-stage-halo-spot {
+    left: var(--hero-reflection-x, 50%);
+    transition: left 560ms var(--ease-out);
+  }
 }
 .hero-stage-halo-spot::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(closest-side, rgba(120, 165, 255, 0.45), transparent);
-  filter: blur(12px);
+  background: radial-gradient(closest-side, rgba(164, 196, 255, 0.23), transparent);
+  filter: blur(7px);
 }
 .hero-stage-halo-spot::after {
   content: "";
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 160px;
+  width: 72%;
   height: 1px;
   transform: translate(-50%, -50%);
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, #fff, transparent);
-  box-shadow: 0 0 10px 1px rgba(140, 180, 255, 0.55);
+  background: linear-gradient(90deg, transparent, rgba(228, 238, 255, 0.82), transparent);
 }
 
 @media (max-width: 640px) {
@@ -579,7 +564,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
-.live-desktop, .hero-stage {
+.live-desktop, .hero-stage, .bento-menubar {
   --demo-wallpaper:
     radial-gradient(ellipse 108% 96% at 95% 113%,
       #11162c 36%, #243657 54%, #445a80 64%, #9995ab 68%, #f5cabb 69%, transparent 70%),
@@ -604,27 +589,33 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   height: 37px;
   padding: 0 18px;
   color: rgba(255, 255, 255, 0.92);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans);
   font-size: 13px;
 }
-.desktop-menubar-left, .desktop-menubar-right { display: inline-flex; align-items: center; gap: 18px; }
-.desktop-menubar-left img { filter: brightness(0) invert(1); }
+.desktop-menubar-left, .desktop-menubar-right, .desktop-menu-labels { display: inline-flex; align-items: center; gap: 18px; white-space: nowrap; }
+.desktop-menubar-left { flex: none; }
+.desktop-menubar-right { min-width: 0; }
+.desktop-menubar-left img { flex: none; filter: brightness(0) invert(1); }
 .desktop-menubar-left strong { font-weight: 650; }
-.desktop-tray-toggle {
+.desktop-menu-clock { flex: none; font-variant-numeric: tabular-nums; }
+.desktop-menu-clock-short { display: none; }
+.desktop-tray-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   height: 30px;
-  min-width: 32px;
+  min-width: 0;
   padding: 0 5px;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  cursor: pointer;
 }
-.desktop-tray-toggle[aria-expanded="true"], .desktop-tray-toggle:hover { background: rgba(255,255,255,.14); }
+.desktop-tray-item:is([aria-expanded="true"], button:hover) { background: rgba(255,255,255,.14); }
+.native-tray-image { display: block; width: auto; height: 20px; max-width: 100%; object-fit: contain; }
 .desktop-menubar[hidden], .live-desktop .desktop-window[hidden] { display: none; }
 .mac-status-icons { display: inline-flex; align-items: center; gap: 1.65em; flex: none; }
 .mac-status-icons svg { display: block; width: 1.08em; height: 1.08em; }

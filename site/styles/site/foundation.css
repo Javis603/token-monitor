@@ -154,11 +154,12 @@ code { font-family: var(--mono); }
   border-radius: 999px;
   color: var(--ink-soft);
   font-size: 13px;
+  line-height: 1;
   transition: color 0.2s ease, background 0.2s ease;
 }
 .nav-docs-link:hover, .nav-github-link:hover, .nav-icon-btn:hover { color: var(--ink); background: rgba(255, 255, 255, 0.06); }
-.nav-github-link .ico { width: 15px; height: 15px; }
-.nav-github-count { padding-left: 8px; border-left: 1px solid var(--hair-strong); color: var(--ink-mute); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.nav-github-link .ico { width: 16px; height: 16px; flex: none; }
+.nav-github-count { color: var(--ink-mute); font-variant-numeric: tabular-nums; }
 .nav-cta {
   display: inline-flex;
   align-items: center;
@@ -170,19 +171,18 @@ code { font-family: var(--mono); }
   color: #07080b;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
   transition: transform 0.25s var(--ease-out), box-shadow 0.25s ease;
 }
 .nav-cta:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(183, 234, 212, 0.25); }
 .lang-menu { position: relative; }
 .lang-menu > summary {
-  border: 1px solid transparent;
   border-radius: 8px;
   list-style: none;
   cursor: pointer;
 }
 .lang-menu[open] > summary {
-  border-color: var(--hair-strong);
   background: rgba(255, 255, 255, 0.08);
   color: var(--ink);
 }
@@ -194,26 +194,32 @@ code { font-family: var(--mono); }
   top: calc(100% + 4px);
   right: 0;
   display: grid;
-  min-width: 184px;
+  min-width: 172px;
   max-height: calc(100vh - 84px);
   max-height: calc(100dvh - 84px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
-  border: 1px solid var(--hair-strong);
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.025)), rgba(19, 20, 24, 0.88);
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  animation: pop-in 0.22s var(--ease-out);
+  border: 1px solid rgba(232, 238, 244, 0.22);
+  border-radius: 7px;
+  background: #202226;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  transform-origin: top right;
+  animation: pop-in 0.18s var(--ease-out);
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .lang-pop {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.025)), rgba(18, 20, 24, 0.6);
+    -webkit-backdrop-filter: blur(28px) saturate(115%) brightness(0.72);
+    backdrop-filter: blur(28px) saturate(115%) brightness(0.72);
+  }
 }
 .lang-menu:not([open]) .lang-pop { display: none; }
-.lang-pop button { min-height: 36px; padding: 7px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-soft); font-size: 14px; text-align: left; }
+.lang-pop button { min-height: 30px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.4; text-align: left; }
 .lang-pop button:is(:hover, :focus-visible) { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
 .lang-menu > summary:focus-visible, .lang-pop button:focus-visible { outline-color: var(--ink-soft); }
 .lang-pop button:focus-visible { outline-offset: -2px; }
-.lang-pop button[aria-checked="true"] { background: rgba(255, 255, 255, 0.12); color: var(--ink); }
+.lang-pop button[aria-checked="true"] { background: rgba(255, 255, 255, 0.12); }
 @media (pointer: coarse) { .lang-pop button { min-height: 44px; } }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 @media (max-width: 1080px) { .nav-actions { margin-left: auto; } }
@@ -223,7 +229,6 @@ code { font-family: var(--mono); }
   .nav-actions { gap: 4px; }
   .nav-docs-link, .nav-github-label { display: none; }
   .nav-github-link, .nav-icon-btn { padding: 0 8px; }
-  .nav-github-count { padding-left: 0; border-left: 0; }
   .nav-cta { padding: 0 12px; margin-left: 0; }
 }
 

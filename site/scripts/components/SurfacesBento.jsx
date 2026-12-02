@@ -1,4 +1,4 @@
-import { MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
+import { MacMenuBar, renderMenuQuotas } from "./MacMenuBar.jsx";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   formatCompact,
@@ -32,11 +32,10 @@ function SessionPreview({ sessions, title }) {
 export default function SurfacesBento() {
   var { read, subscribe } = window.tokenMonitorSiteDemo;
   var demo = useSyncExternalStore(subscribe, read);
-  var { t, locale, lang } = useSiteLang();
+  var { t, lang } = useSiteLang();
 
   // Menu bar composer state
   var [preset, setPreset] = useState("pct");
-  var [localClock, setLocalClock] = useState("");
 
   // Floating bubble state
   var [bubbleMode, setBubbleMode] = useState("bars");
@@ -80,22 +79,10 @@ export default function SurfacesBento() {
   // Discord elapsed seconds
   var [elapsedSec, setElapsedSec] = useState(secondsSinceLaunch);
 
-  useEffect(function runClocks() {
-    function updateClock() {
-      try {
-        setLocalClock(new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date()));
-      } catch (_err) {
-        setLocalClock(new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-      }
-    }
-    updateClock();
-    var cTimer = window.setInterval(updateClock, 15000);
-    var dTimer = window.setInterval(function () { setElapsedSec(secondsSinceLaunch()); }, 1000);
-    return function () {
-      window.clearInterval(cTimer);
-      window.clearInterval(dTimer);
-    };
-  }, [locale]);
+  useEffect(function runDiscordClock() {
+    var timer = window.setInterval(() => setElapsedSec(secondsSinceLaunch()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   function fmtElapsed(totalSec) {
     var h = Math.floor(totalSec / 3600);
@@ -121,20 +108,11 @@ export default function SurfacesBento() {
           {loadRenderer && <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
             src={"app/src/electron/renderer/index.html?lang=" + encodeURIComponent(lang)}
             onLoad={() => setFrameReady(n => n + 1)} title="Menu bar renderer" />}
-          <div className="surface-mock mb">
-            <div className="mac-desktop">
-              <div className="mac-menu-bar">
-                <span className="mac-menu-left"><img className="mac-apple" src="assets/icons/os-apple.svg" alt="" /><strong>Token Monitor</strong>
-                  {["file", "edit", "view"].map(key => <span key={key} className="mac-menu-label">{t("menubar." + key, key)}</span>)}
-                </span>
-                <span className="mac-menu-right">
-                  {trayImage && <img className="native-tray-image" src={trayImage} alt={t("surfaces.menubar.title", "Menu bar")} />}
-                  <MacStatusIcons />
-                  <time className="mac-clock">{localClock}</time>
-                </span>
-              </div>
-            </div>
-          </div>
+          <MacMenuBar tray={
+            <span className="desktop-tray-item">
+              {trayImage && <img className="native-tray-image" src={trayImage} alt={t("surfaces.menubar.title", "Menu bar")} />}
+            </span>
+          } />
 
           <div className="bento-presets" role="group" aria-label={t("surfaces.menubar.title", "Menu bar")}>
             {["pct", "reset", "bars"].map(mode => (

@@ -319,28 +319,29 @@ function setupLandingScroll() {
   }
 }
 
-/* A soft light follows the pointer across the hero on precise pointers. */
-function setupHeroPointerLight() {
+/* Move the reflection along the preview's top edge. */
+function setupHeroReflection() {
   var hero = document.querySelector(".hero");
-  var light = document.querySelector(".hero-pointer-light");
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
-  if (!hero || !light || !finePointer || reducedMotion()) return;
+  if (!hero || !finePointer || reducedMotion()) return;
   var frame = 0;
   var x = 0;
-  var y = 0;
   function paint() {
     frame = 0;
     var rect = hero.getBoundingClientRect();
-    var mx = Math.max(0, Math.min(100, ((x - rect.left) / Math.max(1, rect.width)) * 100));
-    var my = Math.max(0, Math.min(100, ((y - rect.top) / Math.max(1, rect.height)) * 100));
-    light.style.setProperty("--mx", mx.toFixed(2) + "%");
-    light.style.setProperty("--my", my.toFixed(2) + "%");
+    var position = Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
+    hero.style.setProperty("--hero-reflection-x", (30 + 40 * position).toFixed(2) + "%");
   }
   hero.addEventListener("pointermove", function (event) {
+    if (event.pointerType === "touch" || reducedMotion()) return;
     x = event.clientX;
-    y = event.clientY;
     if (!frame) frame = requestAnimationFrame(paint);
   }, { passive: true });
+  hero.addEventListener("pointerleave", function () {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    hero.style.removeProperty("--hero-reflection-x");
+  });
 }
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -351,5 +352,5 @@ document.addEventListener("DOMContentLoaded", function () {
   setupGitHubStars();
   setupCopyButtons();
   setupLandingScroll();
-  setupHeroPointerLight();
+  setupHeroReflection();
 });

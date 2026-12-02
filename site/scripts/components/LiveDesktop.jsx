@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMediaQuery } from "../sharedUi.jsx";
 import { useSiteLang, useTelemetry } from "../telemetryStore.js";
-import { MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
+import { MacMenuBar, renderMenuQuotas } from "./MacMenuBar.jsx";
 import RealNotch from "./RealNotch.jsx";
 import RealEdgeDock from "./RealEdgeDock.jsx";
 
@@ -110,7 +110,6 @@ function FullDesktop() {
   var historyStateRef = useRef(initialHistoryState());
   var [size, setSize] = useState({ width: 1280, height: 820 });
   var [historyCard, setHistoryCard] = useState(initialHistoryState);
-  var [clock, setClock] = useState("");
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
     return "app/src/electron/renderer/index.html?presentation=tray&lang=" + encodeURIComponent(language);
@@ -123,15 +122,6 @@ function FullDesktop() {
     observer.observe(el);
     return function () { observer.disconnect(); };
   }, []);
-
-  useEffect(function menuClock() {
-    function paint() {
-      try { setClock(new Intl.DateTimeFormat(lang, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date())); } catch (_error) { setClock(""); }
-    }
-    paint();
-    var timer = window.setInterval(paint, 15000);
-    return function () { window.clearInterval(timer); };
-  }, [lang]);
 
   useEffect(function followLanguage() {
     [widgetRef.current, historyRef.current].forEach(function (frame) {
@@ -376,25 +366,13 @@ function FullDesktop() {
   return (
     <div className="live-desktop" ref={deskRef}>
       <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
-      <div className="desktop-menubar" hidden={compact}>
-        <span className="desktop-menubar-left">
-          <img src="assets/icons/os-apple.svg" alt="" width="14" height="14" />
-          <strong>Token Monitor</strong>
-          <span>{t("menubar.file", "File")}</span>
-          <span>{t("menubar.edit", "Edit")}</span>
-          <span>{t("menubar.view", "View")}</span>
-          <span>{t("menubar.window", "Window")}</span>
-        </span>
-        <span className="desktop-menubar-right">
-          <button type="button" ref={trayRef} className="desktop-tray-toggle" aria-label="Token Monitor"
-            aria-expanded={trayOpen} aria-controls="desktop-tray-window"
-            onClick={() => trayOpen ? closeTray() : setTrayOpen(true)}>
-            {trayImage && <img className="native-tray-image" src={trayImage} alt="" />}
-          </button>
-          <MacStatusIcons />
-          <span>{clock}</span>
-        </span>
-      </div>
+      <MacMenuBar hidden={compact} tray={
+        <button type="button" ref={trayRef} className="desktop-tray-item" aria-label="Token Monitor"
+          aria-expanded={trayOpen} aria-controls="desktop-tray-window"
+          onClick={() => trayOpen ? closeTray() : setTrayOpen(true)}>
+          {trayImage && <img className="native-tray-image" src={trayImage} alt="" />}
+        </button>
+      } />
       <div
         id="desktop-tray-window" hidden={!compact && !trayOpen}
         className="desktop-window app-window app-window--widget"
