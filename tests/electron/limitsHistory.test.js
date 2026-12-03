@@ -2029,6 +2029,7 @@ for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pendin
     currentHubStatsIdentity: () => context.scope, electronPresentationStats: stats => stats,
     accountSlotService: undefined, applyAccountOrder: records => records,
     historyRowKey, getLimitsHistoryStore: () => ({ query: () => new Promise(resolve => { complete = resolve; }) }),
+    limitsHistoryWindow: require('../../src/shared/limits/usageItems').limitsHistoryWindow,
     settings: {}, historyWindowHidden: () => false, historyMaskEmail: value => value,
     historyProviderCatalog: [], historyVendorColors: () => ({}),
     fontSettingsApi: require('../../src/shared/fontSettings'),

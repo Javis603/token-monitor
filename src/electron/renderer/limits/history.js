@@ -49,6 +49,16 @@
   function amount(value, entry) { return unit(entry) === 'pp' ? `${number(value)}%` : `${number(value)} ${unit(entry)}`; }
   function label(entry) { return window.TokenMonitorLimitWindowLabels.limitWindowLabel(payload.provider, entry.window, entry.window.kind); }
   function current() { return payload?.windows.find(entry => entry.key === selected) || payload?.windows[0]; }
+  // Which window the card opens on when the account changes: the one this
+  // provider was last read on, else Weekly, else whatever the account reports
+  // first. A remembered key that no longer names a window of this account is
+  // ignored rather than shown, because the account's windows are the truth.
+  function openingWindow(windows, preferred) {
+    const list = windows || [];
+    return list.find(entry => entry.key === preferred)?.key
+      || list.find(entry => entry.window?.kind === 'weekly')?.key
+      || list[0]?.key || '';
+  }
   function svgNode(tag, attrs, text) {
     const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
@@ -177,6 +187,10 @@
       option.addEventListener('click', () => {
         if (selected === item.key) return;
         selected = item.key; hoveredBucket = '';
+        // The card is the only surface that knows which window the user just
+        // read, so it reports the choice. It goes out with the click rather
+        // than with the render, so a later refresh cannot drop it.
+        try { bridge.rememberWindow(payload.provider, item.key); } catch (_) { /* this card still switches */ }
         renderContent(true);
       });
       if (item === entry) $('quota').textContent = description;
@@ -231,7 +245,10 @@
     const accountChanged = payload?.key !== next.key || payload?.source !== next.source;
     if (next.opening === true) hoveredBucket = '';
     if (accountChanged) {
-      selected = next.windows.find(entry => entry.window.kind === 'weekly')?.key || next.windows[0]?.key || '';
+      // The window the user last read for this provider, when it still names one
+      // of the windows this account reports. Weekly stays the default for a
+      // provider the user never chose for.
+      selected = openingWindow(next.windows, next.preferredWindow);
       hoveredBucket = '';
     }
     payload = next;
