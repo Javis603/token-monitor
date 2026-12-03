@@ -36,7 +36,7 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
         ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
         : ['usage', '--json'];
       assert.deepEqual(args, expectedArgs);
-      assert.equal(options.timeout, 15_000);
+      assert.equal(options.timeout, 20_000);
       assert.equal(options.killSignal, 'SIGKILL');
       const timer = setTimeout(() => {
         if (elapsedMs < options.timeout) callback(null, report);
@@ -54,8 +54,8 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
   return { deps, kills };
 }
 
-for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publishes CLI quota that arrives after ten seconds`, async (t) => {
-  const { deps } = fakeQuotaCli(t, 10_050, version);
+for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publishes CLI quota that arrives after fifteen seconds`, async (t) => {
+  const { deps } = fakeQuotaCli(t, 15_001, version);
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
     ...deps,
     autoRetry: false
@@ -63,7 +63,7 @@ for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publish
   t.after(() => runtime.stop());
   const refresh = runtime.refresh({ provider: 'antigravity' }, 'manual');
   await new Promise(setImmediate);
-  t.mock.timers.tick(10_050);
+  t.mock.timers.tick(15_001);
   await refresh;
   const [row] = runtime.getSnapshot().providers;
   assert.equal(row.status, 'ok');
@@ -72,10 +72,10 @@ for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publish
 });
 
 test('Antigravity CLI quota still times out and is killed on caller abort', async (t) => {
-  const { deps, kills } = fakeQuotaCli(t, 20_000);
+  const { deps, kills } = fakeQuotaCli(t, 20_001);
   const pending = fetchAntigravityLimits({ antigravityQuotaSource: 'cli' }, deps);
   await new Promise(setImmediate);
-  t.mock.timers.tick(15_000);
+  t.mock.timers.tick(20_000);
   assert.equal((await pending).status, 'unavailable');
 
   const controller = new AbortController();

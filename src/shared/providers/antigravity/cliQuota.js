@@ -81,7 +81,7 @@ async function readAntigravityCliQuota(deps = {}) {
   const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
     ? ['usage', '--json']
     : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
-  const stdout = await runAgy(command, usageArgs, 15_000, cliDeps);
+  const stdout = await runAgy(command, usageArgs, 20_000, cliDeps);
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
   return reading;
