@@ -1,11 +1,16 @@
 'use strict';
 
+const { createMacSpaceReader } = require('./edgeDock/fullScreenProbe');
+
 // Electron exposes the native NSView handle on macOS, but not AppKit's window
 // collectionBehavior or activation policy. Use the Objective-C runtime for the
 // missing window flags, and keep the bridge lazy/best-effort so other
 // platforms never load it.
 
 const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE = 1n << 1n;
+const FULL_SCREEN_PRIMARY = 1n << 7n;
+const FULL_SCREEN_AUXILIARY = 1n << 8n;
+const FULL_SCREEN_NONE = 1n << 9n;
 
 let macSpaceApi = null;
 
@@ -26,8 +31,43 @@ function createMacSpaceApi(koffi) {
   const setPreventsActivationSelector = selRegisterName('_setPreventsActivation:');
   const collectionBehaviorSelector = selRegisterName('collectionBehavior');
   const setCollectionBehaviorSelector = selRegisterName('setCollectionBehavior:');
+  let panelBehavior;
 
   return {
+    setPanelFullScreenAccess(viewHandle, access, displayId) {
+      const win = sendUintptr(viewHandle, windowSelector);
+      if (!win) return false;
+      if (!panelBehavior) {
+        // ElectronNSPanel's override always adds FullScreenAuxiliary, including
+        // when visibleOnFullScreen is false. Use NSWindow's public setter on
+        // this instance, preserving the panel subclass and its input behavior.
+        const cls = objc.func('objc_getClass', 'uintptr_t', ['str']);
+        const implementation = objc.func('class_getMethodImplementation', 'void *', ['uintptr_t', 'uintptr_t']);
+        panelBehavior = {
+          setter: implementation(cls('NSWindow'), setCollectionBehaviorSelector),
+          signature: koffi.proto('void', ['uintptr_t', 'uintptr_t', 'uint64_t']),
+          app: sendUintptr(cls('NSApplication'), selRegisterName('sharedApplication')),
+          activationPolicy: selRegisterName('activationPolicy'),
+          windowNumber: selRegisterName('windowNumber'),
+          spaces: createMacSpaceReader(koffi)
+        };
+      }
+      if (!panelBehavior.setter || !panelBehavior.app) return false;
+      const windowNumber = Number(sendUintptr(win, panelBehavior.windowNumber));
+      if (windowNumber <= 0 || windowNumber > 0xffffffff) return false;
+      // Regular panels opt out of other apps' Spaces with FullScreenPrimary.
+      // An accessory app's floating panels need FullScreenNone to stay on desktops.
+      let role = FULL_SCREEN_AUXILIARY;
+      if (access === 'desktop') {
+        const regular = Number(sendUintptr(panelBehavior.app, panelBehavior.activationPolicy)) === 0;
+        role = regular ? FULL_SCREEN_PRIMARY : FULL_SCREEN_NONE;
+      }
+      if (!panelBehavior.spaces.setPanelSpaces(windowNumber, displayId, access)) return false;
+      const current = BigInt(sendUintptr(win, collectionBehaviorSelector));
+      const next = (current & ~(FULL_SCREEN_PRIMARY | FULL_SCREEN_AUXILIARY | FULL_SCREEN_NONE)) | role;
+      if (next !== current) koffi.call(panelBehavior.setter, panelBehavior.signature, win, setCollectionBehaviorSelector, next);
+      return true;
+    },
     setMoveToActiveSpace(viewHandle, enabled) {
       const nativeWindow = sendUintptr(viewHandle, windowSelector);
       if (!nativeWindow) return false;
@@ -75,6 +115,17 @@ function setMoveToActiveSpace(win, enabled, options = {}) {
   }
 }
 
+function setPanelFullScreenAccess(win, access, displayId) {
+  if (process.platform !== 'darwin' || !win || win.isDestroyed()) return false;
+  const api = loadMacSpaceApi();
+  if (!api) return false;
+  try {
+    return api.setPanelFullScreenAccess(nativeHandleValue(win), access, displayId);
+  } catch {
+    return false;
+  }
+}
+
 // Clicks in the window no longer activate the app, matching the
 // WS_EX_NOACTIVATE input the same surfaces get on Windows.
 function preventAppActivation(win, options = {}) {
@@ -93,5 +144,6 @@ module.exports = {
   NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE,
   createMacSpaceApi,
   preventAppActivation,
-  setMoveToActiveSpace
+  setMoveToActiveSpace,
+  setPanelFullScreenAccess
 };

@@ -488,7 +488,7 @@ const { applyVibrancyMask } = require('./edgeDock/macVibrancyMask');
 const { maskCardMaterial } = require('./cardCanvas');
 const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
-const { preventAppActivation, setMoveToActiveSpace } = require('./macosSpaceBehavior');
+const { preventAppActivation, setMoveToActiveSpace, setPanelFullScreenAccess } = require('./macosSpaceBehavior');
 const {
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
@@ -2573,6 +2573,7 @@ function applyMacActivationPolicy(state = {}) {
   if (typeof app.setActivationPolicy === 'function') {
     try { app.setActivationPolicy(mode); } catch (_) {}
   }
+  notchController?.refreshSpacePolicy();
   if (!app.dock) return;
   if (mode === 'accessory') {
     app.dock.hide();
@@ -5768,6 +5769,11 @@ function ensureNotchController() {
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onWebSurfaceChanged: () => { pluginRuntime?.refreshSurfaces(); syncPluginQuotaSurfaceDemand(); },
     installNonActivatingInput: (win) => preventAppActivation(win),
+    setPanelFullScreenAccess,
+    observeSpaceChanges: (changed) => {
+      const id = systemPreferences.subscribeWorkspaceNotification('NSWorkspaceActiveSpaceDidChangeNotification', changed);
+      return () => systemPreferences.unsubscribeWorkspaceNotification(id);
+    },
     blurAvailable: () => nativeTheme.prefersReducedTransparency !== true,
     applyBlurMask: (win, mask, display) => {
       const scale = display?.scaleFactor || 2;

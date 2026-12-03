@@ -95,6 +95,7 @@ function normalizeNotchShape(value) {
 // intent and IPC are independent.
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
+  setPanelFullScreenAccess = () => {}, observeSpaceChanges,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, applyShapeMask,
   onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
@@ -127,11 +128,13 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
   let blurWindow = null, blurMaskKey = '', blurOpacity = -1, blurAttempts = 0, blurFailed = false, blurRetry = null, blurCurrent = null;
   let motionGeneration = 0, refreshInFlight = null, refreshEpoch = 0;
-  let fullScreen = false, fullScreenCheckedAt = -Infinity, fullScreenDisplayId = null;
+  let fullScreen = false, ownFullScreen = false, fullScreenCheckedAt = -Infinity, fullScreenDisplayId = null;
+  const panelAccess = new WeakMap();
+  let stopObservingSpaces = null;
   let progress = 0, commands = null, frame = null, layoutKey = '', viewport = null;
   let hitCommands = null, hitPolygons = [];
   let viewportDisplayId = null;
-  let summaryMeasured = false, summaryMeasurement = null, summaryGeneration = 0, settleSummary = false;
+  let summaryMeasured = false, summaryMeasurement = null, summaryGeneration = 0, snapLayout = false;
   const settings = () => getSettings() || {};
   let previewScale = null;
   const zoom = () => previewScale ?? edgeDockScale({ edgeDockSize: settings().notchSize, edgeDockCustomScale: settings().notchCustomScale });
@@ -180,30 +183,63 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return Boolean(data.summary && (!(fullScreen || summaryDismissed) || expanded));
   }
 
+  function selectedDisplay() {
+    const id = settings().notchDisplayId ?? nativeScreens.mainDisplayId;
+    return displays.find(d => String(d.id) === String(id)) || primaryDisplay;
+  }
+
+  function syncSpacePolicy(force = false) {
+    // Keep the desktop shell and blur out of other apps' Spaces before a
+    // swipe starts. The global cursor poll can still wake both in full screen.
+    const reveal = ownFullScreen || (fullScreen && (expanded || peeked || motion?.fromProgress > 0 || motion?.fromSummaryScale > 1));
+    const access = settings().notchHideSummaryInFullScreen === false ? 'all' : reveal ? 'current' : 'desktop';
+    const displayId = selectedDisplay()?.id;
+    if (displayId == null) return;
+    const key = `${displayId}:${access}`;
+    for (const win of [windows.notch, blurWindow]) {
+      if (!alive(win) || (!force && panelAccess.get(win) === key)) continue;
+      setPanelFullScreenAccess(win, access, displayId);
+      panelAccess.set(win, key);
+    }
+  }
+
+  function configurePanelSpaces(win) {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    win.setHiddenInMissionControl?.(true);
+    syncSpacePolicy();
+  }
+
+  function showPanel(win) {
+    win.showInactive();
+    // AppKit assigns a freshly ordered panel to its default Spaces. Reapply
+    // the selected full-screen Space if this is an intentional reveal.
+    panelAccess.delete(win);
+    syncSpacePolicy();
+  }
+
   // Reuse EdgeDock's 500ms full-screen cadence on this entry's selected display.
   // A focused full-screen window of our own is not another application's Space.
   function refreshFullScreen(now, display) {
-    const previous = fullScreen;
+    const previous = fullScreen, previousOwn = ownFullScreen;
     if (settings().notchHideSummaryInFullScreen === false) {
-      fullScreen = false; fullScreenCheckedAt = -Infinity;
+      fullScreen = ownFullScreen = false; fullScreenCheckedAt = -Infinity;
     } else if (String(display.id) !== fullScreenDisplayId || now - fullScreenCheckedAt >= FULL_SCREEN_POLL_MS) {
       fullScreenDisplayId = String(display.id); fullScreenCheckedAt = now;
       try {
         const focused = BrowserWindow.getFocusedWindow?.();
-        const ownFullScreen = focused?.isFullScreen?.() === true
+        ownFullScreen = focused?.isFullScreen?.() === true
           && String(screen.getDisplayMatching?.(focused.getBounds())?.id) === String(display.id);
         fullScreen = !ownFullScreen && isFullScreen(display) === true;
       } catch (error) {
-        fullScreen = false;
+        fullScreen = ownFullScreen = false;
         logger(`[top-notch] full-screen check failed: ${error.message}`);
       }
     }
-    return fullScreen !== previous;
+    return fullScreen !== previous || ownFullScreen !== previousOwn;
   }
 
   function layout() {
-    const id = settings().notchDisplayId ?? nativeScreens.mainDisplayId;
-    const display = displays.find((d) => String(d.id) === String(id)) || primaryDisplay;
+    const display = selectedDisplay();
     if (!display) return null;
     const geometry = notchGeometry(display, nativeScreens.screens.find((s) => String(s.displayId) === String(display.id)), normalizeNotchShape(settings().notchShape));
     // The fixed camera band cannot hold an outer ring without shrinking the
@@ -411,8 +447,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     win.on('closed', () => { if (blurWindow === win) { blurWindow = null; blurMaskKey = ''; blurOpacity = -1; } });
     installNonActivatingInput(win);
     win.setAlwaysOnTop(true, 'status');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    win.setHiddenInMissionControl?.(true);
+    configurePanelSpaces(win);
     win.setIgnoreMouseEvents(true);
     win.setOpacity(0);
     return win;
@@ -436,7 +471,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       blurMaskKey = ''; blurOpacity = 0; blurAttempts = 0;
       win.setOpacity(0);
       win.setBounds(bounds);
-      win.showInactive();
+      showPanel(win);
       // Keep the panel shell above its blur.
       for (const s of surfaces) if (alive(windows[s])) windows[s].moveAbove?.(win.getMediaSourceId());
     }
@@ -457,6 +492,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       }
       clearTimeout(blurRetry); blurRetry = null;
       blurMaskKey = key;
+      // The material can acquire its default Space membership while the
+      // first native mask is being built. Place it before raising its opacity.
+      panelAccess.delete(win);
+      syncSpacePolicy();
     }
     if (!blurMaskKey || opacity === blurOpacity) return;
     blurOpacity = opacity;
@@ -489,9 +528,9 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         progress = expanded ? 1 : 0;
         windows.notch.webContents.send('topNotch:animate', { id: ++motionGeneration, duration: 0 });
       }
-      if (!previous || !ready.notch || changedShape || settleSummary) {
-        if (settleSummary) {
-          settleSummary = false; motion = null;
+      if (!previous || !ready.notch || changedShape || snapLayout) {
+        if (snapLayout) {
+          snapLayout = false; motion = null;
           windows.notch.webContents.send('topNotch:animate', { id: ++motionGeneration, duration: 0 });
         }
         viewport = current.canvas;
@@ -521,7 +560,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     onWebSurfaceChanged();
     const win = windows.notch;
     if (!alive(win)) return;
-    if (ready.notch && !locked && (!summaryVisible() || summaryMeasured) && !win.isVisible()) win.showInactive();
+    syncSpacePolicy();
+    if (ready.notch && !locked && (!summaryVisible() || summaryMeasured) && !win.isVisible()) showPanel(win);
     // Keep the transparent canvas alive for polling and frame acknowledgements.
     const opacity = shellHidden() ? 0 : 1;
     if (win.getOpacity() !== opacity) win.setOpacity(opacity);
@@ -750,7 +790,14 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (!current) return;
     publishCapabilities(current);
     if (refreshFullScreen(now, current.display)) {
-      if (fullScreen) { setExpanded(false); enterAt = leaveAt = null; }
+      if (fullScreen) {
+        // The old ears (or an open desktop panel) must not become a hover
+        // target in the incoming Space while the closing spring is in flight.
+        if (expanded) { refreshEpoch++; scrollBinding?.cancel(); }
+        expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;
+        motion = null; snapLayout = true; layoutKey = '';
+      }
+      syncSpacePolicy();
       refreshLayout(); visibility();
       current = layout();
     }
@@ -809,7 +856,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     stopScrollMonitor();
     destroyBlur();
     resetShellMotion(); refreshInFlight = null;
-    summaryMeasured = false; summaryMeasurement = null; settleSummary = false;
+    summaryMeasured = false; summaryMeasurement = null; snapLayout = false;
     for (const s of surfaces) {
       disposeGlass(s);
       const win = windows[s];
@@ -818,6 +865,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     }
   }
   function refreshGeometry() { geometryReadAt = -Infinity; poll(); }
+  function activeSpaceChanged() {
+    if (!running || locked) return;
+    fullScreenCheckedAt = -Infinity; refreshGeometry();
+    syncSpacePolicy(true);
+  }
   function invalidateGeometry(_event, _display, metrics) {
     if (!Array.isArray(metrics) || metrics.some(metric => metric !== 'workArea')) geometryDirty = true;
     fullScreenCheckedAt = -Infinity; refreshGeometry(); refreshLayout();
@@ -858,8 +910,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         }
         win.setAlwaysOnTop(true, 'status');
         installNonActivatingInput(win);
-        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-        win.setHiddenInMissionControl?.(true); win.setOpacity(0); ignoreMouse(s, true);
+        configurePanelSpaces(win);
+        win.setOpacity(0); ignoreMouse(s, true);
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         win.webContents.on('will-navigate', (event) => event.preventDefault());
         const releaseQuota = () => {
@@ -878,7 +930,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // turns it off and on again; ordinary settings saves do not retry it.
     if (settings().notchProgressiveBlur === false || blurAvailable() !== true) blurFailed = false;
     if (!blurEnabled()) destroyBlur();
-    if (!screenListeners) { for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, invalidateGeometry); screenListeners = true; }
+    if (!screenListeners) {
+      for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, invalidateGeometry);
+      stopObservingSpaces = observeSpaceChanges?.(activeSpaceChanged);
+      screenListeners = true;
+    }
     updateGlassAppearance();
     startScrollMonitor();
     refreshGeometry(); visibility();
@@ -890,9 +946,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // user's dismissed-summary choice across that cycle; an ordinary stop (for
     // example disabling the notch) still resets it.
     if (!preserveSummary) summaryDismissed = false;
-    running = expanded = peeked = hoverTicked = nearTop = fullScreen = pointerInside = capturing = false; fullScreenCheckedAt = -Infinity; fullScreenDisplayId = null; enterAt = leaveAt = null;
+    running = expanded = peeked = hoverTicked = nearTop = fullScreen = ownFullScreen = pointerInside = capturing = false; fullScreenCheckedAt = -Infinity; fullScreenDisplayId = null; enterAt = leaveAt = null;
     clearTimeout(pollTimer); pollTimer = null;
     if (screenListeners) { for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.removeListener(event, invalidateGeometry); screenListeners = false; }
+    stopObservingSpaces?.(); stopObservingSpaces = null;
     destroyWindows();
   }
   const handlers = {
@@ -920,7 +977,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
           send('notch'); visibility(); return;
         }
         if (!payload.slots || !['left', 'right'].every(key => Number.isFinite(payload.slots[key]) && payload.slots[key] >= 0)) return;
-        summaryMeasurement.measuring = false; settleSummary = true; layoutKey = '';
+        summaryMeasurement.measuring = false; snapLayout = true; layoutKey = '';
       }
       if (Number.isFinite(payload?.height) && payload.height > 0) contentHeight = Math.max(40, Math.min(4000, payload.height));
       if (payload?.slots) {
@@ -969,6 +1026,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return onSwitchCodexAccount?.(String(payload?.accountId || '')) || { ok: false, error: 'Unavailable' };
   });
   return { sync, stop, poll, isRunning: () => running,
+    refreshSpacePolicy: () => syncSpacePolicy(true),
     quotaVisibility: () => ({ panel: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && expanded && panelLimitsDemand,
       summary: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && summaryVisible() }), getCapabilities: () => capabilities,
     webSurface: (host) => host === windows.notch?.webContents ? { kind: 'notch', visible: running && expanded && !locked && !motion && progress === 1, preparing: running && expanded && !locked && Boolean(motion),
