@@ -79,9 +79,10 @@ function resolveArkcliCommand(env, platform = process.platform, arch = process.a
 
 // Never log stdout/stderr: auth status may contain identity and credential data.
 // Wait for close after cancellation, including escalation for a stuck child.
-function runArkcli(args, deps = {}) {
+async function runArkcli(args, deps = {}) {
   const env = deps.env || process.env;
   const signal = deps.signal;
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, signal) : env;
   if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     let output = '';
@@ -108,7 +109,7 @@ function runArkcli(args, deps = {}) {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...env, ARKCLI_NO_UPDATE_NOTIFIER: '1', ARKCLI_CALLER_TYPE: 'ai_agent',
+        env: { ...childEnv, ARKCLI_NO_UPDATE_NOTIFIER: '1', ARKCLI_CALLER_TYPE: 'ai_agent',
           ARKCLI_CALLER_NAME: 'token-monitor', ARKCLI_SKILL_NAME: 'arkcli-usage' }
       });
     } catch (error) {
