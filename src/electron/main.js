@@ -207,6 +207,7 @@ const { isProviderStale } = require('../shared/limits/core');
 const ACCOUNT_SLOT_PROVIDER_IDS = new Set(LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).map(entry => entry.id));
 const { normalizeAccountPresentation } = require('./limits/accountPresentation');
 const { applyAccountOrder } = require('./renderer/limits/accountSlotsPanel');
+const { supportsManualPlanLabel } = require('../shared/limits/providers');
 let accountSlotService;
 const { createCredentialCommands } = require('./limits/credentialCommands');
 const { createCopilotAccounts } = require('./providers/copilot/accounts');
@@ -2899,13 +2900,14 @@ function electronPresentationStats(stats) {
     opencodeLocalLimitsEnabled: settings?.opencodeLocalLimitsEnabled === true,
     antigravityQuotaSource: settings?.antigravityQuotaSource
   };
+  const accountPresentation = settings?.limitAccountPresentation;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([limitOptions, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
+  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
   return presentationCache.get(stats, key, () => {
     const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
     return projectModelAliasStats(
-      projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, limitOptions),
+      projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, { ...limitOptions, accountPresentation }),
       aliases,
       { grouping }
     );
@@ -3468,6 +3470,9 @@ function getSyncContentCredentials() {
 
 const { createAccountPresentationSync } = require('./limits/accountPresentationSync');
 let accountPresentationSync;
+function planLabelsChanged(presentation) {
+  return JSON.stringify(settings.limitAccountPresentation?.antigravity?.planLabels) !== JSON.stringify(presentation?.antigravity?.planLabels);
+}
 function getAccountPresentationSync() {
   return accountPresentationSync ||= createAccountPresentationSync({
     getContext: syncContentContext,
@@ -3480,8 +3485,14 @@ function getAccountPresentationSync() {
       settings = { ...settings, limitAccountPresentationPending: journal };
       saveSettings({ throwOnError: true });
     },
-    getLocalLabels: () => LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).flatMap(entry =>
-      accountSlotService?.localLabels(entry.id) || []),
+    getLocalLabels: () => {
+      const labels = LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).flatMap(entry => accountSlotService?.localLabels(entry.id) || []);
+      // On first sync these plan labels came from local edits. Once a Hub
+      // owns the cache, only the journal may publish edits to their destination.
+      if (settings.limitAccountPresentationCacheIdentity) return labels;
+      const planLabels = settings.limitAccountPresentation?.antigravity?.planLabels || {};
+      return [...labels, ...Object.entries(planLabels).map(([key, label]) => ({ provider: 'antigravity', type: 'planLabel', key, label }))];
+    },
     getSeed: () => {
       const seed = structuredClone(settings.limitAccountPresentation || {});
       for (const entry of LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots)) {
@@ -3498,9 +3509,11 @@ function getAccountPresentationSync() {
     },
     request: requestSyncContent,
     apply: (value, identity) => {
+      const refreshPlans = planLabelsChanged(value);
       settings = { ...settings, limitAccountPresentation: value, limitAccountPresentationCacheIdentity: identity };
       saveSettings({ throwOnError: true });
       pushSettingsToRenderer();
+      if (refreshPlans) refreshLimitStatsPresentation();
       void accountSlotService?.adoptSharedLabels(value);
     }
   });
@@ -8493,8 +8506,9 @@ app.whenReady().then(() => {
         throw error;
       }
     },
-    presentationAccounts: async provider => {
+    presentationAccounts: async (provider, operation) => {
       const rows = [...(localStats?.limits?.providers || []), ...(latestStats?.limits?.providers || [])].filter(row => row.provider === provider);
+      if (operation === 'planLabel') return rows.filter(supportsManualPlanLabel).map(row => row.accountKey);
       if (provider === 'codex') rows.push(...codexAccountsForRenderer());
       if (provider === 'cursor') rows.push(...cursorAccountService().presentationAccounts());
       if (provider === 'mimo') rows.push(...mimoAccountsForRenderer());
@@ -8512,9 +8526,11 @@ app.whenReady().then(() => {
     },
     write: (patch) => {
       const { limitProviders, limitsEnabled, ...slotPatch } = patch;
+      const refreshPlans = patch.limitAccountPresentation && planLabelsChanged(patch.limitAccountPresentation);
       settings = { ...settings, ...slotPatch };
       saveSettings({ throwOnError: true });
       if (patch.limitAccountPresentation) pushSettingsToRenderer();
+      if (refreshPlans) refreshLimitStatsPresentation();
       // Turning a provider on takes the ordinary settings path (selection
       // normalization, runtime start) and is published to the renderer.
       // The account is already durable here: an activation failure is reported

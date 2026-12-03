@@ -2,7 +2,7 @@ import projectPages from './shared/projectPages.js';
 import uploadDelta from './shared/uploadDelta.js';
 import fixedRangeUploads from './shared/fixedRangeUploads.js';
 import { FIXED_RANGE_HEADER, FIXED_RANGE_VERSION, legacyFixedRangeView, rangesMatchDeviceDay, redactDailyRangeSnapshot, removedPagedClients, restorePagedClientSessions } from './shared/fixedRangeSync.js';
-import { publicLimits } from './shared/limits/core.js';
+import { publicLimits, projectLimitPlanLabels } from './shared/limits/core.js';
 import subscriptionDisplay from './shared/subscriptionDisplay.js';
 import currency from './shared/currency.js';
 import syncContent from './shared/syncContent.js';
@@ -511,8 +511,9 @@ export class HubDO {
       const stamp = rangeRevisions.get(`fixedRangeRevision:${deviceId}`);
       return stamp?.observedAt === updatedAt && stamp.day === periodWindows?.today?.key ? [[deviceId, stamp.revision]] : [];
     }));
-    stats.syncSettingsRevisions = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async (kind) => [kind, (await this.getSyncSettings(kind)).revision])));
-    return stats;
+    const syncSettings = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async kind => [kind, await this.getSyncSettings(kind)])));
+    stats.syncSettingsRevisions = Object.fromEntries(Object.entries(syncSettings).map(([kind, document]) => [kind, document.revision]));
+    return projectLimitPlanLabels(stats, syncSettings.limitAccountPresentation.value);
   }
 
   ensureHeartbeat() {
@@ -748,7 +749,8 @@ export class HubDO {
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/devices') {
       const devices = await this.listDevices();
-      return jsonResponse(200, { devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, {}, request);
+      const presentation = (await this.getSyncSettings('limitAccountPresentation')).value;
+      return jsonResponse(200, projectLimitPlanLabels({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/history') {
