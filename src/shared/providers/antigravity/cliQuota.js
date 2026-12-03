@@ -78,7 +78,7 @@ async function readAntigravityCliQuota(deps = {}) {
   const [major, minor, patch] = match.slice(1).map(Number);
   // Older versions can interpret /usage as a model prompt.
   if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
-  const stdout = await runAgy(command, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull], 10000, cliDeps);
+  const stdout = await runAgy(command, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull], 15_000, cliDeps);
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
   return reading;
