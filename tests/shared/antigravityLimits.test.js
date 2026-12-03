@@ -12,7 +12,7 @@ const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBounda
 const { _quotaSummaryWindows } = require('../../src/shared/providers/antigravity/probe');
 const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgon.json');
 
-function fakeQuotaCli(t, elapsedMs) {
+function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
   fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -29,10 +29,14 @@ function fakeQuotaCli(t, elapsedMs) {
     execFile(_command, args, options, callback) {
       if (args[0] === '--version') {
         assert.equal(options.timeout, 3000);
-        queueMicrotask(() => callback(null, '1.5.22'));
+        queueMicrotask(() => callback(null, version));
         return { kill: () => {} };
       }
-      assert.deepEqual(args, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]);
+      const expectedArgs = version === '1.5.21'
+        ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
+        : ['usage', '--json'];
+      assert.deepEqual(args, expectedArgs);
+      assert.equal(options.timeout, 15_000);
       assert.equal(options.killSignal, 'SIGKILL');
       const timer = setTimeout(() => {
         if (elapsedMs < options.timeout) callback(null, report);
@@ -50,8 +54,8 @@ function fakeQuotaCli(t, elapsedMs) {
   return { deps, kills };
 }
 
-test('Antigravity publishes valid CLI quota that arrives after ten seconds', async (t) => {
-  const { deps } = fakeQuotaCli(t, 10_050);
+for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publishes CLI quota that arrives after ten seconds`, async (t) => {
+  const { deps } = fakeQuotaCli(t, 10_050, version);
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
     ...deps,
     autoRetry: false
