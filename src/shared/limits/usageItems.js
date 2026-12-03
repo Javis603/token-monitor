@@ -107,8 +107,9 @@
     try {
       const parts = JSON.parse(key);
       if (!Array.isArray(parts) || parts.length !== 2) return '';
-      const [windowKey, currency] = parts;
-      if (typeof currency !== 'string' || !currency || currency.length > 16) return '';
+      const [windowKey, rawCurrency] = parts;
+      const currency = typeof rawCurrency === 'string' ? rawCurrency.trim() : '';
+      if (!currency || currency.length > 16) return '';
       const inner = normalizeWindowKey(windowKey);
       return inner ? JSON.stringify([inner, currency]) : '';
     } catch (_) { return ''; }

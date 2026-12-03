@@ -185,12 +185,12 @@
       option.setAttribute('aria-pressed', String(item === entry));
       option.addEventListener('mousedown', event => event.preventDefault());
       option.addEventListener('click', () => {
+        // Report the click before the equality guard: clicking the window the
+        // card is already showing is how a user replaces a preference that an
+        // account without that window fell back from.
+        try { bridge.rememberWindow(payload.provider, item.key); } catch (_) { /* this card still switches */ }
         if (selected === item.key) return;
         selected = item.key; hoveredBucket = '';
-        // The card is the only surface that knows which window the user just
-        // read, so it reports the choice. It goes out with the click rather
-        // than with the render, so a later refresh cannot drop it.
-        try { bridge.rememberWindow(payload.provider, item.key); } catch (_) { /* this card still switches */ }
         renderContent(true);
       });
       if (item === entry) $('quota').textContent = description;

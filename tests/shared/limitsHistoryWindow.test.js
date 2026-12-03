@@ -33,9 +33,10 @@ test('anything the card could not have produced is refused', () => {
   assert.equal(normalizeHistoryWindowKey(JSON.stringify(['nonsense', 'USD'])), '', 'the window half must be valid');
   assert.equal(normalizeHistoryWindowKey(JSON.stringify([weeklyKey, ''])), '', 'a money key needs its currency');
   assert.equal(normalizeHistoryWindowKey(JSON.stringify([weeklyKey, 'USD', 'extra'])), '');
-  assert.equal(normalizeHistoryWindowKey(`[ ${JSON.stringify(weeklyKey)}, "USD" ]`), JSON.stringify([weeklyKey, 'USD']),
-    'a hand-edited pair is stored in the canonical serialization');
-  assert.equal(normalizeHistoryWindowKey(JSON.stringify([weeklyKey, 'USD'])), JSON.stringify([weeklyKey, 'USD']));
+  assert.equal(normalizeHistoryWindowKey(`[ ${JSON.stringify(weeklyKey)}, " USD " ]`), JSON.stringify([weeklyKey, 'USD']),
+    'a hand-edited currency is trimmed into the key the card emits');
+  assert.equal(normalizeHistoryWindowKey(`[ ${JSON.stringify(weeklyKey)}, "usd" ]`), JSON.stringify([weeklyKey, 'usd']),
+    'case is kept: the card\'s own lowercase credits fallback is a real currency value');
   assert.equal(normalizeHistoryWindowKey('x'.repeat(401)), '');
 });
 
@@ -107,7 +108,9 @@ test('only the user click writes the preference, and the renderer hears it back 
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/history.js'), 'utf8');
   const rendererWrites = source.match(/bridge\.rememberWindow\(/g) || [];
   assert.equal(rendererWrites.length, 1, 'one place reports the choice: the window button click');
-  assert.match(source, /try \{ bridge\.rememberWindow\(payload\.provider, item\.key\); \}/);
+  const click = source.slice(source.indexOf("option.addEventListener('click'"), source.indexOf("if (item === entry) $('quota')"));
+  assert.ok(click.indexOf('bridge.rememberWindow') < click.indexOf('if (selected === item.key) return;'),
+    'the click reports before the equality guard, so choosing the window already shown is still a choice');
   assert.doesNotMatch(source, /saveSettings\(/, 'this panel must never write settings it cannot see');
 
   const preload = fs.readFileSync(path.join(__dirname, '../../src/electron/limits/historyPreload.js'), 'utf8');

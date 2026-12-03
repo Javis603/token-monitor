@@ -5858,7 +5858,6 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     sessionContextMetric: source.sessionContextMetric,
     maskLimitAccountEmails: source.maskLimitAccountEmails,
     limitsHistoryOpenMode: source.limitsHistoryOpenMode,
-    limitsHistoryWindows: source.limitsHistoryWindows,
     edgeDockWarnColors: source.edgeDockWarnColors === true,
     edgeDockRunningIndicatorEnabled: source.edgeDockRunningIndicatorEnabled !== false,
     // The user's own subscription records, so the card's plan cell can decorate
