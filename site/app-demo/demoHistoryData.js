@@ -123,11 +123,26 @@ export function demoUsageHistory(win, provider, now) {
       weights.push(weight);
       totalWeight += weight;
     }
+    if (totalWeight === 0) {
+      // Keep the renderer’s per-day increments explicit at an overnight reset.
+      // Unchanged readings immediately around midnight bridge the two buckets.
+      var midnight = new Date(end);
+      midnight.setHours(0, 0, 0, 0);
+      var boundary = midnight.getTime();
+      if (cycleStart < boundary && boundary <= end) {
+        times = [...new Set([...times, Math.max(cycleStart, boundary - 1), boundary])].sort((a, b) => a - b);
+      }
+      for (var i = 1; i < times.length; i++) {
+        weights[i - 1] = times[i] === boundary ? 0 : times[i] - times[i - 1];
+        totalWeight += weights[i - 1];
+      }
+    }
     var cumulative = 0;
     for (var pointIndex = 0; pointIndex < times.length; pointIndex++) {
       if (pointIndex > 0) cumulative += weights[pointIndex - 1];
       var raw = totalWeight > 0 ? finalUsed * cumulative / totalWeight : 0;
-      var value = pointIndex === times.length - 1 ? finalUsed : Math.round(raw * 10) / 10;
+      var reachedTotal = totalWeight > 0 ? cumulative === totalWeight : pointIndex === times.length - 1;
+      var value = reachedTotal ? finalUsed : Math.min(finalUsed, Math.round(raw * 10) / 10);
       points.push({
         at: times[pointIndex],
         value: value,

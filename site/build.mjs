@@ -25,8 +25,9 @@ const viewIconNames = ["session"];
 const actionIconNames = ["zap", "search", "shield-check", "check"];
 const deviceIconNames = ["laptop", "mini", "workstation", "server"];
 const assets = [
-  ["assets/app.png", "assets/app.png"], // full app icon used by the Discord mockup
-  ["assets/icon.png", "assets/icon.png"], // nav brand mark (glass sigma)
+  ["assets/icon.png", "assets/icon.png"],
+  ["assets/app-small.webp", "assets/app-small.webp"],
+  ["assets/brand-small.png", "assets/brand-small.png"],
   ["assets/quota-alerts-icon.svg", "assets/quota-alerts-icon.svg"],
   ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
   ...iconNames.map((name) => [`assets/icons/${name}.svg`, `assets/icons/${name}.svg`]),
@@ -58,7 +59,8 @@ await mkdir(new URL("assets/icons/devices/", outputRoot), { recursive: true });
 
 const bundledCss = (await concat(cssFiles)).replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
 await writeFile(new URL("styles.css", outputRoot), bundledCss);
-await writeFile(new URL("site.css", outputRoot), await concat(siteCssFiles));
+const siteCss = (await concat(siteCssFiles)).replace(/url\((["']?)\.\.\/\.\.\/assets\//g, "url($1assets/");
+await writeFile(new URL("site.css", outputRoot), siteCss);
 await writeFile(new URL("app.js", outputRoot), await concat(jsFiles));
 // islands.jsx imports src/electron/tokenNumberAnimation.js so the site's token
 // readings roll with the widget's own animation instead of a second copy. The

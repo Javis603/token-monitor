@@ -261,7 +261,14 @@ code { font-family: var(--mono); }
 }
 .btn-primary:hover { transform: translateY(-2px); box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.12), 0 18px 44px rgba(183, 234, 212, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.5); }
 .btn-primary:active { transform: translateY(0) scale(0.985); }
-.btn-os { width: 16px; height: 16px; filter: brightness(0); }
+.btn-os { width: 16px; height: 16px; background: center / contain no-repeat; filter: brightness(0); }
+html[data-platform="mac"] .btn-os { background-image: url("../../assets/icons/os-apple.svg"); }
+html[data-platform="windows"] .btn-os { background-image: url("../../assets/icons/os-windows.svg"); }
+html[data-platform="linux"] .btn-os { background-image: url("../../assets/icons/os-linux.svg"); }
+
+html:not([data-platform="mac"]) [data-macos-install],
+html:not([data-platform]) [data-smart-icon],
+html[data-platform="generic"] [data-smart-icon] { display: none; }
 
 .copy-command {
   display: inline-flex;
@@ -303,6 +310,14 @@ code { font-family: var(--mono); }
 }
 .copy-command.is-copied .copy-icon-copy { opacity: 0; transform: scale(0.72); }
 .copy-command.is-copied .copy-icon-check { opacity: 1; transform: scale(1); }
+@media (max-width: 640px) {
+  .copy-command code {
+    min-width: 0;
+    overflow-x: auto;
+    text-align: start;
+  }
+  .copy-command-icon { flex-shrink: 0; }
+}
 .copy-command-live {
   position: absolute;
   width: 1px;

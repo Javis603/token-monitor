@@ -389,8 +389,7 @@ test("six-language plugin guides use the first API and packageable manifest exam
   }
 });
 
-test("demo quota histories are continuous, current and fully attributed", () => {
-  const now = new Date();
+function checkDemoQuotaHistories(now) {
   const { stats } = demoStats(now);
   const featured = {
     codex: ["Pro", ["weekly"]],
@@ -416,6 +415,11 @@ test("demo quota histories are continuous, current and fully attributed", () => 
     assert.ok(shownDistribution.buckets.every(bucket => bucket.uncertain !== true), name);
     assert.ok(generated.distribution.buckets.every(bucket => bucket.uncertain !== true), name);
   }
+}
+
+test("demo quota histories are continuous, current and fully attributed", () => {
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 0, 1));
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 13));
 });
 
 test("completed quota curves stay stable between live updates", () => {
@@ -481,6 +485,72 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
 test("renderer bundling consumes through the actual script end tag", () => {
   const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
   assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
+});
+
+test("download prompts recommend macOS on Apple devices and a release chooser on ambiguous Linux tablets", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
+  const boot = head.match(/<script\s*>([\s\S]*?)<\/script(?=[\t\n\f\r />])[^>]*>/i)[1];
+  for (const [navigator, platform] of [
+    [{ platform: "MacIntel" }, "mac"],
+    [{ userAgentData: { platform: "macOS" } }, "mac"],
+    [{ platform: "Win32", maxTouchPoints: 10 }, "windows"],
+    [{ platform: "Linux x86_64" }, "linux"],
+    [{ platform: "Linux x86_64", userAgentData: { platform: "Linux", mobile: false }, maxTouchPoints: 5 }, "generic"],
+    [{ platform: "iPhone", userAgent: "iPhone like Mac OS X" }, "mac"],
+    [{ userAgentData: { platform: "iOS", mobile: true } }, "mac"],
+    [{ platform: "iPad" }, "mac"],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, "mac"],
+    [{ platform: "Linux armv8l", userAgent: "Linux; Android 15" }, "generic"],
+    [{ userAgentData: { platform: "Android", mobile: true } }, "generic"],
+    [{ platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, "generic"],
+    [{}, "generic"]
+  ]) {
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    runInNewContext(boot, { document: { documentElement }, navigator });
+    assert.equal(documentElement.dataset.platform, platform, JSON.stringify(navigator));
+  }
+});
+
+test("homepage icons resolve from source stylesheets and from the Pages bundle", async () => {
+  for (const path of ["site/styles/site/foundation.css", "site/styles/site/hero.css",
+    "site/styles/site/surfaces.css", "_site/site.css"]) {
+    const url = new URL(path, root);
+    const css = await readFile(url, "utf8");
+    const icons = [...css.matchAll(/url\("([^"]*assets\/icons\/[^"]+)"\)/g)];
+    assert.ok(icons.length > 0, path);
+    for (const [, source] of icons) assert.ok((await stat(new URL(source, url))).isFile(), source);
+  }
+});
+
+test("the live preview pages reuse the same versioned translation script", async () => {
+  const scripts = new Set();
+  for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
+    const url = new URL(`_site/app/src/electron/renderer/${page}`, root);
+    const html = await readFile(url, "utf8");
+    const urls = [...html.matchAll(SCRIPT_TAG)].map(match => new URL(match[1], url));
+    const translations = urls.filter(script => script.pathname.endsWith("/i18n.js"));
+    assert.equal(translations.length, 1, page);
+    assert.ok(translations[0].searchParams.get("v"), page);
+    scripts.add(translations[0].href);
+  }
+  assert.equal(scripts.size, 1);
+});
+
+test("overnight usage stays attributed on both sides of midnight as samples arrive", () => {
+  const reset = new Date(2026, 11, 3, 4, 59);
+  const win = { kind: "session", resetsAt: reset.toISOString(), usedPercent: 20 };
+  for (const [minute, previousDay] of [[1, 10], [4, 4], [5, 3.3]]) {
+    const now = new Date(2026, 11, 3, 0, minute).getTime();
+    const history = demoUsageHistory(win, "claude", now);
+    const points = history.points.filter(point => point.reset === reset.getTime());
+    assert.equal(points[0].value, 0);
+    assert.equal(points.at(-1).value, 20);
+    const distribution = historyModel.distribution(points, { now });
+    assert.equal(distribution.unallocated, 0);
+    assert.equal(distribution.buckets.at(-2).value, previousDay);
+  }
 });
 
 test("archived periods include today's attribution and report only observed throughput", () => {

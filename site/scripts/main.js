@@ -55,26 +55,9 @@ function setupSmartDownloads() {
   var apiUrl = "https://api.github.com/repos/Javis603/token-monitor/releases/latest";
   var cacheKey = "token-monitor-latest-release-v1";
   var cacheMaxAge = 60 * 60 * 1000;
-  var platform = detectPlatform();
+  var platform = document.documentElement.dataset.platform;
   var architecture = "";
   var assets = [];
-
-  function detectPlatform() {
-    var hint = "";
-    try {
-      hint = String((window.navigator.userAgentData && window.navigator.userAgentData.platform) || window.navigator.platform || window.navigator.userAgent || "").toLowerCase();
-    } catch (e) {}
-    if (hint.indexOf("win") !== -1) return "windows";
-    if (hint.indexOf("mac") !== -1 || hint.indexOf("iphone") !== -1 || hint.indexOf("ipad") !== -1) return "mac";
-    if (hint.indexOf("linux") !== -1 || hint.indexOf("x11") !== -1) return "linux";
-    return "generic";
-  }
-
-  function iconFor(key) {
-    if (key === "windows") return "assets/icons/os-windows.svg";
-    if (key === "linux") return "assets/icons/os-linux.svg";
-    return "assets/icons/os-apple.svg";
-  }
 
   function messageKey(kind) {
     return "cta.download" + (kind ? "." + kind : "") + (platform === "generic" ? ".generic" : "." + platform);
@@ -114,12 +97,10 @@ function setupSmartDownloads() {
     var ariaKey = messageKey("aria");
     for (var i = 0; i < buttons.length; i++) {
       var label = buttons[i].querySelector("[data-smart-label]");
-      var icon = buttons[i].querySelector("[data-smart-icon]");
       if (label) {
         label.setAttribute("data-i18n", labelKey);
         translateNode(label);
       }
-      if (icon) icon.src = iconFor(platform);
       buttons[i].setAttribute("data-i18n-attr", "aria-label:" + ariaKey);
       translateNode(buttons[i]);
     }
@@ -141,7 +122,6 @@ function setupSmartDownloads() {
     refreshLinks();
   }
 
-  document.documentElement.setAttribute("data-platform", platform);
   var cards = document.querySelectorAll("[data-platform-card]");
   for (var i = 0; i < cards.length; i++) {
     if (cards[i].getAttribute("data-platform-card") === platform) cards[i].setAttribute("data-recommended", "true");
@@ -290,6 +270,7 @@ function setupCopyButtons() {
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
       else done(false);
     });
+    button.disabled = false;
   })(buttons[i]);
 }
 

@@ -19,6 +19,12 @@ export function useMediaQuery(query) {
   return matches;
 }
 
+export function useVisibleDemo(sectionRef) {
+  var [snapshot, setSnapshot] = useState(null);
+  useEffect(() => window.tokenMonitorSiteDemo.subscribe(setSnapshot, sectionRef.current), [sectionRef]);
+  return snapshot;
+}
+
 export function prefersReducedMotion() {
   return typeof window !== "undefined"
     && typeof window.matchMedia === "function"

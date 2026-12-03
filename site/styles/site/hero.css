@@ -166,9 +166,9 @@
   -webkit-mask-repeat: no-repeat;
   -webkit-mask-size: contain;
 }
-.hero-meta-os-mac { mask-image: url("assets/icons/os-apple.svg"); -webkit-mask-image: url("assets/icons/os-apple.svg"); }
-.hero-meta-os-windows { mask-image: url("assets/icons/os-windows.svg"); -webkit-mask-image: url("assets/icons/os-windows.svg"); }
-.hero-meta-os-linux { mask-image: url("assets/icons/os-linux.svg"); -webkit-mask-image: url("assets/icons/os-linux.svg"); }
+.hero-meta-os-mac { mask-image: url("../../assets/icons/os-apple.svg"); -webkit-mask-image: url("../../assets/icons/os-apple.svg"); }
+.hero-meta-os-windows { mask-image: url("../../assets/icons/os-windows.svg"); -webkit-mask-image: url("../../assets/icons/os-windows.svg"); }
+.hero-meta-os-linux { mask-image: url("../../assets/icons/os-linux.svg"); -webkit-mask-image: url("../../assets/icons/os-linux.svg"); }
 .hero-meta-github svg { width: 14px; height: 14px; }
 html[data-platform="mac"] .hero-meta [data-platform-download="mac"],
 html[data-platform="windows"] .hero-meta [data-platform-download="windows"],
@@ -177,10 +177,141 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 
 /* Product stage. */
 .hero-shot {
+  --dashboard-fade: linear-gradient(180deg, #000 72%, transparent 100%);
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: min(1180px, calc(100% - 48px));
   margin: clamp(56px, 7vw, 88px) auto 0;
   animation: shot-in 1.4s 0.25s var(--ease-out) both;
+}
+.hero-shot > :is(.hero-stage-placeholder, [data-react-island="hero-stage"]) { grid-area: 1 / 1; }
+.hero-shot:has(iframe[data-loaded]) .hero-stage-placeholder { display: none; }
+.hero-shot:not(:has(iframe[data-loaded])) [data-react-island="hero-stage"] { visibility: hidden; }
+.hero-preview-skeleton {
+  width: 100%;
+  aspect-ratio: 1180 / 760;
+  padding: 1.6%;
+  display: grid;
+  grid-template: 5% 22% 51% / 2fr 1fr;
+  gap: 2%;
+  overflow: hidden;
+  color: rgba(226, 234, 247, .12);
+  background: rgba(29, 33, 40, .44);
+  -webkit-backdrop-filter: var(--vibrancy-hud);
+  backdrop-filter: var(--vibrancy-hud);
+  box-shadow: inset 0 0 0 1px rgba(189, 212, 245, .23), var(--shadow-deep);
+}
+/* Follow the renderer’s ghost rows: compact text bars, quiet marks and tracks. */
+.hero-preview-skeleton span {
+  display: block;
+  min-width: 0;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(226, 234, 247, .09);
+}
+.hero-skeleton-toolbar {
+  grid-column: 1 / -1;
+  justify-self: center;
+  align-self: center;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: rgba(226, 234, 247, .04);
+}
+.hero-skeleton-toolbar span { width: clamp(22px, 4vw, 48px); height: 18px; }
+.hero-skeleton-totals,
+.hero-skeleton-velocity,
+.hero-skeleton-activity,
+.hero-skeleton-limits {
+  min-height: 0;
+  padding: clamp(12px, 1.5vw, 22px);
+  border: 1px solid rgba(226, 234, 247, .07);
+  border-radius: 10px;
+}
+.hero-skeleton-totals,
+.hero-skeleton-velocity {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 9px;
+}
+.hero-skeleton-totals span:first-child,
+.hero-skeleton-velocity span:first-child { width: 82px; max-width: 60%; }
+.hero-skeleton-totals span:nth-child(2) { width: 47%; height: clamp(17px, 3vw, 32px); }
+.hero-skeleton-totals span:last-child { width: 100%; height: 4px; margin-top: 5px; }
+.hero-skeleton-velocity span:last-child { width: 38%; height: 20px; }
+.hero-skeleton-activity {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: center;
+  gap: 8px;
+}
+.hero-skeleton-node {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid rgba(226, 234, 247, .09);
+  border-radius: 8px;
+}
+.hero-skeleton-node span:first-child { width: 74%; }
+.hero-skeleton-node span:last-child { width: 48%; height: 6px; opacity: .7; }
+.hero-skeleton-limits {
+  display: grid;
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+}
+.hero-skeleton-account {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16%;
+  align-content: center;
+  align-items: center;
+  gap: 6px 9px;
+}
+.hero-skeleton-account:not(:last-child) { border-bottom: 1px solid rgba(226, 234, 247, .06); }
+.hero-skeleton-account::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(50% - 11px);
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: rgba(226, 234, 247, .14);
+}
+.hero-skeleton-account span:first-child {
+  grid-column: 1 / -1;
+  width: 92px;
+  max-width: 60%;
+  margin-inline-start: 16px;
+}
+.hero-skeleton-account:nth-child(even) span:first-child { width: 68px; }
+.hero-skeleton-account span:nth-child(2) { width: 84%; justify-self: end; height: 4px; opacity: .75; }
+.hero-skeleton-account span:last-child { width: 24px; max-width: 100%; height: 6px; justify-self: end; }
+@media (min-width: 760px) {
+  .hero-preview-skeleton {
+    border-radius: 16px;
+    -webkit-mask-image: var(--dashboard-fade);
+    mask-image: var(--dashboard-fade);
+  }
+}
+@media (max-width: 759px) {
+  .hero-preview-skeleton {
+    width: min(340px, calc(100% - 24px));
+    aspect-ratio: 340 / 650;
+    padding: 4%;
+    grid-template: 5% 16% 60% / 1fr;
+    gap: 2%;
+    background-color: rgba(20, 24, 31, .5);
+  }
+  .hero-skeleton-toolbar { justify-self: end; }
+  .hero-skeleton-activity,
+  .hero-skeleton-velocity { display: none; }
+  .hero-skeleton-totals,
+  .hero-skeleton-limits { padding-inline: 0; border: 0; }
+  .hero-skeleton-totals span:nth-child(2) { width: 72%; height: 24px; }
+  .hero-skeleton-totals span:last-child { width: 22%; height: 6px; margin-top: 0; }
 }
 @keyframes shot-in { from { opacity: 0; } }
 .hero-horizon {
@@ -221,8 +352,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 0 0 1px rgba(232, 238, 244, 0.1),
     var(--shadow-deep);
-  -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 72%, transparent 100%);
+  -webkit-mask-image: var(--dashboard-fade);
+  mask-image: var(--dashboard-fade);
 }
 .hero-view-widget { overflow: hidden; }
 .hero-view-widget iframe {
@@ -317,8 +448,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .hero-actions { width: 100%; min-width: 0; }
   .hero-actions .btn, .hero-actions .copy-command { width: 100%; }
   .hero-actions .copy-command { justify-content: center; min-width: 0; }
-  .hero-actions .copy-command code { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .hero-actions .copy-command-icon { flex-shrink: 0; }
 }
 @media (max-width: 360px) {
   .hero-actions .copy-command { padding-left: 10px; gap: 7px; }
@@ -564,7 +693,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
-.live-desktop, .hero-stage {
+.live-desktop {
   --demo-wallpaper:
     radial-gradient(ellipse 108% 96% at 95% 113%,
       #11162c 36%, #243657 54%, #445a80 64%, #9995ab 68%, #f5cabb 69%, transparent 70%),
@@ -573,14 +702,17 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
     linear-gradient(116deg, #193953 6%, #44748b 35%, #aca4af 62%, #df9f8d 83%, #9d6877);
 }
 @media (max-width: 759px) {
+  /* Keep the cool reflection around the edges of the widget and its skeleton. */
   .hero-stage-frame::before {
     content: "";
     position: absolute;
-    inset: -16px -24px;
+    inset: -48px -20%;
     pointer-events: none;
-    background: var(--demo-wallpaper);
-    mask-image: radial-gradient(ellipse, black 25%, transparent 74%);
+    background:
+      radial-gradient(ellipse 44% 30% at 83% 30%, rgba(119, 153, 194, .30), transparent),
+      radial-gradient(ellipse 38% 25% at 14% 72%, rgba(81, 107, 131, .19), transparent);
   }
+  .hero-stage-shell-widget .hero-stage-halo-bloom { opacity: .45; }
 }
 .desktop-menubar {
   position: absolute;
