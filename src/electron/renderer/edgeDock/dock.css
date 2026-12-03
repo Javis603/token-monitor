@@ -462,6 +462,10 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 }
 .edge-dock-history .is-dock .quota-history-windows button:hover { color: var(--text); }
 .edge-dock-history .is-dock .quota-history-windows button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.13); }
+.edge-dock-history .is-dock .quota-history-windows button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .edge-dock-history .is-dock .quota-history-reading {
   flex: 0 1 auto;
   min-width: 0;

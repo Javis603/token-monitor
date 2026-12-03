@@ -1207,7 +1207,7 @@ function createEdgeDockController(deps) {
     const keys = ['x', 'y', 'width', 'height', 'tailY'];
     if (bubbleMotion && keys.every(key => bubbleMotion.to[key] === target[key])) return;
     // Retarget from the painted frame, never from the previous destination.
-    // Only switches animate; live data/size updates on the same card stay direct.
+    // Card switches and history transitions animate. Live size updates stay direct at rest.
     const from = bubbleFrame || target;
     const moving = bubbleVisible && (animate || bubbleMotion) && !prefersReducedMotion() && !bubbleShapeFailed
       && keys.some(key => from[key] !== target[key]);
@@ -1510,9 +1510,8 @@ function createEdgeDockController(deps) {
       const historyAnchor = !switched && payload.historyExpanded === true
         ? bubblePlaced.historyAnchor ?? bubblePlaced.height : undefined;
       bubblePlaced = { cellId, height: bubbleHeight, ...(historyAnchor === undefined ? {} : { historyAnchor }) };
-      // The history section expands and collapses in place; the frame follows
-      // it with the same spring as a card switch.
-      placeBubble({ animate: switched || wasExpanded || historyAnchor !== undefined });
+      const expanded = historyAnchor !== undefined;
+      placeBubble({ animate: switched || wasExpanded !== expanded || (expanded && payload.historyAnimating === true) });
       render('bubble');
     });
     ipcMain.on('edgeDock:showSpendTooltip', (event, payload) => {

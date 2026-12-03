@@ -2347,7 +2347,7 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
     if (commit && placed) commitCard(card, cellId);
-    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded);
+    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
   }
 });
 

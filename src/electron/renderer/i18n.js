@@ -11134,7 +11134,7 @@
       "limits.history.openModeHover": "ホバー時",
       "limits.history.openModeOff": "ポップアップを無効にする",
       "limits.history.openModeClick": "クリック時",
-      "settings.edgeDock.quotaHistory": "利用枠の履歴",
+      "settings.edgeDock.quotaHistory": "上限の履歴",
       "settings.edgeDock.quotaHistoryOff": "オフ",
       "limits.history.open": "上限の履歴",
       "limits.refreshAccount": "{name} を更新",

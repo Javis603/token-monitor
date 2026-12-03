@@ -2459,6 +2459,34 @@ test('Windows card switches follow renderer frames and reject stale motion ids',
   assert.deepEqual(paintedCardBounds(card), settled, 'frames queued after completion cannot restart the spring');
 });
 
+test('sidebar history transitions animate while settled history size updates stay direct', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const layout = sentPayload(rail, 'rail').cellLayout;
+  fixture.screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[0] + layout.heights[0] / 2 };
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  const resize = (height, historyExpanded = false, historyAnimating = false) => {
+    fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height, historyExpanded, historyAnimating });
+  };
+  const isAnimating = () => card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
+
+  resize(180);
+  advance(720);
+  resize(310, true);
+  assert.equal(isAnimating(), true, 'opening history starts the spring');
+  advance(720);
+  resize(325, true);
+  assert.equal(isAnimating(), false, 'live data can resize an already expanded card directly');
+  assert.equal(paintedCardBounds(card).height, 325);
+  resize(340, true, true);
+  assert.equal(isAnimating(), true, 'switching between two histories uses the spring');
+  advance(720);
+  resize(180);
+  assert.equal(isAnimating(), true, 'folding history starts the spring');
+});
+
 test('Windows card retargets do not restart the frame fallback grace period', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });

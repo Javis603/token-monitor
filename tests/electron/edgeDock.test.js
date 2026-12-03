@@ -1608,11 +1608,19 @@ test('bubble opens inward with its tail aimed at the cell, even when clamped', (
   assert.equal(bubble.y + bubble.height / 2, cellCenter);
   assert.equal(bubble.y + bubble.tailY, cellCenter);
 
+  const expanded = edgeDockBubbleBounds({ railBounds: rail, cellIndex: 1, height: 240, anchorHeight: 120, workArea, side: 'right' });
+  assert.deepEqual(expanded, { ...bubble, height: 240 });
+
   const top = edgeDockRailBounds({ workArea, side: 'left', offset: 0, cellCount: 3 });
   const tall = edgeDockBubbleBounds({ railBounds: top, cellIndex: 0, height: 600, workArea, side: 'left' });
   assert.equal(tall.x, top.x + top.width + m.bubbleGap);
   assert.equal(tall.y, workArea.y + m.screenMargin);
   assert.equal(tall.y + tall.tailY, top.y + m.shoulder + m.padding + m.cellHeight / 2);
+
+  const fitHeight = workArea.height - 2 * m.screenMargin;
+  const fitted = edgeDockBubbleBounds({ railBounds: rail, cellIndex: 1, height: fitHeight, anchorHeight: 120, workArea, side: 'right' });
+  assert.equal(fitted.y, workArea.y + m.screenMargin);
+  assert.equal(fitted.y + fitted.tailY, cellCenter);
 });
 
 test('rail silhouette starts and ends on the screen edge and mirrors for the left', () => {
