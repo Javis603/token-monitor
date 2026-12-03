@@ -606,6 +606,10 @@ function normalizeProjectBreakdownMode(value) {
   return value === 'model' ? 'model' : 'tool';
 }
 
+function normalizeHistoryOpenMode(value) {
+  return value === 'click' || value === 'off' ? value : 'hover';
+}
+
 function normalizeHomeLimitAccountCount(value) {
   const count = Math.trunc(Number(value));
   if (!Number.isFinite(count)) return HOME_LIMIT_ACCOUNT_COUNT_DEFAULT;
@@ -719,6 +723,7 @@ function defaultSettings() {
     edgeDockHaptic: true,
     edgeDockTriggerRange: 'rail',
     edgeDockWarnColors: false,
+    edgeDockHistoryOpenMode: 'hover',
     edgeDockMacBackdrop: 'inherit',
     edgeDockWindowsBackdrop: 'inherit',
     edgeDockSize: 'medium',
@@ -878,7 +883,7 @@ function resettableSettingsDefaults() {
     'hideAppIcon', 'trayContent', 'showTrayProviderBadge',
     'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
     'edgeDockBubbleSize', 'edgeDockBubbleCustomScale', 'edgeDockMacBackdrop', 'edgeDockWindowsBackdrop',
-    'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHaptic',
+    'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHistoryOpenMode', 'edgeDockHaptic',
     'notchHoverAction', 'notchShape', 'notchSize', 'notchCustomScale',
     'notchStyle', 'notchProgressiveBlur', 'notchSummaryEnabled', 'notchSummaryMode',
     'notchHideSummaryInFullScreen', 'notchRunningIndicatorEnabled', 'notchWarnColors', 'notchHaptic', 'notchSwipeGestures',
@@ -2211,7 +2216,7 @@ function readSettings() {
     delete merged.antigravityLocalLimitsEnabled;
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
     merged.workbuddyQuotaTotalEnabled = parseBoolean(merged.workbuddyQuotaTotalEnabled, false);
-    merged.limitsHistoryOpenMode = ['hover', 'click', 'off'].includes(merged.limitsHistoryOpenMode) ? merged.limitsHistoryOpenMode : 'hover';
+    merged.limitsHistoryOpenMode = normalizeHistoryOpenMode(merged.limitsHistoryOpenMode);
     merged.showCodexAdditionalLimits = parseBoolean(merged.showCodexAdditionalLimits, true);
     merged.opencodeLocalLimitsEnabled = parseBoolean(merged.opencodeLocalLimitsEnabled, false);
     delete merged.workbuddyLocalAppEnabled;
@@ -2352,6 +2357,7 @@ function readSettings() {
     merged.edgeDockTriggerRange = normalizeEdgeDockTriggerRange(merged.edgeDockTriggerRange);
     merged.edgeDockHaptic = parseBoolean(merged.edgeDockHaptic, true);
     merged.edgeDockWarnColors = parseBoolean(merged.edgeDockWarnColors, false);
+    merged.edgeDockHistoryOpenMode = normalizeHistoryOpenMode(merged.edgeDockHistoryOpenMode);
     merged.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode(merged.edgeDockMacBackdrop);
     merged.edgeDockWindowsBackdrop = normalizeWindowsDockBackdropMode(merged.edgeDockWindowsBackdrop);
     merged.edgeDockBubbleSize = normalizeEdgeDockBubbleSize(merged.edgeDockBubbleSize);
@@ -2799,7 +2805,10 @@ let limitsHistoryController = null;
 function getLimitsHistoryStore() {
   if (!limitsHistoryStore) limitsHistoryStore = createLimitsHistoryStore(path.join(app.getPath('userData'), 'limits-history.sqlite'), {
     onError: error => console.log(`[limits-history] ${error.message}`),
-    onChange: () => limitsHistoryController?.refresh(),
+    onChange: () => {
+      limitsHistoryController?.refresh();
+      edgeDockController?.notifyHistoryChanged();
+    },
     legacyScopes: () => {
       const urls = [...new Set(['none',
         effectiveHubConfig({ ...settings, hubMode: 'client' }).url,
@@ -5850,7 +5859,8 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     // list, so its Remaining/Used preference has to reach this renderer too.
     sessionContextMetric: source.sessionContextMetric,
     maskLimitAccountEmails: source.maskLimitAccountEmails,
-    limitsHistoryOpenMode: source.limitsHistoryOpenMode,
+    // The shared quota-row renderer reads the opening mode for its own surface.
+    limitsHistoryOpenMode: source.edgeDockHistoryOpenMode,
     edgeDockWarnColors: source.edgeDockWarnColors === true,
     edgeDockRunningIndicatorEnabled: source.edgeDockRunningIndicatorEnabled !== false,
     // The user's own subscription records, so the card's plan cell can decorate
@@ -6308,6 +6318,7 @@ function ensureEdgeDockController() {
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
+    readLimitHistory: limitsHistoryPayload,
     limitProbes: () => limitProbes,
     onOpenResetForecastSource: () => {
       if (isAllowedExternalUrl(CODEX_RESET_FORECAST_SOURCE_URL)) void shell.openExternal(CODEX_RESET_FORECAST_SOURCE_URL);
@@ -8802,6 +8813,7 @@ app.whenReady().then(() => {
       edgeDockTriggerRange: normalizeEdgeDockTriggerRange(patch.edgeDockTriggerRange ?? settings.edgeDockTriggerRange),
       edgeDockHaptic: parseBoolean(patch.edgeDockHaptic ?? settings.edgeDockHaptic, true),
       edgeDockWarnColors: parseBoolean(patch.edgeDockWarnColors ?? settings.edgeDockWarnColors, false),
+      edgeDockHistoryOpenMode: normalizeHistoryOpenMode(patch.edgeDockHistoryOpenMode ?? settings.edgeDockHistoryOpenMode),
       edgeDockMacBackdrop: normalizeEdgeDockBackdropMode(patch.edgeDockMacBackdrop ?? settings.edgeDockMacBackdrop),
       edgeDockWindowsBackdrop: normalizeWindowsDockBackdropMode(patch.edgeDockWindowsBackdrop ?? settings.edgeDockWindowsBackdrop),
       edgeDockBubbleSize: normalizeEdgeDockBubbleSize(patch.edgeDockBubbleSize ?? settings.edgeDockBubbleSize),
@@ -8873,7 +8885,7 @@ app.whenReady().then(() => {
       limitsRefreshMs: normalizeLimitsRefreshMs(patch.limitsRefreshMs ?? settings.limitsRefreshMs),
       showLimitSource: parseBoolean(patch.showLimitSource ?? settings.showLimitSource, false),
       maskLimitAccountEmails: parseBoolean(patch.maskLimitAccountEmails ?? settings.maskLimitAccountEmails, false),
-      limitsHistoryOpenMode: ['hover', 'click', 'off'].includes(patch.limitsHistoryOpenMode ?? settings.limitsHistoryOpenMode) ? (patch.limitsHistoryOpenMode ?? settings.limitsHistoryOpenMode) : 'hover',
+      limitsHistoryOpenMode: normalizeHistoryOpenMode(patch.limitsHistoryOpenMode ?? settings.limitsHistoryOpenMode),
       claudePrepaidBalanceEnabled: parseBoolean(patch.claudePrepaidBalanceEnabled ?? settings.claudePrepaidBalanceEnabled, true),
       claudeCliFallbackEnabled: parseBoolean(patch.claudeCliFallbackEnabled ?? settings.claudeCliFallbackEnabled, true),
       antigravityQuotaSource: normalizeAntigravityQuotaSource(patch.antigravityQuotaSource ?? settings.antigravityQuotaSource),

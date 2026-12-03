@@ -37,6 +37,7 @@ const {
 } = require('./geometry');
 const { shapeRectsFromPolygons } = require('./mask');
 const { createSpendTooltip } = require('./spendTooltip');
+const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
@@ -100,6 +101,7 @@ function createEdgeDockController(deps) {
     onRefreshLimits,
     // A quota row's own refresh button on the card: (providerId, account).
     onRefreshLimitAccount,
+    readLimitHistory,
     // The limits probes in flight, so the card's rows can spin for a refresh
     // they did not start; re-sent to a card window when it (re)loads.
     limitProbes = () => [],
@@ -334,8 +336,12 @@ function createEdgeDockController(deps) {
     const trigger = edgeDockTriggerBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
     const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, metrics: m });
     const zones = edgeDockHandleZones({ side, peekBounds: peek, metrics: m });
+    const height = Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale());
+    const historyAnchor = bubblePlaced?.cellId === cells[bubbleCell]?.id ? bubblePlaced?.historyAnchor : undefined;
     const bubble = bubbleCell !== null
-      ? edgeDockBubbleBounds({ railBounds: rail, cellIndex: bubbleCell, height: Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale()), workArea, side, metrics: { ...bm, bubbleWidth } })
+      ? edgeDockBubbleBounds({ railBounds: rail, cellIndex: bubbleCell, height,
+        anchorHeight: historyAnchor === undefined ? height : Math.round(historyAnchor * bubbleScale()),
+        workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
     const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, railBounds: rail, metrics: m });
     return { side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
@@ -1137,7 +1143,7 @@ function createEdgeDockController(deps) {
     render('bubble');
     render('rail');
     const cellId = cells[cellIndex]?.id;
-    if (cellId && bubblePlaced?.cellId === cellId) {
+    if (cellId && bubblePlaced?.cellId === cellId && bubblePlaced.historyAnchor === undefined) {
       bubbleHeight = bubblePlaced.height;
       placeBubble();
     }
@@ -1162,6 +1168,7 @@ function createEdgeDockController(deps) {
     const bubble = windows.bubble;
     const hadCell = bubbleCell !== null;
     bubbleCell = null;
+    if (bubblePlaced?.historyAnchor !== undefined) bubblePlaced = null;
     if (hadCell) render('rail');
     if (!alive(bubble) || !bubbleVisible) return;
     bubbleVisible = false;
@@ -1498,8 +1505,14 @@ function createEdgeDockController(deps) {
       // Store the clamped height: reopening this card restores it verbatim, so
       // keeping the raw value here would place a card taller than the work area.
       const switched = bubblePlaced?.cellId !== cellId;
-      bubblePlaced = { cellId, height: bubbleHeight };
-      placeBubble({ animate: switched });
+      // Grow from the original top when there is room below the quota card.
+      const wasExpanded = !switched && bubblePlaced.historyAnchor !== undefined;
+      const historyAnchor = !switched && payload.historyExpanded === true
+        ? bubblePlaced.historyAnchor ?? bubblePlaced.height : undefined;
+      bubblePlaced = { cellId, height: bubbleHeight, ...(historyAnchor === undefined ? {} : { historyAnchor }) };
+      // The history section expands and collapses in place; the frame follows
+      // it with the same spring as a card switch.
+      placeBubble({ animate: switched || wasExpanded || historyAnchor !== undefined });
       render('bubble');
     });
     ipcMain.on('edgeDock:showSpendTooltip', (event, payload) => {
@@ -1511,6 +1524,26 @@ function createEdgeDockController(deps) {
     });
     ipcMain.on('edgeDock:hideSpendTooltip', event => {
       if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
+    });
+    ipcMain.removeHandler('edgeDock:readLimitHistory');
+    ipcMain.handle('edgeDock:readLimitHistory', async (event, request) => {
+      if (!readLimitHistory || surfaceFor(event.sender) !== 'bubble' || typeof request?.key !== 'string' || request.key.length > 2048) return null;
+      const { key, cellId, reveal, interactive } = request;
+      const currentAccount = () => {
+        const cell = cells[bubbleCell];
+        const mode = settings().edgeDockHistoryOpenMode;
+        return bubbleVisible && bubbleReveal === reveal && cell?.id === cellId && cell.kind === 'provider'
+          && mode !== 'off' && (mode !== 'click' || interactive === true)
+          && cell.accounts.some(({ record }) => record && historyRowKey(record) === key);
+      };
+      if (!currentAccount()) return null;
+      try {
+        const history = await readLimitHistory(key);
+        return currentAccount() ? history : null;
+      } catch (error) {
+        logger(`[edge-dock] quota history read failed: ${error.message}`);
+        return null;
+      }
     });
     ipcMain.on('edgeDock:toggleRateMode', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
@@ -1745,6 +1778,11 @@ function createEdgeDockController(deps) {
       for (const surface of SURFACES) render(surface);
     },
     isRunning: () => running,
+    notifyHistoryChanged() {
+      if (bubbleVisible && cells[bubbleCell]?.kind === 'provider' && settings().edgeDockHistoryOpenMode !== 'off') {
+        send('bubble', 'edgeDock:limitHistoryChanged');
+      }
+    },
     limitsVisible: () => running && (alwaysVisible() || railVisible || bubbleVisible),
     webSurface: (host) => {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);

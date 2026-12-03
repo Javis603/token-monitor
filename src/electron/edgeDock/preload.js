@@ -29,7 +29,13 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     ipcRenderer.on('edgeDock:cardMotion', listener);
     return () => ipcRenderer.removeListener('edgeDock:cardMotion', listener);
   },
-  reportBubbleSize: (cellId, height) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height }),
+  reportBubbleSize: (cellId, height, historyExpanded) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height, historyExpanded }),
+  readLimitHistory: (request) => ipcRenderer.invoke('edgeDock:readLimitHistory', request),
+  onLimitHistoryChanged(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('edgeDock:limitHistoryChanged', listener);
+    return () => ipcRenderer.removeListener('edgeDock:limitHistoryChanged', listener);
+  },
   showSpendTooltip: (payload) => ipcRenderer.send('edgeDock:showSpendTooltip', payload),
   hideSpendTooltip: () => ipcRenderer.send('edgeDock:hideSpendTooltip'),
   dismiss: () => ipcRenderer.send('edgeDock:dismiss'),

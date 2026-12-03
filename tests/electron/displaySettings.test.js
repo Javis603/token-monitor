@@ -153,6 +153,7 @@ function createWindowSettingsFixture({ platform = 'darwin', prefs = {} } = {}) {
     reg('label', 'edgeDockWindowsBackdropRow', 'settings-item'),
     reg('label', 'edgeDockMacBackdropRow', 'settings-item'),
     itemWith(reg('input', 'edgeDockWarnColorsInput')),
+    itemWith(reg('select', 'edgeDockHistoryOpenModeInput')),
     itemWith(reg('input', 'edgeDockRunningIndicatorInput')),
     reg('label', 'edgeDockHapticRow', 'settings-item')
   );
@@ -278,6 +279,8 @@ test('display switcher defaults to main, adapts tiles per OS, and stops shortcut
   const visibilityRow = edgePage.querySelector('#edgeDockModeLabel').closest('.settings-item');
   const placementRows = visibilityRow.parent.children;
   assert.equal(placementRows[placementRows.indexOf(visibilityRow) + 1].id, 'edgeDockTriggerRangeRow');
+  assert.equal(edgePage.querySelector('#edgeDockHistoryOpenModeInput').closest('.settings-item').parent,
+    edgePage.querySelector('#edgeDockWarnColorsInput').closest('.settings-item').parent);
 
   f.controller.open('main');
   assert.equal(f.controller.active, 'main');
