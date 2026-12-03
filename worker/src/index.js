@@ -1,3 +1,9 @@
+import {
+  buildLiveActivityContentState,
+  liveActivityRefreshAt, recoverActivityDevice,
+  normalizeLiveActivityRegistration
+} from './shared/liveActivity.js';
+import { createLiveActivityPushClient } from './liveActivityPush.js';
 import projectPages from './shared/projectPages.js';
 import uploadDelta from './shared/uploadDelta.js';
 import fixedRangeUploads from './shared/fixedRangeUploads.js';
@@ -144,6 +150,15 @@ export class HubDO {
     this.pendingBroadcast = null;
     this.broadcasting = false;
     this.encoder = new TextEncoder();
+    this.apns = createLiveActivityPushClient({ env });
+    const configuredMinInterval = Number(env?.TOKEN_MONITOR_APNS_MIN_INTERVAL_MS);
+    this.apnsMinIntervalMs = Number.isFinite(configuredMinInterval)
+      ? Math.max(0, configuredMinInterval)
+      : 15000;
+    this.liveActivityPushPromise = null;
+    this.liveActivityPushTimer = null;
+    this.lastLiveActivityPushAt = 0;
+    this.liveActivityPushPending = false;
     this.mutationTail = Promise.resolve();
     this.titlePrivacyServerEnabled = null;
     this.titlePrivacyCleanup = null;
@@ -287,7 +302,10 @@ export class HubDO {
         }
         return jsonResponse(200, { complete });
       }));
-      if (result.ok && (await result.clone().json()).complete) this.queueBroadcast();
+      if (result.ok && (await result.clone().json()).complete) {
+        this.queueBroadcast();
+        this.scheduleLiveActivityPush();
+      }
       return result;
     }
     if (request.method !== 'GET') return jsonResponse(405, { error: 'method_not_allowed' });
@@ -515,6 +533,111 @@ export class HubDO {
     return stats;
   }
 
+  async listLiveActivities() {
+    const entries = await this.state.storage.list({ prefix: 'activity:' });
+    return Array.from(entries.values());
+  }
+
+  async registerLiveActivity(input) {
+    const registration = normalizeLiveActivityRegistration(input);
+    // Re-registering the same token can change preferences within one millisecond.
+    // A late APNs result belongs to this exact stored registration, not its token.
+    registration.registrationID = crypto.randomUUID();
+    await this.mutate(() => this.state.storage.put(`activity:${registration.activityID}`, registration));
+    this.scheduleLiveActivityPush();
+    return registration;
+  }
+
+  async unregisterLiveActivity(activityID) {
+    const key = `activity:${String(activityID || '').trim()}`;
+    await this.mutate(() => this.state.storage.delete(key));
+  }
+
+  keepAlive(promise) {
+    if (typeof this.state.waitUntil === 'function') this.state.waitUntil(promise);
+  }
+
+  scheduleLiveActivityPush() {
+    if (!this.apns.enabled) return;
+    this.liveActivityPushPending = true;
+    if (this.liveActivityPushPromise || this.liveActivityPushTimer) return;
+    const waitMs = Math.max(0, this.lastLiveActivityPushAt + this.apnsMinIntervalMs - Date.now());
+    // Hold the entire delay + dispatch + cleanup chain in the DO lifetime.
+    this.liveActivityPushPromise = new Promise((resolve) => {
+      this.liveActivityPushTimer = setTimeout(() => {
+        this.liveActivityPushTimer = null;
+        resolve();
+      }, waitMs);
+    }).then(async () => {
+      this.liveActivityPushPending = false;
+      this.lastLiveActivityPushAt = Date.now();
+      const registrations = (await this.listLiveActivities()).filter(row => row.preferences?.liveActivityEnabled !== false);
+      if (!registrations.length) return;
+      const now = Date.now();
+      const devices = await this.listDevices();
+      for (const [i, device] of devices.entries()) {
+        if (!device.sessionDetailsOmitted) continue;
+        const index = await this.state.storage.get(`fixedRanges:${device.deviceId}`);
+        devices[i] = await recoverActivityDevice(device, index,
+          page => this.state.storage.get(fixedRangePageKey(device.deviceId, index.revision, page)), now);
+      }
+      const stats = aggregateDevices(devices, this.staleAfterMs, now);
+      await this.scheduleLiveActivityRefresh(stats);
+      await this.pushLiveActivityStats(stats, registrations);
+    }).catch((error) => {
+      console.warn(`ActivityKit push update failed: ${error.message}`);
+    }).finally(() => {
+      this.liveActivityPushPromise = null;
+      if (this.liveActivityPushPending) this.scheduleLiveActivityPush();
+    });
+    this.keepAlive(this.liveActivityPushPromise);
+  }
+
+  // A running session that goes quiet changes the island's agent count without
+  // any ingest to trigger a push; a Durable Object alarm survives eviction.
+  async scheduleLiveActivityRefresh(stats) {
+    const storage = this.state.storage;
+    if (typeof storage?.setAlarm !== 'function') return;
+    const refreshAt = liveActivityRefreshAt(stats);
+    if (refreshAt === null) await storage.deleteAlarm?.();
+    else await storage.setAlarm(refreshAt);
+  }
+
+  async alarm() {
+    this.scheduleLiveActivityPush();
+    await this.liveActivityPushPromise;
+  }
+
+  async pushLiveActivityStats(stats, registrations) {
+    registrations ??= await this.listLiveActivities();
+    if (!registrations.length || !this.apns.enabled) return;
+    const results = await Promise.allSettled(registrations.map(async (registration) => {
+      if (registration.preferences?.liveActivityEnabled === false) {
+        return { registration, result: null };
+      }
+      const state = buildLiveActivityContentState(stats, registration);
+      const result = await this.apns.send(registration.token, state);
+      return { registration, result };
+    }));
+    for (const outcome of results) {
+      if (outcome.status === 'rejected') {
+        console.warn(`ActivityKit push update failed: ${outcome.reason?.message || 'transport error'}`);
+        continue;
+      }
+      const { registration, result } = outcome.value;
+      if (!result?.invalid) continue;
+      await this.mutate(async () => {
+        const key = `activity:${registration.activityID}`;
+        const current = await this.state.storage.get(key);
+        if (current?.token === registration.token
+          && current?.registeredAt === registration.registeredAt
+          && current?.registrationID === registration.registrationID) {
+          await this.state.storage.delete(key);
+        }
+      });
+    }
+  }
+
   ensureHeartbeat() {
     if (this.heartbeatTimer || this.sseClients.size === 0) return;
     let pending = false;
@@ -684,6 +807,7 @@ export class HubDO {
         hubBuild: hubBuildIdentity.currentHubBuild('cloudflare-worker'),
         deviceCount: devices.length,
         secretRequired: Boolean(this.secret),
+        liveActivityPushEnabled: Boolean(this.apns.enabled),
         now: new Date().toISOString()
       }, {}, request);
     }
@@ -754,6 +878,36 @@ export class HubDO {
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/history') {
       const devices = await this.listDevices();
       return jsonResponse(200, aggregateHistory(devices), {}, request);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/live-activities/register') {
+      let payload;
+      try { payload = await request.json(); }
+      catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
+      try {
+        const registration = await this.registerLiveActivity(payload);
+        return jsonResponse(200, {
+          ok: true,
+          activityID: registration.activityID,
+          pushEnabled: Boolean(this.apns.enabled)
+        });
+      } catch (error) {
+        if (error.message === 'invalid_live_activity_registration') {
+          return jsonResponse(400, { error: error.message });
+        }
+        throw error;
+      }
+    }
+
+    if (request.method === 'DELETE' && url.pathname.startsWith('/api/live-activities/')) {
+      let activityID;
+      try { activityID = decodeURIComponent(url.pathname.slice('/api/live-activities/'.length)); }
+      catch (_) { return jsonResponse(400, { error: 'invalid_live_activity_id' }); }
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(activityID)) {
+        return jsonResponse(400, { error: 'invalid_live_activity_id' });
+      }
+      await this.unregisterLiveActivity(activityID);
+      return jsonResponse(200, { ok: true, activityID });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/stats/stream') {
@@ -888,6 +1042,7 @@ export class HubDO {
         throw error;
       }
       this.queueBroadcast();
+      this.scheduleLiveActivityPush();
       const response = {
         ok: true, deviceId: record.deviceId,
         ...(record.allTimeProjectsRevision ? { allTimeProjectPages: 1, allTimeProjectsRevision } : {}),
@@ -974,6 +1129,7 @@ export class HubDO {
         this.fixedRangeUploads.discard(deviceId);
       }));
       this.broadcast('delete').catch(() => {});
+      this.scheduleLiveActivityPush();
       return jsonResponse(200, { ok: true, deviceId });
     }
 
