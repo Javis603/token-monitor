@@ -42,19 +42,6 @@ function setupGitHubStars() {
   });
 }
 
-function desktopDownloadPlatform(nav) {
-  var agent = nav.userAgent || "";
-  var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
-  // Desktop-mode tablets can report macOS or Linux. Offer the release chooser
-  // for those ambiguous touch devices, including touchscreen Linux desktops.
-  if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|cros|windows phone/i.test(agent)
-      || (/mac|linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
-  if (/windows|^win/.test(hint)) return "windows";
-  if (/mac/.test(hint)) return "mac";
-  if (/linux|x11/.test(hint)) return "linux";
-  return "generic";
-}
-
 /* The primary download follows the visitor's OS, then upgrades itself to the
    exact latest GitHub Release asset when the API is reachable. macOS keeps the
    release chooser as its safe fallback because Safari does not reliably expose
@@ -68,15 +55,9 @@ function setupSmartDownloads() {
   var apiUrl = "https://api.github.com/repos/Javis603/token-monitor/releases/latest";
   var cacheKey = "token-monitor-latest-release-v1";
   var cacheMaxAge = 60 * 60 * 1000;
-  var platform = desktopDownloadPlatform(window.navigator);
+  var platform = document.documentElement.dataset.platform;
   var architecture = "";
   var assets = [];
-
-  function iconFor(key) {
-    if (key === "windows") return "assets/icons/os-windows.svg";
-    if (key === "linux") return "assets/icons/os-linux.svg";
-    return "assets/icons/os-apple.svg";
-  }
 
   function messageKey(kind) {
     return "cta.download" + (kind ? "." + kind : "") + (platform === "generic" ? ".generic" : "." + platform);
@@ -116,12 +97,10 @@ function setupSmartDownloads() {
     var ariaKey = messageKey("aria");
     for (var i = 0; i < buttons.length; i++) {
       var label = buttons[i].querySelector("[data-smart-label]");
-      var icon = buttons[i].querySelector("[data-smart-icon]");
       if (label) {
         label.setAttribute("data-i18n", labelKey);
         translateNode(label);
       }
-      if (icon) icon.src = iconFor(platform);
       buttons[i].setAttribute("data-i18n-attr", "aria-label:" + ariaKey);
       translateNode(buttons[i]);
     }
@@ -143,7 +122,6 @@ function setupSmartDownloads() {
     refreshLinks();
   }
 
-  document.documentElement.setAttribute("data-platform", platform);
   var cards = document.querySelectorAll("[data-platform-card]");
   for (var i = 0; i < cards.length; i++) {
     if (cards[i].getAttribute("data-platform-card") === platform) cards[i].setAttribute("data-recommended", "true");
@@ -292,6 +270,7 @@ function setupCopyButtons() {
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
       else done(false);
     });
+    button.disabled = false;
   })(buttons[i]);
 }
 

@@ -389,8 +389,7 @@ test("six-language plugin guides use the first API and packageable manifest exam
   }
 });
 
-test("demo quota histories are continuous, current and fully attributed", () => {
-  const now = new Date();
+function checkDemoQuotaHistories(now) {
   const { stats } = demoStats(now);
   const featured = {
     codex: ["Pro", ["weekly"]],
@@ -416,6 +415,11 @@ test("demo quota histories are continuous, current and fully attributed", () => 
     assert.ok(shownDistribution.buckets.every(bucket => bucket.uncertain !== true), name);
     assert.ok(generated.distribution.buckets.every(bucket => bucket.uncertain !== true), name);
   }
+}
+
+test("demo quota histories are continuous, current and fully attributed", () => {
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 0, 1));
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 13));
 });
 
 test("completed quota curves stay stable between live updates", () => {
@@ -485,10 +489,9 @@ test("renderer bundling consumes through the actual script end tag", () => {
 
 test("download prompts follow the desktop OS including mobile browsers with desktop platform hints", async () => {
   const { runInNewContext } = await import("node:vm");
-  const source = await readFile(new URL("_site/app.js", root), "utf8");
-  const platformFor = runInNewContext(source + "\ndesktopDownloadPlatform", {
-    document: { addEventListener() {} }
-  });
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
+  const boot = head.match(/<script>([\s\S]*?)<\/script>/)[1];
   for (const [navigator, platform] of [
     [{ platform: "MacIntel" }, "mac"],
     [{ userAgentData: { platform: "macOS" } }, "mac"],
@@ -501,7 +504,11 @@ test("download prompts follow the desktop OS including mobile browsers with desk
     [{ userAgentData: { platform: "Android", mobile: true } }, "generic"],
     [{ platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, "generic"],
     [{}, "generic"]
-  ]) assert.equal(platformFor(navigator), platform, JSON.stringify(navigator));
+  ]) {
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    runInNewContext(boot, { document: { documentElement }, navigator });
+    assert.equal(documentElement.dataset.platform, platform, JSON.stringify(navigator));
+  }
 });
 
 test("the live preview pages reuse the same versioned translation script", async () => {

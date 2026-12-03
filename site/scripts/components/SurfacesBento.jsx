@@ -148,7 +148,7 @@ export default function SurfacesBento() {
               <img className="bub-mark" src="assets/icons/tray-claude.svg" alt="" />
               {bubbleMode === "bars" ? <span className="bub-bars">
                 {activity?.windows.slice(0, 2).map(w => <span key={w.kind} className="bub-bar"><i style={{ "--w": (100 - w.usedPercent) + "%" }} /></span>)}
-              </span> : <span>{bubbleMode === "rate" ? (demo.liveRate ? Math.round(demo.liveRate.speed) + " tok/s" : "—") : activity && (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
+              </span> : <span>{bubbleMode === "rate" ? (demo?.liveRate ? Math.round(demo.liveRate.speed) + " tok/s" : "—") : activity && (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
             </span>
           </div>
 

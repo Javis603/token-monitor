@@ -123,11 +123,21 @@ export function demoUsageHistory(win, provider, now) {
       weights.push(weight);
       totalWeight += weight;
     }
+    if (totalWeight === 0) {
+      // A short overnight cycle can still report usage. Spread it over
+      // observations within the same day so the chart can attribute it.
+      for (var i = 1; i < times.length; i++) {
+        if (new Date(times[i]).getDate() === new Date(times[i - 1]).getDate()) {
+          weights[i - 1] = times[i] - times[i - 1];
+          totalWeight += weights[i - 1];
+        }
+      }
+    }
     var cumulative = 0;
     for (var pointIndex = 0; pointIndex < times.length; pointIndex++) {
       if (pointIndex > 0) cumulative += weights[pointIndex - 1];
       var raw = totalWeight > 0 ? finalUsed * cumulative / totalWeight : 0;
-      var value = pointIndex === times.length - 1 ? finalUsed : Math.round(raw * 10) / 10;
+      var value = cumulative === totalWeight ? finalUsed : Math.min(finalUsed, Math.round(raw * 10) / 10);
       points.push({
         at: times[pointIndex],
         value: value,

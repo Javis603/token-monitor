@@ -25,7 +25,6 @@ const viewIconNames = ["session"];
 const actionIconNames = ["zap", "search", "shield-check", "check"];
 const deviceIconNames = ["laptop", "mini", "workstation", "server"];
 const assets = [
-  ["assets/app.png", "assets/app.png"],
   ["assets/icon.png", "assets/icon.png"],
   ["assets/app-small.webp", "assets/app-small.webp"],
   ["assets/brand-small.png", "assets/brand-small.png"],

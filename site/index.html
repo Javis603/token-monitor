@@ -11,7 +11,22 @@
     <meta property="og:image" content="assets/icon.png">
     <meta name="theme-color" content="#06070a">
     <link rel="icon" href="assets/brand-small.png">
-    <script>document.documentElement.classList.add("js");</script>
+    <script>
+      document.documentElement.classList.add("js");
+      function desktopDownloadPlatform(nav) {
+        var agent = nav.userAgent || "";
+        var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
+        // Desktop-mode tablets can report macOS or Linux. Offer the release chooser
+        // for those ambiguous touch devices, including touchscreen Linux desktops.
+        if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|cros|windows phone/i.test(agent)
+            || (/mac|linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
+        if (/windows|^win/.test(hint)) return "windows";
+        if (/mac/.test(hint)) return "mac";
+        if (/linux|x11/.test(hint)) return "linux";
+        return "generic";
+      }
+      document.documentElement.dataset.platform = desktopDownloadPlatform(navigator);
+    </script>
     <!-- Development links; the build collapses them into site.css, which also
          carries the App's own notch and dashboard rules. -->
     <link rel="stylesheet" href="styles/site/foundation.css?v=20261201-v102">
@@ -86,10 +101,10 @@
           <div class="hero-downloads">
             <div class="hero-actions">
               <a class="btn btn-primary" href="https://github.com/Javis603/token-monitor/releases/latest" data-smart-download aria-label="Download the latest Token Monitor release" data-i18n-attr="aria-label:cta.download.aria.generic">
-                <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
+                <span class="btn-os" data-smart-icon aria-hidden="true"></span>
                 <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
               </a>
-              <button type="button" class="copy-command" data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+              <button type="button" class="copy-command" disabled data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
                 <span class="copy-command-prompt" aria-hidden="true">$</span>
                 <code>brew install --cask token-monitor</code>
                 <span class="copy-command-icon" aria-hidden="true">
@@ -180,10 +195,10 @@
 
           <div class="closing-actions">
             <a class="btn btn-primary" href="https://github.com/Javis603/token-monitor/releases/latest" data-smart-download aria-label="Download the latest Token Monitor release" data-i18n-attr="aria-label:cta.download.aria.generic">
-              <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
+              <span class="btn-os" data-smart-icon aria-hidden="true"></span>
               <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
             </a>
-            <button type="button" class="copy-command" data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+            <button type="button" class="copy-command" disabled data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
               <span class="copy-command-prompt" aria-hidden="true">$</span>
               <code>brew install --cask token-monitor</code>
               <span class="copy-command-icon" aria-hidden="true">

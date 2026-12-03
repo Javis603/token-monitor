@@ -1,8 +1,7 @@
 // Publishes the App's own renderer pages under _site/app/ so the landing page
 // can embed the real UI rather than a copy of it. Each page keeps its markup and
-// stylesheets; its classic <script src> tags are concatenated in document order
-// into one bundle (the same global scope, one request instead of ~200), and the
-// demo bridge (bridge.js) is loaded first in place of Electron's preload.
+// stylesheets. The demo bridge loads first in place of Electron's preload.
+// Page-specific scripts load in their original order around the shared i18n bundle.
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
