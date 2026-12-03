@@ -79,10 +79,9 @@ function resolveArkcliCommand(env, platform = process.platform, arch = process.a
 
 // Never log stdout/stderr: auth status may contain identity and credential data.
 // Wait for close after cancellation, including escalation for a stuck child.
-async function runArkcli(args, deps = {}) {
+function runArkcli(args, deps = {}) {
   const env = deps.env || process.env;
   const signal = deps.signal;
-  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, signal) : env;
   if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     let output = '';
@@ -109,7 +108,7 @@ async function runArkcli(args, deps = {}) {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...childEnv, ARKCLI_NO_UPDATE_NOTIFIER: '1', ARKCLI_CALLER_TYPE: 'ai_agent',
+        env: { ...env, ARKCLI_NO_UPDATE_NOTIFIER: '1', ARKCLI_CALLER_TYPE: 'ai_agent',
           ARKCLI_CALLER_NAME: 'token-monitor', ARKCLI_SKILL_NAME: 'arkcli-usage' }
       });
     } catch (error) {
@@ -207,13 +206,19 @@ async function fetchPersonalPlanKeys(run, profile) {
 }
 
 async function fetchArkcliLimits(deps, updatedAt, previousLimits) {
-  const run = deps.runArkcli || ((args) => runArkcli(args, deps));
   const status = (value) => normalizeLimitProvider({ provider: 'volcengine', source: 'cli',
     status: value, updatedAt, windows: [] });
   const previous = (previousLimits?.providers || []).filter(row => row.provider === 'volcengine');
   const previousCliKeys = new Set(previous.filter(row => row.source === 'cli' && row.accountKey).map(row => row.accountKey));
   let authenticated = false;
   try {
+    let run = deps.runArkcli;
+    if (!run) {
+      const env = deps.env || process.env;
+      const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+      const cliDeps = { ...deps, env: childEnv };
+      run = (args) => runArkcli(args, cliDeps);
+    }
     const auth = await run(['auth', 'status', '--format', 'json']);
     if (typeof auth?.logged_in !== 'boolean') throw probeError();
     if (!auth.logged_in || !['sso', 'sts', 'aksk'].includes(auth.auth_method)) return [status('notConfigured')];

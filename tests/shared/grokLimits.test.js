@@ -442,10 +442,15 @@ test('withGrokPathHints preserves Windows inherited PATH when a custom env omits
 });
 
 test('fetchGrokRpcBilling speaks Grok agent stdio x.ai/billing JSON-RPC', async () => {
+  const fakeSpawn = fakeGrokRpcSpawn();
   const body = await fetchGrokRpcBilling({}, {
     env: {},
     homeDir: '',
-    spawn: fakeGrokRpcSpawn(),
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
+    spawn(command, args, options) {
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
+      return fakeSpawn(command, args, options);
+    },
     rpcTimeoutMs: 100
   });
   assert.equal(body.monthlyLimit.val, 10000);

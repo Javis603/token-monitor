@@ -4,7 +4,7 @@
 const { execFile } = require('node:child_process');
 const { isIP } = require('node:net');
 const { promisify } = require('node:util');
-const { resolveProxyConfig } = require('../../shared/outboundFetch');
+const { cleanProxyUrl, resolveProxyConfig } = require('../../shared/outboundFetch');
 const { effectiveAppProxy, normalizeProxyUrl } = require('../networkProxy');
 
 const execFileAsync = promisify(execFile);
@@ -83,8 +83,14 @@ function createLimitsCliEnvironment({
     }
     // Let the CLI interpret its inherited scheme-specific variables and
     // ALL_PROXY. The Node HTTP transport's fallbacks can select another route.
-    if (inherited.httpProxy || inherited.httpsProxy) return env;
-    return system ? withProxyEnvironment(env, system, platform) : env;
+    if (inherited.httpProxy || inherited.httpsProxy || !system) return env;
+    const next = withProxyEnvironment(env, system, platform);
+    // Keep each CLI's existing case preference when both spellings are set.
+    for (const name of ['NO_PROXY', 'no_proxy']) {
+      const bypass = cleanProxyUrl(env[name]) || inherited.noProxy;
+      if (bypass) next[name] = bypass === '*' ? '*' : `${bypass},${system.noProxy}`;
+    }
+    return next;
   };
 }
 

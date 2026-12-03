@@ -52,11 +52,18 @@ test('quota child proxy follows app, environment, then fixed macOS settings', as
   const separateRoutes = Object.freeze({ http_proxy: 'http://http-only:4', ALL_PROXY: 'socks5h://socks:5' });
   assert.equal(await resolve(separateRoutes), separateRoutes, 'the CLI keeps its own per-scheme environment rules');
   assert.equal(systemReads, 0);
-  const system = await resolve({ PATH: '/usr/bin' });
+  const system = await resolve({ PATH: '/usr/bin', NO_PROXY: 'shell.example' });
   assert.equal(system.HTTP_PROXY, 'http://127.0.0.1:7890');
   assert.equal(system.HTTPS_PROXY, 'http://[::1]:7891');
-  assert.deepEqual(system.NO_PROXY.split(',').slice(0, 2), ['.local', '10.0.0.0/8']);
+  assert.deepEqual(system.NO_PROXY.split(',').slice(0, 3), ['shell.example', '.local', '10.0.0.0/8']);
   assert.equal(systemReads, 1);
+  assert.equal((await resolve({ NO_PROXY: '*' })).NO_PROXY, '*');
+  const mixed = await resolve({ NO_PROXY: '*', no_proxy: 'lower.example' });
+  assert.equal(mixed.NO_PROXY, '*');
+  assert.deepEqual(mixed.no_proxy.split(',').slice(0, 3), ['lower.example', '.local', '10.0.0.0/8']);
+  const reversed = await resolve({ NO_PROXY: 'upper.example', no_proxy: '*' });
+  assert.equal(reversed.no_proxy, '*');
+  assert.deepEqual(reversed.NO_PROXY.split(',').slice(0, 3), ['upper.example', '.local', '10.0.0.0/8']);
 });
 
 test('invalid app proxies block quota traffic and Windows receives one casing', async () => {
