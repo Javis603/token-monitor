@@ -55,6 +55,9 @@
   height: 760px;
   border-radius: 16px;
   overflow: hidden;
+  background: rgba(30, 33, 38, 0.6);
+  -webkit-backdrop-filter: blur(30px) saturate(1.4);
+  backdrop-filter: blur(30px) saturate(1.4);
   box-shadow:
     0 0 0 1px rgba(232, 238, 244, 0.1),
     var(--shadow-deep);
@@ -65,6 +68,17 @@
   transform: scale(var(--app-scale));
   transform-origin: 0 0;
 }
+.app-window--dashboard::before {
+  content: "";
+  position: absolute;
+  inset: 6% 4% -8%;
+  z-index: -1;
+  background:
+    radial-gradient(50% 50% at 30% 60%, rgba(73, 163, 176, 0.2), transparent 70%),
+    radial-gradient(45% 50% at 75% 40%, rgba(204, 124, 94, 0.14), transparent 70%);
+  filter: blur(60px);
+}
+
 .app-window-caption {
   display: inline-flex;
   align-items: center;
