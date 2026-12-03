@@ -13,19 +13,19 @@
     <link rel="icon" href="assets/brand-small.png">
     <script>
       document.documentElement.classList.add("js");
-      function desktopDownloadPlatform(nav) {
+      function recommendedDownloadPlatform(nav) {
         var agent = nav.userAgent || "";
         var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
-        // Desktop-mode tablets can report macOS or Linux. Offer the release chooser
-        // for those ambiguous touch devices, including touchscreen Linux desktops.
-        if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|cros|windows phone/i.test(agent)
-            || (/mac|linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
+        if (/android|cros|windows phone/i.test(agent)) return "generic";
+        // Apple mobile visitors get the same Mac install options as the macOS card.
+        if (/mac|iphone|ipad|ipod|^ios$/.test(hint)) return "mac";
+        // Desktop-mode Android tablets can report Linux.
+        if (nav.userAgentData?.mobile || (/linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
         if (/windows|^win/.test(hint)) return "windows";
-        if (/mac/.test(hint)) return "mac";
         if (/linux|x11/.test(hint)) return "linux";
         return "generic";
       }
-      document.documentElement.dataset.platform = desktopDownloadPlatform(navigator);
+      document.documentElement.dataset.platform = recommendedDownloadPlatform(navigator);
     </script>
     <!-- Development links; the build collapses them into site.css, which also
          carries the App's own notch and dashboard rules. -->

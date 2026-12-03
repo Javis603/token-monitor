@@ -13,7 +13,7 @@
   top: 0;
   left: 50%;
   width: 100vw;
-  height: clamp(48rem, 100vh, 58rem);
+  height: 100%;
   transform: translateX(-50%);
   overflow: hidden;
   pointer-events: none;
@@ -180,7 +180,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   position: relative;
   width: min(1180px, calc(100% - 48px));
   margin: clamp(56px, 7vw, 88px) auto 0;
-  animation: shot-in 1.4s 0.25s var(--ease-out) both;
+  animation: shot-in 1.4s 0.25s var(--ease-out) backwards;
 }
 @keyframes shot-in { from { opacity: 0; } }
 .hero-horizon {
@@ -209,6 +209,25 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   transition: height 0.7s var(--ease-out);
 }
 .hero-stage-window-shell { position: relative; flex: none; }
+/* Keep the curve in the scene so the glass softens it along with the live rays. */
+.hero-stage-frame::before {
+  content: "";
+  position: absolute;
+  inset: -8% -12%;
+  pointer-events: none;
+  background: radial-gradient(ellipse 95% 112% at 108% -18%,
+    transparent 31%, rgba(75, 93, 116, .22) 48%,
+    rgba(145, 160, 177, .44) 61%, rgba(170, 184, 199, .55) 64%,
+    rgba(67, 81, 101, .30) 65%, transparent 85%);
+  -webkit-mask-image: radial-gradient(ellipse closest-side, #000 56%, transparent);
+  mask-image: radial-gradient(ellipse closest-side, #000 56%, transparent);
+}
+.hero-stage-window-shell > .app-window {
+  background: rgba(20, 24, 30, .36);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .hero-stage-shell-dashboard {
     transform: perspective(2400px) rotateX(calc(4deg * var(--dashboard-tilt-amount, 1)));
@@ -249,8 +268,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   inset: 96px;
   box-shadow:
     0 0 0 1px rgba(150, 185, 255, 0.10),
-    0 0 24px 2px rgba(110, 160, 255, 0.22),
-    0 0 80px 8px rgba(80, 130, 255, 0.12);
+    0 0 24px 2px rgba(147, 170, 202, 0.09),
+    0 0 80px 8px rgba(80, 111, 156, 0.06);
 }
 .hero-stage-halo-line {
   position: absolute;
@@ -317,8 +336,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .hero-actions { width: 100%; min-width: 0; }
   .hero-actions .btn, .hero-actions .copy-command { width: 100%; }
   .hero-actions .copy-command { justify-content: center; min-width: 0; }
-  .hero-actions .copy-command code { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .hero-actions .copy-command-icon { flex-shrink: 0; }
 }
 @media (max-width: 360px) {
   .hero-actions .copy-command { padding-left: 10px; gap: 7px; }
@@ -564,23 +581,13 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
-.live-desktop, .hero-stage {
+.live-desktop {
   --demo-wallpaper:
     radial-gradient(ellipse 108% 96% at 95% 113%,
       #11162c 36%, #243657 54%, #445a80 64%, #9995ab 68%, #f5cabb 69%, transparent 70%),
     radial-gradient(ellipse 104% 100% at 0% -25%,
       #192a47 32%, #345e83 58%, #6799ae 76%, #acd8d0 84%, #527e92 85%, transparent 90%),
     linear-gradient(116deg, #193953 6%, #44748b 35%, #aca4af 62%, #df9f8d 83%, #9d6877);
-}
-@media (max-width: 759px) {
-  .hero-stage-frame::before {
-    content: "";
-    position: absolute;
-    inset: -16px -24px;
-    pointer-events: none;
-    background: var(--demo-wallpaper);
-    mask-image: radial-gradient(ellipse, black 25%, transparent 74%);
-  }
 }
 .desktop-menubar {
   position: absolute;

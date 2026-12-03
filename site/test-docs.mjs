@@ -487,7 +487,7 @@ test("renderer bundling consumes through the actual script end tag", () => {
   assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
 });
 
-test("download prompts follow the desktop OS including mobile browsers with desktop platform hints", async () => {
+test("download prompts recommend macOS on Apple devices and a release chooser on ambiguous Linux tablets", async () => {
   const { runInNewContext } = await import("node:vm");
   const html = await readFile(new URL("_site/index.html", root), "utf8");
   const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
@@ -498,8 +498,10 @@ test("download prompts follow the desktop OS including mobile browsers with desk
     [{ platform: "Win32", maxTouchPoints: 10 }, "windows"],
     [{ platform: "Linux x86_64" }, "linux"],
     [{ platform: "Linux x86_64", userAgentData: { platform: "Linux", mobile: false }, maxTouchPoints: 5 }, "generic"],
-    [{ platform: "iPhone", userAgent: "iPhone like Mac OS X" }, "generic"],
-    [{ platform: "MacIntel", maxTouchPoints: 5 }, "generic"],
+    [{ platform: "iPhone", userAgent: "iPhone like Mac OS X" }, "mac"],
+    [{ userAgentData: { platform: "iOS", mobile: true } }, "mac"],
+    [{ platform: "iPad" }, "mac"],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, "mac"],
     [{ platform: "Linux armv8l", userAgent: "Linux; Android 15" }, "generic"],
     [{ userAgentData: { platform: "Android", mobile: true } }, "generic"],
     [{ platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, "generic"],

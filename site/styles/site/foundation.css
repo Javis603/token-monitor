@@ -310,6 +310,14 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 }
 .copy-command.is-copied .copy-icon-copy { opacity: 0; transform: scale(0.72); }
 .copy-command.is-copied .copy-icon-check { opacity: 1; transform: scale(1); }
+@media (max-width: 640px) {
+  .copy-command code {
+    min-width: 0;
+    overflow-x: auto;
+    text-align: start;
+  }
+  .copy-command-icon { flex-shrink: 0; }
+}
 .copy-command-live {
   position: absolute;
   width: 1px;

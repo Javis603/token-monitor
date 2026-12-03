@@ -66,10 +66,15 @@ void main() {
 
   float distanceToLight = length(fragCoord.xy - vec2(rayPos.x, iResolution.y - rayPos.y)) / iResolution.y;
   float brightness = iIntensity * 0.4 / pow(max(distanceToLight, 0.001), iFalloff);
-  color.rgb *= brightness;
+  // Carry some of the same moving rays down the right side of the glass.
+  vec2 uv = coord / iResolution;
+  float reflectedLight = smoothstep(0.15, 0.48, uv.y)
+    * (1.0 - smoothstep(0.52, 0.86, uv.y))
+    * smoothstep(0.12, 0.88, uv.x);
+  color.rgb *= brightness + reflectedLight * 0.85;
 
   float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-  color.rgb = mix(vec3(gray), color.rgb, iSaturation);
+  color.rgb = mix(vec3(gray), color.rgb, iSaturation * (1.0 - 0.7 * reflectedLight));
   color.a = max(color.r, max(color.g, color.b)) * iOpacity;
   gl_FragColor = color;
 }`;
@@ -119,7 +124,8 @@ function SideRays({
     var resizeObserver;
     try {
       renderer = new Renderer({
-        dpr: Math.min(window.devicePixelRatio || 1, 1),
+        // The soft light now covers the product stage as well as the heading.
+        dpr: 0.5,
         alpha: true,
         antialias: false
       });
