@@ -513,6 +513,17 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
+test("homepage icons resolve from source stylesheets and from the Pages bundle", async () => {
+  for (const path of ["site/styles/site/foundation.css", "site/styles/site/hero.css",
+    "site/styles/site/surfaces.css", "_site/site.css"]) {
+    const url = new URL(path, root);
+    const css = await readFile(url, "utf8");
+    const icons = [...css.matchAll(/url\("([^"]*assets\/icons\/[^"]+)"\)/g)];
+    assert.ok(icons.length > 0, path);
+    for (const [, source] of icons) assert.ok((await stat(new URL(source, url))).isFile(), source);
+  }
+});
+
 test("the live preview pages reuse the same versioned translation script", async () => {
   const scripts = new Set();
   for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {

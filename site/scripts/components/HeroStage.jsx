@@ -22,7 +22,14 @@ function useDemoFrame(page, embed, titleKey) {
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
   }
   useEffect(syncLanguage, [lang]);
-  return { ref: frameRef, src, loading: "lazy", onLoad: syncLanguage, title: t(titleKey) };
+  function onLoad(event) {
+    syncLanguage();
+    var frame = event.currentTarget;
+    if (frame.contentDocument?.querySelector(embed === "hero" ? ".dash-stage" : "#totalTokens")) {
+      frame.dataset.loaded = "";
+    }
+  }
+  return { ref: frameRef, src, loading: "lazy", onLoad, title: t(titleKey) };
 }
 
 function DashboardView({ frameWidth }) {
