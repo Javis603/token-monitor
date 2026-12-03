@@ -527,12 +527,19 @@ test("the live preview pages reuse the same versioned translation script", async
   assert.equal(scripts.size, 1);
 });
 
-test("a two-point overnight cycle starts at zero across midnight", () => {
-  const now = new Date(2026, 11, 3, 0, 1);
+test("overnight usage stays attributed on both sides of midnight as samples arrive", () => {
   const reset = new Date(2026, 11, 3, 4, 59);
-  const history = demoUsageHistory({ kind: "session", resetsAt: reset.toISOString(), usedPercent: 20 }, "claude", now.getTime());
-  const values = history.points.filter(point => point.reset === reset.getTime()).map(point => point.value);
-  assert.deepEqual(values, [0, 20]);
+  const win = { kind: "session", resetsAt: reset.toISOString(), usedPercent: 20 };
+  for (const [minute, previousDay] of [[1, 10], [4, 4], [5, 3.3]]) {
+    const now = new Date(2026, 11, 3, 0, minute).getTime();
+    const history = demoUsageHistory(win, "claude", now);
+    const points = history.points.filter(point => point.reset === reset.getTime());
+    assert.equal(points[0].value, 0);
+    assert.equal(points.at(-1).value, 20);
+    const distribution = historyModel.distribution(points, { now });
+    assert.equal(distribution.unallocated, 0);
+    assert.equal(distribution.buckets.at(-2).value, previousDay);
+  }
 });
 
 test("archived periods include today's attribution and report only observed throughput", () => {

@@ -124,13 +124,17 @@ export function demoUsageHistory(win, provider, now) {
       totalWeight += weight;
     }
     if (totalWeight === 0) {
-      // A short overnight cycle can still report usage. Spread it over
-      // observations within the same day so the chart can attribute it.
+      // Keep the renderer’s per-day increments explicit at an overnight reset.
+      // Unchanged readings immediately around midnight bridge the two buckets.
+      var midnight = new Date(end);
+      midnight.setHours(0, 0, 0, 0);
+      var boundary = midnight.getTime();
+      if (cycleStart < boundary && boundary <= end) {
+        times = [...new Set([...times, Math.max(cycleStart, boundary - 1), boundary])].sort((a, b) => a - b);
+      }
       for (var i = 1; i < times.length; i++) {
-        if (new Date(times[i]).getDate() === new Date(times[i - 1]).getDate()) {
-          weights[i - 1] = times[i] - times[i - 1];
-          totalWeight += weights[i - 1];
-        }
+        weights[i - 1] = times[i] === boundary ? 0 : times[i] - times[i - 1];
+        totalWeight += weights[i - 1];
       }
     }
     var cumulative = 0;
