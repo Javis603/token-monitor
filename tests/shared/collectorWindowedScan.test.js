@@ -16,8 +16,6 @@ function freshCollector() {
   return require(collectorPath);
 }
 
-// Local noon, so the captured calendar cannot straddle a midnight.
-const NOW = new Date(2026, 10, 24, 12, 0, 0);
 const WINDOW_FLAGS = [
   '--window', 'today:2026-11-24:2026-11-24',
   '--window', 'month:2026-11-01:2026-11-24',
@@ -45,7 +43,8 @@ function baseOptions(extra = {}) {
     agentVersion: 'test',
     limitsEnabled: false,
     historyEnabled: false,
-    now: NOW,
+    // Build a local test instant using the timezone in effect for this call.
+    now: new Date(2026, 10, 24, 12, 0, 0),
     collectWslUsage: async () => ({ bundle: { today: {}, month: {}, allTime: {} }, detected: [] }),
     ...extra
   };

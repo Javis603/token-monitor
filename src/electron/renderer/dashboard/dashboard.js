@@ -987,7 +987,8 @@ function renderHourlyUsage() {
   });
   const descriptions = bars.map(bar => {
     const value = bar.tokens === null ? t('dashboard.hourly.unavailable') : `${number.format(bar.tokens)} ${t('dashboard.heatmap.tokens')}`;
-    return `${tooltip.formatRange(bar.start, bar.end)} · ${value}`;
+    const partial = bar.tokens !== null && bar.partial ? ` (${t('dashboard.hourly.partialHour')})` : '';
+    return `${tooltip.formatRange(bar.start, bar.end)} · ${value}${partial}`;
   });
   const html = charts.barsChartSvg(model, {
     yTicks: 4, formatTick: formatCompact, colorFor: () => 'var(--accent)',
