@@ -1,0 +1,96 @@
+// Publishes the App's own renderer pages under _site/app/ so the landing page
+// can embed the real UI rather than a copy of it. Each page keeps its markup and
+// stylesheets; its classic <script src> tags are concatenated in document order
+// into one bundle (the same global scope, one request instead of ~200), and the
+// demo bridge (bridge.js) is loaded first in place of Electron's preload.
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { build as bundle, transform } from "esbuild";
+
+const require = createRequire(import.meta.url);
+const { defaultSettings } = require("./appDefaults.cjs");
+
+const PAGES = [
+  "src/electron/renderer/index.html",
+  "src/electron/renderer/dashboard/dashboard.html",
+  "src/electron/renderer/edgeDock/index.html",
+  "src/electron/renderer/limits/history.html"
+];
+// Bundles sit beside rowIconMasks.js and pluginViews.js, which resolve the
+// shared icon directory from document.currentScript.
+const BUNDLE_DIR = "src/electron/renderer";
+export const SCRIPT_TAG = /[ \t]*<script src="([^"]+)">[\s\S]*?<\/script(?=[\t\n\f\r />])[^>]*>\n?/gi;
+
+function bundleName(page) {
+  return page.replace(/^src\/electron\/renderer\//, "").replace(/\.html$/, "").replace(/\//g, "-");
+}
+
+async function concatScripts(repoRoot, pageDir, sources) {
+  const parts = [];
+  for (const source of sources) {
+    const file = path.join(pageDir, source);
+    const code = await readFile(file, "utf8");
+    // Chrome's unload Permissions-Policy deprecation does not apply to the
+    // Electron shell; in the browser demo use pagehide for the same cleanup.
+    parts.push(`/* ${path.relative(repoRoot, file)} */\n${code.replaceAll("addEventListener('unload'", "addEventListener('pagehide'")}\n;`);
+  }
+  // `void 0` keeps the first file's 'use strict' from becoming the whole
+  // bundle's directive. Minifying a plain script keeps top-level names, which
+  // the files share as globals.
+  const result = await transform(`void 0;\n${parts.join("\n")}`, { loader: "js", minify: true, target: "es2022", legalComments: "none" });
+  return result.code;
+}
+
+export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
+  const repoRoot = fileURLToPath(new URL("../", siteRoot));
+  const appRoot = fileURLToPath(new URL("app/", outputRoot));
+  await mkdir(appRoot, { recursive: true });
+
+  // Stylesheets and the images they reference, plus the shared icon set.
+  await cp(path.join(repoRoot, "src/electron/renderer"), path.join(appRoot, "src/electron/renderer"), {
+    recursive: true,
+    filter: (source) => !/\.(js|cjs|mjs|md|html)$/.test(source)
+  });
+  await cp(path.join(repoRoot, "assets/icons"), path.join(appRoot, "assets/icons"), { recursive: true });
+
+  for (const page of PAGES) {
+    const pagePath = path.join(repoRoot, page);
+    const pageDir = path.dirname(pagePath);
+    const html = await readFile(pagePath, "utf8");
+    const [head, body] = html.split("</head>");
+    const headScripts = [...head.matchAll(SCRIPT_TAG)].map((match) => match[1]);
+    const bodyScripts = [...body.matchAll(SCRIPT_TAG)].map((match) => match[1]);
+    const name = bundleName(page);
+    const bundleDir = path.join(appRoot, BUNDLE_DIR);
+    const relBundle = path.relative(path.dirname(path.join(appRoot, page)), bundleDir) || ".";
+    // The Edge Dock page also renders the Notch, whose data the App builds in
+    // its main process; only that page carries those builders.
+    const bridgeFile = page.includes("/edgeDock/") ? "bridge-dock.js" : "bridge.js";
+    const relBridge = path.relative(path.dirname(path.join(appRoot, page)), path.join(appRoot, bridgeFile));
+    await writeFile(path.join(bundleDir, `${name}.head.js`), await concatScripts(repoRoot, pageDir, headScripts));
+    await writeFile(path.join(bundleDir, `${name}.body.js`), await concatScripts(repoRoot, pageDir, bodyScripts));
+    const firstBodyScript = body.search(SCRIPT_TAG);
+    if (firstBodyScript < 0) throw new Error("Missing renderer scripts in " + page);
+    const rewrittenBody = body.slice(0, firstBodyScript)
+      + `    <script src="${relBundle}/${name}.body.js?v=${assetVersion}"></script>\n`
+      + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");
+    const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "").replace(/(<head>\n?)/, `$1    <script src="${relBridge}?v=${assetVersion}"></script>\n    <script src="${relBundle}/${name}.head.js?v=${assetVersion}"></script>\n`);
+    await mkdir(path.dirname(path.join(appRoot, page)), { recursive: true });
+    await writeFile(path.join(appRoot, page), `${rewrittenHead}</head>${rewrittenBody}`);
+  }
+
+  for (const [entry, out] of [["app-demo/bridge.js", "bridge.js"], ["app-demo/bridgeDock.js", "bridge-dock.js"]]) await bundle({
+    entryPoints: [fileURLToPath(new URL(entry, siteRoot))],
+    outfile: path.join(appRoot, out),
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2020"],
+    minify: true,
+    logLevel: "warning",
+    // A fresh install's settings, from the App's own defaultSettings().
+    define: { __TM_DEFAULT_SETTINGS__: JSON.stringify(defaultSettings(repoRoot)) }
+  });
+}

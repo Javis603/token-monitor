@@ -1067,7 +1067,7 @@ test('Claude PTY probing preserves the first executable Python failure', async (
         assert.deepEqual(args.slice(0, 2), ['-I', '-c']);
         const script = args[2];
         assert.match(script, /matched_at = None/);
-        assert.match(script, /matched_at is not None and now - matched_at >= 2/);
+        assert.match(script, /matched_at is not None and now - matched_at >= settle_delay/);
         assert.doesNotMatch(script, /time\.sleep\(2\)/);
         assert.match(script, /TIOCSWINSZ/);
         assert.match(script, /handled_prompts/);

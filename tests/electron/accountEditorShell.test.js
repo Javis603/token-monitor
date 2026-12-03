@@ -151,11 +151,13 @@ test('provider account lists precede guidance with live controls and keyboard or
     assert.equal(document.moves, 1, 'settled order does not move focused controls again');
   }
   const render = source.slice(source.indexOf('function renderLimitProviderCheckboxes('), source.indexOf('async function saveAccountCredential('));
-  const connection = render.indexOf('optionsInner.append(limitProviderConnectionDetail(');
+  const newConnection = render.indexOf('optionsInner.append(connection)');
+  const movedConnection = render.indexOf('moveLimitProviderLiveNode(optionsInner, connection);');
   const accounts = render.indexOf('moveLimitProviderLiveNode(optionsInner, accountGroup);');
   const settings = render.indexOf('optionsInner.append(settingsList)');
   const usage = render.indexOf('optionsInner?.append(limitProviderUsageItemsList(');
-  assert.ok(connection >= 0 && connection < accounts && accounts < usage && usage < settings);
+  assert.ok(newConnection >= 0 && newConnection < movedConnection && movedConnection < accounts
+    && accounts < usage && usage < settings);
 });
 
 test('busy submit-row cancel settles its observed disabled mutations before returning to the event loop', () => {

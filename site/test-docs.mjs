@@ -3,6 +3,11 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
+import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
+import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt } from "./app-demo/demoFleet.js";
+import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import historyModel from "../src/electron/renderer/limits/historyModel.js";
+import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
 
 const root = new URL("../", import.meta.url);
 test("reference rendering keeps code literal, escapes raw HTML and rejects executable links", () => {
@@ -382,4 +387,107 @@ test("six-language plugin guides use the first API and packageable manifest exam
       assert.throws(() => parsePackage(Buffer.from(JSON.stringify({ format: 2, manifest: { ...manifest, tmApi: 2 }, files }))), /incompatible-plugin-api/);
     }
   }
+});
+
+test("demo quota histories are continuous, current and fully attributed", () => {
+  const now = new Date();
+  const { stats } = demoStats(now);
+  const featured = {
+    codex: ["Pro", ["weekly"]],
+    opencode: ["Go", ["session", "weekly", "billing"]],
+    devin: ["Max", ["weekly"]]
+  };
+  for (const [id, [plan, kinds]] of Object.entries(featured)) {
+    const account = stats.limits.providers.find(provider => provider.provider === id);
+    assert.equal(account?.planLabel, plan, id);
+    assert.deepEqual(account.windows.map(window => window.kind), kinds, id);
+  }
+  const windows = stats.limits.providers.flatMap(provider => (provider.windows || []).map(window => ({ provider, window })));
+  assert.ok(windows.length >= 10);
+  for (const { provider, window } of windows) {
+    const name = `${provider.provider}/${window.kind}`;
+    const generated = demoUsageHistory(window, provider.provider, now.getTime());
+    const bounds = historyModel.trendBounds(window, now.getTime(), provider.provider);
+    const shown = generated.points.filter(point => point.at >= bounds.start && point.at <= bounds.end);
+    assert.equal(historyModel.segments(shown).length, 1, name);
+    const currentUsed = typeof window.usedPercent === 'number' ? window.usedPercent : 100 - window.remainingPercent;
+    assert.equal(generated.points.at(-1)?.value, currentUsed, name);
+    const shownDistribution = historyModel.distribution(shown, { now: now.getTime() });
+    assert.ok(shownDistribution.buckets.every(bucket => bucket.uncertain !== true), name);
+    assert.ok(generated.distribution.buckets.every(bucket => bucket.uncertain !== true), name);
+  }
+});
+
+test("completed quota curves stay stable between live updates", () => {
+  const now = new Date(2026, 11, 2, 1).getTime();
+  function completedCycles(at) {
+    const window = { kind: "weekly", usedPercent: 45, resetsAt: new Date(at + 86400000).toISOString() };
+    const { points } = demoUsageHistory(window, "claude", at);
+    return points.filter(point => point.at === point.reset - 1).map(point => point.value);
+  }
+  const before = completedCycles(now);
+  assert.ok(before.length > 0);
+  assert.deepEqual(completedCycles(now + 4000), before);
+});
+
+test("overnight demo totals follow live throughput without changing yesterday's history", () => {
+  // The snapshot must remain valid even after its period has expired on the host.
+  const now = new Date(2024, 11, 2, 1, 0);
+  const before = demoStats(now);
+  const after = demoStats(new Date(now.getTime() + 4000));
+  const timedDelta = after.stats.periods.today.timedTokens - before.stats.periods.today.timedTokens;
+  assert.ok(timedDelta > 0);
+  for (const name of ["today", "month", "allTime"]) {
+    const delta = after.stats.periods[name].totalTokens - before.stats.periods[name].totalTokens;
+    // Each period rounds its client and model allocations to whole tokens.
+    assert.ok(Math.abs(delta - timedDelta) < 10, name);
+  }
+  assert.equal(after.history, before.history);
+  const refreshed = demoStats(new Date(now.getTime() + 300000));
+  assert.notEqual(refreshed.history, before.history);
+  assert.deepEqual(refreshed.history.daily.at(-2), before.history.daily.at(-2));
+});
+
+test("demo preview speed and burn match the dashboard across variable ticks and midnight", () => {
+  const entries = stats => stats.devices.map(device => ({
+    id: device.deviceId,
+    period: device.periods.today
+  }));
+  let now = new Date(2026, 11, 2, 23, 59, 51).getTime();
+  const dashboard = tokenRate.createLiveTokenRateGroupTracker({ now: () => now, activeMs: 12000 });
+  let snapshot = demoStats(new Date(now));
+  dashboard.reset(entries(demoStatsWithThroughputAt(snapshot.stats, now - DEMO_UPDATE_MS)));
+  assert.equal(snapshot.rateBaselineAt, now - DEMO_UPDATE_MS);
+  for (const advance of [0, 4700, 4600, 4150]) {
+    const previousAt = now;
+    now += advance;
+    if (advance) {
+      snapshot = demoStats(new Date(now), snapshot);
+      assert.equal(snapshot.rateBaselineAt, previousAt);
+    }
+    const expected = dashboard.observe(entries(snapshot.stats)).sample;
+    if (advance === 4600) {
+      assert.equal(expected, null);
+      assert.equal(snapshot.liveRate, null);
+      continue;
+    }
+    assert.ok(expected.speed > 0);
+    assert.equal(snapshot.liveRate.speed, expected.speed);
+    assert.equal(snapshot.liveRate.burn, expected.burn);
+    assert.deepEqual(snapshot.liveRate.devices.map(device => device.models), expected.devices.map(device => device.models));
+  }
+});
+
+test("renderer bundling consumes through the actual script end tag", () => {
+  const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
+  assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
+});
+
+test("archived periods include today's attribution and report only observed throughput", () => {
+  const { stats, history } = demoStats(new Date(2026, 11, 1, 13));
+  assert.equal(stats.periods.month.costUsd.toFixed(2), history.monthly.at(-1).cost.toFixed(2));
+  assert.equal(stats.periods.allTime.costUsd.toFixed(2), history.monthly.reduce((sum, row) => sum + row.cost, 0).toFixed(2));
+  assert.equal(stats.periods.today.capabilities.throughput, true);
+  assert.equal(stats.periods.month.capabilities.throughput, false);
+  assert.equal(stats.periods.allTime.capabilities.throughput, false);
 });

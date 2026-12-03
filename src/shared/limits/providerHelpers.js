@@ -187,9 +187,14 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
   const fetchFn = deps.fetch || fetch;
   const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const signal = controller && deps.signal
+    ? AbortSignal.any([deps.signal, controller.signal])
+    : controller?.signal;
+  const timer = controller ? setTimeout(() => {
+    controller.abort(requestTimeoutError(`${url} timed out`));
+  }, timeoutMs) : null;
   try {
-    const response = await fetchFn(url, { headers, ...(controller ? { signal: controller.signal } : {}) });
+    const response = await fetchFn(url, { headers, ...(signal ? { signal } : {}) });
     if (typeof options.onResponse === 'function') await options.onResponse(response);
     if (!response.ok) {
       const sourceChallenge = response.status === 403
@@ -210,7 +215,7 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
     }
     return await response.json();
   } catch (error) {
-    if (error?.name === 'AbortError') throw requestTimeoutError(`${url} timed out`);
+    if (error?.name === 'AbortError' && signal?.aborted) throw signal.reason;
     throw error;
   } finally {
     if (timer) clearTimeout(timer);

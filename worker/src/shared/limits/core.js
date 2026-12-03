@@ -5,7 +5,7 @@
 
 const { normalizeLimitProductId } = require('./products');
 const { staleAfterMsForSyncUpload } = require('../syncUploadInterval');
-const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS } = require('./providers');
+const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS, supportsManualPlanLabel } = require('./providers');
 const { providerPolicies } = require('./providerPolicies');
 const { mergeCodexTransientWindows } = require('../providers/codex/corePolicy').createRetentionPolicy({ normalizeLimitsSummary, timestampMs });
 const { openCodeWindowKey, groupOpenCodeCandidates, mergeOpenCodeProviderComponents } = require('../providers/opencode/corePolicy').createComponentPolicy({
@@ -795,6 +795,28 @@ function syncLimits(limits) {
   };
 }
 
+// Compose the existing wire field on read. The collector's stored quota record
+// retains its own fields and can be replaced by the next reading independently.
+function projectLimitPlanLabels(snapshot, presentation) {
+  const labels = presentation?.antigravity?.planLabels;
+  if (!snapshot || !labels) return snapshot;
+  const project = record => {
+    const providers = record?.limits?.providers;
+    if (!Array.isArray(providers)) return record;
+    const rows = providers.map(row => {
+      if (!supportsManualPlanLabel(row) || !Object.hasOwn(labels, row.accountKey)) return row;
+      const planLabel = labels[row.accountKey];
+      return planLabel === row.planLabel ? row : { ...row, planLabel };
+    });
+    return rows.some((row, index) => row !== providers[index])
+      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
+  };
+  const result = project(snapshot);
+  if (!Array.isArray(snapshot.devices)) return result;
+  const devices = snapshot.devices.map(project);
+  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+}
+
 module.exports = {
   DEFAULT_LIMITS_REFRESH_MS,
   aggregateLimits,
@@ -806,5 +828,6 @@ module.exports = {
   normalizeProviderUsageSummary,
   openCodeWindowKey,
   publicLimits,
+  projectLimitPlanLabels,
   syncLimits
 };
