@@ -491,7 +491,7 @@ test("download prompts follow the desktop OS including mobile browsers with desk
   const { runInNewContext } = await import("node:vm");
   const html = await readFile(new URL("_site/index.html", root), "utf8");
   const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
-  const boot = head.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const boot = head.match(/<script\s*>([\s\S]*?)<\/script(?=[\t\n\f\r />])[^>]*>/i)[1];
   for (const [navigator, platform] of [
     [{ platform: "MacIntel" }, "mac"],
     [{ userAgentData: { platform: "macOS" } }, "mac"],
