@@ -44,8 +44,8 @@ window.tokenMonitorSiteDemo = {
       resume();
       return () => demoSubscribers.delete(listener);
     }
-    var observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) resume();
+    var observer = new IntersectionObserver(entries => {
+      if (entries.at(-1).isIntersecting) resume();
       else demoSubscribers.delete(listener);
     });
     observer.observe(section);
