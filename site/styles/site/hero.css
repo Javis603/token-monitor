@@ -75,7 +75,7 @@
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
   pointer-events: none;
-  animation: release-beam 6s linear infinite;
+  animation: release-beam 4s linear infinite;
 }
 @keyframes release-beam { to { --beam-angle: 360deg; } }
 .release-badge:hover { border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.05); color: var(--ink); }
@@ -443,7 +443,16 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 
 @media (max-width: 640px) {
-  .hero { padding-top: 112px; }
+  .hero {
+    padding-top: 112px;
+    background: linear-gradient(180deg, var(--bg) 0%, #030507 62%, var(--bg) 100%);
+  }
+  /* Fade in the light below the browser's solid status-bar background. */
+  .hero-rays {
+    opacity: 0.32;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 78%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 78%, transparent);
+  }
   .hero-downloads { width: min(100%, 360px); }
   .hero-actions { width: 100%; min-width: 0; }
   .hero-actions .btn, .hero-actions .copy-command { width: 100%; }
