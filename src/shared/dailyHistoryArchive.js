@@ -413,7 +413,8 @@ function periodLiveDay(period, date) {
       cost: Math.max(0, num(cost)),
       messages: 0
     };
-    const key = observationKey(observation);
+    // Keep source labels until normalizeDay can fold their component buckets too.
+    const key = JSON.stringify([client, modelId]);
     const previous = observations.get(key);
     if (!previous) {
       observations.set(key, observation);
