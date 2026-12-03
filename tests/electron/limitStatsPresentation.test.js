@@ -80,6 +80,25 @@ function statsWithDevices(devices) {
   };
 }
 
+test('a manual Antigravity CLI plan follows the reporting row to another device', () => {
+  const cli = { provider: 'antigravity', source: 'cli', status: 'ok', updatedAt,
+    accountKey: 'cli-a', windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const otherCli = { ...cli, accountKey: 'cli-b' };
+  const oauth = { ...cli, source: 'oauth', accountKey: 'saved', accountLabel: 'Google AI Ultra' };
+  const stats = statsWithDevices([deviceWithProviders('a', [cli, oauth]), deviceWithProviders('b', [otherCli])]);
+  const options = { localDeviceId: 'b', syncActive: true, antigravityQuotaSource: 'auto',
+    accountPresentation: { antigravity: { planLabels: { 'cli-a': 'Google AI Pro', saved: 'Ignore' } } } };
+  const result = projectLimitStatsForDisplay(stats, options);
+  const byKey = key => result.limits.providers.find(row => row.accountKey === key);
+  assert.equal(byKey('cli-a').planLabel, 'Google AI Pro');
+  assert.equal(byKey('cli-b').planLabel, '');
+  assert.equal(byKey('saved').accountLabel, 'Google AI Ultra');
+  assert.equal(result.devices[0].limits.providers[0].planLabel, 'Google AI Pro');
+  assert.equal(cli.planLabel, undefined);
+  options.accountPresentation.antigravity.planLabels['cli-a'] = '';
+  assert.equal(projectLimitStatsForDisplay(result, options).limits.providers.find(row => row.accountKey === 'cli-a').planLabel, '');
+});
+
 test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
   const row = (source, accountKey, accountEmail = '') => ({
     provider: 'antigravity', source, accountKey, accountEmail, updatedAt, status: 'ok',

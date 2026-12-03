@@ -1,6 +1,6 @@
 'use strict';
 
-const { aggregateLimits } = require('../../shared/limits/core');
+const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
@@ -172,7 +172,7 @@ function projectAggregateProviders(stats, options = {}) {
   return { ...stats, limits: { ...stats.limits, providers: visibleProviders } };
 }
 
-function projectLimitStatsForDisplay(stats, options = {}) {
+function projectQuotaSources(stats, options) {
   if (!Array.isArray(stats?.devices)) return projectAggregateProviders(stats, options);
 
   const changedProviders = new Set();
@@ -199,6 +199,10 @@ function projectLimitStatsForDisplay(stats, options = {}) {
       providers
     }
   };
+}
+
+function projectLimitStatsForDisplay(stats, options = {}) {
+  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
 }
 
 module.exports = {
