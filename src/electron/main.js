@@ -2820,21 +2820,26 @@ function getLimitsHistoryStore() {
   return limitsHistoryStore;
 }
 
-async function limitsHistoryPayload(key) {
-  if (statsPushSource && (statsPushSource.generation !== hubModeGeneration
-    || statsPushSource.identity !== currentHubStatsIdentity())) return null;
-  const publication = latestStats;
+async function limitsHistoryPayload(key, { dock = false } = {}) {
+  const scope = currentHubStatsIdentity();
+  const generation = hubModeGeneration;
+  const readPublication = () => {
+    if (dock && edgeDockHasCurrentManualStats()) return edgeDockStats();
+    if (statsPushSource && (statsPushSource.generation !== generation || statsPushSource.identity !== scope)) return null;
+    return latestStats;
+  };
+  const publication = readPublication();
   const stats = electronPresentationStats(publication);
   const provider = stats?.limits?.providers?.find(row => historyRowKey(row) === key);
   if (!provider) return null;
-  const scope = currentHubStatsIdentity();
   const history = await getLimitsHistoryStore().query(scope, provider);
   // Activity-only publications retain the quota snapshot and do not invalidate this read.
-  if (scope !== currentHubStatsIdentity()) return null;
+  if (generation !== hubModeGeneration || scope !== currentHubStatsIdentity()) return null;
   // A newer quota publication will trigger its own history refresh. Keep the
   // current card visible while discarding this superseded query.
-  if (publication?.limits !== latestStats?.limits) {
-    const stillPresent = electronPresentationStats(latestStats)?.limits?.providers?.some(row => historyRowKey(row) === key);
+  const current = readPublication();
+  if (publication?.limits !== current?.limits) {
+    const stillPresent = electronPresentationStats(current)?.limits?.providers?.some(row => historyRowKey(row) === key);
     return stillPresent ? undefined : null;
   }
   history.windows = history.windows.filter(entry => !historyWindowHidden(settings?.limitProviderHiddenItems, provider.provider, entry.window)
@@ -6318,7 +6323,7 @@ function ensureEdgeDockController() {
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
-    readLimitHistory: limitsHistoryPayload,
+    readLimitHistory: key => limitsHistoryPayload(key, { dock: true }),
     limitProbes: () => limitProbes,
     onOpenResetForecastSource: () => {
       if (isAllowedExternalUrl(CODEX_RESET_FORECAST_SOURCE_URL)) void shell.openExternal(CODEX_RESET_FORECAST_SOURCE_URL);
@@ -7136,6 +7141,9 @@ function refreshManualStats() {
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
       edgeDockManualStats = { stats, generation, runtime };
+      if (stats?.limits && stats.limits !== latestStats?.limits) {
+        void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
+      }
       repaintDockSurfaces();
     }
     return stats;

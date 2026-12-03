@@ -224,11 +224,11 @@ test('sidebar history retries a superseded open and discards a refresh after fol
     function openDockHistory() {}
     function renderBubble() {}
     ${source}
-    return { read: readDockHistory, leave: dockHistory.leave, expanded: () => inlineHistory };
+    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave, expanded: () => inlineHistory };
   `)({
     bridge: { readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })) },
     setTimeout: callback => { fold = callback; },
-    clearTimeout() {}
+    clearTimeout: () => { fold = null; }
   });
   const explicit = fixture.read('a', true);
   reads[0].resolve(undefined);
@@ -238,11 +238,16 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   reads[1].resolve(data);
   await explicit;
   assert.deepEqual(fixture.expanded(), { data, interactive: true });
+  fixture.leave('a');
+  assert.equal(fold, undefined, 'clicked history stays pinned');
 
   const hover = fixture.read('b', false);
   reads[2].resolve({ key: 'b' });
   await hover;
   fixture.leave('b');
+  fixture.enter('c');
+  assert.equal(fold, null, 'entering another account cancels the fold');
+  fixture.leave('c');
   const refresh = fixture.read('b', false, fixture.expanded());
   fold();
   reads[3].resolve({ key: 'b', updated: true });

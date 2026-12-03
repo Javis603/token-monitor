@@ -39,6 +39,7 @@ function fixture() {
     latestStatsMatchCurrentSource: () => true,
     settings: { hubMode: 'local', limitsEnabled: false, limitProviders: [] },
     mode: 'local',
+    latestStats: null,
     localStats: { updatedAt: '2026-10-07T00:00:00Z' },
     currentHubStatsIdentity: () => 'local',
     ownsUsageRuntime: () => Boolean(context.deviceRuntimeHandle),
@@ -168,9 +169,9 @@ test('Edge Dock refresh is available without local collection or limits', async 
 });
 
 test('Client manual refresh paints the fresh Hub response without a stats push or local runtime', async () => {
-  const { context } = fixture();
+  const { context, calls } = fixture();
   const old = { updatedAt: 'old' };
-  const fresh = { updatedAt: 'fresh' };
+  const fresh = { updatedAt: 'fresh', limits: { providers: [{ provider: 'codex', accountKey: 'fresh' }] } };
   const requests = [];
   context.deviceRuntimeHandle = null;
   context.mode = 'client';
@@ -189,6 +190,7 @@ test('Client manual refresh paints the fresh Hub response without a stats push o
   assert.deepEqual(requests, ['https://hub.example/api/stats']);
   assert.equal(context.dockStats, fresh);
   assert.equal(context.latestStats, old, 'a manual read must not become latestStats');
+  assert.deepEqual(calls, [['history', 'local', fresh.limits]], 'the accepted manual observation is recorded without a push');
 });
 
 test('Edge Dock uses all four matching local scan ranges with History off and discards them at rollover', () => {

@@ -562,11 +562,12 @@ const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
   enter() { clearTimeout(historyCollapseTimer); },
   leave(key) {
     if (pendingHistory?.key === key && !pendingHistory.interactive) pendingHistory = null;
-    if (inlineHistory?.data.key !== key || inlineHistory.interactive) return;
+    const expansion = inlineHistory;
+    if (!expansion || expansion.interactive) return;
     clearTimeout(historyCollapseTimer);
     historyCollapseTimer = setTimeout(() => {
-      if (inlineHistory?.data.key !== key || inlineHistory.interactive) return;
-      if (pendingHistory?.expansion === inlineHistory) pendingHistory = null;
+      if (inlineHistory !== expansion || expansion.interactive) return;
+      if (pendingHistory?.expansion === expansion) pendingHistory = null;
       inlineHistory = null;
       renderBubble(state.payload);
     }, 160);
@@ -2469,9 +2470,9 @@ function renderBubble(payload) {
     const entering = inlineHistoryView.element.parentNode !== historyHost;
     if (entering) historyHost.replaceChildren(inlineHistoryView.element);
     historyHost.style.setProperty('--quota-history-accent', limitProviderColor(cell.provider));
-    if (paintedHistory !== inlineHistory.data) {
-      paintedHistory = inlineHistory.data;
-      inlineHistoryView.update(paintedHistory);
+    if (paintedHistory?.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
+      paintedHistory = { data: inlineHistory.data, locale: state.locale };
+      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale });
     } else inlineHistoryView.drawTrend();
     if (entering && card.parentNode === contentLayer && !prefersReducedMotion()) {
       animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);
