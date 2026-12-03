@@ -527,6 +527,14 @@ test("the live preview pages reuse the same versioned translation script", async
   assert.equal(scripts.size, 1);
 });
 
+test("a two-point overnight cycle starts at zero across midnight", () => {
+  const now = new Date(2026, 11, 3, 0, 1);
+  const reset = new Date(2026, 11, 3, 4, 59);
+  const history = demoUsageHistory({ kind: "session", resetsAt: reset.toISOString(), usedPercent: 20 }, "claude", now.getTime());
+  const values = history.points.filter(point => point.reset === reset.getTime()).map(point => point.value);
+  assert.deepEqual(values, [0, 20]);
+});
+
 test("archived periods include today's attribution and report only observed throughput", () => {
   const { stats, history } = demoStats(new Date(2026, 11, 1, 13));
   assert.equal(stats.periods.month.costUsd.toFixed(2), history.monthly.at(-1).cost.toFixed(2));

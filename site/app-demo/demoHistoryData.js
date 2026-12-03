@@ -137,7 +137,8 @@ export function demoUsageHistory(win, provider, now) {
     for (var pointIndex = 0; pointIndex < times.length; pointIndex++) {
       if (pointIndex > 0) cumulative += weights[pointIndex - 1];
       var raw = totalWeight > 0 ? finalUsed * cumulative / totalWeight : 0;
-      var value = cumulative === totalWeight ? finalUsed : Math.min(finalUsed, Math.round(raw * 10) / 10);
+      var reachedTotal = totalWeight > 0 ? cumulative === totalWeight : pointIndex === times.length - 1;
+      var value = reachedTotal ? finalUsed : Math.min(finalUsed, Math.round(raw * 10) / 10);
       points.push({
         at: times[pointIndex],
         value: value,
