@@ -8,15 +8,22 @@ const MAX_ENTRIES = 200;
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 /** @param {any} key */
 const validKey = key => typeof key === 'string' && key.trim() === key && key.length > 0 && key.length <= 256;
-/** @param {any} input @returns {Record<string, {labels: Record<string, string>, order: string[]}>} */
+/** @param {string} id @param {any} input */
+function normalizeLabels(id, input) {
+  // Normalize before bounding so invalid entries never take a place.
+  return Object.fromEntries((object(input) ? Object.entries(input) : [])
+    .filter(([key, label]) => validKey(key) && typeof label === 'string')
+    .map(([key, label]) => [key, normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || ''])
+    .filter(([key, label]) => label || input[key] === '').slice(-MAX_ENTRIES));
+}
+/** @param {any} input @returns {Record<string, {labels: Record<string, string>, order: string[], planLabels?: Record<string, string>}>} */
 function normalizeAccountPresentation(input) {
   if (!object(input)) return {};
   return Object.fromEntries(Object.entries(input).filter(([id, group]) => PROVIDERS.has(id) && object(group)).map(([id, group]) => {
-    // Normalize before bounding so invalid entries never take a place, and keep
-    // the most recent entries so a new rename is not the one dropped at the cap.
-    const labels = Object.fromEntries((object(group.labels) ? Object.entries(group.labels) : []).filter(([key, label]) => validKey(key) && typeof label === 'string').map(([key, label]) => [key, normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '']).filter(([key, label]) => label || group.labels[key] === '').slice(-MAX_ENTRIES));
+    const labels = normalizeLabels(id, group.labels);
+    const planLabels = id === 'antigravity' ? normalizeLabels(id, group.planLabels) : {};
     const order = Array.isArray(group.order) ? [...new Set(group.order.filter(validKey))].slice(0, MAX_ENTRIES) : [];
-    return [id, { labels, order }];
+    return [id, { labels, order, ...(Object.keys(planLabels).length ? { planLabels } : {}) }];
   }));
 }
 module.exports = { normalizeAccountPresentation, validKey };

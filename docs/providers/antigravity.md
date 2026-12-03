@@ -169,6 +169,8 @@ Managed OAuth accounts use a normalized Google email to derive their stable `acc
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
+The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
+
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 
 When changing these rules, keep Node and Worker aggregation in sync:
