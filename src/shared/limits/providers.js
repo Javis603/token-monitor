@@ -137,6 +137,10 @@
 
   const PLUGIN_LIMIT_MODULE_ID = /^plugin:[a-z0-9][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,31}$/;
 
+  function supportsManualPlanLabel(row) {
+    return row?.provider === 'antigravity' && row.source === 'cli' && Boolean(row.accountKey);
+  }
+
   return {
     PLUGIN_LIMIT_MODULE_ID,
     isPluginLimitModuleId: value => typeof value === 'string' && PLUGIN_LIMIT_MODULE_ID.test(value),
@@ -146,6 +150,7 @@
     LIMIT_WINDOW_METRICS,
     VALID_LIMIT_WINDOW_METRICS,
     limitProviderForClient,
-    limitProvidersForDetectedClients
+    limitProvidersForDetectedClients,
+    supportsManualPlanLabel
   };
 });

@@ -96,7 +96,7 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. the installed Antigravity CLI’s print-mode `/usage` report;
+1. the installed Antigravity CLI’s quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions);
 2. local RPC from a running Antigravity app, CLI, or IDE process;
 3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
@@ -108,7 +108,7 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
-The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
+The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -168,6 +168,8 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. An identified local RPC row uses the same derivation, allowing RPC/OAuth deduplication and cross-device collapse for the same account.
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
+
+The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 

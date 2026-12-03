@@ -11414,7 +11414,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 /* Decorative masks survive translation updates to each button's text. */
 .plugin-menu button[data-slot-action] { grid-template-columns: 15px minmax(0, 1fr); }
 .plugin-menu button[data-slot-action]::before { content: ''; width: 15px; height: 15px; background: currentColor; mask: var(--slot-action-icon) center / contain no-repeat; }
-.plugin-menu button[data-slot-action="rename"] { --slot-action-icon: url("icons/actions/pencil-line.svg"); }
+.plugin-menu button[data-slot-action="rename"],
+.plugin-menu button[data-slot-action="editPlanLabel"] { --slot-action-icon: url("icons/actions/pencil-line.svg"); }
 .plugin-menu button[data-slot-action^="replace"] { --slot-action-icon: url("icons/actions/key.svg"); }
 .plugin-menu button[data-slot-action="pause"] { --slot-action-icon: url("icons/actions/pause.svg"); }
 .plugin-menu button[data-slot-action="resume"] { --slot-action-icon: url("icons/actions/play.svg"); }
