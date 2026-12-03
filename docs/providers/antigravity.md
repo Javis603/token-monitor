@@ -108,7 +108,7 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
-The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
+The CLI version probe has a 3-second timeout. The quota command has 15 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 

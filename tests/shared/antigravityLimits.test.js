@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
 const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
@@ -8,6 +11,77 @@ const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBoundary');
 const { _quotaSummaryWindows } = require('../../src/shared/providers/antigravity/probe');
 const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgon.json');
+
+function fakeQuotaCli(t, elapsedMs) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
+  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const report = JSON.stringify({
+    status: 'SUCCESS', num_turns: 0,
+    command: { data: { groups: [{ name: 'Gemini Models', buckets: [
+      { window: 'weekly', remaining_fraction: 0.75 }
+    ] }] } }
+  });
+  const kills = [];
+  const deps = {
+    env: { PATH: dir },
+    execFile(_command, args, options, callback) {
+      if (args[0] === '--version') {
+        assert.equal(options.timeout, 3000);
+        queueMicrotask(() => callback(null, '1.5.22'));
+        return { kill: () => {} };
+      }
+      assert.deepEqual(args, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]);
+      assert.equal(options.killSignal, 'SIGKILL');
+      const timer = setTimeout(() => {
+        if (elapsedMs < options.timeout) callback(null, report);
+        else callback(Object.assign(new Error('CLI timed out'), { killed: true, signal: options.killSignal }));
+      }, Math.min(elapsedMs, options.timeout));
+      return {
+        kill(signal) {
+          kills.push(signal);
+          clearTimeout(timer);
+          queueMicrotask(() => callback(new Error('CLI was killed')));
+        }
+      };
+    }
+  };
+  return { deps, kills };
+}
+
+test('Antigravity publishes valid CLI quota that arrives after ten seconds', async (t) => {
+  const { deps } = fakeQuotaCli(t, 10_050);
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps,
+    autoRetry: false
+  });
+  t.after(() => runtime.stop());
+  const refresh = runtime.refresh({ provider: 'antigravity' }, 'manual');
+  await new Promise(setImmediate);
+  t.mock.timers.tick(10_050);
+  await refresh;
+  const [row] = runtime.getSnapshot().providers;
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'cli');
+  assert.equal(row.windows[0].remainingPercent, 75);
+});
+
+test('Antigravity CLI quota still times out and is killed on caller abort', async (t) => {
+  const { deps, kills } = fakeQuotaCli(t, 20_000);
+  const pending = fetchAntigravityLimits({ antigravityQuotaSource: 'cli' }, deps);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(15_000);
+  assert.equal((await pending).status, 'unavailable');
+
+  const controller = new AbortController();
+  const abortable = fetchAntigravityLimits({ antigravityQuotaSource: 'cli' }, { ...deps, signal: controller.signal });
+  await new Promise(setImmediate);
+  const reason = new Error('quota refresh cancelled');
+  controller.abort(reason);
+  await assert.rejects(abortable, error => error === reason);
+  assert.deepEqual(kills, ['SIGKILL']);
+});
 
 test('fetchAntigravityLimits returns notConfigured when probe says LS not running', async () => {
   const result = await fetchAntigravityLimits({ antigravityQuotaSource: 'auto' }, {
