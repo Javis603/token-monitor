@@ -993,14 +993,10 @@ function renderHourlyUsage() {
   const html = charts.barsChartSvg(model, {
     yTicks: 4, formatTick: formatCompact, colorFor: () => 'var(--accent)',
     axisLabel: (bar, i) => i % 6 === 0 ? labels.format(bar.label) : '',
-    titleOf: bar => descriptions[bar.index]
+    titleOf: bar => descriptions[bar.index],
+    focusable: true
   });
   if (patchDashboardMarkup(els.chart, html)) {
-    for (const hit of els.chart.querySelectorAll('.bar-hover')) {
-      hit.setAttribute('role', 'button');
-      hit.setAttribute('tabindex', '0');
-      hit.setAttribute('aria-label', descriptions[Number(hit.dataset.i)]);
-    }
     const selected = els.chart.querySelector(':focus');
     els.hourlyReading.textContent = selected?.getAttribute('aria-label') || descriptions.at(-1);
   }
