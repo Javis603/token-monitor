@@ -380,13 +380,13 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 .section-tight::before,
 .closing::before { display: none; }
 
-/* Reveal the text without animating the embedded app windows. */
-.will-reveal .section-head {
+/* Reveal section headings and the download panel. */
+.will-reveal :is(.section-head, .closing-inner) {
   opacity: 0;
   transform: translateY(12px);
   transition: opacity 0.35s var(--ease-out), transform 0.35s var(--ease-out);
 }
-.will-reveal.is-revealed .section-head { opacity: 1; transform: none; }
+.will-reveal.is-revealed :is(.section-head, .closing-inner) { opacity: 1; transform: none; }
 
 /* ---------- Shared small controls used by several replicas ---------- */
 .seg {
@@ -541,5 +541,5 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
-  .will-reveal .section-head { opacity: 1; transform: none; }
+  .will-reveal :is(.section-head, .closing-inner) { opacity: 1; transform: none; }
 }

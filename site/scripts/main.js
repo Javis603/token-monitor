@@ -376,9 +376,9 @@ function setupSite() {
   setupLandingScroll();
 }
 
-// The deferred script can initialize the page before the preview modules finish loading.
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", setupSite, { once: true });
-} else {
+// Start the landing preview early. Guides need the strings merged by docs.js.
+if (document.readyState !== "loading" && document.body.classList.contains("landing")) {
   setupSite();
+} else {
+  document.addEventListener("DOMContentLoaded", setupSite, { once: true });
 }
