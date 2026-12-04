@@ -1092,8 +1092,11 @@ function createEdgeDockController(deps) {
     for (const surface of SURFACES) windows[surface] = createSurface(surface, materialKey);
     intent.retract();
     // An always-visible dock stays revealed across a rebuild; the new rail
-    // window picks this up when its page finishes loading.
-    railVisible = intent.snapshot().revealed;
+    // window picks this up when its page finishes loading. Before the first
+    // cell list the reveal stays held, as revealRail holds it.
+    const revealed = intent.snapshot().revealed;
+    railVisible = revealed && cellsReceived;
+    if (revealed && !cellsReceived) heldReveal = { withHaptic: false };
     showPeek();
   }
 

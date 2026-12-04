@@ -1639,6 +1639,18 @@ test('a rail revealed before any cells is held until the first list arrives', (t
   assert.equal(sentPayload(rail, 'rail').cells.length, 3);
 });
 
+test('a material rebuild before the first cell list keeps the reveal held', (t) => {
+  const fixture = createFixture({ cells: null, platform: 'darwin', settings: { edgeDockMacBackdrop: 'transparent' } });
+  t.after(() => fixture.controller.stop());
+  fixture.settings.edgeDockMacBackdrop = 'vibrancy';
+  fixture.controller.sync();
+  const rail = fixture.windowFor('rail');
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  assert.equal(rail.opacity, 0, 'the rebuilt rail waits for cells too');
+  fixture.controller.setCells(['claude', 'codex'].map((id) => ({ id, kind: 'provider', label: id })));
+  assert.equal(rail.opacity, 1);
+});
+
 test('an empty first cell list still releases a held reveal', (t) => {
   const fixture = createFixture({ cells: null });
   t.after(() => fixture.controller.stop());
