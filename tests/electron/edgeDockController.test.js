@@ -311,10 +311,10 @@ test('macOS Edge Dock puts the rail back in the stationary Space after the user 
   const rail = fixture.windowFor('rail');
   held.length = 0;
   fixture.screen.point = { x: 500, y: 420 };
-  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30 });
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30, gestureId: 7 });
   await new Promise((resolve) => setTimeout(resolve, 35));
   assert.deepEqual(held, [], 'nothing changes while the drag is in progress');
-  fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+  fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 7, releasePoint: fixture.screen.point });
   assert.deepEqual(held, [rail]);
 });
 
@@ -2710,6 +2710,71 @@ test('native release finishes a held drag at its final location and acknowledges
   assert.equal(rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:dragEnded').at(-1).payload.gestureId, 7);
 });
 
+for (const release of ['pointerup', 'unpressed move', 'native poll']) {
+  test(`macOS rail ignores cursor movement after release detected by ${release}`, (t) => {
+    const advance = mockDockClock(t);
+    let down = true;
+    const fixture = createFixture({ platform: 'darwin', primaryButtonDown: () => down });
+    t.after(() => fixture.controller.stop());
+    const rail = fixture.windowFor('rail');
+    const sender = { sender: rail.webContents };
+    fixture.screen.point = { x: 600, y: 300 };
+    fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+    advance(32);
+    assert.equal(rail.bounds.x, 580);
+    assert.equal(rail.bounds.y, 270);
+
+    down = false;
+    fixture.screen.point = { x: 20, y: 500 };
+    if (release === 'pointerup') {
+      // Chromium recorded the release before the cursor moved to the edge.
+      fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 615, y: 310 } });
+    } else if (release === 'unpressed move') {
+      fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7 });
+    }
+    const expected = release === 'pointerup' ? { x: 595, y: 280 } : { x: 580, y: 270 };
+    advance(32);
+    assert.deepEqual({ x: rail.bounds.x, y: rail.bounds.y }, expected, 'no jump during the release grace period');
+    fixture.screen.point = { x: 1190, y: 600 };
+    advance(96);
+    assert.deepEqual({ x: rail.bounds.x, y: rail.bounds.y }, expected);
+    assert.equal(fixture.placements.length, 1);
+    assert.equal(rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:dragEnded').at(-1).payload.gestureId, 7);
+  });
+}
+
+test('macOS native release waits for an in-flight drop on another display', (t) => {
+  const advance = mockDockClock(t);
+  let down = true;
+  const fixture = createFixture({
+    platform: 'darwin',
+    primaryButtonDown: () => down,
+    displays: [0, 1200].map((x, index) => ({
+      id: index + 1, bounds: { x, y: 0, width: 1200, height: 900 }, workArea: { x, y: 0, width: 1200, height: 860 }
+    }))
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const sender = { sender: rail.webContents };
+  fixture.screen.point = { x: 600, y: 300 };
+  fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+  advance(96);
+  assert.equal(rail.bounds.x, 580);
+
+  down = false;
+  fixture.screen.point = { x: 1190, y: 550 };
+  advance(16);
+  assert.equal(rail.bounds.x, 580, 'the native release freezes live cursor tracking');
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7 });
+  assert.equal(fixture.placements.length, 0, 'the matching pointerup can still arrive');
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 1640, y: 400 } });
+  advance(64);
+  assert.equal(rail.bounds.x, 1620);
+  assert.equal(rail.bounds.y, 370);
+  assert.equal(fixture.placements.length, 1);
+  assert.equal(fixture.placements[0].displayId, '2');
+});
+
 test('detaching morphs the shared silhouette over several frames without rebuilding rail content', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false });
@@ -2852,7 +2917,7 @@ for (const buttonState of [true, false, null]) {
     Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', `${source}; bindRailGestures(railNode);`)(
       {
         dragStart: (grabOffsetY, grabOffsetX, gestureId) => emit('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
-        dragEnd: () => emit('edgeDock:dragEnd'),
+        dragEnd: (gestureId, releasePoint) => emit('edgeDock:dragEnd', { gestureId, releasePoint }),
         dragCaptureLost: (gestureId) => emit('edgeDock:dragCaptureLost', { gestureId }),
         onDragEnded: (fn) => { acknowledge = fn; }
       }, node, () => 0, 5, { payload: { platform: 'darwin' } });
@@ -2912,7 +2977,7 @@ for (const direction of ['detach', 'redock']) {
     fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 32, grabOffsetY: 60, gestureId: 11 });
     fixture.screen.point = { x: direction === 'redock' ? 1190 : 600, y: 300 };
     advance(32);
-    fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+    fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 11 });
     advance(32);
     fixture.paintPeek();
     assert.equal(refresh.ignoreMouse, true, 'refresh cannot appear at the destination while the rail is still moving');
