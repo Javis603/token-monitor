@@ -534,8 +534,24 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
     [{}, "generic"]
   ]) {
     const documentElement = { dataset: {}, classList: { add() {} } };
-    runInNewContext(boot, { document: { documentElement }, navigator });
+    const window = { navigator, location: { search: "", hash: "" } };
+    const document = { documentElement, createElement: () => ({ setAttribute() {} }), head: { append() {} } };
+    runInNewContext(boot, { document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: false }) });
     assert.equal(documentElement.dataset.platform, platform, JSON.stringify(navigator));
+  }
+});
+
+test("the homepage ships a first frame for each demo locale, size and appearance", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
+  const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
+  for (const lang of languages) {
+    for (const view of ["dashboard", "widget"]) {
+      for (const suffix of ["", "-light"]) {
+        const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}${suffix}.webp`, root));
+        assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}${suffix}`);
+      }
+    }
   }
 });
 
