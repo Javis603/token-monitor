@@ -114,6 +114,7 @@ function createEdgeDockController(deps) {
   const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, logger });
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
+  const surfaceHidden = { peek: false, rail: true, bubble: true };
   // Before macOS 26 (Darwin 25), park hidden rails and cards off every display
   // to work around flashes during Space switches, reproduced on macOS 15.6.1.
   // Keep newer systems on the existing opacity-only path. `placed` preserves
@@ -394,8 +395,14 @@ function createEdgeDockController(deps) {
         && (surface === 'peek' || (surface === 'rail' && refreshVisible))) {
         windows.peek?.moveTop?.();
       }
-      if (visible) unpark(surface);
-    }, afterFade: visible ? undefined : () => park(surface) });
+      if (visible) {
+        unpark(surface);
+        setSurfaceHidden(surface, false);
+      }
+    }, afterFade: visible ? undefined : () => {
+      park(surface);
+      if (!visibleTargets[surface]) setSurfaceHidden(surface, true);
+    } });
     if (platform === 'win32') reorderBackdrops();
   }
 
@@ -561,15 +568,31 @@ function createEdgeDockController(deps) {
     return { ...layout, tops: toPage(layout.tops), heights: toPage(layout.heights), length: layout.length / scale };
   }
 
-  function updateGlassAppearance() {
+  function glassVisible(surface) {
+    return (surface !== 'peek' || peekMode === 'refresh') && !surfaceHidden[surface];
+  }
+
+  function syncSurfaceGlass(surface) {
+    const glass = glasses[surface];
+    if (!glass) return;
     const wanted = liquidGlass();
-    for (const surface of SURFACES) {
-      try {
-        glasses[surface]?.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: surface !== 'peek' || peekMode === 'refresh' });
-      } catch (error) {
-        logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
-      }
+    try {
+      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: glassVisible(surface) });
+    } catch (error) {
+      logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
     }
+  }
+
+  function updateGlassAppearance() {
+    for (const surface of SURFACES) syncSurfaceGlass(surface);
+  }
+
+  function setSurfaceHidden(surface, hidden, force = false) {
+    const next = hidden === true;
+    const changed = surfaceHidden[surface] !== next;
+    surfaceHidden[surface] = next;
+    if (force || changed) syncSurfaceGlass(surface);
+    if ((force || changed) && ready[surface]) send(surface, 'edgeDock:visibility', { hidden: next });
   }
 
   function resolvedThemeColors() {
@@ -708,6 +731,7 @@ function createEdgeDockController(deps) {
         if (surface === 'bubble') spendTooltip.close();
         windows[surface] = null;
         ready[surface] = false;
+        surfaceHidden[surface] = surface !== 'peek';
         if (Object.hasOwn(parked, surface)) parked[surface] = false;
         onWebSurfaceChanged();
       }
@@ -752,7 +776,7 @@ function createEdgeDockController(deps) {
     const glass = glasses[surface];
     const wanted = liquidGlass();
     try {
-      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, shape: { commands, width, height } });
+      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: glassVisible(surface), shape: { commands, width, height } });
       return true;
     } catch (error) {
       logger(`[edge-dock] ${surface} Liquid Glass shape failed: ${error.message}`);
@@ -777,6 +801,7 @@ function createEdgeDockController(deps) {
       windows[surface] = null;
       ready[surface] = false;
       visibleTargets[surface] = false;
+      surfaceHidden[surface] = surface !== 'peek';
       lastSent[surface] = '';
       if (alive(win)) {
         cancelFade(win);
@@ -1029,7 +1054,7 @@ function createEdgeDockController(deps) {
         nativeMaterial.peek = true;
         try {
           if (!glasses.peek) glasses.peek = createGlass(win);
-          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: true });
+          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: glassVisible('peek') });
         } catch (error) {
           logger(`[edge-dock] refresh Liquid Glass unavailable: ${error.message}`);
           disposeGlass('peek');
@@ -1393,6 +1418,7 @@ function createEdgeDockController(deps) {
       if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
       render(surface);
+      setSurfaceHidden(surface, surfaceHidden[surface], true);
       if (surface === 'bubble') send('bubble', 'edgeDock:limitProbes', limitProbes());
     });
     // Clicks no longer pin the rail: that state had no clear meaning next to

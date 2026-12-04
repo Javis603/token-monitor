@@ -3462,3 +3462,85 @@ test('native quota page demand is sender-scoped and capped by locked/closed shel
   controller.dispose();
   assert.equal(ipcMain.listenerCount('topNotch:limitsDemand'), 0);
 });
+
+test('Notch hides Liquid Glass when locked, freezes resting body, and backs off stationary top polling', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const timeout = global.setTimeout;
+  let lastDelay = null;
+  global.setTimeout = (fn, ms, ...rest) => { lastDelay = ms; return timeout(fn, ms, ...rest); };
+  t.after(() => { global.setTimeout = timeout; });
+
+  const glassUpdates = [];
+  let buttonChecks = 0;
+  const f = fixture(t, { notchStyle: 'liquid-glass', notchHoverAction: 'peek' }, {
+    nativeGlass: () => true,
+    liquidGlass: () => ({ dark: true }),
+    createGlass: () => ({ update(value) { glassUpdates.push(value); }, dispose() {} }),
+    primaryButtonDown: () => { buttonChecks += 1; return false; }
+  });
+  const win = notchWindow(f);
+  const vis = () => win.messages.filter((m) => m.channel === 'topNotch:visibility').map((m) => m.payload.hidden);
+
+  // Shell visibility & Liquid Glass follow lock state, restoring glass before opacity rises.
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+  f.controller.setLocked(true);
+  assert.equal(vis().at(-1), true);
+  assert.equal(glassUpdates.at(-1).visible, false);
+  let glassVisibleAtReveal = null;
+  const origSetOpacity = win.setOpacity.bind(win);
+  win.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtReveal === null) glassVisibleAtReveal = glassUpdates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  f.controller.setLocked(false);
+  assert.equal(glassVisibleAtReveal, true);
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+
+  // Native button FFI is skipped away from entry; stationary top-band polling backs off 16ms -> 90ms.
+  buttonChecks = 0;
+  f.screen.point = { x: 735, y: 700 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 80 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 16);
+
+  t.mock.timers.tick(300);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 10 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 1);
+  assert.equal(lastDelay, 16);
+
+  // Resting class toggles cleanly in applyNotchMotion and CSS freezes hidden body/shadow.
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
+  assert.match(css, /\.is-notch-resting \.edge-dock-shape \{ filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \{ visibility: hidden; filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \*[\s\S]*animation-play-state: paused !important;/);
+
+  const applySrc = rendererSrc.slice(rendererSrc.indexOf('function applyNotchMotion('), rendererSrc.indexOf('function renderNotch('));
+  const classes = new Map();
+  const state = { payload: { expanded: false } };
+  const apply = vm.runInNewContext(`${applySrc}; applyNotchMotion`, {
+    shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+    contentLayer: { querySelector: () => null },
+    root: { style: { setProperty() {} }, classList: { toggle: (k, v) => classes.set(k, v) } },
+    state,
+    paintHardwareShade() {}
+  });
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), true);
+  apply({ shape: { key: 'k', width: 100, height: 100, d: 'M0 0Z' }, progress: 0.05, bodyHeight: 68, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
+  state.payload.expanded = true;
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
+});

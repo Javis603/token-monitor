@@ -2452,5 +2452,6 @@ function scheduleSelfRepaint() {
     scheduleSelfRepaint();
   }, delay);
 }
+bridge.onVisibility?.((payload) => root.classList.toggle('is-surface-hidden', payload?.hidden === true));
 scheduleSelfRepaint();
 bridge.ready();
