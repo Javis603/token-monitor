@@ -274,8 +274,7 @@ function setupCopyButtons() {
   })(buttons[i]);
 }
 
-/* Sections fade in once; the header gains its backdrop after the hero and marks
-   the section in view. Without IntersectionObserver everything stays visible. */
+/* Reveal section headings once and pause decorative motion offscreen. */
 function setupLandingScroll() {
   var header = document.querySelector("[data-site-header]");
   if (header) {
@@ -298,40 +297,88 @@ function setupLandingScroll() {
       revealObserver.observe(reveals[r]);
     }
   }
-}
-
-/* Move the reflection along the preview's top edge. */
-function setupHeroReflection() {
-  var hero = document.querySelector(".hero");
-  var finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
-  if (!hero || !finePointer || reducedMotion()) return;
-  var frame = 0;
-  var x = 0;
-  function paint() {
-    frame = 0;
-    var rect = hero.getBoundingClientRect();
-    var position = Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
-    hero.style.setProperty("--hero-reflection-x", (30 + 40 * position).toFixed(2) + "%");
-  }
-  hero.addEventListener("pointermove", function (event) {
-    if (event.pointerType === "touch" || reducedMotion()) return;
-    x = event.clientX;
-    if (!frame) frame = requestAnimationFrame(paint);
-  }, { passive: true });
-  hero.addEventListener("pointerleave", function () {
-    cancelAnimationFrame(frame);
-    frame = 0;
-    hero.style.removeProperty("--hero-reflection-x");
+  var motionObserver = new IntersectionObserver(function (entries) {
+    for (var entry of entries) entry.target.classList.toggle("is-offscreen", !entry.isIntersecting);
   });
+  document.querySelectorAll("[data-ambient-motion]").forEach(node => motionObserver.observe(node));
 }
 
-document.addEventListener("DOMContentLoaded", function () {
+function setupHeroPreview() {
+  var stage = document.querySelector("[data-hero-preview]");
+  if (!stage) return;
+  var shell = stage.querySelector(".hero-stage-window-shell");
+  var view = shell.querySelector(".app-window");
+  var compact = window.matchMedia("(max-width: 759px)");
+  var frame;
+  var frameLanguage;
+  var titleKey;
+
+  function syncLanguage() {
+    var lang = document.documentElement.lang;
+    frame.title = (translations[lang] || translations.en)[titleKey];
+    if (frame.hasAttribute("data-loaded") && lang !== frameLanguage) {
+      frameLanguage = lang;
+      frame.contentWindow?.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
+    }
+  }
+
+  function fit() {
+    var width = Math.max(1, stage.clientWidth - (compact.matches ? 24 : 0));
+    var scale = Math.min(1, width / frame.width);
+    shell.style.width = Math.round(frame.width * scale) + "px";
+    shell.style.height = Math.round(frame.height * scale) + "px";
+    view.style.setProperty(compact.matches ? "--widget-scale" : "--app-scale", scale);
+  }
+
+  function open() {
+    var widget = compact.matches;
+    var kind = widget ? "widget" : "dashboard";
+    var lang = document.documentElement.lang;
+    var page = widget ? "index.html" : "dashboard/dashboard.html";
+    titleKey = widget ? "desktop.widgetTitle" : "desktop.dashboardTitle";
+    frameLanguage = lang;
+    shell.className = "hero-stage-window-shell hero-stage-shell-" + kind;
+    view.className = "app-window app-window--" + kind + (widget ? " hero-view-widget" : " hero-view-dash");
+    frame = document.createElement("iframe");
+    frame.title = (translations[lang] || translations.en)[titleKey];
+    frame.width = widget ? 340 : 1180;
+    frame.height = widget ? 650 : 760;
+    frame.src = "app/src/electron/renderer/" + page + "?lang=" + encodeURIComponent(lang) + "&embed=" + (widget ? "hero-widget" : "hero");
+    view.replaceChildren(frame);
+    fit();
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
+    if (event.data?.type !== "tm-demo-event" || event.data.event !== "heroReady") return;
+    frame.dataset.loaded = "";
+    syncLanguage();
+  });
+  window.addEventListener("token-monitor-languagechange", syncLanguage);
+  window.addEventListener("token-monitor-site-demo-ready", function () {
+    frame.contentWindow?.postMessage({ type: "tm-demo-host-ready" }, window.location.origin);
+  });
+  if (compact.addEventListener) compact.addEventListener("change", open);
+  else compact.addListener(open);
+  open();
+  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(stage);
+  else window.addEventListener("resize", fit);
+}
+
+function setupSite() {
   setupLanguageButtons();
   applyLanguage(preferredLanguage());
+  setupHeroPreview();
   setupLangMenu();
   setupSmartDownloads();
   setupGitHubStars();
   setupCopyButtons();
   setupLandingScroll();
-  setupHeroReflection();
-});
+}
+
+// The deferred script can initialize the page before the preview modules finish loading.
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", setupSite, { once: true });
+} else {
+  setupSite();
+}
