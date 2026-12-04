@@ -100,8 +100,14 @@ const SERVICE_STATUS_PROVIDERS = [
   {
     id: 'minimax-intl',
     label: 'MiniMax (International)',
+    // status.minimax.io moved off Atlassian Statuspage to a Flashcat-hosted
+    // page, like status.deepseek.com. The old /api/v2/summary.json endpoint
+    // now answers HTTP 404 ("RouteNotFound"), so the feed is summarized
+    // instead. The China page (status.minimaxi.com) still answers the
+    // Statuspage summary, so it keeps that endpoint.
     pageUrl: 'https://status.minimax.io',
-    summaryUrl: 'https://status.minimax.io/api/v2/summary.json'
+    summaryUrl: 'https://status.minimax.io/feed.atom',
+    summaryFormat: 'atom-feed'
   }
 ];
 
