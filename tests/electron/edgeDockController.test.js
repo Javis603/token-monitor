@@ -1592,10 +1592,89 @@ test('a peek payload carries the handle, and an open rail keeps it away', (t) =>
   assert.equal(sentPayload(peek, 'peek').peeking, true);
 });
 
-test('always-except-full-screen keeps the rail up on the desktop and auto-hides over a full-screen app', async (t) => {
+test('Windows full-screen auto-hide does not raise the handle over the game', (t) => {
+  const advance = mockDockClock(t);
+  let fullScreen = false;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: () => fullScreen
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const surfaces = ['peek', 'rail', 'bubble'].map(fixture.windowFor);
+  const counts = surfaces.map(win => win.zOrderCalls.length);
+  const game = new FakeBrowserWindow({ width: 1200, height: 900 });
+  game.showInactive();
+
+  fullScreen = true;
+  advance(650);
+  fixture.paintPeek();
+  assert.equal(fixture.windowFor('rail').opacity, 0);
+  assert.equal(fixture.windowFor('peek').opacity, 1, 'the auto-hide handle remains available');
+  assert.deepEqual(surfaces.map(win => win.zOrderCalls.length), counts,
+    'automatic full-screen hiding must not raise a dock surface');
+  assert.equal(FakeBrowserWindow.zOrder.at(-1), game);
+
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  assert.equal(fixture.windowFor('rail').opacity, 1, 'the user can still deliberately open the dock');
+  assert.equal(FakeBrowserWindow.zOrder.at(-1), fixture.windowFor('rail'));
+});
+
+test('Windows full-screen auto-hide waits for a stable exit before restoring the rail', (t) => {
+  const advance = mockDockClock(t);
+  let fullScreen = true;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: () => fullScreen
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  const count = rail.zOrderCalls.length;
+
+  for (let transition = 0; transition < 3; transition += 1) {
+    fullScreen = false;
+    advance(650);
+    fixture.controller.sync();
+    assert.equal(rail.opacity, 0, 'a brief window or display transition must not reveal the rail');
+    fullScreen = true;
+    advance(650);
+  }
+  assert.equal(rail.zOrderCalls.length, count);
+  fullScreen = false;
+  advance(1800);
+  assert.equal(rail.opacity, 1, 'a sustained exit restores normal desktop visibility');
+
+  fullScreen = true;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'entering full screen remains prompt');
+  fixture.settings.edgeDockMode = 'always';
+  fixture.controller.sync();
+  assert.equal(rail.opacity, 1, 'an explicit mode change does not wait for the exit delay');
+});
+
+test('moving the dock to a desktop display clears the Windows full-screen exit delay', (t) => {
+  const fixture = createFixture({
+    displays: [
+      { id: 1, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 0, width: 1200, height: 860 } },
+      { id: 2, bounds: { x: 1200, y: 0, width: 1200, height: 900 }, workArea: { x: 1200, y: 0, width: 1200, height: 860 } }
+    ],
+    settings: { edgeDockMode: 'alwaysExceptFullScreen' },
+    isFullScreen: display => display.id === 1
+  });
+  t.after(() => fixture.controller.stop());
+  assert.equal(fixture.windowFor('rail').opacity, 0);
+  fixture.settings.edgeDockDisplayId = '2';
+  fixture.controller.sync();
+  assert.equal(fixture.windowFor('rail').opacity, 1);
+});
+
+test('macOS keeps the rail up on the desktop and auto-hides over a full-screen app', (t) => {
+  const advance = mockDockClock(t);
   let fullScreen = false;
   const probed = [];
   const fixture = createFixture({
+    platform: 'darwin',
     settings: { edgeDockMode: 'alwaysExceptFullScreen' },
     isFullScreen: (display) => {
       probed.push(display);
@@ -1613,13 +1692,13 @@ test('always-except-full-screen keeps the rail up on the desktop and auto-hides 
   // The pointer is away from the edge; the poll alone notices the full-screen app.
   fixture.screen.point = { x: 10, y: 10 };
   fullScreen = true;
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  advance(650);
   assert.equal(rail.opacity, 0, 'a full-screen app retracts the rail');
   assert.equal(sentPayload(rail, 'rail').always, false);
   assert.equal(sentPayload(peek, 'peek').peeking, true);
 
   fullScreen = false;
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  advance(650);
   assert.equal(rail.opacity, 1, 'back on the desktop the rail returns');
   assert.equal(sentPayload(rail, 'rail').always, true);
   assert.equal(sentPayload(peek, 'peek').peeking, false);
