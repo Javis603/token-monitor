@@ -1,0 +1,54 @@
+name: Agent audit runtime
+
+on:
+  push:
+    branches: [audit/executable-agent-contracts]
+    paths: [.github/workflows/agent-audit-runtime.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: 563d226536bfb2c5bdb9a96cfa6e7dc121e5a317
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Record runtime and baseline verification
+        run: |
+          node --version > baseline-runtime.txt
+          npm --version >> baseline-runtime.txt
+          sha256sum package-lock.json >> baseline-runtime.txt
+          set +e
+          npm run verify > baseline-verify.log 2>&1
+          result=$?
+          echo "$result" > baseline-verify.exit
+          tail -80 baseline-verify.log
+          exit "$result"
+      - name: Archive verification tools
+        if: always()
+        run: |
+          mkdir -p audit-bin
+          cp "$(command -v node)" audit-bin/node
+          tar -czf audit-runtime.tar.gz node_modules audit-bin
+          sha256sum audit-runtime.tar.gz > audit-runtime.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: agent-audit-runtime
+          path: |
+            audit-runtime.tar.gz
+            audit-runtime.sha256
+            baseline-runtime.txt
+            baseline-verify.log
+            baseline-verify.exit
+          if-no-files-found: error
+          retention-days: 7
