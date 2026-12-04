@@ -570,12 +570,12 @@ test('future fullScanAt forces a full scan on first interval tick', async () => 
     await waitForCondition(() => updates.length === 1);
     // Future fullScanAt should force a full 3-scan tick
     assert.equal(calls.length, 3, 'future fullScanAt forces full scan — three spawns, not one');
-    handle.stop();
   } finally {
+    handle?.stop();
+    await handle?.whenIdle();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
