@@ -50,17 +50,21 @@ test('logged-in CLI reports normalized quotas and pins the authenticated profile
   assert.deepEqual(calls[1], ['usage', 'plan', '--product', 'agent-plan', '--format', 'json', '--profile', 'personal']);
   assert.ok(!JSON.stringify(rows).includes('account_id'));
 });
-test('STS-only login is accepted; absent login never queries quota', async () => {
-  for (const logged_in of [true, false]) {
-    let count = 0;
-    const rows = await fetchVolcengineLimits({}, { env: {}, runArkcli: cliMock(async args => {
-      count += 1;
-      return args[0] === 'auth' ? { ...auth, logged_in, auth_method: 'sts' } : response(args[3]);
-    }) });
-    if (!logged_in) assert.equal(count, 1);
-    assert.equal(rows[0].status, logged_in ? 'ok' : 'notConfigured');
-  }
-});
+for (const authMethod of ['sts', 'broker']) {
+  test(`${authMethod} CLI login queries quotas only while logged in`, async () => {
+    for (const loggedIn of [true, false]) {
+      const commands = [];
+      const rows = await fetchVolcengineLimits({}, { env: {}, runArkcli: async args => {
+        commands.push(args.slice(0, 2).join(' '));
+        if (args[0] === 'auth') return { ...auth, logged_in: loggedIn, auth_method: authMethod };
+        if (args[0] === 'plans') return subscriptions('agent-plan');
+        return response(args[3]);
+      } });
+      assert.equal(rows[0].status, loggedIn ? 'ok' : 'notConfigured');
+      assert.deepEqual(commands, loggedIn ? ['auth status', 'plans get', 'usage plan'] : ['auth status']);
+    }
+  });
+}
 test('missing executable and explicit opt-out stay unconfigured', async () => {
   const rows = await fetchVolcengineLimits({}, { env: {}, runArkcli: async () => {
     throw Object.assign(new Error('private output'), { status: 'notConfigured' });

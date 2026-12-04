@@ -221,7 +221,7 @@ async function fetchArkcliLimits(deps, updatedAt, previousLimits) {
     }
     const auth = await run(['auth', 'status', '--format', 'json']);
     if (typeof auth?.logged_in !== 'boolean') throw probeError();
-    if (!auth.logged_in || !['sso', 'sts', 'aksk'].includes(auth.auth_method)) return [status('notConfigured')];
+    if (!auth.logged_in || !['sso', 'sts', 'aksk', 'broker'].includes(auth.auth_method)) return [status('notConfigured')];
     authenticated = true;
     const profile = auth.active_profile?.name;
     const { subscribed, unknown } = await fetchPersonalPlanKeys(run, profile);
