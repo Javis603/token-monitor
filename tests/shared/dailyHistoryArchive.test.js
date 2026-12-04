@@ -543,6 +543,24 @@ test('live snapshot keeps model-less remainder under its original client', () =>
   );
 });
 
+test('live snapshot keeps unpriced token attribution', () => {
+  const archive = captureLiveDailyHistory({}, {
+    totalTokens: 150,
+    costUsd: 0,
+    unpricedTokens: 150,
+    clients: { grok: 150 },
+    clientUnpricedTokens: { grok: 150 },
+    clientModels: { grok: { 'grok-4.7': 150 } },
+    clientModelUnpricedTokens: { grok: { 'grok-4.7': 150 } }
+  }, { todayKey: '2026-08-05' });
+  const restored = historyFrom(graphFromDailyHistoryArchive([], archive, {
+    todayKey: '2026-08-05'
+  }), '2026-08-05');
+
+  assert.equal(dayObservation(archive, '2026-08-05').unpricedTokens, 150);
+  assert.equal(restored.daily[0].unpricedTokens, 150);
+});
+
 function dayObservation(archive, date) {
   return Object.values(archive.liveDays[date].observations)[0];
 }

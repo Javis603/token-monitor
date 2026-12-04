@@ -169,12 +169,15 @@ test('agent-host days stay in history after the source graph no longer has them'
   });
   assert.equal(first.summary.totalTokens, 35);
   assert.equal(first.daily.find((day) => day.date === '2026-06-06').tokens, 5);
+  assert.equal(first.daily.find((day) => day.date === '2026-06-06').unpricedTokens, 5);
   const retained = await collectHistoryOnce({
     clients: 'claude', todayKey: '2026-06-07', ...archive,
     grokAgentHostGraph: { contributions: [] },
     runGraph: async () => SAMPLE_GRAPH
   });
-  assert.equal(retained.daily.find((day) => day.date === '2026-06-06').tokens, 5);
+  const retainedDay = retained.daily.find((day) => day.date === '2026-06-06');
+  assert.equal(retainedDay.tokens, 5);
+  assert.equal(retainedDay.unpricedTokens, 5);
   assert.equal(retained.summary.totalTokens, 35);
 });
 

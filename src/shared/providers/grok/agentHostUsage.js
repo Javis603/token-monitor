@@ -215,8 +215,18 @@ function modelBuckets(turn) {
     }
     if (!malformed) {
       const whole = buckets(record);
-      const sum = models.reduce((total, model) => total + model.total, 0);
-      if (models.length && whole && sum === whole.total) return models;
+      const sums = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 };
+      for (const model of models) {
+        sums.input += model.input;
+        sums.output += model.output;
+        sums.cacheRead += model.cacheRead;
+        sums.cacheWrite += model.cacheWrite;
+        sums.reasoning += model.reasoning;
+        sums.total += model.total;
+      }
+      const componentsMatch = whole && /** @type {(keyof TokenBuckets)[]} */ (Object.keys(sums))
+        .every((key) => sums[key] === whole[key]);
+      if (models.length && whole && componentsMatch) return models;
     }
   }
   const whole = buckets(record);
@@ -254,9 +264,23 @@ function agentHostDirForScanPath(scanPath) {
   return path.join(resolved, 'agent-host', 'sessions');
 }
 
+/** @param {string} sessionDir */
+function hasReadableNativeUsage(sessionDir) {
+  const updates = path.join(sessionDir, 'updates.jsonl');
+  try {
+    const stat = fs.statSync(updates);
+    if (!stat.isFile() || stat.size === 0) return false;
+    fs.accessSync(updates, fs.constants.R_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
  * Session directories Tokscale can already see, including ones outside the
- * all-time window. Their ids stay out of this ledger.
+ * all-time window. A directory name alone is not usage evidence: only a
+ * readable, non-empty `updates.jsonl` keeps the same id out of this ledger.
  *
  * @param {string} grokHome
  */
@@ -271,7 +295,8 @@ function legacySessionIds(grokHome) {
     try { sessions = fs.readdirSync(path.join(root, workspace.name), { withFileTypes: true }); } catch (_) { continue; }
     for (const session of sessions) {
       const id = session.name.trim().toLowerCase();
-      if (session.isDirectory() && id) ids.add(id);
+      const sessionDir = path.join(root, workspace.name, session.name);
+      if (session.isDirectory() && id && hasReadableNativeUsage(sessionDir)) ids.add(id);
     }
   }
   return ids;

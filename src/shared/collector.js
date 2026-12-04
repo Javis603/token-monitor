@@ -1959,9 +1959,20 @@ async function collectUsageOnce(options) {
   }
 
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
-  const grokAgentHostPastUsage = (grokAgentHostView?.graph?.contributions || []).some((row) => (
+  const currentGrokAgentHostPastUsage = (grokAgentHostView?.graph?.contributions || []).some((row) => (
     String(row.date || '') < todayKey && Array.isArray(row.clients) && row.clients.length > 0
   ));
+  // Agent-host rows are retained in the daily-history archive after their
+  // source files disappear. The last collector anchor is the durable record
+  // that such a day was captured; without it, later scans would rebuild fixed
+  // ranges as native-only and drop those retained tokens.
+  const archivedGrokAgentHostUsage = options.historyEnabled !== false
+    && options.dailyHistoryArchiveEnabled === true
+    && (
+      options.nativeRangeCoverageAnchor?.grokAgentHostUsage === true
+      || anchor?.nativePastRanges?.grokAgentHostUsage === true
+    );
+  const grokAgentHostPastUsage = currentGrokAgentHostPastUsage || archivedGrokAgentHostUsage;
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
       allTimeSince,
@@ -3135,6 +3146,7 @@ function startCollector(options) {
         targetClients,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
+        nativeRangeCoverageAnchor: anchor?.nativePastRanges || null,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
@@ -3291,6 +3303,14 @@ function startCollector(options) {
           }
           if (captured.nativePastRanges) anchor.nativePastRanges = captured.nativePastRanges;
         }
+        // Agent-host coverage is supplemental metadata on the unchanged past
+        // days. Persist it when a watch tick first sees or loses those rows;
+        // the native day snapshots themselves still belong to the full scan.
+        const grokCoverageChanged = Boolean(anchor.nativePastRanges && captured.nativePastRanges
+          && anchor.nativePastRanges.grokAgentHostUsage !== captured.nativePastRanges.grokAgentHostUsage);
+        if (grokCoverageChanged) {
+          anchor.nativePastRanges.grokAgentHostUsage = captured.nativePastRanges.grokAgentHostUsage;
+        }
         // Keep the rolling per-client today partitions fresh for targeted
         // watch ticks. WSL stays independently frozen between interval ticks.
         if (captured.todayPartitions) anchor.todayPartitions = captured.todayPartitions;
@@ -3340,7 +3360,7 @@ function startCollector(options) {
           wslStatusAnchor = captured.wslStatus || null;
         }
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0;
+          || grokCoverageChanged || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.

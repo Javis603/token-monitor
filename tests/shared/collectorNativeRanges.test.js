@@ -177,6 +177,59 @@ test('a missing day leaves the ranges on History without failing the tick', asyn
   assert.equal(summary.nativeRangeWindows, undefined);
 });
 
+test('archived agent-host usage keeps native ranges off after the source files are deleted', async (t) => {
+  const { collectUsageOnce } = freshCollector();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-ranges-grok-host-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const grokHome = path.join(dir, '.grok');
+  const sessionId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
+  const sessionDir = path.join(grokHome, 'agent-host', 'sessions', sessionId);
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const ended = new Date(2026, 10, 23, 12).toISOString();
+  fs.writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({
+    sessionId,
+    updatedAt: ended,
+    turns: [{
+      endedAt: ended,
+      turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      primaryModelId: 'grok-4.7',
+      inputTokens: 600,
+      outputTokens: 50,
+      cachedReadTokens: 500,
+      cacheCreationTokens: 0,
+      reasoningTokens: 10,
+      totalTokens: 650
+    }]
+  }));
+
+  let captured = null;
+  const common = baseOptions({
+    clients: 'claude,grok',
+    homeDir: dir,
+    env: { GROK_HOME: grokHome },
+    historyEnabled: true,
+    includeHistory: true,
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'history.json') },
+    runGraph: async () => ({ contributions: [] }),
+    runTokscaleWindows: async ({ windows }) => windowReports(windows),
+    onAnchorComputed: (value) => { captured = value; }
+  });
+  const first = await collectUsageOnce(common);
+  assert.equal(first.nativeRanges, undefined);
+  assert.equal(captured.nativePastRanges.grokAgentHostUsage, true);
+  const coverage = captured.nativePastRanges;
+
+  fs.rmSync(grokHome, { recursive: true, force: true });
+  const second = await collectUsageOnce({
+    ...common,
+    nativeRangeCoverageAnchor: coverage,
+    onAnchorComputed: (value) => { captured = value; }
+  });
+  assert.equal(second.nativeRanges, undefined);
+  assert.equal(captured.nativePastRanges.grokAgentHostUsage, true);
+});
+
 test('any WSL usage keeps the ranges on History instead of undercounting', async () => {
   const { collectUsageOnce } = freshCollector();
   // Usage from last month only: Last 30 days reaches back to it.

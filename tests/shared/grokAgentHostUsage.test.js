@@ -234,6 +234,77 @@ test('a broken model split falls back to the turn total, and a legacy sessions p
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('a model split that only matches the total still falls back to the whole turn', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-components-'));
+  const now = new Date(2026, 11, 3, 12, 0, 0);
+  const ended = new Date(2026, 11, 3, 11, 0, 0).toISOString();
+  const whole = block(600, 500, 50, 10);
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: ended,
+      turns: [{
+        endedAt: ended,
+        turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        primaryModelId: 'grok-4.7',
+        ...whole,
+        modelUsage: {
+          'grok-4.7': {
+            inputTokens: 600,
+            outputTokens: 50,
+            cachedReadTokens: 0,
+            cacheCreationTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 650
+          }
+        }
+      }]
+    }
+  });
+  const view = readGrokAgentHostView({ homeDir: home, env: {}, now });
+  const session = view.allTime.sessions[`grok:${PARENT}`];
+  assert.equal(session.totalTokens, 650);
+  assert.equal(session.inputTokens, 100);
+  assert.equal(session.cacheReadTokens, 500);
+  assert.equal(session.outputTokens, 50);
+  assert.equal(session.reasoningTokens, 10);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('an empty legacy session directory does not hide agent-host usage', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-legacy-'));
+  const now = new Date(2026, 11, 3, 12, 0, 0);
+  const ended = new Date(2026, 11, 3, 11, 0, 0).toISOString();
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: ended,
+      turns: [{
+        endedAt: ended,
+        turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        primaryModelId: 'grok-4.7',
+        ...block(600, 500, 50, 10)
+      }]
+    }
+  });
+  const legacyDir = path.join(home, '.grok', 'sessions', 'workspace', PARENT);
+  fs.mkdirSync(legacyDir, { recursive: true });
+  const readView = () => readGrokAgentHostView({ homeDir: home, env: {}, now });
+  assert.equal(readView().allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
+
+  const updates = path.join(legacyDir, 'updates.jsonl');
+  fs.writeFileSync(updates, '');
+  assert.equal(readView().allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
+
+  fs.writeFileSync(updates, `${JSON.stringify({
+    method: 'session/update',
+    params: { update: { sessionUpdate: 'turn_completed', usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 } } }
+  })}\n`);
+  assert.equal(readView().allTime.sessions[`grok:${PARENT}`], undefined);
+  assert.equal(readView().allTime.totalTokens, 0);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('a date-only all-time cutoff uses local midnight', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-since-'));
   const now = new Date(2026, 11, 3, 12, 0, 0);
