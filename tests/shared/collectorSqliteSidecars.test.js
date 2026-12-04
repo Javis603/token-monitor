@@ -58,8 +58,10 @@ for (const [client, relative] of sources) {
     });
     let scans = 0;
     const updates = [];
+    const overlap = client === 'hermes';
     const runtime = startCollector({
-      clients: client, homeDir: home, allTimeSince: '2024-01-01',
+      clients: overlap ? 'hermes,antigravity' : client, homeDir: home, allTimeSince: '2024-01-01',
+      ...(overlap ? { env: { ANTIGRAVITY_HOME: home } } : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
       intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
       historyEnabled: false, dailyHistoryArchiveEnabled: false,
@@ -83,6 +85,14 @@ for (const [client, relative] of sources) {
     await delay(60);
     assert.equal(scans, 3, 'scanner SHM and empty WAL writes must not start a feedback loop');
     assert.equal(updates.length, 1);
+
+    if (overlap) {
+      fs.unlinkSync(`${database}-wal`);
+      onEvent('unlink', `${database}-wal`);
+      await delay(40);
+      await runtime.whenIdle();
+      assert.equal(scans, 4, 'an Antigravity catalog parent cannot swallow a Hermes WAL removal');
+    }
 
     for (const suffix of ['-wal', '']) {
       const previous = scans;
