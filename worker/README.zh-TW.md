@@ -92,11 +92,9 @@ npm run agent
 
 Worker 以開放 CORS 的純 JSON 暴露 `GET /api/stats`，所以 iOS 小工具執行環境可以直接呼叫。當 `PUBLIC_STATS_ENABLED=1` 時，它也能暴露無需驗證的 `GET /api/public/stats` 供公開儀表板使用；該回應會省略每裝置記錄和帳號識別。
 
-一鍵部署時，`PUBLIC_STATS_ENABLED` 保持預設值 `0` 即可關閉公開統計，設為 `1` 則開啟。部署後也可以透過以下指令開啟：
+一鍵部署時，`PUBLIC_STATS_ENABLED` 保持預設值 `0` 即可關閉公開統計，設為 `1` 則開啟。使用 Wrangler 時，在 `wrangler.toml` 的 `[vars]` 中設定；使用 Cloudflare 控制台時，在 **Settings → Variables and Secrets** 中將它設為文字變數，不要設為密鑰。
 
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # 輸入 1
-```
+如果現有的 Worker 曾將 `PUBLIC_STATS_ENABLED` 存為密鑰，部署更新時同名文字變數會取代該密鑰。如需保留公開統計，請在部署前將 `wrangler.toml` 中的值設為 `1`。
 
 ### Widgy
 

@@ -103,11 +103,9 @@ widget runtimes can call it directly. It can also expose `GET /api/public/stats`
 without auth for public dashboards when `PUBLIC_STATS_ENABLED=1`; that response
 omits per-device records and account identifiers.
 
-In the one-click deploy form, keep `PUBLIC_STATS_ENABLED` at its default of `0` to leave public stats off, or set it to `1` to enable them. To enable the public endpoint after deployment:
+In the one-click deploy form, keep `PUBLIC_STATS_ENABLED` at `0` to leave public stats off, or set it to `1` to enable them. With Wrangler, set the value in `[vars]` in `wrangler.toml`. In the Cloudflare dashboard, change it as a text variable under **Settings → Variables and Secrets**, not as a secret.
 
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
-```
+If you update an existing Worker that stored `PUBLIC_STATS_ENABLED` as a secret, the new text variable replaces it. Set the desired value in `wrangler.toml` before deploying to retain your opt-in.
 
 ### Widgy
 

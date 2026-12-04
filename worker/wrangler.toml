@@ -14,6 +14,7 @@ new_sqlite_classes = ["HubDO"]
 
 [vars]
 STALE_AFTER_MS = "600000"
+PUBLIC_STATS_ENABLED = "0"
 # Title permission is managed in the Cloudflare dashboard. Missing means false.
 # Set TOKEN_MONITOR_SYNC_SESSION_TITLES to "true" there to permit opted-in devices.
 

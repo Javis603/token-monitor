@@ -12,6 +12,3 @@
 # Generate a long random string, e.g. `openssl rand -hex 32`.
 # While unset, protected data endpoints return 503 secret_required.
 TOKEN_MONITOR_SECRET=
-
-# Defaults to 0 (off). Set to 1 to expose GET /api/public/stats without authentication.
-PUBLIC_STATS_ENABLED=0
