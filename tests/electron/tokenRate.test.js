@@ -669,6 +669,8 @@ test('the footer card stays open while moving to its scroll area and accepts key
     matches(selector) { return this.states.has(selector); }
   }
   const button = new FixtureNode();
+  const document = new EventTarget();
+  button.ownerDocument = document;
   const card = new FixtureNode();
   const body = new FixtureNode();
   card.child = body;
@@ -696,7 +698,9 @@ test('the footer card stays open while moving to its scroll area and accepts key
   button.states.add(':focus-within');
   dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
   assert.equal(open, true);
-  dispatch(button, 'keydown', { key: 'Escape' });
+  dispatch(document, 'keydown', { key: 'Escape', isComposing: true });
+  assert.equal(open, true);
+  dispatch(document, 'keydown', { key: 'Escape' });
   assert.equal(open, false);
   button.states.delete(':focus-within');
   dispatch(button, 'focusin');
