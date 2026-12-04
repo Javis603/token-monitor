@@ -6,6 +6,7 @@ import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
 import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import dashboardModel from "../src/electron/renderer/dashboard/dashboardModel.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
 import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
 
@@ -527,6 +528,44 @@ test("homepage captures and new preview frames start from the same demo reading"
   assert.ok(next.stats.periods.today.totalTokens > visitor.stats.periods.today.totalTokens);
   assert.equal(next.rateBaselineAt, visitor.sampleAt);
   assert.ok(next.liveRate.speed > 0);
+});
+
+test("homepage Live Flow has no crossing links and staggers the routes from a shared device", () => {
+  const now = new Date(2026, 11, 4, 17, 15);
+  const { stats, history } = homepageDemoStats(now);
+  const { topology } = dashboardModel.buildScopedOverview({
+    stats,
+    history,
+    nowMs: now.getTime(),
+    settings: { dashboardFlowMode: "stagger" }
+  });
+  const { devices, hubs, endpoints, devToHub, hubToEnd } = topology;
+  assert.deepEqual(topology.counts, { devices: 3, hubs: 3, endpoints: 5, activeEdges: 9 });
+  assert.deepEqual(devices.map(({ id }) => id), ["macbook-pro", "mac-mini", "windows-pc"]);
+  assert.deepEqual(hubs.map(({ name }) => name), ["checkout-web", "mobile-app", "data-pipeline"]);
+  assert.deepEqual(devToHub.map(({ id }) => id).sort(), [
+    "d2h:mac-mini->ws:checkout-web",
+    "d2h:mac-mini->ws:mobile-app",
+    "d2h:macbook-pro->ws:checkout-web",
+    "d2h:windows-pc->ws:data-pipeline"
+  ]);
+
+  for (const [links, fromNodes, toNodes] of [[devToHub, devices, hubs], [hubToEnd, hubs, endpoints]]) {
+    const fromRank = new Map(fromNodes.map(({ id }, index) => [id, index]));
+    const toRank = new Map(toNodes.map(({ id }, index) => [id, index]));
+    for (const [index, link] of links.entries()) {
+      for (const other of links.slice(index + 1)) {
+        const fromOrder = fromRank.get(link.from) - fromRank.get(other.from);
+        const toOrder = toRank.get(link.to) - toRank.get(other.to);
+        assert.ok(fromOrder * toOrder >= 0, `${link.id} crosses ${other.id}`);
+      }
+    }
+  }
+
+  const sharedDevice = devices.find(({ flowPhase }) => flowPhase === null);
+  assert.equal(sharedDevice?.id, "mac-mini");
+  const branches = devToHub.filter(({ from }) => from === sharedDevice.id);
+  assert.equal(new Set(branches.map(({ flowPhase }) => flowPhase)).size, 2);
 });
 
 test("homepage daily counters reset at the visitor's midnight", () => {
