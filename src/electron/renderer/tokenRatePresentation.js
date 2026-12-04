@@ -391,6 +391,32 @@
     return { points, peak };
   }
 
+  function liveTokenRateChartSvg(document, points, label) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '-3 0 150 64');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', label);
+    const baseline = document.createElementNS(ns, 'path');
+    baseline.setAttribute('d', 'M0 59H144');
+    baseline.setAttribute('class', 'live-rate-chart-baseline');
+    svg.append(baseline);
+    if (points.length > 1) {
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', points.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '));
+      svg.append(path);
+    }
+    const latest = points.at(-1);
+    if (latest) {
+      const dot = document.createElementNS(ns, 'circle');
+      dot.setAttribute('cx', latest.x);
+      dot.setAttribute('cy', latest.y);
+      dot.setAttribute('r', '2');
+      svg.append(dot);
+    }
+    return svg;
+  }
+
   function isSharedSyncMode(hubMode) {
     return hubMode === 'client' || hubMode === 'host' || hubMode === 'icloud';
   }
@@ -662,6 +688,7 @@
     isSharedSyncMode,
     liveTokenRateTooltipEntries,
     liveTokenRateChart,
+    liveTokenRateChartSvg,
     positiveNumber,
     selectLiveTokenRatePeriods,
     tokenBurnPerMinute,

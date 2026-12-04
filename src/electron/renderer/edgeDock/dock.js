@@ -2007,32 +2007,11 @@ function providerUsageNode(usage) {
 }
 
 function liveRateChartNode(cell) {
-  const chart = el('div', 'edge-dock-rate-chart');
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '-3 0 150 64');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', t('edgeDock.rate.history', {
-    unit: t(cell.rateMode === 'burn' ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit')
-  }));
-  const { points } = window.TokenMonitorTokenRate.liveTokenRateChart(cell.rateHistory, Date.now(), cell.rateMode);
-  const baseline = document.createElementNS(SVG_NS, 'path');
-  baseline.setAttribute('d', 'M0 59H144');
-  baseline.setAttribute('class', 'edge-dock-rate-chart-baseline');
-  svg.append(baseline);
-  if (points.length > 1) {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', points.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '));
-    svg.append(path);
-  }
-  const latest = points.at(-1);
-  if (latest) {
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('cx', latest.x);
-    dot.setAttribute('cy', latest.y);
-    dot.setAttribute('r', '2');
-    svg.append(dot);
-  }
-  chart.append(svg);
+  const chart = el('div', 'live-rate-chart');
+  const rateApi = window.TokenMonitorTokenRate;
+  const { points } = rateApi.liveTokenRateChart(cell.rateHistory, Date.now(), cell.rateMode);
+  const unit = t(cell.rateMode === 'burn' ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit');
+  chart.append(rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit })));
   return chart;
 }
 
@@ -2050,7 +2029,7 @@ function appendLiveRate(card, head, cell) {
   status.append(dot, el('span', '', t(!hasSample ? 'edgeDock.rate.noSample' : live ? 'edgeDock.rate.live' : 'edgeDock.rate.idle')));
   head.append(status);
 
-  const headline = el('div', 'edge-dock-stat-headline edge-dock-rate-headline');
+  const headline = el('div', 'edge-dock-stat-headline live-rate-headline');
   const figure = el('button', 'edge-dock-rate-figure');
   figure.type = 'button';
   figure.dataset.rateMode = cell.rateMode;
@@ -2073,7 +2052,7 @@ function appendLiveRate(card, head, cell) {
   // some contributing devices lack model attribution and cannot be listed.
   if (cell.deviceCount > 1 && cell.rateDevices.length < cell.deviceCount) secondary.push(t('edgeDock.rate.devices', { count: cell.deviceCount }));
   if (secondary.length) headline.append(el('span', '', secondary.join(' · ')));
-  const overview = el('div', 'edge-dock-rate-overview');
+  const overview = el('div', 'live-rate-overview');
   overview.classList.toggle('is-idle', !hasSample || cell.idle);
   overview.classList.toggle('is-burn', burnMode);
   overview.append(headline, liveRateChartNode(cell));

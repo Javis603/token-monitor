@@ -428,6 +428,7 @@ let viewSwitcherLongPressTriggered = false;
 let viewSwitcherHoverCloseTimer = null;
 let viewSwitcherRenderKey = '';
 const els = {
+  liveTokenRateCard: document.getElementById('liveTokenRateCard'),
   sessionToolSubtotal: document.getElementById('sessionToolSubtotal'),
   sessionToolSubtotalLabel: document.getElementById('sessionToolSubtotalLabel'),
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
@@ -1180,6 +1181,7 @@ const liveTokenRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
   activeMs: LIVE_TOKEN_RATE_ACTIVE_MS,
   clearMs: LIVE_TOKEN_RATE_CLEAR_MS
 });
+const liveTokenRateHistory = tokenRateApi.createLiveTokenRateHistory();
 const displayLiveTokenRateTrackers = new Map();
 const displayLiveTokenRateContexts = new Map();
 let displayLiveTokenRateExpiryTimer = null;
@@ -1217,6 +1219,7 @@ function resetLiveTokenRateTracking() {
   liveTokenRateContext = '';
   liveTokenRateRenderedRevision = 0;
   liveTokenRateTracker.reset();
+  liveTokenRateHistory.reset();
   clearLiveTokenRateTimers();
 }
 
@@ -1335,8 +1338,11 @@ function displayLiveTokenRateSamples() {
 function scheduleLiveTokenRateExpiry() {
   if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
   liveTokenRateIdleTimer = null;
-  const expiresAt = liveTokenRateTracker.nextExpiryAt();
-  if (!expiresAt) return;
+  const expiresAt = Math.min(
+    liveTokenRateTracker.nextExpiryAt() ?? Infinity,
+    liveTokenRateHistory.nextExpiryAt() ?? Infinity
+  );
+  if (!Number.isFinite(expiresAt)) return;
   liveTokenRateIdleTimer = setTimeout(() => {
     liveTokenRateIdleTimer = null;
     renderLiveTokenRate();
@@ -1356,12 +1362,14 @@ function observeLiveTokenRate(stats) {
   if (sourceKey !== liveTokenRateContext) {
     liveTokenRateContext = sourceKey;
     liveTokenRateTracker.reset(selection.entries);
+    liveTokenRateHistory.reset();
     clearLiveTokenRateTimers();
     renderLiveTokenRate();
     return;
   }
   const result = liveTokenRateTracker.observe(selection.entries);
   if (!result.changed) return;
+  liveTokenRateHistory.observe(result.sample);
   scheduleLiveTokenRateExpiry();
   renderLiveTokenRate();
 }
@@ -1375,26 +1383,73 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
+function renderLiveTokenRateCard(card, { sample, mode, value, unit, detailEntries }) {
+  const burn = mode === 'burn';
+  const titleKey = !sample ? 'edgeDock.rate.noSample'
+    : sample.idle ? 'home.liveTokenRate.lastReading'
+    : burn ? 'home.liveTokenRate.liveBurn' : 'edgeDock.stat.liveRate';
+  card.querySelector('.live-token-rate-card-title').textContent = t(titleKey);
+  const overview = card.querySelector('.live-rate-overview');
+  overview.classList.toggle('is-idle', !sample || sample.idle);
+  overview.classList.toggle('is-burn', burn);
+  overview.querySelector('strong').textContent = value;
+  overview.querySelector('.live-token-rate-card-reading span').textContent = unit;
+  const secondary = sample ? t(burn ? 'home.liveTokenRate.speedReading' : 'home.liveTokenRate.burnReading', {
+    value: burn ? `${formatLiveTokenRate(sample.speed)} tok/s` : `${formatLiveTokenRate(sample.burn)} TPM`
+  }) : '';
+  overview.querySelector('.live-token-rate-card-secondary').textContent = secondary;
+  const { points } = tokenRateApi.liveTokenRateChart(liveTokenRateHistory.getSamples(), Date.now(), mode);
+  const chart = tokenRateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit }));
+  overview.querySelector('.live-rate-chart').replaceChildren(chart);
+
+  const models = card.querySelector('.live-token-rate-card-models');
+  models.replaceChildren();
+  for (const entry of detailEntries) {
+    const row = document.createElement('div');
+    models.append(row);
+    if (!Array.isArray(entry)) {
+      row.className = 'live-token-rate-card-device';
+      row.classList.toggle('is-separated', entry.separated);
+      row.textContent = entry.full;
+      continue;
+    }
+    const [model, reading] = entry;
+    row.className = 'live-token-rate-card-model';
+    const icon = document.createElement('span');
+    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
+    icon.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'live-token-rate-model-label';
+    name.textContent = model;
+    row.append(icon, name);
+    if (detailEntries.length > 1 || reading !== `${value} ${unit}`) {
+      const rate = document.createElement('span');
+      rate.className = 'live-token-rate-model-value';
+      rate.textContent = reading;
+      row.append(rate);
+    }
+  }
+  return secondary;
+}
+
 function renderLiveTokenRate() {
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
-  if (!enabled) {
-    resetLiveTokenRateTracking();
-    limitWindowsView.setDetailTooltip(els.liveTokenRate, null);
-  }
+  if (!enabled) resetLiveTokenRateTracking();
   els.liveTokenRate.classList.toggle('hidden', !enabled);
   syncLiveTokenRateFooterState();
   if (!enabled) return;
 
   const burn = state.settings?.tokenRateMode === 'burn';
   const sample = liveTokenRateTracker.getSample();
+  const mode = burn ? 'burn' : 'speed';
   const unit = burn ? 'TPM' : 'tok/s';
   const rate = sample ? (burn ? sample.burn : sample.speed) : null;
   const value = rate === null ? '—' : formatLiveTokenRate(rate);
   const text = `${value} ${unit}`;
   const idle = !sample || sample.idle === true;
   els.liveTokenRateValue.textContent = text;
-  els.liveTokenRate.dataset.mode = burn ? 'burn' : 'speed';
+  els.liveTokenRate.dataset.mode = mode;
   els.liveTokenRate.classList.toggle('is-idle', idle);
   if (idle) els.liveTokenRate.classList.remove('is-fresh');
   const scope = t(effectiveLiveTokenRateScope() === 'all'
@@ -1404,24 +1459,10 @@ function renderLiveTokenRate() {
     ? (burn ? 'home.liveTokenRate.burnIdleTitle' : 'home.liveTokenRate.speedIdleTitle')
     : (burn ? 'home.liveTokenRate.burnTitle' : 'home.liveTokenRate.speedTitle');
   const label = t(labelKey, { value: text, scope });
-  const detailEntries = tokenRateApi.liveTokenRateTooltipEntries(
-    sample, burn ? 'burn' : 'speed', formatLiveTokenRate
-  );
-  limitWindowsView.setDetailTooltip(els.liveTokenRate, detailEntries.length ? detailEntries : null);
-  for (const cell of els.liveTokenRate.querySelectorAll('.limit-detail-tooltip-row span:first-child')) {
-    const model = cell.textContent;
-    const icon = document.createElement('span');
-    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
-    icon.setAttribute('aria-hidden', 'true');
-    const name = document.createElement('span');
-    name.className = 'live-token-rate-model-label';
-    name.textContent = model;
-    cell.classList.add('live-token-rate-model-name');
-    cell.replaceChildren(icon, name);
-  }
-  els.liveTokenRate.setAttribute('aria-label', [label, ...detailEntries.map((entry) =>
-    Array.isArray(entry) ? entry.join(': ') : entry.full)].join(', '));
-  syncLiveTokenRateFooterState();
+  const detailEntries = tokenRateApi.liveTokenRateTooltipEntries(sample, mode, formatLiveTokenRate);
+  const secondary = renderLiveTokenRateCard(els.liveTokenRateCard, { sample, mode, value, unit, detailEntries });
+  els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...detailEntries.map((entry) =>
+    Array.isArray(entry) ? entry.join(': ') : entry.full)].filter(Boolean).join(', '));
 
   if (!idle && sample.revision !== liveTokenRateRenderedRevision) {
     liveTokenRateRenderedRevision = sample.revision;
@@ -1447,6 +1488,7 @@ function syncLiveTokenRateFooterState() {
   footer.classList.toggle('live-token-rate-obscured', enabled && obscured);
   els.liveTokenRate.tabIndex = enabled && !obscured ? 0 : -1;
   els.liveTokenRate.setAttribute('aria-hidden', String(!enabled || obscured));
+  if (!enabled || obscured) els.liveTokenRateCard?.hidePopover();
 }
 
 function tokenRateText(rate, burn) {
@@ -16985,6 +17027,9 @@ els.appTitleMark?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
 els.liveDot?.addEventListener('click', toggleTokenRateMode);
+if (els.liveTokenRate && els.liveTokenRateCard) {
+  limitWindowsView.attachLimitDetailTooltip(els.liveTokenRate, els.liveTokenRateCard);
+}
 els.liveTokenRate?.addEventListener('click', toggleTokenRateMode);
 
 els.languageInput?.addEventListener('change', async () => {

@@ -7288,8 +7288,7 @@ html.is-windows .limit-live-badge {
 .edge-dock-session-cache.limit-detail-tooltip-wrap,
 .session-models.limit-detail-tooltip-wrap,
 .row-title.limit-detail-tooltip-wrap,
-.detail-ex-title.limit-detail-tooltip-wrap,
-.live-token-rate.limit-detail-tooltip-wrap {
+.detail-ex-title.limit-detail-tooltip-wrap {
   display: inline-flex;
   width: auto;
   height: auto;
@@ -7960,45 +7959,77 @@ html.is-windows .limit-live-badge {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
   transition: color 140ms ease, background-color 140ms ease, opacity 180ms ease;
 }
-.live-token-rate.limit-detail-tooltip-wrap {
-  position: absolute;
-  height: 30px;
+.live-rate-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42%;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0;
 }
-.live-token-rate .limit-detail-tooltip {
+.live-rate-overview.is-idle .live-rate-headline { color: var(--muted); }
+.live-rate-overview.is-idle .live-rate-chart { opacity: 0.7; }
+.live-rate-chart { min-width: 0; color: color-mix(in srgb, var(--text) 65%, var(--accent)); }
+.live-rate-chart svg { display: block; width: 100%; height: 52px; overflow: visible; }
+.live-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.live-rate-chart .live-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
+.live-rate-chart circle { fill: currentColor; }
+
+.live-token-rate-card {
   right: auto;
   left: anchor(center);
   translate: -50% 0;
-  max-width: min(360px, calc(100vw - 24px));
-  grid-template-columns: minmax(0, 1fr) max-content;
-  column-gap: 16px;
-  row-gap: 6px;
-  padding: 10px 12px;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-radius: 14px;
+  background: rgba(var(--glass-rgb), 0.94);
+  color: var(--text);
   font-size: 0.6875rem;
   font-weight: 400;
-  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   text-align: left;
 }
-.live-token-rate .limit-detail-tooltip::after {
+.live-token-rate-card::after {
   right: auto;
   left: calc(50% - 4px);
+  background: rgba(var(--glass-rgb), 0.94);
 }
-.live-token-rate .limit-detail-tooltip-row span:first-child {
-  text-align: left;
+.live-token-rate-card-title, .live-token-rate-card-secondary { color: var(--muted); }
+.live-token-rate-card-reading { display: flex; align-items: baseline; gap: 6px; }
+.live-token-rate-card-reading strong {
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
 }
-.live-token-rate .live-token-rate-model-name { display: flex; align-items: center; gap: 7px; }
-.live-token-rate .live-token-rate-model-name .row-icon { width: 12px; height: 12px; flex: 0 0 12px; }
-.live-token-rate .live-token-rate-model-name .live-token-rate-model-label {
-  flex: 1 1 auto;
-  min-width: 0;
+.live-token-rate-card-reading span { color: var(--muted); font-size: 13px; font-weight: 600; }
+.live-token-rate-card .is-burn strong { font-size: 24px; }
+.live-token-rate-card .is-burn .live-token-rate-card-reading span { font-size: 11px; }
+.live-token-rate-card-secondary:not(:empty) { margin-top: 6px; }
+.live-token-rate-card-models { display: grid; gap: 6px; }
+.live-token-rate-card-models:empty { display: none; }
+.live-token-rate-card-device { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.live-token-rate-card-device.is-separated { border-top: 1px solid var(--row-divider); padding-top: 6px; }
+.live-token-rate-card-model {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: 7px;
+}
+.live-token-rate-card-model .row-icon { width: 12px; height: 12px; }
+.live-token-rate-model-label {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: inherit;
-  opacity: 1;
-  text-align: left;
 }
+.live-token-rate-model-value { color: var(--muted); white-space: nowrap; }
 
 .live-token-rate:hover {
   background: rgba(var(--overlay-rgb), 0.055);
@@ -8035,11 +8066,11 @@ html.is-windows .limit-live-badge {
 .footer.live-token-rate-enabled {
   --view-switcher-max-width: min(112px, max(0px, calc(50% - 66px)));
 }
-.footer.live-token-rate-obscured .live-token-rate,
-.footer:has(.utility-actions:hover) .live-token-rate,
-.footer:has(.utility-actions :focus-visible) .live-token-rate,
-.footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .live-token-rate,
-.shell.settings-open .footer .live-token-rate {
+.footer.live-token-rate-obscured :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.utility-actions:hover) :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.utility-actions :focus-visible) :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) :is(.live-token-rate, .live-token-rate-card),
+.shell.settings-open .footer :is(.live-token-rate, .live-token-rate-card) {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
@@ -11029,7 +11060,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .view-icon-plugin { -webkit-mask-image: url("icons/settings/plugins.svg"); mask-image: url("icons/settings/plugins.svg"); }
 .shell.plugin-page-mode > .total-panel,
 .shell.plugin-page-mode .title-controls > .tabs,
-.shell.plugin-page-mode #liveTokenRate { display: none; }
+.shell.plugin-page-mode :is(.live-token-rate, .live-token-rate-card) { display: none; }
 
 .plugin-main-panel { flex: 1; min-height: 0; overflow: hidden; }
 .plugin-main-page:focus { outline: none; }
