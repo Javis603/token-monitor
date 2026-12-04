@@ -235,12 +235,20 @@ function resolveSessionMetadata(sessionIds, context = {}) {
 
   const home = context.home || os.homedir();
   const env = context.deps?.scopedHome ? {} : (context.deps?.env || process.env);
+  const acpDirs = Array.isArray(context.deps?.antigravityAcpPaths)
+    ? context.deps.antigravityAcpPaths
+    : discoverAntigravityAcpPaths({ homeDir: home, env, useEnvRoot: !context.deps?.scopedHome });
   const candidates = antigravityConversationSummaryCandidates({
     home,
     env,
     useEnvRoot: !context.deps?.scopedHome,
-    antigravityAcpPaths: context.deps?.antigravityAcpPaths
+    antigravityAcpPaths: acpDirs
   });
+  // T3's ACP provider keeps its own conversation catalog beside its transcript
+  // directories. A row selected from one of those stores is directory evidence
+  // that the conversation was launched through T3 Code; a row from any other
+  // store names the native CLI instead.
+  const acpSummaryDbs = new Set(acpDirs.map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db')));
   const cache = context.deps?.antigravityTitleCache || titleCache;
   const unresolved = new Set();
   const unresolvedNativeSources = new Set();
@@ -251,10 +259,53 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     const source = sourceFor(key);
     return typeof source === 'string' ? source : source?.native;
   };
+  // Directory evidence for the launch entry, from the store this pass selected
+  // the session's catalog row from. A T3 ACP store row — or a title the T3
+  // thread catalog joined this pass — is positive T3 evidence; a validated row
+  // from any other store names the native CLI. A session with no row anywhere,
+  // a stale read or an unresolved store claims nothing — only something this
+  // pass actually read is evidence. The values spell the evidence contract
+  // shared with `usage.js` (SESSION_ENTRY_EVIDENCE); this module stays out of
+  // the wire graph, so the watch policy can keep loading it.
+  // Sessions whose T3-owned ACP store row was read and validated this pass,
+  // recorded during the candidate scan. Title selection may pick another
+  // store's row — or reapply a retained source whose store went unreadable —
+  // but the ACP read itself is the evidence, so it must not depend on which
+  // source the title came from.
+  const acpEntrySessions = new Set();
+  const nativeEvidence = (sessionId, nativeSource) => {
+    if (typeof nativeSource !== 'string' || !nativeSource) return '';
+    // The persisted source is only evidence while this pass still sees the
+    // store and a validated row for the session: a confirmed miss or an
+    // unreadable store claims nothing, so an attribution already held can
+    // survive as unavailable instead of being re-proven by stale rows.
+    const selected = cache.get(nativeSource);
+    const validated = selected && currentStamps.get(nativeSource) && selected.validatedIds.has(sessionId);
+    if (!validated) return '';
+    return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
+  };
+  const entryEvidenceFor = (sessionId, source) => {
+    // A validated row in a T3-owned ACP store read this pass is the strongest
+    // directory evidence and stands regardless of the title source.
+    if (acpEntrySessions.has(sessionId)) return 'verified-t3';
+    if (source && typeof source === 'object') {
+      // A retained title source is not this tick's evidence: only a title the
+      // catalog read joined this pass proves t3, or a current validated ACP
+      // row in the object's native source when the T3 catalog is unavailable.
+      if (source.t3) {
+        const match = t3Relations.get(`antigravity:${sessionId}`);
+        if (match?.title && match.titleStore === source.t3) return 'verified-t3';
+      }
+      return nativeEvidence(sessionId, source.native);
+    }
+    return nativeEvidence(sessionId, source);
+  };
 
+  const currentStamps = new Map();
   for (const dbPath of candidates) {
     const canReadTurn = canReadTurns(dbPath);
     const stamp = databaseStamp(dbPath);
+    currentStamps.set(dbPath, stamp);
     let cached = cache.get(dbPath);
     if (!stamp) {
       for (const id of sessionIds) {
@@ -300,6 +351,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
       const validated = stamp && cached.validatedIds.has(sessionId);
+      // Record T3-owned directory evidence during the scan: the row was read
+      // and validated this pass, which is evidence in its own right even when
+      // title selection later picks another store or a retained source.
+      if (validated && acpSummaryDbs.has(dbPath)) acpEntrySessions.add(sessionId);
       // Pick activity independently of the title. A richer title, backup, or
       // last-known row from an unreadable database never vouches for a turn.
       if (validated && canReadTurn) {
@@ -357,10 +412,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
+    // A successful missing-row query can revoke a persisted override even
+    // on a cold cache. Check all candidate stores before deciding absence.
+    const confirmedMissing = !unresolved.has(sessionId) && candidates.some((dbPath) => cache.get(dbPath)?.misses.has(sessionId));
     if (!result.has(sessionId)) {
-      // A successful missing-row query can revoke a persisted override even
-      // on a cold cache. Check all candidate stores before deciding absence.
-      const confirmedMissing = !unresolved.has(sessionId) && candidates.some((dbPath) => cache.get(dbPath)?.misses.has(sessionId));
       const knownSummary = candidates.some((dbPath) => cache.get(dbPath)?.summaries.has(sessionId));
       if (confirmedMissing && (retained !== undefined || hasAnchoredProject || knownSummary)) {
         for (const dbPath of candidates) {
@@ -396,8 +451,14 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     } else if (previousT3Title && !nativeMeta?.title) {
       result.set(sessionId, { ...nativeMeta, catalogOnly: true, catalogTitle: null });
     }
-    if (ambiguous?.has(key) || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
-      result.set(sessionId, { catalogOnly: true, ...result.get(sessionId), t3ThreadRevoked: true });
+    const conflict = ambiguous?.has(key);
+    if (conflict || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
+      result.set(sessionId, {
+        catalogOnly: true,
+        ...result.get(sessionId),
+        t3ThreadRevoked: true,
+        ...(conflict ? { t3ThreadConflict: true } : {})
+      });
     }
     let contextReading = !match && !ambiguous?.has(key) ? cliReadings.get(sessionId) : undefined;
     if (match && Object.hasOwn(match, 'contextUsage')) {
@@ -418,6 +479,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();
     }
     if (meta && previous && Object.prototype.hasOwnProperty.call(previous, 'titleFallback')) meta.titleFallback = previous.titleFallback;
+    if (meta) {
+      const entrySource = Object.prototype.hasOwnProperty.call(meta, 'catalogTitleSource')
+        ? meta.catalogTitleSource : sourceFor(key);
+      const entryEvidence = entryEvidenceFor(sessionId, entrySource);
+      if (entryEvidence) meta.sessionEntryEvidence = entryEvidence;
+    }
     if (meta?.catalogTitle !== null) continue;
     context.deps?.invalidatedTitleKeys?.add(key);
     const oldTitle = previous?.catalogTitle || anchored;

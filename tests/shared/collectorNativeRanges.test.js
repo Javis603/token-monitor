@@ -404,7 +404,10 @@ test('the first anchored scan after restart keeps the daily session publication'
     }
   });
   async function collect() {
-    const runtime = freshCollector().startCollector(options);
+    // A fresh clock per run: an anchor written by run #1 carries its fullScanAt,
+    // and run #2's injected now must not predate it or the collector conservatively
+    // forces the full scan the scan-count assertion forbids.
+    const runtime = freshCollector().startCollector({ ...options, now: new Date() });
     try { await runtime.whenIdle(); }
     finally { runtime.stop(); await runtime.whenIdle(); }
     return capture.at(-1)?.dailySessionPeriods;
