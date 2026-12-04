@@ -1634,7 +1634,9 @@ function createEdgeDockController(deps) {
         drag.releaseDeadline ??= Date.now() + MAC_DRAG_RELEASE_GRACE_MS;
         return;
       }
-      handleDragEnd({ point: { x: Math.round(x), y: Math.round(y) } });
+      // Match macOS's integer cursor coordinates while dragging so a
+      // fractional pointerup at the same position does not shift the rail.
+      handleDragEnd({ point: { x: Math.trunc(x), y: Math.trunc(y) } });
     });
     ipcMain.on('edgeDock:dragCaptureLost', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;

@@ -2775,6 +2775,25 @@ test('macOS native release waits for an in-flight drop on another display', (t) 
   assert.equal(fixture.placements[0].displayId, '2');
 });
 
+test('macOS snaps to the same rail position when pointerup reports a fractional coordinate', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', primaryButtonDown: () => true, settings: { edgeDockFloatingX: 0.5 } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const sender = { sender: rail.webContents };
+  fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+  fixture.screen.point = { x: 1190, y: 300 };
+  advance(96);
+  const attached = rail.getBounds();
+  assert.equal(attached.x, 1136);
+  assert.equal(attached.y, 270);
+
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 1190, y: 300.5 } });
+  assert.deepEqual(rail.getBounds(), attached);
+  assert.equal(fixture.placements.length, 1);
+  assert.equal(fixture.placements[0].floatingX, null);
+});
+
 test('detaching morphs the shared silhouette over several frames without rebuilding rail content', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false });
