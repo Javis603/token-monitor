@@ -118,6 +118,26 @@ test('a WorkBuddy repair refuses to switch to a snapshot that would hide other r
   assert.throws(() => repairWorkbuddyDailyHistory(archive, { contributions: [] }, options), /Missing archived day or fresh WorkBuddy usage/);
 });
 
+test('WorkBuddy repair validates rows after normalizing the client and graph date', async t => {
+  const date = '2026-12-01';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
+  const archive = captureDailyHistoryArchive({}, graph(date, [client('workbuddy', 'glm-5.2', 240, 3, 3)]), options);
+  const original = structuredClone(archive);
+  for (const [rawClient, rawDate] of [
+    ['WorkBuddy', date],
+    ['workbuddy', `${date}T00:00:00Z`]
+  ]) {
+    await t.test(`${rawClient} on ${rawDate}`, () => {
+      const incomplete = graph(rawDate, [{ client: rawClient, modelId: 'glm-5.2', tokens: { input: 140 } }]);
+      assert.throws(() => repairWorkbuddyDailyHistory(archive, incomplete, options), /Incomplete WorkBuddy graph observations/);
+      assert.deepEqual(archive, original);
+    });
+  }
+  const complete = graph(`${date}T00:00:00Z`, [client('WorkBuddy', 'glm-5.2', 140, 2, 2)]);
+  assert.deepEqual(repairWorkbuddyDailyHistory(archive, complete, options).changes,
+    [{ date, modelId: 'glm-5.2', before: 240, after: 140 }]);
+});
+
 test('WorkBuddy repair preserves the unrelated breakdown of a live-only day', () => {
   const date = '2026-12-01';
   const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
