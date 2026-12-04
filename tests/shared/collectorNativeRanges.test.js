@@ -315,29 +315,63 @@ test('a restart on a later day keeps retained agent-host usage off native-only r
   }
 });
 
-test('a newer today-only agent-host day does not hide earlier retained coverage', async () => {
+test('a newer today-only agent-host day does not hide earlier retained coverage', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'native-ranges-grok-today-'));
+  const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = directory;
+  t.after(() => {
+    if (previousShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousShared;
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
   const grokHome = path.join(directory, '.grok');
-  const sessionId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
-  const sessionDir = path.join(grokHome, 'agent-host', 'sessions', sessionId);
-  fs.mkdirSync(sessionDir, { recursive: true });
-  const ended = `${TODAY}T10:00:00.000Z`;
-  fs.writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({
-    sessionId,
-    updatedAt: ended,
-    turns: [{ endedAt: ended, turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', primaryModelId: 'grok-4.7', inputTokens: 10, outputTokens: 1, totalTokens: 11 }]
-  }));
-  const { collectUsageOnce } = freshCollector();
-  const summary = await collectUsageOnce(baseOptions({
+  const writeUsage = (sessionId, ended, inputTokens) => {
+    const sessionDir = path.join(grokHome, 'agent-host', 'sessions', sessionId);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({
+      sessionId,
+      updatedAt: ended,
+      turns: [{ endedAt: ended, turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', primaryModelId: 'grok-4.7', inputTokens, outputTokens: 1, totalTokens: inputTokens + 1 }]
+    }));
+    return sessionDir;
+  };
+  const oldId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
+  const newId = '7d925dd0-3642-5edd-9f77-fe1344b4580d';
+  const oldDir = writeUsage(oldId, `${dayKey(1)}T10:00:00.000Z`, 600);
+  const updates = [];
+  const runtime = freshCollector().startCollector(baseOptions({
     clients: 'claude,grok',
     env: { GROK_HOME: grokHome },
-    nativeRangeCoverageAnchor: { grokAgentHostUsage: false, grokAgentHostLatestDate: dayKey(1) },
     historyEnabled: true,
     dailyHistoryArchiveEnabled: true,
-    runTokscaleWindows: async ({ windows }) => windowReports(windows)
+    dailyHistoryArchiveOptions: { path: path.join(directory, 'history.json') },
+    watchEnabled: false,
+    watchTriggersCollection: false,
+    intervalMs: 600_000,
+    sessionActivityPolling: false,
+    pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
+    runGraph: async () => ({ contributions: [] }),
+    runTokscaleWindows: async ({ windows }) => windowReports(windows),
+    runTokscale: async () => report([['today-session', 100]]),
+    onUpdate: (summary) => { updates.push(summary); }
   }));
-  assert.equal(summary.nativeRanges, undefined);
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    await runtime.whenIdle();
+    assert.equal(updates.at(-1).nativeRanges, undefined);
+
+    writeUsage(newId, `${TODAY}T10:00:00.000Z`, 10);
+    await runtime.tick('manual', { todayOnly: false, forceHistory: true });
+    assert.equal(updates.at(-1).today.sessions[`grok:${newId}`]?.totalTokens, 11);
+
+    fs.rmSync(oldDir, { recursive: true, force: true });
+    await runtime.tick('manual', { todayOnly: false, forceHistory: true });
+    const final = updates.at(-1);
+    assert.equal(final.today.sessions[`grok:${newId}`]?.totalTokens, 11);
+    assert.equal(final.nativeRanges, undefined);
+  } finally {
+    runtime.stop();
+    await runtime.whenIdle();
+  }
 });
 
 test('any WSL usage keeps the ranges on History instead of undercounting', async () => {
