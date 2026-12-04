@@ -67,8 +67,12 @@ for (const [client, relative] of sources) {
       wslScanEnabled: false, sessionActivityPolling: false,
       async runTokscale() {
         scans += 1;
-        // Model the measured SQLite read side effect, with no client writing usage.
+        // Model the measured SQLite read side effects, with no client writing usage.
         onEvent('change', `${database}-shm`);
+        if (scans === 1) {
+          fs.writeFileSync(`${database}-wal`, '');
+          onEvent('add', `${database}-wal`);
+        }
         return { entries: [] };
       },
       onUpdate(_summary, reason) { updates.push(reason); }
@@ -77,11 +81,12 @@ for (const [client, relative] of sources) {
     await runtime.whenIdle();
     assert.equal(scans, 3, 'startup scans Today, Month and All Time serially');
     await delay(60);
-    assert.equal(scans, 3, 'scanner SHM writes must not start a feedback loop');
+    assert.equal(scans, 3, 'scanner SHM and empty WAL writes must not start a feedback loop');
     assert.equal(updates.length, 1);
 
     for (const suffix of ['-wal', '']) {
       const previous = scans;
+      if (suffix === '-wal') fs.writeFileSync(`${database}-wal`, Buffer.alloc(64, 1));
       onEvent('change', database + suffix);
       await delay(40);
       await runtime.whenIdle();
@@ -120,4 +125,26 @@ test('a custom MiniMax Code data dir drops only runtime-state.sqlite-shm', () =>
     isSelfWatchSqliteSidecarEvent(`${db}-shm`, { mcode: [path.join(root, 'v2', 'sessions')] }),
     false
   );
+});
+
+test('empty 0-byte WAL creations from read-only scans are dropped while non-empty WAL writes still trigger', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-empty-wal-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  for (const [client, walPath] of [
+    ['antigravity', path.join(root, 'conversations', 'session-1.db-wal')],
+    ['cursor', path.join(root, 'state.vscdb-wal')]
+  ]) {
+    fs.mkdirSync(path.dirname(walPath), { recursive: true });
+    fs.writeFileSync(walPath, '');
+    const roots = { [client]: [root] };
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'add'), true, `${client} 0-byte WAL add`);
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'change'), true, `${client} 0-byte WAL change`);
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'unlink'), false, `${client} WAL unlink`);
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, { codex: [root] }, 'add'), false, 'non-sidecar client');
+
+    fs.writeFileSync(walPath, Buffer.alloc(64, 1));
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'add'), false, `${client} non-empty WAL add`);
+    assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'change'), false, `${client} non-empty WAL change`);
+  }
 });
