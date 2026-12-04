@@ -28,7 +28,7 @@ function main() {
   });
   const { year, month, day } = Object.fromEntries(calendar.formatToParts().map(part => [part.type, part.value]));
   const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-  const result = repairWorkbuddyDailyHistory(readDailyHistoryArchive({ path: source }), graph, {
+  const result = repairWorkbuddyDailyHistory(readDailyHistoryArchive({ path: source, required: true }), graph, {
     timeZone, dates, todayKey: `${year}-${month}-${day}`
   });
   if (result.changes.length === 0) {

@@ -48,7 +48,7 @@ node scripts/repair-workbuddy-history.js --archive /path/to/daily-history-calend
   --output daily-history-calendars.repaired.json
 ```
 
-Repeat `--date` for other verified dates in the same calendar. The command lists the observations it changed and writes to a new file. It only replaces lower matching WorkBuddy model observations from the scan. After checking the changes, stop Token Monitor and any headless agent, back up the current calendar archive and install the repaired copy as `daily-history-calendars.json`. If the current archive changed after you prepared the copy, rerun the command against the current file before replacing it.
+Repeat `--date` for other verified dates in the same calendar. Provide an output path that does not already exist. The command writes a repaired copy and lists the changed observations only when the scan provides lower values for matching WorkBuddy models. After checking the changes, stop Token Monitor and any headless agent, back up the current calendar archive and install the repaired copy as `daily-history-calendars.json`. If the current archive changed after you prepared the copy, rerun the command against the current file before replacing it.
 
 ## Limits and quota
 

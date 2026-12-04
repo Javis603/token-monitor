@@ -845,6 +845,11 @@ function historyRepairKeepsOtherUsage(before, after, replacements) {
 // This is an explicit repair of completed days the caller has verified. A lower
 // scan alone cannot tell copied usage from legitimately deleted transcripts.
 function repairWorkbuddyDailyHistory(existingArchive, graph, { timeZone, dates, todayKey }) {
+  const today = new Date(`${todayKey}T00:00:00Z`);
+  if (typeof todayKey !== 'string' || !DAY_KEY_RE.test(todayKey)
+    || !Number.isFinite(today.getTime()) || today.toISOString().slice(0, 10) !== todayKey) {
+    throw new Error('WorkBuddy history repair requires a valid current calendar date');
+  }
   const archive = normalizeDailyHistoryArchive(existingArchive);
   const scope = archive.calendars?.[timeZone];
   if (!scope) throw new Error(`Archive has no calendar for ${timeZone}`);
@@ -933,7 +938,7 @@ function readDailyHistoryArchive(options = {}) {
   try {
     content = fs.readFileSync(filePath, 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') {
+    if (error?.code === 'ENOENT' && options.required !== true) {
       // The legacy file stays untouched, including when an older agent owns it.
       // Import its observations verbatim on the first calendar-aware capture.
       return options.timeZone && !options.path
