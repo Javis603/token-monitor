@@ -49,6 +49,10 @@ function createMacSpaceApi(koffi) {
     const setSpaceLevel = skylight.func('SLSSpaceSetAbsoluteLevel', 'int', ['int', 'uint64_t', 'int']);
     const showSpaces = skylight.func('SLSShowSpaces', 'void', ['int', 'uintptr_t']);
     const addWindowsToSpaces = skylight.func('SLSAddWindowsToSpaces', 'void', ['int', 'uintptr_t', 'uintptr_t']);
+    const copySpacesForWindows = skylight.func('SLSCopySpacesForWindows', 'uintptr_t', ['int', 'int', 'uintptr_t']);
+    const removeWindowsFromSpaces = skylight.func('SLSRemoveWindowsFromSpaces', 'void', ['int', 'uintptr_t', 'uintptr_t']);
+    const sendVoid = objc.func('objc_msgSend', 'void', ['uintptr_t', 'uintptr_t']);
+    const releaseSelector = selRegisterName('release');
     const hideSpaces = skylight.func('SLSHideSpaces', 'void', ['int', 'uintptr_t']);
     const destroySpace = skylight.func('SLSSpaceDestroy', 'void', ['int', 'uint64_t']);
     const numberClass = getClass('NSNumber'), arrayClass = getClass('NSArray');
@@ -60,7 +64,16 @@ function createMacSpaceApi(koffi) {
     setSpaceLevel(connection, space, STATIONARY_SPACE_LEVEL);
     showSpaces(connection, listOf(space));
     stationarySpace = {
-      add: (windowNumber) => addWindowsToSpaces(connection, listOf(windowNumber), listOf(space)),
+      // A window the user drags is put back on every user Space, so leave
+      // those for this one; adding first keeps the window on screen meanwhile.
+      add(windowNumber) {
+        const windows = listOf(windowNumber);
+        const current = copySpacesForWindows(connection, 7, windows);
+        addWindowsToSpaces(connection, windows, listOf(space));
+        if (!current) return;
+        removeWindowsFromSpaces(connection, windows, current);
+        sendVoid(current, releaseSelector);
+      },
       release() { hideSpaces(connection, listOf(space)); destroySpace(connection, space); }
     };
     return stationarySpace;
