@@ -12,6 +12,7 @@ const {
   clearDailyHistoryArchive,
   graphFromDailyHistoryArchive,
   normalizeDailyHistoryArchive,
+  repairWorkbuddyDailyHistory,
   retainDailyHistory,
   retainLiveDailyHistory
 } = require('../../src/shared/dailyHistoryArchive');
@@ -55,6 +56,141 @@ function livePeriod(totalTokens, costUsd = 0) {
     clientModelCosts: { claude: { opus: costUsd } }
   };
 }
+
+test('an explicit WorkBuddy repair replaces the duplicate in both saved views of a completed day', () => {
+  const date = '2026-12-01';
+  const otherDate = '2026-11-30';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04' };
+  const legacy = graph(date, [
+    client('workbuddy', 'glm-5.2', 240, 3, 3),
+    client('workbuddy', 'deleted-model', 60, 1, 1),
+    client('claude', 'opus', 50, 2, 1)
+  ]);
+  let archive = captureDailyHistoryArchive({}, [legacy, graph(otherDate, [
+    client('workbuddy', 'glm-5.2', 200, 2, 2)
+  ])], options);
+  archive = captureLiveDailyHistory(archive, {
+    clients: { workbuddy: 300, claude: 50 },
+    clientModels: { workbuddy: { 'glm-5.2': 240, 'deleted-model': 60 }, claude: { opus: 50 } },
+    clientCosts: { workbuddy: 4, claude: 2 },
+    clientModelCosts: { workbuddy: { 'glm-5.2': 3, 'deleted-model': 1 }, claude: { opus: 2 } },
+    totalTokens: 350, costUsd: 6
+  }, { ...options, todayKey: date });
+  const incoming = graph(date, [client('workbuddy', 'glm-5.2', 140, 2, 2)]);
+  const original = structuredClone(archive);
+  const afterRescan = graphFromDailyHistoryArchive([incoming], captureDailyHistoryArchive(archive, incoming, options), options);
+  assert.equal(afterRescan.contributions.find(row => row.date === date).clients.find(row => row.modelId === 'glm-5.2').tokens.input, 240);
+
+  const result = repairWorkbuddyDailyHistory(archive, incoming, { ...options, dates: [date] });
+  assert.deepEqual(result.changes, [{ date, modelId: 'glm-5.2', before: 240, after: 140 }]);
+  assert.deepEqual(archive, original);
+  assert.deepEqual(result.archive.calendars.UTC.days[otherDate], archive.calendars.UTC.days[otherDate]);
+  const rescan = captureDailyHistoryArchive(JSON.parse(JSON.stringify(result.archive)), incoming, options);
+  const repaired = graphFromDailyHistoryArchive([], rescan, options).contributions.find(row => row.date === date);
+  assert.deepEqual(repaired.clients.map(row => [row.client, row.modelId, row.tokens.input, row.cost, row.messages]), [
+    ['claude', 'opus', 50, 2, 1],
+    ['workbuddy', 'deleted-model', 60, 1, 1],
+    ['workbuddy', 'glm-5.2', 140, 2, 2]
+  ]);
+  assert.deepEqual(repairWorkbuddyDailyHistory(rescan, incoming, { ...options, dates: [date] }).changes, []);
+});
+
+test('a WorkBuddy repair refuses to switch to a snapshot that would hide other retained usage', () => {
+  const date = '2026-12-01';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
+  const graphWithClaude = graph(date, [
+    client('workbuddy', 'glm-5.2', 150, 2, 2),
+    client('claude', 'opus', 110, 2, 1)
+  ]);
+  const archive = captureLiveDailyHistory(captureDailyHistoryArchive({}, graphWithClaude, options), {
+    clients: { workbuddy: 250, codex: 100 },
+    clientModels: { workbuddy: { 'glm-5.2': 250 }, codex: { gpt: 100 } },
+    totalTokens: 350
+  }, { ...options, todayKey: date });
+  const original = structuredClone(archive);
+  const incoming = graph(date, [client('workbuddy', 'glm-5.2', 140, 2, 2)]);
+  assert.throws(() => repairWorkbuddyDailyHistory(archive, incoming, options), /would change another history observation/);
+  assert.deepEqual(archive, original);
+  assert.throws(() => repairWorkbuddyDailyHistory(archive, incoming, { ...options, todayKey: date }), /completed day/);
+  assert.throws(() => repairWorkbuddyDailyHistory(archive, { contributions: [] }, options), /Missing archived day or fresh WorkBuddy usage/);
+});
+
+test('WorkBuddy repair preserves the unrelated breakdown of a live-only day', () => {
+  const date = '2026-12-01';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
+  const archive = captureLiveDailyHistory({}, {
+    clients: { workbuddy: 240, claude: 50 },
+    clientModels: { workbuddy: { 'glm-5.2': 240 }, claude: { opus: 50 } },
+    models: { 'glm-5.2': 240, opus: 50 },
+    clientOutputs: { workbuddy: 30, claude: 15 },
+    modelOutputs: { 'glm-5.2': 30, opus: 15 },
+    outputTokens: 45,
+    totalTokens: 290,
+    capabilities: { tokenComponents: true }
+  }, { ...options, todayKey: date });
+  const day = archive.calendars.UTC.liveDays[date];
+  const incoming = graph(date, [client('workbuddy', 'glm-5.2', 120, 2, 2, { reasoning: 20 })]);
+  const result = repairWorkbuddyDailyHistory(archive, incoming, options);
+  const repaired = parseGraphResult(graphFromDailyHistoryArchive([], result.archive, options)).contributions[0];
+  assert.equal(day.componentSummary.perClient.claude.outputTokens, 15);
+  assert.equal(repaired.perClient.claude.outputTokens, 15);
+  assert.equal(repaired.perClient.claude.unclassifiedTokens, 0);
+  assert.equal(repaired.perModel.opus.outputTokens, 15);
+  assert.equal(repaired.perClient.workbuddy.outputTokens, 20);
+  assert.equal(repaired.outputTokens, 35);
+  assert.equal(repaired.tokens, 190);
+});
+
+test('WorkBuddy repair accepts a snapshot switch with equivalent displayed breakdowns', () => {
+  const date = '2026-12-01';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
+  const claude = { ...client('claude', 'opus', 35, 0, 1), tokens: { input: 35, output: 15 } };
+  const original = captureDailyHistoryArchive({}, graph(date, [
+    client('workbuddy', 'glm-5.2', 140, 2, 2),
+    claude
+  ]), options);
+  const archive = captureLiveDailyHistory(original, {
+    clients: { workbuddy: 240, claude: 50 },
+    clientModels: { workbuddy: { 'glm-5.2': 240 }, claude: { opus: 50 } },
+    models: { 'glm-5.2': 240, opus: 50 },
+    clientOutputs: { claude: 15 },
+    modelOutputs: { opus: 15 },
+    outputTokens: 15,
+    totalTokens: 290,
+    capabilities: { tokenComponents: true }
+  }, { ...options, todayKey: date });
+  const incoming = graph(date, [client('workbuddy', 'glm-5.2', 140, 2, 2)]);
+  const result = repairWorkbuddyDailyHistory(archive, incoming, options);
+  const repaired = parseGraphResult(graphFromDailyHistoryArchive([], result.archive, options)).contributions[0];
+  assert.equal(repaired.perClient.claude.tokens, 50);
+  assert.equal(repaired.perClient.claude.outputTokens, 15);
+  assert.equal(repaired.perClient.workbuddy.tokens, 140);
+});
+
+test('WorkBuddy repair preserves an exact breakdown within a partially classified day', () => {
+  const date = '2026-12-01';
+  const options = { timeZone: 'UTC', todayKey: '2026-12-04', dates: [date] };
+  const archive = captureLiveDailyHistory({}, {
+    clients: { workbuddy: 240, claude: 50 },
+    clientModels: { workbuddy: { 'glm-5.2': 240 }, claude: { opus: 50 } },
+    models: { 'glm-5.2': 240, opus: 50 },
+    clientOutputs: { workbuddy: 10 },
+    modelOutputs: { 'glm-5.2': 10 },
+    outputTokens: 10,
+    clientUnclassifiedTokens: { workbuddy: 230, claude: 50 },
+    modelUnclassifiedTokens: { 'glm-5.2': 230, opus: 50 },
+    unclassifiedTokens: 280,
+    totalTokens: 290
+  }, { ...options, todayKey: date });
+  const incoming = graph(date, [client('workbuddy', 'glm-5.2', 120, 2, 2, { reasoning: 20 })]);
+  const result = repairWorkbuddyDailyHistory(archive, incoming, options);
+  const rescanned = captureDailyHistoryArchive(JSON.parse(JSON.stringify(result.archive)), incoming, options);
+  const repaired = parseGraphResult(graphFromDailyHistoryArchive([], rescanned, options)).contributions[0];
+  assert.equal(repaired.unclassifiedTokens, 50);
+  assert.equal(repaired.perClient.claude.unclassifiedTokens, 50);
+  assert.equal(repaired.perClient.workbuddy.unclassifiedTokens, 0);
+  assert.equal(repaired.perModel['glm-5.2'].unclassifiedTokens, 0);
+});
 
 test('fresh pricing replaces stale live costs in either direction, including zero, without losing archive-only usage', () => {
   for (const cost of [0, 0.01, 9]) {
