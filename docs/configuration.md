@@ -38,7 +38,7 @@ Notch Panel is an opt-in macOS surface. Enable it under **Window → Notch Panel
 
 Drag the Edge Dock away from either screen edge to leave it floating as a rounded capsule. A floating rail stays visible, remembers its position on its display, and opens details toward the available space. Drag it close to the left or right edge to dock it again and restore the selected visibility behavior. Selecting a screen edge in Settings or the tray menu also returns it to that edge.
 
-On Windows, **Fullscreen auto-hide** retracts the docked rail without raising the handle over a full-screen game. The rail returns after its display has been out of full screen for at least one second. You can still reveal it from the handle or configured screen edge.
+On Windows, **Fullscreen auto-hide** retracts the docked rail without raising the handle over a full-screen game. When it remains on the same display, the rail returns after that display has been out of full screen for at least one second; moving the dock to another display applies the destination display's state immediately. You can still reveal it from the handle or configured screen edge.
 
 For a Third-party APIs item in Edge Dock, **Lowest remaining** automatically chooses the quota headline, or the lowest eligible balance in the first balance-only account's currency when no metered headline is available. **Specific account** fixes the rail headline to the chosen account while keeping other checked accounts in the hover card. If that account is unavailable, removed or unchecked, the rail shows `--` rather than switching to a sibling. The account choice and **Accounts shown** checkboxes are independent; checking an account includes it in the card, not necessarily in the headline.
 

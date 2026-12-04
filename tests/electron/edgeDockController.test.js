@@ -1653,6 +1653,29 @@ test('Windows full-screen auto-hide waits for a stable exit before restoring the
   assert.equal(rail.opacity, 1, 'an explicit mode change does not wait for the exit delay');
 });
 
+test('a failing full-screen probe does not restore the rail over a game', (t) => {
+  const advance = mockDockClock(t);
+  let probe = () => true;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: display => probe(display)
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0);
+
+  probe = () => { throw new Error('probe failed'); };
+  advance(3000);
+  assert.equal(rail.opacity, 0, 'repeated probe failures must not count as a full-screen exit');
+
+  probe = () => false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the sustained-exit window restarts once the probe recovers');
+  advance(1800);
+  assert.equal(rail.opacity, 1, 'a sustained exit after recovery restores the rail');
+});
+
 test('moving the dock to a desktop display clears the Windows full-screen exit delay', (t) => {
   const fixture = createFixture({
     displays: [
