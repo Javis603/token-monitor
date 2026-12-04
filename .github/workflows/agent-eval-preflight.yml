@@ -1,0 +1,56 @@
+name: Agent evaluation capability preflight
+
+on:
+  push:
+    branches: [audit/executable-agent-contracts]
+    paths: [.github/workflows/agent-eval-preflight.yml]
+
+permissions:
+  contents: read
+  copilot-requests: write
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/audit/executable-agent-contracts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Inspect SDK and available models without sending a prompt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/eval-preflight"
+          cd "$RUNNER_TEMP/eval-preflight"
+          npm init -y >/dev/null
+          npm install --save-exact @github/copilot-sdk
+          npm ls --all --json > dependency-versions.json
+          cat > preflight.mjs <<'JS'
+          import fs from 'node:fs';
+          import { CopilotClient } from '@github/copilot-sdk';
+          const client = new CopilotClient({ gitHubToken: process.env.GITHUB_TOKEN, useLoggedInUser: false });
+          try {
+            await client.start();
+            fs.writeFileSync('models.json', JSON.stringify(await client.listModels(), null, 2));
+            fs.writeFileSync('capability.json', JSON.stringify({ status: 'available', inferenceRequests: 0 }));
+          } catch (error) {
+            fs.writeFileSync('capability.json', JSON.stringify({ status: 'blocked', inferenceRequests: 0, error: String(error.message).replaceAll(process.env.GITHUB_TOKEN || '__absent__', '[redacted]') }, null, 2));
+            process.exitCode = 1;
+          } finally {
+            await client.stop();
+          }
+          JS
+          timeout 90s node preflight.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: agent-eval-capability
+          path: |
+            ${{ runner.temp }}/eval-preflight/capability.json
+            ${{ runner.temp }}/eval-preflight/models.json
+            ${{ runner.temp }}/eval-preflight/dependency-versions.json
+            ${{ runner.temp }}/eval-preflight/package-lock.json
+          if-no-files-found: warn
+          retention-days: 7
