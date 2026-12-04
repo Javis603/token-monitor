@@ -1651,6 +1651,21 @@ test('a material rebuild before the first cell list keeps the reveal held', (t) 
   assert.equal(rail.opacity, 1);
 });
 
+test('a page that reports ready before it finishes loading still starts the unfurl on its paint', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ cells: null, load: false, prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.controller.setCells(['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id })));
+  fixture.ipcMain.emit('edgeDock:ready', { sender: rail.webContents });
+  fixture.paintRail();
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  const nub = sentPayload(rail, 'rail').shape.body;
+  advance(160);
+  const grown = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame').at(-1)?.payload.shape.body;
+  assert.ok(grown && grown.bottom - grown.top > nub.bottom - nub.top, 'grows from the paint, not the fallback');
+});
+
 test('an empty first cell list still releases a held reveal', (t) => {
   const fixture = createFixture({ cells: null });
   t.after(() => fixture.controller.stop());

@@ -1516,6 +1516,9 @@ function createEdgeDockController(deps) {
       if (!surface) return;
       if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
+      // The page can report ready before did-finish-load; start a waiting unfurl
+      // here so the paint it is about to report has an unfurl to start.
+      if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
       render(surface);
       setSurfaceHidden(surface, surfaceHidden[surface], true);
       if (surface === 'bubble') send('bubble', 'edgeDock:limitProbes', limitProbes());
