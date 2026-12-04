@@ -9,6 +9,7 @@ const sqlite = require('node:sqlite');
 const { readT3SessionParents, readT3SessionRelations, readT3SessionRelationResult } = require('../../src/shared/t3/sessionMetadata');
 const { applySessionMetadata, applyT3SessionParents, applySessionIdentities } = require('../../src/shared/sessionMetadata');
 const { normalizePeriod, mergePeriods, extractUsageFromTokscale, stripSessionTextFromPeriod } = require('../../src/shared/usage');
+const { withTransaction } = require('../helpers/sqliteFixture');
 
 function store(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-parents-'));
@@ -17,32 +18,34 @@ function store(t) {
   const file = path.join(dir, 'statev2.sqlite');
   const db = new sqlite.DatabaseSync(file);
   t.after(() => { db.close(); fs.rmSync(home, { recursive: true, force: true }); });
-  db.exec(`
+  withTransaction(db, () => db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
-  `);
+  `));
   const thread = (id, parent, relationship = 'subagent') => db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)').run(
     id, 'New thread', JSON.stringify({ lineage: { parentThreadId: parent || null, relationshipToParent: parent ? relationship : null } })
   );
   const provider = (id, app, nativeId, driver = 'codex', strength = 'strong', instanceId) => db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)').run(
     id, app, driver, JSON.stringify({ providerInstanceId: instanceId, nativeThreadRef: { nativeId, driver, strength } })
   );
-  const delegation = (childProvider, parentProvider, parentApp, id = childProvider) => {
+  const delegation = (childProvider, parentProvider, parentApp, id = childProvider) => withTransaction(db, () => {
     db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run(`root-${id}`, parentApp, `root-${id}`, 'root_turn', parentProvider);
     db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run(`task-${id}`, parentApp, `root-${id}`, 'subagent', childProvider);
     db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.forkedFrom', json(?)) WHERE thread_id = (SELECT thread_id FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = ?)").run(JSON.stringify({ type: 'node', nodeId: `task-${id}` }), childProvider);
-  };
+  });
   const read = (ids) => readT3SessionParents(ids, { homeDir: home, env: {} });
   return { home, db, file, thread, provider, delegation, read };
 }
 
 function pair(s, childDriver = 'claudeAgent', parentDriver = 'codex') {
-  s.thread('parent');
-  s.thread('child', 'parent');
-  s.provider('launch-provider', 'parent', 'parent-native', parentDriver);
-  s.provider('child-provider', 'child', 'child-native', childDriver);
-  s.delegation('child-provider', 'launch-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('child', 'parent');
+    s.provider('launch-provider', 'parent', 'parent-native', parentDriver);
+    s.provider('child-provider', 'child', 'child-native', childDriver);
+    s.delegation('child-provider', 'launch-provider', 'parent');
+  });
 }
 
 function registry(s, instances) {
@@ -52,11 +55,13 @@ function registry(s, instances) {
 test('ACP agent identity comes from its configured instance, with mixed-provider delegation and exact opaque ids', t => {
   const s = store(t);
   registry(s, { arbitrary: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
-  s.thread('parent'); s.thread('child', 'parent');
-  s.provider('launch-provider', 'parent', 'parent-native');
-  s.provider('main-devin', 'parent', 'like-paperback', 'acpRegistry', 'strong', 'arbitrary');
-  s.provider('child-provider', 'child', 'bird-notebook', 'acpRegistry', 'strong', 'arbitrary');
-  s.delegation('child-provider', 'launch-provider', 'parent'); runningTask(s);
+  withTransaction(s.db, () => {
+    s.thread('parent'); s.thread('child', 'parent');
+    s.provider('launch-provider', 'parent', 'parent-native');
+    s.provider('main-devin', 'parent', 'like-paperback', 'acpRegistry', 'strong', 'arbitrary');
+    s.provider('child-provider', 'child', 'bird-notebook', 'acpRegistry', 'strong', 'arbitrary');
+    s.delegation('child-provider', 'launch-provider', 'parent'); runningTask(s);
+  });
   const periods = { month: normalizePeriod({ sessions: {
     a: { client: 'codex', sessionId: 'parent-native', totalTokens: 10, costUsd: 1, lastUsedAt: new Date().toISOString() },
     b: { client: 'devin', sessionId: 'like-paperback', totalTokens: 20, costUsd: 2, lastUsedAt: new Date().toISOString() },
@@ -89,14 +94,16 @@ test('T3 Antigravity context follows the current native conversation and clears 
   const s = store(t);
   const current = '1349661f-2212-4dae-b0b5-000000000001';
   const historical = '1349661f-2212-4dae-b0b5-000000000002';
-  s.thread('app');
-  s.provider('provider', 'app', current, 'antigravity');
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
-    .run('root', 'app', 'root', 'root_turn', 'provider');
-  s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
-    .run('app', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: historical }));
+  withTransaction(s.db, () => {
+    s.thread('app');
+    s.provider('provider', 'app', current, 'antigravity');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
+      .run('root', 'app', 'root', 'root_turn', 'provider');
+    s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
+      .run('app', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: historical }));
+  });
   const setContext = context => s.db.prepare(`UPDATE orchestration_v2_projection_provider_threads
     SET payload_json = json_set(payload_json, '$.contextUsage', json(?))`).run(JSON.stringify(context));
   setContext({ usedTokens: 250000, maxTokens: 1048576, cost: { amount: 100, currency: 'USD' } });
@@ -133,22 +140,24 @@ test('T3 Antigravity ACP displays its thread title and groups same-thread runs a
   const s = store(t);
   const main = '1349661f-2212-4dae-b0b5-000000000001';
   const second = '1349661f-2212-4dae-b0b5-000000000002';
-  s.thread('parent');
-  s.thread('child', 'parent');
-  s.thread('unverified');
-  s.provider('launch-provider', 'parent', main, 'antigravity');
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
-    .run('old-root', 'parent', 'old-root', 'root_turn', 'launch-provider');
-  s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
-    .run('parent', 'launch-provider', 'old-root', 'superseded', JSON.stringify({ nativeThreadId: second }));
-  s.provider('child-provider', 'child', 'child-native', 'claudeAgent');
-  s.provider('weak-provider', 'unverified', 'weak-id', 'antigravity', 'weak');
-  s.provider('wrong-provider', 'unverified', 'wrong-id', 'codex');
-  s.delegation('child-provider', 'launch-provider', 'parent');
-  s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'T3 ACP title' WHERE thread_id = 'parent'");
-  s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'Wrong title' WHERE thread_id = 'unverified'");
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('child', 'parent');
+    s.thread('unverified');
+    s.provider('launch-provider', 'parent', main, 'antigravity');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
+      .run('old-root', 'parent', 'old-root', 'root_turn', 'launch-provider');
+    s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
+      .run('parent', 'launch-provider', 'old-root', 'superseded', JSON.stringify({ nativeThreadId: second }));
+    s.provider('child-provider', 'child', 'child-native', 'claudeAgent');
+    s.provider('weak-provider', 'unverified', 'weak-id', 'antigravity', 'weak');
+    s.provider('wrong-provider', 'unverified', 'wrong-id', 'codex');
+    s.delegation('child-provider', 'launch-provider', 'parent');
+    s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'T3 ACP title' WHERE thread_id = 'parent'");
+    s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'Wrong title' WHERE thread_id = 'unverified'");
+  });
   const nativeDir = path.join(s.home, '.gemini', 'antigravity');
   fs.mkdirSync(nativeDir, { recursive: true });
   const catalog = new sqlite.DatabaseSync(path.join(nativeDir, 'conversation_summaries.db'));
@@ -241,9 +250,11 @@ for (const schema of [
   'CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT)'
 ]) test(`incomplete T3 ownership retains the cached Antigravity title: ${schema}`, t => {
   const s = store(t);
-  s.thread('thread');
-  s.provider('provider', 'thread', 'conversation', 'antigravity');
-  s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'T3 title'");
+  withTransaction(s.db, () => {
+    s.thread('thread');
+    s.provider('provider', 'thread', 'conversation', 'antigravity');
+    s.db.exec("UPDATE orchestration_v2_projection_threads SET title = 'T3 title'");
+  });
   const key = 'antigravity:conversation';
   const periods = () => ({ today: normalizePeriod({ sessions: {
     [key]: { client: 'antigravity', sessionId: 'conversation', totalTokens: 10 }
@@ -277,9 +288,11 @@ for (const driver of ['cursor', 'opencode', 'grok', 'muse']) {
 test('registry instances with identical native ids stay in distinct accounting client spaces', t => {
   const s = store(t);
   registry(s, { a: { driver: 'acpRegistry', config: { agentId: 'devin' } }, b: { driver: 'acpRegistry', config: { agentId: 'opencode' } } });
-  s.thread('devin-main'); s.thread('open-main');
-  s.provider('a', 'devin-main', 'opaque-native', 'acpRegistry', 'strong', 'a');
-  s.provider('b', 'open-main', 'opaque-native', 'acpRegistry', 'strong', 'b');
+  withTransaction(s.db, () => {
+    s.thread('devin-main'); s.thread('open-main');
+    s.provider('a', 'devin-main', 'opaque-native', 'acpRegistry', 'strong', 'a');
+    s.provider('b', 'open-main', 'opaque-native', 'acpRegistry', 'strong', 'b');
+  });
   const read = () => readT3SessionRelations(['opaque-native'], { homeDir: s.home, env: {} });
   assert.equal(read().get('devin:opaque-native').threadId, 'devin-main');
   assert.equal(read().get('opencode:opaque-native').threadId, 'open-main');
@@ -294,32 +307,40 @@ test('ACP configuration, strong native references and explicit lineage are all r
     ['executable override', { agentId: 'devin', commandPath: '/custom/devin' }],
     ['unknown registry agent', { agentId: 'unknown' }], ['prototype key', { agentId: 'constructor' }]
   ]) await t.test(name, t => {
-    const s = store(t); s.thread('parent'); s.thread('child', 'parent');
+    const s = store(t);
     if (config) registry(s, { acpRegistry_devin: { driver: 'acpRegistry', config } });
-    s.provider('launch-provider', 'parent', 'parent-native');
-    s.provider('child-provider', 'child', 'bird-notebook', 'acpRegistry', 'strong', 'acpRegistry_devin');
-    s.delegation('child-provider', 'launch-provider', 'parent');
+    withTransaction(s.db, () => {
+      s.thread('parent'); s.thread('child', 'parent');
+      s.provider('launch-provider', 'parent', 'parent-native');
+      s.provider('child-provider', 'child', 'bird-notebook', 'acpRegistry', 'strong', 'acpRegistry_devin');
+      s.delegation('child-provider', 'launch-provider', 'parent');
+    });
     assert.equal(readT3SessionRelations(['bird-notebook'], { homeDir: s.home, env: {} }).size, 0);
   });
   const s = store(t);
   registry(s, { a: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
-  s.thread('fork', 'parent', 'fork');
-  s.provider('fork', 'fork', 'bird-notebook', 'acpRegistry', 'strong', 'a');
+  withTransaction(s.db, () => {
+    s.thread('fork', 'parent', 'fork');
+    s.provider('fork', 'fork', 'bird-notebook', 'acpRegistry', 'strong', 'a');
+  });
   assert.equal(s.read(['bird-notebook']).size, 0);
   assert.equal(readT3SessionRelations(['BIRD-NOTEBOOK'], { homeDir: s.home, env: {} }).size, 0, 'opaque identities are case sensitive');
 });
 
 test('accepted opaque ACP run identities survive native replacement with provider/root ownership validation', t => {
-  const s = store(t); s.thread('main');
+  const s = store(t);
   registry(s, { a: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
-  s.provider('provider', 'main', 'current-native', 'acpRegistry', 'strong', 'a');
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
-  const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
-  insert.run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'old-native' }));
-  insert.run('main', 'provider', 'root', 'queued', JSON.stringify({ nativeThreadId: 'queued-native' }));
-  insert.run('other', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'other-native' }));
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('provider', 'main', 'current-native', 'acpRegistry', 'strong', 'a');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
+    const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
+    insert.run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'old-native' }));
+    insert.run('main', 'provider', 'root', 'queued', JSON.stringify({ nativeThreadId: 'queued-native' }));
+    insert.run('other', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'other-native' }));
+  });
   const facts = readT3SessionRelations(['old-native', 'current-native', 'queued-native', 'other-native'], { homeDir: s.home, env: {} });
   assert.deepEqual([...facts.keys()].sort(), ['devin:current-native', 'devin:old-native']);
 });
@@ -327,10 +348,12 @@ test('accepted opaque ACP run identities survive native replacement with provide
 test('T3 delegation binds the launch provider, with Codex and Claude cross-provider children', (t) => {
   const s = store(t);
   pair(s);
-  s.provider('later-provider', 'parent', 'later-native', 'claudeAgent');
-  s.thread('nested', 'child');
-  s.provider('nested-provider', 'nested', 'nested-native');
-  s.delegation('nested-provider', 'child-provider', 'child');
+  withTransaction(s.db, () => {
+    s.provider('later-provider', 'parent', 'later-native', 'claudeAgent');
+    s.thread('nested', 'child');
+    s.provider('nested-provider', 'nested', 'nested-native');
+    s.delegation('nested-provider', 'child-provider', 'child');
+  });
   assert.deepEqual(s.read(['child-native', 'nested-native', 'child', 'shared-provider-session']), new Map([
     ['claude:child-native', { parentClient: 'codex', parentNativeId: 'parent-native' }],
     ['codex:nested-native', { parentClient: 'claude', parentNativeId: 'child-native' }]
@@ -359,11 +382,13 @@ test('T3 forks, invalid lineage, tombstones and unverifiable identities supply n
 
 test('ambiguous native attribution fails closed; missing and incompatible stores are harmless', (t) => {
   const s = store(t); pair(s);
-  s.thread('other'); s.provider('other-provider', 'other', 'other-native');
-  // Two app-owned children claiming the same native identity disagree about its parent.
-  s.thread('other-child', 'other');
-  s.provider('other-child-provider', 'other-child', 'child-native', 'claudeAgent');
-  s.delegation('other-child-provider', 'other-provider', 'other', 'contradiction');
+  withTransaction(s.db, () => {
+    s.thread('other'); s.provider('other-provider', 'other', 'other-native');
+    // Two app-owned children claiming the same native identity disagree about its parent.
+    s.thread('other-child', 'other');
+    s.provider('other-child-provider', 'other-child', 'child-native', 'claudeAgent');
+    s.delegation('other-child-provider', 'other-provider', 'other', 'contradiction');
+  });
   assert.equal(s.read(['child-native']).size, 0);
   assert.equal(readT3SessionParents(['child-native'], { t3DbPaths: [path.join(s.home, 'missing')] }).size, 0);
   s.db.exec('DROP TABLE orchestration_v2_projection_nodes');
@@ -572,10 +597,12 @@ test('verified Codex header identity links children when the only parent is a mu
 
 test('T3 app identity spans provider switches while human forks remain distinct', t => {
   const s = store(t); pair(s);
-  s.provider('main-claude', 'parent', 'main-claude-native', 'claudeAgent');
-  s.provider('child-codex', 'child', 'child-codex-native');
-  s.thread('human-fork', 'parent', 'fork');
-  s.provider('fork-provider', 'human-fork', 'fork-native');
+  withTransaction(s.db, () => {
+    s.provider('main-claude', 'parent', 'main-claude-native', 'claudeAgent');
+    s.provider('child-codex', 'child', 'child-codex-native');
+    s.thread('human-fork', 'parent', 'fork');
+    s.provider('fork-provider', 'human-fork', 'fork-native');
+  });
   const periods = { today: normalizePeriod({ sessions: {
     a: { client: 'codex', sessionId: 'parent-native', totalTokens: 10 },
     b: { client: 'claude', sessionId: 'main-claude-native', totalTokens: 20 },
@@ -598,17 +625,20 @@ test('T3 app identity spans provider switches while human forks remain distinct'
 });
 
 test('accepted run identities survive native replacement; pending or wrongly owned attempts do not establish app identity', t => {
-  const s = store(t); s.thread('main');
+  const s = store(t);
   const old = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const current = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
-  s.provider('provider', 'main', current);
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
-  const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
-  insert.run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: old }));
-  insert.run('main', 'provider', 'root', 'queued', JSON.stringify({ nativeThreadId: 'cccccccc-cccc-cccc-cccc-cccccccccccc' }));
-  insert.run('other', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'dddddddd-dddd-dddd-dddd-dddddddddddd' }));
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('provider', 'main', current);
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
+    const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
+    insert.run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: old }));
+    insert.run('main', 'provider', 'root', 'queued', JSON.stringify({ nativeThreadId: 'cccccccc-cccc-cccc-cccc-cccccccccccc' }));
+    insert.run('other', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: 'dddddddd-dddd-dddd-dddd-dddddddddddd' }));
+  });
   const plans = [];
   let historyQueries = 0, nativeQueries = 0;
   class DatabaseSync extends sqlite.DatabaseSync {
@@ -660,12 +690,14 @@ for (const client of ['claude', 'devin']) test(`T3 ${client} identities survive 
 });
 
 function runningTask(s, childProvider = 'child-provider', parentApp = 'parent', childApp = 'child') {
-  s.db.exec(`CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents (
-    subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?)')
-    .run(`task-${childProvider}`, parentApp, childApp, 'app_owned');
-  s.db.prepare('UPDATE orchestration_v2_projection_nodes SET provider_thread_id = NULL WHERE node_id = ?')
-    .run(`task-${childProvider}`);
+  withTransaction(s.db, () => {
+    s.db.exec(`CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents (
+      subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?)')
+      .run(`task-${childProvider}`, parentApp, childApp, 'app_owned');
+    s.db.prepare('UPDATE orchestration_v2_projection_nodes SET provider_thread_id = NULL WHERE node_id = ?')
+      .run(`task-${childProvider}`);
+  });
 }
 
 for (const parentDriver of ['codex', 'claudeAgent']) for (const childDriver of ['codex', 'claudeAgent']) {
@@ -701,8 +733,10 @@ test('three active records in one T3 family become one running group through acc
   const { refreshSessionActivity } = require('../../src/shared/sessionActivityRegistry');
   const presentation = require('../../src/electron/renderer/edgeDock/presentation');
   const s = store(t); pair(s, 'codex'); runningTask(s);
-  s.thread('other-child', 'parent'); s.provider('other-provider', 'other-child', 'other-native', 'claudeAgent');
-  s.delegation('other-provider', 'launch-provider', 'parent'); runningTask(s, 'other-provider', 'parent', 'other-child');
+  withTransaction(s.db, () => {
+    s.thread('other-child', 'parent'); s.provider('other-provider', 'other-child', 'other-native', 'claudeAgent');
+    s.delegation('other-provider', 'launch-provider', 'parent'); runningTask(s, 'other-provider', 'parent', 'other-child');
+  });
   const now = Date.now();
   const make = (client, sessionId, totalTokens) => ({ client, sessionId, totalTokens, costUsd: totalTokens / 100,
     lastUsedAt: new Date(now).toISOString(), turnEnded: false,
@@ -741,11 +775,14 @@ test('three active records in one T3 family become one running group through acc
 
 
 test('ACP projection instance column must agree with its payload and uses only colocated settings', t => {
-  const s = store(t); s.thread('main');
+  const s = store(t);
   registry(s, { a: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
-  s.provider('a', 'main', 'opaque-native', 'acpRegistry', 'strong', 'a');
-  s.db.exec('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT');
-  s.db.exec("UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = 'a'");
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('a', 'main', 'opaque-native', 'acpRegistry', 'strong', 'a');
+    s.db.exec('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT');
+    s.db.exec("UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = 'a'");
+  });
   const read = () => readT3SessionRelations(['opaque-native'], { homeDir: s.home, env: {} });
   assert.equal(read().get('devin:opaque-native').threadId, 'main');
   s.db.exec("UPDATE orchestration_v2_projection_provider_threads SET provider_instance_id = 'different'");
@@ -759,8 +796,11 @@ test('ACP projection instance column must agree with its payload and uses only c
 });
 
 test('unknown drivers and Pi file-path identities remain unbound instead of guessing an accounting id', t => {
-  const s = store(t); s.thread('main');
-  for (const driver of ['unknown', 'pi', 'constructor']) s.provider(driver, 'main', 'same-id', driver);
+  const s = store(t);
+  withTransaction(s.db, () => {
+    s.thread('main');
+    for (const driver of ['unknown', 'pi', 'constructor']) s.provider(driver, 'main', 'same-id', driver);
+  });
   assert.equal(readT3SessionRelations(['same-id'], { homeDir: s.home, env: {} }).size, 0);
 });
 
@@ -768,14 +808,16 @@ test('unknown drivers and Pi file-path identities remain unbound instead of gues
 test('superseded started attempts keep historical identity and delegation through native restart', t => {
   const s = store(t); pair(s);
   const old = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
-    .run('child-root', 'child', 'child-root', 'root_turn', 'child-provider');
-  const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
-  insert.run('child', 'child-provider', 'child-root', 'superseded', JSON.stringify({ nativeThreadId: old }));
-  insert.run('wrong', 'child-provider', 'child-root', 'superseded', JSON.stringify({ nativeThreadId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }));
-  insert.run('child', 'child-provider', 'child-root', 'superseded', JSON.stringify({}));
+  withTransaction(s.db, () => {
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)')
+      .run('child-root', 'child', 'child-root', 'root_turn', 'child-provider');
+    const insert = s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)');
+    insert.run('child', 'child-provider', 'child-root', 'superseded', JSON.stringify({ nativeThreadId: old }));
+    insert.run('wrong', 'child-provider', 'child-root', 'superseded', JSON.stringify({ nativeThreadId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }));
+    insert.run('child', 'child-provider', 'child-root', 'superseded', JSON.stringify({}));
+  });
   const facts = readT3SessionRelations([old, 'child-native', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'], { homeDir: s.home, env: {} });
   assert.equal(facts.get(`claude:${old}`).threadId, 'child');
   assert.equal(facts.get(`claude:${old}`).parentThreadId, 'parent');
@@ -792,16 +834,19 @@ test('superseded started attempts keep historical identity and delegation throug
 });
 
 for (const driver of ['codex', 'claudeAgent', 'acpRegistry']) test(`stored uppercase ${driver} UUIDs match normalized accounting IDs without changing opaque ACP IDs`, t => {
-  const s = store(t); s.thread('main');
+  const s = store(t);
   registry(s, { a: { driver: 'acpRegistry', config: { agentId: 'claude-acp' } }, b: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
   const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const old = 'ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee';
-  s.provider('p', 'main', id.toUpperCase(), driver, 'strong', 'a');
-  s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
-    thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
-  s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'p');
-  s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
-    .run('main', 'p', 'root', 'superseded', JSON.stringify({ nativeThreadId: old.toUpperCase() }));
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('p', 'main', id.toUpperCase(), driver, 'strong', 'a');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'p');
+    s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
+      .run('main', 'p', 'root', 'superseded', JSON.stringify({ nativeThreadId: old.toUpperCase() }));
+  });
   const client = driver === 'codex' ? 'codex' : 'claude';
   const facts = readT3SessionRelations([id, old], { homeDir: s.home, env: {} });
   assert.equal(facts.get(`${client}:${id}`).threadId, 'main');
@@ -812,14 +857,17 @@ for (const driver of ['codex', 'claudeAgent', 'acpRegistry']) test(`stored upper
 });
 
 for (const header of [true, false]) test(`Codex ${header ? 'header' : 'filename'} UUID candidates enrich consistently without changing accounting or opaque ACP identities`, t => {
-  const s = store(t); s.thread('parent'); s.thread('child', 'parent'); s.thread('opaque');
+  const s = store(t);
   const parent = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const child = 'ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee';
-  s.provider('parent-provider', 'parent', parent);
-  s.provider('child-provider', 'child', child);
-  s.delegation('child-provider', 'parent-provider', 'parent');
   registry(s, { devin: { driver: 'acpRegistry', config: { agentId: 'devin' } } });
-  s.provider('opaque-provider', 'opaque', child.toUpperCase(), 'acpRegistry', 'strong', 'devin');
+  withTransaction(s.db, () => {
+    s.thread('parent'); s.thread('child', 'parent'); s.thread('opaque');
+    s.provider('parent-provider', 'parent', parent);
+    s.provider('child-provider', 'child', child);
+    s.delegation('child-provider', 'parent-provider', 'parent');
+    s.provider('opaque-provider', 'opaque', child.toUpperCase(), 'acpRegistry', 'strong', 'devin');
+  });
   const dir = path.join(s.home, '.codex', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'parent-rollout.jsonl'), JSON.stringify({ type: 'session_meta', payload: { id: parent.toUpperCase() } }) + '\n');
@@ -905,13 +953,15 @@ for (const change of ['corrupt', 'locked', 'reassigned', 'parent removed', 'inco
   const s = store(t);
   const key = 'antigravity:acp-conversation';
   const nativeKey = 'antigravity:native-child';
-  s.thread('parent');
-  s.thread('original', 'parent');
-  s.thread('native', 'parent');
-  s.provider('parent-provider', 'parent', 'acp-parent', 'antigravity');
-  s.provider('original-provider', 'original', 'acp-conversation', 'antigravity');
-  s.provider('native-provider', 'native', 'native-child', 'antigravity');
-  s.delegation('original-provider', 'parent-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('original', 'parent');
+    s.thread('native', 'parent');
+    s.provider('parent-provider', 'parent', 'acp-parent', 'antigravity');
+    s.provider('original-provider', 'original', 'acp-conversation', 'antigravity');
+    s.provider('native-provider', 'native', 'native-child', 'antigravity');
+    s.delegation('original-provider', 'parent-provider', 'parent');
+  });
   let captured;
   const options = { clients: 'antigravity', homeDir: s.home, env: {}, osInfo: {},
     historyEnabled: false, limitsEnabled: false, wslScanEnabled: false,
@@ -1123,12 +1173,14 @@ test('a targeted tick cannot restore a cleared T3 parent from another client par
 
 test('unreadable ACP bindings make only the affected parent relationship incomplete', t => {
   const s = store(t);
-  s.thread('parent');
-  s.thread('child', 'parent');
   registry(s, { agent: { driver: 'acpRegistry', config: { agentId: 'claude-acp' } } });
-  s.provider('launch-provider', 'parent', 'parent-native', 'acpRegistry', 'strong', 'agent');
-  s.provider('child-provider', 'child', 'child-native');
-  s.delegation('child-provider', 'launch-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('child', 'parent');
+    s.provider('launch-provider', 'parent', 'parent-native', 'acpRegistry', 'strong', 'agent');
+    s.provider('child-provider', 'child', 'child-native');
+    s.delegation('child-provider', 'launch-provider', 'parent');
+  });
   const periods = { today: extractUsageFromTokscale({ entries: [
     { client: 'claude', sessionId: 'parent-native', model: 'm', input: 10 },
     { client: 'codex', sessionId: 'child-native', model: 'm', input: 20 }
@@ -1181,17 +1233,19 @@ test('a saved Antigravity range gains the first verified T3 thread and parent', 
 
 test('relationship queries retain every requested child across the 400-ID query boundary', t => {
   const s = store(t);
-  s.thread('parent');
-  s.provider('parent-provider', 'parent', 'parent-native');
   const ids = Array.from({ length: 401 }, (_, i) => `child-native-${i}`);
-  for (const [i, id] of ids.entries()) {
-    s.thread(`child-${i}`, 'parent');
-    s.provider(`provider-${i}`, `child-${i}`, id, 'claudeAgent');
-    s.delegation(`provider-${i}`, 'parent-provider', 'parent');
-  }
-  s.thread('unrequested', 'parent');
-  s.provider('unrequested-provider', 'unrequested', 'unrequested-native', 'claudeAgent');
-  s.delegation('unrequested-provider', 'parent-provider', 'parent');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.provider('parent-provider', 'parent', 'parent-native');
+    for (const [i, id] of ids.entries()) {
+      s.thread(`child-${i}`, 'parent');
+      s.provider(`provider-${i}`, `child-${i}`, id, 'claudeAgent');
+      s.delegation(`provider-${i}`, 'parent-provider', 'parent');
+    }
+    s.thread('unrequested', 'parent');
+    s.provider('unrequested-provider', 'unrequested', 'unrequested-native', 'claudeAgent');
+    s.delegation('unrequested-provider', 'parent-provider', 'parent');
+  });
   const facts = readT3SessionRelations([...ids, ids[0], 'missing-native'], { homeDir: s.home, env: {} });
   assert.equal(facts.size, ids.length);
   for (const [i, id] of ids.entries()) {
@@ -1264,11 +1318,13 @@ test('later store query failures discard partial facts without suppressing compl
 
 test('built-in antigravity and kiro drivers group within T3 threads and across delegated tasks', t => {
   const s = store(t);
-  s.thread('parent');
-  s.thread('child-kiro', 'parent');
-  s.provider('parent-agy', 'parent', '32964522-c967-4d55-9c35-eca7059ff0dd', 'antigravity');
-  s.provider('child-kiro-p', 'child-kiro', 'sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce', 'kiro');
-  s.delegation('child-kiro-p', 'parent-agy', 'parent', 'k');
+  withTransaction(s.db, () => {
+    s.thread('parent');
+    s.thread('child-kiro', 'parent');
+    s.provider('parent-agy', 'parent', '32964522-c967-4d55-9c35-eca7059ff0dd', 'antigravity');
+    s.provider('child-kiro-p', 'child-kiro', 'sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce', 'kiro');
+    s.delegation('child-kiro-p', 'parent-agy', 'parent', 'k');
+  });
   const periods = {
     today: normalizePeriod({
       sessions: {

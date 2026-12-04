@@ -270,12 +270,6 @@ const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-(?:wal|shm))?$/
 const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-(?:wal|shm))?$/;
 const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-(?:wal|shm))?$/;
 const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-(?:wal|shm))?$/;
-// Bounded to sessions.db directly under each *default* Devin CLI root; the WAL
-// and SHM sidecars ride along as the live-write signal, as with every other
-// direct-database client. Tokscale's own discovery walks those roots to any
-// depth, so a nested sessions.db still counts toward usage — it just does not
-// get a watcher or a health check, which matches where the product actually
-// installs. The acp-events roots stay recursive event trees.
 const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
@@ -287,11 +281,10 @@ const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // parses" — tokscale gets the token data over RPC from the running language
 // server and only reads `brain/`+`conversations/` to enumerate session ids.
 // These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. The rest of the home is runtime and
-// cache material (bin/, builtin/, crashes/, antigravity_state.pbtxt …) that
-// would make every background write a scan trigger.
+// what tells us the synced cache went stale. Everything else — runtime dirs and
+// summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
+// metadata watches `conversation_summaries.db(-wal)` without RPC self-sync.
 const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
-const ANTIGRAVITY_SOURCE_FILES = new Set(['agyhub_summaries_proto.pb']);
 // `brain/` is watched one level deep only. Its children are per-session working
 // dirs holding plans, uploads and screenshots — on a 26-session home that is
 // ~508 directories and ~780 files for ~4 changes a week, while the actual
@@ -591,7 +584,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   const antigravityEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('antigravity');
   bound('antigravity', antigravityEnabled ? antigravityDataRoots(options.homeDir || os.homedir()) : [], (parts) => {
     if (parts.length === 1) {
-      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]) && !ANTIGRAVITY_SOURCE_FILES.has(parts[0]);
+      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]);
     }
     const firstChild = parts[0];
     if (!ANTIGRAVITY_SOURCE_DIRS.has(firstChild)) return true;
@@ -671,7 +664,16 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
-  bound('devin', withBasename('devin', 'cli'), directChildOnly((name) => DEVIN_CLI_DB_WATCH_PATTERN.test(name)));
+  bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
+    if (parts[0] === 'sessions') {
+      return parts.length > 2 && !(parts.length === 3 && ['log.jsonl', 'meta.json'].includes(parts[2]));
+    }
+    return parts.length > 1 || !DEVIN_CLI_DB_WATCH_PATTERN.test(parts[0]);
+  });
+  bound('devin', sourceRoots('devin', 'devin-cli-sessions'), (parts) =>
+    parts.length > 1 && !(parts.length === 2 && ['log.jsonl', 'meta.json'].includes(parts[1])));
+  bound('devin', sourceRoots('devin', 'devin-desktop-acp'),
+    recursiveSourceFiles(name => /(?:\.ndjson|\.db(?:-wal)?)$/.test(name)));
   // The dual-source Grok scanner derives exactly logs/unified.jsonl from each
   // Grok home.
   bound('grok', withBasename('grok', 'logs'), directChildOnly((name) => name === GROK_UNIFIED_LOG_FILE));
@@ -1004,17 +1006,23 @@ const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'unsloth', 'zcode', 'zed'
 ]);
 
-function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}) {
-  // Match SQLite's wal-index suffix, not one client's database basename: ZCode's
-  // file is db.sqlite-shm, whose name does not contain '.db-'. The suffix is
-  // required to be one of the SQLite extensions this collector's clients use, so
-  // the match cannot widen into an unrelated '-shm' sidecar, and it never matches
-  // the -wal or the database itself.
-  const name = path.basename(String(filePath || ''));
-  if (!/^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-shm$/.test(name)) return false;
+function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null) {
+  // Drop wal-index (`-shm`) and empty 0-byte `-wal` add/change sidecars that
+  // read-only SQLite scans create on quiescent WAL databases (committed WALs
+  // carry at least a 32-byte header + frame; checkpoints write the DB first).
+  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(path.basename(String(filePath || '')));
+  if (!match) return false;
   const resolved = path.resolve(filePath);
-  return SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
-    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))));
+  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
+    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))))) return false;
+  if (match[1] === 'shm') return true;
+  if (event === 'unlink') return false;
+  try {
+    const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+    return Boolean(stat?.isFile() && stat.size === 0);
+  } catch (_) {
+    return false;
+  }
 }
 
 module.exports = {

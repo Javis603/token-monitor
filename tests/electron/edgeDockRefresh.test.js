@@ -39,6 +39,7 @@ function fixture() {
     latestStatsMatchCurrentSource: () => true,
     settings: { hubMode: 'local', limitsEnabled: false, limitProviders: [] },
     mode: 'local',
+    latestStats: null,
     localStats: { updatedAt: '2026-10-07T00:00:00Z' },
     currentHubStatsIdentity: () => 'local',
     ownsUsageRuntime: () => Boolean(context.deviceRuntimeHandle),
@@ -89,7 +90,7 @@ function fixture() {
     mainWindowStatsPushWanted: () => true,
     dashboardWindow: null,
     maybeAdoptSharedSubscriptionRevision() {},
-    console: { log() {} }
+    console: { log() {}, warn() {} }
   };
   vm.runInNewContext(`${refreshSource}\n${dockSource}\n${pushSource}`, context);
   return { context, usage, limits, history, calls };
@@ -105,7 +106,7 @@ for (const first of ['App', 'Edge Dock']) {
     const both = Promise.all(requests).then((values) => { completed = true; return values; });
     assert.equal(JSON.stringify(calls), JSON.stringify([
       ['limits', { all: true }, 'manual'],
-      ['usage', 'manual', { forceHistory: true, forceSelfSync: true }]
+      ['usage', 'manual', { todayOnly: true, refreshTodayHistory: true, refreshWsl: true, forceHistory: false, forceSelfSync: false }]
     ]));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(completed, false);
@@ -168,9 +169,9 @@ test('Edge Dock refresh is available without local collection or limits', async 
 });
 
 test('Client manual refresh paints the fresh Hub response without a stats push or local runtime', async () => {
-  const { context } = fixture();
+  const { context, calls } = fixture();
   const old = { updatedAt: 'old' };
-  const fresh = { updatedAt: 'fresh' };
+  const fresh = { updatedAt: 'fresh', limits: { providers: [{ provider: 'codex', accountKey: 'fresh' }] } };
   const requests = [];
   context.deviceRuntimeHandle = null;
   context.mode = 'client';
@@ -189,6 +190,7 @@ test('Client manual refresh paints the fresh Hub response without a stats push o
   assert.deepEqual(requests, ['https://hub.example/api/stats']);
   assert.equal(context.dockStats, fresh);
   assert.equal(context.latestStats, old, 'a manual read must not become latestStats');
+  assert.deepEqual(calls, [['history', 'local', fresh.limits]], 'the accepted manual observation is recorded without a push');
 });
 
 test('Edge Dock uses all four matching local scan ranges with History off and discards them at rollover', () => {
@@ -463,7 +465,7 @@ test('forecast completion and session expiry re-project the manually refreshed d
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true \? refreshManualStats\(\) : fetchStats\(options\)/);
+  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -510,6 +512,31 @@ function clientFixture() {
   context.dockStats = old;
   return { ...fixtureResult, response, old };
 }
+
+test('a concurrent cached IPC publication cannot suppress a fresh Hub response', async () => {
+  const { context, response } = clientFixture();
+  const cached = { updatedAt: 'cached' };
+  const fresh = { updatedAt: 'fresh' };
+  const notifications = [];
+  let handler;
+  Object.assign(context, {
+    streamConnected: true,
+    statsPushSource: null,
+
+    currentHubStatsCache: () => cached,
+    latestHubStatsReceivedAt: new Date().toISOString(),
+    HUB_STREAM_CACHE_FRESH_MS: 60_000,
+    getSyncContentRuntime: () => ({ notifyStats: (stats, options) => notifications.push([stats, Boolean(options.cached)]) }),
+    ipcMain: { handle: (_name, fn) => { handler = fn; } }
+  });
+  const start = main.indexOf("  ipcMain.handle('stats:get',");
+  vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
+  const pending = handler({}, {});
+  assert.equal(await handler({}, { streamCache: true }), cached);
+  response.resolve(fresh);
+  assert.equal(await pending, fresh);
+  assert.deepEqual(notifications, [[cached, true], [fresh, false]]);
+});
 
 test('App-only Client refresh updates the dock and replaces its previous manual snapshot', async () => {
   const { context, response, old } = clientFixture();
@@ -678,26 +705,29 @@ test('generic settings/account refresh waits for new limits without dispatching 
   assert.equal(await request, context.localStats);
 });
 
-test('manual refresh reconciles older-only usage in Month, All Time and History', async () => {
+for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async () => {
   const { startCollector, localTodayKey } = require('../../src/shared/collector');
   const { context } = fixture();
   const calls = [];
   let imported = false;
-  let graphs = 0;
+  let reportGate, graphGate;
+  const graphs = [];
   const runtime = startCollector({
     clients: 'claude', allTimeSince: '2024-01-01', deviceId: 'manual-history-test',
     intervalMs: 3600000, watchEnabled: false, wslScanEnabled: false,
-    historyEnabled: true, historyIntervalMs: 3600000,
+    historyEnabled, historyIntervalMs: 3600000,
     dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
     sessionUsageArchiveEnabled: false, sessionActivityPolling: false,
     codexLocalUsageEnabled: false, projectsEnabled: false, limitsEnabled: false,
     runTokscale: async ({ flags }) => {
       calls.push(flags);
+      await reportGate?.(flags);
       const input = flags.includes('--today') ? 10 : imported ? 150 : 100;
       return { entries: [{ client: 'claude', sessionId: 's1', model: 'test', input, output: 0, cost: 0 }] };
     },
-    runGraph: async () => {
-      graphs += 1;
+    runGraph: async ({ day }) => {
+      graphs.push(day || 'full');
+      await graphGate?.();
       return { contributions: [{ date: localTodayKey(new Date(Date.now() - 86400000)), clients: [
         { client: 'claude', modelId: 'test', tokens: { input: imported ? 140 : 90 }, cost: 0 }
       ] }] };
@@ -708,42 +738,133 @@ test('manual refresh reconciles older-only usage in Month, All Time and History'
     await runtime.whenIdle();
     assert.equal(context.localStats.month.totalTokens, 100);
     imported = true;
-    context.deviceRuntimeHandle = { refreshLimits: async () => {}, tick: (...args) => runtime.tick(...args) };
+    context.settings.historyEnabled = historyEnabled;
+    context.deviceRuntimeHandle = {
+      refreshLimits: async () => {}, tick: (...args) => runtime.tick(...args),
+      getDiagnostics: () => ({ usage: runtime.getDiagnostics() })
+    };
     calls.length = 0;
-    const beforeGraphs = graphs;
-    const stats = await context.refreshManualStats();
+    const recent = await context.refreshManualStats();
+    assert.equal(recent.month.totalTokens, 100);
+    assert.equal(recent.allTime.totalTokens, 100);
+    assert.equal(recent.history?.daily[0].tokens, historyEnabled ? 90 : undefined);
+    assert.deepEqual(calls, [['--today']]);
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey()] : []);
+    calls.length = 0;
+    assert.equal(await context.scanFullUsage(), 'done');
+    const stats = context.localStats;
     assert.equal(stats.today.totalTokens, 10);
     assert.equal(stats.month.totalTokens, 150);
     assert.equal(stats.allTime.totalTokens, 150);
-    assert.equal(stats.history.daily[0].tokens, 140);
+    assert.equal(stats.history?.daily[0].tokens, historyEnabled ? 140 : undefined);
     assert.equal(JSON.stringify(calls), JSON.stringify([['--today'], ['--month'], ['--since', '2024-01-01']]));
-    assert.equal(graphs, beforeGraphs + 1, 'manual refresh bypasses the History interval');
+    assert.deepEqual(graphs, historyEnabled ? ['full', localTodayKey(), 'full'] : []);
+
+    for (const firstFailed of historyEnabled ? [false, true] : []) {
+      const entered = deferred();
+      const release = deferred();
+      let pass = 0;
+      graphGate = async () => {
+        if (++pass === 1) {
+          entered.resolve();
+          await release.promise;
+          if (firstFailed) throw new Error('first graph failed');
+        } else if (!firstFailed) {
+          throw new Error('second graph failed');
+        }
+      };
+      const scan = context.scanFullUsage();
+      await entered.promise;
+      const queued = runtime.tick('manual', { forceHistory: true });
+      release.resolve();
+      assert.equal(await scan, firstFailed ? 'historyFailed' : 'done');
+      assert.equal(await queued, true);
+      assert.equal(pass, 2);
+      assert.equal(Boolean(runtime.getDiagnostics().lastHistoryFailureCode), !firstFailed);
+    }
+    graphGate = undefined;
+
+    for (const first of ['full', 'today']) {
+      const entered = deferred();
+      const release = deferred();
+      reportGate = async (flags) => {
+        if (calls.length === 1) {
+          entered.resolve();
+          await release.promise;
+        }
+        if (flags.includes('--month')) throw new Error('full usage scan failed');
+      };
+      calls.length = 0;
+      const background = runtime.tick('watch', { todayOnly: true });
+      await entered.promise;
+      const todayFirst = first === 'today' ? context.refreshManualStats() : null;
+      const scan = context.scanFullUsage();
+      const ordinary = todayFirst || context.refreshManualStats();
+      release.resolve();
+      assert.equal(await scan, 'failed');
+      await ordinary;
+      assert.equal(await background, true);
+      assert.deepEqual(calls, [['--today'], ['--today'], ['--month'], ['--today']], first);
+    }
   } finally {
     await runtime.stop();
   }
 });
 
-test('Tray-menu refresh retains its existing full usage request', async () => {
+test('Settings full scan works with the tray and History disabled', async () => {
   const { context, usage, limits, calls } = fixture();
-  let pluginCalls = 0;
-  Object.assign(context, {
-    pluginRuntime: { refreshLimits: async () => { pluginCalls++; } },
-    trayRefreshInFlight: false,
-    captureMacWidgetProducerOwner: () => null,
-    runTrayMenuAction: ({ action }) => action(),
-    refreshTrayContextMenu() {},
-    latestStats: context.localStats,
-    showTrayRefreshError: (error) => { throw new Error(error); }
-  });
-  const trayRefresh = main.slice(main.indexOf('async function refreshFromTray'), main.indexOf('function setTrayContentFromMenu'));
-  vm.runInNewContext(trayRefresh, context);
-  const request = context.refreshFromTray();
-  assert.equal(pluginCalls, 1, 'the Tray menu also refreshes desktop-local plugin quotas');
+  Object.assign(context.settings, { showTrayIcon: false, historyEnabled: false });
+  const request = context.scanFullUsage();
   assert.equal(JSON.stringify(calls), JSON.stringify([
     ['limits', { all: true }, 'manual'],
-    ['usage', 'manual', { forceHistory: false, forceSelfSync: false }]
+    ['usage', 'manual', { forceHistory: true, reportHistoryOutcome: true, forceSelfSync: true }]
   ]));
-  usage.resolve();
+  usage.resolve({ ok: true, historyFailed: false });
   limits.resolve();
-  await request;
+  assert.equal(await request, 'done');
+});
+
+test('full scan reports unavailable collection and a rejected tick', async () => {
+  const { context, usage, limits, calls } = fixture();
+  context.ownsUsageRuntime = () => false;
+  assert.equal(await context.scanFullUsage(), 'unavailable');
+  assert.equal(calls.length, 0);
+
+  context.ownsUsageRuntime = () => true;
+  const request = context.scanFullUsage();
+  usage.resolve(false);
+  limits.resolve();
+  assert.equal(await request, 'failed');
+});
+
+
+test('full scan reports local History failure without reading an offline Hub', async () => {
+  const { context, usage, limits } = fixture();
+  context.mode = 'client';
+  context.settings.hubMode = 'client';
+  context.fetchFromHub = () => assert.fail('Settings scan must not fetch remote stats');
+  const request = context.scanFullUsage();
+  usage.resolve({ ok: true, historyFailed: true });
+  limits.resolve();
+  assert.equal(await request, 'historyFailed');
+});
+
+test('an ordinary refresh requested during a full scan uses its own Today tick', async () => {
+  const { context, limits } = fixture();
+  const full = deferred();
+  const ordinary = deferred();
+  const options = [];
+  context.deviceRuntimeHandle.tick = (_reason, value) => {
+    options.push(value);
+    return value.forceHistory ? full.promise : ordinary.promise;
+  };
+  const fullScan = context.scanFullUsage();
+  const refresh = context.refreshManualStats();
+  assert.equal(options.length, 2);
+  assert.equal(options[1].todayOnly, true);
+  full.resolve(false);
+  ordinary.resolve(true);
+  limits.resolve();
+  assert.equal(await fullScan, 'failed');
+  assert.equal(await refresh, context.localStats);
 });

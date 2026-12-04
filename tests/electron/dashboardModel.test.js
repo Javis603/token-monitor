@@ -2272,7 +2272,27 @@ test('Flow accents use active tools in each device and workspace even when endpo
   assert.deepEqual(hubs['ws:other'], [cursor]);
 });
 
-test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per-component flowPhase offsets in stagger mode', () => {
+test('Flow device-to-workspace links carry every active tool in a stable order', () => {
+  const session = (key, client, isActive = true) => ({
+    key, client, isActive, sourceDevice: { deviceId: 'mac' }, projectLabel: 'Repo'
+  });
+  const build = (sessions) => model.buildTopologyGraph({
+    isSynced: true,
+    fleet: { machines: [{ deviceId: 'mac' }] },
+    sessions
+  }, { maxEndpoints: 1 }).devToHub.find(edge => edge.from === 'mac' && edge.to === 'ws:repo');
+  const { claude, codex } = usageCharts.clientColors;
+  const rows = [session('codex', 'codex'), session('claude', 'claude'), session('old', 'gemini', false)];
+  const edge = build(rows);
+  assert.deepEqual(edge.toolColors, [claude, codex].sort());
+  assert.equal(edge.color, edge.toolColors[0]);
+  // Endpoint order (and hidden endpoints) must not change the link's colour.
+  const reversed = build([rows[1], rows[0], rows[2]]);
+  assert.deepEqual(reversed.toolColors, edge.toolColors);
+  assert.equal(reversed.color, edge.color);
+});
+
+test('buildTopologyGraph defaults to sync flowMode and assigns stable phases per active workspace in stagger mode', () => {
   const mkSession = (key, client, deviceId, projectLabel, totalTokens) => ({
     key,
     client,
@@ -2300,8 +2320,7 @@ test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per
     for (const item of syncGraph[col]) assert.equal(item.flowPhase ?? 0, 0);
   }
 
-  // Two completely disjoint paths should keep intra-path nodes/edges phase-locked
-  // and stagger across components regardless of volatile token totals.
+  // Each workspace keeps both legs in phase regardless of display order or token totals.
   const lowFirst = model.buildTopologyGraph({
     isSynced: true,
     fleet: {
@@ -2348,7 +2367,7 @@ test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per
   });
   assert.deepEqual(phaseById(lowFirst, 'devices'), phaseById(highFirst, 'devices'));
 
-  // Two devices feeding the same shared workspace form one connected component (all use Alpha’s phase).
+  // Two devices feeding the same workspace keep both input beams in phase.
   const shared = model.buildTopologyGraph({
     isSynced: true,
     fleet: {
@@ -2362,18 +2381,44 @@ test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per
       mkSession('s-b', 'claude', 'beta', 'SharedRepo', 500)
     ]
   }, { flowMode: 'stagger' });
-  assert.equal(phaseById(shared, 'devices').alpha, alpha);
-  assert.equal(phaseById(shared, 'devices').beta, alpha);
-  assert.equal(phaseById(shared, 'hubs')['ws:sharedrepo'], alpha);
+  const sharedPhase = phaseById(shared, 'hubs')['ws:sharedrepo'];
+  assert.deepEqual(phaseById(shared, 'devices'), { alpha: sharedPhase, beta: sharedPhase });
+  assert.ok(shared.devToHub.every((edge) => edge.flowPhase === sharedPhase));
 
-  const betaOnly = model.buildTopologyGraph({
-    isSynced: true,
-    fleet: { machines: [{ deviceId: 'beta', name: 'Beta', tokens: 900, share: 1 }] },
-    sessions: [mkSession('s-b', 'claude', 'beta', 'RepoB', 900)]
+  const singleDevice = model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'alpha', name: 'Alpha', tokens: 1000, share: 1 }] },
+    sessions: [
+      mkSession('s-a', 'codex', 'alpha', 'RepoA', 100),
+      mkSession('s-b', 'claude', 'alpha', 'RepoB', 900),
+      { ...mkSession('s-c', 'codex', 'alpha', 'RepoC', 40), isActive: false }
+    ]
   }, { flowMode: 'stagger' });
-  assert.equal(phaseById(betaOnly, 'devices').beta, beta);
-  assert.equal(phaseById(betaOnly, 'devToHub')['d2h:beta->ws:repob'], beta);
-  assert.equal(phaseById(betaOnly, 'hubToEnd')['h2e:ws:repob->s-b'], beta);
+  assert.equal(phaseById(singleDevice, 'devices').alpha, null);
+  assert.deepEqual(phaseById(singleDevice, 'hubs'), { 'ws:repoa': alpha, 'ws:repob': beta, 'ws:repoc': 0 });
+  assert.deepEqual(phaseById(singleDevice, 'endpoints'), { 's-a': alpha, 's-b': beta, 's-c': 0 });
+  assert.deepEqual(phaseById(singleDevice, 'devToHub'), {
+    'd2h:alpha->ws:repoa': alpha,
+    'd2h:alpha->ws:repob': beta,
+    'd2h:alpha->ws:repoc': 0
+  });
+  assert.deepEqual(phaseById(singleDevice, 'hubToEnd'), {
+    'h2e:ws:repoa->s-a': alpha,
+    'h2e:ws:repob->s-b': beta,
+    'h2e:ws:repoc->s-c': 0
+  });
+
+  const memberA = mkSession('s-a', 'codex', 'alpha', 'RepoA', 100);
+  const memberB = mkSession('s-b', 'codex', 'beta', 'RepoB', 900);
+  const grouped = model.buildTopologyGraph({
+    isSynced: true,
+    fleet: { machines: lowFirst.devices },
+    sessions: [{ ...memberA, key: 'group', groupRows: [memberA, memberB] }]
+  }, { flowMode: 'stagger' });
+  assert.equal(phaseById(grouped, 'endpoints').group, null);
+  assert.deepEqual(phaseById(grouped, 'hubToEnd'), {
+    'h2e:ws:repoa->group': alpha,
+    'h2e:ws:repob->group': beta
+  });
 
   // buildScopedOverview defaults to sync and propagates stagger when dashboardFlowMode === 'stagger'.
   const overviewStats = {
@@ -2391,6 +2436,80 @@ test('buildTopologyGraph defaults to sync flowMode and assigns deterministic per
     settings: { dashboardFlowMode: 'stagger' }
   });
   assert.equal(staggerOverview.topology.flowMode, 'stagger');
+});
+
+test('stagger separates nearby workspace names without retiming a surviving route', () => {
+  const session = (label, isActive = true) => ({
+    key: label, client: 'codex', isActive, totalTokens: 100,
+    sourceDevice: { deviceId: 'alpha' }, projectLabel: label
+  });
+  const sdk = session('sdk');
+  const workspaceFlowOffsets = new Map();
+  const graph = (sessions) => model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'alpha', tokens: 200 }] },
+    sessions
+  }, { flowMode: 'stagger', workspaceFlowOffsets });
+  const phaseBundle = (result) => [
+    result.hubs.find(hub => hub.id === 'ws:sdk')?.flowPhase,
+    result.endpoints.find(endpoint => endpoint.id === 'sdk')?.flowPhase,
+    result.devToHub.find(edge => edge.to === 'ws:sdk')?.flowPhase,
+    result.hubToEnd.find(edge => edge.from === 'ws:sdk')?.flowPhase
+  ];
+  const original = phaseBundle(graph([sdk]));
+  assert.ok(original.every(phase => phase < 0 && phase === original[0]));
+  const both = graph([session('client'), sdk]);
+  assert.deepEqual(phaseBundle(both), original);
+  const clientPhase = both.hubs.find(hub => hub.id === 'ws:client')?.flowPhase;
+  assert.ok(clientPhase < 0);
+  const difference = Math.abs(clientPhase - original[0]);
+  assert.ok(Math.min(difference, 1 - difference) >= 0.25);
+  assert.deepEqual(phaseBundle(graph([session('client', false), sdk])), original);
+  assert.deepEqual(phaseBundle(graph([sdk])), original);
+
+  const resumed = graph([session('client'), sdk]);
+  assert.deepEqual(phaseBundle(resumed), original);
+  assert.equal(resumed.hubs.find(hub => hub.id === 'ws:client')?.flowPhase, clientPhase);
+});
+
+test('workspace stagger timing survives a ranking change across the display cap', () => {
+  const graph = (hiddenIndex) => model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'alpha', tokens: 1000 }] },
+    sessions: Array.from({ length: 33 }, (_, index) => {
+      const label = String(index).padStart(2, '0');
+      return {
+        key: `s-${label}`, client: 'codex', isActive: true,
+        totalTokens: index === hiddenIndex ? 1 : 10,
+        sourceDevice: { deviceId: 'alpha' }, projectLabel: `Repo${label}`
+      };
+    })
+  }, { flowMode: 'stagger' });
+  const before = graph(32);
+  const after = graph(0);
+  assert.equal(before.hubs.length, 32);
+  assert.equal(after.hubs.length, 32);
+  assert.ok(before.hubs.some(hub => hub.id === 'ws:repo00'));
+  assert.ok(after.hubs.some(hub => hub.id === 'ws:repo32'));
+  assert.ok(!before.hubs.some(hub => hub.id === 'ws:repo32'));
+  assert.ok(!after.hubs.some(hub => hub.id === 'ws:repo00'));
+  const visiblePhase = (result) => [
+    result.hubs.find(hub => hub.id === 'ws:repo01')?.flowPhase,
+    result.devToHub.find(edge => edge.to === 'ws:repo01')?.flowPhase,
+    result.hubToEnd.find(edge => edge.from === 'ws:repo01')?.flowPhase
+  ];
+  assert.ok(visiblePhase(before).every(phase => phase < 0));
+  assert.deepEqual(visiblePhase(after), visiblePhase(before));
+});
+
+test('stagger mode keeps fallback tool links in phase with their shared device', () => {
+  const graph = model.buildTopologyGraph({
+    hero: { liveTokPerSec: 20 },
+    tools: [{ id: 'codex', tokens: 100 }, { id: 'claude', tokens: 100 }]
+  }, { flowMode: 'stagger' });
+  assert.equal(graph.mode, 'tools');
+  assert.equal(graph.devToHub.length, 2);
+  const [device] = graph.devices;
+  assert.ok(device.flowPhase < 0);
+  assert.ok(graph.devToHub.every(edge => edge.active && edge.flowPhase === device.flowPhase));
 });
 
 test('workspace and Flow hub client marks use canonical ids ordered by tokens', () => {

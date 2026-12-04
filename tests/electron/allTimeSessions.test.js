@@ -191,7 +191,7 @@ test('the renderer attaches the pulled list to every stats it adopts and pulls f
   assert.equal((app.match(/allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(/g) || []).length, 2, 'push and refresh');
   assert.doesNotMatch(app, /state\.stats = (payload\.data\.stats|nextStats);/);
   assert.match(app, /function render\([^)]*\) \{\s*renderAppContent\(/);
-  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) return;\s*allTimeSessions\.ensure\(\);/);
+  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) \{\s*renderStatsPending\(\);\s*return;\s*\}\s*allTimeSessions\.ensure\(\);/);
   const neededBody = app.slice(app.indexOf('function allTimeSessionsNeeded()'), app.indexOf('const allTimeSessions ='));
   assert.doesNotMatch(neededBody, /isSettingsPanelOpen|isSettingsSurfaceVisible/, 'an open Settings panel does not pull the list');
   assert.doesNotMatch(app, /allTimeSessions\.ensure\(\);\s*renderSessionUsageArchiveStatus\(\);/);

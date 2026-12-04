@@ -20,8 +20,9 @@ const {
 } = require('../shared/usage');
 const {
   SHARED_SYNC_KINDS, emptySharedSyncDocument, nextSharedSyncDocument,
-  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, acceptsSessionTitles
+  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, acceptsSessionTitles, parseTitlePolicyRequest, updateTitlePolicy
 } = require('../shared/syncContent');
+const { projectLimitPlanLabels } = require('../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const {
@@ -181,7 +182,7 @@ function createHub({
   // Keep disabled policies as tombstones so re-enabling cannot reuse old tokens.
   const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
   for (const [id, policy] of Object.entries(store.syncTitlePolicies)) {
-    if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = nextTitlePolicy(policy, false);
+    if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = suspendTitlePolicy(policy);
   }
   for (const [id, record] of Object.entries(store.devices)) {
     store.devices[id] = stripSessionTextFromDeviceRecord(record, {
@@ -244,7 +245,7 @@ function createHub({
     // the steady state and does not put what the user pays into every frame.
     stats.subscriptionsUpdatedAt = store.subscriptions?.updatedAt || '';
     stats.syncSettingsRevisions = Object.fromEntries(SHARED_SYNC_KINDS.map((kind) => [kind, getSyncSettings(kind).revision]));
-    return stats;
+    return projectLimitPlanLabels(stats, getSyncSettings('limitAccountPresentation').value);
   }
 
   function getHistory() {
@@ -438,22 +439,23 @@ function createHub({
     return next;
   }
 
-  function setSyncTitlePolicy(deviceId, enabled) {
+  function setSyncTitlePolicy(deviceId, enabled, owner, claim) {
     if (enabled === true && !serverTitlesEnabled) {
       const error = new Error('session title sync is disabled on the server');
       error.code = 'forbidden';
       throw error;
     }
     const previous = store.syncTitlePolicies[deviceId];
-    const next = nextTitlePolicy(previous, enabled);
-    if (enabled && normalizeTitlePolicy(previous).enabled) return next;
+    const { current: next, changed: policyChanged } = updateTitlePolicy(previous, enabled, owner, claim);
+    if (!policyChanged) return next;
     uploadBaselines.forget(deviceId);
     const previousDevice = store.devices[deviceId];
     const previousRanges = store.fixedRanges[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = next;
-    if (!enabled && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
-    if (!enabled && previousRanges?.titleGeneration) {
+    const scrubTitles = !enabled || (claim && previous?.owner !== owner);
+    if (scrubTitles && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
+    if (scrubTitles && previousRanges?.titleGeneration) {
       store.fixedRanges[deviceId] = redactDailyRangeSnapshot(previousRanges, previousDevice?.periodWindows?.today?.key)
         || retireFixedRangeSnapshot(previousRanges);
     }
@@ -630,15 +632,14 @@ function createHub({
       try {
         const payload = await readJsonBody(req);
         if (settingsMatch) return sendJson(res, 200, { ok: true, ...setSyncSettings(settingsMatch[1], payload) });
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-          || Object.keys(payload).some((key) => key !== 'enabled') || typeof payload.enabled !== 'boolean') {
-          return sendJson(res, 400, { error: 'bad_request', message: 'enabled must be a boolean' });
-        }
-        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), payload.enabled);
+        const { enabled, owner, claim } = parseTitlePolicyRequest(payload);
+        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), enabled, owner, claim);
         return sendJson(res, 200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return sendJson(res, 409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return sendJson(res, 403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return sendJson(res, 403, { error: error.code, message: error.message });
+        }
         if (error.code === 'payload_too_large') {
           res.shouldKeepAlive = false;
           return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
@@ -648,7 +649,9 @@ function createHub({
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, getStats());
-    if (req.method === 'GET' && url.pathname === '/api/devices') return sendJson(res, 200, { devices: getDevices() });
+    if (req.method === 'GET' && url.pathname === '/api/devices') {
+      return sendJson(res, 200, projectLimitPlanLabels({ devices: getDevices() }, getSyncSettings('limitAccountPresentation').value));
+    }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
 
     if (req.method === 'GET' && url.pathname === '/api/stats/stream') {

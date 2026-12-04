@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
 const { createClaudeWebFetch } = require('../../src/electron/providers/claude/webFetch');
+const { fetchJson } = require('../../src/shared/limits/providerHelpers');
 
 function fakeNet(responseFactory) {
   return {
@@ -88,5 +89,23 @@ test('Claude Web Electron fetch aborts the native request', async () => {
   controller.abort();
 
   await assert.rejects(promise, (error) => error?.name === 'AbortError');
+  assert.equal(aborted, true);
+});
+
+test('fetchJson preserves the caller deadline through the Claude Web Electron adapter', async () => {
+  const request = new EventEmitter();
+  request.end = () => {};
+  let aborted = false;
+  request.abort = () => { aborted = true; };
+  const controller = new AbortController();
+  const deadline = Object.assign(new Error('account deadline reached'), { name: 'ProbeTimeoutError' });
+
+  const pending = fetchJson('https://claude.ai/api/organizations', {}, {
+    fetch: createClaudeWebFetch({ request: () => request }),
+    signal: controller.signal
+  });
+  controller.abort(deadline);
+
+  await assert.rejects(pending, (error) => error === deadline);
   assert.equal(aborted, true);
 });

@@ -16,7 +16,7 @@ const {
   runTrayMenuAction,
   shouldUseTemplateTrayIcon,
   sortCodexAccountsForDisplay
-} = require('../../src/electron/tray');
+} = require('../helpers/trayWithElectronStub');
 const { LANGUAGE_OPTIONS, MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const {
   compactLimitSelection,
@@ -804,6 +804,14 @@ test('Codex tray account selection waits for a post-switch local provider snapsh
   }), { activeAccountId: 'other', pendingAccountId: '' });
 });
 
+test('tray keeps one ordinary refresh entry', () => {
+  let refreshed = false;
+  const menu = buildTrayMenuTemplate({ onRefresh: () => { refreshed = true; } });
+  assert.deepEqual(menu.slice(0, 2).map(item => item.label), ['Refresh Now', 'Open View']);
+  menu[0].click();
+  assert.equal(refreshed, true);
+});
+
 test('tray main-process actions surface refresh errors and expand a collapsed bubble before tray mode', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const refreshAction = source.slice(
@@ -1428,7 +1436,7 @@ test('every tray helper main.js destructures is actually exported', () => {
   // without widening that re-export leaves main.js holding undefined, and no
   // test drives updateTrayDisplay(), so the suite stays green while the real
   // tray throws on every refresh.
-  const trayModule = require('../../src/electron/tray');
+  const trayModule = require('../helpers/trayWithElectronStub');
   const mainSource = fs.readFileSync(
     path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'),
     'utf8'

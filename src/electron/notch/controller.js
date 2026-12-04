@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { NOTCH_METRICS, notchPeekBounds, notchCanvasBounds, notchGeometry, notchBounds, notchCommands, translateCommands, interpolateCommands, rectContains } = require('./geometry');
 const { toSvgPath, toPolygons } = require('../renderer/edgeDock/shapes');
+const { themePaletteKey, themePalette } = require('../renderer/themePresets');
 const { notchGlassGeometry } = require('../renderer/notch/renderer');
 const { readMacNotchScreens } = require('./screen');
 const { notchBlurBounds } = require('./blur');
@@ -14,6 +15,7 @@ const FULL_SCREEN_POLL_MS = 500;
 // Polling cadence while the pointer is near the top of the entry's display, so
 // hover feedback lands within a frame or two instead of a 90ms idle tick.
 const NEAR_TOP_POLL_MS = 16;
+const NEAR_TOP_IDLE_MS = 250;
 const NEAR_TOP_DEPTH = 120;
 // The open panel follows the pointer out after a short grace.
 const NOTCH_HIDE_DELAY_MS = 100;
@@ -93,9 +95,9 @@ function normalizeNotchShape(value) {
 // One persistent panel shell shares data with the side dock; window ownership,
 // intent and IPC are independent.
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
-  rendererDir, preloadPath, platform = process.platform, readScreens = readMacNotchScreens,
+  rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, applyShapeMask,
-  onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
+  onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
   const surfaces = ['notch'];
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
@@ -109,6 +111,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   let contentHeight = 180, slots = { left: 17, right: 42 };
   let enterAt = null, leaveAt = null;
   let pollTimer = null, motion = null, screenListeners = false, nearTop = false;
+  let lastHidden = null, lastCursor = null, lastCursorMoveAt = -Infinity;
   // The pointer is on the entry or the open panel and the window takes input.
   let pointerInside = false, capturing = false;
   // A scrolled-away summary stays hidden until a scroll down or an open.
@@ -262,15 +265,15 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return edgeDockBackdropMode({ macBackdrop: settings().macBackdrop, edgeDockMacBackdrop: normalizeNotchStyle(settings().notchStyle) });
   }
 
-  function glassOptions(surface) {
+  function glassOptions(surface, current = layout()) {
     const mode = backdropMode();
     // An attached panel joins a black camera housing, so its material keeps a
     // dark appearance even when the widget uses a light palette. The hardware
     // scrim owns its tint: applying the widget tint too would darken it twice.
     // Detached capsules retain the widget's appearance/tint.
-    const attached = surface === 'notch' && layout()?.geometry.notched;
+    const attached = surface === 'notch' && current?.geometry.notched;
     return { dark: attached || liquidGlass()?.dark === true, style: liquidGlassStyle(mode),
-      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode) };
+      tintOpacity: attached ? 0 : liquidGlassTint(settings(), mode), tintBackground: liquidGlass()?.tintBackground, visible: !shellHidden() };
   }
 
   function shape(surface, points, bounds, display, hardwareShade) {
@@ -294,8 +297,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     onWebSurfaceChanged();
     const win = windows[surface];
     if (!alive(win) || !ready[surface] || !current) return;
+    const scheme = current.geometry.notched || settings().notchStyle === 'black' ? 'dark' : getSystemColorScheme();
+    const themeColors = themePalette(appearance, themePaletteKey(appearance, scheme));
     const base = { surface, notch: true, shape: shapes[surface], platform, osRelease: os.release(),
-      appearance: { ...appearance, zoomFactor: zoom(), notchWarnColors: settings().notchWarnColors === true,
+      appearance: { ...appearance, themeColors,
+        zoomFactor: zoom(), notchWarnColors: settings().notchWarnColors === true,
         edgeDockWarnColors: settings().notchWarnColors === true,
         edgeDockRunningIndicatorEnabled: settings().notchRunningIndicatorEnabled === true }, style: normalizeNotchStyle(settings().notchStyle), glass: nativeMaterial[surface] === true, liquidGlass: Boolean(glass[surface]) };
     const hasSummary = summaryVisible();
@@ -408,6 +414,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     installNonActivatingInput(win);
     win.setAlwaysOnTop(true, 'status');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    keepStationaryAcrossSpaces(win);
     win.setHiddenInMissionControl?.(true);
     win.setIgnoreMouseEvents(true);
     win.setOpacity(0);
@@ -519,8 +526,17 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (!alive(win)) return;
     if (ready.notch && !locked && (!summaryVisible() || summaryMeasured) && !win.isVisible()) win.showInactive();
     // Keep the transparent canvas alive for polling and frame acknowledgements.
-    const opacity = shellHidden() ? 0 : 1;
+    const hidden = shellHidden();
+    const opacity = hidden ? 0 : 1;
+    const syncVisibility = () => {
+      if (!ready.notch || lastHidden === hidden) return;
+      lastHidden = hidden;
+      updateGlassAppearance();
+      win.webContents.send('topNotch:visibility', { hidden });
+    };
+    if (!hidden) syncVisibility();
     if (win.getOpacity() !== opacity) win.setOpacity(opacity);
+    if (hidden) syncVisibility();
     syncCapture();
   }
 
@@ -751,6 +767,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       current = layout();
     }
     const point = screen.getCursorScreenPoint();
+    if (!lastCursor || lastCursor.x !== point.x || lastCursor.y !== point.y) {
+      lastCursor = { x: point.x, y: point.y };
+      lastCursorMoveAt = now;
+    }
     // A hidden full-screen summary leaves only the camera housing, so the
     // target reaches inward by half the side dock's physical wake depth. It
     // never widens across menu items.
@@ -760,12 +780,14 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     const entry = current.closed.width > 0 ? current.closed : entryBounds(current);
     const trigger = { ...entry, height: entry.height + (approach ? M.wakeDepth / 2 : 0) };
     const onEntry = shellContains(current, point);
+    const nearCandidate = approach && point.y >= entry.y + entry.height && rectContains(trigger, point);
     // null: the button state is unreadable (no native bridge).
-    const button = primaryButtonDown();
-    const nearEntry = approach && point.y >= entry.y + entry.height && rectContains(trigger, point) && button !== true;
+    const button = onEntry || nearCandidate ? primaryButtonDown() : undefined;
+    const nearEntry = nearCandidate && button !== true;
     const inside = onEntry || (!expanded && nearEntry);
     const depth = point.y - current.display.bounds.y;
-    nearTop = depth >= 0 && depth < NEAR_TOP_DEPTH && Math.abs(point.x - current.geometry.centerX) < current.canvas.width;
+    const inTopBand = depth >= 0 && depth < NEAR_TOP_DEPTH && Math.abs(point.x - current.geometry.centerX) < current.canvas.width;
+    nearTop = inTopBand && (enterAt !== null || now - lastCursorMoveAt < NEAR_TOP_IDLE_MS);
     setPeeked(!expanded && (onEntry || nearEntry));
     // Transparent parts of the stable canvas must not swallow desktop clicks.
     pointerInside = shellContains(current, point);
@@ -806,6 +828,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     destroyBlur();
     resetShellMotion(); refreshInFlight = null;
     summaryMeasured = false; summaryMeasurement = null; settleSummary = false;
+    lastHidden = null;
     for (const s of surfaces) {
       disposeGlass(s);
       const win = windows[s];
@@ -845,7 +868,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
           if (windows[s] !== win) return;
           windows[s] = null; delete ignoredMouse[s]; ready[s] = false; shapes[s] = null; lastSent[s] = '';
           disposeGlass(s); nativeMaterial[s] = false;
-          if (s === 'notch') { motion = null; pointerInside = capturing = false; stopScrollMonitor(); }
+          if (s === 'notch') { motion = null; pointerInside = capturing = false; lastHidden = null; stopScrollMonitor(); }
         });
         nativeMaterial[s] = key === 'vibrancy';
         if (key === 'liquid') {
@@ -855,6 +878,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         win.setAlwaysOnTop(true, 'status');
         installNonActivatingInput(win);
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+        // The shell sits on the camera housing, so it must not slide away with a Space.
+        keepStationaryAcrossSpaces(win);
         win.setHiddenInMissionControl?.(true); win.setOpacity(0); ignoreMouse(s, true);
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         win.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -878,7 +903,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     updateGlassAppearance();
     startScrollMonitor();
     refreshGeometry(); visibility();
-    if (restoreSummary) refreshLayout();
+    refreshLayout();
     if (!pollTimer) schedulePoll();
   }
   function stop({ preserveSummary = false } = {}) {
@@ -887,6 +912,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // example disabling the notch) still resets it.
     if (!preserveSummary) summaryDismissed = false;
     running = expanded = peeked = hoverTicked = nearTop = fullScreen = pointerInside = capturing = false; fullScreenCheckedAt = -Infinity; fullScreenDisplayId = null; enterAt = leaveAt = null;
+    lastHidden = null; lastCursor = null; lastCursorMoveAt = -Infinity;
     clearTimeout(pollTimer); pollTimer = null;
     if (screenListeners) { for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.removeListener(event, invalidateGeometry); screenListeners = false; }
     destroyWindows();
@@ -897,7 +923,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       // A shared renderer can leave a new or reloaded view opaque. Restore the
       // transparent canvas after page initialization, before revealing it.
       windows[s].setBackgroundColor('#00000000');
-      ready[s] = true; lastSent[s] = ''; refreshLayout(); send(s); visibility();
+      ready[s] = true; lastSent[s] = ''; lastHidden = null; refreshLayout(); send(s); visibility();
     },
     'topNotch:frame': (event, payload) => {
       if (ownedSender(event.sender) !== 'notch' || !motion || payload?.id !== motion.id
@@ -989,6 +1015,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       if (locked) {
         refreshEpoch++; expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;
         pointerInside = capturing = false;
+        lastCursor = null; lastCursorMoveAt = -Infinity;
         resetShellMotion(); destroyBlur(); stopScrollMonitor();
         clearTimeout(pollTimer); pollTimer = null;
       } else if (running) {

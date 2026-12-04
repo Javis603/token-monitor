@@ -86,16 +86,15 @@ test('fixed-period menu follows the glass theme and keeps labels left aligned', 
   assert.match(app, /setTimeout\(\(\) => \{[\s\S]*?void loadFixedPeriodHistory\(\{ force: true \}\);[\s\S]*?FIXED_PERIOD_HISTORY_RETRY_MS\)/);
   const refreshStats = app.slice(
     app.indexOf('async function refreshStats'),
-    app.indexOf('function onStatsPush')
+    app.indexOf('async function refreshStatusViewManually')
   );
-  assert.match(refreshStats, /await warmFixedPeriodHistory\(\{[\s\S]*?force: forceFixedPeriodHistory,[\s\S]*?retryFailed: forceFixedPeriodHistory,[\s\S]*?renderOnComplete: false[\s\S]*?\}\);/);
-  assert.match(refreshStats, /statsRenderScheduler\.request\(\);\s*void warmFixedPeriodHistory\(\{[\s\S]*?force: forceFixedPeriodHistory,[\s\S]*?retryFailed: forceFixedPeriodHistory,[\s\S]*?renderOnComplete: false[\s\S]*?\}\);/);
+  assert.match(refreshStats, /await warmFixedPeriodHistory\(fixedPeriodRefresh\);/);
+  assert.match(refreshStats, /statsRenderScheduler\.request\(\);\s*void warmFixedPeriodHistory\(fixedPeriodRefresh\);/);
   const loader = app.slice(app.indexOf('async function performFixedPeriodHistoryLoad'), app.indexOf('function loadFixedPeriodHistory'));
   assert.doesNotMatch(loader, /status: 'loading'[\s\S]*?if \(fixedPeriodRangesApi\.isDerived\(state\.period\)\) render\(\);/);
   assert.match(app, /createLatestRequestCoordinator\(\{/);
   assert.match(app, /function currentCalendarLocale\(\)[\s\S]*?resolveRegionalLocale\(\[\.\.\.preferredLanguages\(\), state\.settings\?\.locale\]\)/);
   assert.match(app, /fixedPeriodSnapshotFromDevices\(state\.period, fixedPeriodSources\(\), \{[\s\S]*?locale: currentCalendarLocale\(\)/);
-  assert.match(app, /force: forceFixedPeriodHistory,[\s\S]*?retryFailed: forceFixedPeriodHistory/);
   assert.match(app, /isDerived\(next\) && state\.fixedPeriodHistoryFailed[\s\S]*?warmFixedPeriodHistory\(\{ retryFailed: true, renderOnComplete: true \}\)/);
   assert.match(app, /fixedPeriodHistorySignature !== signature[\s\S]*?\|\| state\.fixedPeriodHistoryBusy\) \{[\s\S]*?void loadFixedPeriodHistory\(\);/);
   assert.match(boot, /\['today', 'month', 'yesterday', 'week', 'last7', 'last30', 'cycle', 'allTime'\]\.includes\(period\)/);
@@ -190,15 +189,180 @@ test('a pending local scan shows loading copy for missing range details', () => 
   const source = read('app.js');
   const state = { stats: { nativeRangesPending: true } };
   const context = { state, t: (key) => key };
-  vm.runInNewContext(source.slice(source.indexOf('function fixedPeriodMessage('),
+  vm.runInNewContext(source.slice(source.indexOf('function fixedPeriodMessageKey('),
     source.indexOf('function hidePeriodContentForMessage(')), context);
   const ready = { status: 'ready' };
-  assert.equal(context.fixedPeriodMessage(ready, 'session'), 'periodRange.sessionLoading');
-  assert.equal(context.fixedPeriodMessage(ready, 'project'), 'periodRange.projectLoading');
-  assert.equal(context.fixedPeriodMessage({ status: 'loading' }), 'periodRange.loading');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'session'), 'periodRange.sessionLoading');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'project'), 'periodRange.projectLoading');
+  assert.equal(context.fixedPeriodMessageKey({ status: 'loading' }), 'periodRange.loading');
   state.stats = {};
-  assert.equal(context.fixedPeriodMessage(ready, 'session'), 'periodRange.sessionUnavailable');
-  assert.equal(context.fixedPeriodMessage(ready, 'project'), 'periodRange.projectUnavailable');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'session'), 'periodRange.sessionUnavailable');
+  assert.equal(context.fixedPeriodMessageKey(ready, 'project'), 'periodRange.projectUnavailable');
+});
+
+// Runs the real renderAppContent with every other renderer name stubbed, and
+// reports which view it drew and whether it gave the page over to a message.
+function renderHeldRange({ breakdown, messageKey, openSession = null, stats = { periods: {} }, period = 'week', homeReturnVisible = false,
+  availability = { fixedUnavailable: true, detailUnavailable: breakdown === 'session' } }) {
+  const source = read('app.js');
+  const constants = ['PERIOD_LOADING_KEYS', 'PERIOD_INDEPENDENT_VIEWS'].map((name) => {
+    const start = source.indexOf(`const ${name} = `);
+    return source.slice(start, source.indexOf(';\n', start) + 2);
+  }).join('');
+  // renderStatsPending sits directly before renderAppContent.
+  const start = source.indexOf('function renderStatsPending(');
+  assert.ok(start !== -1 && start < source.indexOf('function renderAppContent('));
+  const body = source.slice(start, source.indexOf('\nfunction setStatus(', start));
+  const calls = [];
+  const stub = new Proxy(function () {}, { get: () => stub, apply: () => undefined });
+  const element = () => {
+    const classes = new Set(['hidden']);
+    return { classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name),
+      toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) } };
+  };
+  const els = new Proxy({}, { get: (target, key) => (target[key] ||= element()) });
+  els.sessionToolSubtotal.classList.remove('hidden'); // Visible before switching ranges.
+  const state = { breakdown, openSession, period, stats, settings: {}, suppressInitialNumberAnimation: true, homeReturnVisible };
+  const costs = [];
+  const record = (name) => (...args) => { calls.push([name, ...args]); };
+  const overrides = {
+    state, els, t: (key) => `t:${key}`,
+    visibleStatsSurface: () => 'main',
+    periodContentAvailability: () => availability,
+    setTotalCost: (...args) => { costs.push(args); },
+    formatNumber: String,
+    fixedPeriodMessageKey: () => messageKey,
+    fixedPeriodRangesApi: { isDerived: () => true },
+    hidePeriodContentForMessage: record('message'),
+    renderPeriodLoadingRows: record('loadingRows'),
+    renderRows: record('rows'),
+    renderHome: record('home'),
+    renderLimits: record('limits'),
+    renderTrends: record('trends'),
+    renderServiceStatus: record('status')
+  };
+  const scope = new Proxy(overrides, {
+    has: (target, key) => typeof key === 'string' && !(key in globalThis),
+    get: (target, key) => (key === Symbol.unscopables ? undefined : key in target ? target[key] : stub)
+  });
+  Function('scope', `with (scope) { ${constants}${body}\nrenderAppContent(); }`)(scope);
+  return { calls, state, els, costs };
+}
+
+test('a range still loading keeps the page shape instead of a lone message', () => {
+  for (const [breakdown, view] of [['session', 'loadingRows'], ['tool', 'loadingRows'], ['home', 'home'], ['trends', 'trends']]) {
+    const { calls, state, els } = renderHeldRange({ breakdown, messageKey: 'periodRange.loading' });
+    assert.deepEqual(calls.map(([name]) => name), [view], breakdown);
+    if (view === 'loadingRows') assert.equal(calls[0][1], 't:periodRange.loading');
+    assert.equal(state.periodLoadingReason, 't:periodRange.loading');
+    assert.equal(els.fixedPeriodMessage.classList.contains('hidden'), true);
+    assert.equal(els.sessionToolSubtotal.classList.contains('hidden'), true);
+    assert.equal(els.totalTokens.textContent, '—');
+  }
+});
+
+test('before the first snapshot every view keeps its shape instead of the static zeros', () => {
+  for (const [breakdown, view] of [['session', 'loadingRows'], ['tool', 'loadingRows'], ['home', 'home'],
+    ['trends', 'trends'], ['limits', 'limits'], ['status', 'status']]) {
+    const { calls, state, els } = renderHeldRange({ breakdown, messageKey: '', stats: null });
+    assert.deepEqual(calls.map(([name]) => name), [view], breakdown);
+    if (view === 'loadingRows') assert.equal(calls[0][1], 't:home.usageCollecting');
+    assert.equal(state.periodLoadingReason, 't:home.usageCollecting');
+    assert.equal(els.breakdown.classList.contains('hidden'), view !== 'loadingRows', breakdown);
+    assert.equal(els.totalTokens.textContent, '—');
+  }
+});
+
+test('Limits starts with skeletons in both modes and replaces them as quota data resolves', () => {
+  const source = read('app.js');
+  const provider = { provider: 'codex', status: 'ok', windows: [{ kind: 'session', usedPercent: 25 }] };
+  const panel = { children: [] };
+  const state = { mode: 'local', stats: null, settings: {} };
+  const row = status => ({ status, dataset: {} });
+  const context = {
+    state,
+    els: { limitsPanel: panel },
+    codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    enabledLimitProviderSet: () => new Set(['codex']),
+    syncPluginLimitsDemand() {},
+    desktopLimitRecords: () => state.stats?.limits?.providers ?? [],
+    desktopLimitProviders: () => [{ id: 'codex', label: 'Codex' }],
+    providersByLimitProviderId: records => new Map(records.map(record => [record.provider, [record]])),
+    limitProviderOrderApi: { orderedLimitProviders: providers => providers },
+    currentLocale: () => 'en',
+    limitProviderColor: () => '#000',
+    animateCachedLimitBarsFromZero() {},
+    captureLimitResetMotion() {},
+    animateLimitResets() {},
+    storedLimitRowShapes: () => ({}),
+    rememberLimitRowShapes() {},
+    renderLimitProviderPending: () => row('skeleton'),
+    renderLimitProviderSolo: (_id, _label, record) => row(record.status),
+    rendererDom: { reconcileChildren: (element, nodes) => { element.children = nodes; } }
+  };
+  const missing = source.slice(source.indexOf('function missingLimitProviderStatus('), source.indexOf('\nconst {\n  creditsAmount'));
+  const render = source.slice(source.indexOf('function renderLimits('), source.indexOf('function serviceStatusLabel('));
+  vm.runInNewContext(missing + render, context);
+
+  for (const mode of ['local', 'sync']) {
+    Object.assign(state, { mode, stats: null });
+    context.renderLimits();
+    assert.equal(panel.children[0].status, 'skeleton', mode);
+    state.stats = { limits: { providers: [] } };
+    context.renderLimits();
+    assert.equal(panel.children[0].status, mode === 'local' ? 'skeleton' : 'noSyncedData');
+    for (const record of [provider, { ...provider, windows: [], status: 'unavailable' }]) {
+      state.stats.limits.providers = [record];
+      context.renderLimits();
+      assert.equal(panel.children[0].status, record.status);
+    }
+  }
+});
+
+test('a view opened from a waiting Home keeps its way back', () => {
+  const { calls, els } = renderHeldRange({ breakdown: 'model', messageKey: '', stats: null, homeReturnVisible: true });
+  assert.equal(els.viewBackRow.classList.contains('hidden'), false);
+  assert.deepEqual(calls.map(([name]) => name), ['loadingRows']);
+});
+
+test('startup paints the waiting views before the window can first show', () => {
+  const source = read('app.js');
+  const init = source.slice(source.indexOf('async function init('), source.indexOf('\nfunction followOpenSessionToPeriod('));
+  const paint = init.indexOf('if (!state.stats) renderAppContent();');
+  assert.ok(paint > init.indexOf('initialSettingsApplied = true;'), 'after the saved view and appearance apply');
+  assert.ok(paint < init.indexOf('signalAppearanceReady'), 'before the window is told it may show');
+});
+
+test('a window the first scan has not reached shows no total until it lands', () => {
+  const settled = { fixedUnavailable: false, detailUnavailable: false };
+  const periods = { today: { totalTokens: 0, costUsd: 0 }, month: { totalTokens: 0, costUsd: 0 } };
+  const pending = renderHeldRange({ breakdown: 'tool', messageKey: '', period: 'month', availability: settled,
+    stats: { periods, nativeRangesPending: true, pendingPeriods: ['month', 'allTime'] } });
+  assert.equal(pending.els.totalTokens.textContent, '—');
+  assert.equal(pending.costs.at(-1)[2], false, 'no cost for an unknown window');
+  const landed = renderHeldRange({ breakdown: 'tool', messageKey: '', period: 'today', availability: settled,
+    stats: { periods, nativeRangesPending: true, pendingPeriods: ['month', 'allTime'] } });
+  assert.equal(landed.els.totalTokens.textContent, '0', 'a landed zero is a reading');
+  assert.equal(landed.costs.at(-1).length, 2, 'cost shown');
+});
+
+test('Limits and Status do not wait for the selected range', () => {
+  for (const view of ['limits', 'status']) {
+    const { calls, state } = renderHeldRange({ breakdown: view, messageKey: 'periodRange.loading' });
+    assert.deepEqual(calls.map(([name]) => name), [view]);
+    assert.equal(state.periodLoadingReason, '');
+  }
+});
+
+test('a settled unavailable range and an open session detail keep the message', () => {
+  for (const options of [
+    { breakdown: 'session', messageKey: 'periodRange.sessionUnavailable' },
+    { breakdown: 'trends', messageKey: 'periodRange.historyDisabled' },
+    { breakdown: 'session', messageKey: 'periodRange.sessionLoading', openSession: { kind: 'session' } }
+  ]) {
+    const { calls } = renderHeldRange(options);
+    assert.deepEqual(calls, [['message', `t:${options.messageKey}`]], options.messageKey);
+  }
 });
 
 test('refresh renders native Devices before the pending History read completes', async () => {

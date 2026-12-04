@@ -2017,18 +2017,25 @@ for (const sourceChange of [false, true]) test(`raw-only observations interrupt 
   }
 });
 
-for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pending history read distinguishes ${change} publications`, async () => {
+for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 'dock-replaced', 'dock-generation']) test(`a pending history read distinguishes ${change} publications`, async () => {
   const vm = require('node:vm');
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = source.indexOf('async function limitsHistoryPayload(');
   const end = source.indexOf('\nfunction getLimitsHistoryController(', start);
   const row = provider(at(2, 10));
+  const dock = change.startsWith('dock-');
+  let manual = { limits: { providers: [row] } };
   let complete;
   const context = {
-    latestStats: { limits: { providers: [row] } }, statsPushSource: null, hubModeGeneration: 0, scope: 'local',
+    latestStats: { limits: { providers: dock ? [] : [row] } }, statsPushSource: null, hubModeGeneration: 0, scope: 'local',
     currentHubStatsIdentity: () => context.scope, electronPresentationStats: stats => stats,
+    edgeDockHasCurrentManualStats: () => dock,
+    edgeDockStats: () => manual,
     accountSlotService: undefined, applyAccountOrder: records => records,
-    historyRowKey, getLimitsHistoryStore: () => ({ query: () => new Promise(resolve => { complete = resolve; }) }),
+    historyRowKey, getLimitsHistoryStore: () => ({ query: (_scope, queried) => {
+      assert.equal(queried, row);
+      return new Promise(resolve => { complete = resolve; });
+    } }),
     settings: {}, historyWindowHidden: () => false, historyMaskEmail: value => value,
     historyProviderCatalog: [], historyVendorColors: () => ({}),
     fontSettingsApi: require('../../src/shared/fontSettings'),
@@ -2037,7 +2044,8 @@ for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pendin
     crypto: require('node:crypto'), systemPreferences: {}
   };
   const read = vm.runInNewContext(source.slice(start, end) + '; limitsHistoryPayload;', context);
-  const pending = read(historyRowKey(row));
+  if (dock) assert.equal(await read(historyRowKey(row)), null, 'the Limits popup keeps its own publication');
+  const pending = read(historyRowKey(row), { dock });
   if (change === 'activity') {
     const previous = context.latestStats;
     context.latestStats = require('../../src/electron/syncDisplayStats').projectLocalActivity(previous, { observations: [], nativeSessions: {} });
@@ -2046,13 +2054,15 @@ for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pendin
   if (change === 'quota') context.latestStats = { ...context.latestStats, limits: { providers: [provider(at(2, 10, 5), 25)] } };
   if (change === 'removed') context.latestStats = { ...context.latestStats, limits: { providers: [] } };
   if (change === 'backend') context.scope = 'other-backend';
+  if (change === 'dock-replaced') manual = { limits: { providers: [provider(at(2, 10, 5), 25)] } };
+  if (change === 'dock-generation') context.hubModeGeneration++;
   complete({ windows: [{ key: 'weekly', window: row.windows[0] }] });
   const result = await pending;
-  if (change === 'activity') {
-    assert.ok(result, 'unrelated activity cannot cancel or close a quota preview');
+  if (change === 'activity' || change === 'dock-manual') {
+    assert.ok(result);
     assert.equal(result.windows.length, 1);
     assert.match(result.interfaceFont, /^"Token Monitor Noto Sans SC", "Token Monitor YaHei UI", /);
-  } else assert.equal(result, change === 'quota' ? undefined : null, 'a changed quota is superseded; a changed backend invalidates the card');
+  } else assert.equal(result, change === 'quota' || change === 'dock-replaced' ? undefined : null);
 });
 
 for (const interruption of ['allowance', 'reset', 'refill', 'failure']) {

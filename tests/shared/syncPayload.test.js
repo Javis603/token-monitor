@@ -528,7 +528,7 @@ test('postSyncPayload retries a 413 within the legacy 1 MiB budget', async () =>
   assert.ok(payload.sessionDetailsOmitted.month > 0);
 });
 
-test('postSyncPayload reports the actual reduced size after budget omission', async () => {
+test('postSyncPayload fits oversized projects without logging inline omission', async () => {
   let postedBody = '';
   const logs = [];
   const { payload } = await postSyncPayload(async (_url, options) => {
@@ -547,7 +547,8 @@ test('postSyncPayload reports the actual reduced size after budget omission', as
 
   const postedBytes = Buffer.byteLength(postedBody, 'utf8');
   assert.equal(payload.allTimeProjectsOmitted, true);
-  assert.equal(logs[0], `all-time project breakdown omitted; payload reduced to ${postedBytes} bytes (budget ${SYNC_PAYLOAD_BUDGET_BYTES})`);
+  assert.ok(postedBytes <= SYNC_PAYLOAD_BUDGET_BYTES);
+  assert.deepEqual(logs, []);
 });
 
 test('serializeSyncPayload keeps totals and projects while bounding large month session detail', () => {
@@ -649,7 +650,7 @@ test('serializeSyncPayload omits an oversized period project rollup as a final f
   assert.equal(Object.keys(summary.month.projects).length, 30);
 });
 
-test('postSyncPayload reports omitted session detail without changing period totals', async () => {
+test('postSyncPayload silently trims inline sessions without changing period totals', async () => {
   const sessionCount = 6000;
   const sessions = Object.fromEntries(Array.from({ length: sessionCount }, (_, index) => [
     `claude:s${index}`,
@@ -674,7 +675,7 @@ test('postSyncPayload reports omitted session detail without changing period tot
   assert.ok(Buffer.byteLength(JSON.stringify(posted), 'utf8') <= SYNC_PAYLOAD_BUDGET_BYTES);
   assert.deepEqual(posted.sessionDetailsOmitted, payload.sessionDetailsOmitted);
   assert.ok(payload.sessionDetailsOmitted.month > 0);
-  assert.match(logs.at(-1), /^session detail omitted for sync \(month: \d+\)/);
+  assert.deepEqual(logs, []);
 });
 
 

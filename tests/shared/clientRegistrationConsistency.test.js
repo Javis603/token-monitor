@@ -88,9 +88,10 @@ test('source markers declare each WSL path once and preserve discovery order', (
     '.proma/sdk-config/sessions', '.proma/sdk-config/projects', '.proma-dev/agent-sessions',
     '.proma-dev/sdk-config/sessions', '.proma-dev/sdk-config/projects',
     '.lmstudio/server-logs', '.unsloth/studio/studio.db',
-    '.local/share/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions.db',
-    '.config/Devin/User/acp-events', '.config/devin/User/acp-events',
-    'AppData/Roaming/Devin/User/acp-events', 'Library/Application Support/Devin/User/acp-events',
+    '.local/share/devin/cli/sessions.db', '.local/share/devin/cli/sessions',
+    'AppData/Roaming/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions',
+    ...['Library/Application Support', '.config', 'AppData/Roaming'].flatMap(base =>
+      ['Devin', 'devin'].flatMap(app => ['acp-events', 'acp-messages'].map(store => `${base}/${app}/User/${store}`))),
     '.fx/sessions', '.minimax/v2/sessions', '.mavis/v2/sessions', '.vibe/logs/session',
     '.prime/agent/sessions', '.prime/agent/session-artifacts', '.qoder/projects', '.qoder-cn/projects', '.jcode/sessions', '.junie/sessions', '.opencodereview/sessions',
     'Library/Application Support/Claude/local-agent-mode-sessions',

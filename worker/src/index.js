@@ -2,7 +2,7 @@ import projectPages from './shared/projectPages.js';
 import uploadDelta from './shared/uploadDelta.js';
 import fixedRangeUploads from './shared/fixedRangeUploads.js';
 import { FIXED_RANGE_HEADER, FIXED_RANGE_VERSION, legacyFixedRangeView, rangesMatchDeviceDay, redactDailyRangeSnapshot, removedPagedClients, restorePagedClientSessions } from './shared/fixedRangeSync.js';
-import { publicLimits } from './shared/limits/core.js';
+import { publicLimits, projectLimitPlanLabels } from './shared/limits/core.js';
 import subscriptionDisplay from './shared/subscriptionDisplay.js';
 import currency from './shared/currency.js';
 import syncContent from './shared/syncContent.js';
@@ -361,7 +361,7 @@ export class HubDO {
       const policies = await storage.list({ prefix: TITLE_POLICY_PREFIX });
       for (const [key, policy] of policies) {
         if (key.startsWith(TITLE_POLICY_PREFIX) && !enabled && policy?.enabled === true) {
-          await storage.put(key, syncContent.nextTitlePolicy(policy, false));
+          await storage.put(key, syncContent.suspendTitlePolicy(policy));
         }
       }
       const rangeIndexes = policies.size ? await storage.list({ prefix: 'fixedRanges:' }) : [];
@@ -417,7 +417,7 @@ export class HubDO {
     });
   }
 
-  async setSyncTitlePolicy(deviceId, enabled) {
+  async setSyncTitlePolicy(deviceId, enabled, owner, claim) {
     let changed = false;
     const policy = await this.mutate(() => this.withStorageTransaction(async (storage) => {
       if (enabled === true && !this.syncSessionTitles) {
@@ -427,11 +427,11 @@ export class HubDO {
       }
       const key = `${TITLE_POLICY_PREFIX}${deviceId}`;
       const previous = await storage.get(key);
-      const next = syncContent.nextTitlePolicy(previous, enabled);
-      if (enabled && syncContent.normalizeTitlePolicy(previous).enabled) return next;
+      const { current: next, changed: policyChanged } = syncContent.updateTitlePolicy(previous, enabled, owner, claim);
+      if (!policyChanged) return next;
       this.uploadBaselines.forget(deviceId);
       await storage.put(key, next);
-      if (!enabled) {
+      if (!enabled || (claim && previous?.owner !== owner)) {
         const record = await storage.get(`dev:${deviceId}`);
         if (record) await storage.put(`dev:${deviceId}`, stripSessionTextFromDeviceRecord(record));
         const rangeKey = `fixedRanges:${deviceId}`;
@@ -511,8 +511,9 @@ export class HubDO {
       const stamp = rangeRevisions.get(`fixedRangeRevision:${deviceId}`);
       return stamp?.observedAt === updatedAt && stamp.day === periodWindows?.today?.key ? [[deviceId, stamp.revision]] : [];
     }));
-    stats.syncSettingsRevisions = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async (kind) => [kind, (await this.getSyncSettings(kind)).revision])));
-    return stats;
+    const syncSettings = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async kind => [kind, await this.getSyncSettings(kind)])));
+    stats.syncSettingsRevisions = Object.fromEntries(Object.entries(syncSettings).map(([kind, document]) => [kind, document.revision]));
+    return projectLimitPlanLabels(stats, syncSettings.limitAccountPresentation.value);
   }
 
   ensureHeartbeat() {
@@ -730,15 +731,14 @@ export class HubDO {
           this.broadcast('sync-settings').catch(() => {});
           return jsonResponse(200, { ok: true, ...next });
         }
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-          || Object.keys(payload).some((key) => key !== 'enabled') || typeof payload.enabled !== 'boolean') {
-          return jsonResponse(400, { error: 'bad_request', message: 'enabled must be a boolean' });
-        }
-        const policy = await this.setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), payload.enabled);
+        const { enabled, owner, claim } = syncContent.parseTitlePolicyRequest(payload);
+        const policy = await this.setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), enabled, owner, claim);
         return jsonResponse(200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return jsonResponse(409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return jsonResponse(403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return jsonResponse(403, { error: error.code, message: error.message });
+        }
         return jsonResponse(400, { error: 'bad_request', message: error.message });
       }
     }
@@ -749,7 +749,8 @@ export class HubDO {
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/devices') {
       const devices = await this.listDevices();
-      return jsonResponse(200, { devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, {}, request);
+      const presentation = (await this.getSyncSettings('limitAccountPresentation')).value;
+      return jsonResponse(200, projectLimitPlanLabels({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/history') {

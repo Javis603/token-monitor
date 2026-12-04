@@ -529,7 +529,7 @@ test('capability tags explain how each provider is collected in settings', () =>
   assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
   assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
-  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["Desktop app/OAuth"]);
+  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
@@ -5607,7 +5607,7 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true \? refreshManualStats\(\) : fetchStats\(options\)\);/);
+  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)\);/);
   assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per

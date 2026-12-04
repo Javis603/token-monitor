@@ -10,6 +10,7 @@ let sqlite = null;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 
 const { readSessionDetail } = require('../../src/shared/sessionDetail');
+const { withTransaction } = require('../helpers/sqliteFixture');
 
 const maybe = sqlite ? test : test.skip;
 
@@ -29,22 +30,24 @@ function makeFixture() {
   tmpDirs.push(tmp);
   const file = path.join(tmp, 'opencode.db');
   const db = new sqlite.DatabaseSync(file);
-  db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)');
-  db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
-  db.exec('CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
-  db.prepare('INSERT INTO session VALUES (?,?,?,?,?)').run('s1', null, 'Greeting', T0, T2);
-  const insM = db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)');
-  const asst = (cost, tokens, createdMs) => JSON.stringify({ role: 'assistant', providerID: 'opencode', cost, tokens, time: { created: createdMs } });
-  const user = (createdMs) => JSON.stringify({ role: 'user', time: { created: createdMs } });
-  insM.run('m0', 's1', T0, T0, user(T0));
-  insM.run('m1', 's1', T1, T1, asst(0.5, { total: 9441, input: 9416, output: 9, reasoning: 16, cache: { read: 0, write: 0 } }, T1));
-  insM.run('m2', 's1', T2, T2, user(T2));
-  insM.run('m3', 's1', T3, T3, asst(0.25, { total: 100, input: 50, output: 30, reasoning: 5, cache: { read: 15, write: 0 } }, T3));
-  insM.run('m4', 's1', T4, T4, asst(0.1, { total: 200, input: 120, output: 40, reasoning: 0, cache: { read: 40, write: 0 } }, T4));
-  const insP = db.prepare('INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)');
-  insP.run('p0', 'm0', 's1', T0, T0, JSON.stringify({ type: 'text', text: 'Hello there' }));
-  insP.run('p1', 'm2', 's1', T2, T2, JSON.stringify({ type: 'text', text: 'Do a search' }));
-  insP.run('p2', 'm3', 's1', T3, T3, JSON.stringify({ type: 'tool', tool: 'websearch' }));
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)');
+    db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
+    db.exec('CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
+    db.prepare('INSERT INTO session VALUES (?,?,?,?,?)').run('s1', null, 'Greeting', T0, T2);
+    const insM = db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)');
+    const asst = (cost, tokens, createdMs) => JSON.stringify({ role: 'assistant', providerID: 'opencode', cost, tokens, time: { created: createdMs } });
+    const user = (createdMs) => JSON.stringify({ role: 'user', time: { created: createdMs } });
+    insM.run('m0', 's1', T0, T0, user(T0));
+    insM.run('m1', 's1', T1, T1, asst(0.5, { total: 9441, input: 9416, output: 9, reasoning: 16, cache: { read: 0, write: 0 } }, T1));
+    insM.run('m2', 's1', T2, T2, user(T2));
+    insM.run('m3', 's1', T3, T3, asst(0.25, { total: 100, input: 50, output: 30, reasoning: 5, cache: { read: 15, write: 0 } }, T3));
+    insM.run('m4', 's1', T4, T4, asst(0.1, { total: 200, input: 120, output: 40, reasoning: 0, cache: { read: 40, write: 0 } }, T4));
+    const insP = db.prepare('INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)');
+    insP.run('p0', 'm0', 's1', T0, T0, JSON.stringify({ type: 'text', text: 'Hello there' }));
+    insP.run('p1', 'm2', 's1', T2, T2, JSON.stringify({ type: 'text', text: 'Do a search' }));
+    insP.run('p2', 'm3', 's1', T3, T3, JSON.stringify({ type: 'tool', tool: 'websearch' }));
+  });
   db.close();
   return file;
 }
@@ -112,19 +115,21 @@ function makeCurrentFixture() {
   tmpDirs.push(tmp);
   const file = path.join(tmp, 'opencode.db');
   const db = new sqlite.DatabaseSync(file);
-  db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
-  db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)');
-  db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?)').run('s1', 'Greeting', 'D:/repo', T0, T4);
-  const ins = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
-  const asst = (cost, tokens, createdMs, content) => JSON.stringify({
-    time: { created: createdMs }, agent: 'build', model: { id: 'big-pickle', providerID: 'opencode' }, content, cost, tokens, finish: 'stop'
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
+    db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)');
+    db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?)').run('s1', 'Greeting', 'D:/repo', T0, T4);
+    const ins = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
+    const asst = (cost, tokens, createdMs, content) => JSON.stringify({
+      time: { created: createdMs }, agent: 'build', model: { id: 'big-pickle', providerID: 'opencode' }, content, cost, tokens, finish: 'stop'
+    });
+    const user = (createdMs, text) => JSON.stringify({ time: { created: createdMs }, text });
+    ins.run('m0', 's1', 'user', 0, T0, T0, user(T0, 'Hello there'));
+    ins.run('m1', 's1', 'assistant', 1, T1, T1, asst(0.5, { input: 9416, output: 9, reasoning: 16, cache: { read: 0, write: 0 } }, T1, [{ type: 'text', text: 'Hi, reply text' }]));
+    ins.run('m2', 's1', 'user', 2, T2, T2, user(T2, 'Do a search'));
+    ins.run('m3', 's1', 'assistant', 3, T3, T3, asst(0.25, { input: 50, output: 30, reasoning: 5, cache: { read: 15, write: 0 } }, T3, [{ type: 'tool', name: 'websearch' }]));
+    ins.run('m4', 's1', 'assistant', 4, T4, T4, asst(0.1, { input: 120, output: 40, reasoning: 0, cache: { read: 40, write: 0 } }, T4, []));
   });
-  const user = (createdMs, text) => JSON.stringify({ time: { created: createdMs }, text });
-  ins.run('m0', 's1', 'user', 0, T0, T0, user(T0, 'Hello there'));
-  ins.run('m1', 's1', 'assistant', 1, T1, T1, asst(0.5, { input: 9416, output: 9, reasoning: 16, cache: { read: 0, write: 0 } }, T1, [{ type: 'text', text: 'Hi, reply text' }]));
-  ins.run('m2', 's1', 'user', 2, T2, T2, user(T2, 'Do a search'));
-  ins.run('m3', 's1', 'assistant', 3, T3, T3, asst(0.25, { input: 50, output: 30, reasoning: 5, cache: { read: 15, write: 0 } }, T3, [{ type: 'tool', name: 'websearch' }]));
-  ins.run('m4', 's1', 'assistant', 4, T4, T4, asst(0.1, { input: 120, output: 40, reasoning: 0, cache: { read: 40, write: 0 } }, T4, []));
   db.close();
   return file;
 }
@@ -159,33 +164,35 @@ function makeMigratedFixture({ representedSummary = false, currentCompactionUsag
   tmpDirs.push(tmp);
   const file = path.join(tmp, 'opencode.db');
   const db = new sqlite.DatabaseSync(file);
-  db.exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER, time_updated INTEGER);
-    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
-    CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
-    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER, cost REAL);
-    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);`);
-  db.prepare('INSERT INTO session VALUES (?,?,?,?)').run('s1', 'Migrated', T0, summaryTime);
-  db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?)').run('s1', 'Migrated', T0, summaryTime, 300, 3);
-  const usage = (input, cost) => ({ cost, tokens: { input, output: 0, cache: { read: 0, write: 0 } } });
-  const old = db.prepare('INSERT INTO message VALUES (?,?,?,?,?)');
-  const legacy = (id, created, data, sessionId = 's1') => old.run(id, sessionId, created, created, JSON.stringify({ ...data, time: { created, completed: created + 1 } }));
-  legacy('user', T0, { role: 'user' });
-  legacy('answer', T1, { role: 'assistant', ...usage(100, 1) });
-  legacy('compact', T2, { role: 'user' });
-  legacy('summary', summaryTime, { role: 'assistant', parentID: 'compact', summary: true, ...usage(200, 2) });
-  // Unrelated legacy rows are not permission to add a second copy of history.
-  legacy('unmapped', T3, { role: 'assistant', ...usage(400, 4) });
-  legacy('other-summary', T3, { role: 'assistant', parentID: 'compact', summary: true, ...usage(800, 8) }, 'other-session');
-  db.prepare('INSERT INTO part VALUES (?,?,?,?,?,?)').run('compact-part', 'compact', 's1', T2, T2, JSON.stringify({ type: 'compaction', auto: true }));
-  const current = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
-  const add = (id, type, seq, created, data) => current.run(id, 's1', type, seq, created, created, JSON.stringify({ time: { created }, ...data }));
-  add('user', 'user', 0, T0, { text: 'Original prompt' });
-  add('answer', 'assistant', 1, T1, { content: [{ type: 'tool', name: 'shell' }], ...usage(100, 1), finish: 'stop' });
-  if (!omittedCompaction) add('compact', 'compaction', 2, T2, {
-    status: 'completed', reason: 'auto', summary: 'Summary', recent: '',
-    ...(currentCompactionUsage ? usage(250, 2.5) : {})
+  withTransaction(db, () => {
+    db.exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER, cost REAL);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);`);
+    db.prepare('INSERT INTO session VALUES (?,?,?,?)').run('s1', 'Migrated', T0, summaryTime);
+    db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?)').run('s1', 'Migrated', T0, summaryTime, 300, 3);
+    const usage = (input, cost) => ({ cost, tokens: { input, output: 0, cache: { read: 0, write: 0 } } });
+    const old = db.prepare('INSERT INTO message VALUES (?,?,?,?,?)');
+    const legacy = (id, created, data, sessionId = 's1') => old.run(id, sessionId, created, created, JSON.stringify({ ...data, time: { created, completed: created + 1 } }));
+    legacy('user', T0, { role: 'user' });
+    legacy('answer', T1, { role: 'assistant', ...usage(100, 1) });
+    legacy('compact', T2, { role: 'user' });
+    legacy('summary', summaryTime, { role: 'assistant', parentID: 'compact', summary: true, ...usage(200, 2) });
+    // Unrelated legacy rows are not permission to add a second copy of history.
+    legacy('unmapped', T3, { role: 'assistant', ...usage(400, 4) });
+    legacy('other-summary', T3, { role: 'assistant', parentID: 'compact', summary: true, ...usage(800, 8) }, 'other-session');
+    db.prepare('INSERT INTO part VALUES (?,?,?,?,?,?)').run('compact-part', 'compact', 's1', T2, T2, JSON.stringify({ type: 'compaction', auto: true }));
+    const current = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
+    const add = (id, type, seq, created, data) => current.run(id, 's1', type, seq, created, created, JSON.stringify({ time: { created }, ...data }));
+    add('user', 'user', 0, T0, { text: 'Original prompt' });
+    add('answer', 'assistant', 1, T1, { content: [{ type: 'tool', name: 'shell' }], ...usage(100, 1), finish: 'stop' });
+    if (!omittedCompaction) add('compact', 'compaction', 2, T2, {
+      status: 'completed', reason: 'auto', summary: 'Summary', recent: '',
+      ...(currentCompactionUsage ? usage(250, 2.5) : {})
+    });
+    if (representedSummary) add('summary', 'assistant', 3, summaryTime, { content: [], ...usage(200, 2), finish: 'stop' });
   });
-  if (representedSummary) add('summary', 'assistant', 3, summaryTime, { content: [], ...usage(200, 2), finish: 'stop' });
   db.close();
   return file;
 }

@@ -199,6 +199,115 @@ test('anchored tick replaces a stale anchor title with the freshly resolved rena
   assert.equal(summary.allTime.sessions[sessionKey].title, 'New name', 'a rename must reach the derived all-time window');
 });
 
+test('anchor writes follow publication, coalesce slow writes and preserve the last good file', async (t) => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-anchor-writes-'));
+  const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  const file = path.join(shared, 'collector-anchor.json');
+  const publication = Promise.withResolvers();
+  const slowWrite = Promise.withResolvers();
+  const updates = [];
+  const writes = [];
+  const renameAttempts = [];
+  const anchorsBeforeRename = [];
+  const writeFile = fs.promises.writeFile;
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'writeFile', async (target, contents, options) => {
+    if (typeof target !== 'string' || !target.startsWith(`${file}.`)) return writeFile(target, contents, options);
+    const total = JSON.parse(contents).today.totalTokens;
+    writes.push(total);
+    if (total === 20) await slowWrite.promise;
+    return writeFile(target, contents, options);
+  });
+  t.mock.method(fs.promises, 'rename', async (source, target) => {
+    if (target !== file) return rename(source, target);
+    const total = JSON.parse(fs.readFileSync(source, 'utf8')).today.totalTokens;
+    renameAttempts.push(total);
+    if (fs.existsSync(target)) anchorsBeforeRename.push(JSON.parse(fs.readFileSync(target, 'utf8')).today.totalTokens);
+    if (total === 20) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    if (total === 40 && renameAttempts.at(-2) !== 40) {
+      throw Object.assign(new Error('temporarily locked'), { code: 'EPERM' });
+    }
+    return rename(source, target);
+  });
+
+  let tokens = 10;
+  let handle;
+  let replacement;
+  const options = {
+    ...baseOptions, homeDir: shared, projectsEnabled: false, watchEnabled: false,
+    intervalMs: 3600000, wslScanEnabled: false, sessionActivityPolling: false,
+    runTokscale: async ({ flags }) => ({ entries: [{ client: 'claude', sessionId: 'one', model: 'claude-opus',
+      input: flags.includes('--since') ? tokens * 10 : tokens, output: 0, cost: 0 }] }),
+    onUpdate: async (summary) => {
+      updates.push(summary.today.totalTokens);
+      if (summary.today.totalTokens === 10) await publication.promise;
+    }
+  };
+  try {
+    handle = freshCollector().startCollector(options);
+    await waitForCondition(() => updates.length === 1);
+    assert.equal(fs.existsSync(file), false, 'anchor write waits for publication');
+    assert.deepEqual(writes, []);
+    publication.resolve();
+    await handle.whenIdle();
+    const original = fs.readFileSync(file, 'utf8');
+    assert.equal(JSON.parse(original).today.totalTokens, 10);
+
+    let ticksFinished = false;
+    const nextTicks = (async () => {
+      for (const total of [20, 30, 40]) {
+        tokens = total;
+        await handle.tick('manual');
+        if (total === 20) await waitForCondition(() => writes.includes(20));
+      }
+      ticksFinished = true;
+    })();
+    await Promise.race([nextTicks, waitForCondition(() => ticksFinished)]);
+    assert.deepEqual(updates, [10, 20, 30, 40], 'ticks can finish while a write is blocked');
+    assert.deepEqual(writes, [10, 20]);
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+
+    handle.stop();
+    let idle = false;
+    const drained = handle.whenIdle().then(() => { idle = true; });
+    const restartScans = [];
+    const restartUpdates = [];
+    tokens = 45;
+    replacement = freshCollector().startCollector({
+      ...options, startBarrier: drained,
+      runTokscale: async (request) => {
+        restartScans.push(request.flags);
+        return options.runTokscale(request);
+      },
+      onUpdate: (summary) => restartUpdates.push(summary.allTime.totalTokens)
+    });
+    await new Promise(setImmediate);
+    assert.equal(idle, false, 'graceful shutdown waits for queued writes');
+    assert.deepEqual(restartScans, []);
+    slowWrite.resolve();
+    await replacement.whenIdle();
+    assert.deepEqual(restartScans, [['--today']]);
+    assert.deepEqual(restartUpdates, [405], 'replacement uses the newly persisted history');
+    assert.deepEqual(writes, [10, 20, 40]);
+    assert.deepEqual(renameAttempts, [10, 20, 40, 40]);
+    assert.deepEqual(anchorsBeforeRename, [10, 10, 10], 'failed rename attempts leave the previous anchor intact');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).today.totalTokens, 40);
+    assert.deepEqual(fs.readdirSync(shared).filter(name => name.startsWith('collector-anchor.json')), ['collector-anchor.json']);
+  } finally {
+    publication.resolve();
+    slowWrite.resolve();
+    replacement?.stop();
+    handle?.stop();
+    await replacement?.whenIdle();
+    await handle?.whenIdle();
+    if (previousShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousShared;
+    delete require.cache[collectorPath];
+    fs.rmSync(shared, { recursive: true, force: true });
+  }
+});
+
 test('restart restores local T3 title provenance and clears deleted titles on the first watch scan', async () => {
   const tmpShared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-anchor-'));
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
@@ -230,6 +339,7 @@ test('restart restores local T3 title provenance and clears deleted titles on th
     handle = freshCollector().startCollector(options);
     await waitForCondition(() => updates.length === 1);
     handle.stop();
+    await handle.whenIdle();
     handle = null;
     assert.equal(scans, 3);
     const saved = JSON.parse(fs.readFileSync(path.join(tmpShared, 'collector-anchor.json'), 'utf8'));
@@ -246,7 +356,8 @@ test('restart restores local T3 title provenance and clears deleted titles on th
       assert.equal(updates[1][period].totalTokens, 10);
     }
   } finally {
-    if (handle) handle.stop();
+    handle?.stop();
+    await handle?.whenIdle();
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     delete require.cache[collectorPath];
@@ -294,10 +405,12 @@ for (const update of ['deleted', 'renamed']) {
     try {
       handle = freshCollector().startCollector(options);
       await waitForCondition(() => updates.length === 1);
+      await handle.whenIdle();
       const file = path.join(tmpShared, 'collector-anchor.json');
       const original = JSON.parse(fs.readFileSync(file, 'utf8'));
       state = update;
       await handle.refreshClient('claude');
+      await handle.whenIdle();
       check(updates.at(-1));
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.deepEqual(saved.todayT3Titles, { 'claude:native': update === 'deleted' ? null : 'New T3 title' });
@@ -315,6 +428,7 @@ for (const update of ['deleted', 'renamed']) {
       for (const period of ['today', 'month', 'allTime']) assert.equal(seed[period].sessions['claude:native'].title || '', expected);
       state = 'failure';
       await handle.refreshClient('claude');
+      await handle.whenIdle();
       check(updates.at(-1));
       assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(saved), 'unchanged title state does not rewrite the anchor');
       handle.stop();
@@ -326,7 +440,8 @@ for (const update of ['deleted', 'renamed']) {
       assert.equal(scans - beforeRestart, 1);
       check(updates.at(-1));
     } finally {
-      if (handle) handle.stop();
+      handle?.stop();
+      await handle?.whenIdle();
       if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
       else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
       delete require.cache[collectorPath];
@@ -982,4 +1097,73 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
   assert.equal(updates.at(-1).month.totalTokens, 50, 'warm restart never reapplies an already counted delta');
   assert.equal(updates.at(-1).month.sessions['codex:historical'].t3ThreadId, unavailable ? undefined : 'app-thread');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved, 'refresh and restart preserve the migrated anchor and frozen baseline');
+});
+
+test('anchored watch ticks coalesce restart anchor writes and flush immediately on stop', async (t) => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-anchor-coalesce-'));
+  const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  const file = path.join(shared, 'collector-anchor.json');
+  const anchorWrites = [];
+  const writeFile = fs.promises.writeFile;
+  t.mock.method(fs.promises, 'writeFile', async (target, contents, opts) => {
+    if (typeof target === 'string' && target.startsWith(`${file}.`)) {
+      anchorWrites.push(JSON.parse(contents).t3Titles?.['claude:native'] || '');
+    }
+    return writeFile(target, contents, opts);
+  });
+
+  let title = 'Initial';
+  const updates = [];
+  let handle;
+  try {
+    handle = freshCollector().startCollector({
+      ...baseOptions,
+      homeDir: shared,
+      projectsEnabled: false,
+      watchEnabled: false,
+      intervalMs: 3600000,
+      wslScanEnabled: false,
+      sessionActivityPolling: false,
+      runTokscale: async () => ({
+        entries: [{ client: 'claude', sessionId: 'native', model: 'claude-opus', input: 10, output: 0, cost: 0 }]
+      }),
+      sessionMetadataDeps: {
+        sessionMetadataResolvers: new Map([['claude', () => new Map([['native', { title, t3Title: title, titleOnly: true }]])]])
+      },
+      onUpdate: (summary) => updates.push(summary)
+    });
+    await waitForCondition(() => updates.length === 1);
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial'], 'initial full scan writes anchor immediately');
+
+    // Burst of anchored watch-tick metadata updates must not flush immediately per tick.
+    title = 'Watch 1';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    title = 'Watch 2';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial'], 'watch-tick metadata updates coalesce instead of writing every tick');
+
+    // An explicit refresh flushes a pending watch-tick write even with no new metadata change.
+    await handle.tick('manual', { todayOnly: true });
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2'], 'explicit refresh flushes pending coalesced anchor');
+
+    // Graceful stop flushes the latest coalesced metadata before whenIdle resolves.
+    title = 'Watch 3';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2']);
+    handle.stop();
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2', 'Watch 3'], 'stop flushes one coalesced write with the latest state');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).t3Titles['claude:native'], 'Watch 3');
+  } finally {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (previousShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousShared;
+    delete require.cache[collectorPath];
+    fs.rmSync(shared, { recursive: true, force: true });
+  }
 });

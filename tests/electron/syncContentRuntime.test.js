@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createSyncContentRuntime, normalizeSyncContentState } = require('../../src/electron/syncContentRuntime');
 const { createSyncContentCredentialQueue } = require('../../src/electron/syncContentCredentials');
-const { normalizeSharedSyncValue } = require('../../src/shared/syncContent');
+const { normalizeSharedSyncValue, updateTitlePolicy } = require('../../src/shared/syncContent');
 
 function fixture(options = {}) {
   let context = { mode: 'client', url: 'https://hub.example', secret: 'private', deviceId: 'one' };
@@ -15,8 +15,11 @@ function fixture(options = {}) {
     customPricing: { version: 1, revision: 0, updatedAt: '', value: null } };
   const requests = [];
   const applied = [];
-  let policy = { enabled: false, generation: 1 };
+  const policies = new Map();
+  const policyKey = ctx => options.sharedPolicy ? 'shared' : ctx.url;
+  const policyFor = ctx => policies.get(policyKey(ctx)) || { enabled: false, generation: 1 };
   let unavailable = false;
+  let unavailableHub;
   let serverEnabled = true;
   let pause = null;
   let supported = true;
@@ -53,15 +56,17 @@ function fixture(options = {}) {
     },
     request: async (ctx, path, method, body) => {
       requests.push({ ctx, path, method, body });
-      if (pause) await pause;
-      if (unavailable) throw new Error('offline');
+      if (typeof pause === 'function') await pause(path, ctx, body);
+      else if (pause) await pause;
+      if (unavailable || ctx.url === unavailableHub) throw Object.assign(new Error('offline'), { code: 'ECONNRESET' });
       if (!supported) return { status: 404 };
       if (path === '/api/sync/content') return { status: 200,
-        body: { ok: true, version: 1, sharedSettings: true, sessionTitles: { enabled: serverEnabled } } };
+        body: { ok: true, version: 1, sharedSettings: true, sessionTitles: { enabled: serverEnabled, ...(options.scopedCleanup ? { scopedCleanup: true } : {}) } } };
       if (path.includes('/titles/')) {
         if (body.enabled && !serverEnabled) return { status: 403 };
-        policy = { enabled: body.enabled, generation: policy.generation + 1 };
-        return { status: 200, body: { ok: true, ...policy } };
+        const { current, changed } = updateTitlePolicy(policyFor(ctx), body.enabled, body.owner, body.claim);
+        if (changed) policies.set(policyKey(ctx), current);
+        return { status: 200, body: { ok: true, ...current } };
       }
       const kind = path.split('/').at(-1);
       if (method === 'PUT') {
@@ -74,9 +79,10 @@ function fixture(options = {}) {
   let runtime = createSyncContentRuntime(dependencies);
   return {
     get runtime() { return runtime; }, requests, values, docs, applied, cleanup,
-    get saved() { return saved; }, get policy() { return policy; },
+    get saved() { return saved; }, get policy() { return policyFor(context); }, policyFor,
     failWrites: kinds => { failedWrites = kinds; },
     offline: value => { unavailable = value; }, server: value => { serverEnabled = value; },
+    offlineHub: url => { unavailableHub = url; },
     supported: value => { supported = value; }, pause: value => { pause = value; },
     tick: ms => { time += ms; }, restart: () => { runtime = createSyncContentRuntime(dependencies); },
     context: () => context,
@@ -232,10 +238,42 @@ test('failed title revocation stops uploads immediately and survives restart', a
   assert.equal((await disabling).status.pendingTitleCleanup, true);
   f.restart();
   assert.equal(f.runtime.status().pendingTitleCleanup, true);
+  assert.equal(f.runtime.status().currentTitleCleanupPending, true);
   f.offline(false);
   assert.equal((await f.runtime.retryCleanup()).ok, true);
   assert.equal(f.policy.enabled, false);
   assert.equal(f.cleanup.size, 0);
+});
+
+for (const storageFails of [false, true]) test(`title removal preserves both shared-settings opt-ins after restart (storage fails: ${storageFails})`, async () => {
+  const f = fixture();
+  const identity = f.runtime.status().identity;
+  for (const kind of ['modelAliases', 'customPricing']) {
+    const preview = await f.runtime.preview(kind);
+    assert.equal((await f.runtime.configure({ ...preview, enabled: true, source: 'local' })).ok, true);
+  }
+  assert.equal((await f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, identity, confirmed: true
+  })).ok, true);
+
+  f.offline(true);
+  if (storageFails) f.failWrites(['preferences']);
+  await f.runtime.configure({ kind: 'sessionTitles', enabled: false, identity });
+  f.restart();
+  if (storageFails) {
+    assert.equal(f.runtime.status().error, 'cleanup_pending');
+    f.failWrites([]);
+  }
+  const retained = { sessionTitles: false, modelAliases: true, customPricing: true };
+  const offline = await f.runtime.refresh();
+  assert.equal(offline.pendingTitleCleanup, true);
+  assert.deepEqual(offline.enabled, retained);
+
+  f.offline(false);
+  const recovered = await f.runtime.refresh();
+  assert.equal(recovered.pendingTitleCleanup, false);
+  assert.deepEqual(recovered.enabled, retained);
+  assert.equal(f.policy.enabled, false);
 });
 
 test('connection changes clear consent and old credentials permit cleanup after restart', async () => {
@@ -249,6 +287,107 @@ test('connection changes clear consent and old credentials permit cleanup after 
   await f.runtime.retryCleanup();
   assert.equal(f.requests.at(-1).ctx.url, 'https://hub.example');
   assert.equal(f.saved.pendingTitleCleanup.length, 0);
+});
+
+for (const sharedPolicy of [false, true]) test(`scoped previous-Hub cleanup preserves the current Hub policy (shared store: ${sharedPolicy})`, async () => {
+  const f = fixture({ scopedCleanup: true, sharedPolicy });
+  const previous = f.context().url;
+  const enableTitles = () => f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  assert.equal((await enableTitles()).ok, true);
+  f.offlineHub(previous);
+  f.switch({ url: 'https://different.example', secret: 'different' });
+  f.restart();
+
+  const current = await f.runtime.refresh();
+  assert.equal(current.pendingTitleCleanup, true);
+  assert.equal(current.currentTitleCleanupPending, false);
+  assert.equal((await enableTitles()).ok, true);
+  const upload = await f.runtime.prepareUpload();
+  assert.equal(upload.syncSessionTitles, true);
+  assert.equal(f.saved.pendingTitleCleanup.length, 1);
+
+  f.offlineHub(undefined);
+  const result = await f.runtime.retryCleanup();
+  assert.equal(result.ok, true);
+  assert.equal(f.requests.at(-1).ctx.url, previous);
+  assert.equal(f.requests.at(-1).body.enabled, false);
+  assert.equal(result.status.enabled.sessionTitles, true);
+  assert.equal(f.policy.enabled, true);
+  assert.equal(f.policy.generation, upload.sessionTitleSyncGeneration);
+  assert.equal(f.policyFor({ url: previous }).enabled, sharedPolicy);
+});
+
+test('switching during scoped admission keeps the old cleanup bound to that admission', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const held = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  f.pause((_path, _ctx, body) => {
+    if (body?.claim) {
+      started.resolve(body.owner);
+      return held.promise;
+    }
+  });
+  const enabling = f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  const owner = await started.promise;
+  try {
+    f.switch({ url: 'https://different.example' });
+    assert.ok(f.saved.pendingTitleCleanup.length > 0);
+    assert.ok(f.saved.pendingTitleCleanup.every(row => row.owner === owner));
+  } finally {
+    held.resolve();
+  }
+  assert.equal((await enabling).ok, false);
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+});
+
+test('repeating scoped consent leaves the active admission available for cleanup on switch', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const identity = f.runtime.status().identity;
+  const previous = f.context();
+  const enable = () => f.runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity });
+  assert.equal((await enable()).ok, true);
+  const owner = f.saved.titleOwner;
+  const requests = f.requests.length;
+  assert.equal((await enable()).ok, true);
+  assert.equal(f.saved.titleOwner, owner);
+  assert.equal(f.requests.slice(requests).some(row => row.body?.claim), false);
+  f.switch({ url: 'https://different.example' });
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+  assert.equal(f.policyFor(previous).enabled, false);
+});
+
+test('retrying a scoped credential write retains ownership in the private journal', async () => {
+  const f = fixture({ scopedCleanup: true });
+  const identity = f.runtime.status().identity;
+  assert.equal((await f.runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity })).ok, true);
+  const owner = f.saved.titleOwner;
+  f.failWrites(['credentials']);
+  f.offline(true);
+  assert.equal((await f.runtime.configure({ kind: 'sessionTitles', enabled: false, identity })).ok, false);
+  f.failWrites(['credentialRemoval']);
+  f.offline(false);
+  assert.equal((await f.runtime.retryCleanup()).ok, false);
+  assert.equal(f.cleanup.get(identity).owner, owner);
+  f.failWrites([]);
+  f.restart();
+  assert.equal((await f.runtime.retryCleanup()).ok, true);
+  assert.equal(f.requests.at(-1).body.owner, owner);
+});
+
+test('legacy cleanup remains blocking when the previous Hub is unavailable', async () => {
+  const f = fixture();
+  const enable = () => f.runtime.configure({
+    kind: 'sessionTitles', enabled: true, confirmed: true, identity: f.runtime.status().identity
+  });
+  assert.equal((await enable()).ok, true);
+  f.offlineHub(f.context().url);
+  f.switch({ url: 'https://different.example' });
+  assert.equal((await f.runtime.refresh()).currentTitleCleanupPending, true);
+  assert.equal((await enable()).error, 'cleanup_pending');
 });
 
 test('first shared-settings enable requires a choice and preserves unknown prices and free rates', async () => {
@@ -333,6 +472,124 @@ test('each new shared revision catches up immediately rather than waiting a minu
     await f.runtime.refresh();
     assert.equal(f.runtime.status().revisions.modelAliases, revision);
   }
+});
+
+test('reconnecting clears a paused selection even when shared revisions did not change', async () => {
+  const f = fixture();
+  const preview = await f.runtime.preview('modelAliases');
+  await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  const stats = { syncSettingsRevisions: f.runtime.status().revisions };
+  for (let outage = 0; outage < 2; outage += 1) {
+    f.offline(true);
+    assert.equal((await f.runtime.refresh()).error, 'unreachable');
+    assert.equal(f.runtime.status().enabled.modelAliases, true);
+
+    const before = f.requests.length;
+    f.runtime.notifyStats(stats, { cached: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.requests.length, before, 'cached stats do not consume the reconnect retry');
+    f.offline(false);
+    f.runtime.notifyStats(stats);
+    f.runtime.notifyStats(stats);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.requests.length, before + 2, 'one capability check and one document read');
+    assert.equal(f.runtime.status().error, '');
+    assert.equal(f.runtime.status().enabled.modelAliases, true);
+  }
+});
+
+test('turning off one option offline preserves connection status and retries on reconnect', async () => {
+  const f = fixture();
+  for (const kind of ['modelAliases', 'customPricing']) {
+    const preview = await f.runtime.preview(kind);
+    await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  }
+  f.offline(true);
+  await f.runtime.refresh();
+  const off = await f.runtime.configure({
+    kind: 'customPricing', enabled: false, identity: f.runtime.status().identity
+  });
+  assert.equal(off.ok, true);
+  assert.equal(off.status.connectionError, 'unreachable');
+  assert.equal(off.status.enabled.modelAliases, true);
+
+  f.offline(false);
+  f.runtime.notifyStats({ syncSettingsRevisions: off.status.revisions });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().connectionError, '');
+});
+
+test('a successful title upload check leaves reconnect reconciliation pending', async () => {
+  const f = fixture();
+  const identity = f.runtime.status().identity;
+  await f.runtime.configure({ kind: 'sessionTitles', enabled: true, identity, confirmed: true });
+  f.offline(true);
+  assert.equal((await f.runtime.refresh()).connectionError, 'unreachable');
+
+  f.offline(false);
+  assert.equal((await f.runtime.prepareUpload()).syncSessionTitles, true);
+  assert.equal(f.runtime.status().connectionError, 'unreachable');
+  f.runtime.notifyStats({ syncSettingsRevisions: f.runtime.status().revisions });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().connectionError, '');
+});
+
+test('local collector stats still retry pending title cleanup', async () => {
+  const f = fixture();
+  const identity = f.runtime.status().identity;
+  await f.runtime.configure({ kind: 'sessionTitles', enabled: true, identity, confirmed: true });
+  f.offline(true);
+  await f.runtime.configure({ kind: 'sessionTitles', enabled: false, identity });
+  assert.equal(f.runtime.status().pendingTitleCleanup, true);
+
+  f.offline(false);
+  f.runtime.notifyStats({}, { localOverlay: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().pendingTitleCleanup, false);
+  assert.equal(f.policy.enabled, false);
+});
+
+test('a live Hub revision arriving during a local refresh triggers a follow-up read', async () => {
+  const f = fixture();
+  for (const kind of ['modelAliases', 'customPricing']) {
+    const preview = await f.runtime.preview(kind);
+    await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  }
+  let releasePricing;
+  let reachedPricing;
+  const pricingStarted = new Promise(resolve => { reachedPricing = resolve; });
+  const holdPricing = new Promise(resolve => { releasePricing = resolve; });
+  f.pause(path => {
+    if (!path.endsWith('/customPricing')) return undefined;
+    reachedPricing();
+    return holdPricing;
+  });
+  f.runtime.notifyStats({ syncSettingsRevisions: { modelAliases: 2 } }, { localOverlay: true });
+  await pricingStarted;
+  const localRefresh = f.runtime.refresh();
+  f.docs.modelAliases.revision = 3;
+  f.runtime.notifyStats({ syncSettingsRevisions: { modelAliases: 3 } });
+  releasePricing();
+  await localRefresh;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.runtime.status().revisions.modelAliases, 3);
+});
+
+test('cached copies of an unapplied revision cannot reset the outage throttle', async () => {
+  const f = fixture();
+  const preview = await f.runtime.preview('modelAliases');
+  await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  const stats = { syncSettingsRevisions: { modelAliases: 2 } };
+  f.offline(true);
+  assert.equal((await f.runtime.refresh()).error, 'unreachable');
+  const before = f.requests.length;
+  for (let repeat = 0; repeat < 3; repeat += 1) {
+    f.runtime.notifyStats(stats);
+    await new Promise(resolve => setImmediate(resolve));
+    f.runtime.notifyStats(stats, { cached: true });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(f.requests.length, before + 1);
 });
 
 test('opaque consent identity is stable on restart and changes with private destination binding', () => {

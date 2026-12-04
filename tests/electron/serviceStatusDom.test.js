@@ -214,10 +214,23 @@ test('Home limit rows share one column grid across accounts', () => {
   assert.match(cssRule(css, '.home-limit-reset'), /grid-column:\s*3;[^}]*justify-self:\s*end/s);
   // Hover reveal: a monochrome account shows its vendor colour.
   assert.match(css, /\.home-limit-account:hover \.home-limit-window:not\(\.is-low, \.is-exhausted\) \.home-limit-track\s*\{[^}]*--home-limit-bar:\s*var\(--home-vendor-color\)/s);
-  // Accounts are set apart by the Limits page's feathered hairline, softer than the module rules.
+  // Accounts share the Limits page's feathered hairline.
   const divider = cssRule(css, '.home-module-limits:not(.home-module-limits-classic) .home-limit-account + .home-limit-account::before,\n.home-session-row.starts-recent::after');
   assert.match(divider, /left:\s*0/);
-  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*rgba\(var\(--line-rgb\), 0\.075\) 22%/);
+  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*var\(--row-divider\) 22%/);
+});
+
+test('Home session rows share one column grid so devices, ages and amounts line up', () => {
+  const css = readRendererFile('styles.css');
+  const columns = cssRule(css, '.home-session-row,\n.home-module-session .home-module-body:has(> .home-session-row)');
+  assert.match(columns, /grid-template-columns:\s*10px 10px minmax\(0, 1fr\) fit-content\(26%\) auto minmax\(42px, auto\)/);
+  const subgridRows = cssRule(css, '.home-module-session .home-module-body > .home-session-row');
+  assert.match(subgridRows, /grid-column:\s*1 \/ -1/);
+  assert.match(subgridRows, /grid-template-columns:\s*subgrid/);
+  // Rows without a source device must not shift the age or amount columns.
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-list-name'), /grid-column:\s*3 \/ 5/);
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-session-ago'), /grid-column:\s*5/);
+  assert.match(cssRule(css, '.home-session-row .home-list-value'), /grid-column:\s*6/);
 });
 
 test('Home limit provider settings stay compact and list only enabled providers', () => {
@@ -247,7 +260,7 @@ test('Home limit provider settings stay compact and list only enabled providers'
 test('Home limit provider settings expand with the shared accordion transition', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderTrendSettingsList');
+  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderLimitsViewSettingsList');
   assert.match(app, /limits: \['homeLimitSettingsExpanded', 'homeLimitProviderContainer'\]/);
   assert.match(renderHomeSettingsList, /accordion-animated-container\$\{state\[subgroup\[0\]\] \? '' : ' hidden'\}/);
   assert.match(renderHomeSettingsList, /accordion-animation-inner/);

@@ -1,7 +1,8 @@
 'use strict';
 
-const { aggregateLimits } = require('../../shared/limits/core');
+const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
+const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
 const OPENCODE_COMPONENT_PROVENANCE_DETAIL = 'managed';
 
@@ -100,17 +101,16 @@ function isLocalDeviceRecord(device, options = {}) {
   return options.syncActive !== true;
 }
 
-function hidesLocalAntigravityRpc(provider, options) {
-  return options.antigravityLocalLimitsEnabled === false
-    && normalizeEnumId(provider?.provider) === 'antigravity'
-    && normalizeEnumId(provider?.source) === 'rpc'
+function hidesLocalAntigravityReading(provider, options) {
+  return normalizeEnumId(provider?.provider) === 'antigravity'
+    && !antigravityQuotaSourceAllows(normalizeAntigravityQuotaSource(options.antigravityQuotaSource), normalizeEnumId(provider?.source))
     && isLocalDeviceProvider(provider, options);
 }
 
 function projectProviders(providers, options, changedProviders) {
   let changed = false;
   const visible = providers.flatMap((provider) => {
-    if (hidesLocalAntigravityRpc(provider, options)) {
+    if (hidesLocalAntigravityReading(provider, options)) {
       changed = true;
       changedProviders?.add('antigravity');
       return [];
@@ -172,14 +172,13 @@ function projectAggregateProviders(stats, options = {}) {
   return { ...stats, limits: { ...stats.limits, providers: visibleProviders } };
 }
 
-function projectLimitStatsForDisplay(stats, options = {}) {
+function projectQuotaSources(stats, options) {
   if (!Array.isArray(stats?.devices)) return projectAggregateProviders(stats, options);
 
   const changedProviders = new Set();
   const visibleDevices = stats.devices.map(device => projectDeviceForDisplay(device, options, changedProviders));
-  // Older Hub snapshots can still carry a local RPC aggregate after sync
-  // composition has replaced this device's record with a fresh OAuth-only one.
-  if (stats.limits?.providers?.some(provider => hidesLocalAntigravityRpc(provider, options))) {
+  // A Hub snapshot can still carry an aggregate from the previous source mode.
+  if (stats.limits?.providers?.some(provider => hidesLocalAntigravityReading(provider, options))) {
     changedProviders.add('antigravity');
   }
   if (changedProviders.size === 0) return stats;
@@ -200,6 +199,10 @@ function projectLimitStatsForDisplay(stats, options = {}) {
       providers
     }
   };
+}
+
+function projectLimitStatsForDisplay(stats, options = {}) {
+  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
 }
 
 module.exports = {
