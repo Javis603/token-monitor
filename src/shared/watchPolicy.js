@@ -281,11 +281,10 @@ const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // parses" — tokscale gets the token data over RPC from the running language
 // server and only reads `brain/`+`conversations/` to enumerate session ids.
 // These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. The rest of the home is runtime and
-// cache material (bin/, builtin/, crashes/, antigravity_state.pbtxt …) that
-// would make every background write a scan trigger.
+// what tells us the synced cache went stale. Everything else — runtime dirs and
+// summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
+// metadata watches `conversation_summaries.db(-wal)` without RPC self-sync.
 const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
-const ANTIGRAVITY_SOURCE_FILES = new Set(['agyhub_summaries_proto.pb']);
 // `brain/` is watched one level deep only. Its children are per-session working
 // dirs holding plans, uploads and screenshots — on a 26-session home that is
 // ~508 directories and ~780 files for ~4 changes a week, while the actual
@@ -585,7 +584,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   const antigravityEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('antigravity');
   bound('antigravity', antigravityEnabled ? antigravityDataRoots(options.homeDir || os.homedir()) : [], (parts) => {
     if (parts.length === 1) {
-      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]) && !ANTIGRAVITY_SOURCE_FILES.has(parts[0]);
+      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]);
     }
     const firstChild = parts[0];
     if (!ANTIGRAVITY_SOURCE_DIRS.has(firstChild)) return true;
@@ -1007,17 +1006,23 @@ const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'unsloth', 'zcode', 'zed'
 ]);
 
-function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}) {
-  // Match SQLite's wal-index suffix, not one client's database basename: ZCode's
-  // file is db.sqlite-shm, whose name does not contain '.db-'. The suffix is
-  // required to be one of the SQLite extensions this collector's clients use, so
-  // the match cannot widen into an unrelated '-shm' sidecar, and it never matches
-  // the -wal or the database itself.
-  const name = path.basename(String(filePath || ''));
-  if (!/^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-shm$/.test(name)) return false;
+function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null) {
+  // Drop wal-index (`-shm`) and empty 0-byte `-wal` add/change sidecars that
+  // read-only SQLite scans create on quiescent WAL databases (committed WALs
+  // carry at least a 32-byte header + frame; checkpoints write the DB first).
+  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(path.basename(String(filePath || '')));
+  if (!match) return false;
   const resolved = path.resolve(filePath);
-  return SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
-    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))));
+  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
+    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))))) return false;
+  if (match[1] === 'shm') return true;
+  if (event === 'unlink') return false;
+  try {
+    const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+    return Boolean(stat?.isFile() && stat.size === 0);
+  } catch (_) {
+    return false;
+  }
 }
 
 module.exports = {

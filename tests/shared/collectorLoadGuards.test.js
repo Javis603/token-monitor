@@ -431,7 +431,7 @@ test('watchIgnoreMatcher bounds Antigravity roots to source and metadata inputs'
     assert.equal(ignored(path.join(tmp, root, 'brain')), false);
     assert.equal(ignored(path.join(tmp, root, 'conversations', 'session-a.db-wal')), false);
     assert.equal(ignored(path.join(tmp, root, 'annotations', 'session-a.pbtxt')), false);
-    assert.equal(ignored(path.join(tmp, root, 'agyhub_summaries_proto.pb')), false);
+    assert.equal(ignored(path.join(tmp, root, 'agyhub_summaries_proto.pb')), true);
     assert.equal(ignored(path.join(tmp, root, 'conversation_summaries.db')), false);
     assert.equal(ignored(path.join(tmp, root, 'conversation_summaries.db-wal')), false);
     assert.equal(ignored(path.join(tmp, root, 'conversation_summaries.db-shm')), true);
@@ -609,6 +609,12 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     await new Promise((resolve) => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
     assert.equal(calls.length, 4, 'reader-created SHM writes never schedule another scan');
     if (source === 'native' || source === 'configured-home') {
+      const summaryProto = path.join(dir, 'agyhub_summaries_proto.pb');
+      assert.equal(ignored(summaryProto), true, 'summary proto mirrors stay unwatched');
+      watchHandler('change', summaryProto);
+      await new Promise((resolve) => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
+      assert.equal(calls.length, 4, 'summary proto writes never schedule a scan');
+      assert.equal(syncs, initialSyncs, 'summary proto writes never request RPC self-sync');
       t.mock.timers.tick(11000);
       const usageFile = path.join(dir, 'conversations', 'title-session.pb');
       assert.equal(ignored(usageFile), false);

@@ -2749,6 +2749,7 @@ function startCollector(options) {
   const anchorPath = path.join(sharedDataDir(), 'collector-anchor.json');
   let pendingAnchorWrite;
   let anchorWrites;
+  let deferredAnchorWrite = null;
   function restoreAnchor() {
     if (options.anchorPersistenceEnabled === false) return;
     try {
@@ -2823,7 +2824,8 @@ function startCollector(options) {
   }
 
   function queueAnchorWrite(tickPricingRevision, tickSourceRevision) {
-    if (options.anchorPersistenceEnabled === false) return;
+    deferredAnchorWrite = null;
+    if (options.anchorPersistenceEnabled === false || !anchor) return;
     try {
       // Snapshot this tick's baseline before later ticks can mutate it. While
       // a write is in flight, only the latest pending snapshot is retained.
@@ -2922,6 +2924,7 @@ function startCollector(options) {
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
+      deferredAnchorWrite = null;
       anchor = null;
       wslAnchor = null;
       wslStatusAnchor = null;
@@ -3287,7 +3290,13 @@ function startCollector(options) {
       try {
         transformedSummary = await onUpdate?.(summary, reason);
       } finally {
-        if (anchorChanged) queueAnchorWrite(tickPricingRevision, tickSourceRevision);
+        const isWatchTick = anchored && String(reason || '').startsWith('watch:') && !stopped;
+        if (anchorChanged) {
+          if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: tickSourceRevision };
+          else queueAnchorWrite(tickPricingRevision, tickSourceRevision);
+        } else if (!isWatchTick && deferredAnchorWrite) {
+          queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
+        }
       }
       if (includeHistory) {
         // Only restore the old baseline when publication kept the old History.
@@ -3772,7 +3781,7 @@ function startCollector(options) {
       // Drop the wal-index sidecar of clients whose own scan recreates it, so
       // the collector cannot re-trigger itself. See
       // SELF_WATCHED_SQLITE_SIDECAR_CLIENTS for the measured per-client evidence.
-      if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient)) return;
+      if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient, event)) return;
       const eventClients = clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
       const activityClients = activityClientsForPath(filePath, activitySources);
       if (activityClients.length || eventClients.some(isSessionActivityClient)) {
@@ -3790,10 +3799,15 @@ function startCollector(options) {
       }
       // The read-only T3 reader can recreate -shm itself. Neither it nor other
       // activity-only writes are token usage, so they cannot request a scan.
-      if (eventClients.length === 0 && activitySources.some((source) => {
-        const relative = path.relative(source.dir, path.resolve(filePath || '.'));
-        return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
-      })) return;
+      // Likewise, a path inside a watched client root that every client's
+      // policy rejected must be dropped rather than widened to an all-client scan.
+      if (eventClients.length === 0 && (
+        clientsForWatchPath(filePath, rootsByClient).length > 0
+        || activitySources.some((source) => {
+          const relative = path.relative(source.dir, path.resolve(filePath || '.'));
+          return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+        })
+      )) return;
       activityRevision += 1;
       if (tickPending) {
         pendingActivityRevision = pendingActivityRevision === null
@@ -3986,6 +4000,7 @@ function startCollector(options) {
     pricingRefresher?.stop();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     if (intervalTimer) { clearTimeout(intervalTimer); intervalTimer = null; }
+    if (deferredAnchorWrite) queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
     activityScheduler?.stop();
     clearRolloverHistoryRetry();
     sourceSyncQueue.stop();
