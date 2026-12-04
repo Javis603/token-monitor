@@ -488,7 +488,7 @@ const { applyVibrancyMask } = require('./edgeDock/macVibrancyMask');
 const { maskCardMaterial } = require('./cardCanvas');
 const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
-const { preventAppActivation, setMoveToActiveSpace } = require('./macosSpaceBehavior');
+const { keepStationaryAcrossSpaces, preventAppActivation, releaseStationarySpace, setMoveToActiveSpace } = require('./macosSpaceBehavior');
 const {
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
@@ -5768,6 +5768,7 @@ function ensureNotchController() {
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onWebSurfaceChanged: () => { pluginRuntime?.refreshSurfaces(); syncPluginQuotaSurfaceDemand(); },
     installNonActivatingInput: (win) => preventAppActivation(win),
+    keepStationaryAcrossSpaces: (win) => keepStationaryAcrossSpaces(win),
     blurAvailable: () => nativeTheme.prefersReducedTransparency !== true,
     applyBlurMask: (win, mask, display) => {
       const scale = display?.scaleFactor || 2;
@@ -6960,6 +6961,8 @@ function stopAll() {
   }
   limitsHistoryController?.dispose();
   limitsHistoryStore?.closeSync();
+  // app.exit() skips before-quit, so the immediate quit releases it here too.
+  releaseStationarySpace();
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
 }
@@ -9797,6 +9800,7 @@ app.on('before-quit', () => {
   unregisterWindowToggleShortcut();
   edgeDockController?.stop();
   notchController?.dispose();
+  releaseStationarySpace();
   clearTimeout(notchRateTimer);
   electronWorkbuddyLocalAuth.dispose();
   if (skipForcedQuit) { disposePluginRuntime(); return; }
