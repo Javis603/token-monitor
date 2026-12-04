@@ -52,6 +52,16 @@ test('Worker refuses every data route when TOKEN_MONITOR_SECRET is unset', async
   assert.equal((await hub.fetch(request('https://hub.example/api/health'))).status, 200);
 });
 
+test('Worker public stats stay disabled when the flag is unset, blank, or 0', async () => {
+  for (const flag of [undefined, '', '0']) {
+    const env = { TOKEN_MONITOR_SECRET: 'shh' };
+    if (flag !== undefined) env.PUBLIC_STATS_ENABLED = flag;
+    const hub = await hubDO(env);
+    const response = await hub.fetch(request('https://hub.example/api/public/stats'));
+    assert.equal(response.status, 404, `PUBLIC_STATS_ENABLED=${JSON.stringify(flag)}`);
+  }
+});
+
 test('Worker accepts Bearer and x-token-monitor-secret on stats and ingest', async () => {
   const hub = await hubDO();
   const ingest = async (headers) => hub.fetch(request('https://hub.example/api/ingest', {

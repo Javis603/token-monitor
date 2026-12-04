@@ -103,13 +103,11 @@ widget runtimes can call it directly. It can also expose `GET /api/public/stats`
 without auth for public dashboards when `PUBLIC_STATS_ENABLED=1`; that response
 omits per-device records and account identifiers.
 
-To enable the public endpoint:
+In the one-click deploy form, keep `PUBLIC_STATS_ENABLED` at its default of `0` to leave public stats off, or set it to `1` to enable them. To enable the public endpoint after deployment:
 
 ```bash
 npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
 ```
-
-Leave it unset to keep `/api/public/stats` disabled.
 
 ### Widgy
 

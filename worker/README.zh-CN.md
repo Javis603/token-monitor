@@ -92,13 +92,11 @@ npm run agent
 
 Worker 以开放 CORS 的纯 JSON 暴露 `GET /api/stats`，所以 iOS 小部件运行时可以直接调用。当 `PUBLIC_STATS_ENABLED=1` 时，它也能暴露无需鉴权的 `GET /api/public/stats` 供公开看板使用；该响应会省略每设备记录和账号标识。
 
-开启公开端点：
+一键部署时，`PUBLIC_STATS_ENABLED` 保持默认值 `0` 即可关闭公开统计，设为 `1` 则开启。部署后也可以通过以下命令开启：
 
 ```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
+npx wrangler secret put PUBLIC_STATS_ENABLED   # 输入 1
 ```
-
-不设置则保持 `/api/public/stats` 关闭。
 
 ### Widgy
 
