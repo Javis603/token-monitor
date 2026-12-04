@@ -76,7 +76,16 @@ function mountAllIslands() {
 
 function mountDesktopOnApproach(host) {
   async function mount() {
-    var { default: LiveDesktop } = await import("./components/LiveDesktop.jsx");
+    var LiveDesktop;
+    try {
+      ({ default: LiveDesktop } = await import("./components/LiveDesktop.jsx"));
+    } catch {
+      // A reload can recover both a failed fetch and an outdated chunk URL.
+      var retry = host.parentElement.querySelector(".desktop-retry");
+      retry.addEventListener("click", () => window.location.reload());
+      retry.hidden = false;
+      return;
+    }
     createRoot(host).render(<LiveDesktop />);
   }
   if (!window.IntersectionObserver) {

@@ -665,6 +665,15 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
     var(--shadow-deep);
 }
 .desk-scene, .live-desktop { position: absolute; inset: 0; }
+.desktop-retry {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  white-space: normal;
+}
+.desktop-retry[hidden] { display: none; }
 .desktop-wallpaper {
   position: absolute;
   inset: 0;
