@@ -1648,7 +1648,15 @@ function bindRailGestures(rail) {
     // A later move can prove release even if capture was lost and the native
     // button reader is unavailable. Capture loss alone still proves nothing.
     if (event.buttons === 0) {
-      finish(event);
+      if (gesture.dragging && state.payload?.platform === 'darwin') {
+        // A queued move can report button-up before pointerup supplies the drop.
+        if (!gesture.releaseReported) {
+          gesture.releaseReported = true;
+          bridge.dragEnd(gesture.id);
+        }
+      } else {
+        finish(event);
+      }
       return;
     }
     if (gesture.dragging) return;
@@ -1663,8 +1671,11 @@ function bindRailGestures(rail) {
     const ended = gesture;
     gesture = null;
     rail.classList.remove('is-dragging');
-    if (ended.dragging) bridge.dragEnd();
-    else if (event.type === 'pointerup') bridge.click(ended.cellIndex);
+    if (ended.dragging) {
+      // An unpressed move can end a drag, but its coordinates belong to hover.
+      const releasePoint = event.type === 'pointerup' ? { x: event.screenX, y: event.screenY } : undefined;
+      bridge.dragEnd(ended.id, releasePoint);
+    } else if (event.type === 'pointerup') bridge.click(ended.cellIndex);
   };
   rail.addEventListener('pointerup', finish);
   // Cancellation and capture loss do not prove physical release. Main continues

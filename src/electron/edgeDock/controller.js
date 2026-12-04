@@ -51,6 +51,7 @@ const REFRESH_RESULT_HOLD_MS = 900;
 const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
 const RAIL_MORPH_MS = 160;
+const MAC_DRAG_RELEASE_GRACE_MS = 32;
 // An always-visible rail appearing on its own (launch, leaving a full-screen
 // app) grows out of the edge from a nub at its centre to its full length.
 const RAIL_UNFURL_MS = 600;
@@ -1442,13 +1443,21 @@ function createEdgeDockController(deps) {
   }
 
   function tickDrag(point, current) {
+    const now = Date.now();
+    if (drag.releaseDeadline !== undefined) {
+      if (now >= drag.releaseDeadline) handleDragEnd();
+      return;
+    }
     // A moving window can lose renderer pointerup/capture. Both paint frames
     // and the fallback poll use the OS button state to finish the gesture.
     const buttonDown = primaryButtonDown();
     if (drag.captureLost && buttonDown === null) {
       handleDragEnd({ cancelled: true });
-    } else if (buttonDown === false && Date.now() - drag.startedAt > 80) {
-      handleDragEnd();
+    } else if (buttonDown === false && platform === 'darwin') {
+      // Freeze live cursor tracking, but let an in-flight pointerup supply the drop.
+      if (now - drag.startedAt > 80) drag.releaseDeadline = now + MAC_DRAG_RELEASE_GRACE_MS;
+    } else if (buttonDown === false && now - drag.startedAt > 80) {
+      handleDragEnd({ point });
     } else if (current) {
       followDrag(point, current);
     }
@@ -1492,10 +1501,12 @@ function createEdgeDockController(deps) {
     schedulePoll();
   }
 
-  function handleDragEnd({ cancelled = false } = {}) {
+  function handleDragEnd({ cancelled = false, point } = {}) {
     if (!drag) return;
-    const current = layout();
-    if (!cancelled && current) followDrag(screen.getCursorScreenPoint(), current);
+    if (!cancelled && point) {
+      const current = layout();
+      if (current) followDrag(point, current);
+    }
     const gestureId = drag.gestureId;
     const final = cancelled ? null : placementOverride;
     drag = null;
@@ -1612,12 +1623,22 @@ function createEdgeDockController(deps) {
     ipcMain.on('edgeDock:cardFrame', (event, payload) => {
       if (surfaceFor(event.sender) === 'bubble') cardFrameDriver.frame(payload?.motionId);
     });
-    ipcMain.on('edgeDock:dragEnd', (event) => {
-      if (surfaceFor(event.sender) !== 'rail') return;
-      handleDragEnd();
+    ipcMain.on('edgeDock:dragEnd', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
+      if (platform !== 'darwin') {
+        handleDragEnd({ point: screen.getCursorScreenPoint() });
+        return;
+      }
+      const { x, y } = payload?.releasePoint || {};
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        drag.releaseDeadline ??= Date.now() + MAC_DRAG_RELEASE_GRACE_MS;
+        return;
+      }
+      handleDragEnd({ point: { x: Math.round(x), y: Math.round(y) } });
     });
     ipcMain.on('edgeDock:dragCaptureLost', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
+      if (drag.releaseDeadline !== undefined) return;
       drag.captureLost = true;
       // Without capture or a readable native button state, a release outside
       // the clamped rail cannot be observed. Cancel instead of following forever.

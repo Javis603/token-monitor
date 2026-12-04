@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   pointer: () => ipcRenderer.send('edgeDock:pointer'),
   dragStart: (grabOffsetY, grabOffsetX, gestureId) => ipcRenderer.send('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
   dragFrame: (gestureId) => ipcRenderer.send('edgeDock:dragFrame', { gestureId }),
-  dragEnd: () => ipcRenderer.send('edgeDock:dragEnd'),
+  dragEnd: (gestureId, releasePoint) => ipcRenderer.send('edgeDock:dragEnd', { gestureId, releasePoint }),
   dragCaptureLost: (gestureId) => ipcRenderer.send('edgeDock:dragCaptureLost', { gestureId }),
   onDragEnded: (callback) => {
     const listener = (_event, payload) => callback(payload);

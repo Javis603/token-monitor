@@ -3479,7 +3479,7 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     const starts = [], ends = [], captureLosses = [];
     let acknowledge;
     const bind = Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', `${source}; return bindRailGestures;`)(
-      { dragStart: (...args) => starts.push(args), dragEnd: () => ends.push(true), dragCaptureLost: id => captureLosses.push(id), onDragEnded: fn => { acknowledge = fn; } }, rail, () => 0, 5, { payload: { platform: 'darwin' } });
+      { dragStart: (...args) => starts.push(args), dragEnd: (...args) => ends.push(args), dragCaptureLost: id => captureLosses.push(id), onDragEnded: fn => { acknowledge = fn; } }, rail, () => 0, 5, { payload: { platform: 'darwin' } });
     bind(rail);
     const event = { button: 0, pointerId: 1, screenX: 10, screenY: 20, clientX: 25, clientY: 40 };
     handlers.get('pointerdown')(event);
@@ -3501,8 +3501,8 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     handlers.get(eventType)({ ...event, pointerId: 2, type: eventType });
     assert.equal(captureLosses.length, 1, 'another pointer cannot report capture loss for this drag');
     acknowledge({ gestureId: starts[0][2] + 1 });
-    handlers.get('pointerup')({ ...event, type: 'pointerup' });
-    assert.equal(ends.length, 1, 'a stale acknowledgement cannot clear this drag');
+    handlers.get('pointerup')({ ...event, type: 'pointerup', screenX: 110, screenY: 30 });
+    assert.deepEqual(ends, [[starts[0][2], { x: 110, y: 30 }]], 'a stale acknowledgement cannot clear the drop at pointerup');
     handlers.get('pointerdown')(event);
     handlers.get('pointermove')({ ...event, screenX: 100 });
     acknowledge({ gestureId: starts[1][2] });
@@ -3513,8 +3513,12 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     handlers.get(eventType)({ ...event, type: eventType });
     handlers.get('pointermove')({ ...event, pointerId: 2, buttons: 0 });
     assert.equal(ends.length, 1, 'another pointer cannot finish this drag');
-    handlers.get('pointermove')({ ...event, buttons: 0 });
-    assert.equal(ends.length, 2, 'an unpressed move finishes even without native button-state support');
+    handlers.get('pointermove')({ ...event, type: 'pointermove', buttons: 0 });
+    assert.deepEqual(ends[1], [starts[2][2]], 'an unpressed move confirms release without moving the drop');
+    handlers.get('pointermove')({ ...event, type: 'pointermove', buttons: 0 });
+    assert.equal(ends.length, 2, 'subsequent hover does not restart the release wait');
+    handlers.get('pointerup')({ ...event, type: 'pointerup', screenX: 210, screenY: 40 });
+    assert.deepEqual(ends[2], [starts[2][2], { x: 210, y: 40 }], 'the release can still supply its drop position');
   });
 }
 
