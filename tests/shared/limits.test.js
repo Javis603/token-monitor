@@ -407,6 +407,43 @@ test('publicLimits preserves MiMo plan status while removing account identity', 
   assert.equal(Object.hasOwn(payload.providers[0], 'accountName'), false);
 });
 
+test('official balance series drops points with timestamps outside the Date range', () => {
+  const provider = normalizeLimitProvider({
+    provider: 'workbuddy',
+    status: 'ok',
+    source: 'api',
+    balance: {
+      amount: 76,
+      currency: 'CREDITS',
+      officialSeries: {
+        points: [{ day: '2026-11-10', at: 1e100, balance: 76 }],
+        unattributed: 0,
+        inferredDays: 0
+      }
+    }
+  });
+
+  // 1e100 ms is finite but outside what new Date() can represent; the
+  // renderer would label the point "Invalid Date", so the series is dropped.
+  assert.equal(provider.balance.officialSeries, undefined);
+
+  const kept = normalizeLimitProvider({
+    provider: 'workbuddy',
+    status: 'ok',
+    source: 'api',
+    balance: {
+      amount: 76,
+      currency: 'CREDITS',
+      officialSeries: {
+        points: [{ day: '2026-11-10', at: Date.UTC(2026, 10, 10), balance: 76 }],
+        unattributed: 0,
+        inferredDays: 0
+      }
+    }
+  });
+  assert.equal(kept.balance.officialSeries.points.length, 1);
+});
+
 test('publicLimits drops the per-day balance history along with other billing detail', () => {
   const payload = publicLimits({
     providers: [{

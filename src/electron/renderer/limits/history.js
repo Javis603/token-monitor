@@ -67,7 +67,7 @@
     const points = series.points;
     plot.replaceChildren();
     plot.setAttribute('viewBox', `0 0 ${width} 80`);
-    plot.setAttribute('aria-label', `${label(current())} · official billing ledger`);
+    plot.setAttribute('aria-label', `${label(current())} · ${t('officialLedger')}`);
     plot.hidden = false;
     // Absolute Credits labels are several digits wide; keep them in their own
     // gutter to the left of the plot instead of overlapping the curve start.
@@ -94,9 +94,9 @@
     $('guide-caption').hidden = true;
     $('empty').hidden = true;
     $('notice').hidden = false;
-    $('notice').textContent = `${t('notice')} · official billing ledger${series.inferredDays ? ` · ${series.inferredDays} inferred days` : ''}`;
+    $('notice').textContent = `${t('notice')} · ${t('officialLedger')}${series.inferredDays ? ` · ${t('inferredDays', { count: series.inferredDays })}` : ''}`;
     $('unallocated').textContent = series.unattributed > 0
-      ? `${number(Math.round(series.unattributed))} CREDITS unattributed` : '';
+      ? t('officialUnattributed', { amount: number(Math.round(series.unattributed)) }) : '';
   }
 
   function drawTrend() {

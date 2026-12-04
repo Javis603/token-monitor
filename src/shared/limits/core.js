@@ -249,6 +249,7 @@ function normalizeOfficialSeries(input) {
     const at = Number(raw.at);
     const balance = Number(raw.balance);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(at)
+      || Math.abs(at) > 8.64e15
       || !Number.isFinite(balance) || balance < 0) return null;
     points.push({
       day,
