@@ -112,6 +112,9 @@ test('a WorkBuddy repair refuses to switch to a snapshot that would hide other r
   assert.throws(() => repairWorkbuddyDailyHistory(archive, incoming, options), /would change another history observation/);
   assert.deepEqual(archive, original);
   assert.throws(() => repairWorkbuddyDailyHistory(archive, incoming, { ...options, todayKey: date }), /completed day/);
+  for (const todayKey of [undefined, '2026-99-01', '2026-02-30']) {
+    assert.throws(() => repairWorkbuddyDailyHistory(archive, incoming, { ...options, todayKey }), /valid current calendar date/);
+  }
   assert.throws(() => repairWorkbuddyDailyHistory(archive, { contributions: [] }, options), /Missing archived day or fresh WorkBuddy usage/);
 });
 
