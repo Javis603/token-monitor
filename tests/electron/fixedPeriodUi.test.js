@@ -231,6 +231,52 @@ test('before the first snapshot every view keeps its shape instead of the static
   }
 });
 
+test('Limits starts with skeletons in both modes and replaces them as quota data resolves', () => {
+  const source = read('app.js');
+  const provider = { provider: 'codex', status: 'ok', windows: [{ kind: 'session', usedPercent: 25 }] };
+  const panel = { children: [] };
+  const state = { mode: 'local', stats: null, settings: {} };
+  const row = status => ({ status, dataset: {} });
+  const context = {
+    state,
+    els: { limitsPanel: panel },
+    codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    enabledLimitProviderSet: () => new Set(['codex']),
+    syncPluginLimitsDemand() {},
+    desktopLimitRecords: () => state.stats?.limits?.providers ?? [],
+    desktopLimitProviders: () => [{ id: 'codex', label: 'Codex' }],
+    providersByLimitProviderId: records => new Map(records.map(record => [record.provider, [record]])),
+    limitProviderOrderApi: { orderedLimitProviders: providers => providers },
+    currentLocale: () => 'en',
+    limitProviderColor: () => '#000',
+    animateCachedLimitBarsFromZero() {},
+    captureLimitResetMotion() {},
+    animateLimitResets() {},
+    storedLimitRowShapes: () => ({}),
+    rememberLimitRowShapes() {},
+    renderLimitProviderPending: () => row('skeleton'),
+    renderLimitProviderSolo: (_id, _label, record) => row(record.status),
+    rendererDom: { reconcileChildren: (element, nodes) => { element.children = nodes; } }
+  };
+  const missing = source.slice(source.indexOf('function missingLimitProviderStatus('), source.indexOf('\nconst {\n  creditsAmount'));
+  const render = source.slice(source.indexOf('function renderLimits('), source.indexOf('function serviceStatusLabel('));
+  vm.runInNewContext(missing + render, context);
+
+  for (const mode of ['local', 'sync']) {
+    Object.assign(state, { mode, stats: null });
+    context.renderLimits();
+    assert.equal(panel.children[0].status, 'skeleton', mode);
+    state.stats = { limits: { providers: [] } };
+    context.renderLimits();
+    assert.equal(panel.children[0].status, mode === 'local' ? 'skeleton' : 'noSyncedData');
+    for (const record of [provider, { ...provider, windows: [], status: 'unavailable' }]) {
+      state.stats.limits.providers = [record];
+      context.renderLimits();
+      assert.equal(panel.children[0].status, record.status);
+    }
+  }
+});
+
 test('a view opened from a waiting Home keeps its way back', () => {
   const { calls, els } = renderHeldRange({ breakdown: 'model', messageKey: '', stats: null, homeReturnVisible: true });
   assert.equal(els.viewBackRow.classList.contains('hidden'), false);

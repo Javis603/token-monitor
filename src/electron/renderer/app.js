@@ -5721,11 +5721,10 @@ function renderLimits() {
   const orderedProviders = limitProviderOrderApi
     .orderedLimitProviders(desktopLimitProviders(), state.settings?.limitProviderOrder)
     .filter(({ id }) => limitsEnabled && enabled.has(id));
-  // Locally, a provider with no record has not answered its first probe yet:
-  // every probe returns a record, notConfigured included. A synced view can
-  // only show what other devices sent, so there a missing record stays missing.
-  const missingStatus = !state.stats ? 'unavailable'
-    : state.mode === 'sync' ? missingLimitProviderStatus() : 'awaitingFirstData';
+  // Pending until the first snapshot in both modes. Local probes each return
+  // a record; once a synced snapshot arrives, it can confirm missing quota.
+  const missingStatus = state.stats && state.mode === 'sync'
+    ? missingLimitProviderStatus() : 'awaitingFirstData';
   const visibleProviderEntries = new Map(orderedProviders.map(({ id }) => {
     const providerEntries = limitsEnabled && enabled.has(id)
       ? (providers.get(id) || [{ provider: id, status: missingStatus, windows: [] }])
