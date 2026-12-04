@@ -415,6 +415,92 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-root[data-surface="bubble"][data-side="left"] .edge-dock-card { margin-left: 12px; }
 .edge-dock-card > header,
 .edge-dock-card > footer { flex-shrink: 0; }
+/* An open history section makes the whole card the scroller. A folding copy
+   does not: the card already lays out as it will once the copy is gone. */
+.edge-dock-card:has(.edge-dock-history[data-dom-island]) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.edge-dock-card:has(.edge-dock-history[data-dom-island]) :is(.edge-dock-accounts, .edge-dock-sessions, .edge-dock-session-list) {
+  flex-shrink: 0;
+  overflow: visible;
+}
+/* The history unfolds inside its account row, directly under the quota bars.
+   A grid gap would still separate a zero-height section (a negative margin
+   cannot cancel it), so that row spaces its other items with margins instead
+   (styles.css `.limit-row` gap) and the height animation starts from the bars. */
+.limit-row:has(> .edge-dock-history) { row-gap: 0; }
+.limit-row:has(> .edge-dock-history) > :not(:first-child, .edge-dock-history) { margin-top: 10px; }
+.limit-row > .edge-dock-history {
+  min-width: 0;
+  overflow: hidden;
+}
+.edge-dock-history .quota-history-content.is-dock {
+  padding-top: 12px;
+  font-size: 10px;
+}
+.edge-dock-history .is-dock > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  margin: 0 0 4px;
+}
+.edge-dock-history .is-dock .quota-history-windows {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+  gap: 1px;
+  margin: 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(var(--overlay-rgb), 0.07);
+}
+.edge-dock-history .is-dock .quota-history-windows button {
+  flex: 0 1 auto;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  line-height: 14px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.edge-dock-history .is-dock .quota-history-windows button:hover { color: var(--text); }
+.edge-dock-history .is-dock .quota-history-windows button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.13); }
+.edge-dock-history .is-dock .quota-history-windows button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.edge-dock-history .is-dock .quota-history-reading {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.edge-dock-history .is-dock .quota-history-trend { height: 40px; margin-top: 0; }
+.edge-dock-history .is-dock .quota-history-trend .quota-history-grid { stroke: var(--row-divider); }
+.edge-dock-history .is-dock .quota-history-empty { padding: 12px 0; font-size: 10px; }
+.edge-dock-history .is-dock .quota-history-distribution {
+  margin-top: 6px;
+  padding-top: 0;
+  border-top: 0;
+}
+.edge-dock-history .is-dock .quota-history-bars-wrap { margin-top: 0; }
+.edge-dock-history .is-dock .quota-history-bars { height: 22px; gap: 2px; border-bottom-color: var(--row-divider); }
+.edge-dock-history .is-dock .quota-history-axis { margin: 3px 0 0; font-size: 9px; }
+/* Only the notes the row cannot show remain (a save error or an unallocated
+   amount); the visually hidden notice takes no space, so an empty footer adds none. */
+.edge-dock-history .is-dock footer {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  font-size: 9.5px;
+}
+.edge-dock-history .is-dock footer > div:not(:empty) { margin-top: 4px; }
 
 .edge-dock-card-head {
   display: flex;

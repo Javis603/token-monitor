@@ -7,6 +7,7 @@ const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
+const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -191,6 +192,7 @@ function createFixture(options = {}) {
     canRefreshLimits: options.canRefreshLimits,
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
+    readLimitHistory: options.readLimitHistory,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
@@ -691,6 +693,62 @@ test('updated content keeps an open card visible while its replacement is measur
   assert.deepEqual(sentPayload(bubble, 'bubble').placed, { cellId: 'codex', height: 220 });
   assert.equal(paintedCardBounds(bubble).height, 220);
   assert.equal(bubble.opacity, 1);
+});
+
+test('sidebar history reads only the open provider card and grows below the original card', async (t) => {
+  const account = { provider: 'codex', accountKey: 'first' };
+  const other = { provider: 'codex', accountKey: 'other' };
+  const key = historyRowKey(account);
+  const reads = [];
+  const fixture = createFixture({ readLimitHistory: key => new Promise(resolve => reads.push({ key, resolve })) });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const sender = { sender: bubble.webContents };
+  fixture.controller.setCells([
+    { id: 'codex-first', kind: 'provider', accounts: [{ record: account }] },
+    { id: 'codex-other', kind: 'provider', accounts: [{ record: other }] }
+  ]);
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 180 });
+  const request = { key, cellId: 'codex-first', reveal: sentPayload(bubble, 'bubble').reveal };
+  const read = fixture.ipcMain.handlers.get('edgeDock:readLimitHistory');
+  assert.equal(await read(sender, { ...request, key: historyRowKey(other) }), null);
+  assert.equal(await read({ sender: rail.webContents }, request), null);
+  fixture.settings.limitsHistoryOpenMode = 'off';
+  const hover = read(sender, request);
+  const data = { key, windows: [] };
+  assert.equal(reads[0].key, key);
+  reads[0].resolve(data);
+  assert.equal(await hover, data);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'click';
+  assert.equal(await read(sender, request), null);
+  assert.equal(reads.length, 1);
+  const opening = read(sender, { ...request, interactive: true });
+  assert.equal(reads[1].key, key);
+  reads[1].resolve(data);
+  assert.equal(await opening, data);
+
+  const base = paintedCardBounds(bubble);
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 330, historyExpanded: true });
+  const expanded = paintedCardBounds(bubble);
+  assert.equal(expanded.y, base.y);
+  assert.equal(expanded.height, 330);
+  fixture.controller.notifyHistoryChanged();
+  assert.equal(bubble.webContents.messages.at(-1).channel, 'edgeDock:limitHistoryChanged');
+
+  const disabled = read(sender, { ...request, interactive: true });
+  fixture.settings.edgeDockHistoryOpenMode = 'off';
+  reads[2].resolve(data);
+  assert.equal(await disabled, null);
+  assert.equal(await read(sender, { ...request, interactive: true }), null);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'hover';
+  const stale = read(sender, { ...request, interactive: true });
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  reads[3].resolve(data);
+  assert.equal(await stale, null);
 });
 
 test('dragging onto another display moves the dock there and persists its id', async (t) => {
@@ -2399,6 +2457,34 @@ test('Windows card switches follow renderer frames and reject stale motion ids',
   t.mock.timers.tick(8);
   emitFrame(card, start.motionId);
   assert.deepEqual(paintedCardBounds(card), settled, 'frames queued after completion cannot restart the spring');
+});
+
+test('sidebar history transitions animate while settled history size updates stay direct', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const layout = sentPayload(rail, 'rail').cellLayout;
+  fixture.screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[0] + layout.heights[0] / 2 };
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  const resize = (height, historyExpanded = false, historyAnimating = false) => {
+    fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height, historyExpanded, historyAnimating });
+  };
+  const isAnimating = () => card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
+
+  resize(180);
+  advance(720);
+  resize(310, true);
+  assert.equal(isAnimating(), true, 'opening history starts the spring');
+  advance(720);
+  resize(325, true);
+  assert.equal(isAnimating(), false, 'live data can resize an already expanded card directly');
+  assert.equal(paintedCardBounds(card).height, 325);
+  resize(340, true, true);
+  assert.equal(isAnimating(), true, 'switching between two histories uses the spring');
+  advance(720);
+  resize(180);
+  assert.equal(isAnimating(), true, 'folding history starts the spring');
 });
 
 test('Windows card retargets do not restart the frame fallback grace period', (t) => {

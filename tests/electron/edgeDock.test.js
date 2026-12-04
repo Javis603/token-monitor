@@ -160,7 +160,8 @@ test('a card commits after its reported height is clamped to the work area', () 
         const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
         const { root, contentLayer, stagingLayer, providerCard, statCard, fitCardTotal,
           clampBreakdownList, reserveAccountHeight, bridge, commitCard } = deps;
-        let observedPluginCard = null;
+        const dockHistory = null;
+        let observedResizableCard = null;
         const bubbleSizeObserver = null, pluginContent = null;
         const cardDom = { reconcile: (_previous, next) => next }, cardResetAnimator = { capture() {} }, pendingResetSnapshots = new WeakMap();
         ${source}
@@ -194,6 +195,66 @@ test('a card commits after its reported height is clamped to the work area', () 
   }
 });
 
+test('folding history measures natural content before clamping the card height', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('function renderBubble('));
+  const { measure } = Function('window', 'dockHistory', 'settledHistoryDelta', `${source}; return bubbleLayout;`)(
+    { TokenMonitorCardLayout: { createCardLayout: layout => layout } }, true, () => -110
+  );
+  for (const [naturalHeight, expected] of [[490, 360], [410, 300]]) {
+    const card = {
+      style: { maxHeight: '360px' },
+      querySelectorAll: () => [],
+      getBoundingClientRect() { return { height: this.style.maxHeight === 'none' ? naturalHeight : 360 }; }
+    };
+    assert.equal(measure({ card, payload: { maxCardHeight: 360 } }), expected);
+    assert.equal(card.style.maxHeight, '360px');
+  }
+});
+
+test('sidebar history retries a superseded open and discards a refresh after folding', async () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const dockHistory ='), dock.indexOf('async function openDockHistory('));
+  const reads = [];
+  let fold;
+  const fixture = Function('deps', `
+    const { bridge, setTimeout, clearTimeout } = deps;
+    const surface = 'bubble', state = { payload: { cell: { id: 'codex' }, reveal: 1 } };
+    let inlineHistory = null, pendingHistory = null;
+    function openDockHistory() {}
+    function renderBubble() {}
+    ${source}
+    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave, expanded: () => inlineHistory };
+  `)({
+    bridge: { readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })) },
+    setTimeout: callback => { fold = callback; },
+    clearTimeout: () => { fold = null; }
+  });
+  const explicit = fixture.read('a', true);
+  reads[0].resolve(undefined);
+  await Promise.resolve();
+  assert.deepEqual(reads[1].request, reads[0].request);
+  const data = { key: 'a' };
+  reads[1].resolve(data);
+  await explicit;
+  assert.deepEqual(fixture.expanded(), { data, interactive: true });
+  fixture.leave('a');
+  assert.equal(fold, undefined, 'clicked history stays pinned');
+
+  const hover = fixture.read('b', false);
+  reads[2].resolve({ key: 'b' });
+  await hover;
+  fixture.leave('b');
+  fixture.enter('c');
+  assert.equal(fold, null, 'entering another account cancels the fold');
+  fixture.leave('c');
+  const refresh = fixture.read('b', false, fixture.expanded());
+  fold();
+  reads[3].resolve({ key: 'b', updated: true });
+  await refresh;
+  assert.equal(fixture.expanded(), null);
+});
+
 test('reopening hides the previous reading before a delayed placement acknowledgement', () => {
   const { Element } = require('../helpers/notchPanel');
   const document = { createElement: tag => new Element(tag, document) };
@@ -223,7 +284,8 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
-    let observedPluginCard = null;
+    const dockHistory = null;
+    let observedResizableCard = null;
     const detachedSpendTooltip = null;
     ${commitSource}
     ${renderSource}
@@ -278,11 +340,11 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
-    const detachedSpendTooltip = null;
-    let observedPluginCard = deps.card;
+    const detachedSpendTooltip = null, dockHistory = null;
+    let observedResizableCard = deps.card;
     const clearCardSwitch = () => {};
     ${source}
-    return { renderBubble, observed: () => observedPluginCard };
+    return { renderBubble, observed: () => observedResizableCard };
   `)({ cardLayoutApi, root, contentLayer, stagingLayer, pluginHost, card: cards[1].card,
     pluginContent: { retain: targets => retained.push(targets) },
     bubbleSizeObserver: { unobserve: card => unobserved.push(card) } });
@@ -1190,7 +1252,7 @@ test('the sessions rate line carries no unreachable tooltip', () => {
 test('provider detail reserves natural account height without exceeding half the card', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const source = dock.slice(dock.indexOf('function reserveAccountHeight('), dock.indexOf('function fitCardTotal('));
-  const reserve = Function(`${source}; return reserveAccountHeight;`)();
+  const reserve = Function(`const dockHistory = null; ${source}; return reserveAccountHeight;`)();
   for (const [natural, cap, expected] of [[75.15, 570, '76px'], [1200, 570, '285px'], [75.15, 228, '76px']]) {
     const accounts = { style: { flexShrink: '' }, scrollHeight: natural };
     const card = { querySelector: selector => selector.endsWith('accounts') ? accounts : selector.endsWith('sessions') ? {} : null };
@@ -1551,11 +1613,19 @@ test('bubble opens inward with its tail aimed at the cell, even when clamped', (
   assert.equal(bubble.y + bubble.height / 2, cellCenter);
   assert.equal(bubble.y + bubble.tailY, cellCenter);
 
+  const expanded = edgeDockBubbleBounds({ railBounds: rail, cellIndex: 1, height: 240, anchorHeight: 120, workArea, side: 'right' });
+  assert.deepEqual(expanded, { ...bubble, height: 240 });
+
   const top = edgeDockRailBounds({ workArea, side: 'left', offset: 0, cellCount: 3 });
   const tall = edgeDockBubbleBounds({ railBounds: top, cellIndex: 0, height: 600, workArea, side: 'left' });
   assert.equal(tall.x, top.x + top.width + m.bubbleGap);
   assert.equal(tall.y, workArea.y + m.screenMargin);
   assert.equal(tall.y + tall.tailY, top.y + m.shoulder + m.padding + m.cellHeight / 2);
+
+  const fitHeight = workArea.height - 2 * m.screenMargin;
+  const fitted = edgeDockBubbleBounds({ railBounds: rail, cellIndex: 1, height: fitHeight, anchorHeight: 120, workArea, side: 'right' });
+  assert.equal(fitted.y, workArea.y + m.screenMargin);
+  assert.equal(fitted.y + fitted.tailY, cellCenter);
 });
 
 test('rail silhouette starts and ends on the screen edge and mirrors for the left', () => {
@@ -3674,7 +3744,8 @@ for (const kind of ['provider', 'stat']) {
         const overflowText = { refresh() {}, preserveReading() {} };
         const cardResetAnimator = { capture() {}, animate() {} };
         const pluginContent = null, bubbleSizeObserver = null;
-        let observedPluginCard = null;
+        const dockHistory = null;
+        let observedResizableCard = null;
         const providerCard = cell => el('section', 'edge-dock-card', cell.id), statCard = providerCard;
         const detachedSpendTooltip = null;
         ${pluginSource}
