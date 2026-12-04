@@ -429,6 +429,7 @@ let viewSwitcherHoverCloseTimer = null;
 let viewSwitcherRenderKey = '';
 const els = {
   liveTokenRateCard: document.getElementById('liveTokenRateCard'),
+  liveTokenRateCardBody: document.getElementById('liveTokenRateCardBody'),
   sessionToolSubtotal: document.getElementById('sessionToolSubtotal'),
   sessionToolSubtotalLabel: document.getElementById('sessionToolSubtotalLabel'),
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
@@ -1383,6 +1384,34 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
+function bindLiveTokenRateCard(button, card, body) {
+  const open = () => card.showPopover();
+  const closeOutside = ({ relatedTarget }) => {
+    if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
+    card.hidePopover();
+  };
+  const onKeyDown = event => {
+    if (!card.matches(':popover-open')) return;
+    if (event.key === 'Escape') {
+      card.hidePopover();
+      return;
+    }
+    if (body.scrollHeight <= body.clientHeight) return;
+    const offsets = { ArrowUp: -24, ArrowDown: 24, PageUp: -body.clientHeight, PageDown: body.clientHeight };
+    const offset = offsets[event.key];
+    if (typeof offset !== 'number') return;
+    event.preventDefault();
+    body.scrollTop += offset;
+  };
+  button.addEventListener('pointerenter', open);
+  button.addEventListener('focusin', open);
+  for (const target of [button, card]) {
+    target.addEventListener('pointerleave', closeOutside);
+    target.addEventListener('focusout', closeOutside);
+    target.addEventListener('keydown', onKeyDown);
+  }
+}
+
 function renderLiveTokenRate() {
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
@@ -1394,10 +1423,13 @@ function renderLiveTokenRate() {
   const burn = state.settings?.tokenRateMode === 'burn';
   const sample = liveTokenRateTracker.getSample();
   const mode = burn ? 'burn' : 'speed';
-  const { reading, secondary, entries } = window.TokenMonitorLiveRateCard.render(els.liveTokenRateCard, {
+  const body = els.liveTokenRateCardBody;
+  const scrollTop = els.liveTokenRateCard.matches(':popover-open') ? body.scrollTop : 0;
+  const { reading, secondary, entries } = window.TokenMonitorLiveRateCard.render(body, {
     t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(),
     sample, mode, history: liveTokenRateHistory.getSamples()
   });
+  if (scrollTop) body.scrollTop = scrollTop;
   const idle = !sample || sample.idle === true;
   els.liveTokenRateValue.textContent = reading;
   els.liveTokenRate.dataset.mode = mode;
@@ -16976,8 +17008,8 @@ els.appTitleMark?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
 els.liveDot?.addEventListener('click', toggleTokenRateMode);
-if (els.liveTokenRate && els.liveTokenRateCard) {
-  limitWindowsView.attachLimitDetailTooltip(els.liveTokenRate, els.liveTokenRateCard);
+if (els.liveTokenRate && els.liveTokenRateCard && els.liveTokenRateCardBody) {
+  bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody);
 }
 els.liveTokenRate?.addEventListener('click', toggleTokenRateMode);
 

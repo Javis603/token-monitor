@@ -661,6 +661,38 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
   assert.match(css, /\.footer\.live-token-rate-obscured :is\(\.live-token-rate, \.live-token-rate-card\),[\s\S]*visibility: hidden;/);
 });
 
+test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
+  class FixtureNode extends EventTarget {
+    contains(node) { return node === this || node === this.child; }
+  }
+  const button = new FixtureNode();
+  const card = new FixtureNode();
+  const body = new FixtureNode();
+  card.child = body;
+  body.scrollTop = 0;
+  body.clientHeight = 100;
+  body.scrollHeight = 260;
+  let open = false;
+  card.showPopover = () => { open = true; };
+  card.hidePopover = () => { open = false; };
+  card.matches = selector => selector === ':popover-open' && open;
+  const source = app.slice(app.indexOf('function bindLiveTokenRateCard('), app.indexOf('function renderLiveTokenRate()'));
+  const bind = Function('Node', `${source}\nreturn bindLiveTokenRateCard;`)(FixtureNode);
+  bind(button, card, body);
+  const dispatch = (node, type, fields) => node.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields));
+  dispatch(button, 'pointerenter');
+  dispatch(button, 'pointerleave', { relatedTarget: body });
+  assert.equal(open, true);
+  assert.equal(dispatch(button, 'keydown', { key: 'PageDown' }), false);
+  assert.equal(body.scrollTop, 100);
+  dispatch(card, 'focusout', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false);
+  dispatch(button, 'focusin');
+  assert.equal(open, true);
+  dispatch(button, 'keydown', { key: 'Escape' });
+  assert.equal(open, false);
+});
+
 test('compact display surfaces can render live rates independently of the footer setting', () => {
   assert.match(trayLayout, /'liveTokenRate'/);
   assert.match(trayLayout, /rateMode: 'speed'/);
