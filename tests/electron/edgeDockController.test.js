@@ -3043,3 +3043,70 @@ test('the card refreshes one quota row and follows the probes in flight', async 
   assert.equal((await handler({ sender: fixture.windowFor('rail').webContents }, { provider: 'codex' })).ok, false);
   assert.equal(requests.length, 1);
 });
+
+test('hidden macOS rail and bubble pause renderer animations and hide Liquid Glass until reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'autoHide' },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const railGlass = factory.glasses.find((glass) => glass.win === rail);
+  const bubbleGlass = factory.glasses.find((glass) => glass.win === bubble);
+  const visibilityEvents = (win) => win.webContents.messages
+    .filter((message) => message.channel === 'edgeDock:visibility')
+    .map((message) => message.payload.hidden);
+
+  fixture.ipcMain.emit('edgeDock:ready', { sender: rail.webContents });
+  fixture.ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(visibilityEvents(bubble).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Structural/appearance updates while hidden must not unhide Liquid Glass.
+  fixture.controller.setAppearance({ glassOpacity: 72 });
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Reveal restores glass and unpauses animations before opacity rises above 0.
+  let hiddenAtFirstOpacity = null;
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = rail.setOpacity.bind(rail);
+  rail.setOpacity = (value) => {
+    if (value > 0 && hiddenAtFirstOpacity === null) {
+      hiddenAtFirstOpacity = visibilityEvents(rail).at(-1);
+      glassVisibleAtFirstOpacity = railGlass.updates.at(-1).visible;
+    }
+    origSetOpacity(value);
+  };
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(hiddenAtFirstOpacity, false);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(rail.opacity, 1);
+
+  // Mid-fade cancel keeps glass visible and animations active.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(48);
+  assert.equal(visibilityEvents(rail).at(-1), false, 'still fading out');
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(visibilityEvents(rail).at(-1), false);
+  assert.equal(railGlass.updates.at(-1).visible, true);
+
+  // Completed fade-out pauses animations and hides Liquid Glass.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(200);
+  assert.equal(rail.opacity, 0);
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+});

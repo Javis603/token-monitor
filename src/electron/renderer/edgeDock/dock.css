@@ -28,6 +28,12 @@ html, body.edge-dock {
   font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
   font-variant-numeric: tabular-nums;
 }
+/* Pause perpetual animations while a retained surface sits at opacity: 0. */
+.edge-dock-root.is-surface-hidden *,
+.edge-dock-root.is-surface-hidden *::before,
+.edge-dock-root.is-surface-hidden *::after {
+  animation-play-state: paused !important;
+}
 .edge-dock-value,
 .edge-dock-stat-value,
 .edge-dock-stat-cost,
