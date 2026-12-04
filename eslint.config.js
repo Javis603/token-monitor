@@ -4,6 +4,9 @@ const path = require('node:path');
 const js = require('@eslint/js');
 const globals = require('globals');
 const { includeIgnoreFile } = require('@eslint/compat');
+const architecture = require('./scripts/eslint/architecture');
+const legacy = require('./scripts/eslint/legacy-unchecked-shared.json');
+const { WORKER_SHARED_MODULES } = require('./scripts/hub-build-manifest');
 
 module.exports = [
   // Respect .gitignore (node_modules, dist, build, tmp, _site, .agents, .claude, data, …)
@@ -13,6 +16,34 @@ module.exports = [
   { ignores: ['site/**', 'worker/src/shared/**'] },
 
   js.configs.recommended,
+
+  { plugins: { architecture } },
+  {
+    files: ['src/shared/**/*.js'],
+    ignores: Object.entries(legacy).flatMap(([dir, files]) => files.map(file => `${dir}/${file}`)),
+    rules: { 'architecture/require-ts-check': 'error' },
+  },
+  {
+    files: WORKER_SHARED_MODULES.map(name => `src/shared/${name}`),
+    rules: { 'architecture/portable-dependencies': 'error' },
+  },
+  {
+    files: ['worker/**/*.js'],
+    rules: { 'architecture/portable-dependencies': ['error', { worker: true }] },
+  },
+  {
+    files: ['src/shared/providers/*/account.js'],
+    rules: {
+      'no-restricted-globals': ['error', { name: 'require', message: 'Account declarations must remain dependency-free leaves.' }],
+      'no-restricted-properties': ['error', { object: 'module', property: 'require', message: 'Account declarations must remain dependency-free leaves.' }],
+      'no-restricted-syntax': ['error',
+        { selector: 'ImportExpression', message: 'Account declarations cannot load runtime dependencies.' },
+        { selector: 'ImportDeclaration', message: 'Account declarations cannot load runtime dependencies.' },
+        { selector: 'ExportNamedDeclaration[source]', message: 'Account declarations cannot re-export dependencies.' },
+        { selector: 'ExportAllDeclaration', message: 'Account declarations cannot re-export dependencies.' },
+      ],
+    },
+  },
 
   {
     // Default: Node CommonJS — src/**, hub, agent, scripts, tests, this config.
