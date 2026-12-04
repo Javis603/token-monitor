@@ -1,0 +1,32 @@
+{
+  "status": "not-run",
+  "pruneDecision": "no-decision",
+  "protocolCommit": "6529a1ed2193468af4b0e01e6e825f6161bab524",
+  "requiredRuns": 18,
+  "validRuns": 0,
+  "conditions": {
+    "A": { "validRuns": 0, "requiredRuns": 6, "median": null },
+    "B": { "validRuns": 0, "requiredRuns": 6, "median": null },
+    "C": { "validRuns": 0, "requiredRuns": 6, "median": null }
+  },
+  "preflight": {
+    "run": 47344111213,
+    "artifact": 15844758527,
+    "sdk": "@github/copilot-sdk@1.0.34",
+    "sdkStarted": true,
+    "advertisedModels": [],
+    "inferenceRequests": 0,
+    "interpretation": "SDK startup is not proof of inference availability. No two callable solver/judge model revisions were identified by this check."
+  },
+  "neverOpenedFiles": null,
+  "textBenefitsOrHarms": null,
+  "perDocumentCausalClaims": [],
+  "candidateRootEmpiricallyAccepted": false,
+  "remainingPrerequisites": [
+    "Independent solver and judge model access",
+    "Frozen model revisions, resource budgets and random run order",
+    "Exact A/B/C text manifests and neutral clean commits",
+    "Independent probes and an isolated leak-audited runner",
+    "18 fresh blinded runs and independent grading"
+  ]
+}

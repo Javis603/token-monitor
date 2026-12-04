@@ -1,0 +1,73 @@
+path	startLine	endLine	category	claim	evidence	coverage	action
+AGENTS.md	8	8	restates-code	start/widget/dev command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	9	9	restates-code	hub command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	10	10	restates-code	agent command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	11	11	restates-code	agent:once command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	12	12	restates-code	test command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	13	13	restates-code	lint command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	14	14	restates-code	typecheck command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	15	15	restates-code	verify command and implementation	package.json	existing	remove-root-duplicate
+AGENTS.md	22	22	restates-code	agent dry-run command and implementation	package.json;src/agent/agent.js	existing	remove-root-duplicate
+AGENTS.md	18	18	restates-code	Verification command and CI matrix	package.json;.github/workflows/ci.yml;scripts/ci/plan.js	existing	remove-root-duplicate
+AGENTS.md	18	18	restates-code	Minimum supported Node version	package.json	existing	remove-root-duplicate
+AGENTS.md	20	20	mechanically-enforceable	New shared modules opt into type checking	scripts/eslint/architecture.js;tests/scripts/architectureContracts.test.js	new with explicit legacy exceptions	remove-root-duplicate
+AGENTS.md	20	20	restates-code	JSDoc checking emits no code	tsconfig.json	existing	remove-root-duplicate
+AGENTS.md	28	28	judgment	Choose cross-runtime architecture documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	29	29	judgment	Choose provider frontmatter documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	30	30	judgment	Choose tracked-client registration documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	31	31	judgment	Choose limits-provider registration documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	32	32	judgment	Choose watching and partitions documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	33	33	judgment	Choose wire/API changes documentation before editing		not evaluated	remove-routing-candidate
+AGENTS.md	35	35	judgment	Investigate entry points, owners and callers proportionately		not evaluated	condense-candidate
+AGENTS.md	37	37	judgment	Update affected guidance rather than append history		not evaluated	condense-candidate
+AGENTS.md	43	43	mechanically-enforceable	Worker imports cannot escape its standalone subtree	scripts/eslint/architecture.js;tests/scripts/architectureContracts.test.js	new static check; not a sandbox	remove-root-duplicate
+AGENTS.md	43	43	mechanically-enforceable	Portable shared modules cannot import Node builtins	scripts/eslint/architecture.js;tests/scripts/architectureContracts.test.js	new static check	remove-root-duplicate
+AGENTS.md	43	43	mechanically-enforceable	Generated Worker copies match authoritative source	scripts/sync-worker-shared.js;tests/scripts/architectureContracts.test.js	new read-only test plus existing CI	remove-root-duplicate
+AGENTS.md	44	44	mechanically-enforceable	Hub metadata tracks registry/provider changes	tests/shared/hubBuild.test.js	existing	remove-root-duplicate
+AGENTS.md	44	44	restates-code	Generate build metadata after final implementation	scripts/update-hub-build.js;tests/shared/hubBuild.test.js	existing	remove-root-duplicate
+AGENTS.md	45	45	mechanically-enforceable	Only runtime/package entry points ensure tokscale	tests/shared/vendoredScriptContract.test.js	existing	remove-root-duplicate
+AGENTS.md	46	46	mechanically-enforceable	Full scans use one window or serial fallback	tests/shared/collectorWindowedScan.test.js;tests/shared/collectorCapabilityFallback.test.js	existing	remove-root-duplicate
+AGENTS.md	46	46	mechanically-enforceable	Watch scans derive exact wider-period deltas from today	tests/shared/collectorTodayDelta.test.js	existing	remove-root-duplicate
+AGENTS.md	47	47	mechanically-enforceable	Mid-tick events rearm debounce without cooldown	tests/shared/collectorLoadGuards.test.js;tests/shared/watchTickMergeRegression.test.js	existing	remove-root-duplicate
+AGENTS.md	47	47	mechanically-enforceable	Do not watch self-synced cache roots	tests/shared/collectorLoadGuards.test.js	existing	remove-root-duplicate
+AGENTS.md	47	47	judgment	User-visible 3-5 second freshness target	docs/architecture.md	unit tests do not prove end-to-end latency	retain-domain-pending-eval
+AGENTS.md	48	48	mechanically-enforceable	Canonical client ids are normalization fixed points	tests/shared/clientPartitionInvariants.test.js	existing	remove-root-duplicate
+AGENTS.md	48	48	mechanically-enforceable	Aliases return to parent and filters exclude synthetic	tests/shared/clientPartitionInvariants.test.js	existing	remove-root-duplicate
+AGENTS.md	49	49	mechanically-enforceable	Usage updates do not initiate quota refreshes	src/shared/usage/deviceRuntime.js;tests/shared/limitsRuntime.test.js	partial	retain-domain-pending-review
+AGENTS.md	49	49	mechanically-enforceable	Burn-rate probes do not bypass cooldown	src/shared/limits/runtime.js;tests/shared/limitsRuntime.test.js	partial	retain-domain-pending-review
+AGENTS.md	50	50	mechanically-enforceable	Provider requests use injected transport	tests/electron/limitsFetch.test.js	transport tested; not every provider	retain-domain-pending-review
+AGENTS.md	50	50	mechanically-enforceable	Chromium transport omits ambient session credentials	tests/electron/limitsFetch.test.js	existing	remove-root-duplicate
+AGENTS.md	50	50	mechanically-enforceable	Chromium Host and cross-origin Referer restrictions	docs/architecture.md	native integration untested	retain-domain-pending-native-proof
+AGENTS.md	51	51	mechanically-enforceable	Credential paths derive from account declarations	src/shared/limits/accounts.js;tests/electron/limitProviderWiring.test.js	existing	remove-root-duplicate
+AGENTS.md	51	51	mechanically-enforceable	Account declarations remain dependency-free leaves	eslint.config.js;tests/scripts/architectureContracts.test.js	new AST guard beyond regex	remove-root-duplicate
+AGENTS.md	51	51	mechanically-enforceable	Renderer settings/form DTOs expose no secrets or store paths by default	tests/electron/limitProviderWiring.test.js;tests/electron/limitAccountPanels.test.js	existing	remove-root-duplicate
+AGENTS.md	52	52	mechanically-enforceable	Public Worker stats do not read or expose private metadata	tests/worker/publicStats.test.js;tests/worker/subscriptions.test.js	existing	remove-root-duplicate
+AGENTS.md	52	52	restates-code	Node authenticated stats include private version stamps	src/hub/server.js	existing	remove-root-duplicate
+AGENTS.md	53	53	mechanically-enforceable	Credits metric selects money display rather than provider identity	tests/shared/limitBalanceDisplay.test.js	existing	remove-root-duplicate
+AGENTS.md	53	53	mechanically-enforceable	Display-only fields stay outside wire format	src/shared/limits/core.js;tests/shared/limitBalanceDisplay.test.js	partial	retain-domain-pending-review
+AGENTS.md	54	54	judgment	Recognize compatibility surfaces and plan migrations		not evaluated	condense-candidate
+AGENTS.md	58	58	judgment	Compare ecosystem conventions before custom machinery		not evaluated	condense-candidate
+AGENTS.md	59	59	judgment	Ground scope and risk in evidence rather than speculation		not evaluated	condense-candidate
+AGENTS.md	60	60	judgment	Validate at actual trust boundaries		not evaluated	condense-candidate
+AGENTS.md	61	61	judgment	Extract abstractions for actual responsibility and complexity		not evaluated	condense-candidate
+AGENTS.md	62	62	judgment	Discuss dependency and tooling decisions		not evaluated	condense-candidate
+AGENTS.md	63	63	judgment	Document non-obvious reasons and supported behavior		not evaluated	condense-candidate
+AGENTS.md	67	67	mechanically-enforceable	Conventional commit/PR subject syntax	scripts/ci/check-pr-title.js;tests/scripts/prTitle.test.js	PR titles only; not local commits	replace-PR-title-syntax-with-CI
+AGENTS.md	67	67	judgment	Choose meaningful subsystem/provider scope		not evaluated	remove-style-detail-candidate
+AGENTS.md	67	67	judgment	Aim for about 72 characters; explain non-obvious rationale		not a hard limit	remove-style-detail-candidate
+AGENTS.md	67	67	mechanically-enforceable	Avoid manual paragraph wrapping		not enforced	remove-unenforced-preference-candidate
+AGENTS.md	71	83	restates-code	Commit syntax examples	tests/scripts/prTitle.test.js	syntax only; quality subjective	replace-format-examples
+AGENTS.md	85	85	judgment	Preserve genuine human credit; do not invent AI authorship		identity cannot be inferred by regex	condense-candidate
+AGENTS.md	85	85	mechanically-enforceable	Preserve squash PR-number suffix	tests/scripts/prTitle.test.js	syntax acceptance, not authorship proof	retain-compatible-parser
+AGENTS.md	89	89	mechanically-enforceable	PR titles follow conventional syntax	scripts/ci/check-pr-title.js;.github/workflows/ci.yml;tests/scripts/prTitle.test.js	new CI	remove-root-duplicate
+AGENTS.md	90	90	judgment	Summarize rationale, issues and checks actually run	.github/pull_request_template.md	not evaluated	condense-candidate
+AGENTS.md	90	90	judgment	Show regression evidence or explain its absence	.github/pull_request_template.md	not evaluated	condense-candidate
+AGENTS.md	91	91	judgment	Match validation to behavior; disclose untested platforms	.github/pull_request_template.md	not evaluated	condense-candidate
+AGENTS.md	95	95	mechanically-enforceable	Use body files to avoid shell quoting corruption		no shell wrapper added	remove-tool-advice-candidate
+docs/architecture.md	17	17	restates-code	Entrypoint file map	package.json;src/electron/launch.js;src/agent/agent.js;src/hub/server.js	new or existing checked	remove-covered-domain-duplicate
+docs/architecture.md	19	19	mechanically-enforceable	usage.js ownership and no directory index	tests/scripts/architectureContracts.test.js	new or existing checked	remove-covered-domain-duplicate
+docs/architecture.md	25	25	mechanically-enforceable	Worker imports and generated-source ownership	scripts/eslint/architecture.js;tests/scripts/architectureContracts.test.js	new or existing checked	remove-covered-domain-duplicate
+docs/providers/README.md	73	73	restates-code	Identity alignment for targeted partitions	tests/shared/clientPartitionInvariants.test.js	new or existing checked	remove-covered-domain-duplicate
+docs/providers/README.md	75	77	mechanically-enforceable	Canonical ids, alias ownership and synthetic exclusion	tests/shared/clientPartitionInvariants.test.js	new or existing checked	remove-covered-domain-duplicate
+docs/providers/README.md	79	79	restates-code	Partition consequences and existing enforcement	tests/shared/clientPartitionInvariants.test.js	new or existing checked	remove-covered-domain-duplicate
+docs/providers/README.md	106	114	restates-code	Form field/block/URL schema only; other account semantics retained	src/shared/limits/accounts.js;tests/electron/limitAccountPanels.test.js	new or existing checked	remove-covered-domain-duplicate

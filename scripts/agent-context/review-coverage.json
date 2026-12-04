@@ -1,0 +1,11 @@
+{
+  "sourceCommit": "563d226536bfb2c5bdb9a96cfa6e7dc121e5a317",
+  "scope": "Selected root statements and removed domain spans only. Not an exhaustive semantic audit of every document.",
+  "semanticReviewComplete": false,
+  "reviewedEntries": 72,
+  "categoryCounts": {
+    "restates-code": 19,
+    "mechanically-enforceable": 31,
+    "judgment": 22
+  }
+}

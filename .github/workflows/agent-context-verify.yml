@@ -6,7 +6,7 @@ on:
     paths: [.github/workflows/agent-context-verify.yml]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -16,52 +16,21 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Remove only the reviewed duplicate domain spans
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib
-          def digest(text):
-              return hashlib.sha256(text.encode()).hexdigest()
-          p = Path('docs/architecture.md')
-          before = p.read_text()
-          assert digest(before) == 'a3948a2fb29d56c1ee2132afb39f5032a505aa645d992a97321c3c195f966752'
-          paragraphs = before.split('\n\n')
-          for prefix in ['The widget (`src/electron/launch.js`', 'Device collection, transforms and archives live', 'Cloudflare deployment isolates `worker/`']:
-              matches = [part for part in paragraphs if part.startswith(prefix)]
-              assert len(matches) == 1, prefix
-              paragraphs.remove(matches[0])
-          after = '\n\n'.join(paragraphs)
-          assert digest(after) == '5790d20f6cbb4e8b49c2a7b7b9133180df35e81bc79680591bb7c72158389d87'
-          p.write_text(after)
-          p = Path('docs/providers/README.md')
-          text = p.read_text()
-          assert digest(text) == 'e6ce26876552223a449147c8b993b01e1104bbd583663fe1515a81951112604a'
-          start = text.index('Targeted watch ticks make the client id')
-          end = text.index('\n## Adding a live activity adapter', start)
-          text = text[:start] + 'Executable contract: [`tests/shared/clientPartitionInvariants.test.js`](../../tests/shared/clientPartitionInvariants.test.js).\n' + text[end:]
-          start = text.index('`form.fields` lists the controls')
-          end = text.index('Fixed-credential forms save through', start)
-          text = text[:start] + 'The typed `AccountForm` schema in `src/shared/limits/accounts.js` defines field, block and URL metadata; `tests/electron/limitAccountPanels.test.js` exercises their rendering. ' + text[end:]
-          assert digest(text) == 'e9651bad84f8036a4b99cbcda6d006fb3fe21fc8e75b7e05bffd15e986c6e80b'
-          p.write_text(text)
-          PY
-          git add -- docs/architecture.md docs/providers/README.md
-          git diff --cached --check
-      - name: Inventory immutable baseline and test negative lint mutations
+      - name: Inventory baseline and exercise negative mutations
         run: |
           mkdir -p tmp/agent-audit
-          git rev-parse HEAD > tmp/agent-audit/workflow-commit.txt
+          git rev-parse HEAD > tmp/agent-audit/commit.txt
           node --version > tmp/agent-audit/node.txt
           node scripts/agent-context/inventory.js 563d226536bfb2c5bdb9a96cfa6e7dc121e5a317 tmp/agent-audit
           node scripts/agent-context/mutation-check.js > tmp/agent-audit/mutations.json
-      - name: Verify the complete candidate before committing it
+      - name: Verify exact branch commit
         run: |
           set +e
           npm run verify > tmp/agent-audit/verify.log 2>&1
@@ -69,20 +38,12 @@ jobs:
           echo "$result" > tmp/agent-audit/verify.exit
           tail -60 tmp/agent-audit/verify.log
           exit "$result"
-      - name: Commit the two verified documentation edits to the audit branch only
+      - name: Confirm missing ablation evidence blocks a decision
         run: |
-          test "$GITHUB_REF" = refs/heads/audit/executable-agent-contracts
-          python3 - <<'PY'
-          import subprocess
-          expected = {'docs/architecture.md', 'docs/providers/README.md'}
-          actual = set(subprocess.check_output(['git', 'diff', '--cached', '--name-only'], text=True).splitlines())
-          assert actual == expected, actual
-          PY
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'docs: remove contracts already enforced by code and tests'
-          git push origin HEAD:refs/heads/audit/executable-agent-contracts
-          git rev-parse HEAD > tmp/agent-audit/commit.txt
+          set +e
+          node scripts/agent-context/scorecard.js > tmp/agent-audit/scorecard.json
+          result=$?
+          test "$result" = 2
       - name: Package reproducible evidence
         if: always()
         run: |
@@ -94,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: agent-context-branch-evidence
+          name: agent-context-final-verification
           path: tmp/agent-audit/
           if-no-files-found: error
           retention-days: 7
