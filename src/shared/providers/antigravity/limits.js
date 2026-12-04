@@ -6,6 +6,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 
 const antigravityOAuth = require('./oauth');
 const { readAntigravityCliQuota } = require('./cliQuota');
+const { normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
@@ -162,7 +163,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   if (options.antigravityAccountSlots?.length) options = { ...options, antigravityManagedAccounts: mergedOwnerAccounts(options, 'antigravity', options.antigravityManagedAccounts || []).map(account => ({ ...account, credentials: account.credentials })) };
   const nowMs = (deps.now || Date.now)();
   const probeFn = deps.antigravityProbe || antigravityProbe.probe;
-  const localEnabled = options.antigravityLocalLimitsEnabled !== false;
+  const quotaSource = normalizeAntigravityQuotaSource(options.antigravityQuotaSource);
   const scope = options.limitRefreshScope?.provider === 'antigravity' ? options.limitRefreshScope : null;
   const accounts = antigravityOAuth.normalizeManagedAccounts(
     options.antigravityManagedAccounts || deps.antigravityManagedAccounts,
@@ -183,8 +184,11 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
         replacementAccount: { accountKey: row.accountKey } }))
     : [];
 
-  if (localEnabled && accounts.length === 0 && !scope) {
+  if (quotaSource === 'cli' && scope) return [];
+
+  if (quotaSource === 'cli' || (quotaSource === 'auto' && accounts.length === 0 && !scope)) {
     const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
+    let cliStatus = 'notConfigured';
     try {
       const cli = await readCli(deps);
       if (cli) {
@@ -195,10 +199,16 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     } catch (error) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
+      cliStatus = providerStatusFromError(error);
     }
     const previousCli = previousRows.find(row => row.provider === 'antigravity'
       && row.source === 'cli' && row.windows?.length);
     const staleCli = previousCli && { ...previousCli, status: 'unavailable' };
+    if (quotaSource === 'cli') {
+      return staleCli || normalizeLimitProvider({
+        provider: 'antigravity', source: 'cli', status: cliStatus, updatedAt: nowIso(nowMs), windows: []
+      });
+    }
     try {
       const reading = mapAntigravitySnapshot(await probeFn(deps), { nowMs, source: 'rpc' });
       if (staleCli && reading.status !== 'ok') return staleCli;
@@ -238,7 +248,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     }
   }
 
-  const localPromise = scope || !localEnabled
+  const localPromise = scope || quotaSource !== 'auto'
     ? Promise.resolve(null)
     : probeFn(deps).then(
         (snapshot) => mapAntigravitySnapshot(snapshot, { nowMs, source: 'rpc' }),
@@ -273,8 +283,15 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   const removal = anonymousRpcRemoval(local, options, deps);
   if (removal) providers.push(removal);
   if (!scope) {
+    if (previousRows.some(old => old.provider === 'antigravity' && old.source === 'cli' && !old.accountKey)) {
+      providers.push({ provider: 'antigravity', source: 'cli', removed: true });
+    }
     const replacement = providers.find(row => row.status === 'ok');
-    providers.push(...retireLocalSource(replacement, 'cli'));
+    providers.push(...(replacement
+      ? retireLocalSource(replacement, 'cli')
+      : previousRows
+        .filter(old => old.provider === 'antigravity' && old.source === 'cli' && old.accountKey)
+        .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true }))));
   }
   return providers;
 }

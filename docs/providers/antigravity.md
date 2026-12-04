@@ -45,7 +45,7 @@ Normal scans include both database identities. A custom Antigravity root is pass
 
 ### Watch behavior
 
-The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Reading them is not quite write-free: the extension keeps one SQLite database per conversation in WAL mode, and each read-only scan rewrites every conversation's `*.db-shm` wal-index. The collector therefore drops `-shm` events for Antigravity (`SELF_WATCHED_SQLITE_SIDECAR_CLIENTS`); otherwise every scan would schedule the next one, about every 2 s, with nothing new to collect. Real activity still arrives through the `*.db` and `*.db-wal` files.
+The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)` without requesting RPC self-sync.
 
 The generated `antigravity-cache` directory is deliberately not watched. Token Monitor's own sync writes it, so watching it would create a refresh loop.
 
@@ -64,7 +64,7 @@ The reader opens the database read-only, queries only requested session IDs, and
 
 For T3 Code Antigravity ACP, a strong native conversation reference in T3's V2 database lets the T3 thread title take precedence. The native catalog supplies the title when T3 has no usable title. Verified T3 thread IDs group runs of the same conversation, and verified T3 delegation links group subagents under their parent. Native parent links take precedence and each Antigravity conversation keeps its own accounting identity. T3 metadata is refreshed during usage collection. A confirmed ownership conflict revokes the T3 thread and delegation links while retaining any native parent link.
 
-The database and its WAL are watched, including under the environment overrides and the resolved CLI root. Metadata reads, discovery and watch policies share the collector's environment and configured home; the top-level environment takes precedence over an environment injected through metadata dependencies. Summary-only directories admit those exact files and attribute events to them rather than to the whole parent; unrelated runtime files and the reader's SHM writes do not trigger collection. Summary changes refresh labels without admitting an accelerated Antigravity RPC self-sync; conversation usage writes retain their source-sync behavior. Watch ticks refresh sessions present in today; month/all-time-only titles refresh on the next full scan.
+The database and its WAL are watched, including under the environment overrides and the resolved CLI root. Metadata reads, discovery and watch policies share the collector's environment and configured home; the top-level environment takes precedence over an environment injected through metadata dependencies. Summary-only directories admit those exact files and attribute events to them rather than to the whole parent; unrelated runtime files and the reader's SHM writes do not trigger collection. In Live mode, summary-only events reuse the last compatible Today scan. Background writes that leave session metadata unchanged do not publish an update. Conversation usage writes still trigger a scan and retain their source-sync behavior, including when they coincide with summary edits. Watch ticks refresh sessions present in today; month/all-time-only titles refresh on the next full scan.
 
 ### Live activity in T3 Code
 
@@ -96,13 +96,19 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. the installed Antigravity CLI’s print-mode `/usage` report;
+1. the installed Antigravity CLI’s quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions);
 2. local RPC from a running Antigravity app, CLI, or IDE process;
 3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
 ### Source order
 
-Without enabled managed accounts, Token Monitor tries the signed-in `agy` CLI first. The print-mode report has no account identity, so Token Monitor shows it as a local reading. If the CLI is unavailable, unsupported, or returns no usable quota, Token Monitor tries local RPC. If the CLI fails temporarily and RPC supplies no fresh reading, the last CLI quota stays visible as unavailable. With enabled managed accounts, Token Monitor uses the identified RPC and OAuth readings to keep the accounts separate.
+Settings → AI Tool Limits → Antigravity → Connection controls which sources this device queries.
+
+- **CLI only** (default) reads the currently signed-in CLI, even when managed accounts are enabled.
+- **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
+- **Linked accounts only** refreshes enabled OAuth accounts.
+
+The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -110,9 +116,9 @@ Local RPC probes try the running sources in this order. A desktop installation c
 2. CLI
 3. IDE
 
-When managed OAuth accounts exist, Token Monitor fetches enabled OAuth accounts and the local RPC snapshot concurrently. A successful local snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
+In **Auto** with enabled managed accounts, a successful local RPC snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
-An account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity**, **Automatically detect local Antigravity accounts** is on by default. Turning it off stops both local quota readers on this device and removes their cached quota rows. Saved OAuth accounts continue to refresh according to their enabled state.
+When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding Google OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** reads only the signed-in `agy` CLI and pauses local OAuth and RPC polling on this device.
 
 ### Local RPC
 
@@ -162,6 +168,8 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. An identified local RPC row uses the same derivation, allowing RPC/OAuth deduplication and cross-device collapse for the same account.
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
+
+The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 

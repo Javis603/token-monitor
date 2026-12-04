@@ -2,6 +2,7 @@
 
 const { orderAccountRows, defaultIdentityKey, configuredMultiAccountProviders, normalizeAccountSlots, accountSlotKey, defaultAccountValues, accountValuesFingerprint } = require('./accountSlots');
 const { alibabaVariantIdentityPart, alibabaRetiredVariantScopes } = require('../providers/alibaba/runtimeIdentity');
+const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../providers/antigravity/quotaSource');
 const { LIMIT_PROVIDER_REGISTRY, limitProviderEntry } = require('./registry');
 
 const crypto = require('node:crypto');
@@ -784,7 +785,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     for (const removal of removals) {
       let identityKey = rowIdentityKey({ ...removal, provider: lane.provider });
       if (removal.replacementAccount) { replacementRemovals.push(removal); continue; }
-      if (identityKey === `${lane.provider}:*`) { removeAnonymous = true; continue; }
+      if (identityKey === `${lane.provider}:*`) {
+        if (!removal.source) { removeAnonymous = true; continue; }
+        // A source-specific removal can retire its unaddressed status even
+        // when the configured replacement has yet to return usable quota.
+        const previous = lane.identities.get(identityKey);
+        if (dispatch.accountScoped || (previous?.lastGood || previous?.lastAttempt?.row)?.source !== removal.source) continue;
+      }
       if (dispatch.accountScoped && identityKey !== dispatch.identityKey
         && !rowMatchesScope({ ...removal, provider: lane.provider }, dispatch.scope)) continue;
       if (apiOnly && !belongsToApi(identityKey)) continue;
@@ -1117,13 +1124,14 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     const previousConfig = config;
     config = { ...config, ...cloneValue(nextOptions) };
     const antigravity = lanes.get('antigravity');
-    if (antigravity && previousConfig.antigravityLocalLimitsEnabled !== false && config.antigravityLocalLimitsEnabled === false) {
-      // Fence probes started with RPC enabled before publishing the OAuth-only snapshot.
+    const antigravityMode = normalizeAntigravityQuotaSource(config.antigravityQuotaSource);
+    if (antigravity && normalizeAntigravityQuotaSource(previousConfig.antigravityQuotaSource) !== antigravityMode) {
+      // Fence probes started under the previous source policy.
       cancelLane(antigravity, 'settings-change');
       resetRetryPolicy(antigravity);
       for (const [key, state] of antigravity.identities) {
-        if (!['rpc', 'cli'].includes((state.lastGood || state.lastAttempt?.row)?.source)) continue;
-        const oauth = state.antigravityOAuthLastGood;
+        if (antigravityQuotaSourceAllows(antigravityMode, (state.lastGood || state.lastAttempt?.row)?.source)) continue;
+        const oauth = antigravityMode === 'oauth' && state.antigravityOAuthLastGood;
         if (oauth) {
           state.lastGood = oauth;
           // Preserve the cached timestamp and freshness until OAuth answers again.
@@ -1289,7 +1297,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
 
   for (const row of normalizeLimitsSummary(config.previousLimits || {}).providers) {
     if (!configuredProviders.has(row.provider)) continue;
-    if (config.antigravityLocalLimitsEnabled === false && row.provider === 'antigravity' && ['rpc', 'cli'].includes(row.source)) continue;
+    if (row.provider === 'antigravity' && !antigravityQuotaSourceAllows(normalizeAntigravityQuotaSource(config.antigravityQuotaSource), row.source)) continue;
     const lane = laneFor(row.provider);
     const identityKey = rowIdentityKey(row);
     const at = row.updatedAt || new Date(now()).toISOString();

@@ -3,6 +3,11 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
+import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
+import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
+import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import historyModel from "../src/electron/renderer/limits/historyModel.js";
+import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
 
 const root = new URL("../", import.meta.url);
 test("reference rendering keeps code literal, escapes raw HTML and rejects executable links", () => {
@@ -200,6 +205,32 @@ test("generic agent prompt is readable without scripts and consistent across ent
   assert.deepEqual(prompts[0], prompts[1]);
 });
 
+test("guide labels use the selected language on first load", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const ready = [];
+  const label = {
+    textContent: "Docs menu",
+    getAttribute: name => name === "data-i18n" ? "docs.menu" : null
+  };
+  const context = {
+    document: {
+      readyState: "interactive",
+      body: { classList: { contains: () => false } },
+      documentElement: { lang: "en" },
+      addEventListener(event, callback) { if (event === "DOMContentLoaded") ready.push(callback); },
+      querySelector: () => null,
+      querySelectorAll: selector => selector === "[data-i18n], [data-i18n-attr]" ? [label] : []
+    },
+    window: { location: { search: "", hash: "" }, navigator: { language: "ja" }, addEventListener() {} }
+  };
+  for (const script of ["app.js", "docs.js"]) {
+    runInNewContext(await readFile(new URL(`_site/${script}`, root), "utf8"), context);
+  }
+  assert.equal(ready.length, 2);
+  ready[0]();
+  assert.equal(label.textContent, "ドキュメントのメニュー");
+});
+
 test("topic navigation encodes fragment text and highlights the final Unicode section", async () => {
   const { runInNewContext } = await import('node:vm');
   const source = await readFile(new URL('site/scripts/docs.js', root), 'utf8');
@@ -382,4 +413,254 @@ test("six-language plugin guides use the first API and packageable manifest exam
       assert.throws(() => parsePackage(Buffer.from(JSON.stringify({ format: 2, manifest: { ...manifest, tmApi: 2 }, files }))), /incompatible-plugin-api/);
     }
   }
+});
+
+function checkDemoQuotaHistories(now) {
+  const { stats } = demoStats(now);
+  const featured = {
+    codex: ["Pro", ["weekly"]],
+    opencode: ["Go", ["session", "weekly", "billing"]],
+    devin: ["Max", ["weekly"]]
+  };
+  for (const [id, [plan, kinds]] of Object.entries(featured)) {
+    const account = stats.limits.providers.find(provider => provider.provider === id);
+    assert.equal(account?.planLabel, plan, id);
+    assert.deepEqual(account.windows.map(window => window.kind), kinds, id);
+  }
+  const windows = stats.limits.providers.flatMap(provider => (provider.windows || []).map(window => ({ provider, window })));
+  assert.ok(windows.length >= 10);
+  for (const { provider, window } of windows) {
+    const name = `${provider.provider}/${window.kind}`;
+    const generated = demoUsageHistory(window, provider.provider, now.getTime());
+    const bounds = historyModel.trendBounds(window, now.getTime(), provider.provider);
+    const shown = generated.points.filter(point => point.at >= bounds.start && point.at <= bounds.end);
+    assert.equal(historyModel.segments(shown).length, 1, name);
+    const currentUsed = typeof window.usedPercent === 'number' ? window.usedPercent : 100 - window.remainingPercent;
+    assert.equal(generated.points.at(-1)?.value, currentUsed, name);
+    const shownDistribution = historyModel.distribution(shown, { now: now.getTime() });
+    assert.ok(shownDistribution.buckets.every(bucket => bucket.uncertain !== true), name);
+    assert.ok(generated.distribution.buckets.every(bucket => bucket.uncertain !== true), name);
+  }
+}
+
+test("demo quota histories are continuous, current and fully attributed", () => {
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 0, 1));
+  checkDemoQuotaHistories(new Date(2026, 11, 3, 13));
+});
+
+test("completed quota curves stay stable between live updates", () => {
+  const now = new Date(2026, 11, 2, 1).getTime();
+  function completedCycles(at) {
+    const window = { kind: "weekly", usedPercent: 45, resetsAt: new Date(at + 86400000).toISOString() };
+    const { points } = demoUsageHistory(window, "claude", at);
+    return points.filter(point => point.at === point.reset - 1).map(point => point.value);
+  }
+  const before = completedCycles(now);
+  assert.ok(before.length > 0);
+  assert.deepEqual(completedCycles(now + 4000), before);
+});
+
+test("overnight demo totals follow live throughput without changing yesterday's history", () => {
+  // The snapshot must remain valid even after its period has expired on the host.
+  const now = new Date(2024, 11, 2, 1, 0);
+  const before = demoStats(now);
+  const after = demoStats(new Date(now.getTime() + 4000));
+  const timedDelta = after.stats.periods.today.timedTokens - before.stats.periods.today.timedTokens;
+  assert.ok(timedDelta > 0);
+  for (const name of ["today", "month", "allTime"]) {
+    const delta = after.stats.periods[name].totalTokens - before.stats.periods[name].totalTokens;
+    // Each period rounds its client and model allocations to whole tokens.
+    assert.ok(Math.abs(delta - timedDelta) < 10, name);
+  }
+  assert.equal(after.history, before.history);
+  const refreshed = demoStats(new Date(now.getTime() + 300000));
+  assert.notEqual(refreshed.history, before.history);
+  assert.deepEqual(refreshed.history.daily.at(-2), before.history.daily.at(-2));
+});
+
+test("demo preview speed and burn match the dashboard across variable ticks and midnight", () => {
+  const entries = stats => stats.devices.map(device => ({
+    id: device.deviceId,
+    period: device.periods.today
+  }));
+  let now = new Date(2026, 11, 2, 23, 59, 51).getTime();
+  const dashboard = tokenRate.createLiveTokenRateGroupTracker({ now: () => now, activeMs: 12000 });
+  let snapshot = demoStats(new Date(now));
+  dashboard.reset(entries(demoStatsWithThroughputAt(snapshot.stats, now - DEMO_UPDATE_MS)));
+  assert.equal(snapshot.rateBaselineAt, now - DEMO_UPDATE_MS);
+  for (const advance of [0, 4700, 4600, 4150]) {
+    const previousAt = now;
+    now += advance;
+    if (advance) {
+      snapshot = demoStats(new Date(now), snapshot);
+      assert.equal(snapshot.rateBaselineAt, previousAt);
+    }
+    const expected = dashboard.observe(entries(snapshot.stats)).sample;
+    if (advance === 4600) {
+      assert.equal(expected, null);
+      assert.equal(snapshot.liveRate, null);
+      continue;
+    }
+    assert.ok(expected.speed > 0);
+    assert.equal(snapshot.liveRate.speed, expected.speed);
+    assert.equal(snapshot.liveRate.burn, expected.burn);
+    assert.deepEqual(snapshot.liveRate.devices.map(device => device.models), expected.devices.map(device => device.models));
+  }
+});
+
+test("homepage captures and new preview frames start from the same demo reading", () => {
+  const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
+  const visitorTime = new Date(2027, 0, 12, 3, 45);
+  const visitor = homepageDemoStats(visitorTime);
+  const readings = ({ stats, liveRate }) => ({
+    total: stats.periods.today.totalTokens,
+    cost: stats.periods.today.costUsd,
+    models: stats.periods.today.models,
+    speed: liveRate.speed
+  });
+
+  assert.deepEqual(readings(visitor), readings(capture));
+  assert.equal(visitor.records[0].updatedAt, visitorTime.toISOString());
+  assert.equal(visitor.records[0].periodWindows.today.key, "2027-01-12");
+
+  const next = homepageDemoStats(new Date(visitorTime.getTime() + DEMO_UPDATE_MS), DEMO_UPDATE_MS, visitor);
+  assert.ok(next.stats.periods.today.totalTokens > visitor.stats.periods.today.totalTokens);
+  assert.equal(next.rateBaselineAt, visitor.sampleAt);
+  assert.ok(next.liveRate.speed > 0);
+});
+
+test("homepage daily counters reset at the visitor's midnight", () => {
+  const opened = new Date(2026, 11, 4, 15, 0);
+  const seed = homepageDemoStats(opened);
+  const wrap = (6 * 60 + 45) * 60000;
+  const before = homepageDemoStats(new Date(+opened + wrap - DEMO_UPDATE_MS), wrap - DEMO_UPDATE_MS, seed);
+  const after = homepageDemoStats(new Date(+opened + wrap), wrap, before);
+  assert.ok(after.stats.periods.today.totalTokens > before.stats.periods.today.totalTokens);
+  assert.ok(after.liveRate.speed > 0);
+  const midnight = new Date(2026, 11, 5);
+  const nextDay = homepageDemoStats(midnight, +midnight - +opened, after);
+  assert.equal(nextDay.stats.periods.today.totalTokens, demoStats(midnight).stats.periods.today.totalTokens);
+  assert.equal(nextDay.records[0].periodWindows.today.key, "2026-12-05");
+});
+
+test("renderer bundling consumes through the actual script end tag", () => {
+  const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
+  assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
+});
+
+test("download prompts recommend macOS on Apple devices and a release chooser on ambiguous Linux tablets", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const head = html.slice(0, html.indexOf('<link rel="stylesheet"'));
+  const boot = head.match(/<script\s*>([\s\S]*?)<\/script(?=[\t\n\f\r />])[^>]*>/i)[1];
+  for (const [navigator, platform] of [
+    [{ platform: "MacIntel" }, "mac"],
+    [{ userAgentData: { platform: "macOS" } }, "mac"],
+    [{ platform: "Win32", maxTouchPoints: 10 }, "windows"],
+    [{ platform: "Linux x86_64" }, "linux"],
+    [{ platform: "Linux x86_64", userAgentData: { platform: "Linux", mobile: false }, maxTouchPoints: 5 }, "generic"],
+    [{ platform: "iPhone", userAgent: "iPhone like Mac OS X" }, "mac"],
+    [{ userAgentData: { platform: "iOS", mobile: true } }, "mac"],
+    [{ platform: "iPad" }, "mac"],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, "mac"],
+    [{ platform: "Linux armv8l", userAgent: "Linux; Android 15" }, "generic"],
+    [{ userAgentData: { platform: "Android", mobile: true } }, "generic"],
+    [{ platform: "Linux x86_64", userAgent: "X11; CrOS x86_64" }, "generic"],
+    [{}, "generic"]
+  ]) {
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    const window = { navigator, location: { search: "", hash: "" } };
+    const document = { documentElement, createElement: () => ({ setAttribute() {} }), head: { append() {} } };
+    runInNewContext(boot, { document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: false }) });
+    assert.equal(documentElement.dataset.platform, platform, JSON.stringify(navigator));
+  }
+});
+
+test("the homepage ships a first frame for each demo locale, size and appearance", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
+  const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
+  for (const lang of languages) {
+    for (const view of ["dashboard", "widget"]) {
+      for (const suffix of ["", "-light"]) {
+        const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}${suffix}.webp`, root));
+        assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}${suffix}`);
+      }
+    }
+  }
+});
+
+test("homepage assets resolve from source stylesheets and from the Pages bundle", async () => {
+  for (const path of ["site/styles/site/foundation.css", "site/styles/site/hero.css",
+    "site/styles/site/surfaces.css", "_site/site.css"]) {
+    const url = new URL(path, root);
+    const css = await readFile(url, "utf8");
+    const assets = [...css.matchAll(/url\("((?:\.\.\/)*assets\/[^"]+)"\)/g)];
+    assert.ok(assets.length > 0, path);
+    for (const [, source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
+  }
+});
+
+test("the Pages build loads the desktop preview through a separate module", async () => {
+  const indexUrl = new URL("_site/index.html", root);
+  const html = await readFile(indexUrl, "utf8");
+  const entry = html.match(/<script type="module" src="(islands\.js\?v=[^"]+)"><\/script>/);
+  assert.ok(entry);
+  const script = await readFile(new URL(entry[1], indexUrl), "utf8");
+  const desktop = script.match(/import\("(\.\/chunks\/LiveDesktop-[^"]+\.js)"\)/);
+  assert.ok(desktop);
+  assert.ok((await stat(new URL(desktop[1], indexUrl))).isFile());
+});
+
+test("the live preview pages preserve synchronous bootstrap and defer subsequent scripts in order", async () => {
+  const scripts = new Set();
+  const headBoots = {
+    "index.html": "/index.head.js",
+    "dashboard/dashboard.html": "/dashboard-dashboard.head.js"
+  };
+  for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
+    const url = new URL(`_site/app/src/electron/renderer/${page}`, root);
+    const html = await readFile(url, "utf8");
+    const tags = [...html.matchAll(SCRIPT_TAG)];
+    const urls = tags.map(match => new URL(match[1], url));
+    assert.match(urls[0].pathname, /\/bridge(?:-dock)?\.js$/, page);
+    const headBoot = headBoots[page];
+    const bootIndex = headBoot ? urls.findIndex(script => script.pathname.endsWith(headBoot)) : -1;
+    if (headBoot) {
+      assert.ok(bootIndex > 0, page);
+      assert.ok(tags[bootIndex].index < html.indexOf('<link rel="stylesheet"'), page);
+    }
+    for (const [index, tag] of tags.entries()) {
+      assert.equal(tag[0].includes('" defer>'), index !== bootIndex, tag[1]);
+    }
+    const translations = urls.filter(script => script.pathname.endsWith("/i18n.js"));
+    assert.equal(translations.length, 1, page);
+    assert.ok(translations[0].searchParams.get("v"), page);
+    scripts.add(translations[0].href);
+  }
+  assert.equal(scripts.size, 1);
+});
+
+test("overnight usage stays attributed on both sides of midnight as samples arrive", () => {
+  const reset = new Date(2026, 11, 3, 4, 59);
+  const win = { kind: "session", resetsAt: reset.toISOString(), usedPercent: 20 };
+  for (const [minute, previousDay] of [[1, 10], [4, 4], [5, 3.3]]) {
+    const now = new Date(2026, 11, 3, 0, minute).getTime();
+    const history = demoUsageHistory(win, "claude", now);
+    const points = history.points.filter(point => point.reset === reset.getTime());
+    assert.equal(points[0].value, 0);
+    assert.equal(points.at(-1).value, 20);
+    const distribution = historyModel.distribution(points, { now });
+    assert.equal(distribution.unallocated, 0);
+    assert.equal(distribution.buckets.at(-2).value, previousDay);
+  }
+});
+
+test("archived periods include today's attribution and report only observed throughput", () => {
+  const { stats, history } = demoStats(new Date(2026, 11, 1, 13));
+  assert.equal(stats.periods.month.costUsd.toFixed(2), history.monthly.at(-1).cost.toFixed(2));
+  assert.equal(stats.periods.allTime.costUsd.toFixed(2), history.monthly.reduce((sum, row) => sum + row.cost, 0).toFixed(2));
+  assert.equal(stats.periods.today.capabilities.throughput, true);
+  assert.equal(stats.periods.month.capabilities.throughput, false);
+  assert.equal(stats.periods.allTime.capabilities.throughput, false);
 });

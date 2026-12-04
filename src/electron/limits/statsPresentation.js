@@ -1,7 +1,8 @@
 'use strict';
 
-const { aggregateLimits } = require('../../shared/limits/core');
+const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
+const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
 const OPENCODE_COMPONENT_PROVENANCE_DETAIL = 'managed';
 
@@ -101,9 +102,8 @@ function isLocalDeviceRecord(device, options = {}) {
 }
 
 function hidesLocalAntigravityReading(provider, options) {
-  return options.antigravityLocalLimitsEnabled === false
-    && normalizeEnumId(provider?.provider) === 'antigravity'
-    && ['rpc', 'cli'].includes(normalizeEnumId(provider?.source))
+  return normalizeEnumId(provider?.provider) === 'antigravity'
+    && !antigravityQuotaSourceAllows(normalizeAntigravityQuotaSource(options.antigravityQuotaSource), normalizeEnumId(provider?.source))
     && isLocalDeviceProvider(provider, options);
 }
 
@@ -172,13 +172,12 @@ function projectAggregateProviders(stats, options = {}) {
   return { ...stats, limits: { ...stats.limits, providers: visibleProviders } };
 }
 
-function projectLimitStatsForDisplay(stats, options = {}) {
+function projectQuotaSources(stats, options) {
   if (!Array.isArray(stats?.devices)) return projectAggregateProviders(stats, options);
 
   const changedProviders = new Set();
   const visibleDevices = stats.devices.map(device => projectDeviceForDisplay(device, options, changedProviders));
-  // Older Hub snapshots can still carry a local RPC aggregate after sync
-  // composition has replaced this device's record with a fresh OAuth-only one.
+  // A Hub snapshot can still carry an aggregate from the previous source mode.
   if (stats.limits?.providers?.some(provider => hidesLocalAntigravityReading(provider, options))) {
     changedProviders.add('antigravity');
   }
@@ -200,6 +199,10 @@ function projectLimitStatsForDisplay(stats, options = {}) {
       providers
     }
   };
+}
+
+function projectLimitStatsForDisplay(stats, options = {}) {
+  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
 }
 
 module.exports = {

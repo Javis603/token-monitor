@@ -11,7 +11,7 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
  * @param {object} deps Provider-scoped persistence and named host IO capabilities.
  */
 function createCursorAccountService(deps) {
-  const { isExternalAgentActive, getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, auth = cursorAuth, probe = cursorProbe } = deps;
+  const { isExternalAgentActive, getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
   let cursorStatusCache = { value: null, at: 0 };
   const knownAccountMetadata = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
@@ -49,7 +49,7 @@ function createCursorAccountService(deps) {
     for (const id of knownAccountMetadata.keys()) if (!accountIds.has(id)) knownAccountMetadata.delete(id);
     const listedAccounts = await Promise.all(accounts.map(async (account) => {
       const source = manual.has(account.id) ? 'web' : 'desktop';
-      const probeResult = await probe.probe(account.sessionToken);
+      const probeResult = await probe.probe(account.sessionToken, { fetch });
       const expired = !probeResult.ok && probeResult.error?.kind === 'unauthorized';
       // Desktop-detected accounts follow the desktop sign-in; manual ones stay
       // until removed. Hidden accounts keep their credentials and usage history.
@@ -92,7 +92,7 @@ function createCursorAccountService(deps) {
       const token = normalizeManualCookie(raw);
       if (!token) return { ok: false, error: 'Empty or malformed token' };
       try {
-        const probeResult = await probe.probe(token);
+        const probeResult = await probe.probe(token, { fetch });
         if (!probeResult.ok) return { ok: false, error: probeResult.error?.message || 'Cursor rejected the token' };
         const accountId = await auth.runCursorLogin(token);
         const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())

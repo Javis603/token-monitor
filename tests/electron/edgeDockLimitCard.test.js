@@ -2792,6 +2792,7 @@ for (const unavailable of [false, true]) for (const showLimitUsed of [false, tru
 test('Antigravity OAuth legacy fallback keeps unknown, exhausted and numeric quotas distinct in both display modes', async () => {
   const resetTime = '2030-06-03T04:00:00Z';
   const providers = await fetchAntigravityLimits({
+    antigravityQuotaSource: 'auto',
     antigravityManagedAccounts: [{
       id: 'legacy', accountEmail: 'legacy@example.com',
       credentials: { accessToken: 'fixture-token', expiresAt: Date.now() + 3600_000,

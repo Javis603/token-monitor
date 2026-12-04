@@ -9,10 +9,11 @@
   const windowLabels = typeof module !== 'undefined' ? require('../../../shared/limits/windowLabels') : root.TokenMonitorLimitWindowLabels;
   const scope = typeof module !== 'undefined' ? require('../../../shared/limits/accountScope') : root.TokenMonitorLimitAccountScope;
   const connection = typeof module !== 'undefined' ? require('./connectionPresentation') : root.TokenMonitorConnectionPresentation;
-  const api = factory(menus, dragController, dragSort, identity, presentationApi, windowLabels, scope, connection);
+  const providers = typeof module !== 'undefined' ? require('../../../shared/limits/providers') : root.TokenMonitorLimitProviders;
+  const api = factory(menus, dragController, dragSort, identity, presentationApi, windowLabels, scope, connection, providers.supportsManualPlanLabel);
   if (typeof module !== 'undefined') module.exports = api;
   if (root) root.TokenMonitorAccountSlotsPanel = api;
-})(typeof window !== 'undefined' ? window : null, function accountSlotsPanelApi(menus, dragController, dragSort, accountIdentity, presentationApi, windowLabels, scope, connection) {
+})(typeof window !== 'undefined' ? window : null, function accountSlotsPanelApi(menus, dragController, dragSort, accountIdentity, presentationApi, windowLabels, scope, connection, supportsManualPlanLabel) {
   // One precedence rule for local panels, remote panels and reading overlays.
   // An explicit blank overrides an old credential-slot label after a clear.
   function presentationLabel(slot, accountKey, presentation = {}) {
@@ -138,7 +139,11 @@
     };
   }
 
+  /**
+   * @param {Record<string, any> & { hideAdd?: boolean | (() => boolean) }} options
+   */
   function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
+    const isAddHidden = () => Boolean(typeof hideAdd === 'function' ? hideAdd() : hideAdd);
     const make = (tag, className = '', text) => {
       const el = document.createElement(tag);
       el.className = className;
@@ -267,6 +272,10 @@
       const slot = activeAccounts().find(slot => slot.id === args[0]);
       const permission = permissions(slot);
       if (isBusy() || (slot && permission[operation] === false)) return Promise.resolve({ ok: false });
+      if (operation === 'planLabel') {
+        if (!slot || !supportsManualPlanLabel(accountReading(slot))) return Promise.resolve({ ok: false });
+        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, slot), operation, args[1]));
+      }
       if (operation === 'move') {
         if (presentationPending || (operationsPending > 0 && remoteAccounts().some(slot => slot.id === args[0])) || rowDrag.isDragging()) return;
         presentationPending++;
@@ -595,19 +604,25 @@
           || isBusy() || permissions(item.slot).move === false || [...rows.values()].some(row => row.editing || row.actions.querySelector('.plugin-menu').matches(':popover-open'))) return;
         rowDrag.startRowDrag(event, id);
       });
-      // Each row owns its rename session, so one row cannot invalidate another's.
+      // Each row owns its inline editor, so one row cannot invalidate another's.
       const item = { el, name, status, sourceIcon, actions, editing: false, renameRevision: 0, slot: null };
-      const rename = () => {
-        if (item.editing || isBusy() || permissions(item.slot).rename === false) return;
+      const editLabel = (plan) => {
+        const allowed = plan ? supportsManualPlanLabel(accountReading(item.slot)) : permissions(item.slot).rename !== false;
+        if (item.editing || isBusy() || !allowed) return;
         item.editing = true;
         const revision = ++item.renameRevision;
         const input = make('input', 'slot-rename');
-        const initialValue = presentationLabel(item.slot, selectionKey(form.id, item.slot), presentation);
+        const key = selectionKey(form.id, item.slot);
+        const initialValue = plan ? effectivePlanLabel(item.slot, accountReading(item.slot)) : presentationLabel(item.slot, key, presentation);
         input.value = initialValue;
-        input.placeholder = name.textContent;
-        input.setAttribute('aria-label', tr('rename'));
-        name.replaceChildren(input);
-        nameLine.classList.add('is-editing');
+        if (plan) input.maxLength = 256;
+        input.placeholder = plan ? tr('planLabel') : name.textContent;
+        input.setAttribute('aria-label', tr(plan ? 'planLabel' : 'rename'));
+        if (plan) copy.insertBefore(input, item.fix);
+        else {
+          name.replaceChildren(input);
+          nameLine.classList.add('is-editing');
+        }
         item.renameButton.classList.add('hidden');
         let saving = false;
         let composing = false;
@@ -618,15 +633,16 @@
           // Invalidate before removing the input: its resulting blur must not save.
           item.renameRevision++;
           item.editing = false;
+          if (plan) input.remove();
           preserveScroll(render);
-          if (restoreFocus) item.renameButton.focus({ preventScroll: true });
+          if (restoreFocus) (plan ? item.menuTrigger : item.renameButton).focus({ preventScroll: true });
         };
         const save = async () => {
           if (!current() || saving || composing) return;
           if (input.value === initialValue) { finish(); return; }
           saving = true;
           input.readOnly = true;
-          const result = await run('rename', id, input.value);
+          const result = await run(plan ? 'planLabel' : 'rename', id, input.value);
           if (!current()) return;
           saving = false;
           input.readOnly = false;
@@ -652,6 +668,7 @@
         input.focus({ preventScroll: true });
         input.select();
       };
+      const rename = () => editLabel(false);
       const renameButton = button('', rename);
       renameButton.className = 'slot-rename-button';
       renameButton.dataset.i18nAriaLabel = 'settings.slots.rename';
@@ -709,6 +726,10 @@
           shared.appendItems(action('rename', rename), up, down);
           menu.append(localized(make('div', 'settings-note slot-remote-note'), 'settings.slots.remoteNote'));
         } else shared.appendItems(action('rename', rename), replace, pause, separator(), up, down, separator(), remove);
+        if (form.id === 'antigravity') {
+          item.planLabelAction = action('editPlanLabel', () => editLabel(true));
+          menu.insertBefore(item.planLabelAction, item.renameAction.nextSibling);
+        }
         item.menu = menu;
         const fix = slotButton('replaceTitle', () => openEditor(item.slot));
         fix.className = 'slot-fix plugin-inline-action';
@@ -766,7 +787,7 @@
       });
     }
     const add = slotButton('add', () => {
-      if (addBlocked()) return;
+      if (isAddHidden() || addBlocked()) return;
       if (!onAdd && editorOwner !== undefined) {
         preserveScroll(() => editorToggle.setExpanded(!editorToggle.expanded));
         if (editorOwner === null && editorToggle.expanded) revealAddInput();
@@ -781,7 +802,7 @@
       try { return Promise.resolve(onAdd()).catch(error); } catch (_) { error(); }
     }, { provider: label });
     add.className = 'slot-add';
-    add.classList.toggle('hidden', hideAdd);
+    add.classList.toggle('hidden', isAddHidden());
     const editorToggle = createEditorToggle(add, editorReveal, `${form.id}SlotEditor`);
     editorToggle.setExpanded(false);
     list.append(add);
@@ -917,12 +938,18 @@
           && row.accountKey === slot.accountKey && (form.id !== 'alibaba' || row.region === slot.region))
         : localReading(slot);
     }
+    function effectivePlanLabel(slot, reading) {
+      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, slot)] : undefined;
+      return custom ?? accountPlan(form.id, slot, reading);
+    }
     function render() {
       if (rowDrag.deferRender()) return;
       const active = activeAccounts();
       const ordering = presentationOrder(active);
       if (editorOwner != null && !active.some(slot => slot.id === editorOwner)) closeEditor(true);
-      add.disabled = Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
+      const addHidden = isAddHidden();
+      add.classList.toggle('hidden', addHidden);
+      add.disabled = addHidden || Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
       for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) { item.el.remove(); rows.delete(id); }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
@@ -957,7 +984,9 @@
         // environment rows (and paired saved credentials above) say where they came from.
         const provenance = secondary && secondary !== source ? secondary : !source && slot.source === 'environment'
           ? t('settings.limits.sources.env') : '';
-        const detail = [...(!slot.credentialFor ? [maskEmail(accountPlan(form.id, slot, reading))] : []),
+        const canEditPlan = supportsManualPlanLabel(reading);
+        const plan = effectivePlanLabel(slot, reading);
+        const detail = [...(!slot.credentialFor ? [maskEmail(plan)] : []),
           status !== 'connected' || sharesStatus ? source : '', provenance, detailText(slot)]
           .filter((value, index, all) => value && all.indexOf(value) === index).join(' · ');
         if (detail && !item.detail) {
@@ -991,7 +1020,8 @@
           }
         }
         const permission = permissions(slot);
-        item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions
+        item.planLabelAction?.classList.toggle('hidden', !canEditPlan);
+        item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions && !canEditPlan
           && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false));
         item.renameButton.disabled = isBusy();
         item.renameAction?.classList.toggle('hidden', permission.rename === false);

@@ -73,7 +73,7 @@ function fixture(t, settings = {}, options = {}) {
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
   const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -2833,6 +2833,18 @@ test('the Notch shell keeps clicks from activating the app, including rebuilt wi
   assert.equal(installed.filter((win) => !win.destroyed).length, 1);
 });
 
+test('the Notch shell and its blur hold still while Spaces switch, including rebuilt windows', (t) => {
+  const held = [];
+  const f = fixture(t, {}, { blurAvailable: () => true, applyBlurMask: () => true, keepStationaryAcrossSpaces: (win) => held.push(win) });
+  assert.deepEqual(held, f.windows);
+  f.preferences.notchEnabled = false; f.controller.sync();
+  f.preferences.notchEnabled = true; f.controller.sync();
+  f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
+  const live = f.windows.filter((win) => !win.destroyed);
+  assert.equal(live.length, 2, 'the rebuilt shell and the blur under its open panel');
+  assert.deepEqual(held.filter((win) => !win.destroyed), live);
+});
+
 test('progressive blur fades in under the open panel once its mask lands and tears down with the setting or lock', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
   let accept = false;
@@ -3461,4 +3473,86 @@ test('native quota page demand is sender-scoped and capped by locked/closed shel
   assert.deepEqual(controller.quotaVisibility(), { panel: false, summary: false });
   controller.dispose();
   assert.equal(ipcMain.listenerCount('topNotch:limitsDemand'), 0);
+});
+
+test('Notch hides Liquid Glass when locked, freezes resting body, and backs off stationary top polling', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const timeout = global.setTimeout;
+  let lastDelay = null;
+  global.setTimeout = (fn, ms, ...rest) => { lastDelay = ms; return timeout(fn, ms, ...rest); };
+  t.after(() => { global.setTimeout = timeout; });
+
+  const glassUpdates = [];
+  let buttonChecks = 0;
+  const f = fixture(t, { notchStyle: 'liquid-glass', notchHoverAction: 'peek' }, {
+    nativeGlass: () => true,
+    liquidGlass: () => ({ dark: true }),
+    createGlass: () => ({ update(value) { glassUpdates.push(value); }, dispose() {} }),
+    primaryButtonDown: () => { buttonChecks += 1; return false; }
+  });
+  const win = notchWindow(f);
+  const vis = () => win.messages.filter((m) => m.channel === 'topNotch:visibility').map((m) => m.payload.hidden);
+
+  // Shell visibility & Liquid Glass follow lock state, restoring glass before opacity rises.
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+  f.controller.setLocked(true);
+  assert.equal(vis().at(-1), true);
+  assert.equal(glassUpdates.at(-1).visible, false);
+  let glassVisibleAtReveal = null;
+  const origSetOpacity = win.setOpacity.bind(win);
+  win.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtReveal === null) glassVisibleAtReveal = glassUpdates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  f.controller.setLocked(false);
+  assert.equal(glassVisibleAtReveal, true);
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+
+  // Native button FFI is skipped away from entry; stationary top-band polling backs off 16ms -> 90ms.
+  buttonChecks = 0;
+  f.screen.point = { x: 735, y: 700 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 80 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 16);
+
+  t.mock.timers.tick(300);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 10 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 1);
+  assert.equal(lastDelay, 16);
+
+  // Resting class toggles cleanly in applyNotchMotion and CSS freezes hidden body/shadow.
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
+  assert.match(css, /\.is-notch-resting \.edge-dock-shape \{ filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \{ visibility: hidden; filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \*[\s\S]*animation-play-state: paused !important;/);
+
+  const applySrc = rendererSrc.slice(rendererSrc.indexOf('function applyNotchMotion('), rendererSrc.indexOf('function renderNotch('));
+  const classes = new Map();
+  const state = { payload: { expanded: false } };
+  const apply = vm.runInNewContext(`${applySrc}; applyNotchMotion`, {
+    shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+    contentLayer: { querySelector: () => null },
+    root: { style: { setProperty() {} }, classList: { toggle: (k, v) => classes.set(k, v) } },
+    state,
+    paintHardwareShade() {}
+  });
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), true);
+  apply({ shape: { key: 'k', width: 100, height: 100, d: 'M0 0Z' }, progress: 0.05, bodyHeight: 68, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
+  state.payload.expanded = true;
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
 });

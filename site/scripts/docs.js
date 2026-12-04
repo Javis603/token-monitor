@@ -478,7 +478,7 @@ function refreshDocs(scroll) {
 var docsReady = false;
 window.addEventListener("token-monitor-languagechange", function () { if (docsReady) refreshDocs(true); });
 document.addEventListener("DOMContentLoaded", function () {
-  // main.js's DOMContentLoaded handler (registered first) has applied the language.
+  // The shared site script has already applied the language.
   if (redirectLegacyGuide()) return;
   docsReady = true;
   setupCopyButtons();

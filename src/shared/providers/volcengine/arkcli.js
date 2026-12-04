@@ -206,13 +206,19 @@ async function fetchPersonalPlanKeys(run, profile) {
 }
 
 async function fetchArkcliLimits(deps, updatedAt, previousLimits) {
-  const run = deps.runArkcli || ((args) => runArkcli(args, deps));
   const status = (value) => normalizeLimitProvider({ provider: 'volcengine', source: 'cli',
     status: value, updatedAt, windows: [] });
   const previous = (previousLimits?.providers || []).filter(row => row.provider === 'volcengine');
   const previousCliKeys = new Set(previous.filter(row => row.source === 'cli' && row.accountKey).map(row => row.accountKey));
   let authenticated = false;
   try {
+    let run = deps.runArkcli;
+    if (!run) {
+      const env = deps.env || process.env;
+      const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+      const cliDeps = { ...deps, env: childEnv };
+      run = (args) => runArkcli(args, cliDeps);
+    }
     const auth = await run(['auth', 'status', '--format', 'json']);
     if (typeof auth?.logged_in !== 'boolean') throw probeError();
     if (!auth.logged_in || !['sso', 'sts', 'aksk'].includes(auth.auth_method)) return [status('notConfigured')];

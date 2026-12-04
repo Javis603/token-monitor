@@ -502,11 +502,127 @@ const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
   }
 } : null;
 
+let inlineHistory = null;
+let pendingHistory = null;
+let inlineHistoryView = null;
+let paintedHistory = null;
+// Height motions of the inline history: the section unfolding under its row, and
+// a static copy of an outgoing section folding away. `to` is the final height,
+// so the card reports its settled size while the section is still moving.
+const historyMotions = new Set();
+const HISTORY_MOTION = { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+
+function clearHistoryMotions() {
+  for (const motion of historyMotions) {
+    motion.animation.cancel();
+    if (motion.ghost) motion.node.remove();
+  }
+  historyMotions.clear();
+}
+
+function settledHistoryDelta(card) {
+  let delta = 0;
+  for (const motion of historyMotions) {
+    if (motion.node.isConnected && card.contains(motion.node)) delta += motion.to - motion.node.getBoundingClientRect().height;
+  }
+  return delta;
+}
+
+function animateHistoryHeight(node, from, to, { ghostKey } = {}) {
+  const frames = [{ height: `${from}px`, opacity: from > 0 ? 1 : 0 }, { height: `${to}px`, opacity: to > 0 ? 1 : 0 }];
+  const ghost = ghostKey !== undefined;
+  // A folding copy holds its zero height until it is removed.
+  const motion = { node, to, ghost, key: ghostKey,
+    animation: node.animate(frames, ghost ? { ...HISTORY_MOTION, fill: 'forwards' } : HISTORY_MOTION) };
+  historyMotions.add(motion);
+  const finish = () => {
+    if (!historyMotions.delete(motion)) return;
+    if (ghost) node.remove();
+    // The settled size was reported up front; confirm it once the section rests.
+    const card = contentLayer.querySelector('.edge-dock-card');
+    if (!card || state.payload?.cell?.id !== card.dataset.cellId) return;
+    reserveAccountHeight(card, state.payload.maxCardHeight);
+    bubbleLayout.prepare({ card, payload: state.payload });
+  };
+  motion.animation.finished.then(finish, () => {});
+}
+
+function historyRow(card, key) {
+  return [...card.querySelectorAll('[data-limit-history]')].find(row => row.dataset.limitHistory === key);
+}
+
+const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
+  key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider)
+    ? window.TokenMonitorLimitsHistoryIdentity.historyRowKey(provider) : null,
+  activeKey: () => inlineHistory?.data.key,
+  switchImmediately: false,
+  open: openDockHistory,
+  // Entering another account switches to it, so only leaving towards something
+  // else folds a hover expansion away; a clicked one stays until clicked again.
+  enter() { clearTimeout(historyCollapseTimer); },
+  leave(key) {
+    if (pendingHistory?.key === key && !pendingHistory.interactive) pendingHistory = null;
+    const expansion = inlineHistory;
+    if (!expansion || expansion.interactive) return;
+    clearTimeout(historyCollapseTimer);
+    historyCollapseTimer = setTimeout(() => {
+      if (inlineHistory !== expansion || expansion.interactive) return;
+      if (pendingHistory?.expansion === expansion) pendingHistory = null;
+      inlineHistory = null;
+      renderBubble(state.payload);
+    }, 160);
+  }
+} : null;
+let historyCollapseTimer = null;
+
+async function readDockHistory(key, interactive, expansion = null) {
+  const { cell, reveal } = state.payload;
+  const request = { key, interactive, cellId: cell.id, reveal };
+  const pending = { ...request, expansion };
+  pendingHistory = pending;
+  try {
+    // A quota publication can supersede a read without invalidating the account.
+    while (pendingHistory === pending && (!expansion || inlineHistory === expansion)) {
+      const data = await bridge.readLimitHistory(request);
+      if (pendingHistory !== pending || (expansion && inlineHistory !== expansion)) return;
+      if (data === undefined) continue;
+      if (data && expansion) expansion.data = data;
+      else if (data) inlineHistory = { data, interactive };
+      else if (inlineHistory?.data.key === key) inlineHistory = null;
+      else return;
+      renderBubble(state.payload);
+      return;
+    }
+  } finally {
+    if (pendingHistory === pending) pendingHistory = null;
+  }
+}
+
+async function openDockHistory(key, _rect, interactive) {
+  const row = [...contentLayer.querySelectorAll('[data-limit-history]')].find(node => node.dataset.limitHistory === key);
+  const payload = state.payload;
+  const card = row?.closest('.edge-dock-card');
+  if (!card || card.dataset.cellId !== payload.cell?.id || card.dataset.reveal !== String(payload.reveal)
+      || payload.cell?.kind !== 'provider' || appearance().limitsHistoryOpenMode === 'off') return;
+  if (key === inlineHistory?.data.key) {
+    if (!interactive) return;
+    pendingHistory = null;
+    if (inlineHistory.interactive) {
+      inlineHistory = null;
+      renderBubble(payload);
+    } else inlineHistory.interactive = true;
+    return;
+  }
+  if (!interactive && (inlineHistory?.interactive || pendingHistory?.interactive)) return;
+  await readDockHistory(key, interactive);
+}
+
 function createCardWindowsView(cell = () => state.payload?.cell, forecast = () => cardForecast) {
   return limitWindowsViewApi.createLimitWindowsView({
     document,
     t,
     settings: appearance,
+    history: dockHistory,
     tooltipTop: cardTooltipTop,
     detachedSpendTooltip,
     currentLocale: () => state.locale,
@@ -616,6 +732,15 @@ function updateShape(payload) {
   if (shapeLayer.dataset.key === key) return;
   shapeLayer.dataset.key = key;
   shapeLayer.replaceChildren();
+  if (surface === 'rail') {
+    // While the rail unfurls, its cells fade in at the body's growing ends
+    // rather than sitting past the silhouette's edge on bare desktop.
+    const body = shape?.body;
+    const zoom = payload.zoom || 1;
+    contentLayer.classList.toggle('is-unfurling', Boolean(body));
+    contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
+    contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
+  }
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
     // into the same local space, so content cannot vanish between distant cells.
@@ -1335,6 +1460,54 @@ let railNode = null;
 // not seen, so a page that loads with the rail already up shows it instead of
 // replaying the slide.
 let railReveal = null;
+// The reveal whose unfurl has already swept the rings in, so the renders that
+// follow it during the motion do not start the sweep again.
+let sweptReveal = null;
+
+// An unfurl ends on the quota rings filling in from empty, from the middle of
+// the rail outward as one wave. Only the arcs move: each figure is already its
+// reading and settles in once its arc is under way, since a column of counting
+// numbers reads as busy rather than finished. Kept apart from the refill
+// animations: the render that closes the unfurl lands mid-sweep, and
+// captureRingResetMotion would otherwise cut every arc short.
+const RING_SWEEP_DELAY_MS = 140;
+const RING_SWEEP_SPREAD_MS = 160;
+const RING_SWEEP_MS = 560;
+const RING_SWEEP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const RING_FIGURE_LEAD = 0.4;
+const RING_FIGURE_MS = 280;
+
+// Built paused, before the opening paint, so that paint already shows empty
+// arcs and hidden figures; the returned start sets their clocks from the frame
+// that shows the reveal.
+function sweepRingsIn() {
+  if (prefersReducedMotion() || !railNode) return () => {};
+  const half = root.clientHeight / 2 || 1;
+  const runs = [];
+  const hold = (animation, delay) => {
+    animation.pause();
+    runs.push({ animation, delay });
+  };
+  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
+    const circle = cell.querySelector('.edge-dock-ring-fill');
+    const remaining = Number(cell.dataset.ringRemaining);
+    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
+    // An empty ring has no arc to draw, but its figure still arrives with the wave.
+    if (circle?.animate && remaining > 0) hold(circle.animate([
+      { strokeDashoffset: `${RING_CIRCUMFERENCE}px` },
+      { strokeDashoffset: `${RING_CIRCUMFERENCE * (1 - Math.min(100, remaining) / 100)}px` }
+    ], { duration: RING_SWEEP_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay);
+    const figure = cell.querySelector('.edge-dock-value');
+    if (figure?.animate) hold(figure.animate([
+      { opacity: 0, transform: 'translateY(2px)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: RING_FIGURE_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay + RING_SWEEP_MS * RING_FIGURE_LEAD);
+  }
+  return (now) => {
+    for (const { animation, delay } of runs) animation.startTime = now + delay;
+  };
+}
 
 // The motion itself is CSS (`edge-dock-rail-in`); this only decides when it
 // plays. The root wraps both the silhouette and the cells, so sliding it moves
@@ -1362,7 +1535,9 @@ function renderRail(payload) {
   // count moves only on a real reveal, and this plays when it has moved on.
   const reveal = payload.reveal;
   const revealing = railReveal !== null && reveal !== railReveal;
-  if (revealing) playRailReveal();
+  // An unfurling rail grows out of the edge where it stands; the slide is the
+  // entrance of one the pointer pulled out.
+  if (revealing && payload.unfurling !== true) playRailReveal();
   railReveal = reveal;
   if (!railNode) {
     railNode = el('div', 'edge-dock-rail');
@@ -1405,6 +1580,18 @@ function renderRail(payload) {
   pluginContent?.retain(targets);
   pluginHost?.refreshDemand();
   const refilling = animateRingResets(ringSnapshot);
+  if (payload.unfurling === true && payload.reveal !== sweptReveal) {
+    // The rail holds on its nub until this reveal is on screen, so both the
+    // growth and the rings start from the frame that shows it.
+    const reveal = payload.reveal;
+    sweptReveal = reveal;
+    const startSweep = sweepRingsIn();
+    requestAnimationFrame(() => requestAnimationFrame((now) => {
+      // Started either way: a paused sweep left behind would hold its rings empty.
+      startSweep(now);
+      if (state.payload?.reveal === reveal) bridge.railPainted?.(reveal);
+    }));
+  }
   // A retracted rail is not repainted, so a reveal shows the latest readings at
   // once rather than rolling from ones left on screen minutes ago. A refill's
   // count-up owns its figure.
@@ -2126,7 +2313,7 @@ function sessionsCard(cell, card, head) {
 // readings reconcile in place. Switch motion keeps text unscaled inside the clip.
 const CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list';
 
-let observedPluginCard = null;
+let observedResizableCard = null;
 const stagingLayer = document.createElement('div');
 stagingLayer.className = 'edge-dock-staging';
 if (surface === 'bubble') root.append(stagingLayer);
@@ -2183,7 +2370,13 @@ function reserveAccountHeight(card, maxHeight) {
   // Expanding a live scroller to its natural height would clamp scrollTop to
   // zero. Read its content extent while keeping flex constraints in place.
   accounts.style.minHeight = '';
-  const naturalHeight = Math.ceil(accounts.scrollHeight);
+  // Reserve the settled height: an unfolding or folding history section is
+  // still moving when this runs, and its current height would stay reserved.
+  // While one is present the list does not shrink or scroll (dock.css), so its
+  // box is its content; its scrollHeight keeps the section's full height.
+  const historyDelta = dockHistory ? settledHistoryDelta(accounts) : 0;
+  const naturalHeight = Math.ceil(historyDelta
+    ? accounts.getBoundingClientRect().height + historyDelta : accounts.scrollHeight);
   if (naturalHeight > 0) accounts.style.minHeight = `${Math.min(naturalHeight, maxHeight / 2)}px`;
 }
 
@@ -2202,12 +2395,31 @@ function fitCardTotal(card, scale = 1) {
 }
 
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
-  measure: ({ card, payload }) => Math.min(Math.ceil(card.getBoundingClientRect().height), payload.maxCardHeight || Infinity),
+  measure({ card, payload }) {
+    const limit = payload.maxCardHeight || Infinity;
+    const delta = dockHistory ? settledHistoryDelta(card) : 0;
+    let height = card.getBoundingClientRect().height;
+    // A capped card can still be full after a fold. Measure its natural extent
+    // before subtracting the outgoing history, then reapply the work-area cap.
+    if (delta < 0 && Math.ceil(height) >= limit) {
+      const scroll = [card, ...card.querySelectorAll('.edge-dock-accounts, .edge-dock-session-list')]
+        .map(node => [node, node.scrollTop]).filter(([, top]) => top > 0);
+      const { maxHeight } = card.style;
+      card.style.maxHeight = 'none';
+      height = card.getBoundingClientRect().height;
+      card.style.maxHeight = maxHeight;
+      for (const [node, top] of scroll) node.scrollTop = top;
+    }
+    return Math.min(Math.ceil(height + delta), limit);
+  },
   report(height, { card, payload, commit = false }) {
     if (!(height > 0)) return;
     const cellId = payload.cell.id;
-    if (commit && payload.placed?.cellId === cellId && payload.placed.height === height) commitCard(card, cellId);
-    else if (payload.placed?.cellId !== cellId || payload.placed.height !== height) bridge.reportBubbleSize(cellId, height);
+    const historyExpanded = card.dataset.historyExpanded === 'true';
+    const placed = payload.placed?.cellId === cellId && payload.placed.height === height
+      && (payload.placed.historyAnchor !== undefined) === historyExpanded;
+    if (commit && placed) commitCard(card, cellId);
+    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
   }
 });
 
@@ -2219,9 +2431,10 @@ function renderBubble(payload) {
   if (!cell) {
     detachedSpendTooltip?.sync(null);
     clearCardSwitch();
+    if (dockHistory) clearHistoryMotions();
     bubbleLayout.cancel();
-    if (observedPluginCard) bubbleSizeObserver?.unobserve(observedPluginCard);
-    observedPluginCard = null;
+    if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
+    observedResizableCard = null;
     for (const body of root.querySelectorAll('.edge-dock-plugin-card')) pluginHost?.unmount(body);
     pluginContent?.retain([]);
     contentLayer.replaceChildren();
@@ -2259,11 +2472,54 @@ function renderBubble(payload) {
 
   }
   if (payload.maxCardHeight) card.style.maxHeight = `${payload.maxCardHeight}px`;
+  if (dockHistory && cell.kind === 'provider') {
+    const keys = new Set([...card.querySelectorAll('[data-limit-history]')].map(row => row.dataset.limitHistory));
+    if (inlineHistory && !keys.has(inlineHistory.data.key)) inlineHistory = null;
+    if (pendingHistory && !keys.has(pendingHistory.key)) pendingHistory = null;
+    const row = inlineHistory && historyRow(card, inlineHistory.data.key);
+    if (row) {
+      // It unfolds inside its account row, under the quota bars. The reconciler
+      // retains this host while live readings update the rows around it.
+      const historyHost = el('div', 'edge-dock-history');
+      historyHost.dataset.domIsland = 'quota-history';
+      card.dataset.historyExpanded = 'true';
+      row.querySelector(':scope > .limit-windows').after(historyHost);
+    }
+  }
   const resetSnapshot = cardResetAnimator.capture(previous || contentLayer);
   const sameCard = previous?.dataset.cellId === card.dataset.cellId
     && previous?.dataset.breakdownMode === card.dataset.breakdownMode
     && previous?.dataset.reveal === card.dataset.reveal;
+  if (dockHistory && !sameCard) clearHistoryMotions();
+  // A section leaving its row (collapsed, or another account selected) folds
+  // away as a static copy while the live view moves on.
+  const outgoingHost = dockHistory && sameCard ? previous.querySelector('.edge-dock-history[data-dom-island]') : null;
+  const openingKey = dockHistory && sameCard && !outgoingHost ? inlineHistory?.data.key : null;
+  const previousRow = openingKey && historyRow(previous, openingKey);
+  const previousTop = previousRow && previousRow.getBoundingClientRect().top - previous.getBoundingClientRect().top;
+  const outgoingKey = outgoingHost?.parentNode.dataset.limitHistory;
+  let outgoing = null;
+  if (outgoingHost && outgoingKey !== inlineHistory?.data.key && !prefersReducedMotion()) {
+    const ghost = outgoingHost.cloneNode(true);
+    ghost.removeAttribute('data-dom-island');
+    ghost.inert = true;
+    ghost.setAttribute('aria-hidden', 'true');
+    for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+    outgoing = { ghost, key: outgoingKey, height: outgoingHost.getBoundingClientRect().height };
+  }
   card = cardDom.reconcile(sameCard ? previous : null, card);
+  // The reconciler drops children it did not render; keep folding copies in place.
+  if (dockHistory) for (const motion of historyMotions) {
+    const row = motion.ghost && historyRow(card, motion.key);
+    if (row && motion.node.parentNode !== row) row.querySelector(':scope > .limit-windows').after(motion.node);
+  }
+  if (outgoing) {
+    const row = historyRow(card, outgoing.key);
+    if (row) {
+      row.querySelector(':scope > .limit-windows').after(outgoing.ghost);
+      animateHistoryHeight(outgoing.ghost, outgoing.height, 0, { ghostKey: outgoing.key });
+    }
+  }
   // A retained card is already visible; do not lose its activity signal if a
   // size acknowledgement renders the same reading again before commitCard.
   if (card.parentNode === contentLayer) animateSessionActivity(card);
@@ -2272,19 +2528,44 @@ function renderBubble(payload) {
     pluginContent.render(`edgeDock.${cell.kind}.content`, card.querySelector(':scope > .plugin-native-content'),
       { surface: 'edgeDock', cell, nativeData: payload });
   }
-  if (observedPluginCard) bubbleSizeObserver?.unobserve(observedPluginCard);
-  observedPluginCard = cell.kind === 'plugin' ? card : null;
   if (card.parentNode !== contentLayer) stagingLayer.replaceChildren(card);
   fitCardTotal(card);
   clampBreakdownList(card);
-  if (observedPluginCard) bubbleSizeObserver?.observe(observedPluginCard);
+  const historyHost = dockHistory && card.querySelector('.edge-dock-history[data-dom-island]');
+  if (historyHost) {
+    if (!inlineHistoryView) {
+      inlineHistoryView = window.TokenMonitorLimitsHistoryView.create({ layout: 'dock' });
+      // The section sits inside the row; its clicks must not toggle the row.
+      inlineHistoryView.element.addEventListener('click', event => event.stopPropagation());
+    }
+    const entering = inlineHistoryView.element.parentNode !== historyHost;
+    if (entering) historyHost.replaceChildren(inlineHistoryView.element);
+    historyHost.style.setProperty('--quota-history-accent', limitProviderColor(cell.provider));
+    if (paintedHistory?.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
+      paintedHistory = { data: inlineHistory.data, locale: state.locale };
+      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale });
+    } else inlineHistoryView.drawTrend();
+    if (entering && card.parentNode === contentLayer && !prefersReducedMotion()) {
+      animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);
+    }
+  } else if (dockHistory) inlineHistoryView = paintedHistory = null;
+  const resizable = cell.kind === 'plugin' || card.dataset.historyExpanded === 'true' ? card : null;
+  if (observedResizableCard !== resizable) {
+    if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
+    observedResizableCard = resizable;
+    if (resizable) bubbleSizeObserver?.observe(resizable);
+  }
   if (cell.kind === 'provider') reserveAccountHeight(card, payload.maxCardHeight);
+  if (previousRow && historyHost) {
+    const top = historyHost.parentNode.getBoundingClientRect().top - card.getBoundingClientRect().top;
+    card.scrollTop += top - previousTop;
+  }
   bubbleLayout.prepare({ card, payload, commit: true });
 }
 
 
 const bubbleSizeObserver = surface === 'bubble' && window.ResizeObserver ? new ResizeObserver(() => {
-  const card = observedPluginCard?.isConnected ? observedPluginCard : contentLayer.querySelector('.edge-dock-card') || stagingLayer.querySelector('.edge-dock-card');
+  const card = observedResizableCard?.isConnected ? observedResizableCard : contentLayer.querySelector('.edge-dock-card') || stagingLayer.querySelector('.edge-dock-card');
   const payload = state.payload;
   if (card && payload?.cell?.id === card.dataset.cellId) {
     bubbleLayout.prepare({ card, payload });
@@ -2313,6 +2594,10 @@ const notchRenderer = surface === 'notch'
 
 function render(payload) {
   if (!payload || payload.surface !== surface) return;
+  if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
+      || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
+    inlineHistory = pendingHistory = null;
+  }
   state.payload = payload;
   applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
@@ -2333,6 +2618,19 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+if (dockHistory) {
+  bridge.onLimitHistoryChanged(() => {
+    if (!inlineHistory || pendingHistory) return;
+    const { data, interactive } = inlineHistory;
+    void readDockHistory(data.key, interactive, inlineHistory).catch(() => {});
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || (!inlineHistory && !pendingHistory)) return;
+    event.preventDefault();
+    inlineHistory = pendingHistory = null;
+    renderBubble(state.payload);
+  });
+}
 if (detachedSpendTooltip) root.addEventListener('scroll', () => {
   if (detachedSpendReading?.payload) detachedSpendTooltip.close();
 }, true);
@@ -2452,5 +2750,6 @@ function scheduleSelfRepaint() {
     scheduleSelfRepaint();
   }, delay);
 }
+bridge.onVisibility?.((payload) => root.classList.toggle('is-surface-hidden', payload?.hidden === true));
 scheduleSelfRepaint();
 bridge.ready();
