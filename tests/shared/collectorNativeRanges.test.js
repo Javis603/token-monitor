@@ -337,7 +337,11 @@ test('a newer today-only agent-host day does not hide earlier retained coverage'
   };
   const oldId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
   const newId = '7d925dd0-3642-5edd-9f77-fe1344b4580d';
-  const oldDir = writeUsage(oldId, `${dayKey(1)}T10:00:00.000Z`, 600);
+  const localIso = (key) => {
+    const [year, month, day] = key.split('-').map(Number);
+    return new Date(year, month - 1, day, 10).toISOString();
+  };
+  const oldDir = writeUsage(oldId, localIso(dayKey(1)), 600);
   const updates = [];
   const runtime = freshCollector().startCollector(baseOptions({
     clients: 'claude,grok',
@@ -359,7 +363,7 @@ test('a newer today-only agent-host day does not hide earlier retained coverage'
     await runtime.whenIdle();
     assert.equal(updates.at(-1).nativeRanges, undefined);
 
-    writeUsage(newId, `${TODAY}T10:00:00.000Z`, 10);
+    writeUsage(newId, localIso(TODAY), 10);
     await runtime.tick('manual', { todayOnly: false, forceHistory: true });
     assert.equal(updates.at(-1).today.sessions[`grok:${newId}`]?.totalTokens, 11);
 
