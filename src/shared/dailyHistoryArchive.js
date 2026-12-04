@@ -299,6 +299,7 @@ function observationsFromGraphs(graphs, options = {}) {
       day.activeTimeMs += Math.max(0, Math.round(num(row.activeTimeMs ?? row.active_time_ms)));
       for (const raw of (Array.isArray(row?.clients) ? row.clients : [])) {
         const client = foldClientForDate(normalizeTokscaleClientName(raw?.client), date, options) || 'unknown';
+        options.validateObservation?.(raw, client, date);
         const candidate = normalizeObservation({
           ...raw,
           client,
@@ -854,17 +855,15 @@ function repairWorkbuddyDailyHistory(existingArchive, graph, { timeZone, dates, 
   const scope = archive.calendars?.[timeZone];
   if (!scope) throw new Error(`Archive has no calendar for ${timeZone}`);
   if (!Array.isArray(graph?.contributions)) throw new Error('Expected a Tokscale graph with contributions');
-  const workbuddyDays = observationsFromGraphs(graph);
-  const changes = [];
-
-  for (const date of new Set(dates)) {
+  const repairDates = new Set(dates);
+  for (const date of repairDates) {
     if (!DAY_KEY_RE.test(date) || date >= todayKey || archive.selectedCalendars?.[date] !== timeZone) {
       throw new Error(`${date} must be a completed day in the archive's selected ${timeZone} calendar`);
     }
-    const before = selectHistoryDay(scope.days[date], scope.liveDays?.[date]);
-    const incoming = workbuddyDays.get(date)?.observations;
-    for (const row of graph.contributions.filter(row => row.date === date).flatMap(row => row.clients || [])) {
-      if (row.client !== 'workbuddy') continue;
+  }
+  const workbuddyDays = observationsFromGraphs(graph, {
+    validateObservation(row, client, date) {
+      if (client !== 'workbuddy' || !repairDates.has(date)) return;
       if (!row.modelId || !Number.isSafeInteger(row.messages) || row.messages < 1
         || !Number.isFinite(row.cost) || row.cost < 0
         || !['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning']
@@ -872,6 +871,11 @@ function repairWorkbuddyDailyHistory(existingArchive, graph, { timeZone, dates, 
         throw new Error(`Incomplete WorkBuddy graph observations for ${date}`);
       }
     }
+  });
+  const changes = [];
+  for (const date of repairDates) {
+    const before = selectHistoryDay(scope.days[date], scope.liveDays?.[date]);
+    const incoming = workbuddyDays.get(date)?.observations;
     if (!before || !incoming || !Object.values(incoming).some(row => row.client === 'workbuddy' && row.tokens > 0)) {
       throw new Error(`Missing archived day or fresh WorkBuddy usage for ${date}`);
     }
