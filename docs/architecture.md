@@ -14,15 +14,9 @@ Contracts that cross subsystem boundaries. This guide names the owner, the invar
 
 ## Entry points and the Worker boundary
 
-The widget (`src/electron/launch.js` → `src/electron/main.js`), headless collector (`src/agent/agent.js`) and Node Hub (`src/hub/server.js`) share `src/shared/`. The Cloudflare Hub (`worker/src/index.js`) speaks the same protocol.
-
-Device collection, transforms and archives live in `src/shared/usage/`. The neighboring `src/shared/usage.js` is the Hub-core usage model, not that directory's index: `require('./usage')` resolves the file. Do not add `usage/index.js`.
-
 Desktop windows share one renderer process: `src/electron/main.js` enables Chromium's process-per-site mode, because each additional surface otherwise costs a renderer baseline and compositor for a small local card. Every page is the same local bundle and heavy work already runs in the usage worker, so the shared main thread carries UI work only. A renderer crash takes every window down at once; main reloads each crashed page unless it already attempted recovery within the last 30 seconds. Settings and stats are republished on load. This is a deliberate memory trade, not an isolation boundary. Renderers receive an 8 MiB V8 semi-space (`--max-semi-space-size`). The desktop usage worker sets the corresponding 24 MiB young-generation limit when its isolate is created. The main isolate uses Electron's default.
 
 Sidebar and quota-history windows fit their painted card bounds, including during spring motion, so system window screenshots and window pickers do not include a display-height transparent canvas. Their native material, outline and content use the same window-local coordinates; existing content crossfades and pointer routing follow the painted card. On macOS, input outside the painted card is forwarded to windows behind it; an active press or drag retains capture until release. Windows quota-history backdrops use the card-sized HWND without native region clipping. Linux and unsupported native shapes retain rectangular material fallbacks.
-
-Cloudflare deployment isolates `worker/` into its own repository. Its portable closure, `WORKER_SHARED_MODULES` in `scripts/hub-build-manifest.js`, must not import Node built-ins or anything above `worker/`. Edit the originals in `src/shared/`, then run `npm run sync:worker`; the mirrored `worker/src/shared/` files are generated and CI rejects drift.
 
 Linux Wayland sessions default to XWayland when `DISPLAY` is available so window positions can be restored; explicit `--ozone-platform` arguments take precedence. Native Wayland saves window dimensions while preserving existing saved x/y because global window positioning is unavailable.
 
