@@ -1,6 +1,6 @@
 import { buildReferences } from "./build-docs.mjs";
 import { buildAppDemo } from "./app-demo/buildAppDemo.mjs";
-import { mkdir, rm, writeFile, copyFile, readFile } from "node:fs/promises";
+import { mkdir, rm, writeFile, copyFile, readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 
@@ -11,7 +11,8 @@ const outputRoot = new URL("../_site/", import.meta.url);
 // stylesheet (styles/site/). The App pages it embeds bring their own CSS.
 const cssFiles = ["styles/tokens.css", "styles/base.css", "styles/components.css", "styles/edgedock.css", "styles/sections.css"];
 const siteCssFiles = ["styles/site/foundation.css", "styles/site/hero.css", "styles/site/app-window.css", "styles/site/surfaces.css", "styles/site/closing.css"];
-const jsFiles = ["scripts/i18n.js", "scripts/main.js"];
+const languageFile = "scripts/language.js";
+const jsFiles = [languageFile, "scripts/i18n.js", "scripts/main.js"];
 // Stamped per build: the pages and the App frames they embed must never pair a
 // fresh document with a bundle a browser kept from an earlier deploy.
 const assetVersion = Date.now().toString(36);
@@ -24,9 +25,14 @@ const iconNames = ["claude", "codex", "cursor", "antigravity", "hermes-agent", "
 const viewIconNames = ["session"];
 const actionIconNames = ["zap", "search", "shield-check", "check"];
 const deviceIconNames = ["laptop", "mini", "workstation", "server"];
+const heroPosters = (await readdir(new URL("assets/", siteRoot))).filter(name => /^hero-(dashboard|widget)-.+\.webp$/.test(name));
 const assets = [
-  ["assets/app.png", "assets/app.png"], // full app icon used by the Discord mockup
-  ["assets/icon.png", "assets/icon.png"], // nav brand mark (glass sigma)
+  ...heroPosters.map(name => [`assets/${name}`, `assets/${name}`]),
+  ["assets/icon.png", "assets/icon.png"],
+  ["assets/app-small.webp", "assets/app-small.webp"],
+  ["assets/brand-small.png", "assets/brand-small.png"],
+  ["assets/hero-rays.webp", "assets/hero-rays.webp"],
+  ["assets/hero-rays-mobile.webp", "assets/hero-rays-mobile.webp"],
   ["assets/quota-alerts-icon.svg", "assets/quota-alerts-icon.svg"],
   ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
   ...iconNames.map((name) => [`assets/icons/${name}.svg`, `assets/icons/${name}.svg`]),
@@ -40,12 +46,15 @@ async function concat(files) {
   for (const f of files) parts.push(await readFile(new URL(f, siteRoot), "utf8"));
   return parts.join("\n");
 }
-function rewriteHtml(html) {
+function rewriteHtml(html, languageScript) {
   // Collapse the dev CSS links into one, then add the bundled React islands
   // beside the concatenated i18n/main script.
   return html
+    .replace(/<script src="scripts\/language\.js"><\/script>\s*<script>/, () => `<script>
+${languageScript}`)
     .replace(/\s*<link rel="stylesheet" href="styles\/site\/foundation\.css(?:\?[^"]*)?">[\s\S]*?<link rel="stylesheet" href="styles\/site\/closing\.css(?:\?[^"]*)?">/, `\n    <link rel="stylesheet" href="site.css?v=${assetVersion}">`)
-    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script src="islands.js?v=${assetVersion}" defer></script>`)
+    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script type="module" src="islands.js?v=${assetVersion}"></script>`)
+    .replaceAll("?v=hero-sample", `?v=${assetVersion}`)
     .replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
 }
 
@@ -58,7 +67,8 @@ await mkdir(new URL("assets/icons/devices/", outputRoot), { recursive: true });
 
 const bundledCss = (await concat(cssFiles)).replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
 await writeFile(new URL("styles.css", outputRoot), bundledCss);
-await writeFile(new URL("site.css", outputRoot), await concat(siteCssFiles));
+const siteCss = (await concat(siteCssFiles)).replace(/url\((["']?)\.\.\/\.\.\/assets\//g, "url($1assets/");
+await writeFile(new URL("site.css", outputRoot), siteCss);
 await writeFile(new URL("app.js", outputRoot), await concat(jsFiles));
 // islands.jsx imports src/electron/tokenNumberAnimation.js so the site's token
 // readings roll with the widget's own animation instead of a second copy. The
@@ -67,9 +77,11 @@ await writeFile(new URL("app.js", outputRoot), await concat(jsFiles));
 // the contract this build depends on.
 await bundle({
   entryPoints: [fileURLToPath(new URL("scripts/islands.jsx", siteRoot))],
-  outfile: fileURLToPath(new URL("islands.js", outputRoot)),
+  outdir: fileURLToPath(outputRoot),
+  chunkNames: "chunks/[name]-[hash]",
   bundle: true,
-  format: "iife",
+  splitting: true,
+  format: "esm",
   platform: "browser",
   target: ["es2020"],
   jsx: "automatic",
@@ -78,7 +90,7 @@ await bundle({
 });
 
 const html = await readFile(new URL("index.html", siteRoot), "utf8");
-await writeFile(new URL("index.html", outputRoot), rewriteHtml(html));
+await writeFile(new URL("index.html", outputRoot), rewriteHtml(html, await readFile(new URL(languageFile, siteRoot), "utf8")));
 
 for (const [src, dest] of assets) await copyFile(new URL(src, siteRoot), new URL(dest, outputRoot));
 
@@ -98,7 +110,7 @@ for (const page of docPages) {
 function rewriteDocs(source) {
   return source
     .replace(/\s*<link rel="stylesheet" href="\.\.\/styles\/tokens\.css[^"]*">[\s\S]*?<link rel="stylesheet" href="\.\.\/styles\/docs\.css[^"]*">/, `\n    <link rel="stylesheet" href="../styles.css?v=${assetVersion}">\n    <link rel="stylesheet" href="../docs.css?v=${assetVersion}">`)
-    .replace(/\s*<script src="\.\.\/scripts\/i18n\.js[^"]*" defer><\/script>[\s\S]*?<script src="\.\.\/scripts\/docs\.js[^"]*" defer><\/script>/, `\n    <script src="../app.js?v=${assetVersion}" defer></script>\n    <script src="../docs.js?v=${assetVersion}" defer></script>`);
+    .replace(/\s*<script src="\.\.\/scripts\/language\.js[^"]*" defer><\/script>[\s\S]*?<script src="\.\.\/scripts\/docs\.js[^"]*" defer><\/script>/, `\n    <script src="../app.js?v=${assetVersion}" defer></script>\n    <script src="../docs.js?v=${assetVersion}" defer></script>`);
 }
 
 await buildReferences({ siteRoot, outputRoot, rewrite: rewriteDocs });

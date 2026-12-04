@@ -6,9 +6,17 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
-  weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, statsCards, sparklinePreview,
+  weekStartKey, dailyBarsChart, barsChartSvg, candleChart, computeHeatmapIntensities, contribHeatmap, statsCards, sparklinePreview,
   areaLineChart, areaLineSvg, heatmapSvg, rollingYearHeatmap
 } = require('../../src/electron/renderer/usageCharts');
+
+test('focusable chart bars declare their accessible labels in the rendered SVG', () => {
+  const chart = dailyBarsChart([{ date: '2026-12-03', perClient: { claude: { tokens: 42 } } }]);
+  const options = { titleOf: () => '42 tokens & "partial"' };
+  assert.match(barsChartSvg(chart, { ...options, focusable: true }),
+    /class="bar-hover" role="img" tabindex="0" aria-label="42 tokens &amp; &quot;partial&quot;"/);
+  assert.doesNotMatch(barsChartSvg(chart, options), /tabindex|aria-label|role=/);
+});
 
 test('computeHeatmapIntensities derives independent metrics from raw values', () => {
   const daily = [

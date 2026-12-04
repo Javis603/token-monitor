@@ -2063,8 +2063,9 @@ async function runClaudePosixProbe(slashCommand, exitMarkerRegex, deps = {}, dir
   const command = existingClaudeCommandCandidates(claudeCommandCandidates(env, platform), deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
   const { dir: probeDir, identity } = await prepareClaudeProbeDir(deps);
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   const runEnv = {
-    ...env,
+    ...childEnv,
     DISABLE_AUTOUPDATER: '1',
     // Interactive /usage and /status probes must not become saved conversations.
     CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
@@ -2124,16 +2125,17 @@ function claudeDirectInvocation(command, args, platform, env) {
   };
 }
 
-function runClaudeDirectCommand(args, deps = {}, timeoutMs = 12000, captured = false) {
+async function runClaudeDirectCommand(args, deps = {}, timeoutMs = 12000, captured = false) {
   const platform = deps.platform || process.platform;
   const env = deps.env || process.env;
   const command = existingClaudeCommandCandidates(claudeCommandCandidates(env, platform), deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
   const invocation = claudeDirectInvocation(command, args, platform, env);
   const run = captured ? runClaudeCapturedCommand : runProcessText;
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   return run(invocation.command, invocation.args, {
     ...deps,
-    env: withClaudePathHints(env, platform),
+    env: withClaudePathHints(childEnv, platform),
     closeStdin: true,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     timeoutMs

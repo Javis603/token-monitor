@@ -1098,3 +1098,72 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
   assert.equal(updates.at(-1).month.sessions['codex:historical'].t3ThreadId, unavailable ? undefined : 'app-thread');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved, 'refresh and restart preserve the migrated anchor and frozen baseline');
 });
+
+test('anchored watch ticks coalesce restart anchor writes and flush immediately on stop', async (t) => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-anchor-coalesce-'));
+  const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  const file = path.join(shared, 'collector-anchor.json');
+  const anchorWrites = [];
+  const writeFile = fs.promises.writeFile;
+  t.mock.method(fs.promises, 'writeFile', async (target, contents, opts) => {
+    if (typeof target === 'string' && target.startsWith(`${file}.`)) {
+      anchorWrites.push(JSON.parse(contents).t3Titles?.['claude:native'] || '');
+    }
+    return writeFile(target, contents, opts);
+  });
+
+  let title = 'Initial';
+  const updates = [];
+  let handle;
+  try {
+    handle = freshCollector().startCollector({
+      ...baseOptions,
+      homeDir: shared,
+      projectsEnabled: false,
+      watchEnabled: false,
+      intervalMs: 3600000,
+      wslScanEnabled: false,
+      sessionActivityPolling: false,
+      runTokscale: async () => ({
+        entries: [{ client: 'claude', sessionId: 'native', model: 'claude-opus', input: 10, output: 0, cost: 0 }]
+      }),
+      sessionMetadataDeps: {
+        sessionMetadataResolvers: new Map([['claude', () => new Map([['native', { title, t3Title: title, titleOnly: true }]])]])
+      },
+      onUpdate: (summary) => updates.push(summary)
+    });
+    await waitForCondition(() => updates.length === 1);
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial'], 'initial full scan writes anchor immediately');
+
+    // Burst of anchored watch-tick metadata updates must not flush immediately per tick.
+    title = 'Watch 1';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    title = 'Watch 2';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial'], 'watch-tick metadata updates coalesce instead of writing every tick');
+
+    // An explicit refresh flushes a pending watch-tick write even with no new metadata change.
+    await handle.tick('manual', { todayOnly: true });
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2'], 'explicit refresh flushes pending coalesced anchor');
+
+    // Graceful stop flushes the latest coalesced metadata before whenIdle resolves.
+    title = 'Watch 3';
+    await handle.tick('watch:change:s1.jsonl', { todayOnly: true });
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2']);
+    handle.stop();
+    await handle.whenIdle();
+    assert.deepEqual(anchorWrites, ['Initial', 'Watch 2', 'Watch 3'], 'stop flushes one coalesced write with the latest state');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).t3Titles['claude:native'], 'Watch 3');
+  } finally {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (previousShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousShared;
+    delete require.cache[collectorPath];
+    fs.rmSync(shared, { recursive: true, force: true });
+  }
+});

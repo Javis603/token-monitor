@@ -3,6 +3,7 @@
 .closing-inner {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 22px;
   padding: clamp(56px, 8vw, 96px) clamp(20px, 5vw, 64px);
@@ -77,6 +78,13 @@
 .footer-copy { color: var(--ink-mute); font-size: 12.5px; }
 
 @media (max-width: 760px) {
-  .platform-grid { grid-template-columns: 1fr; }
+  .platform-grid { grid-template-columns: minmax(0, 1fr); }
   .footer-inner { flex-direction: column; align-items: flex-start; }
+}
+
+@media (max-width: 520px) {
+  .closing-actions { width: 100%; flex-direction: column; align-items: stretch; }
+  .closing-actions .btn { white-space: normal; height: auto; min-height: 50px; }
+  .closing-actions .copy-command { justify-content: center; width: 100%; min-width: 0; height: auto; min-height: 50px; padding: 8px 12px; }
+  .closing-actions .copy-command-icon { margin: 0; }
 }

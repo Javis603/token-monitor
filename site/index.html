@@ -10,8 +10,38 @@
     <meta property="og:type" content="website">
     <meta property="og:image" content="assets/icon.png">
     <meta name="theme-color" content="#06070a">
-    <link rel="icon" href="assets/icon.png">
-    <script>document.documentElement.classList.add("js");</script>
+    <link rel="icon" href="assets/brand-small.png">
+    <script src="scripts/language.js"></script>
+    <script>
+      document.documentElement.classList.add("js");
+      document.documentElement.lang = preferredLanguage();
+      function heroPosterUrl(kind, lang, light) {
+        return "assets/hero-" + kind + "-" + lang + (light ? "-light" : "") + ".webp?v=hero-sample";
+      }
+      var heroPosterPreload = document.createElement("link");
+      heroPosterPreload.rel = "preload";
+      heroPosterPreload.as = "image";
+      heroPosterPreload.setAttribute("fetchpriority", "high");
+      heroPosterPreload.href = heroPosterUrl(
+        matchMedia("(max-width: 759px)").matches ? "widget" : "dashboard",
+        document.documentElement.lang,
+        matchMedia("(prefers-color-scheme: light)").matches
+      );
+      document.head.append(heroPosterPreload);
+      function recommendedDownloadPlatform(nav) {
+        var agent = nav.userAgent || "";
+        var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
+        if (/android|cros|windows phone/i.test(agent)) return "generic";
+        // Apple mobile visitors get the same Mac install options as the macOS card.
+        if (/mac|iphone|ipad|ipod|^ios$/.test(hint)) return "mac";
+        // Desktop-mode Android tablets can report Linux.
+        if (nav.userAgentData?.mobile || (/linux|x11/.test(hint) && nav.maxTouchPoints > 1)) return "generic";
+        if (/windows|^win/.test(hint)) return "windows";
+        if (/linux|x11/.test(hint)) return "linux";
+        return "generic";
+      }
+      document.documentElement.dataset.platform = recommendedDownloadPlatform(navigator);
+    </script>
     <!-- Development links; the build collapses them into site.css, which also
          carries the App's own notch and dashboard rules. -->
     <link rel="stylesheet" href="styles/site/foundation.css?v=20261201-v102">
@@ -28,7 +58,7 @@
     <header class="site-header" data-site-header>
       <nav class="nav shell" aria-label="Primary" data-i18n-attr="aria-label:nav.primary">
         <a class="brand" href="#top" aria-label="Token Monitor home" data-i18n-attr="aria-label:nav.home">
-          <img class="brand-mark" src="assets/icon.png" alt="" width="36" height="36">
+          <img class="brand-mark" src="assets/brand-small.png" alt="" width="36" height="36">
           <span>Token Monitor</span>
         </a>
         <div class="nav-actions">
@@ -68,11 +98,11 @@
 
     <main id="main">
       <section class="hero" id="top">
-        <div class="hero-rays" data-react-island="side-rays" aria-hidden="true"></div>
+        <div class="hero-rays" aria-hidden="true"></div>
         <div class="hero-grain" aria-hidden="true"></div>
 
         <div class="shell hero-head">
-          <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest">
+          <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest" data-ambient-motion>
             <span class="release-tag" data-release-tag>v0.102.0</span>
             <span class="release-divider" aria-hidden="true"></span>
             <span class="release-label" data-i18n="hero.release">Release notes</span>
@@ -86,10 +116,10 @@
           <div class="hero-downloads">
             <div class="hero-actions">
               <a class="btn btn-primary" href="https://github.com/Javis603/token-monitor/releases/latest" data-smart-download aria-label="Download the latest Token Monitor release" data-i18n-attr="aria-label:cta.download.aria.generic">
-                <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
+                <span class="btn-os" data-smart-icon aria-hidden="true"></span>
                 <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
               </a>
-              <button type="button" class="copy-command" data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+              <button type="button" class="copy-command" disabled data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
                 <span class="copy-command-prompt" aria-hidden="true">$</span>
                 <code>brew install --cask token-monitor</code>
                 <span class="copy-command-icon" aria-hidden="true">
@@ -116,10 +146,58 @@
         <!-- One stage, switching between the App's real surfaces. -->
         <div class="hero-shot">
           <div class="hero-horizon" aria-hidden="true"></div>
-          <div data-react-island="hero-stage"></div>
+          <div class="hero-stage-frame" data-hero-preview>
+            <div class="hero-stage-window-shell">
+              <div class="hero-preview-contents">
+                <div class="app-window app-window--dashboard hero-view-dash"></div>
+                <div class="app-window app-window--widget hero-view-widget"></div>
+                <div class="hero-poster">
+                  <noscript>
+                    <picture>
+                      <source media="(max-width: 759px) and (prefers-color-scheme: light)" srcset="assets/hero-widget-en-light.webp?v=hero-sample" width="340" height="650">
+                      <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp?v=hero-sample" width="340" height="650">
+                      <source media="(prefers-color-scheme: light)" srcset="assets/hero-dashboard-en-light.webp?v=hero-sample">
+                      <img src="assets/hero-dashboard-en.webp?v=hero-sample" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
+                    </picture>
+                  </noscript>
+                  <script>
+                    function createHeroPoster(lang) {
+                      var picture = document.createElement("picture");
+                      picture.lang = lang;
+                      [
+                        ["(max-width: 759px) and (prefers-color-scheme: light)", "widget", true],
+                        ["(max-width: 759px)", "widget", false],
+                        ["(prefers-color-scheme: light)", "dashboard", true]
+                      ].forEach(function ([media, kind, light]) {
+                        var source = document.createElement("source");
+                        source.media = media;
+                        source.srcset = heroPosterUrl(kind, lang, light);
+                        picture.append(source);
+                      });
+                      var img = document.createElement("img");
+                      img.alt = "Token Monitor";
+                      img.width = 1180;
+                      img.height = 760;
+                      img.setAttribute("fetchpriority", "high");
+                      picture.append(img);
+                      // Set the fallback after adding the responsive source so only one image is fetched.
+                      img.src = heroPosterUrl("dashboard", lang, false);
+                      return picture;
+                    }
+                    document.currentScript.parentElement.replaceChildren(createHeroPoster(document.documentElement.lang));
+                  </script>
+                </div>
+              </div>
+              <span class="hero-stage-halo" aria-hidden="true">
+                <span class="hero-stage-halo-bloom"><span class="hero-stage-halo-bloom-ring"></span></span>
+                <span class="hero-stage-halo-line"></span>
+                <span class="hero-stage-halo-spot"></span>
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div class="shell hero-tools" data-react-island="tools-directory"></div>
+        <div class="shell hero-tools" data-react-island="tools-directory" data-ambient-motion></div>
       </section>
 
       <section class="section" id="desktop" data-reveal>
@@ -134,6 +212,7 @@
         <div class="desk-wrap shell">
           <div class="desk-screen">
             <div class="desk-scene" data-react-island="live-desktop"></div>
+            <button type="button" class="btn btn-primary desktop-retry" data-i18n="desktop.retry" hidden>Reload page to retry the preview</button>
           </div>
         </div>
       </section>
@@ -167,23 +246,23 @@
             <h2 data-i18n="privacy.sec.title">Local first. Synced only if you want.</h2>
             <p class="section-lede" data-i18n="privacy.sec.lede">Use Token Monitor on one device or sync via iCloud Drive or your own hub. Prompts, replies and source code stay on your device.</p>
           </header>
-          <div data-react-island="sync-privacy"></div>
+          <div data-react-island="sync-privacy" data-ambient-motion></div>
         </div>
       </section>
 
       <section class="section closing" id="download" data-reveal>
         <div class="shell closing-inner">
           <div class="closing-glow" aria-hidden="true"></div>
-          <img class="closing-icon" src="assets/app.png" alt="" width="88" height="88">
+          <img class="closing-icon" loading="lazy" src="assets/app-small.webp" alt="" width="88" height="88">
           <h2 data-i18n="download.title">See where every token goes.</h2>
           <p class="section-lede" data-i18n="download.lede">Free and open source. Install in a minute; it starts tracking this machine with no account and no setup.</p>
 
           <div class="closing-actions">
             <a class="btn btn-primary" href="https://github.com/Javis603/token-monitor/releases/latest" data-smart-download aria-label="Download the latest Token Monitor release" data-i18n-attr="aria-label:cta.download.aria.generic">
-              <img class="btn-os" src="assets/icons/os-apple.svg" alt="" width="16" height="16" data-smart-icon>
+              <span class="btn-os" data-smart-icon aria-hidden="true"></span>
               <span data-smart-label data-i18n="cta.download.generic">Download latest release</span>
             </a>
-            <button type="button" class="copy-command" data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
+            <button type="button" class="copy-command" disabled data-macos-install data-copy="brew install --cask token-monitor" aria-label="Copy the Homebrew install command" data-i18n-attr="aria-label:hero.copyAria">
               <span class="copy-command-prompt" aria-hidden="true">$</span>
               <code>brew install --cask token-monitor</code>
               <span class="copy-command-icon" aria-hidden="true">
@@ -223,7 +302,7 @@
     <footer class="site-footer">
       <div class="shell footer-inner">
         <div class="footer-brand">
-          <img src="assets/icon.png" alt="" width="28" height="28">
+          <img src="assets/brand-small.png" alt="" width="28" height="28">
           <div>
             <strong>Token Monitor</strong>
             <p data-i18n="footer.tagline">Local-first token, cost and limit tracking for AI coding tools.</p>

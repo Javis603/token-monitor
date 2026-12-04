@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   toggleRateMode: () => ipcRenderer.send('topNotch:toggleRateMode'),
   switchCodexAccount: (accountId) => ipcRenderer.invoke('topNotch:switchCodexAccount', { accountId }),
   onRender: (callback) => subscribe('topNotch:render', callback),
+  onVisibility: (callback) => subscribe('topNotch:visibility', callback),
   // Plugin pages: which views the open panel shows, and their content.
   setPluginDemand: (refs) => ipcRenderer.send('topNotch:pluginDemand', { refs }),
   onPluginViews: (callback) => subscribe('plugins:views', callback),

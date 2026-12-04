@@ -8,7 +8,7 @@ const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile }} CliDeps */
+/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -71,7 +71,8 @@ async function readAntigravityCliQuota(deps = {}) {
   const env = deps.env || process.env;
   const command = findAgy(env);
   if (!command) return null;
-  const cliDeps = { ...deps, env };
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const cliDeps = { ...deps, env: childEnv };
   const version = await runAgy(command, ['--version'], 3000, cliDeps);
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return null;

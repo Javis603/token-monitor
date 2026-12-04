@@ -184,6 +184,31 @@ test('probe returns unauthorized error for 401', async () => {
   assert.equal(result.error.kind, 'unauthorized');
 });
 
+test('Cursor quota uses the injected HTTP transport for dashboard and cross-origin RPC calls', async () => {
+  const calls = [];
+  const directCalls = [];
+  const result = await probe(UNIFIED_SESSION, {
+    httpsLib: dashboardFakeHttps({ '/api/usage-summary': null }, directCalls),
+    async fetch(input, init) {
+      const url = new URL(input);
+      calls.push({ url, init });
+      if (url.pathname === '/api/dashboard/get-plan-info') return Response.json({ isMerged: true });
+      if (url.pathname === PERIOD_USAGE_PATH) return Response.json({ planUsage: { totalPercentUsed: 0 } });
+      return Response.json({});
+    }
+  });
+  assert.deepEqual(directCalls, []);
+  assert.equal(result.ok, true);
+  assert.equal(result.usage.planPercent, 0);
+  assert.equal(calls.find(call => call.url.pathname === '/api/usage-summary').init.headers.Cookie,
+    `WorkosCursorSessionToken=${UNIFIED_SESSION}`);
+  const rpc = calls.find(call => call.url.pathname === PERIOD_USAGE_PATH).init;
+  assert.match(rpc.headers.Authorization, /^Bearer /);
+  assert.equal(rpc.headers.Cookie, undefined);
+  assert.equal(rpc.headers.Referer, 'https://cursor.com/');
+  assert.equal(rpc.redirect, 'manual');
+});
+
 test('probe caches Cursor identity while refreshing legacy request usage', async () => {
   const calls = [];
   let now = 0;

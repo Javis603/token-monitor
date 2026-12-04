@@ -1,7 +1,4 @@
-/* i18n.js: translations + language resolution. No auto-run; main.js drives it. */
-var supportedLanguages = ["en", "zh-TW", "zh-CN", "ko", "ja", "pt-BR"];
-var languageStorageKey = "token-monitor-site-language";
-
+/* The site translation table and language switcher. */
 var translations = {
   en: {
     "meta.title": "Token Monitor: AI Tools usage at a glance",
@@ -180,6 +177,7 @@ var translations = {
     "desktop.historyTitle": "Quota history",
     "desktop.compact.notch": "Notch",
     "desktop.compact.dock": "Edge Dock",
+    "desktop.retry": "Reload page to retry the preview",
     "desktop.sec.compactLede": "See active sessions in the Notch, or tap a ring in the Edge Dock to check its quota.",
     "desktop.sec.kicker": "Notch · Edge Dock · Menu bar",
     "desktop.sec.title": "It lives around your work, not in a tab.",
@@ -364,6 +362,7 @@ var translations = {
     "desktop.historyTitle": "額度歷史",
     "desktop.compact.notch": "瀏海面板",
     "desktop.compact.dock": "側邊欄",
+    "desktop.retry": "重新載入頁面以重試預覽",
     "desktop.sec.compactLede": "在瀏海查看進行中的工作階段，輕點側邊欄的圓環查看額度。",
     "desktop.sec.kicker": "Notch · Edge Dock · 選單列",
     "desktop.sec.title": "它待在你的工作周圍，而不是另一個分頁。",
@@ -548,6 +547,7 @@ var translations = {
     "desktop.historyTitle": "额度历史",
     "desktop.compact.notch": "刘海面板",
     "desktop.compact.dock": "侧边栏",
+    "desktop.retry": "重新加载页面以重试预览",
     "desktop.sec.compactLede": "在刘海查看进行中的会话，轻点侧边栏的圆环查看额度。",
     "desktop.sec.kicker": "Notch · Edge Dock · 菜单栏",
     "desktop.sec.title": "它待在你的工作周围，而不是另一个标签页。",
@@ -732,6 +732,7 @@ var translations = {
     "desktop.historyTitle": "한도 기록",
     "desktop.compact.notch": "노치",
     "desktop.compact.dock": "Edge Dock",
+    "desktop.retry": "페이지를 새로고침하여 미리보기 다시 시도",
     "desktop.sec.compactLede": "노치에서 실행 중인 세션을 확인하고, Edge Dock의 링을 탭해 한도를 확인하세요.",
     "desktop.sec.kicker": "노치 · Edge Dock · 메뉴 막대",
     "desktop.sec.title": "탭이 아니라, 작업 곁에 있습니다.",
@@ -916,6 +917,7 @@ var translations = {
     "desktop.historyTitle": "使用枠の履歴",
     "desktop.compact.notch": "ノッチ",
     "desktop.compact.dock": "Edge Dock",
+    "desktop.retry": "ページを再読み込みしてプレビューを再試行",
     "desktop.sec.compactLede": "ノッチでアクティブなセッションを確認し、Edge Dock のリングをタップして使用枠を確認できます。",
     "desktop.sec.kicker": "ノッチ · Edge Dock · メニューバー",
     "desktop.sec.title": "タブではなく、作業のすぐそばに。",
@@ -1100,6 +1102,7 @@ var translations = {
     "desktop.historyTitle": "Histórico de cotas",
     "desktop.compact.notch": "Notch",
     "desktop.compact.dock": "Edge Dock",
+    "desktop.retry": "Recarregar a página para tentar a prévia novamente",
     "desktop.sec.compactLede": "Veja as sessões ativas no Notch ou toque em um anel no Edge Dock para consultar a cota.",
     "desktop.sec.kicker": "Notch · Edge Dock · Barra de menus",
     "desktop.sec.title": "Ele fica em volta do seu trabalho, não em uma aba.",
@@ -1108,29 +1111,6 @@ var translations = {
     "hero.titleB": "em cada computador.",
   }
 };
-
-function normalizeLanguage(value) {
-  if (!value) return "";
-  var normalized = value.replace("_", "-");
-  if (supportedLanguages.indexOf(normalized) !== -1) return normalized;
-  var lower = normalized.toLowerCase();
-  if (lower === "zh" || lower.indexOf("zh-hant") === 0 || lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo") return "zh-TW";
-  if (lower.indexOf("zh-hans") === 0 || lower === "zh-cn" || lower === "zh-sg") return "zh-CN";
-  if (lower.indexOf("ko") === 0) return "ko";
-  if (lower.indexOf("ja") === 0) return "ja";
-  if (lower.indexOf("pt") === 0) return "pt-BR";
-  if (lower.indexOf("en") === 0) return "en";
-  return "";
-}
-function readStoredLanguage() { try { return normalizeLanguage(window.localStorage.getItem(languageStorageKey)); } catch (e) { return ""; } }
-function storeLanguage(language) { try { window.localStorage.setItem(languageStorageKey, language); } catch (e) {} }
-function languageFromUrl() {
-  var queryLanguage = "";
-  try { queryLanguage = normalizeLanguage(new URLSearchParams(window.location.search).get("lang")); } catch (e) {}
-  if (queryLanguage) return queryLanguage;
-  return normalizeLanguage(window.location.hash.slice(1)); /* legacy #zh-TW links */
-}
-function preferredLanguage() { return languageFromUrl() || readStoredLanguage() || normalizeLanguage(window.navigator.language) || "en"; }
 
 function reflectLanguageInUrl(language) {
   try {

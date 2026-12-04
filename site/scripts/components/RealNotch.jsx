@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import NotchGeo from "../../../src/electron/notch/geometry.js";
 import NotchBlur from "../../../src/electron/notch/blur.js";
 import Shapes from "../../../src/electron/renderer/edgeDock/shapes.js";
@@ -12,6 +12,8 @@ import { prefersReducedMotion, silhouetteMask } from "../sharedUi.jsx";
 // motion frame — while the page itself renders the panel from the App's code.
 var PAGE = "app/src/electron/renderer/edgeDock/index.html?surface=notch";
 var NM = NotchGeo.NOTCH_METRICS;
+// The open native panel and its shoulders fit on this logical desktop.
+export const NOTCH_STAGE_MIN_WIDTH = 700;
 var SCREEN_HEIGHT = 420;
 // The panel caps its height at 38% of the display, as on a real screen; the
 // stage shows the top of a MacBook-sized display.
@@ -97,7 +99,7 @@ function framePayload(current, progress, expanded, slots) {
 // `embedded` puts the notch on a desktop the caller draws (LiveDesktop.jsx):
 // the caller owns the wallpaper and menu bar; the panel opens once to show
 // itself, then waits for the pointer.
-export default function RealNotch({ embedded = false, compact = false }) {
+export default function RealNotch({ embedded = false, compact = false, onFirstRender }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var frameRef = useRef(null);
@@ -111,6 +113,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
   var [shape, setShape] = useState("auto");
   var [expanded, setExpanded] = useState(compact);
   var [ready, setReady] = useState(false);
+  var reportedFirstRender = useRef(false);
   var [content, setContent] = useState({ height: 180, slots: { left: 17, right: 42 } });
   var [clock, setClock] = useState("");
   var [src] = useState(function () {
@@ -123,10 +126,10 @@ export default function RealNotch({ embedded = false, compact = false }) {
   useEffect(function trackWidth() {
     var el = stageRef.current;
     if (!el || typeof ResizeObserver !== "function") return undefined;
-    var observer = new ResizeObserver(function () { setWidth(Math.max(compact ? 380 : 700, Math.round(el.clientWidth))); });
+    var observer = new ResizeObserver(function () { setWidth(Math.max(NOTCH_STAGE_MIN_WIDTH, Math.round(el.clientWidth))); });
     observer.observe(el);
     return function () { observer.disconnect(); };
-  }, [compact]);
+  }, []);
 
   useEffect(function menuClock() {
     function paint() {
@@ -150,7 +153,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
     return function () { observer.disconnect(); };
   }, [ready, embedded]);
 
-  useEffect(function animate() {
+  useLayoutEffect(function animate() {
     if (!ready) return undefined;
     function send(progress) {
       var frame = frameRef.current;
@@ -205,6 +208,10 @@ export default function RealNotch({ embedded = false, compact = false }) {
           if (previous.height === height && JSON.stringify(previous.slots) === JSON.stringify(slots)) return previous;
           return { height, slots };
         });
+        if (onFirstRender && message.slots && !reportedFirstRender.current) {
+          reportedFirstRender.current = true;
+          onFirstRender();
+        }
       } else if (!compact && message.event === "pointer") {
         var bounds = progressRef.current > 0.5 ? current.open : current.closed;
         var x = message.x + current.canvas.x;
@@ -224,7 +231,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [compact, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
+  }, [compact, onFirstRender, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
 
   useEffect(function disposeCloseTimer() {
     return () => window.clearTimeout(closeTimer.current);

@@ -252,6 +252,7 @@ const LIMIT_CAPABILITY_TAG_KEYS = {
   'Sign in again': 'settings.limits.status.signInAgain',
   'Run grok login': 'settings.limits.status.runGrokLogin',
   'Run kiro-cli login': 'settings.limits.status.runKiroLogin',
+  'Check arkcli login and plan': 'settings.limits.status.checkArkcliSetup',
   'Install Muse Code': 'settings.limits.status.installMuseCode',
   'Run muse login': 'settings.limits.status.runMuseLogin',
   'Open Cline': 'settings.limits.status.openCline',
@@ -511,6 +512,7 @@ Object.assign(els, {
   edgeDockHapticRow: document.getElementById('edgeDockHapticRow'),
   edgeDockHapticInput: document.getElementById('edgeDockHapticInput'),
   edgeDockWarnColorsInput: document.getElementById('edgeDockWarnColorsInput'),
+  edgeDockHistoryOpenModeInput: document.getElementById('edgeDockHistoryOpenModeInput'),
   edgeDockRunningIndicatorInput: document.getElementById('edgeDockRunningIndicatorInput'),
   edgeDockMacBackdropRow: document.getElementById('edgeDockMacBackdropRow'),
   edgeDockMacBackdropInput: document.getElementById('edgeDockMacBackdropInput'),
@@ -5720,11 +5722,10 @@ function renderLimits() {
   const orderedProviders = limitProviderOrderApi
     .orderedLimitProviders(desktopLimitProviders(), state.settings?.limitProviderOrder)
     .filter(({ id }) => limitsEnabled && enabled.has(id));
-  // Locally, a provider with no record has not answered its first probe yet:
-  // every probe returns a record, notConfigured included. A synced view can
-  // only show what other devices sent, so there a missing record stays missing.
-  const missingStatus = !state.stats ? 'unavailable'
-    : state.mode === 'sync' ? missingLimitProviderStatus() : 'awaitingFirstData';
+  // Pending until the first snapshot in both modes. Local probes each return
+  // a record; once a synced snapshot arrives, it can confirm missing quota.
+  const missingStatus = state.stats && state.mode === 'sync'
+    ? missingLimitProviderStatus() : 'awaitingFirstData';
   const visibleProviderEntries = new Map(orderedProviders.map(({ id }) => {
     const providerEntries = limitsEnabled && enabled.has(id)
       ? (providers.get(id) || [{ provider: id, status: missingStatus, windows: [] }])
@@ -17555,6 +17556,7 @@ function syncDockControls() {
   els.edgeDockHapticRow?.classList.toggle('hidden', state.appInfo?.platform !== 'darwin');
   if (els.edgeDockHapticInput) els.edgeDockHapticInput.checked = state.settings?.edgeDockHaptic !== false;
   if (els.edgeDockWarnColorsInput) els.edgeDockWarnColorsInput.checked = state.settings?.edgeDockWarnColors === true;
+  if (els.edgeDockHistoryOpenModeInput) els.edgeDockHistoryOpenModeInput.value = state.settings?.edgeDockHistoryOpenMode ?? 'hover';
   if (els.edgeDockRunningIndicatorInput) els.edgeDockRunningIndicatorInput.checked = state.settings?.edgeDockRunningIndicatorEnabled !== false;
   syncEdgeDockMacBackdropInput();
   if (els.edgeDockWindowsBackdropInput) {
@@ -17711,6 +17713,9 @@ for (const input of els.edgeDockSideInputs || []) {
 }
 els.edgeDockWarnColorsInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockWarnColors: els.edgeDockWarnColorsInput.checked });
+});
+els.edgeDockHistoryOpenModeInput?.addEventListener('change', () => {
+  void saveSettings({ edgeDockHistoryOpenMode: els.edgeDockHistoryOpenModeInput.value });
 });
 els.edgeDockRunningIndicatorInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockRunningIndicatorEnabled: els.edgeDockRunningIndicatorInput.checked });
@@ -19841,7 +19846,15 @@ function renderExternalProviderStatus(providerName) {
   }
   if (!retained && statusEl && limitAccountForm(providerName)?.accountSlots && !limitAccountForm(providerName)?.accountSlotOwner) {
     const summary = accountSlotPanels.get(providerName)?.summary();
-    setCursorStatusText(statusEl, summary?.total ? t('settings.slots.connectedCount', summary) : t(limitAccountForm(providerName).emptyKey));
+    if (summary?.total) {
+      setCursorStatusText(statusEl, t('settings.slots.connectedCount', summary));
+      return;
+    }
+    const cliSetup = providerName === 'volcengine' && limitProviderEnabled(providerName)
+      && strictLocalProviderStatuses(providerName).find(row => row.source === 'cli' && row.status === 'notConfigured' && !row.stale);
+    setCursorStatusText(statusEl, cliSetup
+      ? translatedLimitProviderTag(limitProviderPresentationApi.limitProviderStatusLabel(cliSetup))
+      : t(limitAccountForm(providerName).emptyKey));
     return;
   }
   if (!config || !statusEl || !openBtn || !logoutBtn || !manualPanel || !errorEl) return;

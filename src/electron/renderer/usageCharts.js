@@ -594,7 +594,7 @@
   }
 
   function barsChartSvg(model, options) {
-    const o = Object.assign({ colorFor: () => '#6ab4f0', titleOf: () => '', axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v), radius: 3 }, options || {});
+    const o = Object.assign({ colorFor: () => '#6ab4f0', titleOf: () => '', focusable: false, axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v), radius: 3 }, options || {});
     const p = model.plot;
     const grid = yAxisSvg(p, model.maxTotal, o.yTicks, o.formatTick);
     const bars = model.bars || [];
@@ -610,11 +610,14 @@
         return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="bar-seg"></rect>`;
       }).join('');
       const tip = o.titleOf(bar);
-      const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
+      const description = tip ? escapeXml(tip) : '';
+      const accessibility = o.focusable && description
+        ? ` role="img" tabindex="0" aria-label="${description.replace(/"/g, '&quot;')}"` : '';
+      const title = description ? `<desc>${description}</desc>` : '';
       // Make narrow days hoverable across the entire slot, including the visual gap.
       const start = svgRound(p.x + index * slot);
       const end = svgRound(p.x + (index + 1) * slot);
-      const hover = `<rect data-i="${bar.index}" x="${start}" y="${svgRound(p.y)}" width="${svgRound(end - start)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
+      const hover = `<rect data-i="${bar.index}" x="${start}" y="${svgRound(p.y)}" width="${svgRound(end - start)}" height="${svgRound(p.h)}" class="bar-hover"${accessibility}>${title}</rect>`;
       const label = axisText(o.axisLabel(bar, bar.index, model.bars), bar.x + bar.width / 2, model.height - 4);
       const stack = `<g class="bar-stack" data-motion-key="${encodeURIComponent(String(bar.label))}">${drawn}</g>`;
       return stack + hover + label;

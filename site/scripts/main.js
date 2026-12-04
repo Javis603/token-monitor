@@ -55,26 +55,9 @@ function setupSmartDownloads() {
   var apiUrl = "https://api.github.com/repos/Javis603/token-monitor/releases/latest";
   var cacheKey = "token-monitor-latest-release-v1";
   var cacheMaxAge = 60 * 60 * 1000;
-  var platform = detectPlatform();
+  var platform = document.documentElement.dataset.platform;
   var architecture = "";
   var assets = [];
-
-  function detectPlatform() {
-    var hint = "";
-    try {
-      hint = String((window.navigator.userAgentData && window.navigator.userAgentData.platform) || window.navigator.platform || window.navigator.userAgent || "").toLowerCase();
-    } catch (e) {}
-    if (hint.indexOf("win") !== -1) return "windows";
-    if (hint.indexOf("mac") !== -1 || hint.indexOf("iphone") !== -1 || hint.indexOf("ipad") !== -1) return "mac";
-    if (hint.indexOf("linux") !== -1 || hint.indexOf("x11") !== -1) return "linux";
-    return "generic";
-  }
-
-  function iconFor(key) {
-    if (key === "windows") return "assets/icons/os-windows.svg";
-    if (key === "linux") return "assets/icons/os-linux.svg";
-    return "assets/icons/os-apple.svg";
-  }
 
   function messageKey(kind) {
     return "cta.download" + (kind ? "." + kind : "") + (platform === "generic" ? ".generic" : "." + platform);
@@ -114,12 +97,10 @@ function setupSmartDownloads() {
     var ariaKey = messageKey("aria");
     for (var i = 0; i < buttons.length; i++) {
       var label = buttons[i].querySelector("[data-smart-label]");
-      var icon = buttons[i].querySelector("[data-smart-icon]");
       if (label) {
         label.setAttribute("data-i18n", labelKey);
         translateNode(label);
       }
-      if (icon) icon.src = iconFor(platform);
       buttons[i].setAttribute("data-i18n-attr", "aria-label:" + ariaKey);
       translateNode(buttons[i]);
     }
@@ -141,7 +122,6 @@ function setupSmartDownloads() {
     refreshLinks();
   }
 
-  document.documentElement.setAttribute("data-platform", platform);
   var cards = document.querySelectorAll("[data-platform-card]");
   for (var i = 0; i < cards.length; i++) {
     if (cards[i].getAttribute("data-platform-card") === platform) cards[i].setAttribute("data-recommended", "true");
@@ -290,11 +270,11 @@ function setupCopyButtons() {
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
       else done(false);
     });
+    button.disabled = false;
   })(buttons[i]);
 }
 
-/* Sections fade in once; the header gains its backdrop after the hero and marks
-   the section in view. Without IntersectionObserver everything stays visible. */
+/* Reveal section headings once and pause decorative motion offscreen. */
 function setupLandingScroll() {
   var header = document.querySelector("[data-site-header]");
   if (header) {
@@ -317,40 +297,125 @@ function setupLandingScroll() {
       revealObserver.observe(reveals[r]);
     }
   }
-}
-
-/* Move the reflection along the preview's top edge. */
-function setupHeroReflection() {
-  var hero = document.querySelector(".hero");
-  var finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
-  if (!hero || !finePointer || reducedMotion()) return;
-  var frame = 0;
-  var x = 0;
-  function paint() {
-    frame = 0;
-    var rect = hero.getBoundingClientRect();
-    var position = Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
-    hero.style.setProperty("--hero-reflection-x", (30 + 40 * position).toFixed(2) + "%");
-  }
-  hero.addEventListener("pointermove", function (event) {
-    if (event.pointerType === "touch" || reducedMotion()) return;
-    x = event.clientX;
-    if (!frame) frame = requestAnimationFrame(paint);
-  }, { passive: true });
-  hero.addEventListener("pointerleave", function () {
-    cancelAnimationFrame(frame);
-    frame = 0;
-    hero.style.removeProperty("--hero-reflection-x");
+  var motionObserver = new IntersectionObserver(function (entries) {
+    for (var entry of entries) entry.target.classList.toggle("is-offscreen", !entry.isIntersecting);
   });
+  document.querySelectorAll("[data-ambient-motion]").forEach(node => motionObserver.observe(node));
 }
 
-document.addEventListener("DOMContentLoaded", function () {
+function setupHeroPreview() {
+  var stage = document.querySelector("[data-hero-preview]");
+  if (!stage) return;
+  var shell = stage.querySelector(".hero-stage-window-shell");
+  var poster = shell.querySelector(".hero-poster");
+  var compact = window.matchMedia("(max-width: 759px)");
+  var frame;
+  var frameLanguage;
+  var pendingPoster;
+
+  function syncPosterLanguage() {
+    var lang = document.documentElement.lang;
+    if (poster.querySelector("picture").lang === lang) {
+      pendingPoster = undefined;
+      return;
+    }
+    if (pendingPoster?.lang === lang) return;
+    var picture = createHeroPoster(lang);
+    pendingPoster = picture;
+    picture.querySelector("img").decode().then(function () {
+      if (pendingPoster === picture && document.documentElement.lang === lang) poster.replaceChildren(picture);
+    }).catch(function () {
+      // Keep the current poster if its replacement cannot be decoded.
+    }).finally(function () {
+      if (pendingPoster === picture) pendingPoster = undefined;
+    });
+  }
+
+  function syncLanguage() {
+    if (!frame) return;
+    var lang = document.documentElement.lang;
+    var titleKey = compact.matches ? "desktop.widgetTitle" : "desktop.dashboardTitle";
+    frame.title = (translations[lang] || translations.en)[titleKey];
+    if (frame.hasAttribute("data-loaded") && lang !== frameLanguage) {
+      frameLanguage = lang;
+      frame.contentWindow?.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
+    }
+  }
+
+  function fit() {
+    if (frame) frame.style.setProperty("--app-scale", Math.min(1, shell.getBoundingClientRect().width / frame.width));
+  }
+
+  function open() {
+    syncPosterLanguage();
+    stage.removeAttribute("data-live");
+    poster.removeAttribute("aria-hidden");
+    frame?.remove();
+    var widget = compact.matches;
+    var page = widget ? "index.html" : "dashboard/dashboard.html";
+    frameLanguage = document.documentElement.lang;
+    frame = document.createElement("iframe");
+    frame.width = widget ? 340 : 1180;
+    frame.height = widget ? 650 : 760;
+    frame.inert = true;
+    frame.src = "app/src/electron/renderer/" + page + "?lang=" + encodeURIComponent(frameLanguage) + "&embed=" + (widget ? "hero-widget" : "hero");
+    shell.querySelector(widget ? ".hero-view-widget" : ".hero-view-dash").append(frame);
+    syncLanguage();
+    fit();
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
+    if (event.data?.type !== "tm-demo-event" || event.data.event !== "heroReady") return;
+    frame.dataset.loaded = "";
+    syncLanguage();
+    frame.inert = false;
+    poster.setAttribute("aria-hidden", "true");
+    stage.dataset.live = "";
+    frame.contentWindow.postMessage({ type: "tm-demo-hero-visible" }, window.location.origin);
+  });
+  window.addEventListener("token-monitor-languagechange", function () {
+    if (!frame) syncPosterLanguage();
+    else if (stage.hasAttribute("data-live")) syncLanguage();
+    else if (frameLanguage !== document.documentElement.lang) open();
+  });
+  window.addEventListener("token-monitor-site-demo-ready", function () {
+    frame?.contentWindow?.postMessage({ type: "tm-demo-host-ready" }, window.location.origin);
+  });
+
+  function start() {
+    if (compact.addEventListener) compact.addEventListener("change", open);
+    else compact.addListener(open);
+    open();
+    if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(shell);
+    else window.addEventListener("resize", fit);
+  }
+  if (typeof IntersectionObserver !== "function") {
+    start();
+    return;
+  }
+  var observer = new IntersectionObserver(function (entries) {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    start();
+  }, { rootMargin: "240px 0px" });
+  observer.observe(stage);
+}
+
+function setupSite() {
   setupLanguageButtons();
   applyLanguage(preferredLanguage());
+  setupHeroPreview();
   setupLangMenu();
   setupSmartDownloads();
   setupGitHubStars();
   setupCopyButtons();
   setupLandingScroll();
-  setupHeroReflection();
-});
+}
+
+// Start the landing preview early. Guides need the strings merged by docs.js.
+if (document.readyState !== "loading" && document.body.classList.contains("landing")) {
+  setupSite();
+} else {
+  document.addEventListener("DOMContentLoaded", setupSite, { once: true });
+}

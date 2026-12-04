@@ -108,7 +108,8 @@ async function fetchBailianCLI(variant, deps = {}) {
   const platform = deps.platform || process.platform;
   const command = existingBailianCli(env, platform, deps);
   if (!command) return null;
-  const childEnv = cliEnvironment(env, variant, platform);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = cliEnvironment(routedEnv, variant, platform);
   const paths = platform === 'win32' ? path.win32 : path.posix;
   // Relative/empty PATH entries would search the child's temporary directory.
   // Keep the discovered CLI directory if none remain; an empty PATH also searches cwd.

@@ -9,6 +9,17 @@ import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 
 export const DEMO_UPDATE_MS = 4000;
 
+// The homepage's captures and live counters start at the same point on the
+// activity curve. Record timestamps and calendar labels still use local time.
+export function homepageDemoStats(now, elapsedMs = 0, previous) {
+  var openingDay = previous?.openingDay || localKey(now);
+  // Subsequent visitor days follow the local clock, including the daily reset.
+  if (openingDay !== localKey(now)) return { ...demoStats(now, previous), openingDay };
+  var openingSample = new Date(2026, 11, 4, 17, 15);
+  var sample = new Date(openingSample.getTime() + elapsedMs);
+  return { ...demoStats(now, previous, sample, openingSample), openingDay };
+}
+
 var DAY_MS = 86400000;
 var HISTORY_DAYS = 548;
 var FLEET_TODAY_BASELINE = 1.12e9;
@@ -208,17 +219,18 @@ function activeTimeFor(dayTokens, device, rand) {
 // Multi-year daily rows in tokscale's graph shape, normalized by the App's own
 // History code so the heatmap, streaks and trends read real structures. Past
 // weights are scaled to the fleet's bold lifetime target; today is exact.
-function historyFor(device, now, liveToday) {
+function historyFor(device, now, liveToday, activityAt) {
   var rand = mulberry32(hashString("token-monitor-demo:" + device.deviceId));
   var weights = [];
   var totalWeight = 0;
   for (var back = HISTORY_DAYS - 1; back >= 1; back--) {
     var date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-    if (hashString(localKey(date)) % 13 === 0) continue;
-    var weekday = date.getDay();
+    var activityDate = new Date(activityAt.getFullYear(), activityAt.getMonth(), activityAt.getDate() - back);
+    if (hashString(localKey(activityDate)) % 13 === 0) continue;
+    var weekday = activityDate.getDay();
     var ramp = 0.22 + 0.78 * ((HISTORY_DAYS - 1 - back) / (HISTORY_DAYS - 1));
     var weekend = weekday === 0 || weekday === 6 ? 0.48 : 1;
-    var dayIndex = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+    var dayIndex = Date.UTC(activityDate.getFullYear(), activityDate.getMonth(), activityDate.getDate()) / DAY_MS;
     var cycle = mulberry32(hashString("activity:" + Math.floor(dayIndex / 17)));
     var center = 4 + cycle() * 9;
     var width = 0.8 + cycle() * 1.4;
@@ -361,21 +373,26 @@ function rateCurveFor(dayKey) {
   return curve;
 }
 
-function secondsIntoLocalDay(now) {
-  return (now.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 1000;
+function secondsIntoLocalDay(now, day = now) {
+  return (now.getTime() - new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()) / 1000;
 }
 
-function fleetOutputAt(now) {
-  var curve = rateCurveFor(localKey(now));
-  var at = Math.max(0, secondsIntoLocalDay(now));
-  var bucket = Math.min(curve.rates.length - 2, Math.floor(at / RATE_STEP_SECONDS));
-  var frac = Math.max(0, Math.min(1, at / RATE_STEP_SECONDS - bucket));
-  return (curve.cumulative[bucket] || 0) + curve.rates[bucket] * RATE_STEP_SECONDS * frac;
+function fleetOutputAt(now, day = now) {
+  var curve = rateCurveFor(localKey(day));
+  var at = Math.max(0, secondsIntoLocalDay(now, day));
+  var steps = DAY_MS / 1000 / RATE_STEP_SECONDS;
+  // Repeat the curve for a long-running preview, carrying forward its totals.
+  // The visitor's day, rather than the end of this curve, resets usage.
+  var cycles = Math.floor(at / (DAY_MS / 1000));
+  var sample = at / RATE_STEP_SECONDS - cycles * steps;
+  var bucket = Math.floor(sample);
+  return cycles * curve.cumulative[steps] + curve.cumulative[bucket]
+    + curve.rates[bucket] * RATE_STEP_SECONDS * (sample - bucket);
 }
 
-function throughputFor(deviceId, now) {
-  var output = fleetOutputAt(now);
-  var duration = Math.max(1000, Math.round(secondsIntoLocalDay(now) * 1000));
+function throughputFor(deviceId, now, day) {
+  var output = fleetOutputAt(now, day);
+  var duration = Math.max(1000, Math.round(secondsIntoLocalDay(now, day) * 1000));
   var modelThroughput = {};
   var totals = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
   SESSIONS.filter(function (session) { return session.device === deviceId; }).forEach(function (session) {
@@ -394,13 +411,13 @@ function throughputFor(deviceId, now) {
   return { totals: totals, modelThroughput: modelThroughput };
 }
 
-export function demoStatsWithThroughputAt(stats, at) {
+export function demoStatsWithThroughputAt(stats, at, activityDay) {
   var when = new Date(at);
   var totals = { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
   var aggregateModels = {};
   var devices = (stats.devices || []).map(function (device) {
     if (!device?.periods?.today) return device;
-    var throughput = throughputFor(device.deviceId, when);
+    var throughput = throughputFor(device.deviceId, when, activityDay);
     totals.timedTokens += throughput.totals.timedTokens;
     totals.timedOutputTokens += throughput.totals.timedOutputTokens;
     totals.timedDurationMs += throughput.totals.timedDurationMs;
@@ -424,9 +441,9 @@ export function demoStatsWithThroughputAt(stats, at) {
   });
 }
 
-function sessionsFor(deviceId, now) {
+function sessionsFor(deviceId, now, activityAt, activityDay) {
   var out = {};
-  var growth = fleetOutputAt(now);
+  var growth = fleetOutputAt(activityAt, activityDay);
   SESSIONS.filter(function (s) { return s.device === deviceId; }).forEach(function (base) {
     var tokens = Math.round(base.tokens + growth * base.rateShare * 3.2);
     var models = CLIENT_MODELS[base.client];
@@ -447,7 +464,7 @@ function sessionsFor(deviceId, now) {
       ...(base.effort ? { reasoningEffort: base.effort } : {}),
       reasoningTokens: Math.round(tokens * 0.01),
       timedOutputTokens: Math.round(growth * base.rateShare),
-      timedDurationMs: Math.max(1000, Math.round(secondsIntoLocalDay(now) * 1000)),
+      timedDurationMs: Math.max(1000, Math.round(secondsIntoLocalDay(activityAt, activityDay) * 1000)),
       startedAt: started.toISOString(),
       lastUsedAt: last.toISOString(),
       ...(base.context ? { contextTokens: base.context[0], contextWindow: base.context[1] } : {}),
@@ -462,18 +479,18 @@ function sessionsFor(deviceId, now) {
 }
 
 // Devices as ingest payloads at `now`.
-function demoPayloads(now, historyByDevice) {
+function demoPayloads(now, historyByDevice, activityAt, activityDay) {
   var today = localKey(now);
   var tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   var nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   var timeZone = (Intl.DateTimeFormat().resolvedOptions().timeZone) || "UTC";
   return DEVICES.map(function (device) {
-    var throughput = throughputFor(device.deviceId, now);
+    var throughput = throughputFor(device.deviceId, activityAt, activityDay);
     // Start with recorded traffic and add the very counters that drive tok/s.
     var todayTokens = Math.round(device.share * FLEET_TODAY_BASELINE) + throughput.totals.timedTokens;
     var archived = historyByDevice.get(device.deviceId);
     if (!archived) {
-      archived = historyFor(device, now, todayTokens);
+      archived = historyFor(device, now, todayTokens, activityDay);
       historyByDevice.set(device.deviceId, archived);
     }
     var usageToday = periodFrom(todayTokens, device.todayClients, { projects: projectsFor(device, todayTokens, device.todayClients) });
@@ -482,7 +499,7 @@ function demoPayloads(now, historyByDevice) {
       timedOutputTokens: throughput.totals.timedOutputTokens,
       timedDurationMs: throughput.totals.timedDurationMs,
       modelThroughput: throughput.modelThroughput,
-      sessions: sessionsFor(device.deviceId, now)
+      sessions: sessionsFor(device.deviceId, now, activityAt, activityDay)
     });
     return {
       deviceId: device.deviceId,
@@ -539,10 +556,10 @@ function annotateSessionSources(stats, records) {
 // Like a collector history upload, the trend snapshot has a slower cadence
 // than the live counters. Retain just the current five-minute window.
 var cachedHistory;
-export function demoStats(now, previous) {
-  var bucket = Math.floor(now.getTime() / 300000);
+export function demoStats(now, previous, activityAt = now, activityDay) {
+  var bucket = Math.floor(now.getTime() / 300000) + ":" + localKey(activityDay || activityAt);
   if (cachedHistory?.bucket !== bucket) cachedHistory = { bucket, byDevice: new Map() };
-  var records = demoPayloads(now, cachedHistory.byDevice).map(function (payload) {
+  var records = demoPayloads(now, cachedHistory.byDevice, activityAt, activityDay || activityAt).map(function (payload) {
     return usage.mergeSyncDeviceRecord(undefined, Object.assign({}, payload, { receivedAt: now.toISOString() }), { preserveSessionTitles: true });
   });
   var stats = usage.aggregateDevices(records, 30 * 60000, now.getTime());
@@ -559,12 +576,13 @@ export function demoStats(now, previous) {
   Object.assign(stats, cachedHistory.fields);
   // The widget and dashboard observe successive stats pushes. Derive the
   // other previews' reading from that same pair, even when a tick runs late.
-  var rateBaselineAt = previous ? Date.parse(previous.records[0].updatedAt) : now.getTime() - DEMO_UPDATE_MS;
-  var baseline = previous?.stats || demoStatsWithThroughputAt(stats, rateBaselineAt);
+  var sampleAt = activityAt.getTime();
+  var rateBaselineAt = previous?.sampleAt ?? sampleAt - DEMO_UPDATE_MS;
+  var baseline = previous?.stats || demoStatsWithThroughputAt(stats, rateBaselineAt, activityDay);
   var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
   tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client").entries);
   var liveRate = tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client").entries).sample;
-  return { stats, history: cachedHistory.history, records, rateBaselineAt, liveRate };
+  return { stats, history: cachedHistory.history, records, sampleAt, activityDay, rateBaselineAt, liveRate };
 }
 
 function fleetHistory(records) {

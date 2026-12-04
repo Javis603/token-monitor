@@ -112,6 +112,12 @@ html.notch-black .edge-dock-root[data-surface="notch"] .edge-dock-shape {
    blur as the panel opens and dissolves back into it. */
 .notch-body { position: absolute; top: 0; left: 0; width: 100%; height: calc(var(--notch-header-height, 32px) + var(--notch-body-height, 0px)); overflow: hidden;
   opacity: var(--notch-content-opacity, 0); filter: blur(calc((1 - var(--notch-content-progress, 0)) * 10px)); }
+/* At rest, drop the zero-alpha shadow and offscreen blur while keeping layout measurable. */
+html.notch-black .edge-dock-root[data-surface="notch"].is-notch-resting .edge-dock-shape { filter: none; }
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body { visibility: hidden; filter: none; }
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *,
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::before,
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::after { animation-play-state: paused !important; }
 .notch-panel {
   --notch-band-height: 34px; --notch-gap-width: 0px; --notch-page-gap: 40px;
   --notch-ink: var(--text); --notch-dim: var(--muted); --notch-faint: color-mix(in srgb, var(--muted) 82%, transparent);

@@ -1062,8 +1062,9 @@ async function readCodexRpcWithCommand(command, deps = {}) {
   const timeoutMs = Number(deps.codexRpcTimeoutMs || CODEX_RPC_TIMEOUT_MS);
   const platform = deps.platform || process.platform;
   const signal = deps.signal;
+  const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, signal) : deps.env;
   if (signal?.aborted) throw abortError(signal);
-  const child = spawnCodexAppServer({ ...deps, codexCommand: command });
+  const child = spawnCodexAppServer({ ...deps, env, codexCommand: command });
   const rpc = createJsonRpcClient(child, timeoutMs);
   const onAbort = () => {
     rpc.abort(abortError(signal));
