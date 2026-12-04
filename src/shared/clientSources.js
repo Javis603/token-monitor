@@ -324,10 +324,11 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ...kimiWorkRoots.map((root) => ['kimi-code-sessions', root, null, true])
   );
   add('qwen', ...simpleHostSourceRoots('qwen', home));
-  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'));
+  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'), env);
   add(
     'grok',
     ['grok-sessions', path.join(grokHome, 'sessions')],
+    ['grok-agent-host', path.join(grokHome, 'agent-host', 'sessions')],
     ['grok-unified-log', path.join(grokHome, 'logs'), path.join(grokHome, 'logs', 'unified.jsonl')]
   );
   // Tokscale 4.5.2 also parses VS Code Copilot Chat JSONL under each

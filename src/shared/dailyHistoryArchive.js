@@ -30,6 +30,7 @@ function normalizeObservation(value) {
   const cost = Math.max(0, num(value.cost));
   const messages = Math.max(0, Math.round(num(value.messages)));
   const reasoningTokens = Math.max(0, Math.round(num(value.reasoningTokens ?? value.reasoning_tokens)));
+  const unpricedTokens = Math.min(tokens, Math.max(0, Math.round(num(value.unpricedTokens ?? value.unpriced_tokens))));
   const rawCacheReadTokens = Math.max(0, Math.round(num(value.cacheReadTokens ?? value.cache_read_tokens)));
   const rawCacheWriteTokens = Math.max(0, Math.round(num(value.cacheWriteTokens ?? value.cache_write_tokens)));
   const rawOutputTokens = Math.max(0, Math.round(num(value.outputTokens ?? value.output_tokens)));
@@ -63,6 +64,7 @@ function normalizeObservation(value) {
     tokens,
     cost,
     messages,
+    ...(unpricedTokens > 0 ? { unpricedTokens } : {}),
     ...(typeof value.pricingRevision === 'string' ? { pricingRevision: value.pricingRevision } : {}),
     ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {}),
     ...(tokenComponentsAvailable ? {
@@ -83,6 +85,7 @@ function addObservation(previous, candidate) {
     tokens: previous.tokens + candidate.tokens,
     cost: previous.cost + candidate.cost,
     messages: previous.messages + candidate.messages,
+    unpricedTokens: num(previous.unpricedTokens) + num(candidate.unpricedTokens),
     reasoningTokens: num(previous.reasoningTokens) + num(candidate.reasoningTokens),
     tokenComponentsAvailable: previous.tokenComponentsAvailable === true
       && candidate.tokenComponentsAvailable === true,
@@ -405,13 +408,16 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
 function periodLiveDay(period, date) {
   if (!period || typeof period !== 'object' || !DAY_KEY_RE.test(date)) return null;
   const observations = new Map();
-  const addObservation = (client, modelId, tokens, cost) => {
+  const addObservation = (client, modelId, tokens, cost, unpricedTokens = 0) => {
+    const tokenCount = Math.max(0, Math.round(num(tokens)));
+    const unpricedCount = Math.min(tokenCount, Math.max(0, Math.round(num(unpricedTokens))));
     const observation = {
       client,
       modelId,
-      tokens: Math.max(0, Math.round(num(tokens))),
+      tokens: tokenCount,
       cost: Math.max(0, num(cost)),
-      messages: 0
+      messages: 0,
+      ...(unpricedCount > 0 ? { unpricedTokens: unpricedCount } : {})
     };
     // Keep source labels until normalizeDay can fold their component buckets too.
     const key = JSON.stringify([client, modelId]);
@@ -422,6 +428,7 @@ function periodLiveDay(period, date) {
     }
     previous.tokens += observation.tokens;
     previous.cost += observation.cost;
+    previous.unpricedTokens = num(previous.unpricedTokens) + unpricedCount;
   };
   const clientModels = period.clientModels && typeof period.clientModels === 'object'
     ? period.clientModels
@@ -440,19 +447,29 @@ function periodLiveDay(period, date) {
     const modelIds = Object.keys(models);
     let modeledTokens = 0;
     let modeledCost = 0;
+    let modeledUnpricedTokens = 0;
+    const clientTokens = Math.max(0, Math.round(num(clients[client])));
+    const clientUnpricedTokens = Math.min(clientTokens, Math.max(0, Math.round(num(period.clientUnpricedTokens?.[client]))));
     for (const modelId of modelIds) {
       const modelTokens = Math.max(0, Math.round(num(models[modelId])));
       const modelCost = Math.max(0, num(clientModelCosts[client]?.[modelId]));
-      addObservation(client, modelId, modelTokens, modelCost);
+      const modelUnpricedTokens = Math.min(modelTokens, Math.max(0, Math.round(num(
+        period.clientModelUnpricedTokens?.[client]?.[modelId]
+      ))));
+      addObservation(client, modelId, modelTokens, modelCost, modelUnpricedTokens);
       modeledTokens += modelTokens;
       modeledCost += modelCost;
+      modeledUnpricedTokens += modelUnpricedTokens;
     }
-    const clientTokens = Math.max(0, Math.round(num(clients[client])));
     const clientCost = Math.max(0, num(clientCosts[client]));
     const remainderTokens = Math.max(0, clientTokens - modeledTokens);
     const remainderCost = Math.max(0, clientCost - modeledCost);
+    const remainderUnpricedTokens = Math.min(
+      remainderTokens,
+      Math.max(0, clientUnpricedTokens - modeledUnpricedTokens)
+    );
     if (modelIds.length === 0 || remainderTokens > 0 || remainderCost > 0) {
-      addObservation(client, 'unknown', remainderTokens, remainderCost);
+      addObservation(client, 'unknown', remainderTokens, remainderCost, remainderUnpricedTokens);
     }
   }
 
@@ -461,12 +478,15 @@ function periodLiveDay(period, date) {
   const observed = [...observations.values()];
   const observedTokens = observed.reduce((sum, observation) => sum + observation.tokens, 0);
   const observedCost = observed.reduce((sum, observation) => sum + observation.cost, 0);
+  const observedUnpricedTokens = observed.reduce((sum, observation) => sum + num(observation.unpricedTokens), 0);
   if (totalTokens > observedTokens || totalCost > observedCost) {
+    const totalUnpricedTokens = Math.min(totalTokens, Math.max(0, Math.round(num(period.unpricedTokens))));
     addObservation(
       'unknown',
       'unknown',
       Math.max(0, totalTokens - observedTokens),
-      Math.max(0, totalCost - observedCost)
+      Math.max(0, totalCost - observedCost),
+      Math.max(0, totalUnpricedTokens - observedUnpricedTokens)
     );
   }
 
@@ -575,6 +595,9 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
       return [key, {
         ...observation,
         messages: Math.max(observation.messages, previous.messages),
+        ...(Math.max(num(observation.unpricedTokens), num(previous.unpricedTokens)) > 0
+          ? { unpricedTokens: Math.max(num(observation.unpricedTokens), num(previous.unpricedTokens)) }
+          : {}),
         ...(Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) > 0
           ? { reasoningTokens: Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) }
           : {})
@@ -597,6 +620,9 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
       } : {}),
       unclassifiedTokens,
       tokenComponentsAvailable: unclassifiedTokens === 0,
+      ...(Math.max(num(observation.unpricedTokens), num(previous.unpricedTokens)) > 0
+        ? { unpricedTokens: Math.max(num(observation.unpricedTokens), num(previous.unpricedTokens)) }
+        : {}),
       ...(Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) > 0
         ? { reasoningTokens: Math.max(num(observation.reasoningTokens), num(previous.reasoningTokens)) }
         : {})
@@ -769,7 +795,10 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
             ? { unclassifiedTokens: num(observation.unclassifiedTokens) }
             : {}),
           cost: observation.cost,
-          messages: observation.messages
+          messages: observation.messages,
+          ...(num(observation.unpricedTokens) > 0
+            ? { unpricedTokens: num(observation.unpricedTokens) }
+            : {})
         }))
     }));
   const activeTimeMs = contributions.reduce((sum, day) => sum + num(day.activeTimeMs), 0);

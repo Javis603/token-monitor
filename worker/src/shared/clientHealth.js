@@ -208,6 +208,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'fx-sessions',
   'gemini-sessions',
   'goose-db',
+  'grok-agent-host',
   'grok-sessions',
   'grok-unified-log',
   'hermes-home',
