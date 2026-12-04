@@ -5,27 +5,27 @@
 <!-- app-update-notes:en:start -->
 ### Added
 
-- **Antigravity CLI plan label:** Choose **Edit plan label** in the CLI row’s menu under Settings → AI Tool Limits → Antigravity. To keep account names and order syncing across devices, update the Hub or Worker and every connected desktop before saving a label. (#1800)
-- **Devin usage:** Collects token counts from newer Devin CLI session logs and from Devin Desktop agents that record tokens locally in per-session databases. (#1794)
+- **Edge Dock quota history:** See an account’s quota trend and 14 days of daily usage below its quota bars. Go to Settings → Window → Edge Dock → Items & indicators → Quota history to choose **On hover** (default), **On click**, or **Off**. (#1810)
 
-### Changed
+### Improved
 
-- **Antigravity model names:** Usage and History group Gemini 4 sessions under their model names. (#1794)
+- **macOS background performance:** Reduces idle processing when the Edge Dock is hidden or the Notch is collapsed. (#1819)
+- **Antigravity usage collection:** Reduces unnecessary background refreshes and disk writes. (#1820)
 
 ### Fixed
 
-- **Antigravity CLI quota:** Allows up to 20 seconds for slower responses and uses the dedicated quota command on CLI 1.5.22 and later. (#1799)
-- **WorkBuddy browser sign-in:** Fixes a failure to open the login page when WorkBuddy CN returns its own domain. (#1791)
-- **Mistral Vibe reasoning tokens:** Includes reasoning tokens in usage totals. (#1794)
-- **Mistral Vibe daily History:** Keeps Vibe 3.x tokens out of daily totals until their date is known, preventing late updates from shifting or double-counting usage. (#1794)
+- **Notch on macOS:** Keeps the panel in place when switching Spaces. (#1827)
+- **MiniMax (International):** Restores service status in the Status view. (#1822)
+- **Limits at startup:** Shows loading placeholders while waiting for the first data, replacing the temporary “Unavailable” message. (#1829)
+- **Startup appearance:** The Widget and Dashboard use the system’s light or dark colors until saved appearance settings load. (#1831)
 <!-- app-update-notes:en:end -->
 ## Download
 
-- **macOS Apple Silicon** — [Token-Monitor-0.104.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.104.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-x64.dmg)
-- **Windows Installer** — [Token-Monitor-Setup-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-Setup-0.104.0.exe) (recommended)
-- **Windows Portable** — [Token-Monitor-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.exe) (no install required)
-- **Linux x64** — [Token-Monitor-0.104.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.105.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.105.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-x64.dmg)
+- **Windows Installer** — [Token-Monitor-Setup-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-Setup-0.105.0.exe) (recommended)
+- **Windows Portable** — [Token-Monitor-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.exe) (no install required)
+- **Linux x64** — [Token-Monitor-0.105.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.AppImage)
 
 <details>
 <summary><strong>First launch and other notes</strong></summary>
@@ -62,28 +62,28 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 <!-- app-update-notes:zh:start -->
 ### 新增
 
-- **Antigravity CLI 套餐名称：** 前往「设置 → AI 工具额度 → Antigravity」，在 CLI 条目的菜单中选择「编辑套餐名称」。如需跨设备同步，请先更新 Hub 或 Worker 及所有已连接的桌面端，再保存名称，以免账号名称和排序停止同步。 （#1800）
-- **Devin 用量：** 支持读取新版 Devin CLI 会话日志中的 Tokens，以及 Devin Desktop 中会在本地会话数据库记录 Tokens 的代理用量。 （#1794）
+- **侧边栏额度历史：** 在账号的额度条下方展开趋势和近 14 天的每日用量。前往「设置 → 窗口 → 侧边栏 → 项目与状态 → 额度历史」，可选择「鼠标悬停」（默认）、「点击打开」或「关闭」。 （#1810）
 
-### 变更
+### 改进
 
-- **Antigravity 模型名称：** 用量和历史记录按 Gemini 4 的模型名称归类。 （#1794）
+- **macOS 后台性能：** 侧边栏隐藏或刘海面板收起时，减少空闲状态下的资源占用。 （#1819）
+- **Antigravity 用量采集：** 减少不必要的后台刷新和磁盘写入。 （#1820）
 
 ### 修复
 
-- **Antigravity CLI 额度：** 额度查询最多等待 20 秒，减少响应较慢时的超时。CLI 1.5.22 及以上版本改用专用额度命令。 （#1799）
-- **WorkBuddy 浏览器登录：** 修复 WorkBuddy CN 返回自有域名时无法打开登录页面的问题。 （#1791）
-- **Mistral Vibe 推理用量：** 将推理 Tokens 纳入用量统计。 （#1794）
-- **Mistral Vibe 每日历史：** Vibe 3.x 用量在日期确定后才计入对应日期，避免后续更新挪动或重复计算已记录的用量。 （#1794）
+- **macOS 刘海面板：** 切换桌面空间时保持在原位。 （#1827）
+- **MiniMax (International)：** 恢复「状态」页面上的服务状态显示。 （#1822）
+- **启动时的额度显示：** 等待首批数据时显示加载占位，避免短暂显示「暂不可用」。 （#1829）
+- **启动外观：** 主窗口和仪表板在读取已保存的外观设置前，先使用系统的浅色或深色配色。 （#1831）
 <!-- app-update-notes:zh:end -->
 
 ## 下载
 
-- **macOS Apple Silicon** — [Token-Monitor-0.104.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.104.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-x64.dmg)
-- **Windows 安装版** — [Token-Monitor-Setup-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-Setup-0.104.0.exe)（推荐）
-- **Windows 便携版** — [Token-Monitor-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.exe)（免安装）
-- **Linux x64** — [Token-Monitor-0.104.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.105.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.105.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-x64.dmg)
+- **Windows 安装版** — [Token-Monitor-Setup-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-Setup-0.105.0.exe)（推荐）
+- **Windows 便携版** — [Token-Monitor-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.exe)（免安装）
+- **Linux x64** — [Token-Monitor-0.105.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.AppImage)
 
 <details>
 <summary><strong>首次启动与其他说明</strong></summary>
@@ -114,7 +114,7 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 ---
 
 <details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.103.0...v0.104.0">v0.103.0...v0.104.0</a></summary>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.104.0...v0.105.0">v0.104.0...v0.105.0</a></summary>
 
 <!-- github-generated-release-notes -->
 
@@ -133,28 +133,28 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:zh-TW:start -->
 ### 新增
 
-- **Antigravity CLI 方案名稱：** 到「設定 → AI 工具額度 → Antigravity」，在 CLI 項目的選單選擇「編輯方案名稱」。若有跨裝置同步，請先更新 Hub 或 Worker 及所有已連線的桌面端，再儲存名稱，以免帳號名稱及排序中斷同步。 （#1800）
-- **Devin 用量：** 支援讀取新版 Devin CLI 工作階段記錄，以及 Devin Desktop 代理程式儲存在本機工作階段資料庫的 Token 用量。 （#1794）
+- **側邊欄額度歷史：** 可在帳號的額度條下方展開趨勢及最近 14 天的每日用量。到「設定 → 視窗 → 側邊欄 → 項目與狀態 → 額度歷史」，可選擇「滑鼠懸停」（預設）、「點擊開啟」或「關閉」。 （#1810）
 
-### 變更
+### 改進
 
-- **Antigravity 模型名稱：** 用量及歷史記錄按 Gemini 4 的模型名稱歸類。 （#1794）
+- **macOS 背景效能：** 側邊欄隱藏或瀏海面板收合時，減少閒置時的資源用量。 （#1819）
+- **Antigravity 用量收集：** 減少不必要的背景更新與磁碟寫入。 （#1820）
 
 ### 修復
 
-- **Antigravity CLI 額度：** 查詢最多等候 20 秒，減少回應較慢時的逾時。CLI 1.5.22 或更新版本改用專用額度指令。 （#1799）
-- **WorkBuddy 瀏覽器登入：** 修復 WorkBuddy CN 傳回自家網域時無法開啟登入頁面的問題。 （#1791）
-- **Mistral Vibe 推理用量：** 將推理 Token 納入用量統計。 （#1794）
-- **Mistral Vibe 每日歷史：** Vibe 3.x 用量在確認日期後才計入每日統計，避免後續更新改動已記錄用量的日期或重複計算。 （#1794）
+- **macOS 瀏海面板：** 切換桌面空間時維持在原位。 （#1827）
+- **MiniMax (International)：** 恢復「狀態」頁面的服務狀態顯示。 （#1822）
+- **啟動時的額度顯示：** 等候首批資料時顯示載入中的佔位畫面，避免短暫顯示「暫不可用」。 （#1829）
+- **啟動外觀：** 主視窗與儀表板在載入已儲存的外觀設定前，先套用系統的淺色或深色配色。 （#1831）
 <!-- app-update-notes:zh-TW:end -->
 
 ## 下載
 
-- **macOS Apple Silicon** — [Token-Monitor-0.104.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.104.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-x64.dmg)
-- **Windows 安裝版** — [Token-Monitor-Setup-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-Setup-0.104.0.exe)（推薦）
-- **Windows 便攜版** — [Token-Monitor-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.exe)（免安裝）
-- **Linux x64** — [Token-Monitor-0.104.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.105.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.105.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-x64.dmg)
+- **Windows 安裝版** — [Token-Monitor-Setup-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-Setup-0.105.0.exe)（推薦）
+- **Windows 便攜版** — [Token-Monitor-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.exe)（免安裝）
+- **Linux x64** — [Token-Monitor-0.105.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.AppImage)
 
 </details>
 
@@ -168,28 +168,28 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ko:start -->
 ### 추가
 
-- **Antigravity CLI 요금제 이름:** 설정 → AI 도구 한도 → Antigravity에서 CLI 항목의 메뉴를 열고 ‘요금제 이름 편집’을 선택하세요. 기기 간 계정 이름과 순서 동기화를 유지하려면 이름을 저장하기 전에 Hub 또는 Worker와 연결된 데스크톱 앱을 모두 업데이트하세요. (#1800)
-- **Devin 사용량:** 최신 Devin CLI의 세션 로그와 Devin Desktop 에이전트가 로컬 세션 데이터베이스에 기록한 토큰 사용량을 읽습니다. (#1794)
+- **가장자리 도크의 한도 기록:** 계정의 한도 막대 아래에서 추이와 최근 14일간의 일별 사용량을 볼 수 있습니다. 설정 → 창 → 가장자리 도크 → 항목 및 상태 → 한도 기록에서 ‘마우스를 올리면’(기본값), ‘클릭 시’, ‘끄기’를 선택할 수 있습니다. (#1810)
 
-### 변경
+### 개선
 
-- **Antigravity 모델 이름:** 사용량과 기록에서 Gemini 4 세션을 모델 이름별로 묶습니다. (#1794)
+- **macOS 백그라운드 성능:** 가장자리 도크가 숨겨져 있거나 노치 패널이 접혀 있을 때 리소스 사용량을 줄였습니다. (#1819)
+- **Antigravity 사용량 수집:** 불필요한 백그라운드 새로 고침과 디스크 쓰기를 줄였습니다. (#1820)
 
 ### 수정
 
-- **Antigravity CLI 할당량:** 응답이 느릴 때 최대 20초까지 기다립니다. CLI 1.5.22 이상에서는 할당량 전용 명령을 사용합니다. (#1799)
-- **WorkBuddy 브라우저 로그인:** WorkBuddy CN에서 자체 도메인을 반환할 때 로그인 화면이 열리지 않던 문제를 수정했습니다. (#1791)
-- **Mistral Vibe 추론 토큰:** 사용량 합계에 추론 토큰을 포함합니다. (#1794)
-- **Mistral Vibe 일별 기록:** Vibe 3.x 사용량은 날짜가 확인된 뒤 일별 집계에 반영합니다. 뒤늦게 들어온 기록으로 사용량이 다른 날로 옮겨지거나 중복 집계되는 문제를 방지합니다. (#1794)
+- **macOS 노치 패널:** 스페이스를 전환할 때 제자리에 유지됩니다. (#1827)
+- **MiniMax (International):** 상태 화면에서 서비스 상태를 다시 확인할 수 있습니다. (#1822)
+- **시작 시 한도 표시:** 첫 데이터가 도착할 때까지 ‘사용 불가’ 메시지 대신 로딩 표시를 보여 줍니다. (#1829)
+- **시작 시 화면 색상:** 저장된 모양 설정을 불러올 때까지 위젯과 대시보드에 시스템의 라이트 또는 다크 색상을 적용합니다. (#1831)
 <!-- app-update-notes:ko:end -->
 
 ## 다운로드
 
-- **macOS Apple Silicon** — [Token-Monitor-0.104.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.104.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-x64.dmg)
-- **Windows 설치 버전** — [Token-Monitor-Setup-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-Setup-0.104.0.exe) (권장)
-- **Windows 포터블 버전** — [Token-Monitor-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.exe) (설치 필요 없음)
-- **Linux x64** — [Token-Monitor-0.104.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.105.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.105.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-x64.dmg)
+- **Windows 설치 버전** — [Token-Monitor-Setup-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-Setup-0.105.0.exe) (권장)
+- **Windows 포터블 버전** — [Token-Monitor-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.exe) (설치 필요 없음)
+- **Linux x64** — [Token-Monitor-0.105.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.AppImage)
 
 </details>
 
@@ -203,28 +203,28 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ja:start -->
 ### 追加
 
-- **Antigravity CLI のプラン名:** 設定 → AIツール制限 → Antigravity で CLI の行のメニューを開き、「プラン名を編集」を選びます。端末間でアカウント名と表示順の同期を続けるには、プラン名を保存する前に Hub または Worker と接続先のデスクトップアプリをすべて更新してください。 (#1800)
-- **Devin の使用量:** 新しい Devin CLI のセッションログと、Devin Desktop のエージェントがローカルのセッションデータベースに保存したトークン使用量を読み取ります。 (#1794)
+- **エッジドックの上限の履歴:** アカウントの上限バーの下に、推移と直近 14 日間の日別使用量を表示できます。設定 → ウィンドウ → エッジドック → 項目と状態 → 上限の履歴で「ホバー時」（既定）、「クリック時」、「オフ」を選べます。 (#1810)
 
-### 変更
+### 改善
 
-- **Antigravity のモデル名:** 使用量と履歴で Gemini 4 のセッションをモデル名ごとに集計します。 (#1794)
+- **macOS のバックグラウンド負荷:** エッジドックを非表示にしているときや、ノッチパネルを折りたたんでいるときの負荷を抑えました。 (#1819)
+- **Antigravity の使用量収集:** 不要なバックグラウンド更新とディスクへの書き込みを減らしました。 (#1820)
 
 ### 修正
 
-- **Antigravity CLI の使用量上限:** 応答が遅い場合は最大 20 秒待ちます。CLI 1.5.22 以降では上限の取得に専用コマンドを使います。 (#1799)
-- **WorkBuddy のブラウザーログイン:** WorkBuddy CN が独自のドメインを返したときに、ログイン画面が開かない問題を修正しました。 (#1791)
-- **Mistral Vibe の推論トークン:** 推論トークンを使用量の合計に含めます。 (#1794)
-- **Mistral Vibe の日別履歴:** Vibe 3.x の使用量は日付が確定してから日別集計に反映します。後から記録が追加されたときに、集計済みの使用量が別の日に移ったり二重に計上されたりする問題を防ぎます。 (#1794)
+- **macOS のノッチパネル:** Spaces を切り替えても同じ位置に表示されます。 (#1827)
+- **MiniMax (International):** ステータス画面でサービスの稼働状況を再び確認できます。 (#1822)
+- **起動時の上限表示:** 最初のデータが届くまで「利用不可」ではなく、読み込み中の表示にしました。 (#1829)
+- **起動時の配色:** 保存済みの外観設定を読み込むまで、ウィジェットとダッシュボードにシステムのライトまたはダークの配色を適用します。 (#1831)
 <!-- app-update-notes:ja:end -->
 
 ## ダウンロード
 
-- **macOS Apple Silicon** — [Token-Monitor-0.104.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.104.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0-x64.dmg)
-- **Windows インストーラー** — [Token-Monitor-Setup-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-Setup-0.104.0.exe)（推奨）
-- **Windows ポータブル版** — [Token-Monitor-0.104.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.exe)（インストール不要）
-- **Linux x64** — [Token-Monitor-0.104.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.104.0/Token-Monitor-0.104.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.105.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.105.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0-x64.dmg)
+- **Windows インストーラー** — [Token-Monitor-Setup-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-Setup-0.105.0.exe)（推奨）
+- **Windows ポータブル版** — [Token-Monitor-0.105.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.exe)（インストール不要）
+- **Linux x64** — [Token-Monitor-0.105.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.105.0/Token-Monitor-0.105.0.AppImage)
 
 </details>
 
