@@ -809,6 +809,30 @@ test('a running CodeBuddy session reaches the shared WorkBuddy cell', () => {
   assert.equal(edgeDockPresentation.runningSessionSummary(cell.sessions).count, 1);
 });
 
+// The row above proves the session reaches the cell, but not what starts and
+// stops the count: without turnEnded, recency alone makes it running. The
+// metadata reader supplies turnEnded when it knows the boundary, so the cell
+// must count an explicitly open turn and stop counting a finished one.
+test('a CodeBuddy session counts on the shared WorkBuddy cell only while its turn is open', () => {
+  const nowIso = new Date().toISOString();
+  const statsFor = (turnEnded) => ({
+    periods: {
+      month: { sessions: {
+        'codebuddy:run': {
+          client: 'codebuddy', sessionId: 'run', lastUsedAt: nowIso,
+          totalTokens: 10, models: { 'hunyuan-t1': 10 }, turnEnded
+        }
+      } },
+      today: { sessions: {} }
+    },
+    limits: { providers: [provider('workbuddy')] }
+  });
+  const [open] = buildEdgeDockCells(statsFor(false), { limitProviders: 'workbuddy' });
+  assert.equal(edgeDockPresentation.runningSessionSummary(open.sessions).count, 1);
+  const [ended] = buildEdgeDockCells(statsFor(true), { limitProviders: 'workbuddy' });
+  assert.equal(edgeDockPresentation.runningSessionSummary(ended.sessions).count, 0);
+});
+
 // The Sessions item exists for the clients no quota card can show. A cell whose
 // rows all came from providers would be the same per-provider list again, one
 // level up, and would leave those clients with no surface at all.
