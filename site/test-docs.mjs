@@ -614,18 +614,25 @@ test("the Pages build loads the desktop preview through a separate module", asyn
 
 test("the live preview pages preserve synchronous bootstrap and defer subsequent scripts in order", async () => {
   const scripts = new Set();
+  const headBoots = {
+    "index.html": "/index.head.js",
+    "dashboard/dashboard.html": "/dashboard-dashboard.head.js"
+  };
   for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
     const url = new URL(`_site/app/src/electron/renderer/${page}`, root);
     const html = await readFile(url, "utf8");
     const tags = [...html.matchAll(SCRIPT_TAG)];
     const urls = tags.map(match => new URL(match[1], url));
     assert.match(urls[0].pathname, /\/bridge(?:-dock)?\.js$/, page);
-    for (const tag of tags) {
-      const isHeadBoot = page === "index.html" && tag[1].includes("/index.head.js?");
-      assert.equal(tag[0].includes('" defer>'), !isHeadBoot, tag[1]);
-      if (isHeadBoot) assert.ok(tag.index < html.indexOf('<link rel="stylesheet"'));
+    const headBoot = headBoots[page];
+    const bootIndex = headBoot ? urls.findIndex(script => script.pathname.endsWith(headBoot)) : -1;
+    if (headBoot) {
+      assert.ok(bootIndex > 0, page);
+      assert.ok(tags[bootIndex].index < html.indexOf('<link rel="stylesheet"'), page);
     }
-    if (page === "index.html") assert.ok(urls.some(script => script.pathname.endsWith("/index.head.js")));
+    for (const [index, tag] of tags.entries()) {
+      assert.equal(tag[0].includes('" defer>'), index !== bootIndex, tag[1]);
+    }
     const translations = urls.filter(script => script.pathname.endsWith("/i18n.js"));
     assert.equal(translations.length, 1, page);
     assert.ok(translations[0].searchParams.get("v"), page);
