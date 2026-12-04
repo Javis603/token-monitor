@@ -315,6 +315,31 @@ test('a restart on a later day keeps retained agent-host usage off native-only r
   }
 });
 
+test('a newer today-only agent-host day does not hide earlier retained coverage', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'native-ranges-grok-today-'));
+  const grokHome = path.join(directory, '.grok');
+  const sessionId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
+  const sessionDir = path.join(grokHome, 'agent-host', 'sessions', sessionId);
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const ended = `${TODAY}T10:00:00.000Z`;
+  fs.writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({
+    sessionId,
+    updatedAt: ended,
+    turns: [{ endedAt: ended, turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', primaryModelId: 'grok-4.7', inputTokens: 10, outputTokens: 1, totalTokens: 11 }]
+  }));
+  const { collectUsageOnce } = freshCollector();
+  const summary = await collectUsageOnce(baseOptions({
+    clients: 'claude,grok',
+    env: { GROK_HOME: grokHome },
+    nativeRangeCoverageAnchor: { grokAgentHostUsage: false, grokAgentHostLatestDate: dayKey(1) },
+    historyEnabled: true,
+    dailyHistoryArchiveEnabled: true,
+    runTokscaleWindows: async ({ windows }) => windowReports(windows)
+  }));
+  assert.equal(summary.nativeRanges, undefined);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
 test('any WSL usage keeps the ranges on History instead of undercounting', async () => {
   const { collectUsageOnce } = freshCollector();
   // Usage from last month only: Last 30 days reaches back to it.

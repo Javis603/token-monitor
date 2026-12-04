@@ -1980,8 +1980,7 @@ async function collectUsageOnce(options) {
     && (!last30Start || retainedGrokAgentHostDate >= last30Start);
   const archivedGrokAgentHostUsage = options.historyEnabled !== false
     && options.dailyHistoryArchiveEnabled === true
-    && grokCoverage.grokAgentHostUsage === true
-    && (!retainedGrokAgentHostDate || retainedGrokAgentHostRelevant);
+    && (grokCoverage.grokAgentHostUsage === true || retainedGrokAgentHostRelevant);
   const grokAgentHostPastUsage = currentGrokAgentHostPastUsage || archivedGrokAgentHostUsage;
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
@@ -3276,19 +3275,16 @@ function startCollector(options) {
         ? nativeRangeCoverageAnchor.grokAgentHostLatestDate : '';
       const nextGrokAgentHostLatestDate = capturedGrokAgentHostLatestDate > retainedGrokAgentHostLatestDate
         ? capturedGrokAgentHostLatestDate : retainedGrokAgentHostLatestDate;
+      const nextGrokAgentHostCoverage = nativeRangeCoverageAnchor?.grokAgentHostUsage === true
+        || captured?.nativePastRanges?.grokAgentHostUsage === true;
       const nativeCoverageChanged = Boolean(captured?.nativePastRanges && (
-        (nextGrokAgentHostLatestDate && (
-          nativeRangeCoverageAnchor?.grokAgentHostUsage !== true
-          || retainedGrokAgentHostLatestDate !== nextGrokAgentHostLatestDate
-        ))
-        || (!nextGrokAgentHostLatestDate
-          && captured.nativePastRanges.grokAgentHostUsage === true
-          && nativeRangeCoverageAnchor?.grokAgentHostUsage !== true)
+        retainedGrokAgentHostLatestDate !== nextGrokAgentHostLatestDate
+        || nextGrokAgentHostCoverage !== (nativeRangeCoverageAnchor?.grokAgentHostUsage === true)
       ));
       if (nativeCoverageChanged) {
         nativeRangeCoverageAnchor = {
           ...(nativeRangeCoverageAnchor || {}),
-          grokAgentHostUsage: true,
+          grokAgentHostUsage: nextGrokAgentHostCoverage,
           ...(nextGrokAgentHostLatestDate ? { grokAgentHostLatestDate: nextGrokAgentHostLatestDate } : {})
         };
       }

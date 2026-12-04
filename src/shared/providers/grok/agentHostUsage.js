@@ -396,8 +396,9 @@ function hasReadableNativeUsage(sessionDir) {
   const cached = nativeUsageCache.get(updates);
   if (cached && cached.stamp === stamp) return cached.value;
   const value = updatesFileHasUsage(updates) || signalsFileHasUsage(signals);
-  if (nativeUsageCache.size >= NATIVE_USAGE_CACHE_LIMIT) nativeUsageCache.clear();
-  nativeUsageCache.set(updates, { stamp, value });
+  if (nativeUsageCache.size < NATIVE_USAGE_CACHE_LIMIT || nativeUsageCache.has(updates)) {
+    nativeUsageCache.set(updates, { stamp, value });
+  }
   return value;
 }
 
