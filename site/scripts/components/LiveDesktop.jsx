@@ -99,6 +99,13 @@ function FullDesktop() {
   var [trayOpen, setTrayOpen] = useState(true);
   var [trayImage, setTrayImage] = useState("");
   var [widgetReady, setWidgetReady] = useState(false);
+  var [trayImageReady, setTrayImageReady] = useState(false);
+  var [notchReady, setNotchReady] = useState(false);
+  var [dockReady, setDockReady] = useState(false);
+  var [retryVisible, setRetryVisible] = useState(false);
+  var onNotchReady = useCallback(() => setNotchReady(true), []);
+  var onDockReady = useCallback(() => setDockReady(true), []);
+  var sceneReady = trayImageReady && notchReady && dockReady;
   var demo = useVisibleDemo(deskRef);
   var widgetRef = useRef(null);
   var historyRef = useRef(null);
@@ -117,13 +124,25 @@ function FullDesktop() {
     return "app/src/electron/renderer/index.html?presentation=tray&lang=" + encodeURIComponent(language);
   });
 
-  useEffect(function trackSize() {
+  useLayoutEffect(function trackSize() {
     var el = deskRef.current;
-    if (!el || typeof ResizeObserver !== "function") return undefined;
-    var observer = new ResizeObserver(function () { setSize({ width: el.clientWidth, height: el.clientHeight }); });
+    function measure() {
+      var width = el.clientWidth;
+      var height = el.clientHeight;
+      setSize(previous => previous.width === width && previous.height === height ? previous : { width, height });
+    }
+    measure();
+    if (typeof ResizeObserver !== "function") return undefined;
+    var observer = new ResizeObserver(measure);
     observer.observe(el);
     return function () { observer.disconnect(); };
   }, []);
+
+  useEffect(function recoverUnloadedScene() {
+    if (sceneReady) return undefined;
+    var timer = window.setTimeout(() => setRetryVisible(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [sceneReady]);
 
   useEffect(function followLanguage() {
     [widgetRef.current, historyRef.current].forEach(function (frame) {
@@ -143,16 +162,10 @@ function FullDesktop() {
     if (widgetReady && app?.renderCustomTrayLayout) setTrayImage(renderMenuQuotas(app, app.statsForTrayComposer()));
   }, [widgetReady, demo]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (compact) return;
     var button = trayRef.current;
-    function measure() {
-      setTrayCenter(button.offsetLeft + button.offsetWidth / 2);
-    }
-    var observer = new ResizeObserver(measure);
-    observer.observe(button.parentElement);
-    observer.observe(button);
-    measure();
-    return () => observer.disconnect();
+    setTrayCenter(button.offsetLeft + button.offsetWidth / 2);
   }, [size.width, compact]);
 
   function closeTray() {
@@ -326,7 +339,8 @@ function FullDesktop() {
       var fromWidget = widgetRef.current && event.source === widgetRef.current.contentWindow;
       var fromHistory = historyRef.current && event.source === historyRef.current.contentWindow;
       if (fromWidget && event.data.type === "tm-demo-event") {
-        if (event.data.event === "limitsHistoryOpen") openCard(event.data);
+        if (event.data.event === "trayReady") setWidgetReady(true);
+        else if (event.data.event === "limitsHistoryOpen") openCard(event.data);
         else if (event.data.event === "limitsHistoryClose") closeCard(false);
         else if (event.data.event === "limitsHistoryEnter") cancelClose();
         else if (event.data.event === "limitsHistoryLeave") scheduleClose();
@@ -366,53 +380,56 @@ function FullDesktop() {
   var frameLogicalHeight = Math.max(1, Math.round(historyCard.height / scale));
 
   return (
-    <div className="live-desktop" ref={deskRef}>
-      <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
-      <MacMenuBar hidden={compact} tray={
-        <button type="button" ref={trayRef} className="desktop-tray-item" aria-label="Token Monitor"
-          aria-expanded={trayOpen} aria-controls="desktop-tray-window"
-          onClick={() => trayOpen ? closeTray() : setTrayOpen(true)}>
-          {trayImage && <img className="native-tray-image" src={trayImage} alt="" />}
-        </button>
-      } />
-      <div
-        id="desktop-tray-window" hidden={!compact && !trayOpen}
-        className="desktop-window app-window app-window--widget"
-        style={{
-          left: widgetLeft, top: widgetTop, transform: "scale(" + scale + ")",
-          "--wallpaper-left": -widgetLeft / scale + "px", "--wallpaper-top": -widgetTop / scale + "px",
-          "--wallpaper-width": size.width / scale + "px", "--wallpaper-height": size.height / scale + "px"
-        }}
-      >
-        <iframe ref={widgetRef} onLoad={() => setWidgetReady(true)} src={src} title={t("desktop.widgetTitle", "Token Monitor, running live in your browser")} width={WIDGET.width} height={WIDGET.height} />
+    <div className="live-desktop" ref={deskRef} data-ready={sceneReady ? "" : undefined}>
+      <div className="desktop-workspace" inert={!sceneReady} aria-busy={!sceneReady}>
+        <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
+        <MacMenuBar hidden={compact} shortClock={size.width < 1100} tray={
+          <button type="button" ref={trayRef} className="desktop-tray-item" aria-label="Token Monitor"
+            aria-expanded={trayOpen} aria-controls="desktop-tray-window"
+            onClick={() => trayOpen ? closeTray() : setTrayOpen(true)}>
+            {trayImage && <img className="native-tray-image" src={trayImage} onLoad={() => setTrayImageReady(true)} alt="" />}
+          </button>
+        } />
+        <div
+          id="desktop-tray-window" hidden={!compact && !trayOpen}
+          className="desktop-window app-window app-window--widget"
+          style={{
+            left: widgetLeft, top: widgetTop, transform: "scale(" + scale + ")",
+            "--wallpaper-left": -widgetLeft / scale + "px", "--wallpaper-top": -widgetTop / scale + "px",
+            "--wallpaper-width": size.width / scale + "px", "--wallpaper-height": size.height / scale + "px"
+          }}
+        >
+          <iframe ref={widgetRef} src={src} title={t("desktop.widgetTitle", "Token Monitor, running live in your browser")} width={WIDGET.width} height={WIDGET.height} />
+        </div>
+        <RealNotch embedded onFirstRender={onNotchReady} />
+        <RealEdgeDock embedded menuBar={MENU_BAR} onCardOpen={onDockOpen} onFirstRender={onDockReady} />
+        <div
+          className="history-frame-shell"
+          aria-hidden={!historyCard.open}
+          style={{
+            left: historyCard.x + "px",
+            top: historyCard.y + "px",
+            width: historyCard.width + "px",
+            height: historyCard.height + "px",
+            borderRadius: 14 * scale + "px",
+            opacity: historyCard.presented ? 1 : 0,
+            visibility: historyCard.hidden ? "hidden" : "visible",
+            pointerEvents: historyCard.open ? "auto" : "none",
+            transition: motionless ? "none" : "opacity " + fadeMs + "ms cubic-bezier(0.215, 0.61, 0.355, 1)"
+          }}
+        >
+          <iframe
+            ref={historyRef}
+            className="history-frame"
+            title={t("desktop.historyTitle", "Quota history")}
+            src={historyCard.token > 0 ? "app/src/electron/renderer/limits/history.html" : undefined}
+            width={frameLogicalWidth}
+            height={frameLogicalHeight}
+            style={{ transform: "scale(" + scale + ")" }}
+          />
+        </div>
       </div>
-      <RealNotch embedded />
-      <RealEdgeDock embedded menuBar={MENU_BAR} onCardOpen={onDockOpen} />
-      <div
-        className="history-frame-shell"
-        aria-hidden={!historyCard.open}
-        style={{
-          left: historyCard.x + "px",
-          top: historyCard.y + "px",
-          width: historyCard.width + "px",
-          height: historyCard.height + "px",
-          borderRadius: 14 * scale + "px",
-          opacity: historyCard.presented ? 1 : 0,
-          visibility: historyCard.hidden ? "hidden" : "visible",
-          pointerEvents: historyCard.open ? "auto" : "none",
-          transition: motionless ? "none" : "opacity " + fadeMs + "ms cubic-bezier(0.215, 0.61, 0.355, 1)"
-        }}
-      >
-        <iframe
-          ref={historyRef}
-          className="history-frame"
-          title={t("desktop.historyTitle", "Quota history")}
-          src={historyCard.token > 0 ? "app/src/electron/renderer/limits/history.html" : undefined}
-          width={frameLogicalWidth}
-          height={frameLogicalHeight}
-          style={{ transform: "scale(" + scale + ")" }}
-        />
-      </div>
+      {!sceneReady && retryVisible && <button type="button" className="btn btn-primary desktop-retry" onClick={() => window.location.reload()}>{t("desktop.retry")}</button>}
     </div>
   );
 }

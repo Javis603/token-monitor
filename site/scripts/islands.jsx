@@ -3,7 +3,7 @@ import ToolsDirectory from "./components/ToolsDirectory.jsx";
 import SurfacesBento from "./components/SurfacesBento.jsx";
 import PluginsShowcase from "./components/PluginsShowcase.jsx";
 import SyncPrivacySection from "./components/SyncPrivacySection.jsx";
-import { DEMO_UPDATE_MS, demoStats } from "../app-demo/demoFleet.js";
+import { DEMO_UPDATE_MS, homepageDemoStats } from "../app-demo/demoFleet.js";
 
 var ISLANDS = {
   "tools-directory": ToolsDirectory,
@@ -16,11 +16,16 @@ var ISLANDS = {
 var demoSnapshot;
 var demoSubscribers = new Set();
 var snapshotTime = 0;
+function updateDemo(now) {
+  snapshotTime = now;
+  // The page's clock starts before any frame's fallback clock, so a late host
+  // can resume shared updates without sending the demo totals backwards.
+  demoSnapshot = homepageDemoStats(new Date(now), performance.now(), demoSnapshot);
+}
 function readDemo() {
   var now = Date.now();
   if (!demoSnapshot || (!demoSubscribers.size && now - snapshotTime >= DEMO_UPDATE_MS)) {
-    snapshotTime = now;
-    demoSnapshot = demoStats(new Date(now), demoSnapshot);
+    updateDemo(now);
   }
   return demoSnapshot;
 }
@@ -52,8 +57,7 @@ window.tokenMonitorSiteDemo = {
 window.dispatchEvent(new Event("token-monitor-site-demo-ready"));
 window.setInterval(() => {
   if (document.hidden || !demoSubscribers.size) return;
-  snapshotTime = Date.now();
-  demoSnapshot = demoStats(new Date(snapshotTime), demoSnapshot);
+  updateDemo(Date.now());
   demoSubscribers.forEach(listener => listener(demoSnapshot));
 }, DEMO_UPDATE_MS);
 
@@ -99,7 +103,7 @@ function mountDesktopOnApproach(host) {
       observer.disconnect();
       mount();
     }
-  }, { rootMargin: "240px" });
+  }, { rootMargin: "480px 0px" });
   observer.observe(host.parentElement);
 }
 

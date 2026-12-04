@@ -7,7 +7,7 @@
 // dock host (scripts/components/RealEdgeDock.jsx) plays the main process: it
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
-import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats } from "./demoFleet.js";
+import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats, homepageDemoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
@@ -15,6 +15,9 @@ import { demoUsageHistory } from "./demoHistoryData.js";
 var params = new URLSearchParams(window.location.search);
 var surface = params.get("surface") || "";
 var embed = params.get("embed");
+var heroPreview = embed === "hero" || embed === "hero-widget";
+var hostedHero = heroPreview && window.frameElement?.closest("[data-hero-preview]");
+var trayPreview = params.get("presentation") === "tray";
 var listeners = Object.create(null);
 function getDemoHost() {
   try {
@@ -23,7 +26,7 @@ function getDemoHost() {
     // The standalone preview can also be framed by a different origin.
   }
 }
-var current = getDemoHost()?.read() ?? demoStats(new Date());
+var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
 var settings = demoSettings();
@@ -72,7 +75,7 @@ function demoSettings() {
     homeLimitAccountCount: DEMO_LIMIT_PROVIDERS.length,
     dashboardQuotaProviderOrder: demoLimitProviders,
     dashboardFlowMode: "stagger"
-  }, params.get("presentation") === "tray" ? { trayMode: true } : {}, lang ? { language: lang } : {});
+  }, trayPreview ? { trayMode: true } : {}, lang ? { language: lang } : {});
 }
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
@@ -384,7 +387,7 @@ function seedDashboardRates() {
   // The dashboard's classic script shares this page scope. Seed its reading
   // baseline and chart directly, leaving the stream for real demo snapshots.
   var now = Date.parse(current.records[0].updatedAt);
-  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt));
+  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt, current.activityDay));
   rateHistory.reset();
   var replayTime;
   function replayTracker() {
@@ -402,7 +405,7 @@ function seedDashboardRates() {
   }
   for (var offset = 32; offset > 0; offset--) {
     replayTime = now - offset * DEMO_UPDATE_MS;
-    var frame = demoStatsWithThroughputAt(current.stats, replayTime);
+    var frame = demoStatsWithThroughputAt(current.stats, current.sampleAt - offset * DEMO_UPDATE_MS, current.activityDay);
     var entries = frame.devices.map(device => ({
       id: device.deviceId, period: device.periods.today
     }));
@@ -411,6 +414,11 @@ function seedDashboardRates() {
       observeHistory(replayDevices.get(entry.id), deviceRateTrackers.get(entry.id).history, [entry]);
     }
   }
+}
+
+function heroReady() {
+  toHost({ event: "heroReady" });
+  if (!hostedHero) startHeroUpdates();
 }
 
 var handlers = {
@@ -425,8 +433,11 @@ var handlers = {
     seedDashboardRates();
     return current.stats;
   },
-  "dashboard.ready": function () { if (embed === "hero") toHost({ event: "heroReady" }); },
-  "signalContentReady": function () { if (embed === "hero-widget") toHost({ event: "heroReady" }); },
+  "dashboard.ready": function () { if (embed === "hero") heroReady(); },
+  "signalContentReady": function () {
+    if (embed === "hero-widget") heroReady();
+    else if (trayPreview) toHost({ event: "trayReady" });
+  },
   "openDashboard": function () {
     var url = new URL("dashboard/dashboard.html", window.location.href);
     url.searchParams.set("lang", settings.language);
@@ -519,8 +530,26 @@ function refreshDemo(snapshot) {
 }
 var unsubscribeDemo;
 var localDemoTimer;
+var heroVisibleAt;
+var heroFirstTick;
+function startHeroUpdates() {
+  if (!heroPreview || heroVisibleAt !== undefined) return;
+  heroVisibleAt = performance.now();
+  // Give the matched first frame one normal tick before changing its numbers.
+  heroFirstTick = window.setTimeout(function () {
+    heroFirstTick = undefined;
+    startDemoUpdates();
+  }, DEMO_UPDATE_MS);
+}
+function tickLocalDemo() {
+  if (document.hidden) return;
+  var now = new Date();
+  refreshDemo(heroPreview
+    ? homepageDemoStats(now, performance.now() - heroVisibleAt, current)
+    : demoStats(now, current));
+}
 function startDemoUpdates() {
-  if (unsubscribeDemo) return;
+  if (unsubscribeDemo || (heroPreview && (heroVisibleAt === undefined || heroFirstTick !== undefined))) return;
   var host = getDemoHost();
   if (host) {
     window.clearInterval(localDemoTimer);
@@ -528,9 +557,8 @@ function startDemoUpdates() {
     var section = window.frameElement?.closest("[data-react-island], [data-hero-preview]");
     unsubscribeDemo = host.subscribe(refreshDemo, section);
   } else if (localDemoTimer === undefined) {
-    localDemoTimer = window.setInterval(function () {
-      if (!document.hidden) refreshDemo(demoStats(new Date(), current));
-    }, DEMO_UPDATE_MS);
+    if (heroPreview) tickLocalDemo();
+    localDemoTimer = window.setInterval(tickLocalDemo, DEMO_UPDATE_MS);
   }
 }
 startDemoUpdates();
@@ -539,6 +567,8 @@ window.addEventListener("pagehide", function () {
   unsubscribeDemo = undefined;
   window.clearInterval(localDemoTimer);
   localDemoTimer = undefined;
+  window.clearTimeout(heroFirstTick);
+  heroFirstTick = undefined;
 });
 window.addEventListener("pageshow", function (event) { if (event.persisted) startDemoUpdates(); });
 
@@ -552,6 +582,8 @@ window.addEventListener("message", function (event) {
   if (event.origin !== window.location.origin || !event.data) return;
   if (event.data.type === "tm-demo-host-ready" && event.source === window.parent) {
     startDemoUpdates();
+  } else if (event.data.type === "tm-demo-hero-visible" && event.source === window.parent) {
+    startHeroUpdates();
   } else if (event.data.type === "token-monitor-demo-language") {
     handlers.updateSettings({ language: String(event.data.language || "auto") });
   } else if (event.data.type === "tm-demo-history-close") {

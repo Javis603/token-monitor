@@ -10,7 +10,7 @@ const decode = text => text.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace
 test('App and both static website entry points share the exact author prompt for every website locale', () => {
   // Desktop and website translations can ship independently.
   const site = {};
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'site/scripts/i18n.js'), 'utf8'), site);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'site/scripts/language.js'), 'utf8'), site);
   assert.ok(site.supportedLanguages.length > 0);
   const appLocales = new Set(LANGUAGE_OPTIONS.map(option => option.value));
   for (const file of ['index', 'plugin-quickstart']) {

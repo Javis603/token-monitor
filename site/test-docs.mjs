@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
-import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt } from "./app-demo/demoFleet.js";
+import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
 import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
@@ -508,6 +508,41 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
   }
 });
 
+test("homepage captures and new preview frames start from the same demo reading", () => {
+  const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
+  const visitorTime = new Date(2027, 0, 12, 3, 45);
+  const visitor = homepageDemoStats(visitorTime);
+  const readings = ({ stats, liveRate }) => ({
+    total: stats.periods.today.totalTokens,
+    cost: stats.periods.today.costUsd,
+    models: stats.periods.today.models,
+    speed: liveRate.speed
+  });
+
+  assert.deepEqual(readings(visitor), readings(capture));
+  assert.equal(visitor.records[0].updatedAt, visitorTime.toISOString());
+  assert.equal(visitor.records[0].periodWindows.today.key, "2027-01-12");
+
+  const next = homepageDemoStats(new Date(visitorTime.getTime() + DEMO_UPDATE_MS), DEMO_UPDATE_MS, visitor);
+  assert.ok(next.stats.periods.today.totalTokens > visitor.stats.periods.today.totalTokens);
+  assert.equal(next.rateBaselineAt, visitor.sampleAt);
+  assert.ok(next.liveRate.speed > 0);
+});
+
+test("homepage daily counters reset at the visitor's midnight", () => {
+  const opened = new Date(2026, 11, 4, 15, 0);
+  const seed = homepageDemoStats(opened);
+  const wrap = (6 * 60 + 45) * 60000;
+  const before = homepageDemoStats(new Date(+opened + wrap - DEMO_UPDATE_MS), wrap - DEMO_UPDATE_MS, seed);
+  const after = homepageDemoStats(new Date(+opened + wrap), wrap, before);
+  assert.ok(after.stats.periods.today.totalTokens > before.stats.periods.today.totalTokens);
+  assert.ok(after.liveRate.speed > 0);
+  const midnight = new Date(2026, 11, 5);
+  const nextDay = homepageDemoStats(midnight, +midnight - +opened, after);
+  assert.equal(nextDay.stats.periods.today.totalTokens, demoStats(midnight).stats.periods.today.totalTokens);
+  assert.equal(nextDay.records[0].periodWindows.today.key, "2026-12-05");
+});
+
 test("renderer bundling consumes through the actual script end tag", () => {
   const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
   assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");
@@ -534,8 +569,24 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
     [{}, "generic"]
   ]) {
     const documentElement = { dataset: {}, classList: { add() {} } };
-    runInNewContext(boot, { document: { documentElement }, navigator });
+    const window = { navigator, location: { search: "", hash: "" } };
+    const document = { documentElement, createElement: () => ({ setAttribute() {} }), head: { append() {} } };
+    runInNewContext(boot, { document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: false }) });
     assert.equal(documentElement.dataset.platform, platform, JSON.stringify(navigator));
+  }
+});
+
+test("the homepage ships a first frame for each demo locale, size and appearance", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
+  const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
+  for (const lang of languages) {
+    for (const view of ["dashboard", "widget"]) {
+      for (const suffix of ["", "-light"]) {
+        const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}${suffix}.webp`, root));
+        assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}${suffix}`);
+      }
+    }
   }
 });
 

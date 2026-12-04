@@ -307,14 +307,34 @@ function setupHeroPreview() {
   var stage = document.querySelector("[data-hero-preview]");
   if (!stage) return;
   var shell = stage.querySelector(".hero-stage-window-shell");
-  var view = shell.querySelector(".app-window");
+  var poster = shell.querySelector(".hero-poster");
   var compact = window.matchMedia("(max-width: 759px)");
   var frame;
   var frameLanguage;
-  var titleKey;
+  var pendingPoster;
+
+  function syncPosterLanguage() {
+    var lang = document.documentElement.lang;
+    if (poster.querySelector("picture").lang === lang) {
+      pendingPoster = undefined;
+      return;
+    }
+    if (pendingPoster?.lang === lang) return;
+    var picture = createHeroPoster(lang);
+    pendingPoster = picture;
+    picture.querySelector("img").decode().then(function () {
+      if (pendingPoster === picture && document.documentElement.lang === lang) poster.replaceChildren(picture);
+    }).catch(function () {
+      // Keep the current poster if its replacement cannot be decoded.
+    }).finally(function () {
+      if (pendingPoster === picture) pendingPoster = undefined;
+    });
+  }
 
   function syncLanguage() {
+    if (!frame) return;
     var lang = document.documentElement.lang;
+    var titleKey = compact.matches ? "desktop.widgetTitle" : "desktop.dashboardTitle";
     frame.title = (translations[lang] || translations.en)[titleKey];
     if (frame.hasAttribute("data-loaded") && lang !== frameLanguage) {
       frameLanguage = lang;
@@ -323,28 +343,24 @@ function setupHeroPreview() {
   }
 
   function fit() {
-    var width = Math.max(1, stage.clientWidth - (compact.matches ? 24 : 0));
-    var scale = Math.min(1, width / frame.width);
-    shell.style.width = Math.round(frame.width * scale) + "px";
-    shell.style.height = Math.round(frame.height * scale) + "px";
-    view.style.setProperty(compact.matches ? "--widget-scale" : "--app-scale", scale);
+    if (frame) frame.style.setProperty("--app-scale", Math.min(1, shell.getBoundingClientRect().width / frame.width));
   }
 
   function open() {
+    syncPosterLanguage();
+    stage.removeAttribute("data-live");
+    poster.removeAttribute("aria-hidden");
+    frame?.remove();
     var widget = compact.matches;
-    var kind = widget ? "widget" : "dashboard";
-    var lang = document.documentElement.lang;
     var page = widget ? "index.html" : "dashboard/dashboard.html";
-    titleKey = widget ? "desktop.widgetTitle" : "desktop.dashboardTitle";
-    frameLanguage = lang;
-    shell.className = "hero-stage-window-shell hero-stage-shell-" + kind;
-    view.className = "app-window app-window--" + kind + (widget ? " hero-view-widget" : " hero-view-dash");
+    frameLanguage = document.documentElement.lang;
     frame = document.createElement("iframe");
-    frame.title = (translations[lang] || translations.en)[titleKey];
     frame.width = widget ? 340 : 1180;
     frame.height = widget ? 650 : 760;
-    frame.src = "app/src/electron/renderer/" + page + "?lang=" + encodeURIComponent(lang) + "&embed=" + (widget ? "hero-widget" : "hero");
-    view.replaceChildren(frame);
+    frame.inert = true;
+    frame.src = "app/src/electron/renderer/" + page + "?lang=" + encodeURIComponent(frameLanguage) + "&embed=" + (widget ? "hero-widget" : "hero");
+    shell.querySelector(widget ? ".hero-view-widget" : ".hero-view-dash").append(frame);
+    syncLanguage();
     fit();
   }
 
@@ -353,16 +369,37 @@ function setupHeroPreview() {
     if (event.data?.type !== "tm-demo-event" || event.data.event !== "heroReady") return;
     frame.dataset.loaded = "";
     syncLanguage();
+    frame.inert = false;
+    poster.setAttribute("aria-hidden", "true");
+    stage.dataset.live = "";
+    frame.contentWindow.postMessage({ type: "tm-demo-hero-visible" }, window.location.origin);
   });
-  window.addEventListener("token-monitor-languagechange", syncLanguage);
+  window.addEventListener("token-monitor-languagechange", function () {
+    if (!frame) syncPosterLanguage();
+    else if (stage.hasAttribute("data-live")) syncLanguage();
+    else if (frameLanguage !== document.documentElement.lang) open();
+  });
   window.addEventListener("token-monitor-site-demo-ready", function () {
-    frame.contentWindow?.postMessage({ type: "tm-demo-host-ready" }, window.location.origin);
+    frame?.contentWindow?.postMessage({ type: "tm-demo-host-ready" }, window.location.origin);
   });
-  if (compact.addEventListener) compact.addEventListener("change", open);
-  else compact.addListener(open);
-  open();
-  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(stage);
-  else window.addEventListener("resize", fit);
+
+  function start() {
+    if (compact.addEventListener) compact.addEventListener("change", open);
+    else compact.addListener(open);
+    open();
+    if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(shell);
+    else window.addEventListener("resize", fit);
+  }
+  if (typeof IntersectionObserver !== "function") {
+    start();
+    return;
+  }
+  var observer = new IntersectionObserver(function (entries) {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    start();
+  }, { rootMargin: "240px 0px" });
+  observer.observe(stage);
 }
 
 function setupSite() {
