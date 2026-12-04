@@ -45,7 +45,7 @@ Normal scans include both database identities. A custom Antigravity root is pass
 
 ### Watch behavior
 
-The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Reading them is not quite write-free: the extension keeps one SQLite database per conversation in WAL mode, and each read-only scan can rewrite `*.db-shm` wal-indexes and create empty 0-byte `*.db-wal` sidecars for quiescent conversations. The collector therefore drops `-shm` events and empty 0-byte `-wal` add/change events for Antigravity (`SELF_WATCHED_SQLITE_SIDECAR_CLIENTS`); otherwise scans would schedule follow-up scans and RPC self-syncs with nothing new to collect. Real activity still arrives through the `*.db` and non-empty `*.db-wal` files. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored; summary updates are watched only through `conversation_summaries.db(-wal)` without requesting RPC self-sync.
+The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)` without requesting RPC self-sync.
 
 The generated `antigravity-cache` directory is deliberately not watched. Token Monitor's own sync writes it, so watching it would create a refresh loop.
 

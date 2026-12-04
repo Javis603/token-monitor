@@ -592,6 +592,14 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     const initialSyncs = syncs;
     const debounce = () => new Promise(resolve => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
     t.mock.timers.tick(11000);
+    if (source === 'cli-home') {
+      const wal = path.join(dir, 'conversations', 'title-session.db-wal');
+      assert.equal(ignored(wal), false, 'conversation WALs stay watched for usage writes');
+      fs.writeFileSync(wal, '');
+      watchHandler('add', wal);
+      fs.unlinkSync(wal);
+      watchHandler('unlink', wal);
+    }
     db.exec('UPDATE maintenance SET heartbeat = heartbeat + 1');
     watchHandler('change', `${dbPath}-wal`);
     await debounce();
