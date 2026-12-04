@@ -107,7 +107,6 @@
       const [model, modelReading] = entry;
       const row = node('div', 'live-rate-model');
       row.dataset.key = model;
-      row.dataset.key = model;
       const icon = node('span', `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`);
       icon.setAttribute('aria-hidden', 'true');
       row.append(icon, node('span', 'live-rate-model-name', model));
