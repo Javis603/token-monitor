@@ -7962,13 +7962,79 @@ html.is-windows .limit-live-badge {
   -webkit-app-region: no-drag;
   transition: color 140ms ease, background-color 140ms ease, opacity 180ms ease;
 }
+.live-rate-card {
+  --live-rate-card-padding: 12px 14px 10px;
+  gap: 10px;
+  font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: left;
+}
+.live-rate-card-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+.live-rate-card-title { color: var(--muted); letter-spacing: 0.02em; }
+.live-rate-card-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 55%;
+  color: var(--muted);
+  font-size: 10px;
+}
+.live-rate-card-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-rate-card-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.5;
+}
+.live-rate-card-status.is-live .live-rate-card-dot { background: var(--success); opacity: 1; }
 .live-rate-overview {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 42%;
+  flex: 0 0 auto;
   align-items: center;
   gap: 12px;
   margin: 2px 0;
 }
+.live-rate-headline { display: flex; flex-direction: column; gap: 6px; margin: -2px 0 2px; }
+.live-rate-figure {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: fit-content;
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.live-rate-figure strong {
+  font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.live-rate-unit { color: var(--muted); font-size: 13px; font-weight: 600; line-height: 1.2; }
+.live-rate-secondary { color: var(--muted); line-height: 1.2; }
+.live-rate-overview.is-burn .live-rate-figure strong { font-size: 24px; }
+.live-rate-overview.is-burn .live-rate-unit { font-size: 11px; }
 .live-rate-overview.is-idle .live-rate-headline { color: var(--muted); }
 .live-rate-overview.is-idle .live-rate-chart { opacity: 0.7; }
 .live-rate-chart { min-width: 0; color: color-mix(in srgb, var(--text) 65%, var(--accent)); }
@@ -7976,8 +8042,21 @@ html.is-windows .limit-live-badge {
 .live-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 .live-rate-chart .live-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
 .live-rate-chart circle { fill: currentColor; }
+.live-rate-models { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.live-rate-device { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.live-rate-device.is-separated { margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--row-divider); }
+.live-rate-model {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: 7px;
+}
+.live-rate-model .row-icon { width: 12px; height: 12px; }
+.live-rate-model-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.live-rate-model-value { color: var(--muted); text-align: right; white-space: nowrap; }
 
 .live-token-rate-card {
+  --live-rate-popover-bg: rgba(var(--glass-rgb), max(var(--glass-alpha), 0.9));
   right: auto;
   left: anchor(center);
   translate: -50% 0;
@@ -7985,51 +8064,19 @@ html.is-windows .limit-live-badge {
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding: 12px 14px 10px;
+  padding: var(--live-rate-card-padding);
+  border: 0;
   border-radius: 14px;
-  background: rgba(var(--glass-rgb), 0.94);
+  background: var(--live-rate-popover-bg);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 0 0 1px var(--line);
   color: var(--text);
-  font-size: 0.6875rem;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.4;
-  text-align: left;
 }
 .live-token-rate-card::after {
   right: auto;
   left: calc(50% - 4px);
-  background: rgba(var(--glass-rgb), 0.94);
+  background: var(--live-rate-popover-bg);
+  border-color: var(--line);
 }
-.live-token-rate-card-title, .live-token-rate-card-secondary { color: var(--muted); }
-.live-token-rate-card-reading { display: flex; align-items: baseline; gap: 6px; }
-.live-token-rate-card-reading strong {
-  font-size: 30px;
-  font-weight: 500;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
-}
-.live-token-rate-card-reading span { color: var(--muted); font-size: 13px; font-weight: 600; }
-.live-token-rate-card .is-burn strong { font-size: 24px; }
-.live-token-rate-card .is-burn .live-token-rate-card-reading span { font-size: 11px; }
-.live-token-rate-card-secondary:not(:empty) { margin-top: 6px; }
-.live-token-rate-card-models { display: grid; gap: 6px; }
-.live-token-rate-card-models:empty { display: none; }
-.live-token-rate-card-device { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
-.live-token-rate-card-device.is-separated { border-top: 1px solid var(--row-divider); padding-top: 6px; }
-.live-token-rate-card-model {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) max-content;
-  align-items: center;
-  column-gap: 7px;
-}
-.live-token-rate-card-model .row-icon { width: 12px; height: 12px; }
-.live-token-rate-model-label {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.live-token-rate-model-value { color: var(--muted); white-space: nowrap; }
 
 .live-token-rate:hover {
   background: rgba(var(--overlay-rgb), 0.055);

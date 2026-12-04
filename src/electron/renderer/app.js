@@ -1383,55 +1383,6 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
-function renderLiveTokenRateCard(card, { sample, mode, value, unit, detailEntries }) {
-  const burn = mode === 'burn';
-  const titleKey = !sample ? 'edgeDock.rate.noSample'
-    : sample.idle ? 'home.liveTokenRate.lastReading'
-    : burn ? 'home.liveTokenRate.liveBurn' : 'edgeDock.stat.liveRate';
-  card.querySelector('.live-token-rate-card-title').textContent = t(titleKey);
-  const overview = card.querySelector('.live-rate-overview');
-  overview.classList.toggle('is-idle', !sample || sample.idle);
-  overview.classList.toggle('is-burn', burn);
-  overview.querySelector('strong').textContent = value;
-  overview.querySelector('.live-token-rate-card-reading span').textContent = unit;
-  const secondary = sample ? t(burn ? 'home.liveTokenRate.speedReading' : 'home.liveTokenRate.burnReading', {
-    value: burn ? `${formatLiveTokenRate(sample.speed)} tok/s` : `${formatLiveTokenRate(sample.burn)} TPM`
-  }) : '';
-  overview.querySelector('.live-token-rate-card-secondary').textContent = secondary;
-  const { points } = tokenRateApi.liveTokenRateChart(liveTokenRateHistory.getSamples(), Date.now(), mode);
-  const chart = tokenRateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit }));
-  overview.querySelector('.live-rate-chart').replaceChildren(chart);
-
-  const models = card.querySelector('.live-token-rate-card-models');
-  models.replaceChildren();
-  for (const entry of detailEntries) {
-    const row = document.createElement('div');
-    models.append(row);
-    if (!Array.isArray(entry)) {
-      row.className = 'live-token-rate-card-device';
-      row.classList.toggle('is-separated', entry.separated);
-      row.textContent = entry.full;
-      continue;
-    }
-    const [model, reading] = entry;
-    row.className = 'live-token-rate-card-model';
-    const icon = document.createElement('span');
-    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
-    icon.setAttribute('aria-hidden', 'true');
-    const name = document.createElement('span');
-    name.className = 'live-token-rate-model-label';
-    name.textContent = model;
-    row.append(icon, name);
-    if (detailEntries.length > 1 || reading !== `${value} ${unit}`) {
-      const rate = document.createElement('span');
-      rate.className = 'live-token-rate-model-value';
-      rate.textContent = reading;
-      row.append(rate);
-    }
-  }
-  return secondary;
-}
-
 function renderLiveTokenRate() {
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
@@ -1443,12 +1394,12 @@ function renderLiveTokenRate() {
   const burn = state.settings?.tokenRateMode === 'burn';
   const sample = liveTokenRateTracker.getSample();
   const mode = burn ? 'burn' : 'speed';
-  const unit = burn ? 'TPM' : 'tok/s';
-  const rate = sample ? (burn ? sample.burn : sample.speed) : null;
-  const value = rate === null ? '—' : formatLiveTokenRate(rate);
-  const text = `${value} ${unit}`;
+  const { reading, secondary, entries } = window.TokenMonitorLiveRateCard.render(els.liveTokenRateCard, {
+    t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(),
+    sample, mode, history: liveTokenRateHistory.getSamples()
+  });
   const idle = !sample || sample.idle === true;
-  els.liveTokenRateValue.textContent = text;
+  els.liveTokenRateValue.textContent = reading;
   els.liveTokenRate.dataset.mode = mode;
   els.liveTokenRate.classList.toggle('is-idle', idle);
   if (idle) els.liveTokenRate.classList.remove('is-fresh');
@@ -1458,10 +1409,8 @@ function renderLiveTokenRate() {
   const labelKey = idle && sample
     ? (burn ? 'home.liveTokenRate.burnIdleTitle' : 'home.liveTokenRate.speedIdleTitle')
     : (burn ? 'home.liveTokenRate.burnTitle' : 'home.liveTokenRate.speedTitle');
-  const label = t(labelKey, { value: text, scope });
-  const detailEntries = tokenRateApi.liveTokenRateTooltipEntries(sample, mode, formatLiveTokenRate);
-  const secondary = renderLiveTokenRateCard(els.liveTokenRateCard, { sample, mode, value, unit, detailEntries });
-  els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...detailEntries.map((entry) =>
+  const label = t(labelKey, { value: reading, scope });
+  els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...entries.map((entry) =>
     Array.isArray(entry) ? entry.join(': ') : entry.full)].filter(Boolean).join(', '));
 
   if (!idle && sample.revision !== liveTokenRateRenderedRevision) {
