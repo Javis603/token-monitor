@@ -1,0 +1,11 @@
+{
+  "sourceCommit": "563d226536bfb2c5bdb9a96cfa6e7dc121e5a317",
+  "verifiedImplementationCommit": "ba73b622ce87c8139a9a41714651965619a5ef81",
+  "runtime": { "os": "GitHub-hosted Ubuntu", "node": "v24.22.3", "install": "npm ci --ignore-scripts" },
+  "baseline": { "runId": 47293229818, "command": "npm run verify", "tests": 12218, "passed": 12197, "skipped": 21, "failed": 0, "cancelled": 0 },
+  "implementation": { "runId": 47351368373, "artifactId": 15849308627, "artifactSha256": "39fce6b6712a920fcb784d5c01de2a9577ac623f5223511a9c9a416cd76c1864", "command": "npm run verify", "exitCode": 0, "tests": 12260, "passed": 12239, "skipped": 21, "failed": 0, "cancelled": 0 },
+  "negativeLintMutations": { "cases": 6, "acceptedByBaselineLint": 6, "rejectedByImplementationLint": 6, "kind": "lint mutation experiment, not agent-text ablation" },
+  "ablation": { "validRuns": 0, "requiredRuns": 18, "decision": "no-decision", "missingEvidenceExitCode": 2 },
+  "cleanup": { "changes": "Remove four temporary workflows; add this record and REPORT.md. No implementation, test, package or ordinary CI changes after the verified commit.", "fullSuiteRerunAfterCleanup": false },
+  "notValidated": ["Node 22", "native macOS integration and packaging", "native Windows integration and packaging", "live Chromium/provider requests", "independent solver/judge ablation"]
+}
