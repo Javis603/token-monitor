@@ -58,8 +58,10 @@ for (const [client, relative] of sources) {
     });
     let scans = 0;
     const updates = [];
+    const overlap = client === 'hermes';
     const runtime = startCollector({
-      clients: client, homeDir: home, allTimeSince: '2024-01-01',
+      clients: overlap ? 'hermes,antigravity' : client, homeDir: home, allTimeSince: '2024-01-01',
+      ...(overlap ? { env: { ANTIGRAVITY_HOME: home } } : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
       intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
       historyEnabled: false, dailyHistoryArchiveEnabled: false,
@@ -83,6 +85,14 @@ for (const [client, relative] of sources) {
     await delay(60);
     assert.equal(scans, 3, 'scanner SHM and empty WAL writes must not start a feedback loop');
     assert.equal(updates.length, 1);
+
+    if (overlap) {
+      fs.unlinkSync(`${database}-wal`);
+      onEvent('unlink', `${database}-wal`);
+      await delay(40);
+      await runtime.whenIdle();
+      assert.equal(scans, 4, 'an Antigravity catalog parent cannot swallow a Hermes WAL removal');
+    }
 
     for (const suffix of ['-wal', '']) {
       const previous = scans;
@@ -147,4 +157,35 @@ test('empty 0-byte WAL creations from read-only scans are dropped while non-empt
     assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'add'), false, `${client} non-empty WAL add`);
     assert.equal(isSelfWatchSqliteSidecarEvent(walPath, roots, 'change'), false, `${client} non-empty WAL change`);
   }
+});
+
+test('Antigravity conversation WAL removals require a prior empty observation', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-antigravity-wal-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const roots = { antigravity: [root] };
+  const emptyWals = new Set();
+  const wal = path.join(root, 'session.db-wal');
+  const ignore = (event, file = wal) => isSelfWatchSqliteSidecarEvent(file, roots, event, emptyWals);
+
+  for (const event of ['unlink', 'unlinkDir']) {
+    assert.equal(ignore(event), false, 'an unobserved removal still triggers');
+    fs.writeFileSync(wal, '');
+    assert.equal(ignore('add'), true);
+    fs.unlinkSync(wal);
+    assert.equal(ignore(event), true, `a previously empty WAL is ignored on ${event}`);
+    assert.equal(ignore(event), false, 'an observation applies to one file lifetime');
+  }
+
+  fs.writeFileSync(wal, '');
+  assert.equal(ignore('add'), true);
+  fs.writeFileSync(wal, Buffer.alloc(64, 1));
+  assert.equal(ignore('change'), false, 'a WAL with contents still triggers');
+  fs.unlinkSync(wal);
+  assert.equal(ignore('unlink'), false, 'a non-empty write clears the old observation');
+
+  const catalogWal = path.join(root, 'conversation_summaries.db-wal');
+  fs.writeFileSync(catalogWal, '');
+  assert.equal(ignore('add', catalogWal), true);
+  fs.unlinkSync(catalogWal);
+  assert.equal(ignore('unlink', catalogWal), false, 'catalog removal still refreshes metadata');
 });

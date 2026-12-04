@@ -1006,23 +1006,35 @@ const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'unsloth', 'zcode', 'zed'
 ]);
 
-function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null) {
+function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null, emptyAntigravityWals = null) {
   // Drop wal-index (`-shm`) and empty 0-byte `-wal` add/change sidecars that
   // read-only SQLite scans create on quiescent WAL databases (committed WALs
   // carry at least a 32-byte header + frame; checkpoints write the DB first).
-  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(path.basename(String(filePath || '')));
+  const name = path.basename(String(filePath || ''));
+  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(name);
   if (!match) return false;
   const resolved = path.resolve(filePath);
-  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
-    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))))) return false;
+  const insideRoot = client => (rootsByClient[client] || [])
+    .some(root => resolved.startsWith(descendantPrefix(path.resolve(root))));
+  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some(insideRoot)) return false;
   if (match[1] === 'shm') return true;
-  if (event === 'unlink') return false;
+  // A scanner can also remove the empty Antigravity conversation WAL on
+  // close. An unlink has no stat, so use the last observed size for this path.
+  const observedEmpty = emptyAntigravityWals && name.endsWith('.db-wal')
+    && name !== 'conversation_summaries.db-wal' && insideRoot('antigravity') ? emptyAntigravityWals : null;
+  // Chokidar on macOS can report removal of a file as unlinkDir. Only
+  // recognize it here when we already observed an empty regular file.
+  if (event === 'unlink' || event === 'unlinkDir') return observedEmpty?.delete(resolved) ?? false;
+  let empty = false;
   try {
     const stat = fs.statSync(resolved, { throwIfNoEntry: false });
-    return Boolean(stat?.isFile() && stat.size === 0);
-  } catch (_) {
-    return false;
+    empty = Boolean(stat?.isFile() && stat.size === 0);
+  } catch (_) { /* Unreadable is not evidence of an empty WAL. */ }
+  if (observedEmpty && (event === 'add' || event === 'change')) {
+    if (empty) observedEmpty.add(resolved);
+    else observedEmpty.delete(resolved);
   }
+  return empty;
 }
 
 module.exports = {

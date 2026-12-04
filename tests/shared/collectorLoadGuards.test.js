@@ -511,7 +511,7 @@ test('Antigravity summary watches follow homeDir without replacing the process h
 });
 
 for (const source of ['native', 'override', 'configured-home', 'injected-env', 'metadata-env', 'env-precedence', 'cli-home']) {
-  test(`Antigravity ${source} summary WAL events refresh titles with an exact today delta`, async (t) => {
+  test(`Antigravity ${source} summary WAL events refresh titles without rescanning usage`, async (t) => {
     // Keep both 11-second advances on one local day, even at midnight.
     t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 11, 12, 0).getTime() });
     let sqlite;
@@ -549,6 +549,7 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     db = new sqlite.DatabaseSync(dbPath);
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT)');
+    db.exec('CREATE TABLE maintenance (heartbeat INTEGER); INSERT INTO maintenance VALUES (0)');
     db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('title-session', 'Old title', '', null);
     let watchHandler;
     let ignored;
@@ -564,6 +565,7 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     };
     const calls = [];
     let syncs = 0;
+    let output = 30;
     const updates = [];
     const { startCollector } = freshCollector();
     handle = startCollector({
@@ -580,7 +582,7 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
       }, runAntigravitySync: async () => { syncs += 1; },
       runTokscale: async (input) => {
         calls.push(input);
-        return { entries: [{ client: 'antigravity', sessionId: 'title-session', model: 'fixture-model', input: 100, output: 30, cost: 0.5 }] };
+        return { entries: [{ client: 'antigravity', sessionId: 'title-session', model: 'fixture-model', input: 100, output, cost: 0.5 }] };
       },
       onUpdate: (summary) => updates.push(summary)
     });
@@ -588,16 +590,30 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     assert.equal(updates[0].today.sessions['antigravity:title-session'].title, 'Old title');
     assert.equal(calls.length, 3);
     const initialSyncs = syncs;
+    const debounce = () => new Promise(resolve => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
     t.mock.timers.tick(11000);
+    if (source === 'cli-home') {
+      const wal = path.join(dir, 'conversations', 'title-session.db-wal');
+      assert.equal(ignored(wal), false, 'conversation WALs stay watched for usage writes');
+      fs.writeFileSync(wal, '');
+      watchHandler('add', wal);
+      fs.unlinkSync(wal);
+      watchHandler('unlink', wal);
+    }
+    db.exec('UPDATE maintenance SET heartbeat = heartbeat + 1');
+    watchHandler('change', `${dbPath}-wal`);
+    await debounce();
+    await handle.whenIdle();
+    assert.equal(calls.length, 3, 'background catalog writes never rescan usage');
+    assert.equal(updates.length, 1, 'identical catalog metadata does not republish usage');
+
     db.prepare('UPDATE conversation_summaries SET title = ?').run('Renamed title');
     assert.equal(ignored(`${dbPath}-wal`), false);
     watchHandler('change', `${dbPath}-wal`);
     await waitForCondition(() => updates.length === 2);
-    assert.equal(calls.length, 4, 'one today scan replaces the three full-period scans');
+    assert.equal(calls.length, 3, 'a catalog rename reuses the last scan');
     assert.equal(syncs, initialSyncs, 'a pure summary rename never earns a source self-sync');
     assert.equal(ignored(path.join(dir, 'runtime.json')), true, 'the watch host receives the same environment as discovery');
-    assert.deepEqual(calls[3].flags, ['--today']);
-    assert.equal(calls[3].clients, 'antigravity');
     for (const name of ['today', 'month', 'allTime']) {
       assert.equal(updates[1][name].sessions['antigravity:title-session'].title, 'Renamed title');
       assert.equal(updates[1][name].totalTokens, updates[0][name].totalTokens);
@@ -606,21 +622,28 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     assert.equal(ignored(`${dbPath}-shm`), true);
     await handle.whenIdle();
     watchHandler('change', `${dbPath}-shm`);
-    await new Promise((resolve) => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
-    assert.equal(calls.length, 4, 'reader-created SHM writes never schedule another scan');
+    await debounce();
+    assert.equal(calls.length, 3, 'reader-created SHM writes never schedule another scan');
     if (source === 'native' || source === 'configured-home') {
       const summaryProto = path.join(dir, 'agyhub_summaries_proto.pb');
       assert.equal(ignored(summaryProto), true, 'summary proto mirrors stay unwatched');
       watchHandler('change', summaryProto);
-      await new Promise((resolve) => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
-      assert.equal(calls.length, 4, 'summary proto writes never schedule a scan');
+      await debounce();
+      assert.equal(calls.length, 3, 'summary proto writes never schedule a scan');
       assert.equal(syncs, initialSyncs, 'summary proto writes never request RPC self-sync');
       t.mock.timers.tick(11000);
       const usageFile = path.join(dir, 'conversations', 'title-session.pb');
       assert.equal(ignored(usageFile), false);
+      output = 50;
       watchHandler('change', usageFile);
+      db.prepare('UPDATE conversation_summaries SET title = ?').run('Title after usage');
+      watchHandler('change', `${dbPath}-wal`);
       await waitForCondition(() => updates.length === 3);
-      assert.equal(calls.length, 5);
+      assert.equal(calls.length, 4, 'a conversation event still scans if a catalog write follows it');
+      assert.deepEqual(calls[3].flags, ['--today']);
+      assert.equal(calls[3].clients, 'antigravity');
+      assert.equal(updates[2].today.totalTokens, updates[0].today.totalTokens + 20);
+      assert.equal(updates[2].today.sessions['antigravity:title-session'].title, 'Title after usage');
       assert.equal(syncs, initialSyncs + 1, 'genuine conversation writes retain source self-sync');
     }
   });
