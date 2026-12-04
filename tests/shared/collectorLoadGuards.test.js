@@ -575,19 +575,25 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
       deviceId: 'fixture-device', agentVersion: 'fixture', intervalMs: 60 * 60 * 1000,
       watchEnabled: true, watchUsePolling: false, watchTriggersCollection: true, watchDebounceMs: 10,
       historyEnabled: false, dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
-      codexLocalUsageEnabled: false, wslScanEnabled: false,
+      codexLocalUsageEnabled: false, wslScanEnabled: false, recentTokenUsageEnabled: true,
       sessionMetadataDeps: {
         sqlite, antigravityTitleCache: new Map(),
         ...(['metadata-env', 'env-precedence'].includes(source) ? { env: { ANTIGRAVITY_HOME: depsDir } } : {})
       }, runAntigravitySync: async () => { syncs += 1; },
       runTokscale: async (input) => {
         calls.push(input);
-        return { entries: [{ client: 'antigravity', sessionId: 'title-session', model: 'fixture-model', input: 100, output, cost: 0.5 }] };
+        return {
+          entries: [{ client: 'antigravity', sessionId: 'title-session', model: 'fixture-model', input: 100, output, cost: 0.5 }],
+          ...(input.includeHourly ? { hourly: { '2026-10-11 12:00': {
+            antigravity: { input: 100, output, cache_read: 0, cache_write: 0, reasoning: 0 }
+          } } } : {})
+        };
       },
       onUpdate: (summary) => updates.push(summary)
     });
     await waitForCondition(() => updates.length === 1);
     assert.equal(updates[0].today.sessions['antigravity:title-session'].title, 'Old title');
+    assert.equal(updates[0].localRecentTokenUsage.bars.at(-1).tokens, 130);
     assert.equal(calls.length, 3);
     const initialSyncs = syncs;
     const debounce = () => new Promise(resolve => setTimeout(resolve, handle.getDiagnostics().watchDebounceMs + 30));
@@ -613,6 +619,7 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
     await waitForCondition(() => updates.length === 2);
     assert.equal(calls.length, 3, 'a catalog rename reuses the last scan');
     assert.equal(syncs, initialSyncs, 'a pure summary rename never earns a source self-sync');
+    assert.deepEqual(updates[1].localRecentTokenUsage, updates[0].localRecentTokenUsage);
     assert.equal(ignored(path.join(dir, 'runtime.json')), true, 'the watch host receives the same environment as discovery');
     for (const name of ['today', 'month', 'allTime']) {
       assert.equal(updates[1][name].sessions['antigravity:title-session'].title, 'Renamed title');
@@ -643,6 +650,7 @@ for (const source of ['native', 'override', 'configured-home', 'injected-env', '
       assert.deepEqual(calls[3].flags, ['--today']);
       assert.equal(calls[3].clients, 'antigravity');
       assert.equal(updates[2].today.totalTokens, updates[0].today.totalTokens + 20);
+      assert.equal(updates[2].localRecentTokenUsage.bars.at(-1).tokens, 150);
       assert.equal(updates[2].today.sessions['antigravity:title-session'].title, 'Title after usage');
       assert.equal(syncs, initialSyncs + 1, 'genuine conversation writes retain source self-sync');
     }

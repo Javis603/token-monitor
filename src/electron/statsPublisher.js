@@ -98,6 +98,7 @@ function withoutSessionDetail(period, keepProjects = false) {
 function rendererStats(stats, { dashboard = false } = {}) {
   if (!stats || typeof stats !== 'object') return stats;
   const result = { ...stats };
+  if (!dashboard) delete result.localRecentTokenUsage;
   const allTime = stats.periods?.allTime;
   if (allTime && typeof allTime === 'object' && 'sessions' in allTime) {
     const { sessions: _sessions, ...summary } = allTime;
