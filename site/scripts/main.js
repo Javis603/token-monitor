@@ -372,6 +372,7 @@ function setupHeroPreview() {
     frame.inert = false;
     poster.setAttribute("aria-hidden", "true");
     stage.dataset.live = "";
+    frame.contentWindow.postMessage({ type: "tm-demo-hero-visible" }, window.location.origin);
   });
   window.addEventListener("token-monitor-languagechange", function () {
     if (!frame) syncPosterLanguage();

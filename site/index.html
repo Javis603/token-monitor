@@ -16,7 +16,7 @@
       document.documentElement.classList.add("js");
       document.documentElement.lang = preferredLanguage();
       function heroPosterUrl(kind, lang, light) {
-        return "assets/hero-" + kind + "-" + lang + (light ? "-light" : "") + ".webp";
+        return "assets/hero-" + kind + "-" + lang + (light ? "-light" : "") + ".webp?v=hero-sample";
       }
       var heroPosterPreload = document.createElement("link");
       heroPosterPreload.rel = "preload";
@@ -154,10 +154,10 @@
                 <div class="hero-poster">
                   <noscript>
                     <picture>
-                      <source media="(max-width: 759px) and (prefers-color-scheme: light)" srcset="assets/hero-widget-en-light.webp" width="340" height="650">
-                      <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp" width="340" height="650">
-                      <source media="(prefers-color-scheme: light)" srcset="assets/hero-dashboard-en-light.webp">
-                      <img src="assets/hero-dashboard-en.webp" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
+                      <source media="(max-width: 759px) and (prefers-color-scheme: light)" srcset="assets/hero-widget-en-light.webp?v=hero-sample" width="340" height="650">
+                      <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp?v=hero-sample" width="340" height="650">
+                      <source media="(prefers-color-scheme: light)" srcset="assets/hero-dashboard-en-light.webp?v=hero-sample">
+                      <img src="assets/hero-dashboard-en.webp?v=hero-sample" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
                     </picture>
                   </noscript>
                   <script>

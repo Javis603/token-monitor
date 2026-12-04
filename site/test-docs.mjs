@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
-import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt } from "./app-demo/demoFleet.js";
+import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
 import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
@@ -506,6 +506,27 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
     assert.equal(snapshot.liveRate.burn, expected.burn);
     assert.deepEqual(snapshot.liveRate.devices.map(device => device.models), expected.devices.map(device => device.models));
   }
+});
+
+test("homepage captures and new preview frames start from the same demo reading", () => {
+  const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
+  const visitorTime = new Date(2027, 0, 12, 3, 45);
+  const visitor = homepageDemoStats(visitorTime);
+  const readings = ({ stats, liveRate }) => ({
+    total: stats.periods.today.totalTokens,
+    cost: stats.periods.today.costUsd,
+    models: stats.periods.today.models,
+    speed: liveRate.speed
+  });
+
+  assert.deepEqual(readings(visitor), readings(capture));
+  assert.equal(visitor.records[0].updatedAt, visitorTime.toISOString());
+  assert.equal(visitor.records[0].periodWindows.today.key, "2027-01-12");
+
+  const next = homepageDemoStats(new Date(visitorTime.getTime() + DEMO_UPDATE_MS), DEMO_UPDATE_MS, visitor);
+  assert.ok(next.stats.periods.today.totalTokens > visitor.stats.periods.today.totalTokens);
+  assert.equal(next.rateBaselineAt, visitor.sampleAt);
+  assert.ok(next.liveRate.speed > 0);
 });
 
 test("renderer bundling consumes through the actual script end tag", () => {

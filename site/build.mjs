@@ -54,6 +54,7 @@ function rewriteHtml(html, languageScript) {
 ${languageScript}`)
     .replace(/\s*<link rel="stylesheet" href="styles\/site\/foundation\.css(?:\?[^"]*)?">[\s\S]*?<link rel="stylesheet" href="styles\/site\/closing\.css(?:\?[^"]*)?">/, `\n    <link rel="stylesheet" href="site.css?v=${assetVersion}">`)
     .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script type="module" src="islands.js?v=${assetVersion}"></script>`)
+    .replaceAll("?v=hero-sample", `?v=${assetVersion}`)
     .replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
 }
 
