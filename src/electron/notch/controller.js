@@ -97,7 +97,7 @@ function normalizeNotchShape(value) {
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, applyShapeMask,
-  onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
+  onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
   const surfaces = ['notch'];
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
@@ -414,6 +414,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     installNonActivatingInput(win);
     win.setAlwaysOnTop(true, 'status');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    keepStationaryAcrossSpaces(win);
     win.setHiddenInMissionControl?.(true);
     win.setIgnoreMouseEvents(true);
     win.setOpacity(0);
@@ -877,6 +878,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         win.setAlwaysOnTop(true, 'status');
         installNonActivatingInput(win);
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+        // The shell sits on the camera housing, so it must not slide away with a Space.
+        keepStationaryAcrossSpaces(win);
         win.setHiddenInMissionControl?.(true); win.setOpacity(0); ignoreMouse(s, true);
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         win.webContents.on('will-navigate', (event) => event.preventDefault());

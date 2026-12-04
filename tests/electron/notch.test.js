@@ -73,7 +73,7 @@ function fixture(t, settings = {}, options = {}) {
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
   const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -2831,6 +2831,18 @@ test('the Notch shell keeps clicks from activating the app, including rebuilt wi
   f.preferences.notchEnabled = true; f.controller.sync();
   assert.deepEqual(installed, f.windows);
   assert.equal(installed.filter((win) => !win.destroyed).length, 1);
+});
+
+test('the Notch shell and its blur hold still while Spaces switch, including rebuilt windows', (t) => {
+  const held = [];
+  const f = fixture(t, {}, { blurAvailable: () => true, applyBlurMask: () => true, keepStationaryAcrossSpaces: (win) => held.push(win) });
+  assert.deepEqual(held, f.windows);
+  f.preferences.notchEnabled = false; f.controller.sync();
+  f.preferences.notchEnabled = true; f.controller.sync();
+  f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
+  const live = f.windows.filter((win) => !win.destroyed);
+  assert.equal(live.length, 2, 'the rebuilt shell and the blur under its open panel');
+  assert.deepEqual(held.filter((win) => !win.destroyed), live);
 });
 
 test('progressive blur fades in under the open panel once its mask lands and tears down with the setting or lock', (t) => {
