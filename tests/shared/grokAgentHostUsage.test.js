@@ -165,3 +165,107 @@ test('an open agent-host session with no flushed usage still appears, and Toksca
   assert.equal(view.allTime.sessions[`grok:${PARENT}`], undefined);
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('a native-backed child stays out of the parent, and an empty turns array keeps the session rollup', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-owner-'));
+  const now = new Date(2026, 11, 3, 19, 30, 0);
+  const ended = new Date(2026, 11, 3, 19, 0, 0).toISOString();
+  const child = block(400, 300, 50, 30);
+  const own = block(600, 500, 50, 10);
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: ended,
+      session: block(1000, 800, 100, 40),
+      turns: [
+        { endedAt: ended, turnId: `usage:${CHILD}:1:0:1`, primaryModelId: 'grok-4.7', ...child, modelUsage: { 'grok-4.7': child } },
+        { endedAt: ended, turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', primaryModelId: 'grok-4.7', ...own, modelUsage: { 'grok-4.7': own } }
+      ]
+    }
+  });
+  writeSession(path.join(home, '.grok'), LIVE, {
+    'usage.json': {
+      sessionId: LIVE,
+      updatedAt: ended,
+      session: block(200, 100, 20, 5),
+      turns: []
+    }
+  });
+  const view = readGrokAgentHostView({
+    homeDir: home,
+    env: {},
+    now,
+    nativeSessionIds: new Set([CHILD])
+  });
+  assert.equal(view.allTime.sessions[`grok:${CHILD}`], undefined);
+  assert.equal(view.allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
+  assert.equal(view.allTime.sessions[`grok:${LIVE}`].totalTokens, 220);
+  assert.equal(view.allTime.totalTokens, 870);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a broken model split falls back to the turn total, and a legacy sessions path still finds agent-host', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-fallback-'));
+  const now = new Date(2026, 11, 3, 12, 0, 0);
+  const ended = new Date(2026, 11, 3, 11, 0, 0).toISOString();
+  const whole = block(600, 500, 50, 10);
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: ended,
+      turns: [{
+        endedAt: ended,
+        turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        primaryModelId: 'grok-4.7',
+        ...whole,
+        modelUsage: { 'grok-4.7': { inputTokens: -1 } }
+      }]
+    }
+  });
+  const legacyRoot = path.join(home, '.grok', 'sessions');
+  const view = readGrokAgentHostView({
+    homeDir: path.join(home, 'elsewhere'),
+    env: {},
+    now,
+    customScanPaths: { grok: [legacyRoot] }
+  });
+  assert.equal(view.allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
+  assert.equal(view.allTime.sessions[`grok:${PARENT}`].models['grok-4.7'], 650);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a date-only all-time cutoff uses local midnight', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-since-'));
+  const now = new Date(2026, 11, 3, 12, 0, 0);
+  const previousEvening = new Date(2026, 11, 2, 21, 0, 0).toISOString();
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: previousEvening,
+      turns: [{
+        endedAt: previousEvening,
+        turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        primaryModelId: 'grok-4.7',
+        ...block(100, 40, 10, 2)
+      }]
+    }
+  });
+  const view = readGrokAgentHostView({
+    homeDir: home,
+    env: {},
+    now,
+    allTimeSince: '2026-12-03'
+  });
+  assert.equal(view.allTime.totalTokens, 0);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('GROK_HOME selects the agent-host source root', () => {
+  const { clientSourceRoots } = require('../../src/shared/clientSources');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-home-'));
+  const grokHome = path.join(home, 'custom-grok');
+  const roots = clientSourceRoots('grok', { homeDir: home, env: { GROK_HOME: grokHome }, platform: 'win32' });
+  const host = roots.grok.find((root) => root.id === 'grok-agent-host');
+  assert.equal(host.dir, path.join(grokHome, 'agent-host', 'sessions'));
+  fs.rmSync(home, { recursive: true, force: true });
+});

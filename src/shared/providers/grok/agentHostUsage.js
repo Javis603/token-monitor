@@ -18,6 +18,10 @@ const { localDayKey } = require('../../history');
 // is the cache miss, output includes reasoning, and cache is separate, so
 // input + cache + output === total. Convert at this boundary and nowhere else.
 
+/** @type {Map<string, { stamp: string, value: JsonRecord | unknown[] | null }>} */
+const jsonCache = new Map();
+const JSON_CACHE_LIMIT = 2000;
+
 const SESSION_DIR_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMBEDDED_USAGE_TURN = /^usage:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
 
@@ -140,13 +144,29 @@ function isoTimestamp(value) {
  * @returns {JsonRecord | unknown[] | null}
  */
 function readJson(file, readFileSync) {
+  let stamp = '';
+  try {
+    const stat = fs.statSync(file);
+    stamp = `${stat.size}:${stat.mtimeMs}`;
+  } catch (_) {
+    // A missing file is an empty read, not a cached one.
+  }
+  const cached = stamp ? jsonCache.get(file) : null;
+  if (cached && cached.stamp === stamp) return cached.value;
+  /** @type {JsonRecord | unknown[] | null} */
+  let value = null;
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    if (Array.isArray(parsed)) return parsed;
-    return parsed && typeof parsed === 'object' ? /** @type {JsonRecord} */ (parsed) : null;
+    if (Array.isArray(parsed)) value = parsed;
+    else if (parsed && typeof parsed === 'object') value = /** @type {JsonRecord} */ (parsed);
   } catch (_) {
-    return null;
+    value = null;
   }
+  if (stamp) {
+    if (jsonCache.size >= JSON_CACHE_LIMIT) jsonCache.clear();
+    jsonCache.set(file, { stamp, value });
+  }
+  return value;
 }
 
 /**
@@ -183,15 +203,21 @@ function modelBuckets(turn) {
   if (usage && !Array.isArray(usage)) {
     /** @type {ModelBuckets[]} */
     const models = [];
+    let malformed = false;
     for (const [name, block] of Object.entries(usage)) {
       const parsed = buckets(block);
       const model = modelName(name);
-      if (!parsed || model === 'unknown') return null;
+      if (!parsed || model === 'unknown') {
+        malformed = true;
+        break;
+      }
       models.push({ model, ...parsed });
     }
-    const whole = buckets(record);
-    const sum = models.reduce((total, model) => total + model.total, 0);
-    if (models.length && whole && sum === whole.total) return models;
+    if (!malformed) {
+      const whole = buckets(record);
+      const sum = models.reduce((total, model) => total + model.total, 0);
+      if (models.length && whole && sum === whole.total) return models;
+    }
   }
   const whole = buckets(record);
   if (!whole || whole.total <= 0) return null;
@@ -207,14 +233,67 @@ function sessionDirs(options) {
   const custom = Array.isArray(options.customScanPaths?.grok) ? options.customScanPaths.grok : [];
   for (const scanPath of custom) {
     if (typeof scanPath !== 'string' || !scanPath.trim()) continue;
-    const resolved = path.resolve(scanPath.trim());
-    const base = path.basename(resolved).toLowerCase();
-    const parent = path.basename(path.dirname(resolved)).toLowerCase();
-    dirs.push(base === 'sessions' && parent === 'agent-host'
-      ? resolved
-      : path.join(resolved, 'agent-host', 'sessions'));
+    dirs.push(agentHostDirForScanPath(scanPath));
   }
   return dirs;
+}
+
+/**
+ * A configured Grok root may be the home, the legacy `sessions` tree, or the
+ * agent-host sessions directory itself. The legacy tree's sibling is the
+ * agent-host store, not a directory nested inside `sessions`.
+ *
+ * @param {string} scanPath
+ */
+function agentHostDirForScanPath(scanPath) {
+  const resolved = path.resolve(scanPath.trim());
+  const base = path.basename(resolved).toLowerCase();
+  const parent = path.basename(path.dirname(resolved)).toLowerCase();
+  if (base === 'sessions' && parent === 'agent-host') return resolved;
+  if (base === 'sessions') return path.join(path.dirname(resolved), 'agent-host', 'sessions');
+  return path.join(resolved, 'agent-host', 'sessions');
+}
+
+/**
+ * Session directories Tokscale can already see, including ones outside the
+ * all-time window. Their ids stay out of this ledger.
+ *
+ * @param {string} grokHome
+ */
+function legacySessionIds(grokHome) {
+  const ids = new Set();
+  const root = path.join(grokHome, 'sessions');
+  let workspaces;
+  try { workspaces = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { return ids; }
+  for (const workspace of workspaces) {
+    if (!workspace.isDirectory()) continue;
+    let sessions;
+    try { sessions = fs.readdirSync(path.join(root, workspace.name), { withFileTypes: true }); } catch (_) { continue; }
+    for (const session of sessions) {
+      const id = session.name.trim().toLowerCase();
+      if (session.isDirectory() && id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/** @param {string} scanPath */
+function grokHomeForScanPath(scanPath) {
+  const resolved = path.resolve(scanPath.trim());
+  const base = path.basename(resolved).toLowerCase();
+  const parent = path.basename(path.dirname(resolved)).toLowerCase();
+  if (base === 'sessions' && parent === 'agent-host') return path.dirname(path.dirname(resolved));
+  if (base === 'sessions') return path.dirname(resolved);
+  return resolved;
+}
+
+/** @param {unknown} value */
+function sinceMs(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (dateOnly) return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])).getTime();
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /** @param {string} dir */
@@ -314,7 +393,7 @@ function observationRows(session, owners) {
   const turns = Array.isArray(session.usage?.turns) ? session.usage.turns : null;
   /** @type {UsageRow[]} */
   const kept = [];
-  if (turns) {
+  if (turns && turns.length) {
     for (const turn of turns) {
       const other = referencedSessionId(turn?.turnId);
       if (other && other !== session.id && owners.has(other)) continue;
@@ -430,6 +509,14 @@ function readGrokAgentHostView(options = {}) {
       if (normalized) nativeIds.add(normalized);
     }
   }
+  const grokHomes = [grokHomeDir(options.homeDir || os.homedir(), options.env || {})];
+  const customRoots = Array.isArray(options.customScanPaths?.grok) ? options.customScanPaths.grok : [];
+  for (const scanPath of customRoots) {
+    if (typeof scanPath === 'string' && scanPath.trim()) grokHomes.push(grokHomeForScanPath(scanPath));
+  }
+  for (const grokHome of grokHomes) {
+    for (const id of legacySessionIds(grokHome)) nativeIds.add(id);
+  }
   const seen = new Set();
   /** @type {HostSession[]} */
   const loaded = [];
@@ -446,7 +533,10 @@ function readGrokAgentHostView(options = {}) {
       loaded.push(session);
     }
   }
-  const owners = new Set(loaded.filter(hasOwnUsage).map((session) => session.id));
+  const owners = new Set(nativeIds);
+  for (const session of loaded) {
+    if (hasOwnUsage(session)) owners.add(session.id);
+  }
   /** @type {Map<string, UsageRow[]>} */
   const rowsBySession = new Map();
   /** @type {UsageRow[]} */
@@ -462,7 +552,7 @@ function readGrokAgentHostView(options = {}) {
 
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-  const since = Date.parse(options.allTimeSince || '') || 0;
+  const since = sinceMs(options.allTimeSince);
   /** @type {Map<string, { date: string, clients: GraphClient[] }>} */
   const days = new Map();
   for (const row of entries) {

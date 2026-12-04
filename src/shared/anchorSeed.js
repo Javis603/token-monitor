@@ -100,7 +100,8 @@ function deviceRecordFromAnchor(saved, options = {}) {
     allTimeSince,
     wslAllTime: wsl?.allTime,
     // Legacy anchors do not say whether the last scan included Dots usage.
-    codexDotsUsage: codexDotsVisible && trackedClients.includes('codex') && pastRanges?.codexDotsUsage !== false
+    codexDotsUsage: codexDotsVisible && trackedClients.includes('codex') && pastRanges?.codexDotsUsage !== false,
+    grokAgentHostUsage: trackedClients.includes('grok') && pastRanges?.grokAgentHostUsage === true
   });
   for (const [name, period] of Object.entries(nativeRangeSnapshot?.nativeRanges || {})) {
     nativeRangeSnapshot.nativeRanges[name] = cleanPeriod(period);

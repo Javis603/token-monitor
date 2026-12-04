@@ -324,7 +324,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ...kimiWorkRoots.map((root) => ['kimi-code-sessions', root, null, true])
   );
   add('qwen', ...simpleHostSourceRoots('qwen', home));
-  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'));
+  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'), env);
   add(
     'grok',
     ['grok-sessions', path.join(grokHome, 'sessions')],

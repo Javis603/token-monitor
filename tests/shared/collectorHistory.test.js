@@ -147,6 +147,37 @@ test('Dots history still merges after a successful empty native scan or a graph 
   assert.equal(fallback.daily[0].perClient.codex.tokens, 10);
 });
 
+test('agent-host days stay in history after the source graph no longer has them', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-host-history-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const archive = {
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'history.json') }
+  };
+  const grokDay = {
+    date: '2026-06-06',
+    clients: [{
+      client: 'grok', modelId: 'grok-4.7',
+      tokens: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      cost: 0, messages: 1, tokenComponentsAvailable: true, unpricedTokens: 5
+    }]
+  };
+  const first = await collectHistoryOnce({
+    clients: 'claude', todayKey: '2026-06-07', ...archive,
+    grokAgentHostGraph: { contributions: [grokDay] },
+    runGraph: async () => SAMPLE_GRAPH
+  });
+  assert.equal(first.summary.totalTokens, 35);
+  assert.equal(first.daily.find((day) => day.date === '2026-06-06').tokens, 5);
+  const retained = await collectHistoryOnce({
+    clients: 'claude', todayKey: '2026-06-07', ...archive,
+    grokAgentHostGraph: { contributions: [] },
+    runGraph: async () => SAMPLE_GRAPH
+  });
+  assert.equal(retained.daily.find((day) => day.date === '2026-06-06').tokens, 5);
+  assert.equal(retained.summary.totalTokens, 35);
+});
+
 test('collector preserves the last successful history timestamp after a failed refresh', async () => {
   let graphCalls = 0;
   const updates = [];

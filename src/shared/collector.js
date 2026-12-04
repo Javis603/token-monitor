@@ -703,11 +703,11 @@ function matchingNativePastRanges(saved, todayKey, weekStartsOn) {
   ) ? saved : null;
 }
 
-function composeNativeRanges(pastRanges, today, { allTimeSince, wslAllTime, codexDotsUsage, titleMetadata = {} }) {
+function composeNativeRanges(pastRanges, today, { allTimeSince, wslAllTime, codexDotsUsage, grokAgentHostUsage, titleMetadata = {} }) {
   // WSL and Dots lack day windows. A source bounded by All Time also cannot
   // establish a range starting before that boundary.
   if (!pastRanges || String(allTimeSince) > pastRanges.starts.last30
-    || periodHasUsage(wslAllTime) || codexDotsUsage) return null;
+    || periodHasUsage(wslAllTime) || codexDotsUsage || grokAgentHostUsage) return null;
   const nativeRanges = {};
   const nativeRangeWindows = {};
   for (const name of NATIVE_RANGE_NAMES) {
@@ -1191,13 +1191,25 @@ async function collectHistoryOnce(options) {
     };
     liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
   }
+  // Agent-host days belong in the same archive as the native graph. The files
+  // are the only ledger; once they are deleted, an unarchived day is gone.
+  // Codex Dots stays out of that archive because its own database remains.
+  if (options.grokAgentHostGraph && !failureCode) {
+    rawGraphs.push(scopeGraph(options.grokAgentHostGraph));
+    const graphs = rawGraphs.map(parseGraphResult);
+    liveGraph = {
+      contributions: mergeDailyMaps(graphs.map(graph => ({ daily: graph.contributions }))),
+      ...(graphs[0]?.timeMetrics ? { timeMetrics: graphs[0].timeMetrics } : {})
+    };
+    liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
+  }
   // Keep the supplemental ledger out of generic history retention too: a
   // retained maximum would survive when a native rollout replaces this thread.
   const withLocalHistory = (history, graph) => {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    const supplementalSources = [options.codexLocalGraph, options.grokAgentHostGraph].filter(Boolean);
+    const supplementalSources = [options.codexLocalGraph].filter(Boolean);
     const supplementalParsed = supplementalSources.map((graph) => parseGraphResult(scopeGraph(graph)));
     const localGraph = supplementalParsed.length === 0
       ? null
@@ -1947,11 +1959,15 @@ async function collectUsageOnce(options) {
   }
 
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
+  const grokAgentHostPastUsage = (grokAgentHostView?.graph?.contributions || []).some((row) => (
+    String(row.date || '') < todayKey && Array.isArray(row.clients) && row.clients.length > 0
+  ));
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
       allTimeSince,
       wslAllTime: wslBundle.allTime,
       codexDotsUsage,
+      grokAgentHostUsage: grokAgentHostPastUsage,
       titleMetadata: { ...localSessionMetadataDeps, t3Titles: anchor?.t3Titles, scanTitleClears }
     }) : null;
   if (nativeRangeSnapshot && retainedAntigravityTurns) {
@@ -2060,7 +2076,11 @@ async function collectUsageOnce(options) {
         // A cold seed cannot check the Dots ledger. Record whether this
         // observation included Dots, leaving it unknown if the ledger was
         // hidden or could not be read.
-        nativePastRanges: { ...nativePastRanges, codexDotsUsage: codexLocalView ? codexDotsUsage : undefined }
+        nativePastRanges: {
+          ...nativePastRanges,
+          codexDotsUsage: codexLocalView ? codexDotsUsage : undefined,
+          grokAgentHostUsage: grokAgentHostView ? grokAgentHostPastUsage : undefined
+        }
       } : {}),
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
       ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {}),
