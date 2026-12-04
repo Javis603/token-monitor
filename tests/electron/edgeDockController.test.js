@@ -200,6 +200,7 @@ function createFixture(options = {}) {
     isFullScreen: options.isFullScreen,
     primaryButtonDown: options.primaryButtonDown,
     installNonActivatingInput: options.installNonActivatingInput,
+    keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces,
     applyShapeMask: (win) => {
       maskWindows.push(win);
       return options.maskAvailable !== false;
@@ -285,6 +286,30 @@ test('macOS Edge Dock keeps clicks from activating the app on every surface', (t
   t.after(() => fixture.controller.stop());
   assert.deepEqual(installed, FakeBrowserWindow.instances);
   assert.equal(installed.length, 3);
+});
+
+test('macOS Edge Dock adds every surface to the stationary Space, including rebuilt windows', (t) => {
+  const held = [];
+  const fixture = createFixture({ platform: 'darwin', keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  assert.deepEqual(held, FakeBrowserWindow.instances);
+  assert.equal(held.length, 3);
+  fixture.controller.sync();
+  assert.equal(held.length, 3, 'ordinary sync does not re-add windows');
+  fixture.settings.edgeDockEnabled = false;
+  fixture.controller.sync();
+  fixture.settings.edgeDockEnabled = true;
+  fixture.controller.sync();
+  assert.deepEqual(held, FakeBrowserWindow.instances);
+  assert.equal(held.filter((win) => !win.destroyed).length, 3);
+});
+
+test('Windows Edge Dock leaves Space placement alone', (t) => {
+  const held = [];
+  const fixture = createFixture({ keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  assert.equal(FakeBrowserWindow.instances.length, 3);
+  assert.deepEqual(held, []);
 });
 
 test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion and topmost after showing', (t) => {

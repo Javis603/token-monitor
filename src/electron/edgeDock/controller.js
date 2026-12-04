@@ -106,6 +106,7 @@ function createEdgeDockController(deps) {
     onWebSurfaceChanged = () => {},
     applyShapeMask,
     installNonActivatingInput = () => {},
+    keepStationaryAcrossSpaces = () => false,
     primaryButtonDown = () => null,
     onToggleRateMode,
     onSwitchCodexAccount,
@@ -125,7 +126,7 @@ function createEdgeDockController(deps) {
   } = deps;
 
   const windows = { peek: null, rail: null, bubble: null };
-  const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, logger });
+  const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces, logger });
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
   const surfaceHidden = { peek: false, rail: true, bubble: true };
@@ -731,6 +732,8 @@ function createEdgeDockController(deps) {
     if (mac) {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      // The dock is anchored to the screen edge, so it must not slide away with a Space.
+      keepStationaryAcrossSpaces(win);
       win.setHiddenInMissionControl?.(true);
     }
     if (macGlass) {
