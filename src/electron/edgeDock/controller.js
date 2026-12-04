@@ -569,7 +569,7 @@ function createEdgeDockController(deps) {
   }
 
   function glassVisible(surface) {
-    return surface === 'peek' ? peekMode === 'refresh' : !surfaceHidden[surface];
+    return (surface !== 'peek' || peekMode === 'refresh') && !surfaceHidden[surface];
   }
 
   function syncSurfaceGlass(surface) {
@@ -591,7 +591,7 @@ function createEdgeDockController(deps) {
     const next = hidden === true;
     const changed = surfaceHidden[surface] !== next;
     surfaceHidden[surface] = next;
-    if ((force || changed) && surface !== 'peek') syncSurfaceGlass(surface);
+    if (force || changed) syncSurfaceGlass(surface);
     if ((force || changed) && ready[surface]) send(surface, 'edgeDock:visibility', { hidden: next });
   }
 
@@ -1054,7 +1054,7 @@ function createEdgeDockController(deps) {
         nativeMaterial.peek = true;
         try {
           if (!glasses.peek) glasses.peek = createGlass(win);
-          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: true });
+          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: glassVisible('peek') });
         } catch (error) {
           logger(`[edge-dock] refresh Liquid Glass unavailable: ${error.message}`);
           disposeGlass('peek');

@@ -3110,3 +3110,51 @@ test('hidden macOS rail and bubble pause renderer animations and hide Liquid Gla
   assert.equal(visibilityEvents(rail).at(-1), true);
   assert.equal(railGlass.updates.at(-1).visible, false);
 });
+
+test('always-visible refresh peek hides Liquid Glass after fade-out and restores it before reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'always', edgeDockRefreshEnabled: true },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    canRefreshLimits: () => true,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const peek = fixture.windowFor('peek');
+
+  // Hovering the always-visible rail shows the refresh peek with Liquid Glass.
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  const peekGlass = factory.glasses.find((glass) => glass.win === peek);
+  assert.equal(peekGlass.updates.at(-1).visible, false, 'glass stays hidden while waiting for first refresh paint');
+  fixture.paintPeek();
+  t.mock.timers.tick(200);
+  assert.equal(peek.opacity, 1);
+  assert.equal(peekGlass.updates.at(-1).visible, true);
+
+  // Leaving fades out the refresh peek and hides its Liquid Glass while staying in refresh mode.
+  fixture.screen.point = { x: 100, y: 100 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(250);
+  assert.equal(peek.opacity, 0);
+  assert.equal(peekGlass.updates.at(-1).visible, false);
+
+  // Re-entering restores Liquid Glass before opacity rises above 0.
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = peek.setOpacity.bind(peek);
+  peek.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtFirstOpacity === null) glassVisibleAtFirstOpacity = peekGlass.updates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(200);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(peek.opacity, 1);
+});
