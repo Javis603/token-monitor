@@ -662,6 +662,7 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
 });
 
 test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
+  assert.match(html, /id="liveTokenRateCardBody"[^>]*tabindex="-1"/);
   class FixtureNode extends EventTarget {
     contains(node) { return node === this || node === this.child; }
   }
@@ -682,6 +683,7 @@ test('the footer card stays open while moving to its scroll area and accepts key
   const dispatch = (node, type, fields) => node.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields));
   dispatch(button, 'pointerenter');
   dispatch(button, 'pointerleave', { relatedTarget: body });
+  dispatch(button, 'focusout', { relatedTarget: body });
   assert.equal(open, true);
   assert.equal(dispatch(button, 'keydown', { key: 'PageDown' }), false);
   assert.equal(body.scrollTop, 100);

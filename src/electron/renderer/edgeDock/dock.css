@@ -1023,7 +1023,7 @@ button.live-rate-figure:focus-visible { outline: 2px solid var(--text); outline-
   opacity: 0;
   transition: opacity 140ms ease;
 }
-.live-rate-figure:hover .live-rate-swap { opacity: 1; }
+button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1; }
 .edge-dock-card .live-rate-models {
   flex: 1 1 auto;
   overflow-y: auto;
