@@ -1495,6 +1495,35 @@ test('stored keys that share an identity but disagree still add up', () => {
   }
 });
 
+test('a stored day totals the same whatever order its keys sit in', () => {
+  const date = '2026-11-03';
+  // 100 + 50 is 150, the same figure the third snapshot carries. Comparing a
+  // later snapshot with the running total would call it a duplicate when the
+  // smaller snapshot came first, so the same day could read 150 or 300.
+  const auto = { client: 'cursor', modelId: 'auto', tokens: 100, cost: 0, messages: 0 };
+  const short = { client: 'cursor', modelId: 'default', tokens: 50, cost: 0, messages: 0 };
+  const long = { client: 'cursor', modelId: 'cursor-auto', tokens: 150, cost: 0, messages: 0 };
+  const orders = [
+    [auto, short, long], [long, short, auto], [short, long, auto], [auto, long, short]
+  ];
+  for (const rows of orders) {
+    const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
+    assert.equal(observation.tokens, 300, JSON.stringify(rows.map(row => row.modelId)));
+    assert.equal(observation.messages, 0);
+  }
+});
+
+test('a snapshot stored twice under two spellings counts once in either order', () => {
+  const date = '2026-11-04';
+  const auto = { client: 'cursor', modelId: 'auto', tokens: 100, cost: 0, messages: 0 };
+  const again = { client: 'cursor', modelId: 'cursor-auto', tokens: 100, cost: 0, messages: 0 };
+  const short = { client: 'cursor', modelId: 'default', tokens: 50, cost: 0, messages: 0 };
+  for (const rows of [[auto, again, short], [short, again, auto], [again, auto, short]]) {
+    const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
+    assert.equal(observation.tokens, 150, JSON.stringify(rows.map(row => row.modelId)));
+  }
+});
+
 test('aliased or differently cased stored client spellings count once', () => {
   const aliasedDate = '2026-10-29';
   const aliased = normalizeDailyHistoryArchive(storedDay(aliasedDate, [

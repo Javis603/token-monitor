@@ -210,21 +210,38 @@ function normalizeDay(value, fallbackDate = '') {
     ? value.observations
     : Object.values(value?.observations || {});
   let aliasCollapsed = false;
+  // Decide a stored day per identity once every snapshot for that identity is
+  // known. Comparing against a running total would let a prefix sum that happens
+  // to equal a later snapshot's figures pass for a duplicate, so the stored-key
+  // order could change the total.
+  const storedSnapshots = new Map();
   for (const raw of source) {
     const observation = normalizeObservation(raw);
     if (!observation) continue;
     const key = observationKey(observation);
-    if (scanRows || !observations[key]) {
+    if (scanRows) {
       observations[key] = addObservation(observations[key], observation);
-    } else if (sameStoredUsage(observations[key], observation)) {
-      // The same usage stored twice: keep one snapshot, not its double.
-      aliasCollapsed = true;
-      observations[key] = largerSnapshot(observations[key], observation);
-    } else {
-      // Different records that share one identity (an old route name beside the
-      // current one, for example) are distinct usage and still add up.
-      observations[key] = addObservation(observations[key], observation);
+      continue;
     }
+    const snapshots = storedSnapshots.get(key);
+    if (snapshots) snapshots.push(observation);
+    else storedSnapshots.set(key, [observation]);
+  }
+  for (const [key, snapshots] of storedSnapshots) {
+    const distinct = [];
+    for (const snapshot of snapshots) {
+      const twin = distinct.findIndex((seen) => sameStoredUsage(seen, snapshot));
+      if (twin === -1) {
+        distinct.push(snapshot);
+      } else {
+        // The same usage stored twice: keep one snapshot, not its double.
+        aliasCollapsed = true;
+        distinct[twin] = largerSnapshot(distinct[twin], snapshot);
+      }
+    }
+    // Different records that share one identity (an old route name beside the
+    // current one, for example) are distinct usage and still add up.
+    for (const snapshot of distinct) observations[key] = addObservation(observations[key], snapshot);
   }
   if (Object.keys(observations).length === 0 && num(value?.activeTimeMs) <= 0) return null;
   // The stored summary counted both spellings, so it no longer fits the
