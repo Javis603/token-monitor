@@ -1022,7 +1022,9 @@ function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = nul
   // close. An unlink has no stat, so use the last observed size for this path.
   const observedEmpty = emptyAntigravityWals && name.endsWith('.db-wal')
     && name !== 'conversation_summaries.db-wal' && insideRoot('antigravity') ? emptyAntigravityWals : null;
-  if (event === 'unlink') return observedEmpty?.delete(resolved) ?? false;
+  // Chokidar on macOS can report removal of a file as unlinkDir. Only
+  // recognize it here when we already observed an empty regular file.
+  if (event === 'unlink' || event === 'unlinkDir') return observedEmpty?.delete(resolved) ?? false;
   let empty = false;
   try {
     const stat = fs.statSync(resolved, { throwIfNoEntry: false });

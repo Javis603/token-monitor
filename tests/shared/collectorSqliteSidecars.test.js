@@ -157,12 +157,14 @@ test('Antigravity conversation WAL removals require a prior empty observation', 
   const wal = path.join(root, 'session.db-wal');
   const ignore = (event, file = wal) => isSelfWatchSqliteSidecarEvent(file, roots, event, emptyWals);
 
-  assert.equal(ignore('unlink'), false, 'an unobserved removal still triggers');
-  fs.writeFileSync(wal, '');
-  assert.equal(ignore('add'), true);
-  fs.unlinkSync(wal);
-  assert.equal(ignore('unlink'), true);
-  assert.equal(ignore('unlink'), false, 'an observation applies to one file lifetime');
+  for (const event of ['unlink', 'unlinkDir']) {
+    assert.equal(ignore(event), false, 'an unobserved removal still triggers');
+    fs.writeFileSync(wal, '');
+    assert.equal(ignore('add'), true);
+    fs.unlinkSync(wal);
+    assert.equal(ignore(event), true, `a previously empty WAL is ignored on ${event}`);
+    assert.equal(ignore(event), false, 'an observation applies to one file lifetime');
+  }
 
   fs.writeFileSync(wal, '');
   assert.equal(ignore('add'), true);
