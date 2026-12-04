@@ -96,12 +96,19 @@ function deviceRecordFromAnchor(saved, options = {}) {
   const pastRanges = nativeRangesEnabled && wslCoverageKnown
     ? matchingNativePastRanges(saved.nativePastRanges, currentWindows.today.key, weekStartsOn)
     : null;
+  const grokCoverageDate = typeof saved.nativeRangeCoverage?.grokAgentHostLatestDate === 'string'
+    ? saved.nativeRangeCoverage.grokAgentHostLatestDate : '';
+  const grokCoverageRelevant = saved.nativeRangeCoverage?.grokAgentHostUsage === true
+    && (!grokCoverageDate || (
+      grokCoverageDate < currentWindows.today.key
+      && (!pastRanges?.starts?.last30 || grokCoverageDate >= pastRanges.starts.last30)
+    ));
   const nativeRangeSnapshot = composeNativeRanges(pastRanges, saved.today, {
     allTimeSince,
     wslAllTime: wsl?.allTime,
     // Legacy anchors do not say whether the last scan included Dots usage.
     codexDotsUsage: codexDotsVisible && trackedClients.includes('codex') && pastRanges?.codexDotsUsage !== false,
-    grokAgentHostUsage: trackedClients.includes('grok') && pastRanges?.grokAgentHostUsage === true
+    grokAgentHostUsage: trackedClients.includes('grok') && (grokCoverageRelevant || pastRanges?.grokAgentHostUsage === true)
   });
   for (const [name, period] of Object.entries(nativeRangeSnapshot?.nativeRanges || {})) {
     nativeRangeSnapshot.nativeRanges[name] = cleanPeriod(period);

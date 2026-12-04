@@ -21,6 +21,9 @@ const { localDayKey } = require('../../history');
 /** @type {Map<string, { stamp: string, value: JsonRecord | unknown[] | null }>} */
 const jsonCache = new Map();
 const JSON_CACHE_LIMIT = 2000;
+/** @type {Map<string, { stamp: string, value: boolean }>} */
+const nativeUsageCache = new Map();
+const NATIVE_USAGE_CACHE_LIMIT = 1000;
 
 const SESSION_DIR_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMBEDDED_USAGE_TURN = /^usage:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
@@ -264,6 +267,120 @@ function agentHostDirForScanPath(scanPath) {
   return path.join(resolved, 'agent-host', 'sessions');
 }
 
+/** @param {unknown} value */
+function positiveNumber(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return 0;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string[]} keys
+ */
+function valueAtPath(value, keys) {
+  let current = value;
+  for (const key of keys) {
+    if (!current || typeof current !== 'object') return undefined;
+    current = /** @type {JsonRecord} */ (current)[key];
+  }
+  return current;
+}
+
+/**
+ * @param {JsonRecord} usage
+ * @param {string[]} keys
+ */
+function usageCount(usage, keys) {
+  for (const key of keys) {
+    const value = positiveNumber(usage[key]);
+    if (value > 0) return value;
+  }
+  return 0;
+}
+
+/** @param {unknown} value */
+function hasTurnUsage(value) {
+  const updateKind = valueAtPath(value, ['params', 'update', 'sessionUpdate']);
+  if (typeof updateKind === 'string' && updateKind !== 'turn_completed') return false;
+  const usage = valueAtPath(value, ['params', 'update', 'usage']);
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return false;
+  const record = /** @type {JsonRecord} */ (usage);
+  const rawInput = usageCount(record, ['inputTokens', 'input_tokens', 'promptTokens']);
+  const rawOutput = usageCount(record, ['outputTokens', 'output_tokens', 'completionTokens']);
+  let cacheRead = usageCount(record, ['cachedReadTokens', 'cacheReadTokens', 'cache_read_input_tokens']);
+  const cacheWrite = usageCount(record, ['cachedWriteTokens', 'cacheWriteTokens', 'cacheCreationTokens', 'cache_creation_input_tokens']);
+  let reasoning = usageCount(record, ['reasoningTokens', 'thoughtTokens', 'thinkingTokens']);
+  const reportedValue = record.totalTokens ?? record.total_tokens;
+  const reported = positiveNumber(reportedValue);
+  let input = rawInput;
+  let output = rawOutput;
+  if (reportedValue == null || reported === rawInput + rawOutput) {
+    cacheRead = Math.min(cacheRead, rawInput);
+    reasoning = Math.min(reasoning, rawOutput);
+    input = rawInput - cacheRead;
+    output = rawOutput - reasoning;
+  }
+  return input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0 || reasoning > 0;
+}
+
+/** @param {unknown} value */
+function hasPositiveTotalTokens(value) {
+  for (const keys of [
+    ['params', '_meta', 'totalTokens'],
+    ['params', 'update', '_meta', 'totalTokens'],
+    ['params', 'update', 'totalTokens'],
+    ['params', 'totalTokens'],
+    ['usage', 'totalTokens'],
+    ['totalTokens']
+  ]) {
+    if (positiveNumber(valueAtPath(value, keys)) > 0) return true;
+  }
+  return false;
+}
+
+/** @param {string} file */
+function updatesFileHasUsage(file) {
+  let content;
+  try { content = fs.readFileSync(file, 'utf8'); } catch (_) { return false; }
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const value = JSON.parse(line);
+      if (hasTurnUsage(value) || hasPositiveTotalTokens(value)) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
+/** @param {string} file */
+function signalsFileHasUsage(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const record = /** @type {JsonRecord} */ (value);
+    const before = positiveNumber(record.totalTokensBeforeCompaction);
+    const total = positiveNumber(record.totalTokens);
+    if (!Object.prototype.hasOwnProperty.call(record, 'contextTokensUsed')) return before + total > 0;
+    return Math.max(total, before + positiveNumber(record.contextTokensUsed)) > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** @param {string} file */
+function fileStamp(file) {
+  try {
+    const stat = fs.statSync(file);
+    return stat.isFile() ? `${stat.size}:${stat.mtimeMs}` : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 /** @param {string} sessionDir */
 function hasReadableNativeUsage(sessionDir) {
   const updates = path.join(sessionDir, 'updates.jsonl');
@@ -271,16 +388,24 @@ function hasReadableNativeUsage(sessionDir) {
     const stat = fs.statSync(updates);
     if (!stat.isFile() || stat.size === 0) return false;
     fs.accessSync(updates, fs.constants.R_OK);
-    return true;
   } catch (_) {
     return false;
   }
+  const signals = path.join(sessionDir, 'signals.json');
+  const stamp = `${fileStamp(updates)}|${fileStamp(signals)}`;
+  const cached = nativeUsageCache.get(updates);
+  if (cached && cached.stamp === stamp) return cached.value;
+  const value = updatesFileHasUsage(updates) || signalsFileHasUsage(signals);
+  if (nativeUsageCache.size >= NATIVE_USAGE_CACHE_LIMIT) nativeUsageCache.clear();
+  nativeUsageCache.set(updates, { stamp, value });
+  return value;
 }
 
 /**
  * Session directories Tokscale can already see, including ones outside the
- * all-time window. A directory name alone is not usage evidence: only a
- * readable, non-empty `updates.jsonl` keeps the same id out of this ledger.
+ * all-time window. A directory name or transcript alone is not usage evidence:
+ * Tokscale must be able to derive tokens from `updates.jsonl` or its sibling
+ * `signals.json` before the same id stays out of this ledger.
  *
  * @param {string} grokHome
  */

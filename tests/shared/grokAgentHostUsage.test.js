@@ -293,15 +293,55 @@ test('an empty legacy session directory does not hide agent-host usage', () => {
   assert.equal(readView().allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
 
   const updates = path.join(legacyDir, 'updates.jsonl');
-  fs.writeFileSync(updates, '');
+  const writeUpdates = (lines, second) => {
+    fs.writeFileSync(updates, lines.map((line) => JSON.stringify(line)).join('\n') + (lines.length ? '\n' : ''));
+    const stamp = new Date(2026, 0, 1, 0, 0, second);
+    fs.utimesSync(updates, stamp, stamp);
+  };
+  writeUpdates([], 1);
   assert.equal(readView().allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
 
-  fs.writeFileSync(updates, `${JSON.stringify({
+  writeUpdates([{
+    method: 'session/update',
+    params: { update: { sessionUpdate: 'user_message_chunk', text: 'message text without usage' } }
+  }], 2);
+  assert.equal(readView().allTime.sessions[`grok:${PARENT}`].totalTokens, 650);
+
+  writeUpdates([{
     method: 'session/update',
     params: { update: { sessionUpdate: 'turn_completed', usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 } } }
-  })}\n`);
+  }], 3);
   assert.equal(readView().allTime.sessions[`grok:${PARENT}`], undefined);
   assert.equal(readView().allTime.totalTokens, 0);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a usage-bearing legacy session hides the same agent-host id before the all-time cutoff', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-host-prewindow-'));
+  const now = new Date(2026, 11, 3, 12, 0, 0);
+  const ended = new Date(2026, 10, 20, 11, 0, 0).toISOString();
+  writeSession(path.join(home, '.grok'), PARENT, {
+    'usage.json': {
+      sessionId: PARENT,
+      updatedAt: ended,
+      turns: [{
+        endedAt: ended,
+        turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        primaryModelId: 'grok-4.7',
+        ...block(600, 500, 50, 10)
+      }]
+    }
+  });
+  const legacyDir = path.join(home, '.grok', 'sessions', 'workspace', PARENT);
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'updates.jsonl'), `${JSON.stringify({
+    method: 'session/update',
+    params: { update: { sessionUpdate: 'turn_completed', usage: { inputTokens: 650, outputTokens: 0, totalTokens: 650 } } }
+  })}\n`);
+
+  const view = readGrokAgentHostView({ homeDir: home, env: {}, now, allTimeSince: '2026-12-01' });
+  assert.equal(view.allTime.totalTokens, 0);
+  assert.equal(view.graph.contributions.length, 0);
   fs.rmSync(home, { recursive: true, force: true });
 });
 

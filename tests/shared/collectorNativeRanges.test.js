@@ -230,6 +230,91 @@ test('archived agent-host usage keeps native ranges off after the source files a
   assert.equal(captured.nativePastRanges.grokAgentHostUsage, true);
 });
 
+test('a restart on a later day keeps retained agent-host usage off native-only ranges', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'native-ranges-grok-restart-'));
+  const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = directory;
+  t.after(() => {
+    if (previousShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousShared;
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const grokHome = path.join(directory, '.grok');
+  const sessionId = '6c814cc9-2531-4cdb-8e66-fd0233a3479c';
+  const sessionDir = path.join(grokHome, 'agent-host', 'sessions', sessionId);
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const ended = new Date(2026, 10, 23, 12).toISOString();
+  fs.writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({
+    sessionId,
+    updatedAt: ended,
+    turns: [{
+      endedAt: ended,
+      turnId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      primaryModelId: 'grok-4.7',
+      inputTokens: 600,
+      outputTokens: 50,
+      cachedReadTokens: 500,
+      cacheCreationTokens: 0,
+      reasoningTokens: 10,
+      totalTokens: 650
+    }]
+  }));
+
+  const updates = [];
+  const reportsFor = (todayKey) => async ({ windows }) => Object.fromEntries(windows.map(({ name }) => {
+    if (name === 'today' || name === 'month' || name === 'allTime') return [name, report([['today-session', 100]])];
+    const offset = (Date.parse(`${todayKey}T00:00:00Z`) - Date.parse(`${name.slice(1)}T00:00:00Z`)) / 86_400_000;
+    return [name, report([[`day-${offset}`, offset]])];
+  }));
+  const collect = async (now, todayKey) => {
+    const runtime = freshCollector().startCollector(baseOptions({
+      clients: 'claude,grok',
+      now,
+      homeDir: directory,
+      env: { GROK_HOME: grokHome },
+      historyEnabled: true,
+      includeHistory: true,
+      dailyHistoryArchiveEnabled: true,
+      dailyHistoryArchiveOptions: { path: path.join(directory, 'history.json') },
+      watchEnabled: false,
+      watchTriggersCollection: false,
+      intervalMs: 600_000,
+      sessionActivityPolling: false,
+      pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
+      runGraph: async () => ({ contributions: [] }),
+      runTokscaleWindows: reportsFor(todayKey),
+      runTokscale: async () => report([['today-session', 100]]),
+      onUpdate: (summary) => { updates.push(summary); }
+    }));
+    try { await runtime.whenIdle(); }
+    finally { runtime.stop(); await runtime.whenIdle(); }
+    return updates.at(-1);
+  };
+
+  const first = await collect(new Date(2026, 10, 24, 12), '2026-11-24');
+  assert.equal(first.nativeRanges, undefined);
+  assert.equal(first.history.daily.find((day) => day.date === '2026-11-23')?.tokens, 650);
+  const persisted = JSON.parse(fs.readFileSync(path.join(directory, 'collector-anchor.json'), 'utf8'));
+  assert.equal(persisted.nativeRangeCoverage?.grokAgentHostUsage, true);
+
+  fs.rmSync(grokHome, { recursive: true, force: true });
+  const second = await collect(new Date(2026, 10, 25, 12), '2026-11-25');
+  assert.equal(second.nativeRanges, undefined);
+  const retainedDay = second.history.daily.find((day) => day.date === '2026-11-23');
+  assert.equal(retainedDay?.tokens, 650);
+  for (const selection of ['last7', 'last30']) {
+    const displayed = fixedPeriodRanges.fixedPeriodSnapshot(selection, {
+      historyAvailable: true,
+      daily: second.history.daily,
+      todayKey: '2026-11-25',
+      weekStartsOn: 1
+    });
+    assert.equal(displayed.status, 'ready');
+    assert.equal(displayed.period.clients.grok, 650);
+    assert.equal(displayed.period.totalTokens, 750);
+  }
+});
+
 test('any WSL usage keeps the ranges on History instead of undercounting', async () => {
   const { collectUsageOnce } = freshCollector();
   // Usage from last month only: Last 30 days reaches back to it.

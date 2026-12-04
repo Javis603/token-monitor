@@ -1959,19 +1959,29 @@ async function collectUsageOnce(options) {
   }
 
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
-  const currentGrokAgentHostPastUsage = (grokAgentHostView?.graph?.contributions || []).some((row) => (
-    String(row.date || '') < todayKey && Array.isArray(row.clients) && row.clients.length > 0
-  ));
+  const grokAgentHostDays = (grokAgentHostView?.graph?.contributions || [])
+    .filter((row) => Array.isArray(row.clients) && row.clients.length > 0)
+    .map((row) => String(row.date || ''))
+    .filter(Boolean);
+  const currentGrokAgentHostPastUsage = grokAgentHostDays.some((date) => date < todayKey);
+  const currentGrokAgentHostLatestDate = grokAgentHostDays.reduce((latest, date) => date > latest ? date : latest, '');
   // Agent-host rows are retained in the daily-history archive after their
-  // source files disappear. The last collector anchor is the durable record
-  // that such a day was captured; without it, later scans would rebuild fixed
-  // ranges as native-only and drop those retained tokens.
+  // source files disappear. Coverage is day-independent, unlike the usage
+  // anchor: a restart after local midnight still has to know which retained
+  // day can overlap the fixed ranges. A legacy marker without a date stays
+  // conservative; a dated marker matters only once that day is in the past
+  // and still inside the broadest fixed range.
+  const grokCoverage = options.nativeRangeCoverageAnchor || anchor?.nativePastRanges || {};
+  const retainedGrokAgentHostDate = typeof grokCoverage.grokAgentHostLatestDate === 'string'
+    ? grokCoverage.grokAgentHostLatestDate : '';
+  const last30Start = typeof nativePastRanges?.starts?.last30 === 'string' ? nativePastRanges.starts.last30 : '';
+  const retainedGrokAgentHostRelevant = retainedGrokAgentHostDate
+    && retainedGrokAgentHostDate < todayKey
+    && (!last30Start || retainedGrokAgentHostDate >= last30Start);
   const archivedGrokAgentHostUsage = options.historyEnabled !== false
     && options.dailyHistoryArchiveEnabled === true
-    && (
-      options.nativeRangeCoverageAnchor?.grokAgentHostUsage === true
-      || anchor?.nativePastRanges?.grokAgentHostUsage === true
-    );
+    && grokCoverage.grokAgentHostUsage === true
+    && (!retainedGrokAgentHostDate || retainedGrokAgentHostRelevant);
   const grokAgentHostPastUsage = currentGrokAgentHostPastUsage || archivedGrokAgentHostUsage;
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
@@ -2090,7 +2100,8 @@ async function collectUsageOnce(options) {
         nativePastRanges: {
           ...nativePastRanges,
           codexDotsUsage: codexLocalView ? codexDotsUsage : undefined,
-          grokAgentHostUsage: grokAgentHostView ? grokAgentHostPastUsage : undefined
+          grokAgentHostUsage: grokAgentHostView ? grokAgentHostPastUsage : undefined,
+          ...(currentGrokAgentHostLatestDate ? { grokAgentHostLatestDate: currentGrokAgentHostLatestDate } : {})
         }
       } : {}),
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
@@ -2595,6 +2606,7 @@ function startCollector(options) {
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
   let anchor = null;
+  let nativeRangeCoverageAnchor = null;
   let wslAnchor = null;
   let wslStatusAnchor = null;
   // The last-activity days a history refresh produced, carried across the ticks
@@ -2826,6 +2838,14 @@ function startCollector(options) {
     if (options.anchorPersistenceEnabled === false) return;
     try {
       const saved = readJson(anchorPath, null);
+      // Supplemental-source coverage is not day-scoped the way the usage
+      // anchor is. A stale day must not reuse token periods, but retained
+      // History still depends on whether an agent-host day was ever captured.
+      if (saved?.nativeRangeCoverage && typeof saved.nativeRangeCoverage === 'object' && !Array.isArray(saved.nativeRangeCoverage)) {
+        nativeRangeCoverageAnchor = { ...saved.nativeRangeCoverage };
+      } else if (saved?.nativePastRanges?.grokAgentHostUsage === true) {
+        nativeRangeCoverageAnchor = { grokAgentHostUsage: true };
+      }
       const trust = collectorAnchorTrust(saved, {
         clients,
         allTimeSince,
@@ -2920,6 +2940,7 @@ function startCollector(options) {
         // Watch ticks after a restart reuse the anchor; without its past days
         // the native ranges would wait for the next full scan.
         ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
+        ...(nativeRangeCoverageAnchor ? { nativeRangeCoverage: nativeRangeCoverageAnchor } : {}),
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
@@ -3146,7 +3167,7 @@ function startCollector(options) {
         targetClients,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
-        nativeRangeCoverageAnchor: anchor?.nativePastRanges || null,
+        nativeRangeCoverageAnchor,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
@@ -3249,6 +3270,28 @@ function startCollector(options) {
         if (entry.data?.lastActivityDay) activityDaysAnchor[client] = entry.data.lastActivityDay;
       }
       let anchorChanged = false;
+      const capturedGrokAgentHostLatestDate = typeof captured?.nativePastRanges?.grokAgentHostLatestDate === 'string'
+        ? captured.nativePastRanges.grokAgentHostLatestDate : '';
+      const retainedGrokAgentHostLatestDate = typeof nativeRangeCoverageAnchor?.grokAgentHostLatestDate === 'string'
+        ? nativeRangeCoverageAnchor.grokAgentHostLatestDate : '';
+      const nextGrokAgentHostLatestDate = capturedGrokAgentHostLatestDate > retainedGrokAgentHostLatestDate
+        ? capturedGrokAgentHostLatestDate : retainedGrokAgentHostLatestDate;
+      const nativeCoverageChanged = Boolean(captured?.nativePastRanges && (
+        (nextGrokAgentHostLatestDate && (
+          nativeRangeCoverageAnchor?.grokAgentHostUsage !== true
+          || retainedGrokAgentHostLatestDate !== nextGrokAgentHostLatestDate
+        ))
+        || (!nextGrokAgentHostLatestDate
+          && captured.nativePastRanges.grokAgentHostUsage === true
+          && nativeRangeCoverageAnchor?.grokAgentHostUsage !== true)
+      ));
+      if (nativeCoverageChanged) {
+        nativeRangeCoverageAnchor = {
+          ...(nativeRangeCoverageAnchor || {}),
+          grokAgentHostUsage: true,
+          ...(nextGrokAgentHostLatestDate ? { grokAgentHostLatestDate: nextGrokAgentHostLatestDate } : {})
+        };
+      }
       if (!anchored && captured) {
         const cursorSnapshotKey = snapshotUsageKey(tickCursorSnapshot);
         anchor = {
@@ -3360,7 +3403,7 @@ function startCollector(options) {
           wslStatusAnchor = captured.wslStatus || null;
         }
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || grokCoverageChanged || revokedLinks.length > 0 || changedLinks.length > 0;
+          || grokCoverageChanged || nativeCoverageChanged || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.
