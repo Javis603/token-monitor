@@ -216,11 +216,14 @@ function createFixture(options = {}) {
       settings.edgeDockDisplayId = placement.displayId;
     }
   });
-  controller.setCells([
-    { id: 'claude', kind: 'provider', label: 'Claude' },
-    { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 70 },
-    { id: 'cursor', kind: 'provider', label: 'Cursor' }
-  ]);
+  // `cells: null` starts the dock before any cell list has arrived, as a launch does.
+  if (options.cells !== null) {
+    controller.setCells(options.cells || [
+      { id: 'claude', kind: 'provider', label: 'Claude' },
+      { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 70 },
+      { id: 'cursor', kind: 'provider', label: 'Cursor' }
+    ]);
+  }
   controller.sync();
   if (options.load !== false) for (const win of FakeBrowserWindow.instances) win.webContents.emit('did-finish-load');
   const windowFor = (surface) => FakeBrowserWindow.instances.filter((win) => !win.destroyed && win.surface === surface).at(-1);
@@ -229,7 +232,12 @@ function createFixture(options = {}) {
     const payload = sentPayload(win, 'peek');
     ipcMain.emit('edgeDock:peekPainted', { sender: win.webContents }, { mode: payload.peekMode, shapeKey: payload.shape?.key });
   };
-  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek };
+  // The page reports the unfurl's opening frame painted; the growth waits for it.
+  const paintRail = () => {
+    const win = windowFor('rail');
+    ipcMain.emit('edgeDock:railPainted', { sender: win.webContents }, { reveal: sentPayload(win, 'rail').reveal });
+  };
+  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
 
 test('macOS dock clears reused renderer backgrounds on both readiness paths after material switches', (t) => {
@@ -1616,6 +1624,100 @@ test('a rail payload carries the reveal that keys the entrance', (t) => {
   assert.equal(rail.opacity, 1);
 });
 
+// At launch the dock starts before the first stats, so it has no cells to size
+// the rail on; a rail laid out on none is only its two shoulders meeting.
+test('a rail revealed before any cells is held until the first list arrives', (t) => {
+  const fixture = createFixture({ cells: null });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0, 'nothing to show yet');
+
+  const cells = ['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id }));
+  fixture.controller.setCells(cells);
+  assert.equal(rail.opacity, 1);
+  assert.equal(rail.bounds.height, edgeDockCellLayout({ height: 860 }, cells.map(() => 'provider')).length);
+  assert.equal(sentPayload(rail, 'rail').cells.length, 3);
+});
+
+test('an empty first cell list still releases a held reveal', (t) => {
+  const fixture = createFixture({ cells: null });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0);
+  fixture.controller.setCells([]);
+  assert.equal(rail.opacity, 1);
+});
+
+test('an unfurl that waits on the page does not show the full rail first', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ cells: null, load: false, prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.controller.setCells(['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id })));
+  advance(300);
+  assert.equal(rail.visible, false, 'nothing shows before the page can draw the nub');
+  for (const win of [rail, fixture.windowFor('peek'), fixture.windowFor('bubble')]) win.webContents.emit('did-finish-load');
+  assert.equal(rail.visible, true);
+  assert.equal(rail.opacity, 1);
+  assert.ok(sentPayload(rail, 'rail').shape.body, 'opens on the nub');
+});
+
+test('an always-visible rail unfurls from its centre when it appears by itself', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const height = rail.bounds.height;
+  const opening = sentPayload(rail, 'rail');
+  assert.equal(opening.unfurling, true, 'the page skips its sideways slide');
+  const span = ({ top, bottom }) => bottom - top;
+  assert.ok(span(opening.shape.body) < height / 4, 'opens on a nub');
+  assert.equal((opening.shape.body.top + opening.shape.body.bottom) / 2, height / 2, 'centred on the rail');
+
+  // A cold page can take a while to lay the cells out; the nub waits for it
+  // rather than playing the opening unseen.
+  advance(200);
+  const held = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame').at(-1)?.payload.shape || opening.shape;
+  assert.equal(span(held.body), span(opening.shape.body), 'holds on the nub until painted');
+  fixture.paintRail();
+  advance(160);
+  const frames = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame');
+  const mid = frames.at(-1).payload.shape;
+  assert.ok(span(mid.body) > span(opening.shape.body) && span(mid.body) < height, 'grows over several frames');
+  assert.equal(rail.bounds.height, height, 'the window holds its size; only the silhouette grows');
+
+  advance(500);
+  const settled = sentPayload(rail, 'rail');
+  assert.equal(settled.unfurling, false);
+  assert.equal(settled.shape.body, undefined, 'the page drops its fade');
+  assert.notEqual(settled.shape.d, mid.d);
+
+  // Back to always-visible from auto-hide: the unfurl is the entrance, so the
+  // window does not also fade in over the nub.
+  fixture.settings.edgeDockMode = 'autoHide';
+  fixture.controller.sync();
+  advance(400);
+  assert.equal(rail.opacity, 0);
+  fixture.settings.edgeDockMode = 'always';
+  fixture.controller.sync();
+  assert.equal(rail.opacity, 1, 'shown at once');
+  assert.ok(sentPayload(rail, 'rail').shape.body, 'on the nub');
+  // A page that never reports its paint does not leave the rail stuck on the nub.
+  advance(1200);
+  assert.equal(sentPayload(rail, 'rail').shape.body, undefined);
+});
+
+test('a rail the pointer reveals slides in at once rather than unfurling', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockMode: 'autoHide' } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents }, {});
+  advance(32);
+  assert.equal(sentPayload(rail, 'rail').unfurling, false);
+  assert.equal(rail.webContents.messages.some(entry => entry.payload?.shape?.body), false);
+});
+
 // The handle's exit is played by the page, so the peek payload has to carry the
 // handle's own visibility the way the rail's carries its reveal. It is also what
 // used to put the handle back on top of an open rail: a settings push ran showPeek
@@ -2058,6 +2160,11 @@ for (const mode of ['always', 'alwaysExceptFullScreen']) {
         onRefreshLimits: () => new Promise((resolve, reject) => { finish = resolve; fail = reject; })
       });
       t.after(() => fixture.controller.stop());
+      // The launch unfurl holds the refresh action back until it lands.
+      if (animated) {
+        fixture.paintRail();
+        advance(650);
+      }
       const peek = fixture.windowFor('peek');
       const rail = fixture.windowFor('rail');
       fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 40 };
@@ -2541,7 +2648,9 @@ test('detaching morphs the shared silhouette over several frames without rebuild
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false });
   t.after(() => fixture.controller.stop());
-  advance(200);
+  // Past the launch unfurl, so the rail stands at its attached silhouette.
+  fixture.paintRail();
+  advance(650);
   const rail = fixture.windowFor('rail');
   const attached = sentPayload(rail, 'rail').shape.d;
   const before = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:render').length;
@@ -2620,7 +2729,8 @@ test('cancelling mid-morph restores the renderer shape even when it matches the 
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false, primaryButtonDown: () => null });
   t.after(() => fixture.controller.stop());
-  advance(200);
+  fixture.paintRail();
+  advance(650);
   const rail = fixture.windowFor('rail');
   const attached = sentPayload(rail, 'rail').shape.d;
   const paintedShape = () => rail.webContents.messages.filter(entry => ['edgeDock:render', 'edgeDock:shapeFrame'].includes(entry.channel)).at(-1).payload.shape.d;
@@ -2723,6 +2833,8 @@ for (const direction of ['detach', 'redock']) {
       settings: { edgeDockFloatingX: direction === 'redock' ? 0.5 : null }
     });
     t.after(() => fixture.controller.stop());
+    fixture.paintRail();
+    advance(650);
     const rail = fixture.windowFor('rail');
     const refresh = fixture.windowFor('peek');
     fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 60 };
@@ -3211,6 +3323,8 @@ test('always-visible refresh peek hides Liquid Glass after fade-out and restores
     prefersReducedMotion: () => false
   });
   t.after(() => fixture.controller.stop());
+  fixture.paintRail();
+  t.mock.timers.tick(650);
   const rail = fixture.windowFor('rail');
   const peek = fixture.windowFor('peek');
 

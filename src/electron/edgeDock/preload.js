@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   toggleRateMode: () => ipcRenderer.send('edgeDock:toggleRateMode'),
   refreshLimits: () => ipcRenderer.invoke('edgeDock:refreshLimits'),
   peekPainted: (mode, shapeKey) => ipcRenderer.send('edgeDock:peekPainted', { mode, shapeKey }),
+  railPainted: (reveal) => ipcRenderer.send('edgeDock:railPainted', { reveal }),
   // Switching the local Codex account runs through the same action as the widget; it
   // is the same call the Limits view's Switch button makes, and the main
   // process re-projects the cards once it lands.

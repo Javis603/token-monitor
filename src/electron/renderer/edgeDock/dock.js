@@ -732,6 +732,15 @@ function updateShape(payload) {
   if (shapeLayer.dataset.key === key) return;
   shapeLayer.dataset.key = key;
   shapeLayer.replaceChildren();
+  if (surface === 'rail') {
+    // While the rail unfurls, its cells fade in at the body's growing ends
+    // rather than sitting past the silhouette's edge on bare desktop.
+    const body = shape?.body;
+    const zoom = payload.zoom || 1;
+    contentLayer.classList.toggle('is-unfurling', Boolean(body));
+    contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
+    contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
+  }
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
     // into the same local space, so content cannot vanish between distant cells.
@@ -1451,6 +1460,54 @@ let railNode = null;
 // not seen, so a page that loads with the rail already up shows it instead of
 // replaying the slide.
 let railReveal = null;
+// The reveal whose unfurl has already swept the rings in, so the renders that
+// follow it during the motion do not start the sweep again.
+let sweptReveal = null;
+
+// An unfurl ends on the quota rings filling in from empty, from the middle of
+// the rail outward as one wave. Only the arcs move: each figure is already its
+// reading and settles in once its arc is under way, since a column of counting
+// numbers reads as busy rather than finished. Kept apart from the refill
+// animations: the render that closes the unfurl lands mid-sweep, and
+// captureRingResetMotion would otherwise cut every arc short.
+const RING_SWEEP_DELAY_MS = 140;
+const RING_SWEEP_SPREAD_MS = 160;
+const RING_SWEEP_MS = 560;
+const RING_SWEEP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const RING_FIGURE_LEAD = 0.4;
+const RING_FIGURE_MS = 280;
+
+// Built paused, before the opening paint, so that paint already shows empty
+// arcs and hidden figures; the returned start sets their clocks from the frame
+// that shows the reveal.
+function sweepRingsIn() {
+  if (prefersReducedMotion() || !railNode) return () => {};
+  const half = root.clientHeight / 2 || 1;
+  const runs = [];
+  const hold = (animation, delay) => {
+    animation.pause();
+    runs.push({ animation, delay });
+  };
+  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
+    const circle = cell.querySelector('.edge-dock-ring-fill');
+    const remaining = Number(cell.dataset.ringRemaining);
+    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
+    // An empty ring has no arc to draw, but its figure still arrives with the wave.
+    if (circle?.animate && remaining > 0) hold(circle.animate([
+      { strokeDashoffset: `${RING_CIRCUMFERENCE}px` },
+      { strokeDashoffset: `${RING_CIRCUMFERENCE * (1 - Math.min(100, remaining) / 100)}px` }
+    ], { duration: RING_SWEEP_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay);
+    const figure = cell.querySelector('.edge-dock-value');
+    if (figure?.animate) hold(figure.animate([
+      { opacity: 0, transform: 'translateY(2px)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: RING_FIGURE_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay + RING_SWEEP_MS * RING_FIGURE_LEAD);
+  }
+  return (now) => {
+    for (const { animation, delay } of runs) animation.startTime = now + delay;
+  };
+}
 
 // The motion itself is CSS (`edge-dock-rail-in`); this only decides when it
 // plays. The root wraps both the silhouette and the cells, so sliding it moves
@@ -1478,7 +1535,9 @@ function renderRail(payload) {
   // count moves only on a real reveal, and this plays when it has moved on.
   const reveal = payload.reveal;
   const revealing = railReveal !== null && reveal !== railReveal;
-  if (revealing) playRailReveal();
+  // An unfurling rail grows out of the edge where it stands; the slide is the
+  // entrance of one the pointer pulled out.
+  if (revealing && payload.unfurling !== true) playRailReveal();
   railReveal = reveal;
   if (!railNode) {
     railNode = el('div', 'edge-dock-rail');
@@ -1521,6 +1580,18 @@ function renderRail(payload) {
   pluginContent?.retain(targets);
   pluginHost?.refreshDemand();
   const refilling = animateRingResets(ringSnapshot);
+  if (payload.unfurling === true && payload.reveal !== sweptReveal) {
+    // The rail holds on its nub until this reveal is on screen, so both the
+    // growth and the rings start from the frame that shows it.
+    const reveal = payload.reveal;
+    sweptReveal = reveal;
+    const startSweep = sweepRingsIn();
+    requestAnimationFrame(() => requestAnimationFrame((now) => {
+      // Started either way: a paused sweep left behind would hold its rings empty.
+      startSweep(now);
+      if (state.payload?.reveal === reveal) bridge.railPainted?.(reveal);
+    }));
+  }
   // A retracted rail is not repainted, so a reveal shows the latest readings at
   // once rather than rolling from ones left on screen minutes ago. A refill's
   // count-up owns its figure.

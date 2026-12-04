@@ -2957,9 +2957,10 @@ test('the rail entrance moves the whole surface and stops under reduced motion',
   // surface every few seconds does not replay the slide. The transition is the count
   // moving, not the rail being up: the retract takes the window away without a
   // payload, so a page keying on the state would never see the rail leave and would
-  // read the next reveal as no change at all - one entrance per page load.
+  // read the next reveal as no change at all - one entrance per page load. A rail
+  // that unfurls by itself grows in place instead of sliding.
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  assert.match(dock, /const revealing = railReveal !== null && reveal !== railReveal;\s*if \(revealing\) playRailReveal\(\);/);
+  assert.match(dock, /const revealing = railReveal !== null && reveal !== railReveal;\s*(?:\/\/[^\n]*\n\s*)*if \(revealing && payload\.unfurling !== true\) playRailReveal\(\);/);
 });
 
 // The work indicator must fit between the provider mark and the quota reading,
