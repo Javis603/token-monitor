@@ -304,6 +304,20 @@ test('macOS Edge Dock adds every surface to the stationary Space, including rebu
   assert.equal(held.filter((win) => !win.destroyed).length, 3);
 });
 
+test('macOS Edge Dock puts the rail back in the stationary Space after the user drags it', async (t) => {
+  const held = [];
+  const fixture = createFixture({ platform: 'darwin', keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  held.length = 0;
+  fixture.screen.point = { x: 500, y: 420 };
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30 });
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.deepEqual(held, [], 'nothing changes while the drag is in progress');
+  fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+  assert.deepEqual(held, [rail]);
+});
+
 test('Windows Edge Dock leaves Space placement alone', (t) => {
   const held = [];
   const fixture = createFixture({ keepStationaryAcrossSpaces: (win) => held.push(win) });

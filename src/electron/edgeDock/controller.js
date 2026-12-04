@@ -1500,6 +1500,7 @@ function createEdgeDockController(deps) {
     const final = cancelled ? null : placementOverride;
     drag = null;
     placementOverride = null;
+    if (platform === 'darwin') keepStationaryAcrossSpaces(windows.rail);
     if (cancelled) cancelRailMotion();
     if (final) {
       try { onPlacementChange?.(final); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
