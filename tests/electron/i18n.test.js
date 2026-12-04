@@ -76,6 +76,25 @@ test('Spanish has exact English key and interpolation-placeholder parity', () =>
   }
 });
 
+test('official-series labels resolve in every locale without falling back to the key', () => {
+  const keys = [
+    'limits.history.officialLedger',
+    'limits.history.inferredDays',
+    'limits.history.officialUnattributed'
+  ];
+  const placeholders = value => [...value.matchAll(/\{([a-zA-Z0-9_]+)\}/g)]
+    .map(match => match[1]).sort();
+  for (const locale of Object.keys(MESSAGES)) {
+    for (const key of keys) {
+      assert.ok(MESSAGES[locale][key]?.trim(), `${locale}: ${key} must not rely on fallback`);
+      assert.deepEqual(placeholders(MESSAGES[locale][key]), placeholders(MESSAGES.en[key]), `${locale}: ${key}`);
+    }
+  }
+  assert.equal(translate('en', 'limits.history.inferredDays', { count: 3 }), '3 inferred days');
+  assert.equal(translate('zh-CN', 'limits.history.inferredDays', { count: 3 }), '推算 3 天');
+  assert.equal(translate('zh-CN', 'limits.history.officialUnattributed', { amount: '1,234' }), '1,234 CREDITS 未归属');
+});
+
 test('Spanish is selectable and updates text, accessible names and placeholders', () => {
   const fs = require('node:fs');
   const path = require('node:path');

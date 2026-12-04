@@ -407,6 +407,66 @@ test('publicLimits preserves MiMo plan status while removing account identity', 
   assert.equal(Object.hasOwn(payload.providers[0], 'accountName'), false);
 });
 
+test('official balance series drops points with timestamps outside the Date range', () => {
+  const provider = normalizeLimitProvider({
+    provider: 'workbuddy',
+    status: 'ok',
+    source: 'api',
+    balance: {
+      amount: 76,
+      currency: 'CREDITS',
+      officialSeries: {
+        points: [{ day: '2026-11-10', at: 1e100, balance: 76 }],
+        unattributed: 0,
+        inferredDays: 0
+      }
+    }
+  });
+
+  // 1e100 ms is finite but outside what new Date() can represent; the
+  // renderer would label the point "Invalid Date", so the series is dropped.
+  assert.equal(provider.balance.officialSeries, undefined);
+
+  const kept = normalizeLimitProvider({
+    provider: 'workbuddy',
+    status: 'ok',
+    source: 'api',
+    balance: {
+      amount: 76,
+      currency: 'CREDITS',
+      officialSeries: {
+        points: [{ day: '2026-11-10', at: Date.UTC(2026, 10, 10), balance: 76 }],
+        unattributed: 0,
+        inferredDays: 0
+      }
+    }
+  });
+  assert.equal(kept.balance.officialSeries.points.length, 1);
+});
+
+test('publicLimits drops the per-day balance history along with other billing detail', () => {
+  const payload = publicLimits({
+    providers: [{
+      provider: 'workbuddy',
+      status: 'ok',
+      source: 'api',
+      balance: {
+        amount: 76,
+        currency: 'CREDITS',
+        quotaGroup: 'Team',
+        tranches: [{ amount: 100, expiresAt: '2026-12-01T00:00:00.000Z' }],
+        officialSeries: { points: [{ day: '2026-11-10', balance: 76 }], unattributed: 0, inferredDays: 13 }
+      }
+    }]
+  });
+
+  const balance = payload.providers[0].balance;
+  assert.equal(balance.amount, 76);
+  assert.equal(Object.hasOwn(balance, 'officialSeries'), false);
+  assert.equal(Object.hasOwn(balance, 'tranches'), false);
+  assert.equal(Object.hasOwn(balance, 'quotaGroup'), false);
+});
+
 test('publicLimits preserves a bounded window detail for shared quota composition', () => {
   const payload = publicLimits({
     providers: [{
