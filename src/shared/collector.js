@@ -99,6 +99,7 @@ const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionI
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
+const { readGrokAgentHostView } = require('./providers/grok/agentHostUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
@@ -1196,7 +1197,13 @@ async function collectHistoryOnce(options) {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    const localGraph = options.codexLocalGraph && parseGraphResult(scopeGraph(options.codexLocalGraph));
+    const supplementalSources = [options.codexLocalGraph, options.grokAgentHostGraph].filter(Boolean);
+    const supplementalParsed = supplementalSources.map((graph) => parseGraphResult(scopeGraph(graph)));
+    const localGraph = supplementalParsed.length === 0
+      ? null
+      : supplementalParsed.length === 1
+        ? supplementalParsed[0]
+        : { contributions: mergeDailyMaps(supplementalParsed.map((item) => ({ daily: item.contributions }))) };
     if (baseline) {
       if (failureCode) return null;
       const today = mergeDailyMaps([graph, localGraph].filter(Boolean).map(item => ({ daily: item.contributions })));
@@ -1905,6 +1912,40 @@ async function collectUsageOnce(options) {
     }
   }
 
+  // Tokscale still parses ~/.grok/sessions/**/updates.jsonl. Sessions opened
+  // after the Grok Build / Cursor merge land in agent-host and carry no
+  // updates.jsonl, so a custom scan path cannot see them. Merge that store
+  // after the native periods. A session id Tokscale already counted is left
+  // to Tokscale.
+  let grokAgentHostView = null;
+  if (trackedClientSet.has('grok')) {
+    try {
+      const nativeSessionIds = new Set();
+      for (const session of Object.values(allTime.sessions || {})) {
+        if (session?.client === 'grok' && session.sessionId) nativeSessionIds.add(String(session.sessionId));
+      }
+      grokAgentHostView = readGrokAgentHostView({
+        homeDir: options.homeDir,
+        env: options.env || process.env,
+        customScanPaths: options.customScanPaths,
+        now: collectedAt,
+        allTimeSince,
+        nativeSessionIds,
+        projectIdentity
+      });
+      throwIfAborted(options.signal);
+      if (grokAgentHostView.sessionKeys.length) {
+        today = mergeNormalizedPeriods(today, grokAgentHostView.today);
+        month = mergeNormalizedPeriods(month, grokAgentHostView.month);
+        allTime = mergeNormalizedPeriods(allTime, grokAgentHostView.allTime);
+      }
+    } catch (error) {
+      if (options.signal?.aborted) throw abortReason(options.signal);
+      grokAgentHostView = null;
+      if (typeof options.logger === 'function') options.logger(`grok agent-host usage read failed: ${error.message}`);
+    }
+  }
+
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
@@ -2038,6 +2079,7 @@ async function collectUsageOnce(options) {
       // cross-client History until the initial offline snapshot is ready.
       cursorGraphFailed: cursorSnapshot?.revision === 0 || cursorSnapshot?.graphFailed,
       codexLocalGraph: codexLocalView?.graph || null,
+      grokAgentHostGraph: grokAgentHostView?.graph || null,
       codexLocalHistoryReadFailed,
       historyBaseline: options.historyBaseline,
       historyEnabled: options.historyEnabled,

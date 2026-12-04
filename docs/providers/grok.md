@@ -42,10 +42,16 @@ Summary metadata is rebuilt each tick, and a full sweep of ~100 summaries costs 
 
 Roughly 45% of the session directories on a busy machine are subagent sessions, and each resolves to its own row once this adapter lands, so the Sessions list reads busier than the chat sessions alone would suggest.
 
+## Agent host sessions
+
+Grok Build's merged session store is `~/.grok/agent-host/sessions/<uuid>/`. Tokscale still reads only `~/.grok/sessions/<cwd>/<id>/updates.jsonl`, and a custom Grok scan path is forwarded to that same parser. Pointing it at `agent-host` does not create rows: there is no `updates.jsonl` there.
+
+`usage.json` is the ledger. Its `inputTokens` already include `cachedReadTokens`, its `outputTokens` already include `reasoningTokens`, and `totalTokens` is input plus output. The reader converts that into Token Monitor's public grok shape (cache-miss input, separate cache, reasoning folded into output) before merging it behind any session id Tokscale already returned. A turn whose id points at another session that has its own `usage.json` stays on that session. `meta.json` supplies the title and workspace. `grok-last-active-at` and `active_sessions.json` keep an open session on the list while its turn has not flushed tokens yet. `GROK_HOME` selects the home. There is no price in the file, so these tokens stay unpriced.
+
 ## Verification
 
 ```
-node --test tests/shared/grokLimits.test.js tests/shared/grokSessionMetadata.test.js tests/shared/mixedTimingThroughput.test.js tests/shared/history.test.js
+node --test tests/shared/grokLimits.test.js tests/shared/grokSessionMetadata.test.js tests/shared/grokAgentHostUsage.test.js tests/shared/mixedTimingThroughput.test.js tests/shared/history.test.js
 ```
 
 ## Quota account identity

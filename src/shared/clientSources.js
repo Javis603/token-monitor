@@ -328,6 +328,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add(
     'grok',
     ['grok-sessions', path.join(grokHome, 'sessions')],
+    ['grok-agent-host', path.join(grokHome, 'agent-host', 'sessions')],
     ['grok-unified-log', path.join(grokHome, 'logs'), path.join(grokHome, 'logs', 'unified.jsonl')]
   );
   // Tokscale 4.5.2 also parses VS Code Copilot Chat JSONL under each

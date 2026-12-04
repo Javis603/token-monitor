@@ -43,7 +43,10 @@ const CASES = [
     drop: ['project/s/session.lock', 'runtime.db-shm', 'session.vnext.jsonl', 'session.v3.jsonl.zstd.tmp'] },
   { client: 'grok', root: '.grok/sessions',
     keep: ['project/s/updates.jsonl', 'project/s/summary.json', 'project/s/signals.json', 'project/s/events.jsonl'],
-    drop: ['project/s/history.sqlite', 'project/s/lock', 'project/s/chat_history.jsonl'] }
+    drop: ['project/s/history.sqlite', 'project/s/lock', 'project/s/chat_history.jsonl'] },
+  { client: 'grok', root: '.grok/agent-host/sessions',
+    keep: ['session/usage.json', 'session/meta.json', 'session/grok-last-active-at'],
+    drop: ['session/session.sqlite', 'session/session.sqlite-wal', 'session/chat_history.jsonl'] }
 ];
 
 for (const entry of CASES) {

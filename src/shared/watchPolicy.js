@@ -482,8 +482,14 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cline', sourceRoots('cline', 'cline-cli-sessions'), recursiveSourceFiles((name) => name.endsWith('.json')));
   bound('dsh', candidates.dsh || [], recursiveSourceFiles(isDshSessionLogName));
   // Rollups and model/session metadata can change without updates.jsonl growing.
-  bound('grok', sourceRoots('grok', 'grok-sessions'),
-    recursiveSourceFiles((name) => ['updates.jsonl', 'summary.json', 'signals.json', 'events.jsonl'].includes(name)));
+  // agent-host is the post-merge store: usage.json is the token ledger,
+  // meta.json the title, and grok-last-active-at the live timestamp.
+  const grokSourceFiles = recursiveSourceFiles((name) => [
+    'updates.jsonl', 'summary.json', 'signals.json', 'events.jsonl',
+    'usage.json', 'meta.json', 'grok-last-active-at'
+  ].includes(name));
+  bound('grok', sourceRoots('grok', 'grok-sessions'), grokSourceFiles);
+  bound('grok', sourceRoots('grok', 'grok-agent-host'), grokSourceFiles);
   // Tokscale accepts session.json in sess_* directories at any depth and
   // reads messages.jsonl beside it. Keep the same discovery/link boundary.
   const kiroSessionFiles = recursiveSourceFiles((name, parts) => parts[0] === 'cli'
