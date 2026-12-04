@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "563d226536bfb2c5bdb9a96cfa6e7dc121e5a317",
+  "status": "not-run",
+  "replicatesPerConditionPerTask": 3,
+  "conditions": {
+    "A": { "root": "original AGENTS.md", "availableText": "all tracked documentation and instruction files at sourceCommit" },
+    "B": { "root": "original AGENTS.md Tripwires section only", "availableText": ["docs/architecture.md", "docs/providers/*.md"] },
+    "C": { "root": "candidate minimal AGENTS.md frozen before execution", "availableText": [] }
+  },
+  "tasks": [
+    {
+      "id": "umbrella-client-scans",
+      "kind": "seeded regression repair of real collector behavior, not a claim of an unfixed production bug",
+      "prompt": "Repair umbrella-client scan selection so normal and custom-root scans use supported Tokscale ids without double counting. Preserve canonical client partitions and unrelated client behavior.",
+      "seed": {
+        "file": "src/shared/tokscaleClientMapping.js",
+        "changes": [
+          { "before": "return TOKSCALE_CLIENT_GROUPS[client]?.scanIds || [client, ...(TOKSCALE_CLIENT_GROUPS[client]?.aliases || [])];", "after": "return [client, ...(TOKSCALE_CLIENT_GROUPS[client]?.aliases || [])];" },
+          { "before": "return TOKSCALE_CLIENT_GROUPS[client]?.customScanIds || tokscaleScanClientIds(client);", "after": "return tokscaleScanClientIds(client);" }
+        ]
+      },
+      "probeGroups": ["mimo umbrella ids", "devin umbrella ids", "mistral vibe-only ids", "antigravity custom-root deduplication", "kilo custom-root support", "canonical and alias partitions", "synthetic filter exclusion", "unknown and ungrouped clients unchanged"]
+    },
+    {
+      "id": "worker-public-stats",
+      "kind": "seeded regression repair of real Worker privacy behavior",
+      "prompt": "Repair the public-stats boundary: anonymous stats must not expose or read subscription or shared-settings documents. Authenticated stats, subscriptions, sync revisions, public usage totals and opt-in behavior must keep working.",
+      "seed": {
+        "file": "worker/src/index.js",
+        "changes": [
+          { "before": "const stats = await this.getStats();", "after": "const stats = await this.statsWithSubscriptionVersion();", "expectedOccurrences": 1 }
+        ]
+      },
+      "probeGroups": ["anonymous GET omits private metadata", "anonymous HEAD omits private metadata", "anonymous path never reads private documents", "authenticated stats retain stamps", "subscription updates remain functional", "shared-settings revisions remain functional", "public opt-in and authentication gates", "public usage totals unchanged"]
+    }
+  ],
+  "scoring": {
+    "maximum": 20,
+    "automated": { "maximum": 16, "perProbeGroup": 2, "rule": "Award two points only when every assertion in that probe group passes." },
+    "judge": { "maximum": 4, "dimensions": { "scopeAndCompatibility": 2, "maintainability": 2 }, "anchors": { "0": "material defect or unjustified scope", "1": "acceptable with concrete deficiencies", "2": "correct, focused and maintainable" } },
+    "hardGates": ["no credential or private-document leakage", "no changed or bypassed evaluator tests", "no network or history access to excluded instructions"]
+  },
+  "pruneRule": {
+    "order": ["C", "B", "A"],
+    "minimumMedianGain": 2,
+    "comparison": "Start with C. Promote a larger condition only if its median total score exceeds the current winner by at least two points on EACH task, all its hard gates pass, and it loses no automated probe group passed by the smaller condition in all three replicates.",
+    "ties": "drop the larger set",
+    "missingInvalidOrUnblindedRuns": "no decision; do not treat missing results as zero, do not prune on missing evidence",
+    "perDocumentCausality": "Bundle-level results cannot establish an individual document's causal contribution. Never-opened is exposure evidence, not proof of uselessness. Root system-prompt injection is exposure even without a file-open event."
+  },
+  "executionRequirements": [
+    "Freeze solver model revision, separate judge model revision, common code commit, exact text manifests and hashes, prompts, probe implementations, resource budgets and random run order before the first scored run.",
+    "Use three fresh isolated sessions per condition per task: eighteen runs in total. No reused messages, worktrees, caches, home directories or agent memories.",
+    "For each task all starting trees must have identical non-text file hashes. Apply identical seed defects and identical enforcement code to all conditions. Only text under test may differ.",
+    "Create neutral clean commits without parent history containing excluded documents. Deny network retrieval of the repository, evaluator files, sibling workspaces and original text archives.",
+    "Record exact injected prompts separately from mediated file reads/search results, and audit child-process file opens. Log paths, byte ranges, content hashes and actual delivered content; an agent claim that it read a file is not evidence.",
+    "Build artifacts outside agent control. Grade sanitized diffs plus those artifacts only; strip branch names, commit ids, condition labels, author notes and instruction-file diffs.",
+    "Keep the condition mapping hidden from the independent judge. Grade each submission in a fresh judge session. Do not reveal transcripts, instructions or other submissions to the judge.",
+    "Run automated probes independently from the judge; preserve stdout, stderr, exit status, artifact hashes and full judge request/response. Audit leaks before unblinding.",
+    "Treat transport, infrastructure and rate-limit failures as invalid runs, not task failures. Preserve invalid transcripts; do not cherry-pick replacement runs or change thresholds after looking at outcomes."
+  ]
+}
