@@ -520,6 +520,8 @@
   animation: sync-receive 4s ease-out 1.15s infinite;
 }
 .sync-flow-row > .sync-node:last-child::after { animation-delay: 2.65s; }
+.is-offscreen .sync-beam-pulse,
+.is-offscreen .sync-flow-row > .sync-node::after { animation-play-state: paused; }
 @keyframes sync-transmit {
   0% { opacity: 0; transform: translate(var(--tail-x), var(--tail-y)); }
   6%, 29% { opacity: 1; }

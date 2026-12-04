@@ -83,11 +83,11 @@
 
     <main id="main">
       <section class="hero" id="top">
-        <div class="hero-rays" data-react-island="side-rays" aria-hidden="true"></div>
+        <div class="hero-rays" aria-hidden="true"></div>
         <div class="hero-grain" aria-hidden="true"></div>
 
         <div class="shell hero-head">
-          <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest">
+          <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest" data-ambient-motion>
             <span class="release-tag" data-release-tag>v0.102.0</span>
             <span class="release-divider" aria-hidden="true"></span>
             <span class="release-label" data-i18n="hero.release">Release notes</span>
@@ -155,10 +155,19 @@
               </div>
             </div>
           </div>
-          <div data-react-island="hero-stage"></div>
+          <div class="hero-stage-frame hero-live-preview" data-hero-preview>
+            <div class="hero-stage-window-shell">
+              <div class="app-window"></div>
+              <span class="hero-stage-halo" aria-hidden="true">
+                <span class="hero-stage-halo-bloom"><span class="hero-stage-halo-bloom-ring"></span></span>
+                <span class="hero-stage-halo-line"></span>
+                <span class="hero-stage-halo-spot"></span>
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div class="shell hero-tools" data-react-island="tools-directory"></div>
+        <div class="shell hero-tools" data-react-island="tools-directory" data-ambient-motion></div>
       </section>
 
       <section class="section" id="desktop" data-reveal>
@@ -173,6 +182,7 @@
         <div class="desk-wrap shell">
           <div class="desk-screen">
             <div class="desk-scene" data-react-island="live-desktop"></div>
+            <button type="button" class="btn btn-primary desktop-retry" data-i18n="desktop.retry" hidden>Reload page to retry the preview</button>
           </div>
         </div>
       </section>
@@ -206,7 +216,7 @@
             <h2 data-i18n="privacy.sec.title">Local first. Synced only if you want.</h2>
             <p class="section-lede" data-i18n="privacy.sec.lede">Use Token Monitor on one device or sync via iCloud Drive or your own hub. Prompts, replies and source code stay on your device.</p>
           </header>
-          <div data-react-island="sync-privacy"></div>
+          <div data-react-island="sync-privacy" data-ambient-motion></div>
         </div>
       </section>
 

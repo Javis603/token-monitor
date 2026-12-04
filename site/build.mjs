@@ -28,6 +28,8 @@ const assets = [
   ["assets/icon.png", "assets/icon.png"],
   ["assets/app-small.webp", "assets/app-small.webp"],
   ["assets/brand-small.png", "assets/brand-small.png"],
+  ["assets/hero-rays.webp", "assets/hero-rays.webp"],
+  ["assets/hero-rays-mobile.webp", "assets/hero-rays-mobile.webp"],
   ["assets/quota-alerts-icon.svg", "assets/quota-alerts-icon.svg"],
   ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
   ...iconNames.map((name) => [`assets/icons/${name}.svg`, `assets/icons/${name}.svg`]),
@@ -46,7 +48,7 @@ function rewriteHtml(html) {
   // beside the concatenated i18n/main script.
   return html
     .replace(/\s*<link rel="stylesheet" href="styles\/site\/foundation\.css(?:\?[^"]*)?">[\s\S]*?<link rel="stylesheet" href="styles\/site\/closing\.css(?:\?[^"]*)?">/, `\n    <link rel="stylesheet" href="site.css?v=${assetVersion}">`)
-    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script src="islands.js?v=${assetVersion}" defer></script>`)
+    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script type="module" src="islands.js?v=${assetVersion}"></script>`)
     .replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
 }
 
@@ -69,9 +71,11 @@ await writeFile(new URL("app.js", outputRoot), await concat(jsFiles));
 // the contract this build depends on.
 await bundle({
   entryPoints: [fileURLToPath(new URL("scripts/islands.jsx", siteRoot))],
-  outfile: fileURLToPath(new URL("islands.js", outputRoot)),
+  outdir: fileURLToPath(outputRoot),
+  chunkNames: "chunks/[name]-[hash]",
   bundle: true,
-  format: "iife",
+  splitting: true,
+  format: "esm",
   platform: "browser",
   target: ["es2020"],
   jsx: "automatic",

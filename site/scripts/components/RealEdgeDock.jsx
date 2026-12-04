@@ -110,11 +110,15 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   var [kinds, setKinds] = useState(null);
   var [cells, setCells] = useState([]);
   var [focus, setFocus] = useState(null);
+  var [loadBubble, setLoadBubble] = useState(false);
   var [measured, setMeasured] = useState(null);
   var reveal = useRef(0);
   var activeCell = useRef(null);
   function selectCell(index) {
-    if (activeCell.current === null && index !== null) reveal.current++;
+    if (activeCell.current === null && index !== null) {
+      reveal.current++;
+      setLoadBubble(true);
+    }
     activeCell.current = index;
     if (index === null) setMeasured(null);
     setFocus(index);
@@ -330,7 +334,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
           src={src.rail}
         />
       </div>
-      <div
+      {loadBubble && <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}
         style={{ "--dock-bubble-width": cardWidth + M.bubbleTail + "px" }}
       >
@@ -341,7 +345,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
           src={src.bubble}
           tabIndex={bubble ? 0 : -1}
         />
-      </div>
+      </div>}
     </>
   );
 

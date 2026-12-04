@@ -205,6 +205,32 @@ test("generic agent prompt is readable without scripts and consistent across ent
   assert.deepEqual(prompts[0], prompts[1]);
 });
 
+test("guide labels use the selected language on first load", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const ready = [];
+  const label = {
+    textContent: "Docs menu",
+    getAttribute: name => name === "data-i18n" ? "docs.menu" : null
+  };
+  const context = {
+    document: {
+      readyState: "interactive",
+      body: { classList: { contains: () => false } },
+      documentElement: { lang: "en" },
+      addEventListener(event, callback) { if (event === "DOMContentLoaded") ready.push(callback); },
+      querySelector: () => null,
+      querySelectorAll: selector => selector === "[data-i18n], [data-i18n-attr]" ? [label] : []
+    },
+    window: { location: { search: "", hash: "" }, navigator: { language: "ja" }, addEventListener() {} }
+  };
+  for (const script of ["app.js", "docs.js"]) {
+    runInNewContext(await readFile(new URL(`_site/${script}`, root), "utf8"), context);
+  }
+  assert.equal(ready.length, 2);
+  ready[0]();
+  assert.equal(label.textContent, "ドキュメントのメニュー");
+});
+
 test("topic navigation encodes fragment text and highlights the final Unicode section", async () => {
   const { runInNewContext } = await import('node:vm');
   const source = await readFile(new URL('site/scripts/docs.js', root), 'utf8');
@@ -513,23 +539,42 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
-test("homepage icons resolve from source stylesheets and from the Pages bundle", async () => {
+test("homepage assets resolve from source stylesheets and from the Pages bundle", async () => {
   for (const path of ["site/styles/site/foundation.css", "site/styles/site/hero.css",
     "site/styles/site/surfaces.css", "_site/site.css"]) {
     const url = new URL(path, root);
     const css = await readFile(url, "utf8");
-    const icons = [...css.matchAll(/url\("([^"]*assets\/icons\/[^"]+)"\)/g)];
-    assert.ok(icons.length > 0, path);
-    for (const [, source] of icons) assert.ok((await stat(new URL(source, url))).isFile(), source);
+    const assets = [...css.matchAll(/url\("((?:\.\.\/)*assets\/[^"]+)"\)/g)];
+    assert.ok(assets.length > 0, path);
+    for (const [, source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
   }
 });
 
-test("the live preview pages reuse the same versioned translation script", async () => {
+test("the Pages build loads the desktop preview through a separate module", async () => {
+  const indexUrl = new URL("_site/index.html", root);
+  const html = await readFile(indexUrl, "utf8");
+  const entry = html.match(/<script type="module" src="(islands\.js\?v=[^"]+)"><\/script>/);
+  assert.ok(entry);
+  const script = await readFile(new URL(entry[1], indexUrl), "utf8");
+  const desktop = script.match(/import\("(\.\/chunks\/LiveDesktop-[^"]+\.js)"\)/);
+  assert.ok(desktop);
+  assert.ok((await stat(new URL(desktop[1], indexUrl))).isFile());
+});
+
+test("the live preview pages preserve synchronous bootstrap and defer subsequent scripts in order", async () => {
   const scripts = new Set();
   for (const page of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
     const url = new URL(`_site/app/src/electron/renderer/${page}`, root);
     const html = await readFile(url, "utf8");
-    const urls = [...html.matchAll(SCRIPT_TAG)].map(match => new URL(match[1], url));
+    const tags = [...html.matchAll(SCRIPT_TAG)];
+    const urls = tags.map(match => new URL(match[1], url));
+    assert.match(urls[0].pathname, /\/bridge(?:-dock)?\.js$/, page);
+    for (const tag of tags) {
+      const isHeadBoot = page === "index.html" && tag[1].includes("/index.head.js?");
+      assert.equal(tag[0].includes('" defer>'), !isHeadBoot, tag[1]);
+      if (isHeadBoot) assert.ok(tag.index < html.indexOf('<link rel="stylesheet"'));
+    }
+    if (page === "index.html") assert.ok(urls.some(script => script.pathname.endsWith("/index.head.js")));
     const translations = urls.filter(script => script.pathname.endsWith("/i18n.js"));
     assert.equal(translations.length, 1, page);
     assert.ok(translations[0].searchParams.get("v"), page);

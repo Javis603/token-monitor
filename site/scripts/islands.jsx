@@ -1,7 +1,4 @@
 import { createRoot } from "react-dom/client";
-import SideRays from "./components/SideRays.jsx";
-import HeroStage from "./components/HeroStage.jsx";
-import LiveDesktop from "./components/LiveDesktop.jsx";
 import ToolsDirectory from "./components/ToolsDirectory.jsx";
 import SurfacesBento from "./components/SurfacesBento.jsx";
 import PluginsShowcase from "./components/PluginsShowcase.jsx";
@@ -9,9 +6,6 @@ import SyncPrivacySection from "./components/SyncPrivacySection.jsx";
 import { DEMO_UPDATE_MS, demoStats } from "../app-demo/demoFleet.js";
 
 var ISLANDS = {
-  "side-rays": SideRays,
-  "hero-stage": HeroStage,
-  "live-desktop": LiveDesktop,
   "tools-directory": ToolsDirectory,
   "surfaces-bento": SurfacesBento,
   "plugins-showcase": PluginsShowcase,
@@ -55,6 +49,7 @@ window.tokenMonitorSiteDemo = {
     };
   }
 };
+window.dispatchEvent(new Event("token-monitor-site-demo-ready"));
 window.setInterval(() => {
   if (document.hidden || !demoSubscribers.size) return;
   snapshotTime = Date.now();
@@ -67,24 +62,45 @@ function mountAllIslands() {
   nodes.forEach(function (host) {
     if (host.dataset.reactMounted === "1") return;
     var name = host.getAttribute("data-react-island");
-    var Component = ISLANDS[name];
-    if (!Component) return;
-    host.dataset.reactMounted = "1";
-    function mount() { createRoot(host).render(<Component />); }
-    if (name === "live-desktop" && window.IntersectionObserver) {
-      // The renderer measures its clipped Notch before it can expose a hit target.
-      // Defer the whole desktop using its visible stage as the observer target.
-      var observer = new IntersectionObserver(function (entries) {
-        if (entries.some(entry => entry.isIntersecting)) {
-          observer.disconnect();
-          mount();
-        }
-      }, { rootMargin: "180px" });
-      observer.observe(host.parentElement);
+    if (name === "live-desktop") {
+      host.dataset.reactMounted = "1";
+      mountDesktopOnApproach(host);
     } else {
-      mount();
+      var Component = ISLANDS[name];
+      if (!Component) return;
+      host.dataset.reactMounted = "1";
+      createRoot(host).render(<Component />);
     }
   });
+}
+
+function mountDesktopOnApproach(host) {
+  async function mount() {
+    var LiveDesktop;
+    try {
+      ({ default: LiveDesktop } = await import("./components/LiveDesktop.jsx"));
+    } catch {
+      // A reload can recover both a failed fetch and an outdated chunk URL.
+      var retry = host.parentElement.querySelector(".desktop-retry");
+      retry.addEventListener("click", () => window.location.reload());
+      retry.hidden = false;
+      return;
+    }
+    createRoot(host).render(<LiveDesktop />);
+  }
+  if (!window.IntersectionObserver) {
+    mount();
+    return;
+  }
+  // The placeholder already reserves the desktop's space. Fetch the desktop
+  // code and start its renderer frames when the visitor approaches that stage.
+  var observer = new IntersectionObserver(function (entries) {
+    if (entries.some(entry => entry.isIntersecting)) {
+      observer.disconnect();
+      mount();
+    }
+  }, { rootMargin: "240px" });
+  observer.observe(host.parentElement);
 }
 
 if (document.readyState === "loading") {

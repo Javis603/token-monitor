@@ -1,5 +1,5 @@
 /* Hero: a short centred statement over a single live stage for the App's
-   surfaces, on a near-black field lit by shader rays. */
+   surfaces, on a near-black field with blue light. */
 .hero {
   position: relative;
   isolation: isolate;
@@ -17,16 +17,9 @@
   transform: translateX(-50%);
   overflow: hidden;
   pointer-events: none;
+  background: url("../../assets/hero-rays.webp") center / 100% 100% no-repeat;
   mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
-}
-.side-rays-container { display: block; width: 100%; height: 100%; }
-.hero-rays.is-static,
-.hero-rays:empty,
-.side-rays-container.is-static {
-  background:
-    radial-gradient(ellipse at 78% 16%, rgba(91, 157, 255, 0.12), transparent 34%),
-    radial-gradient(ellipse at 28% 62%, rgba(106, 80, 184, 0.08), transparent 42%);
 }
 .hero-grain {
   position: absolute;
@@ -61,7 +54,6 @@
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
-  animation: rise-in 0.9s var(--ease-out) both;
 }
 .release-badge::before {
   content: "";
@@ -78,6 +70,7 @@
   animation: release-beam 4s linear infinite;
 }
 @keyframes release-beam { to { --beam-angle: 360deg; } }
+.release-badge.is-offscreen::before { animation-play-state: paused; }
 .release-badge:hover { border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.05); color: var(--ink); }
 .release-tag { color: var(--ink); font-size: 12.5px; font-weight: 560; font-variant-numeric: tabular-nums; }
 .release-divider { width: 1px; height: 12px; background: var(--hair-strong); }
@@ -95,8 +88,8 @@
   line-height: 0.95;
   letter-spacing: -0.052em;
 }
-.hero-title > span { color: #fff; text-wrap: balance; animation: rise-in 1s var(--ease-out) both; }
-.hero-title .hero-title-quiet { color: #b4c7e7; animation-delay: 0.08s; }
+.hero-title > span { color: #fff; text-wrap: balance; }
+.hero-title .hero-title-quiet { color: #b4c7e7; }
 @supports (background-clip: text) {
   .hero-title .hero-title-quiet {
     background: linear-gradient(180deg, #e2ebfa 10%, #a6bbdf 92%);
@@ -111,7 +104,6 @@
   font-size: clamp(16px, 1.35vw, 18px);
   line-height: 1.6;
   text-wrap: balance;
-  animation: rise-in 1s 0.14s var(--ease-out) both;
 }
 .hero-downloads {
   display: grid;
@@ -126,7 +118,6 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  animation: rise-in 1s 0.2s var(--ease-out) both;
 }
 .hero-meta {
   display: flex;
@@ -136,7 +127,6 @@
   margin: 0;
   font-size: 13px;
   font-weight: 550;
-  animation: rise-in 1s 0.26s var(--ease-out) both;
 }
 .hero-meta a {
   display: inline-flex;
@@ -173,7 +163,6 @@
 html[data-platform="mac"] .hero-meta [data-platform-download="mac"],
 html[data-platform="windows"] .hero-meta [data-platform-download="windows"],
 html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { display: none; }
-@keyframes rise-in { from { opacity: 0; transform: translateY(16px); filter: blur(6px); } }
 
 /* Product stage. */
 .hero-shot {
@@ -183,11 +172,11 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   grid-template-columns: minmax(0, 1fr);
   width: min(1180px, calc(100% - 48px));
   margin: clamp(56px, 7vw, 88px) auto 0;
-  animation: shot-in 1.4s 0.25s var(--ease-out) both;
 }
-.hero-shot > :is(.hero-stage-placeholder, [data-react-island="hero-stage"]) { grid-area: 1 / 1; }
+.hero-shot > :is(.hero-stage-placeholder, .hero-live-preview) { grid-area: 1 / 1; }
 .hero-shot:has(iframe[data-loaded]) .hero-stage-placeholder { display: none; }
-.hero-shot:not(:has(iframe[data-loaded])) [data-react-island="hero-stage"] { visibility: hidden; }
+.hero-live-preview:not(:has(iframe[data-loaded])) { visibility: hidden; }
+.hero-stage-window-shell > .app-window { width: 100%; height: 100%; }
 .hero-preview-skeleton {
   width: 100%;
   aspect-ratio: 1180 / 760;
@@ -313,7 +302,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .hero-skeleton-totals span:nth-child(2) { width: 72%; height: 24px; }
   .hero-skeleton-totals span:last-child { width: 22%; height: 6px; margin-top: 0; }
 }
-@keyframes shot-in { from { opacity: 0; } }
 .hero-horizon {
   position: absolute;
   z-index: -1;
@@ -331,21 +319,13 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   background: radial-gradient(50% 50% at 50% 50%, rgba(79, 145, 255, 0.20), transparent 70%);
   filter: blur(24px);
 }
-.hero-stage-body { position: relative; }
 .hero-stage-frame {
   position: relative;
   display: flex;
   justify-content: center;
   width: 100%;
-  transition: height 0.7s var(--ease-out);
 }
 .hero-stage-window-shell { position: relative; flex: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .hero-stage-shell-dashboard {
-    transform: perspective(2400px) rotateX(calc(4deg * var(--dashboard-tilt-amount, 1)));
-    transform-origin: center bottom;
-  }
-}
 .hero-view-dash {
   overflow: hidden;
   box-shadow:
@@ -417,12 +397,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   height: 22px;
   transform: translate(-50%, -50%);
 }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .hero-stage-halo-spot {
-    left: var(--hero-reflection-x, 50%);
-    transition: left 560ms var(--ease-out);
-  }
-}
 .hero-stage-halo-spot::before {
   content: "";
   position: absolute;
@@ -449,6 +423,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   }
   /* Fade in the light below the browser's solid status-bar background. */
   .hero-rays {
+    background-image: url("../../assets/hero-rays-mobile.webp");
     opacity: 0.32;
     -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 78%, transparent);
     mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 78%, transparent);
@@ -464,7 +439,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .hero-actions .copy-command code { font-size: 12px; }
   .hero-actions .copy-command-icon { margin: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .hero-shot { animation: none; } }
 
 /* CJK headlines are wider per glyph and read best without negative tracking. */
 :is(:lang(zh-TW), :lang(zh-CN), :lang(ja), :lang(ko)) .hero-title { font-size: clamp(36px, calc(24px + 4.8vw), 74px); letter-spacing: -0.01em; line-height: 1.08; }
@@ -512,6 +486,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   animation: marquee 70s linear infinite;
 }
 .tool-marquee.is-reverse .tool-track { animation-direction: reverse; animation-duration: 80s; }
+.hero-tools.is-offscreen .tool-track { animation-play-state: paused; }
 @keyframes marquee { to { transform: translateX(calc(-50% - 5px)); } }
 .tool-chip {
   display: inline-flex;
@@ -688,12 +663,17 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.1),
     var(--shadow-deep);
-  animation: desk-on 1.4s var(--ease-out) both;
-}
-@keyframes desk-on {
-  from { opacity: 0; transform: translateY(24px) scale(0.985); filter: brightness(0.4); }
 }
 .desk-scene, .live-desktop { position: absolute; inset: 0; }
+.desktop-retry {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  white-space: normal;
+}
+.desktop-retry[hidden] { display: none; }
 .desktop-wallpaper {
   position: absolute;
   inset: 0;
@@ -772,7 +752,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 @media (max-width: 900px) {
   .desktop-lede { display: none; }
   .desktop-compact-lede { display: block; }
-  .desk-screen { min-height: 260px; max-height: none; aspect-ratio: auto; }
+  /* Reserve the default Notch preview's 280px stage and 66px controls. */
+  .desk-screen { min-height: 346px; max-height: none; aspect-ratio: auto; }
   .desk-scene { position: relative; }
   .compact-desktop-controls {
     display: flex;
