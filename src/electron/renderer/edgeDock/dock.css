@@ -1116,6 +1116,19 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 .edge-dock-root[data-side="left"] { --edge-dock-rail-shift: -14px; }
 .edge-dock-root.is-revealing { animation: edge-dock-rail-in 150ms cubic-bezier(0.33, 1, 0.68, 1) both; }
 
+/* An always-visible rail unfurls instead: the main process grows its silhouette
+   from the centre outward, and the cells fade in where the body has reached. */
+.edge-dock-content.is-unfurling {
+  /* The fade sits in the shoulders, outside the body, so the mask is fully
+     opaque over every cell by the last frame and dropping it changes nothing. */
+  --edge-dock-unfurl-feather: 24px;
+  mask-image: linear-gradient(to bottom,
+    transparent calc(var(--edge-dock-unfurl-top) - var(--edge-dock-unfurl-feather)),
+    #000 var(--edge-dock-unfurl-top),
+    #000 var(--edge-dock-unfurl-bottom),
+    transparent calc(var(--edge-dock-unfurl-bottom) + var(--edge-dock-unfurl-feather)));
+}
+
 @keyframes edge-dock-card-in {
   from { opacity: 0; transform: translateY(var(--edge-dock-card-enter-shift)); }
   to { opacity: 1; transform: none; }
