@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import NotchGeo from "../../../src/electron/notch/geometry.js";
 import NotchBlur from "../../../src/electron/notch/blur.js";
 import Shapes from "../../../src/electron/renderer/edgeDock/shapes.js";
@@ -99,7 +99,7 @@ function framePayload(current, progress, expanded, slots) {
 // `embedded` puts the notch on a desktop the caller draws (LiveDesktop.jsx):
 // the caller owns the wallpaper and menu bar; the panel opens once to show
 // itself, then waits for the pointer.
-export default function RealNotch({ embedded = false, compact = false }) {
+export default function RealNotch({ embedded = false, compact = false, onFirstRender }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var frameRef = useRef(null);
@@ -113,6 +113,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
   var [shape, setShape] = useState("auto");
   var [expanded, setExpanded] = useState(compact);
   var [ready, setReady] = useState(false);
+  var reportedFirstRender = useRef(false);
   var [content, setContent] = useState({ height: 180, slots: { left: 17, right: 42 } });
   var [clock, setClock] = useState("");
   var [src] = useState(function () {
@@ -152,7 +153,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
     return function () { observer.disconnect(); };
   }, [ready, embedded]);
 
-  useEffect(function animate() {
+  useLayoutEffect(function animate() {
     if (!ready) return undefined;
     function send(progress) {
       var frame = frameRef.current;
@@ -207,6 +208,10 @@ export default function RealNotch({ embedded = false, compact = false }) {
           if (previous.height === height && JSON.stringify(previous.slots) === JSON.stringify(slots)) return previous;
           return { height, slots };
         });
+        if (onFirstRender && message.slots && !reportedFirstRender.current) {
+          reportedFirstRender.current = true;
+          onFirstRender();
+        }
       } else if (!compact && message.event === "pointer") {
         var bounds = progressRef.current > 0.5 ? current.open : current.closed;
         var x = message.x + current.canvas.x;
@@ -226,7 +231,7 @@ export default function RealNotch({ embedded = false, compact = false }) {
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [compact, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
+  }, [compact, onFirstRender, current.open.x, current.open.y, current.open.width, current.open.height, current.closed.x, current.closed.y, current.closed.width, current.closed.height, current.canvas.x, current.canvas.y]);
 
   useEffect(function disposeCloseTimer() {
     return () => window.clearTimeout(closeTimer.current);

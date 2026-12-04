@@ -574,11 +574,13 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   overflow: hidden;
   border-radius: 18px;
   isolation: isolate;
+  background: var(--demo-wallpaper);
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.1),
     var(--shadow-deep);
 }
-.desk-scene, .live-desktop { position: absolute; inset: 0; }
+.desk-scene, .live-desktop, .desktop-workspace { position: absolute; inset: 0; }
+.live-desktop:not([data-ready]) > .desktop-workspace { visibility: hidden; }
 .desktop-retry {
   position: absolute;
   inset: 0;
@@ -596,7 +598,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
-.live-desktop {
+.desk-screen {
   --demo-wallpaper:
     radial-gradient(ellipse 108% 96% at 95% 113%,
       #11162c 36%, #243657 54%, #445a80 64%, #9995ab 68%, #f5cabb 69%, transparent 70%),
@@ -639,10 +641,14 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 .desktop-menubar-left strong { font-weight: 650; }
 .desktop-menu-clock { flex: none; font-variant-numeric: tabular-nums; }
 .desktop-menu-clock-short { display: none; }
+.desktop-menubar .desktop-menu-clock { width: 160px; text-align: right; }
+.desktop-menubar[data-short-clock] .desktop-menu-clock { width: 72px; }
 .desktop-tray-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
+  flex: none;
+  width: 104px;
   height: 30px;
   min-width: 0;
   padding: 0 5px;

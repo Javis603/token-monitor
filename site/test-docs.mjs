@@ -529,6 +529,20 @@ test("homepage captures and new preview frames start from the same demo reading"
   assert.ok(next.liveRate.speed > 0);
 });
 
+test("homepage daily counters reset at the visitor's midnight", () => {
+  const opened = new Date(2026, 11, 4, 15, 0);
+  const seed = homepageDemoStats(opened);
+  const wrap = (6 * 60 + 45) * 60000;
+  const before = homepageDemoStats(new Date(+opened + wrap - DEMO_UPDATE_MS), wrap - DEMO_UPDATE_MS, seed);
+  const after = homepageDemoStats(new Date(+opened + wrap), wrap, before);
+  assert.ok(after.stats.periods.today.totalTokens > before.stats.periods.today.totalTokens);
+  assert.ok(after.liveRate.speed > 0);
+  const midnight = new Date(2026, 11, 5);
+  const nextDay = homepageDemoStats(midnight, +midnight - +opened, after);
+  assert.equal(nextDay.stats.periods.today.totalTokens, demoStats(midnight).stats.periods.today.totalTokens);
+  assert.equal(nextDay.records[0].periodWindows.today.key, "2026-12-05");
+});
+
 test("renderer bundling consumes through the actual script end tag", () => {
   const source = '<script src="demo.js"></script-extra></SCRIPT ><main></main>';
   assert.equal(source.replace(SCRIPT_TAG, ""), "<main></main>");

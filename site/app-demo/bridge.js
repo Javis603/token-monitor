@@ -16,6 +16,8 @@ var params = new URLSearchParams(window.location.search);
 var surface = params.get("surface") || "";
 var embed = params.get("embed");
 var heroPreview = embed === "hero" || embed === "hero-widget";
+var hostedHero = heroPreview && window.frameElement?.closest("[data-hero-preview]");
+var trayPreview = params.get("presentation") === "tray";
 var listeners = Object.create(null);
 function getDemoHost() {
   try {
@@ -73,7 +75,7 @@ function demoSettings() {
     homeLimitAccountCount: DEMO_LIMIT_PROVIDERS.length,
     dashboardQuotaProviderOrder: demoLimitProviders,
     dashboardFlowMode: "stagger"
-  }, params.get("presentation") === "tray" ? { trayMode: true } : {}, lang ? { language: lang } : {});
+  }, trayPreview ? { trayMode: true } : {}, lang ? { language: lang } : {});
 }
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
@@ -385,7 +387,7 @@ function seedDashboardRates() {
   // The dashboard's classic script shares this page scope. Seed its reading
   // baseline and chart directly, leaving the stream for real demo snapshots.
   var now = Date.parse(current.records[0].updatedAt);
-  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt));
+  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt, current.activityDay));
   rateHistory.reset();
   var replayTime;
   function replayTracker() {
@@ -403,7 +405,7 @@ function seedDashboardRates() {
   }
   for (var offset = 32; offset > 0; offset--) {
     replayTime = now - offset * DEMO_UPDATE_MS;
-    var frame = demoStatsWithThroughputAt(current.stats, current.sampleAt - offset * DEMO_UPDATE_MS);
+    var frame = demoStatsWithThroughputAt(current.stats, current.sampleAt - offset * DEMO_UPDATE_MS, current.activityDay);
     var entries = frame.devices.map(device => ({
       id: device.deviceId, period: device.periods.today
     }));
@@ -415,8 +417,8 @@ function seedDashboardRates() {
 }
 
 function heroReady() {
-  if (window.parent === window) startHeroUpdates();
-  else toHost({ event: "heroReady" });
+  toHost({ event: "heroReady" });
+  if (!hostedHero) startHeroUpdates();
 }
 
 var handlers = {
@@ -432,7 +434,10 @@ var handlers = {
     return current.stats;
   },
   "dashboard.ready": function () { if (embed === "hero") heroReady(); },
-  "signalContentReady": function () { if (embed === "hero-widget") heroReady(); },
+  "signalContentReady": function () {
+    if (embed === "hero-widget") heroReady();
+    else if (trayPreview) toHost({ event: "trayReady" });
+  },
   "openDashboard": function () {
     var url = new URL("dashboard/dashboard.html", window.location.href);
     url.searchParams.set("lang", settings.language);

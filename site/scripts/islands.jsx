@@ -103,7 +103,7 @@ function mountDesktopOnApproach(host) {
       observer.disconnect();
       mount();
     }
-  }, { rootMargin: "240px" });
+  }, { rootMargin: "480px 0px" });
   observer.observe(host.parentElement);
 }
 

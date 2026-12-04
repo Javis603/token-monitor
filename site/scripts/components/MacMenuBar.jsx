@@ -37,7 +37,7 @@ export function MacStatusIcons() {
     </svg>
   </span>;
 }
-export function MacClock({ compact = false }) {
+export function MacClock({ compact = false, timeOnly = false }) {
   const { lang } = useSiteLang();
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -48,14 +48,14 @@ export function MacClock({ compact = false }) {
   const time = { hour: "numeric", minute: "2-digit" };
   const full = compact ? { weekday: "short", ...time } : { weekday: "short", month: "short", day: "numeric", ...time };
   return <time className="desktop-menu-clock" dateTime={now.toISOString()}>
-    <span className="desktop-menu-clock-full">{now.toLocaleString(lang, full)}</span>
+    <span className="desktop-menu-clock-full">{now.toLocaleString(lang, timeOnly ? time : full)}</span>
     {compact && <span className="desktop-menu-clock-short">{now.toLocaleString(lang, time)}</span>}
   </time>;
 }
 
-export function MacMenuBar({ tray, hidden }) {
+export function MacMenuBar({ tray, hidden, shortClock }) {
   const { t } = useSiteLang();
-  return <div className="desktop-menubar" hidden={hidden}>
+  return <div className="desktop-menubar" hidden={hidden} data-short-clock={shortClock ? "" : undefined}>
     <span className="desktop-menubar-left">
       <img src="assets/icons/os-apple.svg" alt="" width="14" height="14" />
       <strong>Token Monitor</strong>
@@ -66,7 +66,7 @@ export function MacMenuBar({ tray, hidden }) {
     <span className="desktop-menubar-right">
       {tray}
       <MacStatusIcons />
-      <MacClock />
+      <MacClock timeOnly={shortClock} />
     </span>
   </div>;
 }
