@@ -6,6 +6,7 @@ const test = require('node:test');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
+const { createFullScreenProbe } = require('../../src/electron/edgeDock/fullScreenProbe');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
 
 class FakeWebContents extends EventEmitter {
@@ -1674,6 +1675,65 @@ test('a failing full-screen probe does not restore the rail over a game', (t) =>
   assert.equal(rail.opacity, 0, 'the sustained-exit window restarts once the probe recovers');
   advance(1800);
   assert.equal(rail.opacity, 1, 'a sustained exit after recovery restores the rail');
+});
+
+test('a failing production probe read does not restore the rail over a game', (t) => {
+  const advance = mockDockClock(t);
+  const monitor = { x: 0, y: 0, width: 1200, height: 900 };
+  const rect = ({ x, y, width, height }) => ({ left: x, top: y, right: x + width, bottom: y + height });
+  let readFails = false;
+  let gamePresent = true;
+  const exported = {
+    GetTopWindow: () => {
+      if (readFails) throw new Error('reader failed');
+      return gamePresent ? 'game' : null;
+    },
+    GetWindow: () => null,
+    IsWindowVisible: () => true,
+    IsIconic: () => false,
+    GetWindowLongPtrW: () => 0,
+    DwmGetWindowAttribute: (_hwnd, _attribute, out) => { out[0] = 0; return 0; },
+    GetWindowThreadProcessId: (_hwnd, pid) => { pid[0] = 42; return 1; },
+    GetClassNameW: (_hwnd, buffer) => buffer.write('GameWindow', 'utf16le') / 2,
+    GetWindowRect: (_hwnd, out) => { Object.assign(out, rect(monitor)); return true; },
+    MonitorFromWindow: () => 'monitor',
+    GetMonitorInfoW: (_monitor, info) => { info.rcMonitor = rect(monitor); return true; }
+  };
+  const fakeKoffi = {
+    load() {
+      return {
+        func(signature, ...rest) {
+          const name = rest.length ? signature : signature.match(/(\w+)\(/)[1];
+          if (!exported[name]) throw new Error(`Cannot find function '${name}'`);
+          return exported[name];
+        }
+      };
+    },
+    struct: (name) => name,
+    sizeof: () => 40
+  };
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: createFullScreenProbe({ platform: 'win32', pid: 1, koffi: fakeKoffi })
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0, 'the game fills the display');
+
+  readFails = true;
+  advance(3000);
+  assert.equal(rail.opacity, 0, 'failed reads must not count as a full-screen exit');
+
+  readFails = false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the game is still full screen after the reads recover');
+
+  gamePresent = false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the sustained-exit window starts after a real exit');
+  advance(1800);
+  assert.equal(rail.opacity, 1);
 });
 
 test('moving the dock to a desktop display clears the Windows full-screen exit delay', (t) => {

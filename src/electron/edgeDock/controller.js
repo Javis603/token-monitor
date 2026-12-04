@@ -217,16 +217,19 @@ function createEdgeDockController(deps) {
     } else if (force || now - fullScreenCheckedAt >= FULL_SCREEN_POLL_MS) {
       fullScreenCheckedAt = now;
       const currentDisplay = display();
-      let detected;
+      let detected = null;
       try {
-        detected = isFullScreen(currentDisplay) === true;
+        detected = isFullScreen(currentDisplay);
       } catch (error) {
         logger(`[edge-dock] full-screen check failed: ${error.message}`);
-        // A failed probe is not an exit observation: keep the last known state
-        // and restart the sustained-exit window.
+      }
+      // A failed probe (null or a throw) is not an exit observation: keep the
+      // last known state and restart the sustained-exit window.
+      if (detected === null) {
         fullScreenExitSince = null;
         return false;
       }
+      detected = detected === true;
       const sameDisplay = fullScreenDisplayId === currentDisplay?.id;
       fullScreenDisplayId = currentDisplay?.id;
       if (platform === 'win32' && fullScreen && !detected && sameDisplay) {
