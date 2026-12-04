@@ -33,6 +33,23 @@ On-demand Session Detail uses the shared streaming line reader and CodeBuddy par
 
 The shared metadata scanner still skips records above 64 KiB, so oversized user or assistant records can leave turn status stale. This metadata limit is separate from Session Detail's record bound. The desktop credential-encryption boundary described below concerns quota access; it does not prevent reading local session transcripts.
 
+## Repairing daily History
+
+Tokscale 4.24.0 deduplicates copies of the same WorkBuddy call across transcripts. A local History archive can still hold a larger observation saved before the scanner deduplicated it. Use the repair script for completed dates where you have verified the fresh graph includes the usage that belongs in History. A smaller scan can also mean transcripts were deleted, so ordinary scans continue to preserve the higher saved value.
+
+Run Tokscale 4.24.0 or later with the reporting timezone used by the saved dates. From a Token Monitor source checkout, generate a repaired copy with Node.js. For example:
+
+```sh
+tokscale graph --offline --client workbuddy --bucket-timezone Asia/Hong_Kong \
+  --since 2026-12-01 --until 2026-12-01 --no-spinner --output workbuddy-graph.json
+
+node scripts/repair-workbuddy-history.js --archive /path/to/daily-history-calendars.json \
+  --graph workbuddy-graph.json --time-zone Asia/Hong_Kong --date 2026-12-01 \
+  --output daily-history-calendars.repaired.json
+```
+
+Repeat `--date` for other verified dates in the same calendar. The command lists the observations it changed and writes to a new file. It only replaces lower matching WorkBuddy model observations from the scan. After checking the changes, stop Token Monitor and any headless agent, back up the current calendar archive and install the repaired copy as `daily-history-calendars.json`. If the current archive changed after you prepared the copy, rerun the command against the current file before replacing it.
+
 ## Limits and quota
 
 `fetchWorkbuddyLimits()` in `src/shared/providers/workbuddy/limits.js` owns the request and the response mapping. The existing CN discovery/headless billing paths post to `https://copilot.tencent.com` — `/v2/billing/meter/get-user-resource` for personal accounts and `/v2/billing/meter/get-enterprise-user-usage` when an enterprise id is present. The personal request mirrors the official client's package selection (`ProductCode: p_tcaca`, `Status: [0, 3]`) but aggregates only `Status 0` rows, because the `Status 3` history packages are not part of the spendable balance.
