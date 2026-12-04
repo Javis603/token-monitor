@@ -252,6 +252,7 @@ const LIMIT_CAPABILITY_TAG_KEYS = {
   'Sign in again': 'settings.limits.status.signInAgain',
   'Run grok login': 'settings.limits.status.runGrokLogin',
   'Run kiro-cli login': 'settings.limits.status.runKiroLogin',
+  'Check arkcli login and plan': 'settings.limits.status.checkArkcliSetup',
   'Install Muse Code': 'settings.limits.status.installMuseCode',
   'Run muse login': 'settings.limits.status.runMuseLogin',
   'Open Cline': 'settings.limits.status.openCline',
@@ -19845,7 +19846,15 @@ function renderExternalProviderStatus(providerName) {
   }
   if (!retained && statusEl && limitAccountForm(providerName)?.accountSlots && !limitAccountForm(providerName)?.accountSlotOwner) {
     const summary = accountSlotPanels.get(providerName)?.summary();
-    setCursorStatusText(statusEl, summary?.total ? t('settings.slots.connectedCount', summary) : t(limitAccountForm(providerName).emptyKey));
+    if (summary?.total) {
+      setCursorStatusText(statusEl, t('settings.slots.connectedCount', summary));
+      return;
+    }
+    const cliSetup = providerName === 'volcengine' && limitProviderEnabled(providerName)
+      && strictLocalProviderStatuses(providerName).find(row => row.source === 'cli' && row.status === 'notConfigured' && !row.stale);
+    setCursorStatusText(statusEl, cliSetup
+      ? translatedLimitProviderTag(limitProviderPresentationApi.limitProviderStatusLabel(cliSetup))
+      : t(limitAccountForm(providerName).emptyKey));
     return;
   }
   if (!config || !statusEl || !openBtn || !logoutBtn || !manualPanel || !errorEl) return;
