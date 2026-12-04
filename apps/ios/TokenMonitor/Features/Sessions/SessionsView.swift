@@ -21,21 +21,21 @@ struct SessionsView: View {
     }
 
     private var controls: some View {
-        HStack {
+        let clients = Set((usage.clients ?? [:]).keys)
+            .union((usage.sessions ?? [:]).values.compactMap(\.client))
+            .union([tool].compactMap { $0 })
+        return Section {
             Picker("Tool", selection: $tool) {
                 Text("All tools").tag(nil as String?)
-                let tools = Set((usage.clients ?? [:]).keys).union((usage.sessions ?? [:]).values.compactMap(\.client))
-                ForEach(tools.union([tool].compactMap { $0 }).sorted(), id: \.self) { client in
+                ForEach(clients.sorted(), id: \.self) { client in
                     Text(verbatim: ClientPresentation.displayName(for: client)).tag(Optional(client))
                 }
             }
-            Spacer()
             Picker("Sort by", selection: $sortByTokens) {
                 Text("Recent activity").tag(false)
                 Text("Token usage").tag(true)
             }
         }
-        .pickerStyle(.menu)
     }
 
     var body: some View {
@@ -57,7 +57,6 @@ struct SessionsView: View {
                                 Task { await store.refresh() }
                             }
                         }
-                        controls
                         if let tool, let subtotal = usage.clients?[tool], let total = usage.totalTokens {
                             LabeledContent("Tool subtotal") {
                                 VStack(alignment: .trailing) {
@@ -182,6 +181,8 @@ struct SessionsView: View {
     }
 
     private var periodPicker: some View {
-        PeriodPicker(selection: $period, periods: UsagePeriodKey.allCases.filter { $0 != .allTime })
+        PeriodPicker(selection: $period, compact: true, periods: UsagePeriodKey.allCases.filter { $0 != .allTime }) {
+            controls
+        }
     }
 }
