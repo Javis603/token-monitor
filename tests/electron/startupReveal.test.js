@@ -29,7 +29,7 @@ test('widget and Dashboard use system colors before renderer settings load', () 
         document: { documentElement: { style: { setProperty: (name, value) => properties.set(name, value) } } },
         URLSearchParams
       });
-      for (const [, src] of head.matchAll(/<script src="([^"]+)"><\/script>/g)) {
+      for (const [, src] of head.matchAll(/<script src="([^"]+)">/g)) {
         const script = path.resolve(path.dirname(file), src);
         vm.runInContext(fs.readFileSync(script, 'utf8'), context, { filename: script });
       }
