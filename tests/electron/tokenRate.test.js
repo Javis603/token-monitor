@@ -664,7 +664,9 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
 test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
   assert.match(html, /id="liveTokenRateCardBody"[^>]*tabindex="-1"/);
   class FixtureNode extends EventTarget {
+    states = new Set();
     contains(node) { return node === this || node === this.child; }
+    matches(selector) { return this.states.has(selector); }
   }
   const button = new FixtureNode();
   const card = new FixtureNode();
@@ -676,7 +678,7 @@ test('the footer card stays open while moving to its scroll area and accepts key
   let open = false;
   card.showPopover = () => { open = true; };
   card.hidePopover = () => { open = false; };
-  card.matches = selector => selector === ':popover-open' && open;
+  card.matches = selector => selector === ':popover-open' ? open : card.states.has(selector);
   const source = app.slice(app.indexOf('function bindLiveTokenRateCard('), app.indexOf('function renderLiveTokenRate()'));
   const bind = Function('Node', `${source}\nreturn bindLiveTokenRateCard;`)(FixtureNode);
   bind(button, card, body);
@@ -691,7 +693,18 @@ test('the footer card stays open while moving to its scroll area and accepts key
   assert.equal(open, false);
   dispatch(button, 'focusin');
   assert.equal(open, true);
+  button.states.add(':focus-within');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true);
   dispatch(button, 'keydown', { key: 'Escape' });
+  assert.equal(open, false);
+  button.states.delete(':focus-within');
+  dispatch(button, 'focusin');
+  card.states.add(':hover');
+  dispatch(button, 'focusout', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true);
+  card.states.delete(':hover');
+  dispatch(card, 'pointerleave', { relatedTarget: new FixtureNode() });
   assert.equal(open, false);
 });
 

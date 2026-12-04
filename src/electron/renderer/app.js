@@ -1386,8 +1386,10 @@ function formatLiveTokenRate(value) {
 
 function bindLiveTokenRateCard(button, card, body) {
   const open = () => card.showPopover();
-  const closeOutside = ({ relatedTarget }) => {
+  const closeOutside = ({ relatedTarget, type }) => {
     if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
+    const remainingInteraction = type === 'pointerleave' ? ':focus-within' : ':hover';
+    if (button.matches(remainingInteraction) || card.matches(remainingInteraction)) return;
     card.hidePopover();
   };
   const onKeyDown = event => {
