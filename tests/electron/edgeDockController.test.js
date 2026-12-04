@@ -3,9 +3,11 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
+const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
+const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -183,12 +185,14 @@ function createFixture(options = {}) {
     preloadPath: '/preload.js',
     getSettings: () => settings,
     nativeGlass: () => options.nativeGlass === true,
+    getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'),
     liquidGlass: () => (typeof options.liquidGlass === 'function' ? options.liquidGlass() : options.liquidGlass || null),
     createGlass: options.createGlass,
     windowsBackdrop: options.windowsBackdrop,
     canRefreshLimits: options.canRefreshLimits,
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
+    readLimitHistory: options.readLimitHistory,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
@@ -691,6 +695,62 @@ test('updated content keeps an open card visible while its replacement is measur
   assert.equal(bubble.opacity, 1);
 });
 
+test('sidebar history reads only the open provider card and grows below the original card', async (t) => {
+  const account = { provider: 'codex', accountKey: 'first' };
+  const other = { provider: 'codex', accountKey: 'other' };
+  const key = historyRowKey(account);
+  const reads = [];
+  const fixture = createFixture({ readLimitHistory: key => new Promise(resolve => reads.push({ key, resolve })) });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const sender = { sender: bubble.webContents };
+  fixture.controller.setCells([
+    { id: 'codex-first', kind: 'provider', accounts: [{ record: account }] },
+    { id: 'codex-other', kind: 'provider', accounts: [{ record: other }] }
+  ]);
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 180 });
+  const request = { key, cellId: 'codex-first', reveal: sentPayload(bubble, 'bubble').reveal };
+  const read = fixture.ipcMain.handlers.get('edgeDock:readLimitHistory');
+  assert.equal(await read(sender, { ...request, key: historyRowKey(other) }), null);
+  assert.equal(await read({ sender: rail.webContents }, request), null);
+  fixture.settings.limitsHistoryOpenMode = 'off';
+  const hover = read(sender, request);
+  const data = { key, windows: [] };
+  assert.equal(reads[0].key, key);
+  reads[0].resolve(data);
+  assert.equal(await hover, data);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'click';
+  assert.equal(await read(sender, request), null);
+  assert.equal(reads.length, 1);
+  const opening = read(sender, { ...request, interactive: true });
+  assert.equal(reads[1].key, key);
+  reads[1].resolve(data);
+  assert.equal(await opening, data);
+
+  const base = paintedCardBounds(bubble);
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 330, historyExpanded: true });
+  const expanded = paintedCardBounds(bubble);
+  assert.equal(expanded.y, base.y);
+  assert.equal(expanded.height, 330);
+  fixture.controller.notifyHistoryChanged();
+  assert.equal(bubble.webContents.messages.at(-1).channel, 'edgeDock:limitHistoryChanged');
+
+  const disabled = read(sender, { ...request, interactive: true });
+  fixture.settings.edgeDockHistoryOpenMode = 'off';
+  reads[2].resolve(data);
+  assert.equal(await disabled, null);
+  assert.equal(await read(sender, { ...request, interactive: true }), null);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'hover';
+  const stale = read(sender, { ...request, interactive: true });
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  reads[3].resolve(data);
+  assert.equal(await stale, null);
+});
+
 test('dragging onto another display moves the dock there and persists its id', async (t) => {
   const displays = [
     { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1000, height: 900 }, workArea: { x: 0, y: 0, width: 1000, height: 860 } },
@@ -1136,15 +1196,17 @@ test('macOS dock styles override System Glass while inherit follows it', (t) => 
 test('Regular and Clear update the retained dock glass without rebuilding windows', (t) => {
   const factory = fakeGlassFactory();
   let wanted = { dark: true, style: 'regular' };
-  const fixture = createFixture({ platform: 'darwin', nativeGlass: true, liquidGlass: () => wanted, createGlass: factory.create });
+  const fixture = createFixture({ platform: 'darwin', nativeGlass: true, liquidGlass: () => wanted, getSystemColorScheme: () => wanted.dark ? 'dark' : 'light', createGlass: factory.create });
   t.after(() => fixture.controller.stop());
   const rail = fixture.windowFor('rail');
   for (const [style, tintOpacity] of [['clear', 0.35], ['clear', 0.7], ['regular', 0.12]]) {
-    wanted = { dark: false, style, tintOpacity };
+    wanted = { dark: !wanted.dark, style, tintOpacity };
     fixture.controller.sync();
-    fixture.controller.setAppearance({});
+    const preset = THEME_PRESETS.find(p => p.id === (wanted.dark ? 'dark' : 'light'));
+    assert.deepEqual(sentPayload(rail, 'rail').appearance.themeColors, preset.colors);
     assert.equal(fixture.windowFor('rail'), rail);
     for (const glass of factory.glasses) {
+      assert.equal(glass.updates.at(-1).dark, wanted.dark);
       assert.equal(glass.updates.at(-1).style, style);
       assert.equal(glass.updates.at(-1).tintOpacity, tintOpacity);
     }
@@ -1161,6 +1223,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
     const original = { language: 'zh-TW', currency: 'HKD', currencyRatesEffective: { HKD: 7.8 },
       subscriptions: [{ id: 'subscription', amount: 20 }], themeColors: { bg: '#123456' },
       glassOpacity: 68, glassBlur: 32 };
+    const themeColors = THEME_PRESETS.find(p => p.id === 'dark').colors;
     fixture.controller.setAppearance(original);
     const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
     const windowCount = FakeBrowserWindow.instances.length;
@@ -1170,7 +1233,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
       fixture.controller.setAppearance({ glassOpacity, glassBlur: 75, currency: 'USD',
         subscriptions: [], themeColors: {}, style: 'other', macClearGlassTint: 99 }, { preview: true });
       for (const [win, surface] of [[rail, 'rail'], [card, 'bubble']]) {
-        assert.deepEqual(sentPayload(win, surface).appearance, { ...original, glassOpacity, glassBlur: 75 });
+        assert.deepEqual(sentPayload(win, surface).appearance, { ...original, themeColors, glassOpacity, glassBlur: 75 });
       }
       if (wanted) for (const glass of factory.glasses) {
         assert.equal(glass.updates.at(-1).style, style);
@@ -1185,7 +1248,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
     const next = { ...original, currency: 'TWD', currencyRatesEffective: { TWD: 32 }, subscriptions: [{ id: 'updated' }] };
     fixture.controller.setAppearance(next);
     fixture.controller.setAppearance({ glassOpacity: 25 }, { preview: true });
-    assert.deepEqual(sentPayload(rail, 'rail').appearance, { ...next, glassOpacity: 25 });
+    assert.deepEqual(sentPayload(rail, 'rail').appearance, { ...next, themeColors, glassOpacity: 25 });
   });
 }
 
@@ -2396,6 +2459,34 @@ test('Windows card switches follow renderer frames and reject stale motion ids',
   assert.deepEqual(paintedCardBounds(card), settled, 'frames queued after completion cannot restart the spring');
 });
 
+test('sidebar history transitions animate while settled history size updates stay direct', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const layout = sentPayload(rail, 'rail').cellLayout;
+  fixture.screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[0] + layout.heights[0] / 2 };
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  const resize = (height, historyExpanded = false, historyAnimating = false) => {
+    fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height, historyExpanded, historyAnimating });
+  };
+  const isAnimating = () => card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
+
+  resize(180);
+  advance(720);
+  resize(310, true);
+  assert.equal(isAnimating(), true, 'opening history starts the spring');
+  advance(720);
+  resize(325, true);
+  assert.equal(isAnimating(), false, 'live data can resize an already expanded card directly');
+  assert.equal(paintedCardBounds(card).height, 325);
+  resize(340, true, true);
+  assert.equal(isAnimating(), true, 'switching between two histories uses the spring');
+  advance(720);
+  resize(180);
+  assert.equal(isAnimating(), true, 'folding history starts the spring');
+});
+
 test('Windows card retargets do not restart the frame fallback grace period', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
@@ -3037,4 +3128,119 @@ test('the card refreshes one quota row and follows the probes in flight', async 
   // Only the card carries quota rows.
   assert.equal((await handler({ sender: fixture.windowFor('rail').webContents }, { provider: 'codex' })).ok, false);
   assert.equal(requests.length, 1);
+});
+
+test('hidden macOS rail and bubble pause renderer animations and hide Liquid Glass until reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'autoHide' },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const railGlass = factory.glasses.find((glass) => glass.win === rail);
+  const bubbleGlass = factory.glasses.find((glass) => glass.win === bubble);
+  const visibilityEvents = (win) => win.webContents.messages
+    .filter((message) => message.channel === 'edgeDock:visibility')
+    .map((message) => message.payload.hidden);
+
+  fixture.ipcMain.emit('edgeDock:ready', { sender: rail.webContents });
+  fixture.ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(visibilityEvents(bubble).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Structural/appearance updates while hidden must not unhide Liquid Glass.
+  fixture.controller.setAppearance({ glassOpacity: 72 });
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Reveal restores glass and unpauses animations before opacity rises above 0.
+  let hiddenAtFirstOpacity = null;
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = rail.setOpacity.bind(rail);
+  rail.setOpacity = (value) => {
+    if (value > 0 && hiddenAtFirstOpacity === null) {
+      hiddenAtFirstOpacity = visibilityEvents(rail).at(-1);
+      glassVisibleAtFirstOpacity = railGlass.updates.at(-1).visible;
+    }
+    origSetOpacity(value);
+  };
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(hiddenAtFirstOpacity, false);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(rail.opacity, 1);
+
+  // Mid-fade cancel keeps glass visible and animations active.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(48);
+  assert.equal(visibilityEvents(rail).at(-1), false, 'still fading out');
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(visibilityEvents(rail).at(-1), false);
+  assert.equal(railGlass.updates.at(-1).visible, true);
+
+  // Completed fade-out pauses animations and hides Liquid Glass.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(200);
+  assert.equal(rail.opacity, 0);
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+});
+
+test('always-visible refresh peek hides Liquid Glass after fade-out and restores it before reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'always', edgeDockRefreshEnabled: true },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    canRefreshLimits: () => true,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const peek = fixture.windowFor('peek');
+
+  // Hovering the always-visible rail shows the refresh peek with Liquid Glass.
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  const peekGlass = factory.glasses.find((glass) => glass.win === peek);
+  assert.equal(peekGlass.updates.at(-1).visible, false, 'glass stays hidden while waiting for first refresh paint');
+  fixture.paintPeek();
+  t.mock.timers.tick(200);
+  assert.equal(peek.opacity, 1);
+  assert.equal(peekGlass.updates.at(-1).visible, true);
+
+  // Leaving fades out the refresh peek and hides its Liquid Glass while staying in refresh mode.
+  fixture.screen.point = { x: 100, y: 100 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(250);
+  assert.equal(peek.opacity, 0);
+  assert.equal(peekGlass.updates.at(-1).visible, false);
+
+  // Re-entering restores Liquid Glass before opacity rises above 0.
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = peek.setOpacity.bind(peek);
+  peek.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtFirstOpacity === null) glassVisibleAtFirstOpacity = peekGlass.updates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(200);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(peek.opacity, 1);
 });

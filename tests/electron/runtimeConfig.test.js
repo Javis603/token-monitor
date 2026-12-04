@@ -33,6 +33,11 @@ const BASE_USAGE_SETTINGS = Object.freeze({
   wslScanEnabled: true
 });
 
+test('startup Antigravity self-sync deferral is opt-in', () => {
+  assert.equal(usageConfigFromSettings({}).deferAntigravityStartupSync, false);
+  assert.equal(usageConfigFromSettings({}, { deferAntigravityStartupSync: true }).deferAntigravityStartupSync, true);
+});
+
 test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () => {
   assert.deepEqual(
     normalizeCursorAccountIds([' work ', 'work', '', 'personal', 'x'.repeat(257)]),
@@ -676,12 +681,18 @@ test('Claude CLI fallback defaults on and toggling it reconfigures only Claude l
   }
 });
 
-test('Antigravity local detection defaults on and toggling it refreshes only Antigravity limits', () => {
-  assert.equal(limitsConfigFromSettings({}).antigravityLocalLimitsEnabled, true);
-  for (const enabled of [false, true]) {
-    const settings = { antigravityLocalLimitsEnabled: enabled };
-    assert.equal(limitsConfigFromSettings(settings).antigravityLocalLimitsEnabled, enabled);
-    const change = classifySettingsChange({ antigravityLocalLimitsEnabled: !enabled }, settings);
+test('Antigravity source selection defaults to CLI and refreshes only Antigravity limits', () => {
+  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
+  for (const unset of [undefined, null, 'invalid', 'cli']) {
+    assert.equal(normalizeAntigravityQuotaSource(unset), 'cli');
+  }
+  assert.equal(normalizeAntigravityQuotaSource('auto'), 'auto');
+  assert.equal(normalizeAntigravityQuotaSource('oauth'), 'oauth');
+  assert.equal(limitsConfigFromSettings({}).antigravityQuotaSource, 'cli');
+  for (const mode of ['auto', 'cli', 'oauth']) {
+    const settings = { antigravityQuotaSource: mode };
+    assert.equal(limitsConfigFromSettings(settings).antigravityQuotaSource, mode);
+    const change = classifySettingsChange({ antigravityQuotaSource: mode === 'cli' ? 'auto' : 'cli' }, settings);
     assert.equal(change.limitsReconfigure, true);
     assert.deepEqual(change.limitScopes, [{ provider: 'antigravity', preserveReadings: true }]);
     assert.equal(change.usageStructural, false);

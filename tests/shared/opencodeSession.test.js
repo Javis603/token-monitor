@@ -12,6 +12,7 @@ try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 const ocs = require('../../src/shared/providers/opencode/session');
 const { pickRecentUsageActivity } = require('../../src/shared/trayText');
 const { sessionActivityState } = require('../../src/shared/sessionLive');
+const { withTransaction } = require('../helpers/sqliteFixture');
 
 // The whole suite needs node:sqlite (Node >= 22.5 / Electron 42). Skip cleanly when absent.
 const maybe = sqlite ? test : test.skip;
@@ -27,39 +28,41 @@ function makeDb({ session, messages = [], parts = [] }) {
   tmpDirs.push(tmp);
   const file = path.join(tmp, 'opencode.db');
   const db = new sqlite.DatabaseSync(file);
-  db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)');
-  db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
-  db.exec('CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)');
+    db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
+    db.exec('CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)');
 
-  db.prepare('INSERT INTO session (id, parent_id, title, time_created, time_updated) VALUES (?,?,?,?,?)')
-    .run(session.id, session.parentId || null, session.title || '', session.created, session.updated);
+    db.prepare('INSERT INTO session (id, parent_id, title, time_created, time_updated) VALUES (?,?,?,?,?)')
+      .run(session.id, session.parentId || null, session.title || '', session.created, session.updated);
 
-  const insM = db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)');
-  for (const m of messages) {
-    const data = m.role === 'assistant'
-      // `finish` is OpenCode's turn-end signal; omitted means "not recorded",
-      // which is the pre-v2 shape and must not read as a finished turn.
-      ? JSON.stringify({
-        role: 'assistant',
-        modelID: m.model || 'big-pickle',
-        providerID: 'opencode',
-        cost: m.cost,
-        tokens: m.tokens,
-        time: { created: m.createdMs, ...(m.completedMs === undefined ? {} : { completed: m.completedMs }) },
-        ...(m.finish === undefined ? {} : { finish: m.finish })
-      })
-      : JSON.stringify({ role: 'user', time: { created: m.createdMs } });
-    insM.run(m.id, session.id, m.createdMs, m.createdMs, data);
-  }
+    const insM = db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)');
+    for (const m of messages) {
+      const data = m.role === 'assistant'
+        // `finish` is OpenCode's turn-end signal; omitted means "not recorded",
+        // which is the pre-v2 shape and must not read as a finished turn.
+        ? JSON.stringify({
+          role: 'assistant',
+          modelID: m.model || 'big-pickle',
+          providerID: 'opencode',
+          cost: m.cost,
+          tokens: m.tokens,
+          time: { created: m.createdMs, ...(m.completedMs === undefined ? {} : { completed: m.completedMs }) },
+          ...(m.finish === undefined ? {} : { finish: m.finish })
+        })
+        : JSON.stringify({ role: 'user', time: { created: m.createdMs } });
+      insM.run(m.id, session.id, m.createdMs, m.createdMs, data);
+    }
 
-  const insP = db.prepare('INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)');
-  let i = 0;
-  for (const p of parts) {
-    const data = p.type === 'tool'
-      ? JSON.stringify({ type: 'tool', tool: p.tool, callID: 'c' + i })
-      : JSON.stringify({ type: p.type, text: p.text });
-    insP.run('p' + (i++), p.messageId, session.id, p.createdMs, p.createdMs, data);
-  }
+    const insP = db.prepare('INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)');
+    let i = 0;
+    for (const p of parts) {
+      const data = p.type === 'tool'
+        ? JSON.stringify({ type: 'tool', tool: p.tool, callID: 'c' + i })
+        : JSON.stringify({ type: p.type, text: p.text });
+      insP.run('p' + (i++), p.messageId, session.id, p.createdMs, p.createdMs, data);
+    }
+  });
 
   db.close();
   return file;
@@ -74,29 +77,31 @@ function makeCurrentDb({ session, messages = [], extraRows = [] }) {
   tmpDirs.push(tmp);
   const file = path.join(tmp, 'opencode.db');
   const db = new sqlite.DatabaseSync(file);
-  db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
-  db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)');
-  db.prepare('INSERT INTO session_v2 (id, title, directory, time_created, time_updated) VALUES (?,?,?,?,?)')
-    .run(session.id, session.title || '', session.directory || '', session.created, session.updated);
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
+    db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)');
+    db.prepare('INSERT INTO session_v2 (id, title, directory, time_created, time_updated) VALUES (?,?,?,?,?)')
+      .run(session.id, session.title || '', session.directory || '', session.created, session.updated);
 
-  const ins = db.prepare('INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)');
-  let seq = 0;
-  for (const m of messages) {
-    const data = m.role === 'assistant'
-      ? JSON.stringify({
-        time: { created: m.createdMs },
-        agent: 'build',
-        model: { id: m.model || 'big-pickle', providerID: 'opencode' },
-        content: m.content || [],
-        // An interrupted turn records neither, and the row still has to report.
-        ...(m.cost === undefined ? {} : { cost: m.cost }),
-        ...(m.tokens === undefined ? {} : { tokens: m.tokens }),
-        ...(m.finish === undefined ? {} : { finish: m.finish })
-      })
-      : JSON.stringify({ time: { created: m.createdMs }, text: m.text || '' });
-    ins.run(m.id, session.id, m.role, seq++, m.createdMs, m.createdMs, data);
-  }
-  for (const row of extraRows) ins.run(row.id, session.id, row.type, seq++, row.createdMs, row.createdMs, row.data);
+    const ins = db.prepare('INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)');
+    let seq = 0;
+    for (const m of messages) {
+      const data = m.role === 'assistant'
+        ? JSON.stringify({
+          time: { created: m.createdMs },
+          agent: 'build',
+          model: { id: m.model || 'big-pickle', providerID: 'opencode' },
+          content: m.content || [],
+          // An interrupted turn records neither, and the row still has to report.
+          ...(m.cost === undefined ? {} : { cost: m.cost }),
+          ...(m.tokens === undefined ? {} : { tokens: m.tokens }),
+          ...(m.finish === undefined ? {} : { finish: m.finish })
+        })
+        : JSON.stringify({ time: { created: m.createdMs }, text: m.text || '' });
+      ins.run(m.id, session.id, m.role, seq++, m.createdMs, m.createdMs, data);
+    }
+    for (const row of extraRows) ins.run(row.id, session.id, row.type, seq++, row.createdMs, row.createdMs, row.data);
+  });
 
   db.close();
   return file;

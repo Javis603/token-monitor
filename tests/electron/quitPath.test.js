@@ -61,21 +61,24 @@ test('before-quit hands over without taking the quit away from the OS', () => {
 });
 
 
-test('tray and signal quit flush plugin and quota history state before immediate exit', () => {
+test('tray and signal quit flush Dashboard bounds, plugins and quota history before immediate exit', () => {
   const vm = require('node:vm');
   const events = [];
   const context = { console, quitRequested: false, quitInProgress: false,
+    dashboardWindow: {},
+    persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
     cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
     stopSyncCollector() {}, stopIcloudRuntime() {}, terminateUsageHostSubprocesses() {},
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
     stopEmbeddedHub() {}, stopDiscordRpc() {}, sessionUsageArchiveStore: { close() {} }, tray: null,
     limitsHistoryController: null, limitsHistoryStore: { closeSync() { events.push('quota-close'); } },
+    releaseStationarySpace() { events.push('space-release'); },
     app: { exit() { events.push('exit'); } } };
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['flush', 'quota-close', 'exit']);
+  assert.deepEqual(events, ['flush', 'bounds', 'quota-close', 'space-release', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -108,7 +111,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
-    edgeDockController: null, notchController: null, clearTimeout() {}, notchRateTimer: null,
+    edgeDockController: null, notchController: { dispose() { events.push('notch-dispose'); } }, releaseStationarySpace() { events.push('space-release'); }, clearTimeout() {}, notchRateTimer: null,
     electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
     performQuit() { throw new Error('the installer owns this quit'); }
   };
@@ -135,7 +138,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['preview-close', 'history-drain']);
+  assert.deepEqual(events, ['preview-close', 'history-drain', 'notch-dispose', 'space-release']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');

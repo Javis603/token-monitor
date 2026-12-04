@@ -23,12 +23,10 @@ const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./pr
 const { activityWatchIgnored } = require('./sessionActivityWatch');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
 const { antigravityConversationSummaryCandidates } = require('./providers/antigravity/sessionMetadata');
+const { cliContextPath } = require('./providers/antigravity/cliContext');
 const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const { catpawDatabaseName } = require('./providers/catpaw/paths');
 const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
-const {
-  isReasonixNativeSessionSidecar, reasonixNativeSessionWatchRoots
-} = require('./providers/reasonix/watchPaths');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
@@ -59,6 +57,7 @@ function clientWatchCandidates(clientsCsv, options = {}) {
       .filter((root) => (
         !(client === 'copilot' && ['copilot-otel', 'copilot-session-state'].includes(root.id))
         && !INTERVAL_ONLY_SOURCE_CHECK_IDS.has(root.id)
+        && !(client === 'amp' && root.id === 'amp-threads' && root.optional)
       ))
       .map((root) => root.dir);
   }
@@ -92,11 +91,14 @@ function selfSyncSourceRootsForClients(clientsCsv, options = {}) {
   return rootsByClient;
 }
 
-function antigravitySummaryWatchSources(options = {}) {
-  return antigravityConversationSummaryCandidates({
+function antigravityMetadataWatchSources(options = {}) {
+  const catalogs = antigravityConversationSummaryCandidates({
     home: options.homeDir || os.homedir(),
-    env: options.env || process.env
-  }).map((candidate) => {
+    env: options.env || process.env,
+    useEnvRoot: options.useEnvRoot !== false,
+    antigravityAcpPaths: options.antigravityAcpPaths
+  });
+  return [...catalogs, cliContextPath(options)].map((candidate) => {
     const file = canonicalWatchFilePath(candidate);
     return { file, dir: path.dirname(file) };
   });
@@ -115,7 +117,7 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
   for (const [client, dirs] of Object.entries(clientWatchCandidates(clientsCsv, options))) {
     // Cursor and Antigravity's built-in roots are caches written by our own
     // self-sync. A custom root is external input, so it must remain watchable.
-    const candidates = SELF_SYNCED_CLIENTS.has(client)
+    const candidates = SELF_SYNCED_CLIENTS.has(client) && client !== 'amp'
       ? dirs.filter((dir) => customScanPaths[client]?.includes(dir))
       : dirs;
     const existing = [...new Set(candidates.filter(dirExists))];
@@ -134,16 +136,9 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
   if (enabled.has('antigravity')) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
-    const summaryDirs = antigravitySummaryWatchSources(options).map(({ dir }) => dir).filter(dirExists);
+    const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
     if (acpDirs.length > 0 || summaryDirs.length > 0) {
       rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpDirs, ...summaryDirs])];
-    }
-  }
-  if (enabled.has('reasonix')) {
-    const nativeRoots = reasonixNativeSessionWatchRoots(options);
-    const existingNativeRoots = nativeRoots.filter(dirExists);
-    if (existingNativeRoots.length > 0) {
-      rootsByClient.reasonix = [...new Set([...(rootsByClient.reasonix || []), ...existingNativeRoots])];
     }
   }
   return rootsByClient;
@@ -192,7 +187,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
-    const summaries = antigravitySummaryWatchSources(options);
+    const summaries = antigravityMetadataWatchSources(options);
     const summaryDirs = new Set(summaries.map(({ dir }) => dir));
     const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));
     const antigravity = rootsByClient.antigravity.filter((dir) => !summaryDirs.has(canonicalRoot(dir)) || usageRoots.has(canonicalRoot(dir)));
@@ -275,12 +270,6 @@ const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-(?:wal|shm))?$/
 const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-(?:wal|shm))?$/;
 const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-(?:wal|shm))?$/;
 const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-(?:wal|shm))?$/;
-// Bounded to sessions.db directly under each *default* Devin CLI root; the WAL
-// and SHM sidecars ride along as the live-write signal, as with every other
-// direct-database client. Tokscale's own discovery walks those roots to any
-// depth, so a nested sessions.db still counts toward usage — it just does not
-// get a watcher or a health check, which matches where the product actually
-// installs. The acp-events roots stay recursive event trees.
 const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
 const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
@@ -292,11 +281,10 @@ const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // parses" — tokscale gets the token data over RPC from the running language
 // server and only reads `brain/`+`conversations/` to enumerate session ids.
 // These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. The rest of the home is runtime and
-// cache material (bin/, builtin/, crashes/, antigravity_state.pbtxt …) that
-// would make every background write a scan trigger.
+// what tells us the synced cache went stale. Everything else — runtime dirs and
+// summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
+// metadata watches `conversation_summaries.db(-wal)` without RPC self-sync.
 const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
-const ANTIGRAVITY_SOURCE_FILES = new Set(['agyhub_summaries_proto.pb']);
 // `brain/` is watched one level deep only. Its children are per-session working
 // dirs holding plans, uploads and screenshots — on a 26-session home that is
 // ~508 directories and ~780 files for ~4 changes a week, while the actual
@@ -596,7 +584,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   const antigravityEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('antigravity');
   bound('antigravity', antigravityEnabled ? antigravityDataRoots(options.homeDir || os.homedir()) : [], (parts) => {
     if (parts.length === 1) {
-      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]) && !ANTIGRAVITY_SOURCE_FILES.has(parts[0]);
+      return !ANTIGRAVITY_SOURCE_DIRS.has(parts[0]);
     }
     const firstChild = parts[0];
     if (!ANTIGRAVITY_SOURCE_DIRS.has(firstChild)) return true;
@@ -606,27 +594,11 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     return false;
   });
   if (antigravityEnabled) {
-    for (const { file, dir } of antigravitySummaryWatchSources(options)) {
+    for (const { file, dir } of antigravityMetadataWatchSources(options)) {
       const name = path.basename(file);
       bound('antigravity', [dir], directChildOnly((child) => child === name || child === `${name}-wal`));
     }
   }
-
-  const reasonixEnabled = String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).includes('reasonix');
-  bound(
-    'reasonix',
-    reasonixEnabled ? reasonixNativeSessionWatchRoots(options).filter(dirExists) : [],
-    (_parts, resolved) => {
-      if (isReasonixNativeSessionSidecar(resolved)) return false;
-      try {
-        if (fs.statSync(resolved).isDirectory()) return false;
-      } catch (_) {
-        // A removed sidecar is still delivered by chokidar; other removed
-        // files do not need to invalidate the native-session cache.
-      }
-      return true;
-    }
-  );
 
   // Prime's sessionDir may be cwd or the whole home. Its normal root sessions
   // are direct JSONL files; RLM transcripts are artifacts/<parent>/sub-*/*.jsonl.
@@ -692,7 +664,16 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
-  bound('devin', withBasename('devin', 'cli'), directChildOnly((name) => DEVIN_CLI_DB_WATCH_PATTERN.test(name)));
+  bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
+    if (parts[0] === 'sessions') {
+      return parts.length > 2 && !(parts.length === 3 && ['log.jsonl', 'meta.json'].includes(parts[2]));
+    }
+    return parts.length > 1 || !DEVIN_CLI_DB_WATCH_PATTERN.test(parts[0]);
+  });
+  bound('devin', sourceRoots('devin', 'devin-cli-sessions'), (parts) =>
+    parts.length > 1 && !(parts.length === 2 && ['log.jsonl', 'meta.json'].includes(parts[1])));
+  bound('devin', sourceRoots('devin', 'devin-desktop-acp'),
+    recursiveSourceFiles(name => /(?:\.ndjson|\.db(?:-wal)?)$/.test(name)));
   // The dual-source Grok scanner derives exactly logs/unified.jsonl from each
   // Grok home.
   bound('grok', withBasename('grok', 'logs'), directChildOnly((name) => name === GROK_UNIFIED_LOG_FILE));
@@ -724,7 +705,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
       .flatMap(([client, dirs]) => dirs
         .filter((dir) => (
           (client !== 'copilot' || customRoots.get(client)?.has(canonicalRoot(dir)))
-          && (!SELF_SYNCED_CLIENTS.has(client) || customScanPaths[client]?.includes(dir)
+          && (!SELF_SYNCED_CLIENTS.has(client) || client === 'amp' || customScanPaths[client]?.includes(dir)
             || (client === 'antigravity' && acpDirs.has(dir)))
           && !(claimed.get(client) || EMPTY_SET).has(dir)
         ))
@@ -1025,23 +1006,29 @@ const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'unsloth', 'zcode', 'zed'
 ]);
 
-function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}) {
-  // Match SQLite's wal-index suffix, not one client's database basename: ZCode's
-  // file is db.sqlite-shm, whose name does not contain '.db-'. The suffix is
-  // required to be one of the SQLite extensions this collector's clients use, so
-  // the match cannot widen into an unrelated '-shm' sidecar, and it never matches
-  // the -wal or the database itself.
-  const name = path.basename(String(filePath || ''));
-  if (!/^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-shm$/.test(name)) return false;
+function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null) {
+  // Drop wal-index (`-shm`) and empty 0-byte `-wal` add/change sidecars that
+  // read-only SQLite scans create on quiescent WAL databases (committed WALs
+  // carry at least a 32-byte header + frame; checkpoints write the DB first).
+  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(path.basename(String(filePath || '')));
+  if (!match) return false;
   const resolved = path.resolve(filePath);
-  return SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
-    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))));
+  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some((client) => (rootsByClient[client] || [])
+    .some((root) => resolved.startsWith(descendantPrefix(path.resolve(root)))))) return false;
+  if (match[1] === 'shm') return true;
+  if (event === 'unlink') return false;
+  try {
+    const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+    return Boolean(stat?.isFile() && stat.size === 0);
+  } catch (_) {
+    return false;
+  }
 }
 
 module.exports = {
   clientWatchCandidates,
   selfSyncSourceRootsForClients,
-  antigravitySummaryWatchSources,
+  antigravityMetadataWatchSources,
   watchClientRootsForClients,
   watchPathsForClients,
   watchAttributionRootsForClients,

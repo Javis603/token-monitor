@@ -1480,15 +1480,17 @@ test('Cursor auto stored beside cursor-auto counts once and drops the stale comp
   assert.equal(archive.days[date].componentSummary, undefined);
 });
 
-test('colliding stored spellings keep the larger snapshot, whichever comes first', () => {
+test('stored keys that share an identity but disagree still add up', () => {
   const date = '2026-10-31';
+  // An older build stored part of the day under the previous spelling; the two
+  // figures are different usage, not one snapshot written twice.
   const small = { client: 'cursor', modelId: 'auto', providerId: 'cursor', tokens: 800, cost: 0.25, messages: 2 };
   const large = { client: 'cursor', modelId: 'cursor-auto', tokens: 1500, cost: 0.75, messages: 5 };
   for (const rows of [[small, large], [large, small]]) {
     const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
-    assert.equal(observation.tokens, 1500);
-    assert.equal(observation.cost, 0.75);
-    assert.equal(observation.messages, 5);
+    assert.equal(observation.tokens, 2300);
+    assert.equal(observation.cost, 1);
+    assert.equal(observation.messages, 7);
     assert.equal(observation.providerId, 'cursor');
   }
 });
@@ -1538,5 +1540,55 @@ test('a rescan of a day stored under both spellings neither doubles nor lowers i
     assert.equal(rows.length, 1);
     assert.equal(rows[0].messages, 4);
     assert.equal(rows[0].cost, 0.5);
+  }
+});
+
+test('an Antigravity route rename retains one daily baseline across rescans', () => {
+  const date = '2026-11-28';
+  const oldRoute = 'gemini-pro-orchestrator-neon';
+  const model = 'gemini-4-neon';
+  const day = {
+    date, clientIdentityGeneration: 2,
+    observations: {
+      first: { client: 'antigravity-cli', modelId: oldRoute, tokens: 100, cost: 1, messages: 1 },
+      second: { client: 'antigravity', modelId: model, tokens: 40, cost: 0.4, messages: 1 },
+      third: { client: 'codex', modelId: oldRoute, tokens: 10, messages: 1 }
+    }
+  };
+  const options = { todayKey: date, timeZone: 'Asia/Hong_Kong', pricingRevision: 'current' };
+  // Serialized by an older collector, before either archive reads or new scans canonicalized these IDs.
+  const scope = { days: { [date]: day }, liveDays: { [date]: day } };
+  const saved = { version: 1, ...scope, calendars: { [options.timeZone]: { ...scope, since: date } } };
+  const restored = normalizeDailyHistoryArchive(saved);
+  for (const archive of [restored, restored.calendars[options.timeZone]]) {
+    for (const days of [archive.days, archive.liveDays]) {
+      assert.deepEqual(Object.values(days[date].observations).map(row => [row.client, row.modelId, row.tokens]),
+        [['antigravity', model, 140], ['codex', oldRoute, 10]]);
+    }
+  }
+  const fresh = graph(date, [client('antigravity', model, 140, 2, 2)]);
+  const rescanned = captureDailyHistoryArchive(saved, fresh, options);
+  const rows = graphFromDailyHistoryArchive(fresh, rescanned, options).contributions[0].clients;
+  assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens.input, row.cost]), [
+    ['antigravity', 'gemini-4-neon', 140, 2],
+    ['codex', 'gemini-pro-orchestrator-neon', 10, 0]
+  ]);
+  assert.deepEqual(captureDailyHistoryArchive(rescanned, fresh, options), rescanned);
+});
+
+test('native Vibe completions retain disjoint reasoning in sessions and daily history', () => {
+  const { extractUsageFromTokscale } = require('../../src/shared/usage');
+  const tokens = { input: 180, output: 150, cacheRead: 1000, cacheWrite: 20, reasoning: 50 };
+  const row = { client: 'vibe', model: 'codestral-latest', sessionId: 'resumed', ...tokens };
+  const period = extractUsageFromTokscale({ groupBy: 'client,session,model', entries: [row, row] });
+  assert.equal(period.totalTokens, 2800);
+  assert.equal(period.sessions['mistral:resumed'].totalTokens, 2800);
+  const dates = ['2026-11-28', '2026-11-30'];
+  const raw = { contributions: dates.map(date => ({ date, clients: [{ client: 'vibe', modelId: row.model, tokens }] })) };
+  const options = { todayKey: dates[1] };
+  const archive = captureDailyHistoryArchive({}, raw, options);
+  for (const date of dates) {
+    assert.equal(Object.values(archive.days[date].observations)[0].tokens, 1400);
+    assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
   }
 });

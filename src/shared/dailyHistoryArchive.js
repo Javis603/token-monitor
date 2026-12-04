@@ -93,6 +93,21 @@ function addObservation(previous, candidate) {
   });
 }
 
+// Two stored keys of one day that normalize to the same identity are the same
+// usage seen twice only when every usage figure matches: an older build wrote
+// that snapshot under a stale spelling and then again under the current one.
+function sameStoredUsage(left, right) {
+  return left.tokens === right.tokens
+    && left.cost === right.cost
+    && left.messages === right.messages
+    && num(left.reasoningTokens) === num(right.reasoningTokens)
+    && num(left.cacheReadTokens) === num(right.cacheReadTokens)
+    && num(left.cacheWriteTokens) === num(right.cacheWriteTokens)
+    && num(left.outputTokens) === num(right.outputTokens)
+    && num(left.unclassifiedTokens) === num(right.unclassifiedTokens)
+    && (left.tokenComponentsAvailable === true) === (right.tokenComponentsAvailable === true);
+}
+
 // Pick one of two stored snapshots of the same model and day, using the same
 // order a rescan uses to replace a stored row (see shouldReplaceObservation).
 function largerSnapshot(previous, candidate) {
@@ -201,9 +216,14 @@ function normalizeDay(value, fallbackDate = '') {
     const key = observationKey(observation);
     if (scanRows || !observations[key]) {
       observations[key] = addObservation(observations[key], observation);
-    } else {
+    } else if (sameStoredUsage(observations[key], observation)) {
+      // The same usage stored twice: keep one snapshot, not its double.
       aliasCollapsed = true;
       observations[key] = largerSnapshot(observations[key], observation);
+    } else {
+      // Different records that share one identity (an old route name beside the
+      // current one, for example) are distinct usage and still add up.
+      observations[key] = addObservation(observations[key], observation);
     }
   }
   if (Object.keys(observations).length === 0 && num(value?.activeTimeMs) <= 0) return null;
@@ -436,7 +456,8 @@ function periodLiveDay(period, date) {
       cost: Math.max(0, num(cost)),
       messages: 0
     };
-    const key = observationKey(observation);
+    // Keep source labels until normalizeDay can fold their component buckets too.
+    const key = JSON.stringify([client, modelId]);
     const previous = observations.get(key);
     if (!previous) {
       observations.set(key, observation);

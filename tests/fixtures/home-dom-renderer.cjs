@@ -3,7 +3,15 @@
 const assert = require('node:assert/strict');
 const load = file => require(root + '/src/electron/renderer/' + file);
 const charts = load('usageCharts');
-window.TokenMonitorUsageCharts = charts;
+let heatmapBuilds = 0;
+const rendererCharts = {
+  ...charts,
+  heatmapSvg(...args) {
+    heatmapBuilds++;
+    return charts.heatmapSvg(...args);
+  }
+};
+window.TokenMonitorUsageCharts = rendererCharts;
 window.TokenMonitorSessionLive = require(root + '/src/shared/sessionLive');
 const homeOverviewApi = load('homeOverview');
 const usageAttributionRowsApi = load('usageAttributionRows');
@@ -26,13 +34,15 @@ const formatNumber = n => Number(n).toLocaleString('en-US');
 const currencyApi = require(root + '/src/shared/currency');
 const stableColor = () => '#abcdef', deviceAccent = '#abc', deviceStaleColor = '#888';
 const VIEW_ICON_CLASSES = {};
-const renderBreakdownChange = () => {}, openHomeSettings = () => {}, openTrendSettings = () => {};
+const renderBreakdownChange = () => {}, openHomeSettings = () => {}, openTrendCollectionSettings = () => {};
 const loadHomeHistory = () => {};
 const visibleStatsSurface = () => 'main';
 const prefersReducedMotion = () => false;
 const sessionTooltipShouldHoldRender = () => false;
 const sessionPresentationOptions = () => ({});
-const compactMonthLabel = value => value, trendShortLabel = value => value;
+const trendShortLabel = value => value;
+let locale = 'en';
+const currentLocale = () => locale;
 const formatLimitBoundary = () => '2h', formatHomeLimitWindowValue = w => w.remainingPercent + '%';
 const iconKindFor = () => 'dot';
 const applyHomeListMark = mark => { mark.className = 'home-list-mark'; };
@@ -76,21 +86,44 @@ async function check() {
   scroller.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   cell.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   els.homePanel.scrollTop = 140;
+  homeActivityProgrammaticScrollers.delete(scroller);
   scroller.scrollLeft = 100;
-  await new Promise(resolve => setTimeout(resolve, 20));
+  for (let i = 0; state.homeActivityScrollLeft !== 100 && i < 60; i++) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+  assert.equal(state.homeActivityScrollLeft, 100, 'the renderer recorded the user scroll');
   // A user scroll dismisses the heatmap tooltip; open it again before pushes.
   cell.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   const scrollLeft = scroller.scrollLeft, scrollTop = els.homePanel.scrollTop;
   assert.ok(scrollLeft > 0 && scrollTop > 0, 'both scroll positions are nonzero');
   const identities = [...els.homePanel.querySelectorAll('.home-module, .home-list-row, .home-limit-account, .home-limit-window, .heat[data-d]')];
+  const buildsBeforePushes = heatmapBuilds;
   for (let i = 0; i < 2; i++) {
     sessions[0].totalTokens++;
     tools[0].value++;
     limits[0].windows[0].detailEntries = [['Used', (26 + i) + '%']];
+    state.stats.historyPreview.daily = state.stats.historyPreview.daily.map(day => ({ ...day }));
     renderHome();
   }
   const survived = { nodes: identities.every(node => node.isConnected), focus: document.activeElement === trigger, popover: tooltip.matches(':popover-open'), scroller: document.querySelector('.home-activity-scroll') === scroller, scroll: scroller.scrollLeft === scrollLeft && els.homePanel.scrollTop === scrollTop, heatmapTooltip: document.querySelector('.home-heatmap-tooltip').dataset.visible === 'true' };
   if (assertPreservation) {
+    assert.equal(heatmapBuilds, buildsBeforePushes, 'unchanged heatmap inputs skip SVG construction');
+    const todayCell = scroller.querySelector(`.heat[data-d="${charts.localDayKey()}"]`);
+    state.stats.periods.today.totalTokens++;
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforePushes + 1, 'live today usage invalidates the heatmap');
+    assert.ok(todayCell.isConnected, 'live usage patches the date cell in place');
+    assert.equal(Number(todayCell.dataset.t), state.stats.periods.today.totalTokens);
+    state.settings.heatmapMetric = 'tokens';
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforePushes + 2, 'heatmap metric changes invalidate the heatmap');
+    const month = scroller.querySelector('.heat-month');
+    const oldMonthLabel = month.textContent;
+    locale = 'zh-TW';
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforePushes + 3, 'locale changes invalidate the heatmap');
+    assert.ok(month.isConnected);
+    assert.notEqual(month.textContent, oldMonthLabel, 'month labels follow the active locale');
     for (const [name, ok] of Object.entries(survived)) assert.ok(ok, name);
     assert.equal(tooltip.textContent.includes('27%'), true, 'open tooltip content updates');
     assert.equal(row.querySelector('.home-list-value').textContent, String(sessions[0].totalTokens));
@@ -122,7 +155,7 @@ async function check() {
     sessions[0].models = { 'gpt-5': 100000 }; renderHome();
     // A new weekly column changes content width, not the observed viewport.
     let day = '2026-11-14';
-    window.TokenMonitorUsageCharts = { ...charts, localDayKey: () => day };
+    window.TokenMonitorUsageCharts = { ...rendererCharts, localDayKey: () => day };
     renderHome();
     state.homeActivityFollowEnd = true; applyHomeActivityScroll(scroller);
     const oldWidth = scroller.scrollWidth;
@@ -133,7 +166,7 @@ async function check() {
     state.homeActivityScrollLeft = 100; scroller.scrollLeft = 100;
     day = '2026-11-22'; renderHome();
     assert.equal(scroller.scrollLeft, 100, 'manual scrollback stays put across new weeks');
-    window.TokenMonitorUsageCharts = charts; renderHome();
+    window.TokenMonitorUsageCharts = rendererCharts; renderHome();
 
 
     // Ranking changes and optional fields must not move focus to a different row.
@@ -172,6 +205,25 @@ async function check() {
     renderHome(); assert.equal(document.querySelector('.home-empty'), empty);
     assert.equal(document.activeElement, empty.querySelector('button'), 'empty Home action retains focus');
     ids.push('limits', 'tool', 'model', 'session', 'device', 'trends'); renderHome();
+    assert.ok(els.homePanel.querySelector('.home-activity-canvas .dash-heatmap'), 'showing Activity again mounts its heatmap');
+    const history = state.stats.historyPreview.daily;
+    state.stats.historyPreview.daily = [null, ...history];
+    renderHome();
+    assert.ok(els.homePanel.querySelector('.home-activity-scroll .heat[data-d]'), 'nullable history rows do not break Home');
+    state.stats.historyPreview.daily = history;
+    state.settings.historyEnabled = false;
+    renderHome();
+    const ghost = els.homePanel.querySelector('.home-ghost-activity .dash-heatmap');
+    assert.ok(ghost, 'disabled history shows an empty heatmap');
+    const buildsBeforeGhostPush = heatmapBuilds;
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforeGhostPush, 'unrelated refreshes skip the placeholder SVG');
+    assert.ok(ghost.isConnected);
+    locale = 'en';
+    renderHome();
+    assert.equal(heatmapBuilds, buildsBeforeGhostPush + 1, 'placeholder labels follow locale changes');
+    state.settings.historyEnabled = true;
+    renderHome();
     const snapshot = html => { const element = document.createElement('div'); element.innerHTML = html; return element; };
     const controls = rendererDom.reconcile(null, snapshot('<input data-key="draft" class="draft" aria-invalid="true" style="opacity:.5"><button data-key="action">Old</button>'));
     document.body.append(controls);

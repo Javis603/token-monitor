@@ -8,11 +8,11 @@
   const MIN_PERIOD_TABS = 3;
   const MAX_PERIOD_TABS = 6;
   const LABELS = Object.freeze({
-    today: 'Day',
-    month: 'Month',
-    allTime: 'Total',
+    today: 'DAY',
+    month: 'MONTH',
+    allTime: 'TOTAL',
     yesterday: 'YDAY',
-    week: 'Week',
+    week: 'WEEK',
     last7: '7D',
     last30: '30D'
   });
@@ -117,7 +117,8 @@
     }
     if (selection === 'week') {
       const weekday = new Date(`${todayKey}T00:00:00Z`).getUTCDay();
-      const offset = (weekday - weekStartsOn(options.locale) + 7) % 7;
+      const firstDay = Number.isInteger(options.weekStartsOn) ? options.weekStartsOn : weekStartsOn(options.locale);
+      const offset = (weekday - firstDay + 7) % 7;
       return { start: dayKeyAddDays(todayKey, -offset), end: todayKey };
     }
     if (selection === 'last7') return { start: dayKeyAddDays(todayKey, -6), end: todayKey };
@@ -448,6 +449,30 @@
     return currentKey ? { currentKey, snapshotKey: key } : null;
   }
 
+  const dayBoundaries = new Map();
+
+  function nextDeviceDayBoundary(source, now = Date.now()) {
+    const endsAt = Date.parse(source?.periodWindows?.today?.endsAt || '');
+    if (endsAt > now) return endsAt;
+    const timeZone = source?.periodWindows?.timeZone;
+    if (!timeZone) return 0;
+    const cached = dayBoundaries.get(timeZone);
+    if (cached && cached.from <= now && now < cached.until) return cached.until;
+    const today = dayKeyInTimeZone(now, timeZone);
+    if (!today) return 0;
+
+    // Find the date transition in this zone, including 23- and 25-hour days.
+    let low = now;
+    let high = now + 36 * 60 * 60 * 1000;
+    while (high - low > 1) {
+      const midpoint = Math.floor((low + high) / 2);
+      if (dayKeyInTimeZone(midpoint, timeZone) === today) low = midpoint;
+      else high = midpoint;
+    }
+    dayBoundaries.set(timeZone, { from: now, until: high });
+    return high;
+  }
+
   function readySnapshotForSelection(snapshot, selection) {
     return snapshot?.status === 'ready' && snapshot.selection === selection ? snapshot : null;
   }
@@ -758,6 +783,8 @@
     dayKeyAddDays,
     derivePeriod,
     deviceInventorySignature,
+    deviceDayState,
+    nextDeviceDayBoundary,
     devicesForReadySnapshot,
     displayLabel,
     fixedPeriodDeviceSnapshots,

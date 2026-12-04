@@ -27,7 +27,7 @@
 
 const { REASONIX_SOURCE_CHECK_ID } = require('./providers/reasonix/paths');
 const { DSH_SOURCE_CHECK_ID } = require('./providers/dsh/paths');
-const { DEVIN_CLI_SOURCE_CHECK_ID, DEVIN_DESKTOP_SOURCE_CHECK_ID } = require('./providers/devin/paths');
+const { DEVIN_CLI_SOURCE_CHECK_ID, DEVIN_CLI_SESSIONS_CHECK_ID, DEVIN_DESKTOP_SOURCE_CHECK_ID } = require('./providers/devin/paths');
 
 const CLIENT_HEALTH_VERSION = 1;
 
@@ -45,7 +45,7 @@ const CLIENT_SOURCE_STATES = Object.freeze(['detected', 'missing', 'unknown']);
 
 // `direct` is the common case: tokscale parses the client's own files and there
 // is no fetch step to succeed or fail. Only the self-synced clients
-// (cursor / antigravity) ever report `idle` / `pending` / `ok` / `failed`.
+// report `idle` / `pending` / `ok` / `failed`.
 //
 // `unknown` is never produced — it is where an unrecognised value lands. It must
 // exist as its own state precisely because `direct` is a positive claim: a
@@ -198,6 +198,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'copilot-session-store',
   'copilot-session-state',
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   'droid-sessions',
   DSH_SOURCE_CHECK_ID,

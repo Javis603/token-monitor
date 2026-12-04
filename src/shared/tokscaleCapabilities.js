@@ -33,6 +33,16 @@ function parseSupportedClients(helpText) {
   );
 }
 
+// Clap lists its enum values immediately after the client rejection. The
+// rejected id may be a supported fork-only id after the fork retries parsing
+// the original argv. The caller still probes those ids independently.
+function parseRejectedClientCapabilities(stderr) {
+  const match = stderr?.match(
+    /^error: invalid value '[^'\r\n]+' for '--client(?: [^'\r\n]+)?'[ \t]*\r?\n[ \t]*\[possible values: ([a-z0-9_-]+(?:,\s*[a-z0-9_-]+)*)\][ \t]*\r?$/im
+  );
+  return match ? new Set(match[1].split(/,\s*/)) : null;
+}
+
 function filterSupportedClients(clients, supported) {
   const allowed = supported instanceof Set ? supported : new Set(supported || []);
   return String(clients ?? '')
@@ -42,14 +52,13 @@ function filterSupportedClients(clients, supported) {
     .join(',');
 }
 
-// Reactive, not proactive: a probe only runs after tokscale itself has
-// already rejected a client id (exit code 2 — "unknown --client value"). A
-// binary that recognizes every requested client therefore pays zero extra
-// spawns, ever. Once an identity's real capability set is known (or known to
-// be unprobeable), it is cached and reused — so a given binary is probed and
-// warned about at most once, not once per failure.
+const FAILED_PROBE_RETRY_MS = 30_000;
+
+// Successful probes are cached for the binary's lifetime. A failed probe
+// can recover on a later scan, with a short delay to bound repeated spawns.
 function createTokscaleCapabilityResolver({ warn = () => {} } = {}) {
   const settled = new Map();
+  const retryAfter = new Map();
   const pending = new Map();
   const warned = new Set();
 
@@ -64,14 +73,21 @@ function createTokscaleCapabilityResolver({ warn = () => {} } = {}) {
     const key = String(identity || 'default');
     if (settled.has(key)) return Promise.resolve(settled.get(key));
     if (pending.has(key)) return pending.get(key);
+    if (Date.now() < (retryAfter.get(key) ?? 0)) return Promise.resolve(null);
     const attempt = Promise.resolve()
       .then(() => probeFn())
       .then((supported) => {
+        retryAfter.delete(key);
         settled.set(key, supported);
         return supported;
       })
       .catch((error) => {
-        settled.set(key, null);
+        // If the probe child may still be running, keep this identity blocked
+        // for the process lifetime rather than risk starting another child.
+        const deadline = error.code === 'termination-unconfirmed'
+          ? Infinity
+          : Date.now() + FAILED_PROBE_RETRY_MS;
+        retryAfter.set(key, deadline);
         if (!warned.has(key)) {
           warned.add(key);
           warn(`[collector] tokscale capability probe failed for ${key}; the original tokscale error will surface instead: ${error.message}`);
@@ -85,6 +101,7 @@ function createTokscaleCapabilityResolver({ warn = () => {} } = {}) {
 
   function reset() {
     settled.clear();
+    retryAfter.clear();
     pending.clear();
     warned.clear();
   }
@@ -95,5 +112,6 @@ function createTokscaleCapabilityResolver({ warn = () => {} } = {}) {
 module.exports = {
   createTokscaleCapabilityResolver,
   filterSupportedClients,
+  parseRejectedClientCapabilities,
   parseSupportedClients
 };

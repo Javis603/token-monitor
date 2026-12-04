@@ -16,10 +16,18 @@ on:
       - 'docs/plugins/author-presentation.md'
       - 'docs/plugins/publishing.md'
       - 'docs/plugins/validation.md'
-      # site/scripts/islands.jsx imports this module, so the islands bundle
-      # embeds it. Without this path a change here would deploy nothing and the
-      # live site would keep rolling with the old animation.
-      - 'src/electron/tokenNumberAnimation.js'
+      # The landing page embeds the App's own renderer pages (site/app-demo/):
+      # their markup, styles and scripts, the shared modules they load, the
+      # main-process notch/dock builders and geometry, and main.js's
+      # defaultSettings(). A change to any of them changes the live demo.
+      - 'src/electron/renderer/**'
+      - 'src/shared/**'
+      - 'src/electron/*.js'
+      - 'src/electron/edgeDock/**'
+      - 'src/electron/notch/**'
+      - 'src/electron/limits/**'
+      - 'src/electron/providers/**'
+      - 'assets/icons/**'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
@@ -35,10 +43,18 @@ on:
       - 'docs/plugins/author-presentation.md'
       - 'docs/plugins/publishing.md'
       - 'docs/plugins/validation.md'
-      # site/scripts/islands.jsx imports this module, so the islands bundle
-      # embeds it. Without this path a change here would deploy nothing and the
-      # live site would keep rolling with the old animation.
-      - 'src/electron/tokenNumberAnimation.js'
+      # The landing page embeds the App's own renderer pages (site/app-demo/):
+      # their markup, styles and scripts, the shared modules they load, the
+      # main-process notch/dock builders and geometry, and main.js's
+      # defaultSettings(). A change to any of them changes the live demo.
+      - 'src/electron/renderer/**'
+      - 'src/shared/**'
+      - 'src/electron/*.js'
+      - 'src/electron/edgeDock/**'
+      - 'src/electron/notch/**'
+      - 'src/electron/limits/**'
+      - 'src/electron/providers/**'
+      - 'assets/icons/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

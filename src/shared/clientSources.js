@@ -17,6 +17,7 @@ const { resolveReasonixStatsDir, REASONIX_SOURCE_CHECK_ID } = require('./provide
 const { resolveDshSessionsDir, DSH_SOURCE_CHECK_ID } = require('./providers/dsh/paths');
 const {
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   devinCliDbDirs,
   devinDesktopAcpDirs
@@ -288,8 +289,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('opencode', ['opencode-data', path.join(xdgHome, 'opencode')]);
   add('openclaw', ['openclaw-agents', path.join(home, '.openclaw', 'agents')]);
   // The sync cache is config-derived; legacy local threads stay XDG-data
-  // derived. Token Monitor reads both and watches external `tokscale amp sync`
-  // writes; it does not create this cache during collection.
+  // derived. Token Monitor reads both, but only watches the legacy source.
   add('amp',
     ['amp-threads', path.join(xdgHome, 'amp', 'threads')],
     ['amp-threads', path.join(tokscaleConfigDir({ env, platform, homeDir: home }), 'amp-cache', 'threads'), null, true]);
@@ -337,8 +337,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const copilotWorkspaceRoots = [
     path.join(home, 'Library', 'Application Support', 'Code', 'User', 'workspaceStorage'),
     path.join(home, '.config', 'Code', 'User', 'workspaceStorage'),
-    ...(process.platform === 'win32'
-      ? [path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Code', 'User', 'workspaceStorage')]
+    ...(platform === 'win32'
+      ? [path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Code', 'User', 'workspaceStorage')]
       : []),
     path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'workspaceStorage')
   ];
@@ -375,7 +375,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     'zed',
     ['zed-threads', path.join(xdgHome, 'zed', 'threads')],
     ['zed-threads', path.join(home, 'Library', 'Application Support', 'Zed', 'threads')],
-    ['zed-threads', path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Zed', 'threads')]
+    ['zed-threads', path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Zed', 'threads')]
   );
   // Kilo joins the CLI's XDG database with every extension task root the
   // scanner reads. Native macOS/Windows roots are home-relative on all hosts;
@@ -431,9 +431,9 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // absent, which is the usual case for the Windows-shaped one.
   const codebuddyExtLogRoots = [
     path.join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Logs'),
-    process.platform === 'win32'
-      ? path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'CodeBuddyExtension', 'Logs')
-      : process.platform === 'darwin'
+    platform === 'win32'
+      ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'CodeBuddyExtension', 'Logs')
+      : platform === 'darwin'
         ? path.join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Logs')
         : path.join(xdgHome, 'CodeBuddyExtension', 'Logs')
   ];
@@ -485,7 +485,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   );
   add('reasonix', [
     REASONIX_SOURCE_CHECK_ID,
-    resolveReasonixStatsDir({ env: process.env, homeDir: home, platform: process.platform, cwdDir: process.cwd() })
+    resolveReasonixStatsDir({ env, homeDir: home, platform, cwdDir: options.cwdDir || process.cwd() })
   ]);
   // DeepSeek Harness (DSH) — zstd JSONL session transcripts at
   // `<dshHome>/sessions/` (default `~/.dsh`, overridable via `DSH_HOME`).
@@ -522,7 +522,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ['kiro-ide-globalstorage', path.join(home, 'Library', 'Application Support', 'Kiro', 'User', 'globalStorage', 'kiro.kiroagent')],
     ['kiro-ide-globalstorage', path.join(home, '.config', 'Kiro', 'User', 'globalStorage', 'kiro.kiroagent')],
     ['kiro-ide-globalstorage', path.join(home, '.config', 'kiro', 'User', 'globalStorage', 'kiro.kiroagent')],
-    ['kiro-ide-globalstorage', path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Kiro', 'User', 'globalStorage', 'kiro.kiroagent')],
+    ['kiro-ide-globalstorage', path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Kiro', 'User', 'globalStorage', 'kiro.kiroagent')],
     ['kiro-cli-data', path.join(home, '.local', 'share', 'kiro-cli')],
     ['kiro-cli-data', path.join(home, 'Library', 'Application Support', 'kiro-cli')]
   );
@@ -530,7 +530,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     'cline',
     ['cline-tasks', path.join(home, '.config', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
     ['cline-tasks', path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
-    ['cline-tasks', path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
+    ['cline-tasks', path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
     ['cline-tasks', path.join(home, '.vscode-server', 'data', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
     ['cline-cli-sessions', clineCliSessionRoot(home)]
   );
@@ -565,16 +565,6 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('lmstudio', ['lmstudio-server-logs', path.join(lmStudioHome, 'server-logs')]);
   const unslothHome = nonBlankEnvPath('UNSLOTH_STUDIO_HOME', path.join(home, '.unsloth', 'studio'), env);
   add('unsloth', ['unsloth-db', unslothHome, path.join(unslothHome, 'studio.db')]);
-  // Devin (Cognition): tokscale splits the product into two scanners, both
-  // mirrored here — devin-cli reads `devin/cli/sessions.db` under the XDG data
-  // root on every platform plus %APPDATA%/devin/cli on Windows and the
-  // unconditional home-relative AppData/Roaming spelling
-  // (scanner.rs devin_cli_additional_roots); devin-desktop reads the ACP
-  // `acp-events` NDJSON dirs across the macOS Application Support root, both
-  // .config casings, and the Windows Roaming roots
-  // (devin_desktop_additional_roots). The bare `devin` id is ours alone —
-  // tokscaleClientMapping expands it to the two tokscale ids, and the db root
-  // pins sessions.db as the source since the scanner resolves that exact file.
   const devinRoots = {
     cli: devinCliDbDirs({ homeDir: tokscaleHome, platform, env }),
     desktop: devinDesktopAcpDirs({ homeDir: tokscaleHome, platform, env })
@@ -582,6 +572,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add(
     'devin',
     ...devinRoots.cli.map((dir) => [DEVIN_CLI_SOURCE_CHECK_ID, dir, path.join(dir, 'sessions.db')]),
+    ...devinRoots.cli.map((dir) => [DEVIN_CLI_SESSIONS_CHECK_ID, (platform === 'win32' ? path.win32 : path.posix).join(dir, 'sessions')]),
     ...devinRoots.desktop.map((dir) => [DEVIN_DESKTOP_SOURCE_CHECK_ID, dir])
   );
   // fx (vercel-labs): one home-relative `~/.fx/sessions` tree on every

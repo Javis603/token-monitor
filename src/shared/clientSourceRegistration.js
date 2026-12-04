@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { devinCliDbDirs, devinDesktopAcpDirs } = require('./providers/devin/paths');
 
 // WSL discovery markers are home-relative Linux paths in scan order. A hostCheckId
 // marks only sources where the same path is a host directory on every platform;
@@ -88,12 +89,10 @@ const SOURCE_MARKERS = [
   { marker: '.proma-dev/sdk-config/projects', client: 'proma' },
   { marker: '.lmstudio/server-logs', client: 'lmstudio' },
   { marker: '.unsloth/studio/studio.db', client: 'unsloth' },
-  { marker: '.local/share/devin/cli/sessions.db', client: 'devin' },
-  { marker: 'AppData/Roaming/devin/cli/sessions.db', client: 'devin' },
-  { marker: '.config/Devin/User/acp-events', client: 'devin' },
-  { marker: '.config/devin/User/acp-events', client: 'devin' },
-  { marker: 'AppData/Roaming/Devin/User/acp-events', client: 'devin' },
-  { marker: 'Library/Application Support/Devin/User/acp-events', client: 'devin' },
+  ...devinCliDbDirs().flatMap(dir => ['sessions.db', 'sessions'].map(name => ({
+    marker: `${dir}/${name}`, client: 'devin'
+  }))),
+  ...devinDesktopAcpDirs().map(marker => ({ marker, client: 'devin' })),
   { marker: '.fx/sessions', client: 'fx', hostCheckId: 'fx-sessions' },
   { marker: '.minimax/v2/sessions', client: 'mcode' },
   { marker: '.mavis/v2/sessions', client: 'mcode' },

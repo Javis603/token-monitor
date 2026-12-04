@@ -16,7 +16,7 @@ const {
   runTrayMenuAction,
   shouldUseTemplateTrayIcon,
   sortCodexAccountsForDisplay
-} = require('../../src/electron/tray');
+} = require('../helpers/trayWithElectronStub');
 const { LANGUAGE_OPTIONS, MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const {
   compactLimitSelection,
@@ -28,8 +28,7 @@ const {
   pickRecentUsageActivity,
   pickRecentUsageProviderId,
   pickWorstLimitProvider,
-  trayShowsTitle,
-  usageSessionActivityTimestampMs
+  trayShowsTitle
 } = require('../../src/shared/trayText');
 
 const stats = {
@@ -133,8 +132,8 @@ test('recent usage provider follows the newest valid session timestamp', () => {
   assert.equal(pickRecentUsageProviderId({ periods: { today: {} } }), null);
 });
 
-test('recent usage provider includes the local Reasonix native session view', () => {
-  const recentStats = {
+test('pickRecentUsageActivity ignores retired Reasonix native sessions', () => {
+  const stats = {
     periods: {
       today: {
         sessions: {
@@ -149,47 +148,14 @@ test('recent usage provider includes the local Reasonix native session view', ()
           lastMessageAt: '2026-08-12T10:05:00.000Z',
           lastUsedAt: '2026-08-12T10:06:00.000Z'
         }
-      },
-      month: {},
-      allTime: {}
-    }
-  };
-
-  recentStats.localRecentUsageActivity = pickRecentUsageActivity(recentStats);
-  assert.equal(pickRecentUsageProviderId(recentStats), 'reasonix');
-  assert.equal(pickRecentUsageProviderId(recentStats, ['claude', 'reasonix']), 'reasonix');
-});
-
-test('Reasonix title metadata cannot masquerade as recent activity', () => {
-  const renamedReasonix = {
-    client: 'reasonix',
-    createdAt: '2026-08-12T09:00:00.000Z',
-    lastUsedAt: '2026-08-12T10:05:00.000Z',
-    updatedAt: '2026-08-12T10:05:00.000Z'
-  };
-  assert.equal(
-    usageSessionActivityTimestampMs(renamedReasonix, 'native'),
-    Date.parse('2026-08-12T09:00:00.000Z')
-  );
-
-  const statsAfterRename = {
-    periods: {
-      today: {
-        sessions: {
-          'claude:active': { client: 'claude', lastUsedAt: '2026-08-12T10:00:00.000Z' }
-        }
       }
-    },
-    nativeSessions: {
-      today: {},
-      month: {},
-      allTime: { 'reasonix:renamed': renamedReasonix }
     }
   };
-  assert.equal(pickRecentUsageActivity(statsAfterRename)?.provider, 'claude');
 
-  statsAfterRename.nativeSessions.allTime['reasonix:renamed'].lastMessageAt = '2026-08-12T10:10:00.000Z';
-  assert.equal(pickRecentUsageActivity(statsAfterRename)?.provider, 'reasonix');
+  assert.deepEqual(pickRecentUsageActivity(stats), {
+    provider: 'claude',
+    timestampMs: Date.parse('2026-08-12T10:00:00.000Z')
+  });
 });
 
 test('fallback tray icon source stays transparent and high-resolution', () => {
@@ -838,6 +804,14 @@ test('Codex tray account selection waits for a post-switch local provider snapsh
   }), { activeAccountId: 'other', pendingAccountId: '' });
 });
 
+test('tray keeps one ordinary refresh entry', () => {
+  let refreshed = false;
+  const menu = buildTrayMenuTemplate({ onRefresh: () => { refreshed = true; } });
+  assert.deepEqual(menu.slice(0, 2).map(item => item.label), ['Refresh Now', 'Open View']);
+  menu[0].click();
+  assert.equal(refreshed, true);
+});
+
 test('tray main-process actions surface refresh errors and expand a collapsed bubble before tray mode', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const refreshAction = source.slice(
@@ -1462,7 +1436,7 @@ test('every tray helper main.js destructures is actually exported', () => {
   // without widening that re-export leaves main.js holding undefined, and no
   // test drives updateTrayDisplay(), so the suite stays green while the real
   // tray throws on every refresh.
-  const trayModule = require('../../src/electron/tray');
+  const trayModule = require('../helpers/trayWithElectronStub');
   const mainSource = fs.readFileSync(
     path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'),
     'utf8'

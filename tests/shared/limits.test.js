@@ -1222,6 +1222,34 @@ test('aggregateLimits preserves distinct Antigravity accounts and deduplicates t
   assert.equal(antigravityRows[1].sourceDeviceId, 'desktop');
 });
 
+test('aggregateLimits collapses empty Antigravity sign-in states across devices', () => {
+  const devices = ['device-a', 'device-b', 'device-c'].map((deviceId, index) => ({
+    deviceId,
+    limits: {
+      providers: [{
+        provider: 'antigravity',
+        source: 'rpc',
+        status: 'notConfigured',
+        updatedAt: `2026-08-31T10:0${index}:00.000Z`,
+        windows: []
+      }]
+    }
+  }));
+  const now = Date.parse('2026-08-31T10:03:00.000Z');
+  const { providers } = aggregateLimits(devices, 0, now);
+  assert.deepEqual(providers.map(row => [row.status, row.sourceDeviceId]), [['notConfigured', 'device-c']]);
+
+  devices[0].limits.providers[0] = {
+    ...devices[0].limits.providers[0],
+    accountKey: 'sha256:antigravity-rpc-fallback',
+    status: 'ok',
+    windows: [{ kind: 'weekly', label: 'Gemini weekly', usedPercent: 60, remainingPercent: 40 }]
+  };
+  const mixed = aggregateLimits(devices, 0, now).providers;
+  assert.deepEqual(mixed.map(row => [row.status, row.sourceDeviceId]), [['ok', 'device-a']]);
+  assert.equal(mixed[0].windows[0].remainingPercent, 40);
+});
+
 test('aggregateLimits keeps anonymous Antigravity RPC fallback identities device-scoped', () => {
   const anonymousRpcProvider = (remainingPercent, updatedAt) => ({
     provider: 'antigravity',

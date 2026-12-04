@@ -579,6 +579,8 @@
         left.style.transform = `translateX(${((frame.summaryEdges?.left ?? restingLeft) - restingLeft + (frame.summaryIconInset || 0) - (Number(header.dataset.notchIconInset) || 0)) / summaryZoom}px) scale(${summaryScale})`;
         right.style.transform = `translateX(${((frame.summaryEdges?.right ?? restingRight) - restingRight) / summaryZoom}px) scale(${summaryScale})`;
       }
+      const resting = !(frame.progress > 0) && state.payload?.expanded !== true;
+      root.classList?.toggle('is-notch-resting', resting);
       const body = contentLayer.querySelector('.notch-body');
       if (body) {
         body.inert = frame.progress < 1;
@@ -616,6 +618,7 @@
       }
       paintRefreshButton();
       root.classList.toggle('is-notch-open', payload.expanded === true);
+      if (payload.expanded === true) root.classList?.toggle('is-notch-resting', false);
       root.classList.toggle('is-notch-attached', payload.geometry.notched === true);
       root.style.setProperty('--notch-zoom', Number(payload.appearance.zoomFactor) || 1);
       const headerActivity = (payload.summary?.items || []).map((item) => item.providerCell ? [

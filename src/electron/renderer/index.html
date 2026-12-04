@@ -8,6 +8,10 @@
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="edgeDock/composer.css" />
     <link rel="stylesheet" href="pluginViews.css" />
+    <script src="../../shared/clientCatalog.js"></script>
+    <script src="../../shared/vendorPresentation.js"></script>
+    <script src="themePresets.js"></script>
+    <script src="appearanceBoot.js"></script>
   </head>
   <body>
     <main class="shell title-icon-only" tabindex="-1">
@@ -20,9 +24,9 @@
           <div id="pluginPageActions" class="plugin-page-actions hidden"></div>
           <nav id="periodTabs" class="tabs" aria-label="Period tabs" data-i18n-aria-label="periodRange.tabsTitle">
             <span class="tab-indicator" aria-hidden="true"></span>
-            <button class="tab active" data-period="today" data-period-slot="today">Day</button>
-            <button id="monthPeriodTab" class="tab" data-period="month" data-period-slot="month" aria-haspopup="menu" aria-expanded="false">Month</button>
-            <button class="tab" data-period="allTime" data-period-slot="allTime">Total</button>
+            <button class="tab active" data-period="today" data-period-slot="today">DAY</button>
+            <button id="monthPeriodTab" class="tab" data-period="month" data-period-slot="month" aria-haspopup="menu" aria-expanded="false">MONTH</button>
+            <button class="tab" data-period="allTime" data-period-slot="allTime">TOTAL</button>
           </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" popover="manual" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
@@ -128,7 +132,7 @@
                     <div class="settings-group-header maintenance-header"><span data-i18n="settings.proxy.title">Network proxy</span><span id="networkProxySource"></span></div>
                     <label><span data-i18n="settings.proxy.url">Proxy URL</span><input id="proxyUrlInput" type="text" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7890" aria-describedby="networkProxyNote" /></label>
                     <label><span data-i18n="settings.proxy.noProxy">Bypass proxy for</span><input id="noProxyInput" type="text" spellcheck="false" autocomplete="off" placeholder="example.com, .internal.net, 10.0.0.1:8080" data-i18n-placeholder="settings.proxy.noProxyPlaceholder" /></label>
-                    <p id="networkProxyNote" class="settings-note" data-i18n="settings.proxy.note">Used only for Token Monitor's own limit and account requests; sign-ins in your browser or a CLI are not affected. While set, it replaces HTTP(S)_PROXY and NO_PROXY for these requests, so list any hosts to bypass here; local addresses always stay direct. Leave empty to use the environment or system proxy.</p>
+                    <p id="networkProxyNote" class="settings-note" data-i18n="settings.proxy.note">Used for Token Monitor's own limit and account requests and desktop Hub sync; sign-ins in your browser or a CLI are not affected. While set, it replaces HTTP(S)_PROXY and NO_PROXY for these requests, so list any hosts to bypass here; local addresses always stay direct. Leave empty to use the environment or system proxy.</p>
                     <div id="proxyUrlError" class="hub-status error" role="alert" hidden></div>
                   </div>
                   <div id="tokscaleGroup" class="settings-group advanced-settings-block maintenance-panel">
@@ -366,8 +370,6 @@
                     <div id="edgeDockMoreOptionsDetails" class="cursor-settings-details hidden" inert>
                       <div id="edgeDockWindowsBackdropRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="edgeDockWindowsBackdrop"><label for="edgeDockWindowsBackdropInput" class="settings-item-title" data-i18n="settings.edgeDock.macBackdrop">Glass style</label></span><select id="edgeDockWindowsBackdropInput"><option value="inherit" data-i18n="settings.edgeDock.macBackdropInherit">Same as widget</option><option value="host-backdrop" data-i18n="settings.appearance.glassEffectSystem">System</option><option value="transparent" data-i18n="settings.appearance.glassEffectTransparent">Transparent</option></select></div>
                       <div id="edgeDockMacBackdropRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="edgeDockMacBackdrop"><label for="edgeDockMacBackdropInput" class="settings-item-title" data-i18n="settings.edgeDock.macBackdrop">Glass style</label></span><select id="edgeDockMacBackdropInput"><option value="inherit" data-i18n="settings.edgeDock.macBackdropInherit">Same as widget</option><option value="vibrancy" data-i18n="settings.appearance.macBackdropVibrancy">Frosted Glass</option><option value="liquid-glass" data-i18n="settings.appearance.macBackdropLiquidGlass">Liquid Glass (Regular)</option><option value="liquid-glass-clear" data-i18n="settings.appearance.macBackdropLiquidGlassClear">Liquid Glass (Clear)</option><option value="transparent" data-i18n="settings.appearance.glassEffectTransparent">Transparent</option></select></div>
-                      <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="edgeDockWarnColors"><label for="edgeDockWarnColorsInput" class="settings-item-title" data-i18n="settings.edgeDock.warnColors">Highlight low limits in colour</label></span><input id="edgeDockWarnColorsInput" type="checkbox" /></div>
-                      <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="edgeDockRunningIndicatorEnabled"><label for="edgeDockRunningIndicatorInput" class="settings-item-title" data-i18n="settings.edgeDock.runningIndicator">Show running indicator</label></span><input id="edgeDockRunningIndicatorInput" type="checkbox" /></div>
                       <div id="edgeDockHapticRow" class="checkbox-label settings-item hidden"><span class="settings-item-text" data-reset-setting="edgeDockHaptic"><label for="edgeDockHapticInput" class="settings-item-title" data-i18n="settings.edgeDock.haptic">Trackpad haptic feedback</label></span><input id="edgeDockHapticInput" type="checkbox" /></div>
                     </div>
                   </div>
@@ -375,6 +377,16 @@
                 </div>
                 <div id="edgeDockComposerRow" class="presence-feature-body hidden">
                   <div id="edgeDockComposer" class="edge-dock-composer"></div>
+                  <div class="settings-item">
+                    <span class="settings-item-text" data-reset-setting="edgeDockHistoryOpenMode"><label for="edgeDockHistoryOpenModeInput" class="settings-item-title" data-i18n="settings.edgeDock.quotaHistory">Quota history</label></span>
+                    <select id="edgeDockHistoryOpenModeInput">
+                      <option value="hover" data-i18n="limits.history.openModeHover">On hover</option>
+                      <option value="click" data-i18n="limits.history.openModeClick">On click</option>
+                      <option value="off" data-i18n="settings.edgeDock.quotaHistoryOff">Off</option>
+                    </select>
+                  </div>
+                  <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="edgeDockWarnColors"><label for="edgeDockWarnColorsInput" class="settings-item-title" data-i18n="settings.edgeDock.warnColors">Highlight low limits in colour</label></span><input id="edgeDockWarnColorsInput" type="checkbox" /></div>
+                  <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="edgeDockRunningIndicatorEnabled"><label for="edgeDockRunningIndicatorInput" class="settings-item-title" data-i18n="settings.edgeDock.runningIndicator">Show running indicator</label></span><input id="edgeDockRunningIndicatorInput" type="checkbox" /></div>
                 </div>
               </div>
               <div id="notchFeature" class="presence-feature hidden">
@@ -517,12 +529,12 @@
           <div id="appearanceSettingsDetails" class="settings-section-details hidden">
             <div class="settings-subgroup settings-theme-group">
               <div class="settings-note-row">
-                <div class="settings-group-header"><span data-i18n="settings.appearance.themeTitle">Interface Theme</span></div>
+                <div class="settings-group-header"><span id="interfaceThemeLabel" data-i18n="settings.appearance.themeTitle">Interface Theme</span></div>
                 <div class="tool-header-actions">
                   <button id="resetThemeColorsButton" class="tool-header-action" type="button" aria-label="Reset all" data-i18n-aria-label="settings.appearance.resetAll"><span aria-hidden="true">↺</span></button>
                 </div>
               </div>
-              <div id="themePresetChips" class="theme-preset-chips"></div>
+              <div id="themePresetChips" class="theme-preset-chips" role="group" aria-labelledby="interfaceThemeLabel"></div>
               <div id="themeAdvancedGroup" class="settings-group cursor-account-group theme-color-accordion">
                 <button id="themeAdvancedToggle" class="settings-group-header cursor-settings-toggle" type="button" aria-expanded="false" aria-controls="themeAdvancedDetails">
                   <span data-i18n="settings.appearance.customizeTheme">Custom colors and theme code</span>
@@ -613,6 +625,7 @@
             <div class="settings-subgroup settings-appearance-usage">
               <div class="settings-group-header"><span data-i18n="settings.appearance.group.usage">Usage display</span></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showCompactTotalTokens"><label for="showCompactTotalTokensInput" class="settings-item-title" data-i18n="settings.appearance.compactTotalTokens">Show compact token total</label></span><input id="showCompactTotalTokensInput" type="checkbox" /></div>
+              <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="detailTokensUseCompactUnits"><label for="detailTokensUseCompactUnitsInput" class="settings-item-title" data-i18n="settings.appearance.detailCompactTokens">Compact detail tokens</label></span><input id="detailTokensUseCompactUnitsInput" type="checkbox" aria-describedby="detailTokensUseCompactUnitsNote" /><span id="detailTokensUseCompactUnitsNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.detailCompactTokensNote">Use compact units in breakdown views and session details. Click any number to temporarily view the exact count.</span></div>
               <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億)</option></select></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showLiveTokenRate"><label for="showLiveTokenRateInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRate">Show live token rate</label></span><input id="showLiveTokenRateInput" type="checkbox" aria-describedby="showLiveTokenRateNote" /><span id="showLiveTokenRateNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.liveTokenRateNote">Show the latest generation speed in the footer. Click it to switch between tok/s and TPM.</span></div>
               <div id="liveTokenRateScopeRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="liveTokenRateScope"><label for="liveTokenRateScopeInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRateScope">Live rate scope</label></span><select id="liveTokenRateScopeInput"><option value="all" data-i18n="settings.appearance.liveTokenRateScopeAll">All devices</option><option value="device" data-i18n="settings.appearance.liveTokenRateScopeDevice">This device</option></select></div>
@@ -684,8 +697,8 @@
               </div>
               <div id="clientDisplayList" class="tool-preference-list"></div>
             </div>
-            <div class="settings-subgroup session-archive-settings settings-page-card">
-              <div class="settings-group-header"><span data-i18n="settings.collection.captureAndRetention">Collection and retention</span></div>
+            <div class="settings-subgroup usage-collection-settings settings-page-card">
+              <div class="settings-group-header"><span data-i18n="settings.collection.usageCollection">Usage collection</span></div>
               <div class="settings-item">
                 <span class="settings-item-text" data-reset-setting="collectionMode">
                   <label for="collectionCadenceInput" class="settings-item-title" data-i18n="settings.collection.cadence">Collection frequency</label>
@@ -698,16 +711,50 @@
                   <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
                 </select>
               </div>
-              <div id="wslScanRow" class="settings-wsl-block hidden">
-                <div class="checkbox-label wsl-scan-toggle settings-item">
+              <div class="collection-settings-block">
+                <div class="checkbox-label settings-item">
                   <span class="settings-item-text">
-                    <label for="wslScanInput" class="settings-item-title" data-i18n="settings.collection.wslScan">Scan tools inside WSL</label>
+                    <label for="trendCollectionInput" class="settings-item-title" data-i18n="settings.collection.collectTrends">Collect trend data</label>
                   </span>
-                  <input id="wslScanInput" type="checkbox" aria-describedby="wslScanNote" />
-                  <span id="wslScanNote" class="settings-note settings-item-desc" data-i18n="settings.collection.wslScanDesc">Scans only running WSL distributions and may increase WSL memory use.</span>
+                  <input id="trendCollectionInput" type="checkbox" />
                 </div>
-                <div id="wslPanel" class="wsl-panel"></div>
+                <div id="trendIntervalRow" class="settings-item hidden">
+                  <span class="settings-item-text" data-reset-setting="historyIntervalMs">
+                    <label for="trendIntervalSelect" class="settings-item-title" data-i18n="settings.collection.trendInterval">Trend scan interval</label>
+                  </span>
+                  <select id="trendIntervalSelect">
+                    <option value="300000">5m</option>
+                    <option value="600000">10m</option>
+                    <option value="900000">15m</option>
+                    <option value="1800000">30m</option>
+                    <option value="3600000">60m</option>
+                  </select>
+                </div>
               </div>
+              <div class="settings-item full-usage-scan-setting">
+                <span class="settings-item-text">
+                  <span class="settings-item-title" data-i18n="settings.fullScan.title">Full scan</span>
+                </span>
+                <span class="settings-actions">
+                  <button id="fullUsageScanButton" type="button" aria-describedby="fullUsageScanDesc" data-i18n="settings.fullScan.start">Start scan</button>
+                </span>
+                <span id="fullUsageScanDesc" class="settings-note settings-item-desc" data-i18n="settings.fullScan.desc">Rescan all usage on this device after importing or correcting older records.</span>
+                <span id="fullUsageScanStatus" class="settings-note settings-item-desc" role="status"></span>
+              </div>
+            </div>
+            <div id="wslScanRow" class="settings-subgroup settings-wsl-block settings-page-card hidden">
+              <div class="settings-group-header"><span>WSL</span></div>
+              <div class="checkbox-label wsl-scan-toggle settings-item">
+                <span class="settings-item-text">
+                  <label for="wslScanInput" class="settings-item-title" data-i18n="settings.collection.wslScan">Scan tools inside WSL</label>
+                </span>
+                <input id="wslScanInput" type="checkbox" aria-describedby="wslScanNote" />
+                <span id="wslScanNote" class="settings-note settings-item-desc" data-i18n="settings.collection.wslScanDesc">Scans only running WSL distributions and may increase WSL memory use.</span>
+              </div>
+              <div id="wslPanel" class="wsl-panel"></div>
+            </div>
+            <div class="settings-subgroup session-archive-settings settings-page-card">
+              <div class="settings-group-header"><span data-i18n="settings.collection.dataRetention">Data retention</span></div>
               <label class="checkbox-label session-archive-toggle settings-item">
                 <span class="settings-item-text">
                   <span class="settings-item-title" data-i18n="settings.collection.sessionArchiveToggle">Preserve deleted session usage</span>
@@ -943,8 +990,9 @@
                 </span>
               </button>
               <div id="codexSettingsDetails" class="cursor-settings-details hidden">
-                <p id="codexAccountDescription" class="settings-note" data-i18n="settings.codex.description">Sign in to each Codex account you want to track. Tracking uses isolated managed logins; switch the local Codex account from the Limits page.</p>
+                <p id="codexAccountDescription" class="settings-note" data-i18n="settings.codex.description">Sign in to each Codex account you want to track. Tracking uses isolated managed logins.</p>
                 <div id="codexAccountList" class="managed-account-list"></div>
+                <div id="codexAccountSwitchError" class="settings-note error hidden" role="alert"></div>
                 <div class="settings-actions hidden">
                   <button id="codexAddAccountButton" data-i18n="settings.codex.addAccount">Add account</button>
                 </div>
@@ -1579,26 +1627,34 @@
                 </button>
                 <div id="syncContentDetails" class="cursor-settings-details hidden" inert>
                   <div class="sync-content-body">
-                    <p class="settings-note" data-i18n="settings.sync.content.basis">Usage, cost, tool limits and subscriptions sync automatically.</p>
+                    <section id="syncContentAutomatic" class="sync-automatic" aria-labelledby="syncAutomaticTitle" hidden>
+                      <h3 id="syncAutomaticTitle" class="settings-item-title" data-i18n="settings.sync.automatic.title">Automatic sync</h3>
+                      <ul role="list">
+                        <li><span data-i18n="settings.sync.automatic.usage">Usage, estimated cost and history</span></li>
+                        <li><span data-i18n="settings.sync.automatic.detail">Projects and recent session statistics</span></li>
+                        <li><span data-i18n="settings.sync.automatic.limits">Tool limits, balances and subscription records</span></li>
+                      </ul>
+                    </section>
                     <p id="syncContentLocalNote" class="settings-note" data-i18n="settings.sync.content.localNote">Optional content sync is available when connected to or hosting a hub.</p>
+                    <p id="syncContentEmptyNote" class="settings-note" data-i18n="settings.sync.content.empty" hidden>Additional sync is off for this Hub on this device.</p>
                     <div id="syncContentNotice" class="sync-content-notice" hidden>
                       <p id="syncContentStatus" class="settings-note" role="status" aria-live="polite" hidden></p>
                       <button id="syncContentRetry" class="sync-content-retry" type="button" data-i18n="settings.sync.content.retry" hidden>Check again</button>
                     </div>
                     <div id="syncContentOptions" class="sync-content-options" hidden>
-                      <label id="syncContentHostRow" class="settings-item checkbox-label sync-content-option" hidden><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.hostPermission">Allow devices to sync session titles</span><span class="settings-item-desc" data-i18n="settings.sync.content.hostNote">Controls what this hub accepts. Each device chooses separately whether to send titles.</span></span><input id="syncContentHostPermission" type="checkbox" /></label>
+                      <label id="syncContentHostRow" class="settings-item checkbox-label sync-content-option" hidden><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.hostPermission">Allow devices to sync session titles</span><span class="settings-item-desc" data-i18n="settings.sync.content.hostNote">Controls what this hub accepts. Each device chooses separately whether to send titles.</span></span><input id="syncContentHostPermission" class="settings-switch" type="checkbox" role="switch" /></label>
                       <div class="settings-item checkbox-label sync-content-option">
                         <div class="settings-item-text">
                           <span class="settings-help-heading"><label for="syncContentsessionTitles" class="settings-item-title" data-i18n="settings.sync.content.sessionTitles">Session titles</label><button id="syncContentTitleHelp" class="settings-help-trigger" type="button" aria-describedby="syncContentTitleHelpPopover" aria-expanded="false" aria-controls="syncContentTitleHelpPopover" data-i18n-aria-label="settings.sync.content.helpLabel" aria-label="How to enable title sync"><span aria-hidden="true">i</span></button></span>
                           <span id="syncContentTitleNote" class="settings-item-desc" data-i18n="settings.sync.content.titleNote">Let other devices display session titles.</span>
                           <span id="syncContentTitleUnavailable" class="settings-item-desc sync-title-unavailable" hidden><span data-i18n="settings.sync.content.titleUnavailable">Title sync is not enabled on the server.</span></span>
                         </div>
-                        <input id="syncContentsessionTitles" type="checkbox" aria-describedby="syncContentStatus syncContentTitleUnavailable syncContentCleanup" disabled />
+                        <input id="syncContentsessionTitles" class="settings-switch" type="checkbox" role="switch" aria-describedby="syncContentStatus syncContentTitleUnavailable" disabled />
                       </div>
-                      <label class="settings-item checkbox-label sync-content-option"><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.modelAliases">Model aliases and grouping</span><span class="settings-item-desc" data-i18n="settings.sync.content.aliasesNote">Use the same model names and groups on your devices.</span></span><input id="syncContentmodelAliases" type="checkbox" aria-describedby="syncContentStatus" disabled /></label>
-                      <label class="settings-item checkbox-label sync-content-option"><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.customPricing">Custom pricing</span><span class="settings-item-desc" data-i18n="settings.sync.content.pricingNote">Use the same custom rates on your devices.</span></span><input id="syncContentcustomPricing" type="checkbox" aria-describedby="syncContentStatus" disabled /></label>
+                      <label class="settings-item checkbox-label sync-content-option"><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.modelAliases">Model aliases and grouping</span><span class="settings-item-desc" data-i18n="settings.sync.content.aliasesNote">Use the same model names and groups on your devices.</span></span><input id="syncContentmodelAliases" class="settings-switch" type="checkbox" role="switch" aria-describedby="syncContentStatus" disabled /></label>
+                      <label class="settings-item checkbox-label sync-content-option"><span class="settings-item-text"><span class="settings-item-title" data-i18n="settings.sync.content.customPricing">Custom pricing</span><span class="settings-item-desc" data-i18n="settings.sync.content.pricingNote">Use the same custom rates on your devices.</span></span><input id="syncContentcustomPricing" class="settings-switch" type="checkbox" role="switch" aria-describedby="syncContentStatus" disabled /></label>
                     </div>
-                    <div id="syncContentCleanup" class="sync-content-cleanup" hidden><p class="settings-note hub-warning" data-i18n="settings.sync.content.cleanup_pending">Title sync is off, but previously shared titles still need to be removed from the server. Retry when connected.</p><div class="settings-actions"><button id="syncContentCleanupRetry" type="button" data-i18n="settings.sync.content.cleanupRetry">Retry title removal</button></div></div>
+                    <div id="syncContentCleanup" class="sync-content-cleanup" hidden><p class="settings-note hub-warning" data-i18n="settings.sync.content.cleanup_pending">Removal of previously shared titles is pending. Try again.</p><div class="settings-actions"><button id="syncContentCleanupRetry" type="button" data-i18n="settings.sync.content.cleanupRetry">Retry title removal</button></div></div>
                   </div>
                 </div>
               </div>
@@ -1623,7 +1679,7 @@
         <div class="total-cost-row">
           <div id="cost" class="cost">$0.00</div>
           <button id="sessionSortToggle" class="session-sort-toggle hidden" type="button" aria-controls="breakdown">Newest</button>
-          <button id="sessionSearchToggle" class="session-search-toggle hidden" type="button" aria-label="Search sessions" data-i18n-aria-label="sessions.search" aria-controls="sessionSearchHost" aria-expanded="false">
+          <button id="sessionSearchToggle" class="session-search-toggle hidden" type="button" aria-label="Search sessions" aria-controls="sessionSearchHost" aria-expanded="false">
             <span class="session-search-toggle-icon" aria-hidden="true"></span>
           </button>
         </div>
@@ -1643,12 +1699,22 @@
       <div id="sessionSearchHost" class="session-search-host hidden">
         <div class="session-search" role="search">
           <span class="session-search-field-icon" aria-hidden="true"></span>
-          <input id="sessionSearchInput" class="session-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search sessions" data-i18n-placeholder="sessions.search" aria-label="Search sessions" data-i18n-aria-label="sessions.search" aria-controls="breakdown" />
+          <input id="sessionSearchInput" class="session-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search sessions" aria-label="Search sessions" aria-controls="breakdown" />
           <button id="sessionSearchClear" class="session-search-clear hidden" type="button" aria-label="Clear search" data-i18n-aria-label="sessions.searchClear">
             <span class="session-search-clear-icon" aria-hidden="true"></span>
           </button>
         </div>
         <span id="sessionSearchStatus" class="session-search-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="sessionToolSubtotal" class="session-tool-subtotal hidden">
+        <span class="session-tool-subtotal-heading">
+          <span id="sessionToolSubtotalLabel" class="session-tool-subtotal-label"></span>
+          <span id="sessionToolSubtotalShare" class="session-tool-subtotal-share"></span>
+        </span>
+        <span class="session-tool-subtotal-metrics">
+          <span id="sessionToolSubtotalTokens" class="session-tool-subtotal-tokens"></span>
+          <span id="sessionToolSubtotalCost" class="cost"></span>
+        </span>
       </div>
       <section id="breakdown" class="breakdown"></section>
       <div id="session-detail-head" class="detail-head hidden"></div>
@@ -1734,8 +1800,6 @@
     <button id="floatingBubbleTab" class="floating-bubble-tab" type="button" aria-label="Show Token Monitor" data-i18n-aria-label="floatingBubble.expand">
       <span id="floatingBubbleContent" aria-hidden="true">Σ</span>
     </button>
-    <script src="../../shared/clientCatalog.js"></script>
-    <script src="../../shared/vendorPresentation.js"></script>
     <script src="rowIconMasks.js"></script>
     <script src="../../shared/limits/providers.js"></script>
     <script src="../../shared/compactTokens.js"></script>
@@ -1783,7 +1847,6 @@
     <script src="trayBars.js"></script>
     <script src="usageCharts.js"></script>
     <script src="homeOverview.js"></script>
-    <script src="themePresets.js"></script>
     <script src="trayProviderIcons.js"></script>
     <script src="limits/providerOrder.js"></script>
     <script src="limits/accountPanels.js"></script>
@@ -1855,6 +1918,7 @@
     <script src="../../shared/sessionLive.js"></script>
     <script src="../../shared/sessionActivityProjection.js"></script>
     <script src="../sessionTitleDisplay.js"></script>
+    <script src="detailTokenDisplay.js"></script>
     <script src="sessionRows.js"></script>
     <script src="overflowText.js"></script>
     <script src="breakdownRenderPolicy.js"></script>
@@ -1874,10 +1938,10 @@
     <script src="usageAttributionRows.js"></script>
     <script src="toolDetails.js"></script>
     <script src="../../shared/projectKey.js"></script>
+    <script src="modelAliases.js"></script>
     <script src="projectRows.js"></script>
     <script src="sessionDetail.js"></script>
     <script src="customPricingForm.js"></script>
-    <script src="modelAliases.js"></script>
     <script src="modelAliasForm.js"></script>
     <script src="helpPopover.js"></script>
     <script src="syncContentForm.js"></script>

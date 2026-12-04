@@ -48,6 +48,42 @@
   if (node) module.exports = api;
   if (root) root.TokenMonitorLimitWindowsView = api;
 })(typeof window !== 'undefined' ? window : globalThis, function createLimitWindowsViewApi(limitProviders, usageItems, accountScope, pressActivation, domApi, ownerRegistry) {
+  function detailTooltipNode(document, entries, columns = entries.reduce(
+    (widest, entry) => Math.max(widest, Array.isArray(entry) ? entry.length : 0), 0
+  )) {
+    const tooltip = document.createElement('span');
+    tooltip.className = ['limit-detail-tooltip', columns > 2 ? 'limit-detail-tooltip-triple' : '']
+      .filter(Boolean).join(' ');
+    tooltip.setAttribute('role', 'tooltip');
+    entries.forEach((entry) => {
+      if (!Array.isArray(entry)) {
+        const full = document.createElement('span');
+        full.className = [
+          'limit-detail-tooltip-full',
+          entry?.caption === true ? 'is-caption' : '',
+          entry?.heading === true ? 'is-heading' : '',
+          entry?.separated === true ? 'is-separated' : ''
+        ].filter(Boolean).join(' ');
+        full.textContent = String(entry?.full ?? '');
+        tooltip.append(full);
+        return;
+      }
+      const row = document.createElement('span');
+      row.className = 'limit-detail-tooltip-row';
+      for (let column = 0; column < columns; column += 1) {
+        const cell = document.createElement('span');
+        cell.textContent = entry[column] ?? '';
+        row.append(cell);
+      }
+      tooltip.append(row);
+    });
+    return tooltip;
+  }
+
+  function detailTooltipOpensBelow(spaceAbove, height) {
+    return spaceAbove < height + 8;
+  }
+
   function createLimitWindowsView(deps) {
     const {
       t,
@@ -325,7 +361,7 @@
   // left, then an optional summary and an optional ⓘ tooltip on the right. The
   // wording stays with the callers — each provider says something different about
   // the same layout — so the spoken label is `label` plus whatever parts they pass.
-  function limitNoteRowNode({ label, summary = '', detailEntries = null, ariaParts = [] }) {
+  function limitNoteRowNode({ label, summary = '', detailEntries = null, ariaParts = [], detachedTooltip = false }) {
     const item = document.createElement('div');
     item.className = 'limit-window limit-window-wide limit-window-note limit-spend';
     const line = document.createElement('div');
@@ -340,7 +376,9 @@
       summaryNode.textContent = summary;
       right.append(summaryNode);
     }
-    const infoNode = detailEntries ? limitDetailInfoNode(detailEntries, 'limit-spend-info-wrap') : null;
+    const infoNode = detailEntries
+      ? limitDetailInfoNode(detailEntries, 'limit-spend-info-wrap', '', detachedTooltip ? deps.detachedSpendTooltip : null)
+      : null;
     if (infoNode) right.append(infoNode);
     line.append(labelNode, right);
     item.append(line);
@@ -370,7 +408,7 @@
     tooltip.style.setProperty('--tooltip-shift', `${shift}px`);
   }
 
-  function attachLimitDetailTooltip(wrap, tooltip) {
+  function attachLimitDetailTooltip(wrap, tooltip, detachedTooltip = null) {
     wrap.setAttribute('data-dom-kind', 'detail-tooltip');
     // A popover has no positioned ancestor to lay out against, so it is anchored
     // to its own trigger. Anchor names are per-element and the panel draws many
@@ -382,24 +420,37 @@
     // dialogs, and light-dismiss would close them on the first click anywhere.
     tooltip.setAttribute('popover', 'manual');
 
-    const open = () => {
+    let detached = false;
+    const open = event => {
       if (!tooltip.childElementCount) return;
       tooltipHost.markOpened();
       wrap.classList.add('has-opened');
       if (!wrap.isConnected) return;
+      if (detachedTooltip) tooltip.style.visibility = '';
       tooltip.showPopover?.();
       // Measured after opening: a closed popover has no box to measure.
       const top = deps.tooltipTop?.() ?? 0;
-      tooltip.classList.toggle('is-below', wrap.getBoundingClientRect().top - top < tooltip.offsetHeight + 8);
+      tooltip.classList.toggle('is-below', detailTooltipOpensBelow(wrap.getBoundingClientRect().top - top, tooltip.offsetHeight));
       positionCenteredDetailTooltip(tooltip);
+      if (detachedTooltip) {
+        detached = detachedTooltip.openIfClipped(wrap, tooltip, domApi.data(wrap), event.type === 'focusin', () => {
+          if (tooltip.matches(':popover-open')) open(event);
+        });
+        if (detached) {
+          tooltip.style.visibility = 'hidden';
+          tooltip.hidePopover?.();
+        }
+      }
     };
     const close = () => {
+      detachedTooltip?.close(wrap);
+      detached = false;
       tooltip.hidePopover?.();
       tooltipHost.release();
     };
     wrap.addEventListener('pointerenter', open);
     wrap.addEventListener('focusin', open);
-    wrap.addEventListener('pointerleave', close);
+    wrap.addEventListener('pointerleave', () => { if (!detached) close(); });
     wrap.addEventListener('focusout', close);
     wrap.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
   }
@@ -415,12 +466,8 @@
   // title whose emphasis is styled by the caller's wrapper.
   // `ariaLabel` overrides the spoken label for callers whose cells don't read
   // as `<name>: <value>` on their own.
-  function limitDetailInfoNode(entries, extraClass = '', ariaLabel = '') {
+  function limitDetailInfoNode(entries, extraClass = '', ariaLabel = '', detachedTooltip = null) {
     if (!Array.isArray(entries) || entries.length === 0) return null;
-    const columns = entries.reduce(
-      (widest, entry) => Math.max(widest, Array.isArray(entry) ? entry.length : 0),
-      0
-    );
     const infoWrap = document.createElement('span');
     infoWrap.className = ['limit-detail-tooltip-wrap', extraClass].filter(Boolean).join(' ');
     infoWrap.classList.toggle('has-opened', tooltipHost.hasOpened());
@@ -437,40 +484,11 @@
         .filter(Boolean)
         .join(', ')
     );
-    const tooltip = detailTooltipNode(entries, columns);
+    if (detachedTooltip) domApi.data(infoWrap, entries);
+    const tooltip = detailTooltipNode(document, entries);
     infoWrap.append(info, tooltip);
-    attachLimitDetailTooltip(infoWrap, tooltip);
+    attachLimitDetailTooltip(infoWrap, tooltip, detachedTooltip);
     return infoWrap;
-  }
-
-  function detailTooltipNode(entries, columns = 2) {
-    const tooltip = document.createElement('span');
-    tooltip.className = ['limit-detail-tooltip', columns > 2 ? 'limit-detail-tooltip-triple' : '']
-      .filter(Boolean).join(' ');
-    tooltip.setAttribute('role', 'tooltip');
-    entries.forEach((entry) => {
-      if (!Array.isArray(entry)) {
-        const full = document.createElement('span');
-        full.className = [
-          'limit-detail-tooltip-full',
-          entry?.caption === true ? 'is-caption' : '',
-          entry?.heading === true ? 'is-heading' : '',
-          entry?.separated === true ? 'is-separated' : ''
-        ].filter(Boolean).join(' ');
-        full.textContent = String(entry?.full ?? '');
-        tooltip.append(full);
-        return;
-      }
-      const row = document.createElement('span');
-      row.className = 'limit-detail-tooltip-row';
-      for (let column = 0; column < columns; column += 1) {
-        const cell = document.createElement('span');
-        cell.textContent = entry[column] ?? '';
-        row.append(cell);
-      }
-      tooltip.append(row);
-    });
-    return tooltip;
   }
 
   // A gauge or plan label can be the trigger itself; no extra info icon needed.
@@ -500,7 +518,7 @@
       (widest, entry) => Math.max(widest, Array.isArray(entry) ? entry.length : 0),
       0
     );
-    const next = detailTooltipNode(entries, columns);
+    const next = detailTooltipNode(document, entries, columns);
     next.classList.toggle('is-centered', centered);
     if (tooltip) {
       // Sync only the layout class: is-below is positional state the tooltip
@@ -1154,6 +1172,7 @@
       || window.metric === 'spend' && typeof window.used === 'number')
     ))) {
       const key = deps.history.key(provider);
+      if (!key) return row;
       const openHistory = (interactive) => {
         if (!row.isConnected) return;
         if (!interactive && windowOwners[id]?.historyHoverBlocked?.(row)) return;
@@ -1164,7 +1183,7 @@
       row.addEventListener('pointerenter', () => {
         deps.history.enter(key);
         if (settings()?.limitsHistoryOpenMode === 'click') return;
-        if (deps.history.activeKey?.()) openHistory(false);
+        if (deps.history.switchImmediately !== false && deps.history.activeKey?.()) openHistory(false);
         else hoverTimer = setTimeout(() => openHistory(false), 160);
       });
       windowOwners[id]?.bindHistoryHover?.(row, () => clearTimeout(hoverTimer), () => { hoverTimer = setTimeout(() => openHistory(false), 160); });
@@ -1199,6 +1218,124 @@
   function limitAccountPlan(provider, { grouped = false } = {}) {
     const policy = limitAccountRowPolicy(provider?.provider, provider, '', { grouped, sharedFamily: null });
     return limitPlanText(provider, policy.options);
+  }
+
+  function ghostBarNode(size) {
+    const bar = document.createElement('span');
+    bar.className = `ghost-bar is-${size}`;
+    return bar;
+  }
+
+  // A row's layout, as the pending row redraws it: one string per account, one
+  // letter per window — 'h' half width, 'w' full width, 'n' a one-line note.
+  // Group titles inside a row are not kept; the shape is a placeholder, not a copy.
+  const LIMIT_SHAPE_MAX_ACCOUNTS = 6;
+  const LIMIT_SHAPE_MAX_WINDOWS = 8;
+  const LIMIT_SHAPE_PATTERN = /^[hwn]*$/;
+  const SINGLE_COLUMN_WINDOWS = ['limit-windows-cursor', 'limit-windows-antigravity-grouped'];
+
+  function limitRowShape(row) {
+    const accounts = row.classList.contains('limit-row-group')
+      ? [...row.querySelectorAll('.limit-account-row')]
+      : [row];
+    return accounts.slice(0, LIMIT_SHAPE_MAX_ACCOUNTS).map((account) => {
+      // Windows sit directly in a two-column list, or in a provider's own
+      // quota groups (Antigravity) that pair them the same way.
+      const kinds = [];
+      for (const list of account.querySelectorAll('.limit-windows, .limit-window-group-items')) {
+        const paired = !SINGLE_COLUMN_WINDOWS.some((name) => list.classList.contains(name));
+        for (const child of list.children) {
+          if (!child.classList.contains('limit-window')) continue;
+          kinds.push(child.classList.contains('limit-window-note') ? 'n'
+            : paired && !child.classList.contains('limit-window-wide') ? 'h' : 'w');
+        }
+      }
+      return kinds.slice(0, LIMIT_SHAPE_MAX_WINDOWS).join('');
+    });
+  }
+
+  // Shapes come back from storage, so anything else falls back to one window.
+  function normalizeLimitRowShape(shape) {
+    const valid = Array.isArray(shape) && shape.length > 0 && shape.length <= LIMIT_SHAPE_MAX_ACCOUNTS
+      && shape.every((account) => typeof account === 'string'
+        && account.length <= LIMIT_SHAPE_MAX_WINDOWS && LIMIT_SHAPE_PATTERN.test(account));
+    return valid ? shape : ['h'];
+  }
+
+  function ghostLimitWindows(shape) {
+    const windows = document.createElement('div');
+    windows.className = 'ghost-list limit-windows';
+    windows.setAttribute('aria-hidden', 'true');
+    for (const kind of shape) {
+      const item = document.createElement('div');
+      item.className = `limit-window is-ghost${kind === 'h' ? '' : ' limit-window-wide'}${kind === 'n' ? ' limit-window-note' : ''}`;
+      const text = document.createElement('div');
+      text.className = 'limit-window-text';
+      text.append(ghostBarNode('label'), ghostBarNode('num'));
+      item.append(text);
+      if (kind !== 'n') {
+        const meter = document.createElement('div');
+        meter.className = 'limit-meter';
+        const reset = document.createElement('div');
+        reset.className = 'limit-reset';
+        reset.append(ghostBarNode('num-sm'));
+        item.append(meter, reset);
+      }
+      windows.append(item);
+    }
+    return windows;
+  }
+
+  function ghostLimitHead(nameNodes, withMeta) {
+    const head = document.createElement('div');
+    head.className = 'limit-head';
+    const titleBlock = document.createElement('div');
+    titleBlock.className = 'limit-title';
+    const name = document.createElement('div');
+    name.className = 'limit-name';
+    name.append(...nameNodes);
+    titleBlock.append(name);
+    if (withMeta) {
+      const meta = document.createElement('div');
+      meta.className = 'limit-meta';
+      meta.append(ghostBarNode('label'));
+      titleBlock.append(meta);
+    }
+    head.append(titleBlock);
+    return head;
+  }
+
+  // A provider still waiting for its first reading keeps its mark and name over
+  // ghosts laid out the way its row looked last time (one window when it has
+  // never been seen), so the row fills in where it stands instead of reading as
+  // unconfigured and then growing when the reading lands.
+  function renderLimitProviderPending(id, label, color, shape) {
+    const accounts = normalizeLimitRowShape(shape);
+    const row = document.createElement('div');
+    row.setAttribute('aria-busy', 'true');
+    const title = document.createElement('span');
+    title.className = 'limit-name-title';
+    title.textContent = label;
+    const mark = renderLimitProviderMark(id, color);
+    if (accounts.length === 1) {
+      row.className = 'limit-row limit-row-pending';
+      row.append(ghostLimitHead([mark, title], true));
+      if (accounts[0]) row.append(ghostLimitWindows(accounts[0]));
+      return row;
+    }
+    row.className = 'limit-row limit-row-group limit-row-pending';
+    const list = document.createElement('div');
+    list.className = 'limit-account-list';
+    list.setAttribute('aria-hidden', 'true');
+    for (const account of accounts) {
+      const accountRow = document.createElement('div');
+      accountRow.className = 'limit-row limit-account-row';
+      accountRow.append(ghostLimitHead([ghostBarNode('name')], true));
+      if (account) accountRow.append(ghostLimitWindows(account));
+      list.append(accountRow);
+    }
+    row.append(ghostLimitHead([mark, title], false), list);
+    return row;
   }
 
   // A provider's row standing on its own. Both surfaces call this rather than
@@ -1676,7 +1813,9 @@
     limitStatusLabel,
     renderLimitProviderGroup,
     renderLimitProviderHead,
+    limitRowShape,
     renderLimitProviderMark,
+    renderLimitProviderPending,
     renderLimitProviderRow,
     renderLimitProviderSolo,
     syncLimitRefreshButtons,
@@ -1707,5 +1846,5 @@
   };
   }
 
-  return { createLimitWindowsView };
+  return { createLimitWindowsView, detailTooltipNode, detailTooltipOpensBelow };
 });

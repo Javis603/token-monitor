@@ -4,6 +4,7 @@ Sources:
 - Lucide Icons: https://github.com/lucide-icons/lucide
   - actions/arrow-left.svg: arrow-left
   - actions/arrow-up-down.svg: arrow-up-down (copied from upstream commit `149eba0aea48178a5ab1efe2c701de1da94f4be8`)
+  - actions/arrow-left-right.svg: arrow-left-right (copied from upstream commit `149eba0aea48178a5ab1efe2c701de1da94f4be8`)
   - actions/search.svg: search
   - actions/settings.svg: settings
   - actions/pencil-line.svg: pencil-line
@@ -43,6 +44,7 @@ Sources:
   - settings/collection.svg: database
   - settings/sync.svg: cloud-sync
   - settings/appearance.svg: palette
+  - settings/contrast.svg: contrast (Lucide 0.534.0, adjusted to fill each half of the circle)
   - settings/plugins.svg: puzzle
   - views/home.svg: house
   - views/session.svg: messages-square

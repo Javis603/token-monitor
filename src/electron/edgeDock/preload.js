@@ -3,8 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 // The dock is a glance surface floating over other apps, so its renderer gets a
-// deliberately narrow bridge: it can render what the main process pushes and
-// report pointer gestures, nothing else (no settings writes, no credentials).
+// deliberately narrow bridge for pushed readings and dock actions and reports.
 contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   ready: () => ipcRenderer.send('edgeDock:ready'),
   click: (cellIndex) => ipcRenderer.send('edgeDock:click', { cellIndex }),
@@ -29,7 +28,16 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     ipcRenderer.on('edgeDock:cardMotion', listener);
     return () => ipcRenderer.removeListener('edgeDock:cardMotion', listener);
   },
-  reportBubbleSize: (cellId, height) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height }),
+  reportBubbleSize: (cellId, height, historyExpanded, historyAnimating) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height, historyExpanded, historyAnimating }),
+  // Read history on demand for an account in the currently open quota card.
+  readLimitHistory: (request) => ipcRenderer.invoke('edgeDock:readLimitHistory', request),
+  onLimitHistoryChanged(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('edgeDock:limitHistoryChanged', listener);
+    return () => ipcRenderer.removeListener('edgeDock:limitHistoryChanged', listener);
+  },
+  showSpendTooltip: (payload) => ipcRenderer.send('edgeDock:showSpendTooltip', payload),
+  hideSpendTooltip: () => ipcRenderer.send('edgeDock:hideSpendTooltip'),
   dismiss: () => ipcRenderer.send('edgeDock:dismiss'),
   toggleRateMode: () => ipcRenderer.send('edgeDock:toggleRateMode'),
   refreshLimits: () => ipcRenderer.invoke('edgeDock:refreshLimits'),
@@ -53,6 +61,11 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
     ipcRenderer.on('edgeDock:render', listener);
     return () => ipcRenderer.removeListener('edgeDock:render', listener);
+  },
+  onVisibility: (callback) => {
+    const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+    ipcRenderer.on('edgeDock:visibility', listener);
+    return () => ipcRenderer.removeListener('edgeDock:visibility', listener);
   },
   // Plugin cells: which views this window shows, and their resolved content.
   setPluginDemand: (refs) => ipcRenderer.send('edgeDock:pluginDemand', { refs }),

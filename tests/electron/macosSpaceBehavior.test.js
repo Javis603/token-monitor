@@ -7,8 +7,11 @@ const test = require('node:test');
 
 const {
   NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE,
+  STATIONARY_SPACE_LEVEL,
   createMacSpaceApi,
+  keepStationaryAcrossSpaces,
   preventAppActivation,
+  releaseStationarySpace,
   setMoveToActiveSpace
 } = require('../../src/electron/macosSpaceBehavior');
 
@@ -25,6 +28,7 @@ function fakeKoffi(initialBehavior) {
       return {
         func(name, returnType, argumentTypes) {
           if (name === 'sel_registerName') return (selector) => selectors.get(selector);
+          if (name === 'objc_msgSend' && returnType === 'int64_t') return () => 0n;
           if (name === 'objc_msgSend' && returnType === 'uintptr_t') {
             return (receiver, selector) => selector === 11n ? 101n : initialBehavior;
           }
@@ -123,4 +127,90 @@ test('main process reapplies the complete Space policy before showing either mod
   assert.match(popover, /applyMacSpaceBehavior\(true\)[\s\S]*mainWindow\.show\(\)/);
   assert.match(focusWindow, /applyMacSpaceBehavior\(false\)[\s\S]*mainWindow\.show\(\)/);
   assert.doesNotMatch(main, /mainWindow\.show\(\);\s*mainWindow\.focus\(\);/);
+});
+
+function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), space = 55n } = {}) {
+  const selectors = new Map([['window', 11n], ['windowNumber', 31n], ['numberWithLongLong:', 32n], ['arrayWithObject:', 33n]]);
+  const calls = [];
+  const loaded = [];
+  return {
+    calls,
+    loaded,
+    load(file) {
+      loaded.push(file);
+      return {
+        func(name, returnType, argumentTypes) {
+          if (name === 'sel_registerName') return (selector) => selectors.get(selector) ?? 0n;
+          if (name === 'objc_getClass') return (className) => `class:${className}`;
+          if (name === 'objc_msgSend' && argumentTypes.length === 2) {
+            // `window` on a view handle, then `windowNumber` on that window.
+            return (receiver, selector) => selector === 11n ? receiver + 1n : windowNumbers.get(receiver - 1n) ?? 0n;
+          }
+          if (name === 'objc_msgSend' && argumentTypes[2] === 'int64_t') return (_class, _selector, value) => `number:${value}`;
+          if (name === 'objc_msgSend') return (_class, _selector, object) => [object];
+          if (name === 'SLSMainConnectionID') return () => 9;
+          if (name === 'SLSSpaceCreate') return (...args) => { calls.push(['create', ...args]); return space; };
+          if (name === 'SLSSpaceSetAbsoluteLevel') return (...args) => { calls.push(['level', ...args]); return 0; };
+          if (name === 'SLSShowSpaces') return (...args) => calls.push(['show', ...args]);
+          if (name === 'SLSAddWindowsToSpaces') return (...args) => calls.push(['add', ...args]);
+          if (name === 'SLSHideSpaces') return (...args) => calls.push(['hide', ...args]);
+          if (name === 'SLSSpaceDestroy') return (...args) => calls.push(['destroy', ...args]);
+          return () => 0n;
+        }
+      };
+    }
+  };
+}
+
+test('SkyLight bridge shows one stationary Space and adds each window to it', () => {
+  const koffi = fakeSkyLightKoffi();
+  const api = createMacSpaceApi(koffi);
+  assert.equal(koffi.loaded.some((file) => file.includes('SkyLight')), false, 'activation-only callers never load SkyLight');
+  assert.equal(api.keepStationaryAcrossSpaces(100n), true);
+  assert.equal(api.keepStationaryAcrossSpaces(200n), true);
+  assert.deepEqual(koffi.calls, [
+    ['create', 9, 1, 0n],
+    ['level', 9, 55n, STATIONARY_SPACE_LEVEL],
+    ['show', 9, ['number:55']],
+    ['add', 9, ['number:7'], ['number:55']],
+    ['add', 9, ['number:8'], ['number:55']]
+  ]);
+});
+
+test('SkyLight bridge skips a window without a window-server number', () => {
+  const koffi = fakeSkyLightKoffi({ windowNumbers: new Map([[200n, -1n]]) });
+  const api = createMacSpaceApi(koffi);
+  assert.equal(api.keepStationaryAcrossSpaces(100n), false, 'zero');
+  assert.equal(api.keepStationaryAcrossSpaces(200n), false, 'negative');
+  assert.deepEqual(koffi.calls, []);
+});
+
+test('stationary Space is a no-op away from macOS and never throws', () => {
+  const win = { getNativeWindowHandle() { throw new Error('must not read a native handle'); } };
+  assert.equal(keepStationaryAcrossSpaces(win, { platform: 'win32' }), false);
+  assert.equal(keepStationaryAcrossSpaces(win, { platform: 'darwin', api: { keepStationaryAcrossSpaces: () => true } }), false);
+  assert.equal(keepStationaryAcrossSpaces({ isDestroyed: () => true }, { platform: 'darwin' }), false);
+  const failing = fakeSkyLightKoffi({ space: 0n });
+  const handle = { getNativeWindowHandle: () => { const b = Buffer.alloc(8); b.writeBigUInt64LE(100n); return b; } };
+  assert.equal(keepStationaryAcrossSpaces(handle, { platform: 'darwin', api: createMacSpaceApi(failing) }), false);
+});
+
+test('SkyLight bridge hides and destroys its Space once, and a later window creates a new one', () => {
+  const koffi = fakeSkyLightKoffi();
+  const api = createMacSpaceApi(koffi);
+  assert.equal(api.releaseStationarySpace(), false, 'nothing to release before first use');
+  api.keepStationaryAcrossSpaces(100n);
+  koffi.calls.length = 0;
+  assert.equal(api.releaseStationarySpace(), true);
+  assert.equal(api.releaseStationarySpace(), false);
+  assert.deepEqual(koffi.calls, [['hide', 9, ['number:55']], ['destroy', 9, 55n]]);
+  koffi.calls.length = 0;
+  api.keepStationaryAcrossSpaces(200n);
+  assert.deepEqual(koffi.calls.map(([call]) => call), ['create', 'level', 'show', 'add']);
+});
+
+test('releasing the stationary Space is a no-op away from macOS and never throws', () => {
+  assert.equal(releaseStationarySpace({ platform: 'linux', api: { releaseStationarySpace: () => { throw new Error('must not run'); } } }), false);
+  assert.equal(releaseStationarySpace({ platform: 'darwin', api: { releaseStationarySpace: () => { throw new Error('boom'); } } }), false);
+  assert.equal(releaseStationarySpace({ platform: 'darwin', api: { releaseStationarySpace: () => true } }), true);
 });

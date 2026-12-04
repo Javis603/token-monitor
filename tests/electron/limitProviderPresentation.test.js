@@ -529,7 +529,7 @@ test('capability tags explain how each provider is collected in settings', () =>
   assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
   assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
-  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["Desktop app/OAuth"]);
+  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
@@ -1075,6 +1075,7 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
       }
     },
     statsRenderScheduler: { request() { scheduledRenders += 1; } },
+    syncTrayProviderIconDemand() {},
     trayLayoutApi: { trayLayoutNeedsClock: () => true },
     window: {
       TokenMonitorTrayText: { isGeneratedTrayIconMode: () => false },
@@ -2724,7 +2725,8 @@ test('main limits cache reuses unchanged data and repaints when token units chan
     animateLimitResets() {},
     limitProviderColor: () => '#0866FF',
     rendererDom: { reconcileChildren: (node, nodes) => node.replaceChildren(...nodes) },
-    renderLimitProviderSolo: () => ({ dataset: {} })
+    renderLimitProviderSolo: () => ({ dataset: {} }),
+    rememberLimitRowShapes() {}
   });
   vm.runInContext(source, context);
   const render = () => vm.runInContext('renderLimits()', context);
@@ -5220,7 +5222,7 @@ test('a rejection from the hub the user just left does not empty the one they ar
     // Hub A rejects the write as stale, and the user switches to hub B before the
     // rejection arrives. Its body is hub A's list; caching it would describe hub
     // B with hub A's records — or, as here, with an empty list hub B never had.
-    fetch: async () => {
+    fetchFromHub: async () => {
       context.hub = 'https://b.example';
       return { status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
     },
@@ -5238,7 +5240,7 @@ test('a rejection from the hub the user just left does not empty the one they ar
 
   // Staying put, the same rejection is worth caching: it is the hub's current list.
   context.hub = 'https://a.example';
-  context.fetch = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
+  context.fetchFromHub = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
   await assert.rejects(() => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context), /stale_write/);
   assert.deepEqual(plain(context.cached), { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] });
 });
@@ -5281,7 +5283,7 @@ test('hub reads and writes run one at a time, in the order they were asked for',
         context.log.push(`read:${context.server.updatedAt}`);
         return { ...context.server };
       },
-      fetch: async (_url, init) => {
+      fetchFromHub: async (_url, init) => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         const body = JSON.parse(init.body);
         context.server = { updatedAt: body.subscriptions[0].id, subscriptions: body.subscriptions };
@@ -5373,7 +5375,7 @@ test('a hub that accepts the connection and stops answering does not wedge the l
     // that stays open: the first request ends only because the deadline ends it.
     AbortSignal: { timeout: (ms) => ({ ms }) },
     deadlines: [],
-    fetch: async (_url, init) => {
+    fetchFromHub: async (_url, init) => {
       context.deadlines.push(init?.signal?.ms);
       if (context.deadlines.length === 1) {
         await new Promise((resolve) => setTimeout(resolve, 1));
@@ -5415,7 +5417,7 @@ test('a save queued against one hub is not written to the one the user moved to'
     subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     written: [],
-    fetch: async (url) => {
+    fetchFromHub: async (url) => {
       context.written.push(url);
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'v2', subscriptions: [] }) };
     },
@@ -5605,7 +5607,7 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true \? refreshManualStats\(\) : fetchStats\(options\)\);/);
+  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)\);/);
   assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
@@ -5637,7 +5639,7 @@ test('coming back to a hub does not write against the other hub token', async ()
     subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
-    fetch: async (url, init) => {
+    fetchFromHub: async (url, init) => {
       context.sent.push({ url, base: JSON.parse(init.body).baseUpdatedAt });
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
     },
@@ -5862,7 +5864,7 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
     subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
-    fetch: async (_url, init) => {
+    fetchFromHub: async (_url, init) => {
       const body = JSON.parse(init.body);
       context.sent.push({ base: body.baseUpdatedAt, ids: body.subscriptions.map((entry) => entry.id) });
       return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v3', subscriptions: body.subscriptions }) };
