@@ -514,7 +514,8 @@ async function fetchGrokRpcBilling(options = {}, deps = {}) {
   const env = deps.env || process.env;
   const spawnFn = deps.spawn || spawn;
   const command = grokRpcCommand(env, options);
-  const childEnv = withGrokPathHints(env, options, deps);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = withGrokPathHints(routedEnv, options, deps);
   const args = grokRpcArgs(options);
   const timeoutMs = Number(deps.rpcTimeoutMs || deps.fetchTimeoutMs || 5000);
   const signal = deps.signal;

@@ -660,6 +660,29 @@ function mockChild() {
   child.kill = () => { setImmediate(() => child.emit('close', null)); return true; };
   return child;
 }
+test('one quota refresh shares the resolved proxy across Ark CLI subprocesses', async () => {
+  const calls = [];
+  let resolutions = 0;
+  const rows = await fetchVolcengineLimits({}, {
+    env: {},
+    resolveLimitsCliEnv: async (env) => {
+      resolutions++;
+      return { ...env, HTTPS_PROXY: 'http://proxy.test:8080' };
+    },
+    spawn(_command, args, options) {
+      calls.push({ subcommand: args[0], proxy: options.env.HTTPS_PROXY });
+      const child = mockChild();
+      const body = { auth, plans: subscriptions('agent-plan'), usage: response() }[args[0]];
+      setImmediate(() => { child.stdout.write(JSON.stringify(body)); child.emit('close', 0); });
+      return child;
+    }
+  });
+  assert.equal(rows[0].status, 'ok');
+  assert.equal(resolutions, 1);
+  assert.deepEqual(calls.map(({ subcommand }) => subcommand), ['auth', 'plans', 'usage']);
+  assert.ok(calls.every(({ proxy }) => proxy === 'http://proxy.test:8080'));
+});
+
 test('process invocation is shell-free, noninteractive and suppresses implicit CLI updates', async () => {
   const value = await runArkcli(['auth', 'status'], { env: {}, spawn: (command, args, options) => {
     assert.equal(command, 'arkcli'); assert.equal(options.shell, false);
