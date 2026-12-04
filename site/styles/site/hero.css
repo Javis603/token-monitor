@@ -581,6 +581,15 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 }
 .desk-scene, .live-desktop, .desktop-workspace { position: absolute; inset: 0; }
 .live-desktop:not([data-ready]) > .desktop-workspace { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .live-desktop[data-ready] > .desktop-workspace {
+    animation: desktop-workspace-enter 260ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+@keyframes desktop-workspace-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .desktop-retry {
   position: absolute;
   inset: 0;
@@ -596,6 +605,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   z-index: -1;
   background: var(--demo-wallpaper);
 }
+/* Keep the glass backdrops inside the workspace's fading layer. */
+.desktop-workspace > .desktop-wallpaper { z-index: 0; }
 /* Place the pale crests across the widget so the same curve is sharp on the
    desktop and diffuse under the frosted window. All stops scale with the scene. */
 .desk-screen {

@@ -381,8 +381,8 @@ function FullDesktop() {
 
   return (
     <div className="live-desktop" ref={deskRef} data-ready={sceneReady ? "" : undefined}>
-      <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
       <div className="desktop-workspace" inert={!sceneReady} aria-busy={!sceneReady}>
+        <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
         <MacMenuBar hidden={compact} shortClock={size.width < 1100} tray={
           <button type="button" ref={trayRef} className="desktop-tray-item" aria-label="Token Monitor"
             aria-expanded={trayOpen} aria-controls="desktop-tray-window"
