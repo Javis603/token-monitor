@@ -560,6 +560,7 @@ const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'tre
 let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
+let dashboardRolling24hActive = false;
 let pendingDashboardWindowBounds = null;
 let settingsPath = null;
 let settings = null;
@@ -598,10 +599,8 @@ if (!gotLock) app.exit(0);
 
 const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
-
 function normalizePeriodMonthMode(value) {
-  return PERIOD_MONTH_MODES.has(value) ? value : 'month';
+  return fixedPeriodRangesApi.normalizeMonthMode(value);
 }
 
 function normalizeProjectBreakdownMode(value) {
@@ -989,6 +988,8 @@ function collectorWeekStartsOn() {
 function electronUsageConfig(errorPrefix, { synced = false } = {}) {
   return usageConfigFromSettings(settings, {
     nativeRangesEnabled: true,
+    rolling24hEnabled: !synced,
+    rolling24hActive: !synced && wantsRolling24h(),
     dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
@@ -1683,6 +1684,22 @@ function ensureSettingsLoaded() {
   return settings;
 }
 
+function wantsRolling24h() {
+  return rendererViewState.period === 'last24h' || dashboardRolling24hActive;
+}
+
+function syncRolling24hDemand() {
+  if (mode !== 'local') return;
+  void deviceRuntimeHandle?.setRolling24hActive(wantsRolling24h())
+    .catch(error => console.log('[usage] 24-hour period change failed:', error.message));
+}
+
+function setDashboardRolling24hActive(active) {
+  if (dashboardRolling24hActive === active) return;
+  dashboardRolling24hActive = active;
+  syncRolling24hDemand();
+}
+
 function updateRendererViewState(patch) {
   const previous = rendererViewState;
   rendererViewState = normalizeInitialRendererViewState({
@@ -1693,6 +1710,7 @@ function updateRendererViewState(patch) {
     || previous.breakdown !== rendererViewState.breakdown;
   if (changed && settings) {
     settings.lastViewState = { ...rendererViewState };
+    if (previous.period !== rendererViewState.period) syncRolling24hDemand();
     saveSettings();
   }
   return rendererViewState;
@@ -8239,6 +8257,7 @@ function createDashboardWindow() {
       dashboardWindow = null;
       dashboardWindowReady = false;
       pendingDashboardWindowBounds = null;
+      setDashboardRolling24hActive(false);
     }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
@@ -9757,6 +9776,10 @@ app.whenReady().then(() => {
     dashboardWindowReady = true;
     showDashboardWindow(win, bounds);
   });
+  ipcMain.on('dashboard:rolling24h', (event, active) => {
+    if (event.sender !== dashboardWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    if (typeof active === 'boolean') setDashboardRolling24hActive(active);
+  });
   ipcMain.on('dashboard:openAppSettings', (event) => {
     if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();
   });
@@ -9888,6 +9911,7 @@ app.on('window-all-closed', () => {
 const rendererCrashReloadAt = new Map();
 app.on('render-process-gone', (_event, contents, details) => {
   if (mainWindow && contents === mainWindow.webContents) lastRendererStatsFingerprint = null;
+  if (dashboardWindow && contents === dashboardWindow.webContents) setDashboardRolling24hActive(false);
   if (quitRequested || details.reason === 'clean-exit') return;
   if (!contents || contents.isDestroyed()) return;
   const reloadAt = rendererCrashReloadAt.get(contents.id) || 0;

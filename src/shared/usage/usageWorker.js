@@ -118,7 +118,7 @@ collector = startCollector({
 });
 post({ type: 'diagnostics', diagnostics: diagnostics() });
 
-const CALLS = new Set(['tick', 'refreshClient', 'whenIdle', 'setCodexDotsVisible']);
+const CALLS = new Set(['tick', 'refreshClient', 'whenIdle', 'setCodexDotsVisible', 'setRolling24hActive']);
 
 function call(message) {
   Promise.resolve()

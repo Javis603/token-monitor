@@ -13,7 +13,7 @@
   const indexes = new WeakMap();
   // Local native ranges (Yesterday, Week, Last 7 days, Last 30 days) list the same live
   // sessions, so their rows take the same observations.
-  const names = ['today', 'month', 'allTime', 'yesterday', 'week', 'last7', 'last30'];
+  const names = ['today', 'month', 'allTime', 'yesterday', 'week', 'last7', 'last30', 'last24h'];
   const nativeSessionNames = ['today', 'month', 'allTime'];
   const LOOKUP_CACHE_LIMIT = 512;
   const clients = providers.SESSION_ACTIVITY_CLIENTS;
@@ -25,18 +25,22 @@
     return !periods(summary)?.[name] && !nativeSessionNames.includes(name) && Boolean(summary?.nativeRanges?.[name]);
   }
   function periodNamed(summary, name) {
+    if (name === 'last24h' && summary?.localRollingUsage?.period) return summary.localRollingUsage.period;
     return rangeHeld(summary, name) ? summary.nativeRanges[name] : periods(summary)?.[name];
   }
   function withPeriods(summary, updates) {
     let nextPeriods = null;
     let nextRanges = null;
+    let nextRolling = null;
     for (const [name, period] of updates) {
-      if (rangeHeld(summary, name)) (nextRanges ||= { ...summary.nativeRanges })[name] = period;
+      if (name === 'last24h' && summary?.localRollingUsage?.period) nextRolling = { ...summary.localRollingUsage, period };
+      else if (rangeHeld(summary, name)) (nextRanges ||= { ...summary.nativeRanges })[name] = period;
       else (nextPeriods ||= { ...periods(summary) })[name] = period;
     }
     let result = summary;
     if (nextPeriods) result = summary.periods ? { ...summary, periods: nextPeriods } : nextPeriods;
     if (nextRanges) result = { ...result, nativeRanges: nextRanges };
+    if (nextRolling) result = { ...result, localRollingUsage: nextRolling };
     return result;
   }
   function remember(cache, key, value) {

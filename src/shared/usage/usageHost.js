@@ -318,6 +318,11 @@ function createUsageHostCoordinator(deps = {}) {
       // it would be in-process, where the save itself waits behind that work.
       transformSettingsApplied: () => settingsApplied,
       refreshClient: (clientId, refreshOptions = {}) => call('refreshClient', [clientId, refreshOptions]),
+      setRolling24hActive(active) {
+        options.rolling24hActive = active === true;
+        workerData.options.rolling24hActive = active === true;
+        return call('setRolling24hActive', [active]);
+      },
       setCodexDotsVisible(visible) {
         // A failed worker must resume with the latest projection selection.
         options.codexDotsVisible = visible !== false;

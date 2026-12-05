@@ -228,9 +228,9 @@ test('barsChartSvg renders one rect per segment with colorFor fill and a per-bar
   assert.match(svg, /^<svg /);
   assert.equal((svg.match(/class="bar-seg"/g) || []).length, 2); // one shape per stacked segment
   assert.match(svg, /class="bar-stack" data-motion-key="2026-06-01"/); // entry motion grows the whole stack from one baseline
-  assert.match(svg, /<path d="M[\d.,\sLQZ-]+" fill="#49a3b0" class="bar-seg">/); // top segment gets a rounded-top cap
+  assert.match(svg, /<path d="M[\d.,\sLQZ-]+" fill="#49a3b0" data-series-key="codex" class="bar-seg">/); // top segment gets a rounded-top cap
   assert.equal((svg.match(/class="bar-hover"/g) || []).length, 1); // plus a transparent hover overlay
-  assert.match(svg, /fill="#cc7c5e"/);
+  assert.match(svg, /fill="#cc7c5e" data-series-key="claude"/);
   assert.match(svg, /<desc>total 15<\/desc>/);
 });
 
@@ -249,6 +249,17 @@ test('barsChartSvg always emits a data-indexed hover target and draws y-axis tic
   const withAxis = barsChartSvg(model, { colorFor: () => '#fff', yTicks: 4, formatTick: (v) => `${v}` });
   assert.equal((withAxis.match(/class="grid-line"/g) || []).length, 5); // 0..4 inclusive
   assert.match(withAxis, /class="axis-label y-axis"/);
+});
+
+test('hourly candles group clock slots and omit unknown hourly values from OHLC', () => {
+  const hours = [40, null, 20, 0].map((tokens, index) => ({
+    start: index * 3_600_000, tokens, hasRecord: tokens !== null
+  }));
+  const { candles } = candleChart(hours, { bucketHours: 3 });
+  assert.deepEqual(candles.map(({ key, endKey, open, high, low, close }) => [key, endKey, open, high, low, close]), [
+    [0, 0, 40, 40, 40, 40],
+    [3_600_000, 10_800_000, 20, 20, 0, 0]
+  ]);
 });
 
 test('candleChartSvg marks up/down candles and splits each wick from the body midpoint', () => {

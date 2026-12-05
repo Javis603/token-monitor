@@ -22,7 +22,7 @@ test('custom period tabs keep a unique supported order or fall back to the legac
     ['week', 'last7', 'yesterday']);
   assert.deepEqual(ranges.normalizePeriodTabOrder(['allTime', 'month', 'week', 'today', 'last30', 'last7', 'yesterday']),
     ['allTime', 'month', 'week', 'today', 'last30', 'last7']);
-  assert.deepEqual(ranges.PERIOD_TAB_OPTIONS.map(ranges.displayLabel), ['DAY', 'YDAY', 'WEEK', '7D', 'MONTH', '30D', 'TOTAL']);
+  assert.deepEqual(ranges.PERIOD_TAB_OPTIONS.map(ranges.displayLabel), ['DAY', '24H', 'YDAY', 'WEEK', '7D', 'MONTH', '30D', 'TOTAL']);
 });
 
 function day(date, tokens, client = 'claude', model = 'opus') {
@@ -776,4 +776,17 @@ test('a ready native range gives its local device the headline period before His
     assert.deepEqual(ranges.devicesForReadySnapshot(snapshot, selection), []);
     assert.deepEqual(ranges.devicesForReadySnapshot({ ...snapshot, native: false }, selection, localDevice), []);
   }
+});
+
+test('last24h requires its own timestamp window for native details', () => {
+  const { nativeRangeSnapshot, supportsBreakdown } = require('../../src/electron/renderer/fixedPeriodRanges');
+  const period = { totalTokens: 0, sessions: {} };
+  const stats = { periods: { last24h: period } };
+  assert.equal(nativeRangeSnapshot('last24h', stats), null);
+  assert.equal(supportsBreakdown('last24h', 'session'), false);
+  const end = Date.parse('2026-03-08T12:40:00Z');
+  const start = end - 86_400_000;
+  stats.localRollingUsage = { start, end };
+  assert.equal(nativeRangeSnapshot('last24h', stats).period, period);
+  assert.equal(supportsBreakdown('last24h', 'session', { native: true }), true);
 });

@@ -126,6 +126,21 @@
     });
   }
 
+  function formatHourlyLabels(timestamps, locale) {
+    const options = { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+    const formatter = new Intl.DateTimeFormat(locale, options);
+    const labels = timestamps.map(timestamp => formatter.format(timestamp));
+    const seen = new Set();
+    const repeated = new Set();
+    for (const label of labels) {
+      if (seen.has(label)) repeated.add(label);
+      seen.add(label);
+    }
+    if (!repeated.size) return labels;
+    const withOffset = new Intl.DateTimeFormat(locale, { ...options, timeZoneName: 'shortOffset' });
+    return labels.map((label, index) => repeated.has(label) ? withOffset.format(timestamps[index]) : label);
+  }
+
   function dailyBarsChart(series, options) {
     const o = Object.assign(
       { width: 600, height: 180, padTop: 8, padRight: 8, padBottom: 20, padLeft: 40, gap: 0.2, stackBy: 'client', metric: 'tokens', labelKey: 'date' },
@@ -143,7 +158,7 @@
     return stacked === entry?.[field] ? entry : { ...entry, [field]: stacked };
   });
 
-  const keyTotals = {};
+  const keyTotals = Object.create(null);
   for (const e of foldedEntries) {
     for (const [k, v] of Object.entries(e[field] || {})) keyTotals[k] = (keyTotals[k] || 0) + n(v && v[o.metric]);
   }
@@ -174,32 +189,31 @@
     return { width: o.width, height: o.height, plot: { x: o.padLeft, y: o.padTop, w: innerW, h: innerH }, maxTotal, keys, bars };
   }
 
-  // Candlesticks from a daily-total series. Each candle aggregates `bucketDays`
-  // consecutive calendar days into one OHLC bar. Open, close, high, and low use the
-  // first, last, busiest, and quietest recorded day. High and low can protrude past
-  // the body as a real wick. Buckets are anchored
-  // to the most recent day and grouped backwards, so the latest data always lands on a
-  // full bucket and gaps in sparse data still fall into the right calendar bucket.
-  function candleChart(daily, options) {
+  // Group backwards from the latest slot, by calendar day or supplied hour.
+  // The first and last recorded values define the candle body. The minimum
+  // and maximum recorded values define the wick.
+  function candleChart(series, options) {
     const o = Object.assign(
       { width: 600, height: 180, padTop: 8, padRight: 8, padBottom: 20, padLeft: 40, gap: 0.3, metric: 'tokens', bucketDays: 7 },
       options || {}
     );
-    const days = (Array.isArray(daily) ? daily : [])
-      .map((d) => ({ date: String(d.date).slice(0, 10), value: n(d[o.metric]), hasRecord: d.hasRecord !== false }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-    const bucketDays = Math.max(1, Math.round(o.bucketDays));
+    const hourly = o.bucketHours > 0;
+    const slots = (Array.isArray(series) ? series : [])
+      .map(d => ({ key: hourly ? d.start : String(d.date).slice(0, 10), value: n(d[o.metric]), hasRecord: d.hasRecord !== false }))
+      .sort((a, b) => hourly ? a.key - b.key : a.key.localeCompare(b.key));
+    const bucketSize = Math.max(1, Math.round(hourly ? o.bucketHours : o.bucketDays));
 
     let base = [];
-    if (days.length) {
-      const lastDate = days[days.length - 1].date;
-      const groups = new Map(); // bucket index counted back from the latest day (0 = newest)
-      for (const d of days) {
-        const idx = Math.floor(daysBetweenKeys(d.date, lastDate) / bucketDays);
+    if (slots.length) {
+      const last = slots.length - 1;
+      const groups = new Map();
+      slots.forEach((slot, index) => {
+        const back = hourly ? last - index : daysBetweenKeys(slot.key, slots[last].key);
+        const idx = Math.floor(back / bucketSize);
         const arr = groups.get(idx) || [];
-        arr.push(d);
+        arr.push(slot);
         groups.set(idx, arr);
-      }
+      });
       base = [...groups.keys()].sort((a, b) => b - a).map((idx) => {
         const ds = groups.get(idx); // days inherit the global sort, so earliest..latest
         // Missing days keep their calendar slots. Only observed values, including
@@ -209,8 +223,8 @@
         const open = values[0];
         const close = values[values.length - 1];
         return {
-          key: ds[0].date,
-          endKey: ds[ds.length - 1].date,
+          key: ds[0].key,
+          endKey: ds[ds.length - 1].key,
           days: ds.length,
           hasRecord: recorded.length > 0,
           open,
@@ -244,7 +258,8 @@
       };
     });
 
-    return { width: o.width, height: o.height, bucketDays, plot: { x: o.padLeft, y: o.padTop, w: innerW, h: innerH }, maxVal, candles };
+    const bucket = hourly ? { bucketHours: bucketSize } : { bucketDays: bucketSize };
+    return { width: o.width, height: o.height, ...bucket, plot: { x: o.padLeft, y: o.padTop, w: innerW, h: innerH }, maxVal, candles };
   }
 
   function contribHeatmap(daily, options) {
@@ -594,7 +609,7 @@
   }
 
   function barsChartSvg(model, options) {
-    const o = Object.assign({ colorFor: () => '#6ab4f0', titleOf: () => '', axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v), radius: 3 }, options || {});
+    const o = Object.assign({ colorFor: () => '#6ab4f0', titleOf: () => '', focusable: false, axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v), radius: 3 }, options || {});
     const p = model.plot;
     const grid = yAxisSvg(p, model.maxTotal, o.yTicks, o.formatTick);
     const bars = model.bars || [];
@@ -604,17 +619,21 @@
       const top = segs.length - 1;
       const drawn = segs.map((s, i) => {
         const h = Math.max(0, s.height);
+        const series = encodeURIComponent(s.key);
         if (i === top && h > 0) {
-          return `<path d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${o.colorFor(s.key)}" class="bar-seg"></path>`;
+          return `<path d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${o.colorFor(s.key)}" data-series-key="${series}" class="bar-seg"></path>`;
         }
-        return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="bar-seg"></rect>`;
+        return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" data-series-key="${series}" class="bar-seg"></rect>`;
       }).join('');
       const tip = o.titleOf(bar);
-      const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
+      const description = tip ? escapeXml(tip) : '';
+      const accessibility = o.focusable && description
+        ? ` role="img" tabindex="0" aria-label="${description.replace(/"/g, '&quot;')}"` : '';
+      const title = description ? `<desc>${description}</desc>` : '';
       // Make narrow days hoverable across the entire slot, including the visual gap.
       const start = svgRound(p.x + index * slot);
       const end = svgRound(p.x + (index + 1) * slot);
-      const hover = `<rect data-i="${bar.index}" x="${start}" y="${svgRound(p.y)}" width="${svgRound(end - start)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
+      const hover = `<rect data-i="${bar.index}" x="${start}" y="${svgRound(p.y)}" width="${svgRound(end - start)}" height="${svgRound(p.h)}" class="bar-hover"${accessibility}>${title}</rect>`;
       const label = axisText(o.axisLabel(bar, bar.index, model.bars), bar.x + bar.width / 2, model.height - 4);
       const stack = `<g class="bar-stack" data-motion-key="${encodeURIComponent(String(bar.label))}">${drawn}</g>`;
       return stack + hover + label;
@@ -624,7 +643,7 @@
   }
 
   function candleChartSvg(model, options) {
-    const o = Object.assign({ titleOf: () => '', axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v) }, options || {});
+    const o = Object.assign({ titleOf: () => '', focusable: false, axisLabel: () => '', yTicks: 0, formatTick: (v) => String(v) }, options || {});
     const p = model.plot;
     const grid = yAxisSvg(p, model.maxVal, o.yTicks, o.formatTick);
     const parts = (model.candles || []).map((c, i) => {
@@ -636,9 +655,10 @@
       const wick = c.hasRecord === false ? '' : `<line class="candle-wick candle-wick-high ${cls}" x1="${svgRound(c.wickX)}" y1="${svgRound(bodyMid)}" x2="${svgRound(c.wickX)}" y2="${svgRound(c.yHigh)}"></line>`
         + `<line class="candle-wick candle-wick-low ${cls}" x1="${svgRound(c.wickX)}" y1="${svgRound(bodyMid)}" x2="${svgRound(c.wickX)}" y2="${svgRound(c.yLow)}"></line>`;
       const body = c.hasRecord === false ? '' : `<rect class="candle-body ${cls}" x="${svgRound(c.x)}" y="${svgRound(c.bodyY)}" width="${svgRound(c.width)}" height="${svgRound(bodyHeight)}" rx="1"></rect>`;
-      const tip = o.titleOf(c);
-      const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
-      const hover = `<rect data-i="${i}" x="${svgRound(c.x)}" y="${svgRound(p.y)}" width="${svgRound(c.width)}" height="${svgRound(p.h)}" class="bar-hover">${title}</rect>`;
+      const tip = escapeXml(o.titleOf(c));
+      const title = tip ? `<desc>${tip}</desc>` : '';
+      const accessibility = o.focusable && tip ? ` role="img" tabindex="0" aria-label="${tip.replace(/"/g, '&quot;')}"` : '';
+      const hover = `<rect data-i="${i}" x="${svgRound(c.x)}" y="${svgRound(p.y)}" width="${svgRound(c.width)}" height="${svgRound(p.h)}" class="bar-hover"${accessibility}>${title}</rect>`;
       const label = axisText(o.axisLabel(c, i, model.candles), c.wickX, model.height - 4);
       const candle = `<g class="candle-stack" data-motion-key="${encodeURIComponent(String(c.key))}">${wick}${body}</g>`;
       return candle + hover + label;
@@ -740,7 +760,7 @@
 
   return {
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
-    areaLineChart, areaLineSvg,
+    areaLineChart, areaLineSvg, formatHourlyLabels,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
     applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths

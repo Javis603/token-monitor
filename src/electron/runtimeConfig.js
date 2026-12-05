@@ -128,6 +128,8 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,
     nativeRangesEnabled: context.nativeRangesEnabled === true,
+    rolling24hEnabled: context.rolling24hEnabled === true,
+    rolling24hActive: context.rolling24hActive === true,
     dailySessionSyncEnabled: context.dailySessionSyncEnabled === true,
     ...(Number.isInteger(context.weekStartsOn) ? { weekStartsOn: context.weekStartsOn } : {}),
     onError: context.onError,

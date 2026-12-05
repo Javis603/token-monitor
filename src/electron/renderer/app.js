@@ -451,6 +451,7 @@ Object.assign(els, {
   backgroundImageOpacityInput: document.getElementById('backgroundImageOpacityInput'),
   resetBackgroundImageOpacityButton: document.getElementById('resetBackgroundImageOpacityButton'),
   fixedPeriodMessage: document.getElementById('fixedPeriodMessage'),
+  rollingCoverage: document.getElementById('rollingCoverage'),
   toolDetailFooter: document.getElementById('toolDetailFooter'),
   toolDetailFooterTokens: document.getElementById('toolDetailFooterTokens'),
   toolDetailFooterModels: document.getElementById('toolDetailFooterModels'),
@@ -1495,6 +1496,9 @@ function fitTotalNumber() {
 }
 function trendShortLabel(label, labelKey) {
   const value = String(label || '');
+  if (labelKey === 'hour') {
+    return new Intl.DateTimeFormat(currentLocale(), { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(Number(label)));
+  }
   if (labelKey === 'month') return value.slice(0, 7);
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   return m ? `${Number(m[2])}/${Number(m[3])}` : value;
@@ -3576,7 +3580,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   }
   const searchEmpty = Boolean(searchQuery && rows.length === 0);
   const reasonixReadFailed = state.breakdown === 'session' && reasonixSessionList?.failed
-    && !fixedPeriodRangesApi.isDerived(state.period);
+    && state.period !== 'last24h' && !fixedPeriodRangesApi.isDerived(state.period);
   const hintText = [
     incompleteHint ? t(incompleteHint) : '',
     reasonixReadFailed ? t('sessions.reasonixReadFailed') : ''
@@ -3729,7 +3733,7 @@ function stableColor(value, colors) {
 
 function fixedPeriodDevices() {
   const devices = state.stats?.devices || [];
-  if (!fixedPeriodRangesApi.isDerived(state.period)) return devices;
+  if (state.period !== 'last24h' && !fixedPeriodRangesApi.isDerived(state.period)) return devices;
   const localDevice = state.fixedPeriodSnapshot?.native
     ? devices.find(device => device.deviceId === state.settings?.deviceId)
     : undefined;
@@ -3916,7 +3920,7 @@ function loadReasonixSessionList() {
     return;
   }
   // Reuse the list for this visit and local day across ordinary stats repaints.
-  if (state.period && fixedPeriodRangesApi.isDerived(state.period)) return;
+  if (state.period === 'last24h' || fixedPeriodRangesApi.isDerived(state.period)) return;
   const key = JSON.stringify([
     state.settings?.sessionTitlesEnabled !== false,
     state.settings?.modelAliases,
@@ -5984,6 +5988,10 @@ function applySessionDetailResult(request, options) {
 
 // A native range's turns are its days; other periods keep their names.
 function sessionDetailPeriod() {
+  if (state.period === 'last24h') {
+    const range = currentNativeRangeSnapshot()?.range;
+    return range ? `time:${range.start}:${range.end}` : state.period;
+  }
   const range = currentNativeRangeSnapshot()?.range
     || (state.fixedPeriodSnapshot?.selection === state.period && state.fixedPeriodSnapshot.detailsAvailable && state.fixedPeriodSnapshot.devices
       .find(device => device.deviceId === state.settings?.deviceId)?.range);
@@ -6049,12 +6057,13 @@ function openSessionDetailPeriod(request) {
 
 function sessionDetailLiveSignature() {
   const entry = sessionLiveStatsEntry(state.openSession);
-  if (!entry) return '';
   const detailPeriod = openSessionDetailPeriod(state.openSession);
+  const rolling = String(detailPeriod || '').startsWith('time:');
+  if (!entry && !rolling) return '';
   return JSON.stringify([
-    Number(entry.totalTokens) || 0,
-    Number(entry.costUsd) || 0,
-    ...(String(detailPeriod || '').startsWith('range:') ? [detailPeriod] : [])
+    Number(entry?.totalTokens) || 0,
+    Number(entry?.costUsd) || 0,
+    ...(rolling || String(detailPeriod || '').startsWith('range:') ? [detailPeriod] : [])
   ]);
 }
 
@@ -6604,9 +6613,9 @@ function handleTrendsWindowBlur() {
   hideTrendTooltip();
 }
 
-function bindTrendTooltip(spark, model, points, labelKey, metric) {
+function bindTrendTooltip(spark, model, points, labelKey, metric, hourlyLabels) {
   if (state.trendTooltipBinding?.spark === spark) {
-    state.trendTooltipBinding.update(model, points, labelKey, metric);
+    state.trendTooltipBinding.update(model, points, labelKey, metric, hourlyLabels);
     return;
   }
   const tooltip = homeActivityTooltipEl('trends-tooltip');
@@ -6656,7 +6665,7 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
     bars[selected]?.removeAttribute('data-active');
     selected = index;
     const point = points[index];
-    const date = String(point[labelKey] || '');
+    const date = hourlyLabels?.[index] ?? String(point[labelKey] || '');
     const value = `${formatNumber(point[metric])} tokens`;
     spark.setAttribute('aria-label', `${t('trends.open')} · ${date} · ${value}`);
     tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(point[metric]);
@@ -6691,10 +6700,11 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
     if (focused) position(); else hide();
   });
   spark.addEventListener('focusout', () => { focused = false; if (!hovered) hide(); });
-  state.trendTooltipBinding = { spark, update(nextModel, nextPoints, nextLabelKey, nextMetric) {
+  state.trendTooltipBinding = { spark, update(nextModel, nextPoints, nextLabelKey, nextMetric, nextHourlyLabels) {
     const date = points[selected]?.[labelKey];
     bars[selected]?.removeAttribute('data-active');
     model = nextModel; points = nextPoints; labelKey = nextLabelKey; metric = nextMetric;
+    hourlyLabels = nextHourlyLabels;
     bars = Array.from(spark.querySelectorAll('.spark-bar'));
     const index = points.findIndex(point => point[labelKey] === date);
     select(index < 0 ? points.length - 1 : index);
@@ -6742,7 +6752,10 @@ function renderTrends() {
   // Fixed headline ranges do not collapse the Trends context down to a handful
   // of bars. Keep the established long-range monthly view; the range-specific
   // active-time and peak cards below still describe the selected fixed period.
-  const selected = charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
+  const rolling = state.period === 'last24h' ? state.stats?.localRollingUsage : null;
+  const selected = rolling
+    ? { points: rolling.bars.map(bar => ({ hour: String(bar.start), tokens: bar.tokens })), metric: 'tokens', labelKey: 'hour' }
+    : charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
   const finalPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;
 
@@ -6755,8 +6768,9 @@ function renderTrends() {
   }
 
   const model = charts.sparklinePreview(finalPoints, { width: 300, height: 120, gap: 0.3, metric });
-  const titles = finalPoints.map((p) => `${trendShortLabel(p[labelKey], labelKey)} · ${formatCompact(p[metric])}`);
-  const svg = charts.sparklineSvg(model, { titles, showZeroMarkers: state.period === 'today' });
+  const hourlyLabels = rolling ? charts.formatHourlyLabels(finalPoints.map(p => Number(p.hour)), currentLocale()) : null;
+  const titles = finalPoints.map((p, index) => `${hourlyLabels?.[index] ?? trendShortLabel(p[labelKey], labelKey)} · ${formatCompact(p[metric])}`);
+  const svg = charts.sparklineSvg(model, { titles, showZeroMarkers: state.period === 'today' || Boolean(rolling) });
 
   const summary = homeOverviewApi.activityStatsForPeriod({
     period: state.period,
@@ -6765,16 +6779,18 @@ function renderTrends() {
     historySummary: preview.summary,
     todayKey: charts.localDayKey()
   });
-  const rangeLabel = fixed?.status === 'ready' || state.period === 'allTime'
+  const rangeLabel = rolling ? t('periodRange.last24h') : fixed?.status === 'ready' || state.period === 'allTime'
     ? t('trends.range.year')
     : state.period === 'month' ? t('trends.range.month') : t('trends.range.week');
   const first = trendShortLabel(finalPoints[0][labelKey], labelKey);
-  const last = trendShortLabel(finalPoints[finalPoints.length - 1][labelKey], labelKey);
+  const last = trendShortLabel(rolling ? rolling.end : finalPoints[finalPoints.length - 1][labelKey], labelKey);
   const stats = [
     [t('trends.activeDays'), formatNumber(summary.activeDays)],
     [t('trends.currentStreak'), formatNumber(summary.currentStreak)],
-    [t('trends.activeTime'), formatActiveDuration(summary.activeTimeMs)],
-    [t('trends.peakDay'), formatCompact(summary.peakDayTokens)]
+    [t('trends.activeTime'), formatActiveDuration(rolling?.activeTimeMs ?? summary.activeTimeMs)],
+    rolling
+      ? [t('periodRange.peakHour'), formatCompact(Math.max(...finalPoints.map(point => point.tokens)))]
+      : [t('trends.peakDay'), formatCompact(summary.peakDayTokens)]
   ];
   const statsHtml = stats
     .map(([k, v]) => `<div class="trends-stat"><span class="trends-stat-v">${v}</span><span class="trends-stat-k">${k}</span></div>`)
@@ -6791,7 +6807,7 @@ function renderTrends() {
     bar.dataset.motionKey = String(finalPoints[index]?.[labelKey] || index);
   });
   rendererDom.reconcileChildren(els.trendsPanel, [...next.childNodes]);
-  bindTrendTooltip(els.trendsPanel.querySelector('.trends-spark'), model, finalPoints, labelKey, metric);
+  bindTrendTooltip(els.trendsPanel.querySelector('.trends-spark'), model, finalPoints, labelKey, metric, hourlyLabels);
   const fromZero = state.animateChartsOnRender;
   animateTrendBarsFrom(previousBars, { fromZero });
   if (fromZero) state.animateChartsOnRender = false;
@@ -7038,6 +7054,7 @@ function canRenderNativeDevices() {
 }
 
 function syncedFixedPeriodKey(period = state.period) {
+  if (period === 'last24h') return '';
   const stats = state.stats;
   const revisionMap = stats?.fixedRangeRevisions || {};
   const revisions = Object.entries(revisionMap).sort();
@@ -7200,6 +7217,12 @@ function requestSyncedFixedPeriod() {
 }
 
 function buildFixedPeriodSnapshot() {
+  if (state.period === 'last24h') {
+    if (state.settings?.hubMode !== 'local') return { status: 'unavailable', reason: 'last24hLocalOnly' };
+    return currentNativeRangeSnapshot() || (state.stats?.localRollingUsage === null
+      ? { status: 'unavailable', reason: 'last24hUnavailable' }
+      : { status: 'loading', reason: 'loading' });
+  }
   if (!fixedPeriodRangesApi.isDerived(state.period)) return { status: 'native', period: null };
   const key = syncedFixedPeriodKey();
   const request = state.syncedFixedPeriod?.key === key ? state.syncedFixedPeriod : null;
@@ -7389,6 +7412,7 @@ async function warmFixedPeriodHistory(options = {}) {
 }
 
 function fixedPeriodMessageKey(snapshot, breakdown = '') {
+  if (state.period === 'last24h' && snapshot?.status === 'unavailable') return `periodRange.${snapshot.reason}`;
   if (state.syncedFixedPeriod?.pending && state.syncedFixedPeriod.key === syncedFixedPeriodKey()
     && (snapshot?.status !== 'ready' || breakdown === 'session' || breakdown === 'project')) {
     return breakdown === 'session' ? 'periodRange.sessionLoading'
@@ -9365,7 +9389,7 @@ function setRendererSettings(next) {
 function periodContentAvailability() {
   const derived = fixedPeriodRangesApi.isDerived(state.period);
   return {
-    fixedUnavailable: derived && state.fixedPeriodSnapshot?.status !== 'ready',
+    fixedUnavailable: (derived || state.period === 'last24h') && state.fixedPeriodSnapshot?.status !== 'ready',
     detailUnavailable: derived && !fixedPeriodRangesApi.supportsBreakdown(state.period, state.breakdown, {
       deviceRowsAvailable: Array.isArray(state.fixedPeriodHistory?.deviceHistories)
         || (state.breakdown === 'device' && fixedPeriodDevices().length > 0),
@@ -9456,7 +9480,9 @@ function renderAppContent({ fromSearch = false } = {}) {
   ensureBreakdownVisible();
   renderViewSwitcher();
   const derivedPeriod = fixedPeriodRangesApi.isDerived(state.period);
-  if (derivedPeriod) {
+  if (state.period === 'last24h') {
+    state.fixedPeriodSnapshot = buildFixedPeriodSnapshot();
+  } else if (derivedPeriod) {
     const signature = fixedPeriodHistorySignature();
     if (!state.fixedPeriodHistoryRequested
       || state.fixedPeriodHistorySignature !== signature
@@ -9478,6 +9504,8 @@ function renderAppContent({ fromSearch = false } = {}) {
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
   const { fixedUnavailable, detailUnavailable } = periodContentAvailability();
   const periodHeld = fixedUnavailable || detailUnavailable;
+  els.rollingCoverage.classList.toggle('hidden',
+    state.period !== 'last24h' || periodHeld || !state.stats.localRollingUsage?.incomplete);
   const messageKey = periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)
     ? fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '') : '';
   // An open session detail has no ghost of its own, so it keeps the message.

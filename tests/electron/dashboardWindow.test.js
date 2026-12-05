@@ -22,6 +22,7 @@ function dashboardFunction(name, endMarker, context) {
 
 function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const windows = [];
+  const rollingDemand = [];
   const backdrops = new Map();
   const handlers = new Map();
   const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
@@ -73,6 +74,13 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       getPrimaryDisplay: () => displays[0]
     },
     canPositionWindow: () => true,
+    dashboardRolling24hActive: false, mode: 'local', rendererViewState: { period: 'today' },
+    deviceRuntimeHandle: {
+      setRolling24hActive(active) {
+        rollingDemand.push(active);
+        return Promise.resolve(true);
+      }
+    },
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
@@ -98,6 +106,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function normalizeDashboardBackdrop('), main.indexOf('function withHistoryPreview(')), context);
+  vm.runInContext(main.slice(main.indexOf('function wantsRolling24h('), main.indexOf('function updateRendererViewState(')), context);
   vm.runInContext(main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
   const app = new EventEmitter();
@@ -108,7 +117,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, open: () => context.createDashboardWindow(),
+    windows, backdrops, displays, rollingDemand, open: () => context.createDashboardWindow(),
+    demandRolling: () => context.setDashboardRolling24hActive(true),
+    setMainPeriod: period => { context.rendererViewState.period = period; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
@@ -278,6 +289,19 @@ test('a shared renderer crash reloads the existing Dashboard and a repeat crash 
   assert.deepEqual(win.calls, [], 'a repeated crash in the cooldown must not loop');
 });
 
+test('a Dashboard crash drops its 24-hour request while preserving the main app period', () => {
+  for (const period of ['today', 'last24h']) {
+    const f = dashboardWindowFixture();
+    const win = f.open();
+    f.ready(win);
+    f.setMainPeriod(period);
+    f.demandRolling();
+    f.crash(win);
+    assert.deepEqual(f.rollingDemand, [true, period === 'last24h']);
+    assert.equal(win.calls.at(-1), 'reload');
+  }
+});
+
 test('repeated Dashboard opens wait for initial data without hiding or reloading the page', () => {
   const f = dashboardWindowFixture();
   const win = f.open();
@@ -443,6 +467,7 @@ test('dashboard trend range buttons expose and update their pressed state', () =
   const rangeSelect = { querySelectorAll: () => buttons };
   const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', {
     RANGES: ranges,
+    isSyncedStatsContext: () => true,
     state,
     els: { rangeSelect },
     escapeHtml: (value) => value,
@@ -453,8 +478,8 @@ test('dashboard trend range buttons expose and update their pressed state', () =
   });
 
   populate();
-  assert.match(rangeSelect.innerHTML, /class="range-btn" data-val="7" aria-pressed="false"/);
-  assert.match(rangeSelect.innerHTML, /class="range-btn active" data-val="30" aria-pressed="true"/);
+  assert.match(rangeSelect.innerHTML, /class="range-btn" aria-pressed="false" data-val="7"/);
+  assert.match(rangeSelect.innerHTML, /class="range-btn active" aria-pressed="true" data-val="30"/);
   buttons[0].click();
   assert.equal(state.range, '7');
   assert.deepEqual(activeByRange, { 7: true, 30: false });
@@ -762,6 +787,7 @@ test('dashboard restore coalesces either native event order into one refresh', (
       get hidden() { return hidden; },
       hasFocus: () => focused
     },
+    state: { tab: 'activity' },
     requestAnimationFrame(callback) { frame = callback; return 1; },
     cancelAnimationFrame() { frame = null; },
     dashboardRenderScheduler: {
@@ -1091,7 +1117,7 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
     state: { chartKind: 'bar', chartModel: { bars: [bar], candles: [candle] } },
     showBarTooltip: show, showCandleTooltip: show, hideTooltip() {}
   };
-  const chartListener = js.indexOf("els.chart.addEventListener('mousemove'");
+  const chartListener = js.indexOf('function inspectTrendChart(');
   vm.runInNewContext(js.slice(chartListener, js.indexOf('els.heatmap.addEventListener', chartListener)), hoverContext);
   const refresh = dashboardFunction('refreshActiveHover', '\nlet localSessionActivity', hoverContext);
   for (const [kind, entry, valueField] of [['bar', bar, 'total'], ['candle', candle, 'close']]) {
@@ -1104,6 +1130,89 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
     refresh();
     assert.equal(readings.at(-1), 43);
     assert.equal(style.transform, 'translate3d(248px, 289px, 0)');
+  }
+});
+
+test('rolling trend tooltips follow the inspected slot as the capture advances', () => {
+  const listeners = {};
+  const rendered = [];
+  const hit = { getAttribute: () => '1' };
+  const show = (entry, anchor) => rendered.push({ entry, anchor });
+  const context = {
+    state: { range: '24h' },
+    els: {
+      tooltip: { matches: () => true },
+      chart: {
+        addEventListener: (type, handler) => { listeners[type] = handler; },
+        querySelector: (selector) => selector === '.bar-hover[data-i="1"]' ? hit : null
+      }
+    },
+    showBarTooltip: show,
+    showCandleTooltip: show,
+    activeHover: null,
+    hideTooltip: () => rendered.push(null)
+  };
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const start = js.indexOf('function inspectTrendChart(');
+  vm.runInNewContext(js.slice(start, js.indexOf('els.heatmap.addEventListener', start)), context);
+  const refresh = dashboardFunction('refreshActiveHover', '\nlet localSessionActivity', context);
+
+  for (const [kind, entries, key] of [['bars', 'bars', 'label'], ['candle', 'candles', 'key']]) {
+    context.state.chartKind = kind;
+    for (const type of ['mousemove', 'focusin']) {
+      context.state.chartModel = { [entries]: [{ [key]: 1_000 }, { [key]: 2_000 }] };
+      listeners[type]({ type, target: { closest: () => hit }, clientX: 30, clientY: 40 });
+      const updated = { [key]: 2_100 };
+      context.state.chartModel = { [entries]: [{ [key]: 1_100 }, updated] };
+      refresh();
+      assert.equal(rendered.at(-1)?.entry, updated, `${kind} ${type}`);
+      assert.equal(rendered.at(-1).anchor, rendered.at(-2).anchor);
+    }
+  }
+});
+
+test('hourly tooltips keep midnight compact and distinguish unavailable detail from missing usage', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const timezone = process.env.TZ;
+  const createContext = (start, end, tokens) => {
+    const context = {
+      state: { locale: 'zh-TW', range: '24h', trendMetric: 'tokens', stats: {
+        localRollingUsage: { bars: [{ start, end, tokens }] }
+      } },
+      t: key => ({
+        'dashboard.heatmap.tokens': 'Tokens',
+        'dashboard.hourly.costUnavailable': '暫無成本',
+        'dashboard.hourly.modelUnavailable': '暫無模型明細',
+        'dashboard.noRecord': '無紀錄'
+      })[key],
+      formatCompact: value => `${(value / 1_000_000).toFixed(1)}M`
+    };
+    vm.runInNewContext(js.slice(js.indexOf('function hourlyBars('), js.indexOf('function renderTrends(')), context);
+    return context;
+  };
+  try {
+    process.env.TZ = 'Asia/Hong_Kong';
+    const context = createContext(Date.parse('2026-12-04T15:00:00Z'), Date.parse('2026-12-04T16:00:00Z'), 40_135_687);
+    const bar = { index: 0, total: 40_135_687, hasRecord: true };
+    assert.equal(context.hourlyBarTitle(bar), '12/4 23:00–00:00 · 40.1M');
+    assert.equal(context.hourlyBarTitle(bar, true), '12/4 23:00–00:00 · 40,135,687 Tokens');
+    context.state.trendMetric = 'cost';
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 暫無成本');
+    context.state.trendMetric = 'tokens';
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 暫無模型明細');
+    context.state.stats.localRollingUsage.bars[0].tokens = null;
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 無紀錄');
+
+    process.env.TZ = 'America/New_York';
+    const start = Date.parse('2026-11-01T05:00:00Z');
+    const end = Date.parse('2026-11-01T06:00:00Z');
+    const repeated = createContext(start, end, 10);
+    assert.match(repeated.hourlyRangeLabel(start, end), /01:00 \[?GMT-4\]?–01:00 \[?GMT-5\]?/);
+    assert.equal(context.hourlyRangeLabel(Date.parse('2026-12-04T15:00:00Z'), Date.parse('2026-12-04T16:00:00Z')),
+      '12/4 10:00–11:00', 'an open Dashboard follows the new zone for the same locale');
+  } finally {
+    if (timezone === undefined) delete process.env.TZ;
+    else process.env.TZ = timezone;
   }
 });
 
@@ -1799,8 +1908,8 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     querySelectorAll: () => [rebuiltLegendRow]
   };
   const uiContext = {
-    els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, legend: legendEl },
-    state: { range: '7', soloKey: null, trendMetric: 'tokens' },
+    els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, ledgerTitle: { dataset: {} }, legend: legendEl },
+    state: { range: '7', dailyRange: '7', soloKey: null, trendMetric: 'tokens' },
     charts,
     document: { activeElement: focusTarget },
     todayKey: () => '2026-11-26',
@@ -1816,19 +1925,43 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => k
   };
   vm.runInNewContext(js.slice(js.indexOf('function findByDataset'), js.indexOf('\nfunction renderTrends')), uiContext);
-  uiContext.renderDailyLedger({
+  const ledgerOverview = {
     dailyLedger: [
       { date: '2026-11-26', tokens: 300, cost: 1, deltaPercent: null },
       { date: '2026-11-10', tokens: 100, cost: 0.5, deltaPercent: null }
     ]
-  });
+  };
+  uiContext.renderDailyLedger(ledgerOverview);
   assert.match(ledgerEl.innerHTML, /2026-11-26/);
   assert.doesNotMatch(ledgerEl.innerHTML, /2026-11-10/);
   assert.equal(focusCalls, 1, 'keyboard focus should restore onto matching rebuilt ledger row');
+  const dailyMarkup = ledgerEl.innerHTML;
+  uiContext.state.range = '24h';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(uiContext.els.ledgerTitle.textContent, 'dashboard.hourly.title');
+  assert.match(ledgerEl.innerHTML, /dashboard.hourly.unavailable/);
+  const hour = 3_600_000;
+  uiContext.window = { TokenMonitorClientCatalog: { CLIENT_LABELS: { codex: 'Codex' } } };
+  uiContext.state.stats = { localRollingUsage: { bars: [
+    { start: 0, end: hour, tokens: 100, cost: null },
+    { start: hour, end: 2 * hour, tokens: 150, cost: 0.25, perClient: { codex: { tokens: 150 } } },
+    { start: 2 * hour, end: 2.5 * hour, tokens: 100, cost: 0.5 }
+  ] } };
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.match(ledgerEl.innerHTML, /Codex[\s\S]*150[\s\S]*0\.25[\s\S]*\+50%/);
+  assert.doesNotMatch(ledgerEl.innerHTML, /-33%|2026-11-26/);
+  const hourlyMarkup = ledgerEl.innerHTML;
+  uiContext.state.range = '7';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(ledgerEl.innerHTML, dailyMarkup);
+  uiContext.state.range = '24h';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(ledgerEl.innerHTML, hourlyMarkup, 'switching back restores the hourly breakdown for an unchanged snapshot');
 
   uiContext.document.activeElement = legendRow;
+  const beforeLegendFocus = focusCalls;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });
-  assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
+  assert.equal(focusCalls, beforeLegendFocus + 1, 'keyboard focus should restore onto matching rebuilt legend row');
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -3390,6 +3523,8 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   let boundaryRefreshes = 0;
 
   const context = {
+    syncRolling24hDemand() {},
+    populateRangeSelect() {},
     state: {
       tab: 'trends',
       periodKey: 'today',
@@ -3420,6 +3555,8 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       drawer: null
     },
     els: {
+      rangeSelect: { querySelector: () => null },
+      hourlyCoverage: {},
       deviceScope,
       deviceTrigger,
       deviceMenu,

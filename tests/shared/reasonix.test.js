@@ -28,6 +28,7 @@ const {
   normalizeModelNameForClient,
   normalizePeriod
 } = require('../../src/shared/usage');
+const { rollingHourlyBars } = require('../../src/shared/usage/rollingHourlyUsage');
 const { parseGraphResult, normalizeHistory } = require('../../src/shared/history');
 const { captureDailyHistoryArchive, graphFromDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
 const { syncPayload } = require('../../src/shared/syncPayload');
@@ -149,6 +150,23 @@ test('Reasonix model prefix normalization is scoped to explicit client context',
   assert.equal(normalized.models['deepseek/deepseek-v3'], 1);
   assert.equal(normalized.clientModels.reasonix['deepseek-v4-flash'], 2);
   assert.equal(normalized.clientModels.codex['deepseek/deepseek-v3'], 3);
+});
+
+test('Reasonix hourly models share the Models view identity', () => {
+  const model = 'DeepSeek-Flash/DeepSeek-V4-Flash';
+  const counts = { input: 100, output: 20, cache_read: 0, cache_write: 0, reasoning: 5 };
+  const period = extractUsageFromTokscale({ entries: [{ client: 'reasonix', model, ...counts }] });
+  const start = Date.UTC(2026, 11, 4);
+  const [bar] = rollingHourlyBars({
+    [start]: { reasonix: {
+      ...counts, cost: 0.25, messageCount: 1, turnCount: 1,
+      models: { [model]: { ...counts, cost: 0.25, unpriced: {
+        input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0
+      } } }
+    } }
+  }, start, start + 3_600_000);
+  assert.deepEqual(Object.keys(bar.perModel), Object.keys(period.models));
+  assert.equal(bar.perModel['deepseek-v4-flash'].tokens, period.totalTokens);
 });
 
 test('Reasonix and latest Tokscale Codex reasoning close over the public output bucket', () => {

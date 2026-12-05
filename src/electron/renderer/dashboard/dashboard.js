@@ -51,6 +51,7 @@ const els = {
   tabsContainer: document.querySelector('.dash-tabs'),
   tabs: Array.from(document.querySelectorAll('.dash-tab')),
   trendsPane: document.getElementById('trendsPane'),
+  hourlyCoverage: document.getElementById('dashHourlyCoverage'),
   activityPane: document.getElementById('activityPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
@@ -94,6 +95,7 @@ const els = {
   breakdownSummary: document.getElementById('dashBreakdownSummary'),
   dailyLedger: document.getElementById('dashDailyLedger'),
   ledgerMeta: document.getElementById('dashLedgerMeta'),
+  ledgerTitle: document.getElementById('dashLedgerTitle'),
   rangeSelect: document.getElementById('rangeSelect'),
   chart: document.getElementById('dashChart'),
   legend: document.getElementById('dashLegend'),
@@ -160,6 +162,7 @@ const state = {
   selectedDeviceId: 'all',
   deviceMenuOpen: false,
   range: '30',
+  dailyRange: '30',
   stackBy: 'client',
   mode: 'bars',
   trendMetric: 'tokens',
@@ -644,9 +647,11 @@ function dashboardPeriodChoices(settings) {
 
 function dashboardPeriodTabs(settings) {
   if (!settings.dashboardFollowPeriodTabs) return dashboardPeriodChoices(settings);
-  const order = fixedPeriodRangesApi.normalizePeriodTabOrder(settings.periodTabOrder);
+  const order = fixedPeriodRangesApi.normalizePeriodTabOrder(settings.periodTabOrder)
+    .filter(period => PERIODS.includes(period));
   if (order.length) return order;
-  return ['today', fixedPeriodRangesApi.normalizeMonthMode(settings.periodMonthMode), 'allTime'];
+  const middle = fixedPeriodRangesApi.normalizeMonthMode(settings.periodMonthMode);
+  return ['today', PERIODS.includes(middle) ? middle : 'month', 'allTime'];
 }
 
 function syncDashboardSettings(settings) {
@@ -744,20 +749,21 @@ function populatePeriodSelect() {
 }
 
 function populateRangeSelect() {
-  els.rangeSelect.innerHTML = RANGES.map((r) =>
-    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" data-val="${r}" aria-pressed="${r === state.range}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
+  const ranges = isSyncedStatsContext() ? RANGES : ['24h', ...RANGES];
+  if (!ranges.includes(state.range)) state.range = state.dailyRange;
+  els.rangeSelect.innerHTML = ranges.map((r) =>
+    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" aria-pressed="${r === state.range}" data-val="${r}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
   ).join('');
   els.rangeSelect.querySelectorAll('.range-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nextRange = btn.dataset.val;
-      if (state.range === nextRange) return;
+    btn.addEventListener('click', (e) => {
+      if (state.range === e.target.dataset.val) return;
       hideTooltip();
-      state.range = nextRange;
+      state.range = e.target.dataset.val;
+      if (state.range !== '24h') state.dailyRange = state.range;
       state.motion = 'range';
       els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => {
-        const active = b.dataset.val === nextRange;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', String(active));
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
       });
       syncSegIndicator(els.rangeSelect);
       render();
@@ -845,17 +851,19 @@ function handleKeyboardClick(ev) {
 }
 
 function renderLegend(model) {
-  const totals = {};
+  const totals = Object.create(null);
   for (const bar of model.bars) for (const s of bar.segments) totals[s.key] = (totals[s.key] || 0) + s.value;
   const grand = Object.values(totals).reduce((a, b) => a + b, 0) || 1;
   const rows = (model.keys || []).map((k) => ({ key: k, value: totals[k] || 0 }))
     .filter((r) => r.value > 0)
     .sort((a, b) => b.value - a.value);
+  const soloKey = rows.some(row => row.key === state.soloKey) ? state.soloKey : null;
+  els.legend.classList?.toggle('dash-legend--model', state.stackBy === 'model');
   withPreservedFocus(els.legend, '.dash-legend-row[data-legend-key]', (r) => r.dataset.legendKey || '', () => {
     els.legend.innerHTML = rows.map((r) => {
-      const soloCls = state.soloKey === r.key ? ' is-solo' : (state.soloKey && state.soloKey !== r.key ? ' is-dimmed' : '');
+      const soloCls = soloKey === r.key ? ' is-solo' : (soloKey ? ' is-dimmed' : '');
       return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button">`
-        + `<span class="dash-legend-name"><span class="dash-legend-swatch" data-c="${colorFor(r.key)}"></span>${escapeHtml(r.key)}</span>`
+        + `<span class="dash-legend-name"><span class="dash-legend-swatch" data-c="${colorFor(r.key)}"></span><span>${escapeHtml(r.key)}</span></span>`
         + `<span class="dash-legend-val">${state.trendMetric === 'cost' ? formatCost(r.value) : formatCompact(r.value)}</span>`
         + `<span class="dash-legend-pct">${(r.value / grand * 100).toFixed(1)}%</span>`
         + `</div>`;
@@ -869,14 +877,27 @@ function renderLegend(model) {
       });
     });
   });
+  return soloKey;
 }
 
 function renderDailyLedger(overview) {
   if (!els.dailyLedger) return;
+  const range = state.range;
+  const hourly = range === '24h';
+  const title = hourly ? 'dashboard.hourly.title' : 'dashboard.ledger.title';
+  if (els.ledgerTitle) {
+    els.ledgerTitle.dataset.i18n = title;
+    els.ledgerTitle.textContent = t(title);
+  }
+  els.dailyLedger.classList?.toggle('dash-ledger--hourly', hourly);
+  if (hourly) {
+    renderHourlyLedger();
+    return;
+  }
   const allRows = overview?.dailyLedger || [];
   let rows = allRows;
-  if (state.range !== 'all') {
-    const rangeDays = Math.max(1, Number(state.range) || 0);
+  if (range !== 'all') {
+    const rangeDays = Math.max(1, Number(range) || 0);
     const calendarWindow = charts.dailyWindow
       ? charts.dailyWindow(allRows, { days: rangeDays, todayKey: todayKey() })
       : [];
@@ -893,30 +914,15 @@ function renderDailyLedger(overview) {
     els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.empty'))}</div>`;
     return;
   }
-  const head = `<div class="dash-ledger-row is-head">`
-    + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
-    + `<span>${escapeHtml(t('dashboard.ledger.topTool'))}</span>`
-    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.tokens'))}</span>`
-    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
-    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
-    + `</div>`;
-  const scope = JSON.stringify([state.range, state.selectedDeviceId]);
+  const head = ledgerHead('dashboard.ledger.date', 'dashboard.ledger.delta');
+  const scope = JSON.stringify([range, state.selectedDeviceId]);
   const lastPage = Math.ceil(rows.length / 60) - 1;
   const page = state.ledgerPage?.scope === scope ? Math.min(state.ledgerPage.index, lastPage) : 0;
   const start = page * 60;
   const body = rows.slice(start, start + 60).map((row) => {
-    const delta = row.deltaPercent;
-    const deltaCls = delta == null ? '' : delta > 0 ? ' is-up' : delta < 0 ? ' is-down' : '';
-    const deltaText = delta == null ? '—' : `${delta > 0 ? '+' : ''}${Math.round(delta)}%`;
-    const toolHtml = row.topClient
-      ? `<span class="dash-bd-swatch" data-c="${displayColor(row.topClient.color)}"></span><span>${escapeHtml(row.topClient.label)}</span>`
-      : '—';
     return `<div class="dash-ledger-row" data-day="${escapeHtml(row.date)}" tabindex="0" role="button">`
       + `<span>${escapeHtml(shortDate(row.date))}</span>`
-      + `<span class="dash-ledger-tool">${toolHtml}</span>`
-      + `<span class="dash-ledger-num">${escapeHtml(formatCompact(row.tokens))}</span>`
-      + `<span class="dash-ledger-num">${escapeHtml(formatCost(row.cost, row.unpricedTokens))}</span>`
-      + `<span class="dash-ledger-delta${deltaCls}">${escapeHtml(deltaText)}</span>`
+      + ledgerCells(row)
       + `</div>`;
   }).join('');
   withPreservedFocus(els.dailyLedger, '[data-day], [data-ledger-page]', (node) => node.dataset.day || node.dataset.ledgerPage || '', () => {
@@ -944,6 +950,86 @@ function renderDailyLedger(overview) {
   });
 }
 
+function ledgerHead(timeKey, deltaKey) {
+  return `<div class="dash-ledger-row is-head">`
+    + `<span>${escapeHtml(t(timeKey))}</span>`
+    + `<span>${escapeHtml(t('dashboard.ledger.topTool'))}</span>`
+    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.tokens'))}</span>`
+    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
+    + `<span class="dash-ledger-num">${escapeHtml(t(deltaKey))}</span>`
+    + `</div>`;
+}
+
+function ledgerCells({ topClient, tokens, cost, unpricedTokens, deltaPercent }, costHint = '') {
+  const deltaCls = deltaPercent > 0 ? ' is-up' : deltaPercent < 0 ? ' is-down' : '';
+  const delta = deltaPercent == null ? '—' : `${deltaPercent > 0 ? '+' : ''}${Math.round(deltaPercent)}%`;
+  const tool = topClient
+    ? `<span class="dash-bd-swatch" data-c="${displayColor(topClient.color)}"></span><span>${escapeHtml(topClient.label)}</span>`
+    : '—';
+  const tokenText = tokens == null ? '—' : formatCompact(tokens);
+  const costText = cost == null ? '—' : formatCost(cost, unpricedTokens);
+  return `<span class="dash-ledger-tool">${tool}</span>`
+    + `<span class="dash-ledger-num">${escapeHtml(tokenText)}</span>`
+    + `<span class="dash-ledger-num"${costHint ? ` aria-label="${escapeHtml(`${costText} · ${costHint}`)}"` : ''}>${escapeHtml(costText)}</span>`
+    + `<span class="dash-ledger-delta${deltaCls}">${escapeHtml(delta)}</span>`;
+}
+
+function hourlyBars() {
+  return state.stats?.localRollingUsage?.bars || [];
+}
+
+let lastHourLocale;
+let lastHourZone;
+let hourDateFormatter;
+let hourTimeFormatter;
+let hourOffsetFormatter;
+function hourlyRangeLabel(start, end) {
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (lastHourLocale !== state.locale || lastHourZone !== timeZone || !hourDateFormatter) {
+    lastHourLocale = state.locale;
+    lastHourZone = timeZone;
+    const time = { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+    hourDateFormatter = new Intl.DateTimeFormat(state.locale, { timeZone, month: 'numeric', day: 'numeric' });
+    hourTimeFormatter = new Intl.DateTimeFormat(state.locale, time);
+    hourOffsetFormatter = new Intl.DateTimeFormat(state.locale, { ...time, timeZoneName: 'shortOffset' });
+  }
+  const changesOffset = new Date(start).getTimezoneOffset() !== new Date(end).getTimezoneOffset();
+  const clock = changesOffset ? hourOffsetFormatter : hourTimeFormatter;
+  const from = clock.format(start);
+  const to = clock.format(end);
+  return `${hourDateFormatter.format(start)} ${from === to ? from : `${from}–${to}`}`;
+}
+
+function renderHourlyLedger() {
+  const bars = hourlyBars();
+  if (els.ledgerMeta) els.ledgerMeta.textContent = '';
+  if (!bars.length) {
+    els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.hourly.unavailable'))}</div>`;
+    return;
+  }
+  const labels = charts.formatHourlyLabels(bars.map(bar => bar.start), state.locale);
+  const rows = bars.map((bar, index) => {
+    const previous = bars[index - 1];
+    const comparable = bar.tokens != null && previous?.tokens > 0
+      && bar.end - bar.start === previous.end - previous.start;
+    const deltaPercent = comparable ? (bar.tokens / previous.tokens - 1) * 100 : null;
+    const top = Object.entries(bar.perClient || {}).reduce((highest, entry) =>
+      entry[1].tokens > (highest?.[1].tokens || 0) ? entry : highest, null);
+    const id = top?.[0];
+    const topClient = id ? {
+      label: window.TokenMonitorClientCatalog?.CLIENT_LABELS[id] || id,
+      color: charts.clientColors[id] || charts.clientColors.default
+    } : null;
+    const costHint = bar.unpricedTokens > 0 ? t('dashboard.hourly.partialCost') : '';
+    return `<div class="dash-ledger-row" data-hour="${bar.start}">`
+      + `<span>${escapeHtml(labels[index])}</span>`
+      + ledgerCells({ ...bar, topClient, deltaPercent }, costHint)
+      + `</div>`;
+  });
+  els.dailyLedger.innerHTML = ledgerHead('dashboard.hourly.hour', 'dashboard.hourly.delta') + rows.reverse().join('');
+  applySwatchColors(els.dailyLedger);
+}
+
 const renderedMarkup = new WeakMap();
 
 function patchDashboardMarkup(container, html, beforePatch) {
@@ -956,7 +1042,41 @@ function patchDashboardMarkup(container, html, beforePatch) {
   return true;
 }
 
+function renderHourlyCoverage(bars, needsDetails) {
+  const notes = [];
+  if (!bars.length) notes.push(t('dashboard.hourly.unavailable'));
+  else if (state.stats.localRollingUsage.incomplete) notes.push(t('dashboard.hourly.partial'));
+  if (needsDetails && bars.some(bar => bar.tokens > 0 && !bar.perModel)) notes.push(t('dashboard.hourly.detailsUnavailable'));
+  if (bars.some(bar => bar.unpricedTokens > 0)) notes.push(t('dashboard.hourly.partialCost'));
+  els.hourlyCoverage.hidden = notes.length === 0;
+  els.hourlyCoverage.textContent = notes.join(' ');
+}
+
+function hourlyMissingLabel(start, end = start) {
+  const hasUsage = hourlyBars().some(hour => hour.start >= start && hour.start <= end && hour.tokens != null);
+  if (!hasUsage) return t('dashboard.noRecord');
+  return t(state.trendMetric === 'cost' ? 'dashboard.hourly.costUnavailable' : 'dashboard.hourly.modelUnavailable');
+}
+
+function hourlyBarTitle(bar, exact = false) {
+  const hour = hourlyBars()[bar.index];
+  const value = !bar.hasRecord ? hourlyMissingLabel(hour.start)
+    : state.trendMetric === 'cost' ? formatCost(bar.total)
+      : exact ? `${bar.total.toLocaleString(state.locale)} ${t('dashboard.heatmap.tokens')}` : formatCompact(bar.total);
+  return `${hourlyRangeLabel(hour.start, hour.end)} · ${value}`;
+}
+
+function hourlyCandleLabel(candle) {
+  const end = hourlyBars().find(bar => bar.start === candle.endKey)?.end ?? candle.endKey;
+  return hourlyRangeLabel(candle.key, end);
+}
+
 function renderTrends() {
+  const offersHourly = Boolean(els.rangeSelect.querySelector('[data-val="24h"]'));
+  if (offersHourly !== !isSyncedStatsContext()) populateRangeSelect();
+  const hourly = state.range === '24h';
+  els.chart.classList.toggle('dash-hourly-chart', hourly);
+  els.hourlyCoverage.hidden = true;
   const previousKind = state.chartKind;
   const entering = lastRenderedTab !== state.tab;
   const entryMotion = entering || state.motion === 'entry';
@@ -968,28 +1088,46 @@ function renderTrends() {
     ? null
     : (state.overview?.scopedHistory || modelApi.selectScopedHistory(state.history, effectiveDeviceId));
   // Give each calendar day a slot even when history has no record for it.
-  const daily = effectiveDeviceId === 'all'
+  const metric = state.trendMetric === 'cost' ? 'cost' : 'tokens';
+  const needsModel = state.mode !== 'kline' && state.stackBy === 'model';
+  const hours = hourly ? hourlyBars() : [];
+  if (hourly) renderHourlyCoverage(hours, metric === 'cost' || needsModel);
+  const series = hourly ? hours.map(bar => {
+    const hasRecord = bar[metric] != null && (metric !== 'cost' || !bar.unpricedTokens || bar.cost > 0)
+      && (!needsModel || bar.perModel != null);
+    return hasRecord ? { ...bar, hasRecord } : { ...bar, hasRecord, perClient: {}, perModel: {} };
+  }) : effectiveDeviceId === 'all'
     ? charts.dailyWindow(state.history?.daily || [], {
       days: state.range === 'all' ? 0 : Number(state.range)
     })
     : charts.dailyWindow(scopedHistory?.daily || [], {
       days: state.range === 'all' ? 0 : Number(state.range)
     });
-  if (daily.length === 0) { patchDashboardMarkup(els.chart, ''); els.legend.innerHTML = ''; state.chartModel = null; return; }
-  const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 56 };
-  const metric = state.trendMetric === 'cost' ? 'cost' : 'tokens';
+  if (series.length === 0) { patchDashboardMarkup(els.chart, ''); els.legend.innerHTML = ''; state.chartModel = null; return; }
+  const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: metric === 'cost' ? 76 : 56 };
   const formatAxisTick = metric === 'cost' ? formatCostCompact : formatCompact;
+  const hourAxis = hourly && new Intl.DateTimeFormat(state.locale, { hour: 'numeric', minute: '2-digit' });
+  const axisLabel = hourly ? key => hourAxis.format(key) : shortDate;
 
   if (state.mode === 'kline') {
     els.legend.innerHTML = '';
     const { w, h } = chartSize();
-    const span = daysBetween(daily[0].date, daily[daily.length - 1].date) + 1;
     const target = Math.max(8, Math.round((w - pad.padLeft - pad.padRight) / 24));
+    const span = hourly ? series.length : daysBetween(series[0].date, series[series.length - 1].date) + 1;
     const bucketDays = span <= 10 ? 2 : Math.max(3, Math.round(span / target));
-    const model = charts.candleChart(daily, { width: w, height: h, gap: 0.4, metric, bucketDays, ...pad });
+    const bucket = hourly ? { bucketHours: 3 } : { bucketDays };
+    const model = charts.candleChart(series, { width: w, height: h, gap: 0.4, metric, ...bucket, ...pad });
     state.chartModel = model; state.chartKind = 'candle';
     const every = axisEvery(model.candles);
-    const html = charts.candleChartSvg(model, { yTicks: 4, formatTick: formatAxisTick, axisLabel: (c, i) => (i % every === 0 ? shortDate(c.key) : '') });
+    const html = charts.candleChartSvg(model, {
+      yTicks: 4, formatTick: formatAxisTick, axisLabel: (c, i) => i % every === 0 ? axisLabel(c.key) : '',
+      ...(hourly && { focusable: true, titleOf: candle => {
+        const label = hourlyCandleLabel(candle);
+        const values = candle.hasRecord ? trendCandleReadings(candle).map(([key, value]) =>
+          `${key} ${(metric === 'cost' ? formatCost : formatCompact)(value)}`).join(' · ') : hourlyMissingLabel(candle.key, candle.endKey);
+        return `${label} · ${values}`;
+      } })
+    });
     const changed = patchDashboardMarkup(els.chart, html);
     const replay = animate && (state.motion === 'range' || (changed && (entryMotion || previousKind !== 'candle')));
     if (changed || replay) {
@@ -1000,23 +1138,26 @@ function renderTrends() {
     return;
   }
 
-  const tempModel = charts.dailyBarsChart(daily, { width: 100, height: 100, gap: 0.3, stackBy: state.stackBy, metric, ...pad });
-  renderLegend(tempModel);
-
-  const { w, h } = chartSize();
-  const model = charts.dailyBarsChart(daily, { width: w, height: h, gap: 0.3, stackBy: state.stackBy, metric, ...pad });
+  const options = { gap: 0.3, stackBy: state.stackBy, metric, labelKey: hourly ? 'start' : 'date', ...pad };
+  // The legend can resize the plot. Measure after populating it, as for daily Trends.
+  const soloKey = renderLegend(charts.dailyBarsChart(series, { width: 100, height: 100, ...options }));
+  const size = chartSize();
+  const model = charts.dailyBarsChart(series, { width: size.w, height: size.h, ...options });
   state.chartModel = model; state.chartKind = 'bars';
   const every = axisEvery(model.bars);
-  const html = charts.barsChartSvg(model, { colorFor, yTicks: 4, formatTick: formatAxisTick, axisLabel: (bar, i) => (i % every === 0 ? shortDate(bar.label) : '') });
+  const html = charts.barsChartSvg(model, {
+    colorFor, yTicks: 4, formatTick: formatAxisTick, axisLabel: (bar, i) => i % every === 0 ? axisLabel(bar.label) : '',
+    ...(hourly && { focusable: true, titleOf: bar => hourlyBarTitle(bar, true) })
+  });
   const fromZero = entryMotion || state.motion === 'series' || previousKind !== 'bars';
   let previousGeometry;
   const captureBars = animate && !fromZero
     ? () => { previousGeometry = captureGeometry(els.chart, '.bar-stack[data-motion-key]'); }
     : undefined;
   const changed = patchDashboardMarkup(els.chart, html, captureBars);
-  const soloColor = state.soloKey ? colorFor(state.soloKey) : '';
+  const soloSeries = soloKey && encodeURIComponent(soloKey);
   els.chart.querySelectorAll('.bar-seg').forEach((seg) => {
-    seg.classList.toggle('is-dimmed', Boolean(soloColor && seg.getAttribute('fill') !== soloColor));
+    seg.classList.toggle('is-dimmed', Boolean(soloSeries && seg.dataset.seriesKey !== soloSeries));
   });
   if (animate && (changed || entering)) animateBarGeometry(previousGeometry, { fromZero });
 }
@@ -3609,9 +3750,12 @@ function refreshActiveHover() {
   } else if (activeHover.kind === 'trend' && state.chartKind === activeHover.chartKind) {
     const candles = state.chartKind === 'candle';
     const entries = candles ? state.chartModel?.candles : state.chartModel?.bars;
-    const index = entries?.findIndex(entry => (candles ? entry.key : entry.label) === activeHover.key) ?? -1;
-    const hit = index >= 0 ? els.chart.querySelector(`.bar-hover[data-i="${index}"]`) : null;
-    if (hit) (candles ? showCandleTooltip : showBarTooltip)(entries[index], activeHover.point);
+    // The rolling capture moves every timestamp, but the inspected slot stays in place.
+    const index = state.range === '24h' ? activeHover.rollingSlot
+      : entries?.findIndex(entry => (candles ? entry.key : entry.label) === activeHover.key);
+    const entry = entries?.[index];
+    const hit = entry ? els.chart.querySelector(`.bar-hover[data-i="${index}"]`) : null;
+    if (hit) (candles ? showCandleTooltip : showBarTooltip)(entry, activeHover.point || hit);
     else hideTooltip();
   }
 }
@@ -4186,6 +4330,7 @@ function closeRolledOverAccountingDrawer(previous, current) {
 }
 
 function renderNow() {
+  syncRolling24hDemand();
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = deviceRateTracker?.getSample?.() || null;
   const deviceRateSamples = {};
@@ -4333,7 +4478,16 @@ function scheduleDashboardRefresh() {
   });
 }
 
+let rolling24hRequested = false;
+function syncRolling24hDemand() {
+  const active = !document.hidden && state.tab === 'trends' && state.range === '24h' && !isSyncedStatsContext();
+  if (active === rolling24hRequested) return;
+  rolling24hRequested = active;
+  window.tokenMonitor.dashboard?.setRolling24hActive?.(active);
+}
+
 function handleDashboardVisibilityChange() {
+  syncRolling24hDemand();
   if (!dashboardRenderScheduler.visibilityChanged()) return;
   if (!document.hidden) {
     dashboardRenderScheduler.flush();
@@ -4415,8 +4569,11 @@ function positionTooltip(evOrAnchor) {
 
 function showBarTooltip(bar, ev) {
   const formatVal = typeof state !== 'undefined' && state?.trendMetric === 'cost' ? formatCost : formatCompact;
+  const hourly = typeof state !== 'undefined' && state?.range === '24h';
+  const head = hourly ? hourlyBarTitle(bar)
+    : `${shortDate(bar.label)} · ${bar.hasRecord === false ? t('dashboard.noRecord') : formatVal(bar.total)}`;
   if (bar.hasRecord === false) {
-    els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(shortDate(bar.label))} · ${escapeHtml(t('dashboard.noRecord'))}</div>`;
+    els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(head)}</div>`;
     positionTooltip(ev);
     return;
   }
@@ -4424,23 +4581,29 @@ function showBarTooltip(bar, ev) {
   const rows = segs.map((s) =>
     `<div class="tt-row"><span class="tt-dot" data-c="${escapeHtml(colorFor(s.key))}"></span><span class="tt-name">${escapeHtml(s.key)}</span><span class="tt-val">${escapeHtml(formatVal(s.value))}</span></div>`
   ).join('');
-  els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(shortDate(bar.label))} · ${escapeHtml(formatVal(bar.total))}</div>${rows}`;
+  els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(head)}</div>${rows}`;
   applySwatchColors(els.tooltip);
   positionTooltip(ev);
+}
+
+function trendCandleReadings(c) {
+  return [['O', c.open], ['H', c.high], ['L', c.low], ['C', c.close]];
 }
 
 function showCandleTooltip(c, ev) {
   const formatVal = typeof state !== 'undefined' && state?.trendMetric === 'cost' ? formatCost : formatCompact;
   const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  const head = c.endKey && c.endKey !== c.key ? `${longDate(c.key)} – ${longDate(c.endKey)}` : longDate(c.key);
+  const hourly = typeof state !== 'undefined' && state?.range === '24h';
+  const head = hourly ? hourlyCandleLabel(c)
+    : c.endKey && c.endKey !== c.key ? `${longDate(c.key)} – ${longDate(c.endKey)}` : longDate(c.key);
   if (c.hasRecord === false) {
-    els.tooltip.innerHTML = `<div class="tt-head">${esc(head)}</div><div class="tt-row"><span class="tt-name">${esc(t('dashboard.noRecord'))}</span></div>`;
+    const missing = hourly ? hourlyMissingLabel(c.key, c.endKey) : t('dashboard.noRecord');
+    els.tooltip.innerHTML = `<div class="tt-head">${esc(head)}</div><div class="tt-row"><span class="tt-name">${esc(missing)}</span></div>`;
     positionTooltip(ev);
     return;
   }
-  const ohlc = [['O', c.open], ['H', c.high], ['L', c.low], ['C', c.close]];
   els.tooltip.innerHTML = `<div class="tt-head">${esc(head)}</div>`
-    + ohlc.map(([k, v]) => `<div class="tt-row"><span class="tt-name">${esc(k)}</span><span class="tt-val">${esc(formatVal(v))}</span></div>`).join('');
+    + trendCandleReadings(c).map(([k, v]) => `<div class="tt-row"><span class="tt-name">${esc(k)}</span><span class="tt-val">${esc(formatVal(v))}</span></div>`).join('');
   positionTooltip(ev);
 }
 
@@ -5635,17 +5798,25 @@ els.refreshBtn.addEventListener('click', () => { void manualRefresh(); });
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 
-els.chart.addEventListener('mousemove', (ev) => {
+function inspectTrendChart(ev) {
   const hit = ev.target.closest('.bar-hover');
   if (!hit || !state.chartModel) { hideTooltip(); return; }
   const i = Number(hit.getAttribute('data-i'));
   const candles = state.chartKind === 'candle';
   const entry = candles ? state.chartModel.candles[i] : state.chartModel.bars[i];
   if (!entry) { hideTooltip(); return; }
-  const point = { x: ev.clientX, y: ev.clientY };
-  activeHover = { kind: 'trend', chartKind: state.chartKind, key: candles ? entry.key : entry.label, point };
-  if (candles) showCandleTooltip(entry, point);
-  else showBarTooltip(entry, point);
+  const point = ev.type === 'focusin' ? null : { x: ev.clientX, y: ev.clientY };
+  activeHover = {
+    kind: 'trend', chartKind: state.chartKind, key: candles ? entry.key : entry.label, rollingSlot: i, point
+  };
+  if (candles) showCandleTooltip(entry, point || hit);
+  else showBarTooltip(entry, point || hit);
+}
+
+els.chart.addEventListener('mousemove', inspectTrendChart);
+els.chart.addEventListener('focusin', inspectTrendChart);
+els.chart.addEventListener('focusout', (ev) => {
+  if (!els.chart.contains(ev.relatedTarget)) hideTooltip();
 });
 els.chart.addEventListener('mouseleave', hideTooltip);
 

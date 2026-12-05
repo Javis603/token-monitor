@@ -3,12 +3,13 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorFixedPeriodRanges = api;
 })(typeof window !== 'undefined' ? window : null, function createFixedPeriodRangesApi() {
-  const MONTH_MODES = Object.freeze(['month', 'yesterday', 'week', 'last7', 'last30']);
-  const PERIOD_TAB_OPTIONS = Object.freeze(['today', 'yesterday', 'week', 'last7', 'month', 'last30', 'allTime']);
+  const MONTH_MODES = Object.freeze(['month', 'last24h', 'yesterday', 'week', 'last7', 'last30']);
+  const PERIOD_TAB_OPTIONS = Object.freeze(['today', 'last24h', 'yesterday', 'week', 'last7', 'month', 'last30', 'allTime']);
   const MIN_PERIOD_TABS = 3;
   const MAX_PERIOD_TABS = 6;
   const LABELS = Object.freeze({
     today: 'DAY',
+    last24h: '24H',
     month: 'MONTH',
     allTime: 'TOTAL',
     yesterday: 'YDAY',
@@ -94,7 +95,7 @@
   }
 
   function slotForSelection(value) {
-    return isDerived(value) || value === 'month' ? 'month' : value;
+    return MONTH_MODES.includes(value) ? 'month' : value;
   }
 
   function displayLabel(value) {
@@ -734,6 +735,12 @@
   // for the range this calendar would draw: a locale or date the collector did
   // not compose for falls back to the History-derived snapshot.
   function nativeRangeSnapshot(selection, stats, options = {}) {
+    if (selection === 'last24h') {
+      const { start, end } = stats?.localRollingUsage || {};
+      const period = stats?.periods?.last24h;
+      return period && Number.isSafeInteger(start) && Number.isSafeInteger(end) && end - start === 86_400_000
+        ? { status: 'ready', selection, native: true, range: { start, end }, period } : null;
+    }
     if (!isDerived(selection)) return null;
     const window = stats?.nativeRangeWindows?.[selection];
     const period = stats?.periods?.[selection];
@@ -767,7 +774,7 @@
   }
 
   function supportsBreakdown(selection, breakdown, options = {}) {
-    if (!isDerived(selection)) return true;
+    if (selection !== 'last24h' && !isDerived(selection)) return true;
     if (breakdown === 'session' || breakdown === 'project') return options.native === true;
     if (breakdown === 'device') return options.deviceRowsAvailable === true;
     return true;

@@ -9,6 +9,7 @@ const {
 } = require('./sessionUsageArchive');
 const { readSessionUsageArchiveSnapshot } = require('./sessionUsageArchiveStore');
 const { applyProjectRollups, projectRollupFromSessions } = require('../usage');
+const { localDayKey } = require('../history');
 
 // Every setting project() and transform() read. A transform running on another
 // thread is handed exactly these (see usageTransformSettings).
@@ -132,6 +133,9 @@ function createUsageTransform(options = {}) {
     const settings = getSettings() || {};
     // Past-day sessions are capture input only; no record carries them.
     const { nativeRangeDays: _days, ...published } = summary;
+    const scannedToday = summary.localRollingUsage && {
+      totalTokens: summary.today?.totalTokens, costUsd: summary.today?.costUsd
+    };
     const withArchivedClients = applyArchivedClientUsage(published, settings.archivedClientUsage, {
       activeClients: settings.clients,
       now,
@@ -162,7 +166,25 @@ function createUsageTransform(options = {}) {
         delete visibleSummary.dailySessionPeriods;
       }
     }
-    return settings.projectsEnabled === false ? visibleSummary : applyProjectRollups(visibleSummary);
+    if (visibleSummary.localRollingUsage) {
+      const rolling = visibleSummary.localRollingUsage;
+      const todayKey = localDayKey(now);
+      const first = localDayKey(new Date(rolling.start));
+      const last = localDayKey(new Date(rolling.end - 1));
+      const archiveChanged = (period, original) => Boolean(period && (
+        period.totalTokens > (original?.totalTokens || 0) || period.costUsd > (original?.costUsd || 0)
+      ));
+      visibleSummary.localRollingUsage = {
+        ...rolling,
+        incomplete: rolling.incomplete
+          || (first <= todayKey && todayKey <= last && archiveChanged(visibleSummary.today, scannedToday)),
+        ...(settings.projectsEnabled === false ? {} : {
+          period: { ...rolling.period, projects: projectRollupFromSessions(rolling.period.sessions) }
+        })
+      };
+    }
+    if (settings.projectsEnabled === false) return visibleSummary;
+    return applyProjectRollups(visibleSummary);
   }
 
   function transform(summary, _reason, meta = {}) {

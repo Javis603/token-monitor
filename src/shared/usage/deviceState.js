@@ -141,6 +141,8 @@ function createDeviceState(options = {}) {
 
   function updateUsage(summary, reason = 'usage', meta = {}) {
     if (!accepts(meta)) return null;
+    // Only a complete update can replace the last complete rolling capture.
+    if (meta.preview === true && usagePart?.localRollingUsage) return null;
     const cold = meta.preview === true && !hasCompleteUsageBaseline;
     const next = mergeUsagePart(cold ? coldUsagePart : usagePart, summary, meta.ownsSummary === true);
     if (hasOwn(next, 'month') && hasOwn(next, 'allTime')) {

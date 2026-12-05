@@ -2466,6 +2466,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-control-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 .dash-chart-wrap { height: 290px; min-height: 220px; }
+.dash-hourly-chart .bar-hover:focus-visible { outline: 1px solid currentColor; }
+
 .dash-chart { width: 100%; height: 100%; display: block; }
 .axis-base { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; }
 .grid-line { stroke: rgba(var(--line-rgb), 0.07); stroke-width: 1; }
@@ -2490,6 +2492,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   scrollbar-width: none;
 }
 .dash-legend::-webkit-scrollbar { display: none; }
+.dash-legend--model { grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); }
 
 .dash-legend-row {
   display: grid;
@@ -2505,11 +2508,12 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-legend-row.is-solo { background: rgba(var(--overlay-rgb), 0.1); }
 .dash-legend-row.is-dimmed { opacity: 0.4; }
 .dash-legend-name { display: inline-flex; align-items: center; gap: 8px; opacity: 0.92; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-legend-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .dash-legend-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; box-shadow: inset 0 0 0 1px rgba(var(--overlay-rgb), 0.18); }
 .dash-legend-val { font-variant-numeric: tabular-nums; opacity: 0.84; }
 .dash-legend-pct { font-variant-numeric: tabular-nums; opacity: 0.56; min-width: 44px; text-align: right; }
 
-/* Daily Ledger */
+/* Trends breakdown */
 .dash-ledger {
   display: flex;
   flex-direction: column;
@@ -2540,6 +2544,10 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   border-radius: 0;
 }
 .dash-ledger-row:not(.is-head):hover { background: rgba(var(--overlay-rgb), 0.045); }
+.dash-ledger--hourly .dash-ledger-row {
+  grid-template-columns: minmax(96px, 1fr) minmax(58px, 2fr) minmax(48px, 90px) minmax(60px, 84px) minmax(50px, 80px);
+  cursor: default;
+}
 .dash-ledger-tool { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash-ledger-pages { display: flex; justify-content: space-between; align-items: center; padding-block: 6px; }
 .dash-ledger-num { text-align: right; }

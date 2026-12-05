@@ -16,8 +16,6 @@ function freshCollector() {
   return require(collectorPath);
 }
 
-// Local noon, so the captured calendar cannot straddle a midnight.
-const NOW = new Date(2026, 10, 24, 12, 0, 0);
 const WINDOW_FLAGS = [
   '--window', 'today:2026-11-24:2026-11-24',
   '--window', 'month:2026-11-01:2026-11-24',
@@ -45,7 +43,8 @@ function baseOptions(extra = {}) {
     agentVersion: 'test',
     limitsEnabled: false,
     historyEnabled: false,
-    now: NOW,
+    // Build a local test instant using the timezone in effect for this call.
+    now: new Date(2026, 10, 24, 12, 0, 0),
     collectWslUsage: async () => ({ bundle: { today: {}, month: {}, allTime: {} }, detected: [] }),
     ...extra
   };
@@ -103,8 +102,10 @@ const scanCalls = (calls) => calls.filter((args) => !args.includes('--help'));
 
 test('a full tick reads every period from one windowed scan in the captured calendar', async () => {
   const requests = [];
+  const previews = [];
   const { collectUsageOnce } = freshCollector();
   const result = await collectUsageOnce(baseOptions({
+    onProgress: (preview) => previews.push(preview),
     runTokscaleWindows: async (input) => {
       requests.push(input);
       return WINDOWED.windows;
@@ -113,6 +114,9 @@ test('a full tick reads every period from one windowed scan in the captured cale
   }));
 
   assertPeriods(result);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].today.totalTokens, 1);
+  assert.equal(previews[0].month.totalTokens, 20);
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].windows, [
     { name: 'today', since: '2026-11-24', until: '2026-11-24' },
@@ -211,5 +215,196 @@ test('a windowed report in another shape fails the tick', () => withSpawn(
   async (calls, { collectUsageOnce }) => {
     await assert.rejects(collectUsageOnce(baseOptions()), /unsupported shape/);
     assert.equal(scanCalls(calls).length, 1);
+  }
+));
+
+test('exact last 24 hours shares the calendar scan and advances every tracked client on watch ticks', async () => {
+  const { collectUsageOnce } = freshCollector();
+  const calls = [];
+  const previews = [];
+  let now = new Date(2026, 10, 24, 0, 37, 19, 510);
+  let captured;
+  const options = baseOptions({
+    now: () => now,
+    clients: 'claude,codex',
+    codexLocalUsageEnabled: false,
+    rolling24hActive: true,
+    onAnchorComputed: (value) => { captured = value; },
+    onProgress: (preview) => previews.push(preview),
+    runTokscale: async () => assert.fail('rolling and Today must share the scan'),
+    runTokscaleWindows: async ({ clients, windows }) => {
+      calls.push({ clients, windows });
+      const start = +now - 86_400_000;
+      assert.deepEqual(windows.find(({ name }) => name === 'last24h'), {
+        name: 'last24h', since: `@${start}`, until: `@${+now}`
+      });
+      const input = calls.length === 1 ? 30 : 12;
+      const fields = {
+        input, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, cost: 0.125, messageCount: 2, turnCount: 1
+      };
+      const model = { ...fields, unpriced: { input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 } };
+      return {
+        ...WINDOWED.windows,
+        last24h: {
+          entries: [{ client: 'claude', sessionId: 'timed', model: 'claude-sonnet-4-5', input, cost: 0.125 }],
+          timedActivity: { hourly: { [start]: { claude: { ...fields, models: { 'claude-sonnet-4-5': model } } } }, activeTimeMs: 10_000, incomplete: false }
+        }
+      };
+    }
+  });
+  const first = await collectUsageOnce(options);
+  assertPeriods(first);
+  assert.equal(previews.length, 0, 'rolling views keep their previous complete snapshot until the new one is ready');
+  assert.equal(first.localRollingUsage.period.totalTokens, 30);
+  assert.equal(first.localRollingUsage.period.sessions['claude:timed'].costUsd, 0.125);
+  assert.equal(first.localRollingUsage.activeTimeMs, 10_000);
+  assert.equal(first.localRollingUsage.bars.length, 24);
+  const firstBar = first.localRollingUsage.bars[0];
+  assert.equal(firstBar.start, first.localRollingUsage.start);
+  assert.equal(firstBar.tokens, first.localRollingUsage.period.totalTokens);
+  assert.equal(firstBar.cost, 0.125);
+  assert.equal(firstBar.messageCount, 2);
+  assert.equal(firstBar.turnCount, 1);
+  assert.equal(firstBar.perModel['claude-sonnet-4-5'].tokens, 30);
+  assert.equal(first.localRollingUsage.bars.at(-1).end, first.localRollingUsage.end);
+  assert.equal(Object.hasOwn(require('../../src/shared/syncPayload').syncPayload(first), 'localRollingUsage'), false);
+  assert.equal(first.localRollingUsage.end - first.localRollingUsage.start, 86_400_000);
+  assert.equal(Object.hasOwn(require('../../src/shared/syncPayload').syncPayload(first), 'localRollingUsage'), false);
+  const anchor = {
+    dateKey: '2026-11-24', ...captured.windowsPeriods, todayPartitions: captured.todayPartitions
+  };
+  now = new Date(+now + 30_000);
+  const next = await collectUsageOnce({ ...options, todayOnlyAnchor: anchor, targetClients: ['claude'] });
+  assertPeriods(next);
+  assert.equal(next.localRollingUsage.period.totalTokens, 12);
+  assert.equal(next.localRollingUsage.end, +now);
+  assert.deepEqual(calls.map(({ clients }) => clients), ['claude,codex', 'claude,codex']);
+  assert.deepEqual(calls[1].windows.map(({ name }) => name).sort(), ['last24h', 'today']);
+});
+
+test('a busy Cursor account does not block 24H and Copilot reasoning matches the headline', async () => {
+  const { collectUsageOnce } = freshCollector();
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  let release;
+  const held = withCursorLifecycle(() => new Promise(resolve => { release = resolve; }));
+  try {
+    const options = baseOptions({
+      clients: 'copilot,cursor',
+      cursorSnapshot: WINDOWED.windows,
+      rolling24hActive: true,
+      runTokscaleWindows: async ({ clients }) => {
+        assert.equal(clients, 'copilot');
+        return {
+          ...WINDOWED.windows,
+          last24h: {
+            entries: [{ client: 'copilot', sessionId: 'timed', model: 'gpt-5.4', input: 100, output: 60, reasoning: 20 }],
+            timedActivity: {
+              hourly: { [+baseOptions().now - 86_400_000]: {
+                copilot: { input: 100, output: 60, cache_read: 0, cache_write: 0, reasoning: 20 }
+              } },
+              activeTimeMs: 0
+            }
+          }
+        };
+      }
+    });
+    const result = await collectUsageOnce(options);
+    assert.equal(result.localRollingUsage.incomplete, true);
+    assert.equal(result.localRollingUsage.period.totalTokens, 160);
+    assert.equal(result.localRollingUsage.bars[0].tokens, 160);
+  } finally {
+    release();
+    await held;
+  }
+});
+
+test('rolling scans only read the Cursor cache when its account lane is idle', async () => {
+  const { collectUsageOnce } = freshCollector();
+  const options = baseOptions({
+    clients: 'claude,cursor',
+    rolling24hActive: true,
+    cursorSnapshot: { today: { entries: [] }, month: { entries: [] }, allTime: { entries: [] } },
+    runTokscaleWindows: async ({ clients, offline }) => {
+      assert.equal(clients, 'claude,cursor');
+      assert.equal(offline, true);
+      return { ...WINDOWED.windows, last24h: { entries: [], timedActivity: { hourly: {}, activeTimeMs: 0 } } };
+    }
+  });
+  const result = await collectUsageOnce(options);
+  assertPeriods(result);
+  assert.equal(result.localRollingUsage.incomplete, false);
+});
+
+test('a calendar-only scanner rejects the timestamp before scanning and keeps the calendar reports', async () => {
+  let rejections = 0;
+  await withSpawn((args) => {
+    const timed = args.find(arg => arg.startsWith('last24h:'));
+    if (timed) {
+      rejections += 1;
+      return { code: 1, stderr: "Error: --window 'last24h' bound must be YYYY-MM-DD or empty, got '@1'" };
+    }
+    assert.deepEqual(args.filter((arg, index) => arg === '--window' || args[index - 1] === '--window'), WINDOW_FLAGS);
+    return { stdout: JSON.stringify(WINDOWED) };
+  }, async (calls, { collectUsageOnce }) => {
+    const options = baseOptions({ rolling24hActive: true });
+    for (let i = 0; i < 2; i += 1) {
+      const result = await collectUsageOnce(options);
+      assertPeriods(result);
+      assert.equal(result.localRollingUsage, null);
+    }
+    assert.equal(rejections, 1);
+    assert.equal(calls.length, 3);
+  });
+});
+
+test('a scanner that excludes every requested client leaves 24H unavailable', () => withSpawn(
+  (args) => {
+    if (args.includes('--help')) return { stdout: '--client [possible values: claude]' };
+    const clients = args[args.indexOf('--client') + 1];
+    if (clients.split(',').includes('qodercn')) {
+      return { code: 2, stderr: "error: invalid value 'qodercn' for '--client <CLIENTS>'" };
+    }
+    return { stdout: JSON.stringify({ entries: [] }) };
+  },
+  async (calls, { collectUsageOnce }) => {
+    const options = baseOptions({ clients: 'qodercn' });
+    assert.equal((await collectUsageOnce(options)).today.totalTokens, 0);
+    const callCount = calls.length;
+    const rolling = await collectUsageOnce({ ...options, rolling24hActive: true });
+    assert.equal(rolling.localRollingUsage, null);
+    assert.equal(calls.length, callCount, 'the cached client filter skips the subprocess');
+
+    const empty = await collectUsageOnce({ ...options, clients: '', rolling24hActive: true });
+    assert.equal(empty.localRollingUsage.period.totalTokens, 0);
+    assert.equal(empty.localRollingUsage.incomplete, false);
+  }
+));
+
+test('24H coverage is incomplete after rejecting one client and on cached filtering', () => withSpawn(
+  (args) => {
+    if (args.includes('--help')) return { stdout: '--client [possible values: claude]' };
+    if (args[args.indexOf('--client') + 1].split(',').includes('qodercn')) {
+      return { code: 2, stderr: "error: invalid value 'qodercn' for '--client <CLIENTS>'" };
+    }
+    return { stdout: JSON.stringify({
+      ...WINDOWED,
+      windows: {
+        ...WINDOWED.windows,
+        last24h: { ...report(12), timedActivity: { hourly: {}, incomplete: false } }
+      }
+    }) };
+  },
+  async (calls, { collectUsageOnce }) => {
+    const options = baseOptions({ clients: 'claude,qodercn', rolling24hActive: true });
+    for (let tick = 0; tick < 2; tick += 1) {
+      const result = await collectUsageOnce(options);
+      assertPeriods(result);
+      assert.equal(result.localRollingUsage.period.totalTokens, 12);
+      assert.equal(result.localRollingUsage.incomplete, true);
+    }
+    assert.deepEqual(scanCalls(calls).filter(args => args.includes('--window'))
+      .map(args => args[args.indexOf('--client') + 1]), ['claude,qodercn', 'claude', 'claude']);
+    const supported = await collectUsageOnce({ ...options, clients: 'claude' });
+    assert.equal(supported.localRollingUsage.incomplete, false);
   }
 ));

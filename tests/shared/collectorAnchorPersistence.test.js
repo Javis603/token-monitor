@@ -510,13 +510,13 @@ test('restart reuse: anchor file on disk enables todayOnly on first interval tic
     await waitForCondition(() => updates.length === 1);
     // With a valid anchor on disk, the first tick should be todayOnly (1 spawn)
     assert.equal(calls.length, 1, 'anchor from disk enables todayOnly — one spawn, not three');
-    handle.stop();
   } finally {
+    handle?.stop();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
+    await handle?.whenIdle();
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
 });
@@ -570,13 +570,13 @@ test('future fullScanAt forces a full scan on first interval tick', async () => 
     await waitForCondition(() => updates.length === 1);
     // Future fullScanAt should force a full 3-scan tick
     assert.equal(calls.length, 3, 'future fullScanAt forces full scan — three spawns, not one');
-    handle.stop();
   } finally {
+    handle?.stop();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
+    await handle?.whenIdle();
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
 });
@@ -631,13 +631,13 @@ test('missing fullScanAt forces a full scan on first interval tick', async () =>
     await waitForCondition(() => updates.length === 1);
     // Missing fullScanAt → lastFullScanAt = 0 → forces full scan
     assert.equal(calls.length, 3, 'missing fullScanAt forces full scan — three spawns');
-    handle.stop();
   } finally {
+    handle?.stop();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
+    await handle?.whenIdle();
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
 });
@@ -693,13 +693,13 @@ test('unparseable fullScanAt forces a full scan on first interval tick', async (
     await waitForCondition(() => updates.length === 1);
     // Unparseable fullScanAt → lastFullScanAt = 0 → forces full scan
     assert.equal(calls.length, 3, 'unparseable fullScanAt forces full scan — three spawns');
-    handle.stop();
   } finally {
+    handle?.stop();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
+    await handle?.whenIdle();
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
 });
@@ -765,13 +765,13 @@ test('WSL toggle off: persisted wslAnchor is not merged into warm previews', asy
       if (p.month) assert.equal(p.month.totalTokens, 0, 'preview month must not carry persisted WSL when off');
     }
     // Final summary is host-only too (collectWsl is never called when off).
-    handle.stop();
   } finally {
+    handle?.stop();
     childProcess.spawn = originalSpawn;
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
-    if (handle) try { handle.stop(); } catch (_) {}
     delete require.cache[collectorPath];
+    await handle?.whenIdle();
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
 });
