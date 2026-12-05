@@ -73,8 +73,39 @@ function computeSessionKey(client, sessionId) {
   return session ? `${session.client}:${session.sessionId}` : null;
 }
 
+function isPlainRecord(value) {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+// Compare persisted session shapes structurally rather than by prototype:
+// normalized sessions carry null-prototype maps (such as modelTokenComponents),
+// whereas JSON-cloned and anchor-loaded rows carry Object.prototype.
+function sameJsonValue(left, right) {
+  if (left === right) return true;
+  if (typeof left === 'number' && typeof right === 'number') return Number.isNaN(left) && Number.isNaN(right);
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftArray = Array.isArray(left);
+  if (leftArray !== Array.isArray(right)) return false;
+  if (leftArray) {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!sameJsonValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (!isPlainRecord(left) || !isPlainRecord(right)) return isDeepStrictEqual(left, right);
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (!Object.hasOwn(right, key) || !sameJsonValue(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 function sameJson(left, right) {
-  return isDeepStrictEqual(left || null, right || null);
+  return sameJsonValue(left || null, right || null);
 }
 
 function normalizedSessionFrom(value, fallbackKey) {

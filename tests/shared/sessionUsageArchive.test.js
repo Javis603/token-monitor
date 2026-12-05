@@ -988,3 +988,37 @@ test('shareSessions matches full replay without cloning retained maps while defa
   const ranged = applySessionDayArchive({ nativeRanges: { last7: normalizePeriod({ sessions: {} }) }, nativeRangeWindows: { last7: { start: day, end: day } } }, archive, { now: NOW, canonical: true });
   assert.notEqual(ranged.nativeRanges.last7.sessions[key].models, archive.sessions[key].periods.today.models);
 });
+
+test('updateSessionUsageArchive ignores null-vs-Object prototype differences on unchanged sessions', () => {
+  const key = 'codex:proto-check';
+  const makePeriod = (input, cacheRead, output) => {
+    const total = input + cacheRead + output;
+    return normalizePeriod({
+      sessions: {
+        [key]: {
+          client: 'codex', sessionId: 'proto-check', totalTokens: total, inputTokens: input, cacheReadTokens: cacheRead,
+          cacheWriteTokens: 0, outputTokens: output, costUsd: 0.12, models: { 'gpt-5': total }, modelCosts: { 'gpt-5': 0.12 },
+          modelTokenComponents: { 'gpt-5': { totalTokens: total, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: 0, outputTokens: output } },
+          lastUsedAt: NOW.toISOString()
+        }
+      }
+    });
+  };
+  const archive = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { allTime: makePeriod(200, 700, 100) }, NOW));
+  const jsonAnchor = JSON.parse(JSON.stringify(makePeriod(200, 700, 100)));
+  const t = (ms) => new Date(NOW.getTime() + ms);
+  const opts = { canonicalSummary: true };
+  assert.equal(updateSessionUsageArchive(archive, { allTime: jsonAnchor }, t(5000), opts).changedKeys.size, 0);
+
+  const updated = makePeriod(200, 700, 300);
+  const grown = updateSessionUsageArchive(archive, { allTime: updated, nativeRangeDays: { '2026-09-11': updated } }, t(10000), opts);
+  assert.equal(grown.changedKeys.has(key), true);
+  let copies = 0;
+  Object.defineProperty(updated.sessions[key], 'toJSON', { enumerable: false, value() { copies += 1; return { ...this }; } });
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: updated, nativeRangeDays: { '2026-09-11': updated } }, t(15000), opts).changedKeys.size, 0);
+  assert.equal(copies, 0);
+
+  const withTransient = { allTime: { ...updated, sessions: { [key]: { ...updated.sessions[key], liveActivity: { state: 'working', observedAt: t(15000).toISOString() } } } } };
+  assert.equal(updateSessionUsageArchive(grown.archive, withTransient, t(20000), opts).changedKeys.size, 0);
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: makePeriod(250, 650, 300) }, t(25000), opts).changedKeys.has(key), true);
+});
