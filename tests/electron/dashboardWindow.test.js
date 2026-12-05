@@ -1133,6 +1133,44 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
   }
 });
 
+test('rolling trend tooltips follow the inspected slot as the capture advances', () => {
+  const listeners = {};
+  const rendered = [];
+  const hit = { getAttribute: () => '1' };
+  const show = (entry, anchor) => rendered.push({ entry, anchor });
+  const context = {
+    state: { range: '24h' },
+    els: {
+      tooltip: { matches: () => true },
+      chart: {
+        addEventListener: (type, handler) => { listeners[type] = handler; },
+        querySelector: (selector) => selector === '.bar-hover[data-i="1"]' ? hit : null
+      }
+    },
+    showBarTooltip: show,
+    showCandleTooltip: show,
+    activeHover: null,
+    hideTooltip: () => rendered.push(null)
+  };
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const start = js.indexOf('function inspectTrendChart(');
+  vm.runInNewContext(js.slice(start, js.indexOf('els.heatmap.addEventListener', start)), context);
+  const refresh = dashboardFunction('refreshActiveHover', '\nlet localSessionActivity', context);
+
+  for (const [kind, entries, key] of [['bars', 'bars', 'label'], ['candle', 'candles', 'key']]) {
+    context.state.chartKind = kind;
+    for (const type of ['mousemove', 'focusin']) {
+      context.state.chartModel = { [entries]: [{ [key]: 1_000 }, { [key]: 2_000 }] };
+      listeners[type]({ type, target: { closest: () => hit }, clientX: 30, clientY: 40 });
+      const updated = { [key]: 2_100 };
+      context.state.chartModel = { [entries]: [{ [key]: 1_100 }, updated] };
+      refresh();
+      assert.equal(rendered.at(-1)?.entry, updated, `${kind} ${type}`);
+      assert.equal(rendered.at(-1).anchor, rendered.at(-2).anchor);
+    }
+  }
+});
+
 test('hourly tooltips keep midnight compact and distinguish unavailable detail from missing usage', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const timezone = process.env.TZ;

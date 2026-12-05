@@ -3750,9 +3750,12 @@ function refreshActiveHover() {
   } else if (activeHover.kind === 'trend' && state.chartKind === activeHover.chartKind) {
     const candles = state.chartKind === 'candle';
     const entries = candles ? state.chartModel?.candles : state.chartModel?.bars;
-    const index = entries?.findIndex(entry => (candles ? entry.key : entry.label) === activeHover.key) ?? -1;
-    const hit = index >= 0 ? els.chart.querySelector(`.bar-hover[data-i="${index}"]`) : null;
-    if (hit) (candles ? showCandleTooltip : showBarTooltip)(entries[index], activeHover.point || hit);
+    // The rolling capture moves every timestamp, but the inspected slot stays in place.
+    const index = state.range === '24h' ? activeHover.rollingSlot
+      : entries?.findIndex(entry => (candles ? entry.key : entry.label) === activeHover.key);
+    const entry = entries?.[index];
+    const hit = entry ? els.chart.querySelector(`.bar-hover[data-i="${index}"]`) : null;
+    if (hit) (candles ? showCandleTooltip : showBarTooltip)(entry, activeHover.point || hit);
     else hideTooltip();
   }
 }
@@ -5803,7 +5806,9 @@ function inspectTrendChart(ev) {
   const entry = candles ? state.chartModel.candles[i] : state.chartModel.bars[i];
   if (!entry) { hideTooltip(); return; }
   const point = ev.type === 'focusin' ? null : { x: ev.clientX, y: ev.clientY };
-  activeHover = { kind: 'trend', chartKind: state.chartKind, key: candles ? entry.key : entry.label, point };
+  activeHover = {
+    kind: 'trend', chartKind: state.chartKind, key: candles ? entry.key : entry.label, rollingSlot: i, point
+  };
   if (candles) showCandleTooltip(entry, point || hit);
   else showBarTooltip(entry, point || hit);
 }
