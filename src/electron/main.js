@@ -5908,6 +5908,7 @@ const DESKTOP_LIVE_RATE_CLEAR_MS = 3 * 60 * 1000;
 let desktopLiveRateTracker = null;
 const desktopLiveRateHistory = tokenRateApi.createLiveTokenRateHistory();
 let desktopLiveRateContext = '';
+let desktopLiveRateSource = '';
 let desktopLiveRateTimer = null;
 let desktopLiveRate = { sample: null, history: [] };
 let desktopLiveRateKey = '';
@@ -5931,22 +5932,29 @@ function edgeDockShowsLiveRate() {
   ));
 }
 
-function desktopLiveRateSample(visibleStats) {
+function desktopLiveRateSample(visibleStats, accounting) {
   if (desktopLiveRateTimer) clearTimeout(desktopLiveRateTimer);
   desktopLiveRateTimer = null;
   if (!visibleStats || !(settings?.showLiveTokenRate === true || edgeDockShowsLiveRate())) {
     desktopLiveRateTracker = null;
     desktopLiveRateHistory.reset();
     desktopLiveRateContext = '';
+    desktopLiveRateSource = '';
     return null;
   }
   const hubMode = settings?.hubMode;
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   const scope = syncMode && settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
-  const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
-  const localDevice = visibleStats.devices?.find(device => device.deviceId === settings?.deviceId);
-  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
-  const context = [hubModeGeneration, mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', collectedClients, scope, selection.source].join('|');
+  let entries;
+  // An activity repaint may still carry counters from before a manual refresh.
+  if (accounting) {
+    const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
+    const localDevice = visibleStats.devices?.find(device => device.deviceId === settings?.deviceId);
+    const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
+    desktopLiveRateSource = `${selection.source}|${collectedClients}`;
+    entries = selection.entries;
+  }
+  const context = [hubModeGeneration, mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', scope, desktopLiveRateSource].join('|');
   if (!desktopLiveRateTracker) {
     desktopLiveRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
       // Expiry timers subtract Date.now(), so samples must use epoch time too.
@@ -5959,18 +5967,17 @@ function desktopLiveRateSample(visibleStats) {
   }
   if (context !== desktopLiveRateContext) {
     desktopLiveRateContext = context;
-    desktopLiveRateTracker.reset(selection.entries);
+    desktopLiveRateTracker.reset(entries);
     desktopLiveRateHistory.reset();
-  } else {
-    const result = desktopLiveRateTracker.observe(selection.entries);
+  } else if (accounting) {
+    const result = desktopLiveRateTracker.observe(entries);
     if (result.changed && !result.sample) desktopLiveRateHistory.reset();
-    // Notch and sessions readouts need the headline, but only the two
-    // speed cards need a chart.
-    const historyEnabled = settings?.showLiveTokenRate === true
-      || (settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
-    if (historyEnabled) desktopLiveRateHistory.observe(result.sample);
-    else desktopLiveRateHistory.reset();
+    desktopLiveRateHistory.observe(result.sample);
   }
+  // Notch and sessions readouts need the headline. The speed cards need a chart.
+  const historyEnabled = settings?.showLiveTokenRate === true
+    || (settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
+  if (!historyEnabled) desktopLiveRateHistory.reset();
   // A sample goes idle and then clears without any new push; re-project then.
   const expiresAt = Math.min(...[desktopLiveRateTracker.nextExpiryAt(), desktopLiveRateHistory.nextExpiryAt()].filter(Boolean));
   if (Number.isFinite(expiresAt)) {
@@ -5991,7 +5998,7 @@ function updateDesktopLiveRate(visibleStats, { accounting = false } = {}) {
   // A settings-only repaint can still carry counters for the old client set.
   const clients = settings?.clients || '';
   if (accounting && visibleStats) desktopLiveRateClients = clients;
-  const sample = desktopLiveRateSample(desktopLiveRateClients === clients ? visibleStats : null);
+  const sample = desktopLiveRateSample(desktopLiveRateClients === clients ? visibleStats : null, accounting);
   const reading = { sample, history: desktopLiveRateHistory.getSamples() };
   const key = JSON.stringify(reading);
   const changed = key !== desktopLiveRateKey;

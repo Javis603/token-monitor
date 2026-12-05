@@ -509,6 +509,45 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
   }
 });
 
+test("the built widget demo sends a live reading when enabled and extends its chart on the next tick", async () => {
+  const { runInNewContext } = await import("node:vm");
+  let now = new Date(2026, 11, 2, 12).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  let tick;
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.html"),
+    setTimeout() {},
+    setInterval(callback) { tick = callback; return 1; },
+    addEventListener() {}
+  };
+  window.parent = window;
+  const document = { hidden: false };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, Date: Clock, console
+  });
+  const readings = [];
+  window.tokenMonitor.onLiveTokenRatePush(reading => readings.push(reading));
+  assert.equal(readings.length, 0, "live rate is opt-in");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings.length, 1);
+  assert.ok(readings[0].sample.speed > 0);
+  assert.equal(readings[0].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 2);
+  assert.equal(readings[1].history.length, 2);
+  assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 2);
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings[2].history.length, 1);
+});
+
 test("homepage captures and new preview frames start from the same demo reading", () => {
   const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
   const visitorTime = new Date(2027, 0, 12, 3, 45);

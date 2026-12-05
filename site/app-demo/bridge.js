@@ -10,6 +10,7 @@
 import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats, homepageDemoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
+import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
 
 var params = new URLSearchParams(window.location.search);
@@ -27,6 +28,7 @@ function getDemoHost() {
   }
 }
 var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
+var widgetRateHistory = tokenRate.createLiveTokenRateHistory();
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
 // The website presents the App in dark appearance, including standalone demo pages.
@@ -415,9 +417,24 @@ function heroReady() {
   if (!hostedHero) startHeroUpdates();
 }
 
+function publishWidgetLiveRate() {
+  if (settings.showLiveTokenRate !== true) {
+    widgetRateHistory.reset();
+    return;
+  }
+  // The demo derives each reading from a pair of snapshots. Its timestamp
+  // identifies the tick when the temporary tracker starts at revision one.
+  var sample = current.liveRate ? { ...current.liveRate, revision: current.liveRate.sampledAt } : null;
+  if (sample) widgetRateHistory.observe(sample);
+  else widgetRateHistory.reset();
+  emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
+}
+
 function updateDemoSettings(patch) {
+  var rateWasEnabled = settings.showLiveTokenRate;
   settings = Object.assign({}, settings, patch);
   emit("onSettingsPush", clone(settings));
+  if (rateWasEnabled !== settings.showLiveTokenRate) publishWidgetLiveRate();
   if (surface) renderDock();
   return settings;
 }
@@ -527,6 +544,7 @@ function refreshDemo(snapshot) {
   if (snapshot === current) return;
   current = snapshot;
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
+  publishWidgetLiveRate();
   if (surface) renderDock();
 }
 var unsubscribeDemo;

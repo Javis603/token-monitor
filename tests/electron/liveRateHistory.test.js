@@ -59,6 +59,9 @@ test('both speed cards share a sample and history as surfaces and sources change
   now = 3000;
   observe(164, 3000, 3000);
   assert.equal(snapshot().history.length, 2, 'the footer keeps its chart without the dock');
+  const accepted = snapshot();
+  observe(132, 2000, 2000, { accounting: false });
+  assert.equal(snapshot(), accepted, 'an activity repaint cannot discard a newer manual reading');
   assert.equal(pushes[0].isCurrent(), false, 'old deferred updates expire when a new sample arrives');
   expire();
   assert.equal(snapshot().sample.idle, true);
