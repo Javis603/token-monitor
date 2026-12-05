@@ -745,15 +745,20 @@ function populatePeriodSelect() {
 
 function populateRangeSelect() {
   els.rangeSelect.innerHTML = RANGES.map((r) =>
-    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" data-val="${r}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
+    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" data-val="${r}" aria-pressed="${r === state.range}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
   ).join('');
   els.rangeSelect.querySelectorAll('.range-btn').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      if (state.range === e.target.dataset.val) return;
+    btn.addEventListener('click', () => {
+      const nextRange = btn.dataset.val;
+      if (state.range === nextRange) return;
       hideTooltip();
-      state.range = e.target.dataset.val;
+      state.range = nextRange;
       state.motion = 'range';
-      els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => b.classList.toggle('active', b === e.target));
+      els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => {
+        const active = b.dataset.val === nextRange;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
       syncSegIndicator(els.rangeSelect);
       render();
     });

@@ -430,6 +430,37 @@ test('dashboard.html wires the shared modules and the two panels', () => {
   assert.match(html, /id="rangeSelect"/);
 });
 
+test('dashboard trend range buttons expose and update their pressed state', () => {
+  const state = { range: '30' };
+  const ranges = ['7', '30'];
+  const buttons = ranges.map((value) => ({
+    dataset: { val: value },
+    classList: { toggle: (_name, active) => { activeByRange[value] = active; } },
+    addEventListener(_event, listener) { this.click = () => listener({ target: this }); },
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const activeByRange = {};
+  const rangeSelect = { querySelectorAll: () => buttons };
+  const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', {
+    RANGES: ranges,
+    state,
+    els: { rangeSelect },
+    escapeHtml: (value) => value,
+    t: (key) => key,
+    hideTooltip() {},
+    syncSegIndicator() {},
+    render() {}
+  });
+
+  populate();
+  assert.match(rangeSelect.innerHTML, /class="range-btn" data-val="7" aria-pressed="false"/);
+  assert.match(rangeSelect.innerHTML, /class="range-btn active" data-val="30" aria-pressed="true"/);
+  buttons[0].click();
+  assert.equal(state.range, '7');
+  assert.deepEqual(activeByRange, { 7: true, 30: false });
+  assert.deepEqual(buttons.map((button) => button['aria-pressed']), ['true', 'false']);
+});
+
 test('dashboard.css declares chart classes and a flat theme override', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.candle-up/);
