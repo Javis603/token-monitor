@@ -3405,6 +3405,7 @@ function openDrawer(payload) {
   const token = ++drawerRequestToken;
   if (!els.drawer) return;
 
+  els.drawer.dataset.kind = payload.kind;
   els.drawerScrim?.classList.remove('hidden');
   if (typeof els.drawer.showPopover === 'function' && !els.drawer.matches?.(':popover-open')) {
     try { els.drawer.showPopover(); } catch (_) {}
