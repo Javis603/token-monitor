@@ -206,6 +206,7 @@ test('an older binary still publishes calendar previews with rolling usage selec
     deviceId: 'rolling-legacy-preview', intervalMs: 60 * 60 * 1000,
     watchEnabled: false, historyEnabled: false, limitsEnabled: false,
     rolling24hEnabled: true, rolling24hActive: true,
+    anchorPersistenceEnabled: false,
     runTokscaleWindows: async () => null,
     runTokscale: async (input) => {
       if (input.flags.includes('--since')) throw new Error('all-time timeout');
