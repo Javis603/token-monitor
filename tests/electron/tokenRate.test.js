@@ -722,6 +722,8 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   const body = { scrollTop: 0, cloneNode: () => ({ childNodes: [] }) };
   const button = { classList, dataset: {}, setAttribute(key, value) { this[key] = value; } };
   let open = false;
+  let hidden = false;
+  let receiveReading;
   const sample = { revision: 1, speed: 38, burn: 1000, idle: false, devices: [], deviceCount: 1 };
   const history = [{ at: 1000, speed: 38, burn: 1000 }];
   let titleFrame;
@@ -736,9 +738,15 @@ test('footer updates while closed, builds the latest card on open, and ignores t
     widgetLiveRate: { sample, history },
     toggleTokenRateMode() {}, rendererDom: { reconcileChildren() {} },
     liveTokenRateRenderedRevision: 1, syncLiveTokenRateFooterState() {},
+    liveTokenRateRenderPending: false, isRendererWindowHidden: () => hidden,
+    syncPluginLimitsDemand() {}, syncPluginTrayDemand() {}, pluginViewHost: null,
+    cancelTokenRateBoost() {}, applyFloatingBubbleState() {},
+    isSettingsSurfaceVisible: () => false, settingsDomSyncPending: false, ensureServiceStatusTicker() {},
+    statsRenderScheduler: { visibilityChanged: () => true, flush() {} },
     currentLocale: () => 'en', effectiveCompactTokenUnits: () => 'western', effectiveLiveTokenRateScope: () => 'device',
     t: (key, values) => translate('en', key, values),
     window: {
+      tokenMonitor: { onLiveTokenRatePush(handler) { receiveReading = handler; } },
       TokenMonitorLiveRateCard: { ...cardApi, render: (_, options) => { cardUpdates.push(options); return { figure: {} }; } },
       TokenMonitorPressActivation: { activateOnPress: (figure, toggle) => cardControls.push({ figure, toggle }) }
     }
@@ -746,6 +754,8 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   const section = (start, stop) => app.slice(app.indexOf(start), app.indexOf(stop));
   vm.runInContext(section('const tokenRateBoost =', 'let widgetLiveRate =')
     + section('function renderLiveTokenRate(', 'function syncLiveTokenRateFooterState(')
+    + section('function handleWindowVisibilityChange(', "document.addEventListener('visibilitychange'")
+    + section('window.tokenMonitor.onLiveTokenRatePush?.', 'window.tokenMonitor.onStatsPush?.')
     + section('function renderTitleTokenRate(', 'function startTokenRateBoost('), context);
   context.renderTokenRate();
   assert.equal(context.els.liveTokenRateValue.textContent, '38 tok/s');
@@ -768,6 +778,25 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   context.renderTokenRate();
   assert.equal(cardUpdates[1].details.reading, '1.0K TPM');
   assert.equal(body.scrollTop, 19);
+
+  hidden = true;
+  context.handleWindowVisibilityChange();
+  receiveReading({ sample: { ...sample, burn: 2000 }, history });
+  receiveReading({ sample: { ...sample, burn: 3000 }, history });
+  assert.equal(cardUpdates.length, 2, 'hidden pushes leave the DOM untouched');
+  assert.equal(context.els.liveTokenRateValue.textContent, '1.0K TPM');
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 3);
+  assert.equal(context.els.liveTokenRateValue.textContent, '3.0K TPM');
+
+  hidden = true;
+  receiveReading({ sample: { ...sample, burn: 4000 }, history });
+  context.statsRenderScheduler.flush = () => context.renderLiveTokenRate();
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 4, 'a stats flush that rendered the rate avoids a second paint');
+  assert.equal(context.els.liveTokenRateValue.textContent, '4.0K TPM');
 });
 
 test('rolling back a rejected disable keeps the last shared speed card reading', async () => {

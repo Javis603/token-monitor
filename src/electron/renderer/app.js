@@ -1178,6 +1178,7 @@ const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
   onChange: renderTitleTokenRate
 });
 let widgetLiveRate = { sample: null, history: [] };
+let liveTokenRateRenderPending = false;
 const displayLiveTokenRateTrackers = new Map();
 const displayLiveTokenRateContexts = new Map();
 let displayLiveTokenRateExpiryTimer = null;
@@ -1348,6 +1349,8 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
 }
 
 function renderLiveTokenRate(openingCard = false) {
+  liveTokenRateRenderPending = isRendererWindowHidden();
+  if (liveTokenRateRenderPending) return;
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
   els.liveTokenRate.classList.toggle('hidden', !enabled);
@@ -18121,6 +18124,7 @@ function handleWindowVisibilityChange() {
   const settingsVisible = isSettingsSurfaceVisible();
   if (settingsDomSyncPending || (settingsVisible && !isNativeWindowTransfer())) syncSettingsForm();
   statsRenderScheduler.flush();
+  if (liveTokenRateRenderPending && !isRendererWindowHidden()) renderLiveTokenRate();
   if (settingsVisible) {
     renderConnectionStatus();
     // syncSettingsForm() is not a stats render, so a window revealed straight
