@@ -251,6 +251,32 @@ test('a one-machine synced Dashboard reuses the existing This device reading', (
   assert.equal(velocity.points.length, 1);
 });
 
+test('local live rate starts a fresh baseline when the device replaces the aggregate fallback', () => {
+  const fixture = liveRateFixture({ showLiveTokenRate: true, hubMode: 'local', deviceId: 'a' });
+  const { snapshot, tick } = fixture;
+  function publish(output, duration, hasDevice = false) {
+    const today = { timedTokens: output * 10, timedOutputTokens: output, timedDurationMs: duration };
+    const periods = { today };
+    fixture.update({ periods, devices: hasDevice ? [{ deviceId: 'a', periods }] : [] });
+  }
+
+  publish(100, 1000);
+  tick();
+  publish(140, 2000);
+  assert.equal(snapshot().sample.speed, 40);
+  assert.equal(snapshot().history.length, 1);
+
+  tick();
+  publish(340, 3000, true);
+  assert.equal(snapshot().sample, null, 'a device record with higher counters does not generate a startup spike');
+  assert.equal(snapshot().history.length, 0);
+
+  tick();
+  publish(400, 4000, true);
+  assert.equal(snapshot().sample.speed, 60);
+  assert.equal(snapshot().history.length, 1);
+});
+
 test('sparse rate charts form one consistent line with one endpoint', () => {
   const node = tag => ({ tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = String(value); }, append(...children) { this.children.push(...children); } });
   const document = { createElementNS: (_, tag) => node(tag) };

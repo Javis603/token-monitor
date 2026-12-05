@@ -6009,7 +6009,9 @@ function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
   }
   const localDevice = stats?.devices?.find(device => device.deviceId === settings?.deviceId);
   const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
-  const context = JSON.stringify([source, collectedClients]);
+  // The local scope can switch from aggregate counters to the device's own counters.
+  const usesAggregateFallback = !tokenRateApi.isSharedSyncMode(settings?.hubMode) && !localDevice?.periods?.today;
+  const context = JSON.stringify([source, collectedClients, usesAggregateFallback]);
   const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
   const aliasesChanged = aliases !== desktopLiveRateAliases;
   desktopLiveRateAliases = aliases;
