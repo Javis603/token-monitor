@@ -13,8 +13,8 @@ Reads Token Plan quota from the Alibaba Cloud console. One provider id (`alibaba
 
 | Variant | Console | Plan | Quota endpoint | Windows |
 |---|---|---|---|---|
-| `cn` | `bailian.console.aliyun.com` | Team | `GetSubscriptionSummary` | account-level `billing` total |
-| `intl` | `modelstudio.console.alibabacloud.com` | Team | `GetSubscriptionSummary` | account-level `billing` total |
+| `cn` | `bailian.console.aliyun.com` | Team | `GetSubscriptionSummary` and `GetSeatSubscriptionSummary` | account-level `billing` total |
+| `intl` | `modelstudio.console.alibabacloud.com` | Team | `GetSubscriptionSummary` and `GetSeatSubscriptionSummary` | account-level `billing` total |
 | `cn-personal` | `bailian.console.aliyun.com` | Personal/Solo | `bailian-cs.console.aliyun.com` rolling-window API | `billing` (monthly), plus `session`/`weekly` when still reported |
 | `intl-personal` | `modelstudio.console.alibabacloud.com` | Personal/Solo | `bailian-singapore-cs.alibabacloud.com` rolling-window API | `billing` (monthly), plus `session`/`weekly` when still reported |
 
@@ -65,7 +65,7 @@ A plan-specific API key is an inference credential: it calls models, it does not
 
 Team quota is allocated **per seat**, not as one shared pool. The CLI path aggregates active seat credits; the Cookie path shows `TotalValue` / `TotalSurplusValue` from `GetSubscriptionSummary`, which is the account-level summary Alibaba's own My Subscriptions page headlines as its "overall quota usage percentage" — the same endpoint behind that page. The endpoint also returns `TotalCount`, which is read only to tell an empty subscription apart from a populated one; how it and the value fields behave on a multi-seat account has not been verified against a real one.
 
-The Cookie path shows a reset countdown only when the account summary includes a quota-cycle end or reset time. Credits reset each subscription month, so a subscription expiry such as `NearestExpireDate` is unsuitable for the countdown. The Bailian CLI can supply the current credit-cycle end when the active seats share one.
+When the account summary has no quota-cycle end, the Cookie path asks `GetSeatSubscriptionSummary` for `NextCycleFlushTime`. It shows one reset countdown when all seat groups report the same upcoming credit-cycle end. If the seat summary is unavailable or has no common date, the quota still displays. Subscription expiry fields such as `NearestExpireDate` are separate from monthly credit resets. The Bailian CLI can also supply the current credit-cycle end when the active seats share one.
 
 **This figure does not tell you whether a given seat can still call.** Alibaba's Team FAQ is explicit: "When the seat quota is exhausted, API calls are blocked and no pay-as-you-go charges apply." A seat that runs out continues only if the team has eligible shared usage pack quota left, and an admin can cap how much of that pack an individual member may draw. So on a multi-seat team, read this as overall base-plan usage across the account, never as one member's remaining callable quota.
 
@@ -76,7 +76,7 @@ Alibaba's window set is not fixed. It originally defined 5-hour and 7-day window
 ## Known gaps
 
 - **Base plan quota only.** Alibaba sells add-on quota on top of the base plan — an Extra Bundle for Personal and shared usage packs for Team — and both sit outside the base windows this provider reads. Neither is read here, so an account holding add-on credit can show a base window at 100% used while the service still answers. Treat a "used everything but it still works" report as this gap, not as a parsing bug.
-- **Multi-seat Team distribution is not shown.** The CLI reads seats but publishes only their aggregate; the Cookie path reads only the account-level summary. No per-member breakdown is shown. Unverified against a real multi-seat account.
+- **Multi-seat Team distribution is not shown.** The CLI reads seats but publishes only their aggregate; the Cookie path reads an account total and, when needed, seat groups for the reset time. No per-member breakdown is shown. Unverified against a real multi-seat account.
 - **One selected plan per saved account.** Each saved cookie has its own `alibabaVariant`. Multiple saved accounts can cover Team and Personal on the same device; aggregation retains the full variant alongside the account id.
 - **A row with no account id can be superseded.** The account id is read opportunistically from the Personal payloads. Team CLI seat responses supply no account id. An unidentified row can be dropped by shared aggregation when another device reports an identified row for the same provider; no cross-device account id is invented from the CLI path, credentials or plan tier. A plan label may identify the local runtime row without proving that two devices observe the same account.
 - **An env cookie can be paired with a GUI-selected variant.** `ALIBABA_TOKEN_PLAN_COOKIE` is not cleared by changing the console in Settings, so the two can disagree. The result is a clean `unauthorized` from the newly selected console rather than wrong figures, so this is left as a documented sharp edge rather than a disabled control; set `ALIBABA_TOKEN_PLAN_VARIANT` alongside the cookie for headless installs.

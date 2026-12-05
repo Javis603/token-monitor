@@ -42,6 +42,7 @@ const { providerStatusFromError } = require('../../limits/providerHelpers');
 
 const ALIBABA_FETCH_TIMEOUT_MS = 20_000;
 const ALIBABA_SEC_TOKEN_TIMEOUT_MS = 10_000;
+const ALIBABA_SEAT_SUMMARY_TIMEOUT_MS = 5_000;
 
 // The Personal usage gateway intermittently answers a 200 "Success" envelope
 // that omits the rolling-window payload; an immediate re-request usually
@@ -52,6 +53,7 @@ const PERSONAL_USAGE_RETRY_MS = 400;
 
 const BSS_SERVICE_CODE = 'BssOpenAPI-V3';
 const SUBSCRIPTION_SUMMARY_ACTION = 'GetSubscriptionSummary';
+const SEAT_SUMMARY_ACTION = 'GetSeatSubscriptionSummary';
 const PERSONAL_CONSOLE_PRODUCT = 'sfm_bailian';
 const PERSONAL_USAGE_API = 'zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage';
 const PERSONAL_SUBSCRIPTION_API = 'zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/subscription';
@@ -535,6 +537,21 @@ function parseTeamSummary(payload) {
   };
 }
 
+function teamSeatResetAt(payload, productCode, now) {
+  const data = pickKey(payload, 'data') ?? payload;
+  const summary = pickKey(data, 'data') ?? data;
+  const reportedProduct = pickKey(summary, 'productCode');
+  if (reportedProduct && reportedProduct !== productCode) return null;
+  const groups = pickKey(summary, 'subscriptionGroupList');
+  if (!Array.isArray(groups) || !groups.length) return null;
+
+  // One account meter covers all seat groups. Only publish a reset when every
+  // group reports the same future quota-cycle end.
+  const resets = groups.map(group => toIsoDate(pickKey(group, 'nextCycleFlushTime')));
+  const [reset] = resets;
+  return reset && Date.parse(reset) > now && resets.every(value => value === reset) ? reset : null;
+}
+
 function teamWindows(summary) {
   // An account with no active subscription reports `TotalCount: 0` and no
   // figures. The provider row stays visible — the credential is good and the
@@ -790,10 +807,6 @@ function secTokenFromHtml(html) {
   return '';
 }
 
-function teamSummaryUrl(variant) {
-  return `${variant.quotaOrigin}/data/api.json?action=${SUBSCRIPTION_SUMMARY_ACTION}&product=${BSS_SERVICE_CODE}&_tag=`;
-}
-
 function personalApiUrl(variant, api) {
   const params = new URLSearchParams({
     action: variant.personalApiAction,
@@ -804,22 +817,35 @@ function personalApiUrl(variant, api) {
   return `${variant.quotaOrigin}/data/api.json?${params.toString()}`;
 }
 
-async function fetchTeamSummary(cookieHeader, variant, secToken, deps) {
+async function fetchTeamSummary(action, cookieHeader, variant, secToken, deps, deadlineMs = ALIBABA_FETCH_TIMEOUT_MS) {
+  const url = `${variant.quotaOrigin}/data/api.json?action=${action}&product=${BSS_SERVICE_CODE}&_tag=`;
   const body = new URLSearchParams({
     product: BSS_SERVICE_CODE,
-    action: SUBSCRIPTION_SUMMARY_ACTION,
+    action,
     params: JSON.stringify({ ProductCode: variant.productCode }),
     region: variant.regionId
   });
   if (secToken) body.set('sec_token', secToken);
 
-  const { response, text } = await fetchWithDeadline(teamSummaryUrl(variant), {
+  const { response, text } = await fetchWithDeadline(url, {
     method: 'POST',
     headers: consoleHeaders(cookieHeader, variant),
     body: body.toString()
-  }, deps, ALIBABA_FETCH_TIMEOUT_MS);
+  }, deps, deadlineMs);
   if (!response.ok) throwForHttpStatus(response.status);
   return parseConsoleBody(text);
+}
+
+async function fetchTeamSeatReset(cookieHeader, variant, secToken, deps) {
+  try {
+    const payload = await fetchTeamSummary(SEAT_SUMMARY_ACTION, cookieHeader, variant, secToken, deps,
+      ALIBABA_SEAT_SUMMARY_TIMEOUT_MS);
+    return teamSeatResetAt(payload, variant.productCode, (deps.now || Date.now)());
+  } catch (error) {
+    if (deps.signal?.aborted || error?.name === 'AbortError') throw error;
+    // Seat visibility can fail independently of the already authorized account quota.
+    return null;
+  }
 }
 
 function personalRequestBody(variant, cookieHeader, api, secToken, dataParams, deps) {
@@ -1002,8 +1028,12 @@ async function fetchAlibabaLimits(options = {}, deps = {}) {
       }), options, deps);
     }
 
-    const payload = await fetchTeamSummary(cookieHeader, variant, secToken, deps);
+    const payload = await fetchTeamSummary(SUBSCRIPTION_SUMMARY_ACTION, cookieHeader, variant, secToken, deps);
     const summary = parseTeamSummary(payload);
+    const windows = teamWindows(summary);
+    if (windows.length && !summary.resetsAt && !deps.probe) {
+      windows[0].resetsAt = await fetchTeamSeatReset(cookieHeader, variant, secToken, deps);
+    }
     return selectedAlibabaResult(normalizeLimitProvider({
       provider: 'alibaba',
       accountKey: summary.uid ? hashKey('alibaba', summary.uid) : '',
@@ -1012,14 +1042,14 @@ async function fetchAlibabaLimits(options = {}, deps = {}) {
       source: 'web',
       status: 'ok',
       updatedAt,
-      windows: teamWindows(summary),
+      windows,
       region: variantId
     }), options, deps);
   } catch (error) {
     // An aborted refresh is not a provider outcome. Swallowing it here would
     // record a fabricated `unavailable` over the last real answer, which is the
     // failure mode the runtime's lastGood/lastAttempt split exists to avoid.
-    if (error?.name === 'AbortError') throw error;
+    if (deps.signal?.aborted || error?.name === 'AbortError') throw error;
     const status = error?.status === 'timeout' || !error?.status ? 'unavailable' : error.status;
     return [statusRow(status === 'windowsUnavailable' ? 'unavailable' : status, updatedAt, variantId, variant.personal)];
   }
