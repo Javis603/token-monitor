@@ -1561,8 +1561,8 @@ async function collectUsageOnce(options) {
   const emitProgress = (periods) => {
     if (typeof options.onProgress !== 'function') return;
     decorateLocalPeriods(periods);
-    // Keep the initial metadata read, but publish only complete rolling captures.
-    if (requestRolling) return;
+    // When the scan has a rolling report, wait for the complete capture.
+    if (rollingReport) return;
     try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
   };
   if (normalizedClients) {
@@ -3214,7 +3214,7 @@ function startCollector(options) {
           if (scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) sourceChangeObserved = true;
           if (visibilityRevision !== codexVisibilityRevision) return;
           if (visibilityRevision !== publishedCodexVisibilityRevision) return;
-          if (rolling24hActive || !partial.today) return;
+          if (!partial.today) return;
           if (pricingChanged || pricingFingerprint(options) !== tickPricingRevision
               || sourcesChanged || sourceChangeObserved) return;
           try {

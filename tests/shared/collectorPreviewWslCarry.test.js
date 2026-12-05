@@ -195,3 +195,35 @@ test('warm progressive preview keeps the frozen WSL contribution in today and mo
     handle.stop();
   }
 });
+
+test('an older binary still publishes calendar previews with rolling usage selected', { timeout: 10000 }, async () => {
+  const previews = [];
+  const updates = [];
+  let reportError;
+  const error = new Promise((resolve) => { reportError = resolve; });
+  const handle = startCollector({
+    clients: 'claude', allTimeSince: '2024-01-01', commandTimeoutMs: 1000,
+    deviceId: 'rolling-legacy-preview', intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, historyEnabled: false, limitsEnabled: false,
+    rolling24hEnabled: true, rolling24hActive: true,
+    runTokscaleWindows: async () => null,
+    runTokscale: async (input) => {
+      if (input.flags.includes('--since')) throw new Error('all-time timeout');
+      return hostScan(input);
+    },
+    onPreview: (preview) => previews.push(preview),
+    onUpdate: (summary) => updates.push(summary),
+    onError: reportError
+  });
+  try {
+    assert.match((await error).message, /all-time timeout/);
+    assert.equal(previews.length, 2);
+    assert.equal(previews[0].today.totalTokens, 100);
+    assert.equal(previews[1].month.totalTokens, 300);
+    assert.equal(previews.some((preview) => Object.hasOwn(preview, 'localRollingUsage')), false);
+    assert.deepEqual(updates, []);
+  } finally {
+    handle.stop();
+    await handle.whenIdle();
+  }
+});

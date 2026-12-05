@@ -138,7 +138,6 @@ test('partial usage previews carry broader periods and optional usage state', ()
   const state = createDeviceState();
   state.updateUsage(usage('2026-07-21T01:00:00.000Z', {
     periodWindows: { today: { startsAt: '2026-07-21T00:00:00.000Z', endsAt: '2026-07-22T00:00:00.000Z' } },
-    localRollingUsage: { endsAt: 1784595600000 },
     historyAvailable: true,
     allTimeProjectsIncomplete: true
   }), 'interval');
@@ -162,6 +161,24 @@ test('partial usage previews carry broader periods and optional usage state', ()
   assert.equal(preview.periodWindows.today.endsAt, '2026-07-22T00:00:00.000Z');
   assert.equal(preview.allTimeProjectsIncomplete, true);
   assert.equal(Object.hasOwn(preview, 'localRollingUsage'), false);
+});
+
+test('calendar previews cannot replace a complete rolling capture', () => {
+  const records = [];
+  const state = createDeviceState({ onRecord: (record) => records.push(record) });
+  const rolling = { start: 1784509200000, end: 1784595600000 };
+  const complete = state.updateUsage(usage(undefined, { localRollingUsage: rolling }), 'interval');
+  const nextToday = { totalTokens: 11 };
+  const partial = { updatedAt: '2026-07-21T01:00:01.000Z', today: nextToday };
+
+  assert.equal(state.updateUsage(partial, 'progress', { preview: true }), null);
+  assert.equal(records.length, 1);
+  assert.deepEqual(state.getSnapshot(), complete);
+
+  const calendar = state.updateUsage({ ...usage(), ...partial, localRollingUsage: null }, 'interval');
+  assert.equal(calendar.localRollingUsage, null);
+  const preview = state.updateUsage(partial, 'progress', { preview: true });
+  assert.equal(preview.today.totalTokens, 11);
 });
 
 test('a partial preview applies its windows only to the periods it carries', () => {
