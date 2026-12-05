@@ -92,13 +92,7 @@ npm run agent
 
 Worker 以开放 CORS 的纯 JSON 暴露 `GET /api/stats`，所以 iOS 小部件运行时可以直接调用。当 `PUBLIC_STATS_ENABLED=1` 时，它也能暴露无需鉴权的 `GET /api/public/stats` 供公开看板使用；该响应会省略每设备记录和账号标识。
 
-开启公开端点：
-
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
-```
-
-不设置则保持 `/api/public/stats` 关闭。
+开启公开端点：在 Cloudflare dashboard 打开这个 Worker，进入 **Settings → Variables and Secrets → Add**，类型选 **Text**，把 `PUBLIC_STATS_ENABLED` 设为 `1`，再点 **Deploy**。dashboard 会直接显示当前值，`keep_vars = true` 会在重新部署时保留它。不设置则保持 `/api/public/stats` 关闭。
 
 ### Widgy
 
