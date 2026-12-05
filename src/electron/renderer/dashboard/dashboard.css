@@ -287,7 +287,8 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 /* Segmented Controls + Native App-Grade Sliding Pill Indicators */
 .seg,
 .dash-tabs,
-.dash-range-group {
+.dash-range-group,
+.dash-trend-filter-trigger {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -389,11 +390,11 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   box-shadow: none;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
   border-radius: 999px;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .seg-indicator) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator) {
   box-shadow: var(--liquid-glass-specular);
 }
 
@@ -2468,17 +2469,12 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 
 .dash-trend-filter-trigger {
   anchor-name: --dashboard-trend-filter;
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
   box-sizing: border-box;
   width: 96px;
   min-width: 0;
   justify-content: space-between;
   padding: 4px 9px;
-  border: 1px solid rgba(var(--line-rgb), 0.085);
-  border-radius: 9px;
-  background: rgba(var(--overlay-rgb), 0.045);
   color: var(--text);
   font: inherit;
   font-size: 11px;
@@ -2497,7 +2493,6 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 }
 .dash-trend-filter-trigger:is(:hover, .is-filtered, [aria-expanded="true"]) { background: rgba(var(--overlay-rgb), 0.11); }
 .dash-trend-filter {
-  --popup-surface-alpha: 1;
   position: fixed;
   position-anchor: --dashboard-trend-filter;
   position-area: block-end span-inline-end;
