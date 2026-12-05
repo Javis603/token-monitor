@@ -389,3 +389,20 @@ test('Dots visibility delegates to the active producer without stopping it', asy
   runtime.stop();
   assert.equal(await runtime.setCodexDotsVisible(true), false);
 });
+
+test('rolling period demand reaches the active collector and survives a failed reconfiguration', async () => {
+  const { runtime, calls, usageOptionsHistory } = harness({
+    createUsageRuntime(options, handle) {
+      if (options.clients === 'invalid') throw new Error('fixture cannot start');
+      handle.setRolling24hActive = (value) => { calls.push(['rolling24hActive', value]); return Promise.resolve(true); };
+      return handle;
+    }
+  });
+  assert.equal(await runtime.setRolling24hActive(true), true);
+  assert.deepEqual(calls, [['rolling24hActive', true]]);
+  assert.equal(usageOptionsHistory.length, 1);
+  assert.throws(() => runtime.reconfigureUsage({ clients: 'invalid' }), /fixture cannot start/);
+  assert.equal(usageOptionsHistory.at(-1).rolling24hActive, true);
+  runtime.stop();
+  assert.equal(await runtime.setRolling24hActive(false), false);
+});

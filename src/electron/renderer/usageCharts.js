@@ -174,8 +174,9 @@
     return { width: o.width, height: o.height, plot: { x: o.padLeft, y: o.padTop, w: innerW, h: innerH }, maxTotal, keys, bars };
   }
 
-  // Group backwards from the latest slot. Daily inputs may be sparse, whereas the
-  // hourly series already contains every local clock slot the Dashboard displays.
+  // Group backwards from the latest slot, by calendar day or supplied hour.
+  // The first and last recorded values define the candle body. The minimum
+  // and maximum recorded values define the wick.
   function candleChart(series, options) {
     const o = Object.assign(
       { width: 600, height: 180, padTop: 8, padRight: 8, padBottom: 20, padLeft: 40, gap: 0.3, metric: 'tokens', bucketDays: 7 },

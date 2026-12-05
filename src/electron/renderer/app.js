@@ -6735,7 +6735,7 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
     bars[selected]?.removeAttribute('data-active');
     selected = index;
     const point = points[index];
-    const date = String(point[labelKey] || '');
+    const date = labelKey === 'hour' ? trendShortLabel(point.hour, labelKey) : String(point[labelKey] || '');
     const value = `${formatNumber(point[metric])} tokens`;
     spark.setAttribute('aria-label', `${t('trends.open')} · ${date} · ${value}`);
     tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(point[metric]);
