@@ -93,6 +93,29 @@ function addObservation(previous, candidate) {
   });
 }
 
+// Two stored keys of one day that normalize to the same identity are the same
+// usage seen twice only when every usage figure matches: an older build wrote
+// that snapshot under a stale spelling and then again under the current one.
+function sameStoredUsage(left, right) {
+  return left.tokens === right.tokens
+    && left.cost === right.cost
+    && left.messages === right.messages
+    && num(left.reasoningTokens) === num(right.reasoningTokens)
+    && num(left.cacheReadTokens) === num(right.cacheReadTokens)
+    && num(left.cacheWriteTokens) === num(right.cacheWriteTokens)
+    && num(left.outputTokens) === num(right.outputTokens)
+    && num(left.unclassifiedTokens) === num(right.unclassifiedTokens)
+    && (left.tokenComponentsAvailable === true) === (right.tokenComponentsAvailable === true);
+}
+
+// Pick one of two stored snapshots of the same model and day, using the same
+// order a rescan uses to replace a stored row (see shouldReplaceObservation).
+function largerSnapshot(previous, candidate) {
+  const winner = shouldReplaceObservation(previous, candidate) ? candidate : previous;
+  const other = winner === candidate ? previous : candidate;
+  return winner.providerId || !other.providerId ? winner : { ...winner, providerId: other.providerId };
+}
+
 function normalizeComponentValues(value, totalTokens, exact) {
   const cacheReadTokens = Math.max(0, Math.round(num(value?.cacheReadTokens)));
   const cacheWriteTokens = Math.max(0, Math.round(num(value?.cacheWriteTokens)));
@@ -176,17 +199,54 @@ function normalizeDay(value, fallbackDate = '') {
   const date = String(value?.date || fallbackDate).slice(0, 10);
   if (!DAY_KEY_RE.test(date)) return null;
   const observations = {};
-  const source = Array.isArray(value?.observations)
+  // An array is one scan's rows: two rows for the same model are separate
+  // sessions and add up. A keyed object is a stored day, which already holds one
+  // snapshot per model. Two of its keys meet only when an older build stored the
+  // same model under another spelling (Cursor `auto`/`default` beside
+  // `cursor-auto`, or an aliased or differently cased client id). Those are the
+  // same usage seen twice, so keep the larger snapshot instead of summing them.
+  const scanRows = Array.isArray(value?.observations);
+  const source = scanRows
     ? value.observations
     : Object.values(value?.observations || {});
+  let aliasCollapsed = false;
+  // Decide a stored day per identity once every snapshot for that identity is
+  // known. Comparing against a running total would let a prefix sum that happens
+  // to equal a later snapshot's figures pass for a duplicate, so the stored-key
+  // order could change the total.
+  const storedSnapshots = new Map();
   for (const raw of source) {
     const observation = normalizeObservation(raw);
     if (!observation) continue;
     const key = observationKey(observation);
-    observations[key] = addObservation(observations[key], observation);
+    if (scanRows) {
+      observations[key] = addObservation(observations[key], observation);
+      continue;
+    }
+    const snapshots = storedSnapshots.get(key);
+    if (snapshots) snapshots.push(observation);
+    else storedSnapshots.set(key, [observation]);
+  }
+  for (const [key, snapshots] of storedSnapshots) {
+    const distinct = [];
+    for (const snapshot of snapshots) {
+      const twin = distinct.findIndex((seen) => sameStoredUsage(seen, snapshot));
+      if (twin === -1) {
+        distinct.push(snapshot);
+      } else {
+        // The same usage stored twice: keep one snapshot, not its double.
+        aliasCollapsed = true;
+        distinct[twin] = largerSnapshot(distinct[twin], snapshot);
+      }
+    }
+    // Different records that share one identity (an old route name beside the
+    // current one, for example) are distinct usage and still add up.
+    for (const snapshot of distinct) observations[key] = addObservation(observations[key], snapshot);
   }
   if (Object.keys(observations).length === 0 && num(value?.activeTimeMs) <= 0) return null;
-  const componentSummary = normalizeComponentSummary(
+  // The stored summary counted both spellings, so it no longer fits the
+  // deduplicated rows; each row still carries its own components.
+  const componentSummary = aliasCollapsed ? null : normalizeComponentSummary(
     normalizeTokscaleModelComponentSummary(value?.componentSummary, source), observations
   );
   return {
