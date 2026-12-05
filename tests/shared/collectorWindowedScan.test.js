@@ -371,3 +371,32 @@ test('a scanner that excludes every requested client leaves 24H unavailable', ()
     assert.equal(empty.localRollingUsage.incomplete, false);
   }
 ));
+
+test('24H coverage is incomplete after rejecting one client and on cached filtering', () => withSpawn(
+  (args) => {
+    if (args.includes('--help')) return { stdout: '--client [possible values: claude]' };
+    if (args[args.indexOf('--client') + 1].split(',').includes('qodercn')) {
+      return { code: 2, stderr: "error: invalid value 'qodercn' for '--client <CLIENTS>'" };
+    }
+    return { stdout: JSON.stringify({
+      ...WINDOWED,
+      windows: {
+        ...WINDOWED.windows,
+        last24h: { ...report(12), timedActivity: { hourly: {}, incomplete: false } }
+      }
+    }) };
+  },
+  async (calls, { collectUsageOnce }) => {
+    const options = baseOptions({ clients: 'claude,qodercn', rolling24hActive: true });
+    for (let tick = 0; tick < 2; tick += 1) {
+      const result = await collectUsageOnce(options);
+      assertPeriods(result);
+      assert.equal(result.localRollingUsage.period.totalTokens, 12);
+      assert.equal(result.localRollingUsage.incomplete, true);
+    }
+    assert.deepEqual(scanCalls(calls).filter(args => args.includes('--window'))
+      .map(args => args[args.indexOf('--client') + 1]), ['claude,qodercn', 'claude', 'claude']);
+    const supported = await collectUsageOnce({ ...options, clients: 'claude' });
+    assert.equal(supported.localRollingUsage.incomplete, false);
+  }
+));

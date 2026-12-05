@@ -979,14 +979,17 @@ function hourlyBars() {
 }
 
 let lastHourLocale;
+let lastHourZone;
 let hourDateFormatter;
 let hourTimeFormatter;
 let hourOffsetFormatter;
 function hourlyRangeLabel(start, end) {
-  if (lastHourLocale !== state.locale || !hourDateFormatter) {
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (lastHourLocale !== state.locale || lastHourZone !== timeZone || !hourDateFormatter) {
     lastHourLocale = state.locale;
-    const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
-    hourDateFormatter = new Intl.DateTimeFormat(state.locale, { month: 'numeric', day: 'numeric' });
+    lastHourZone = timeZone;
+    const time = { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+    hourDateFormatter = new Intl.DateTimeFormat(state.locale, { timeZone, month: 'numeric', day: 'numeric' });
     hourTimeFormatter = new Intl.DateTimeFormat(state.locale, time);
     hourOffsetFormatter = new Intl.DateTimeFormat(state.locale, { ...time, timeZoneName: 'shortOffset' });
   }

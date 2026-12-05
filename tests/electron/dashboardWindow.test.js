@@ -22,6 +22,7 @@ function dashboardFunction(name, endMarker, context) {
 
 function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const windows = [];
+  const rollingDemand = [];
   const backdrops = new Map();
   const handlers = new Map();
   const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
@@ -73,7 +74,13 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       getPrimaryDisplay: () => displays[0]
     },
     canPositionWindow: () => true,
-    setDashboardRolling24hActive() {},
+    dashboardRolling24hActive: false, mode: 'local', rendererViewState: { period: 'today' },
+    deviceRuntimeHandle: {
+      setRolling24hActive(active) {
+        rollingDemand.push(active);
+        return Promise.resolve(true);
+      }
+    },
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
@@ -99,6 +106,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function normalizeDashboardBackdrop('), main.indexOf('function withHistoryPreview(')), context);
+  vm.runInContext(main.slice(main.indexOf('function wantsRolling24h('), main.indexOf('function updateRendererViewState(')), context);
   vm.runInContext(main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
   const app = new EventEmitter();
@@ -109,7 +117,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, open: () => context.createDashboardWindow(),
+    windows, backdrops, displays, rollingDemand, open: () => context.createDashboardWindow(),
+    demandRolling: () => context.setDashboardRolling24hActive(true),
+    setMainPeriod: period => { context.rendererViewState.period = period; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
@@ -277,6 +287,19 @@ test('a shared renderer crash reloads the existing Dashboard and a repeat crash 
   f.crash(win);
   assert.equal(win.isDestroyed(), false);
   assert.deepEqual(win.calls, [], 'a repeated crash in the cooldown must not loop');
+});
+
+test('a Dashboard crash drops its 24-hour request while preserving the main app period', () => {
+  for (const period of ['today', 'last24h']) {
+    const f = dashboardWindowFixture();
+    const win = f.open();
+    f.ready(win);
+    f.setMainPeriod(period);
+    f.demandRolling();
+    f.crash(win);
+    assert.deepEqual(f.rollingDemand, [true, period === 'last24h']);
+    assert.equal(win.calls.at(-1), 'reload');
+  }
 });
 
 test('repeated Dashboard opens wait for initial data without hiding or reloading the page', () => {
@@ -1147,6 +1170,8 @@ test('hourly tooltips keep midnight compact and distinguish unavailable detail f
     const end = Date.parse('2026-11-01T06:00:00Z');
     const repeated = createContext(start, end, 10);
     assert.match(repeated.hourlyRangeLabel(start, end), /01:00 \[?GMT-4\]?–01:00 \[?GMT-5\]?/);
+    assert.equal(context.hourlyRangeLabel(Date.parse('2026-12-04T15:00:00Z'), Date.parse('2026-12-04T16:00:00Z')),
+      '12/4 10:00–11:00', 'an open Dashboard follows the new zone for the same locale');
   } finally {
     if (timezone === undefined) delete process.env.TZ;
     else process.env.TZ = timezone;

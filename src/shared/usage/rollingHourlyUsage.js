@@ -1,8 +1,8 @@
 // @ts-check
 'use strict';
 
-const { normalizeClientName } = require('../usage');
-const { hasDisjointReasoning, normalizeTokscaleModelNameForClient } = require('../history');
+const { normalizeClientName, normalizeModelNameForClient } = require('../usage');
+const { hasDisjointReasoning } = require('../history');
 
 /** @typedef {{input: number, output: number, cacheRead: number, cacheWrite: number, cacheWrite1h: number, reasoning: number}} TokenBreakdown */
 /** @typedef {{tokens: number, tokenBreakdown?: TokenBreakdown | null, messageCount?: number | null, turnCount?: number | null}} UsageCounts */
@@ -78,7 +78,7 @@ function readModels(source, client) {
   /** @type {Record<string, ModelUsage>} */
   const models = Object.create(null);
   for (const [name, fields] of Object.entries(source)) {
-    const model = normalizeTokscaleModelNameForClient(name, client);
+    const model = normalizeModelNameForClient(name, client);
     const counts = readCounts(fields, client);
     const cost = Number(fields?.cost);
     const unpricedTokens = countTokens(fields?.unpriced, client);

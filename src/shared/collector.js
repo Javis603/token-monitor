@@ -591,6 +591,7 @@ function runTokscale({
   signal,
   terminationOptions,
   onTerminationUnconfirmed,
+  onIncompleteClientCoverage,
   customScanPaths,
   antigravityAcpPaths,
   homeDir,
@@ -645,6 +646,9 @@ function runTokscale({
       signal,
       subprocessOptions
     );
+  }).then((json) => {
+    if (filter !== requested) onIncompleteClientCoverage?.();
+    return json;
   });
   return runCursorAwareTokscale(clientFilter, () => (
     scan(clientFilter).catch((error) => (
@@ -778,9 +782,13 @@ async function runTokscaleWindows({ windows, ...input }) {
     schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
     windows: Object.fromEntries(calendarWindows.map(({ name }) => [name, { entries: [] }]))
   };
+  let incompleteClientCoverage = false;
   const attempt = (selected) => {
     const leadingFlags = selected.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
-    return runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
+    return runTokscale({
+      ...input, flags: [], leadingFlags, emptyResult,
+      onIncompleteClientCoverage: () => { incompleteClientCoverage = true; }
+    });
   };
   let json;
   try {
@@ -802,6 +810,8 @@ async function runTokscaleWindows({ windows, ...input }) {
   if (json?.schemaVersion !== TOKSCALE_WINDOW_SCHEMA_VERSION || !json.windows) {
     throw new Error('tokscale --window output has an unsupported shape');
   }
+  const activity = json.windows.last24h?.timedActivity;
+  if (incompleteClientCoverage && activity?.hourly) activity.incomplete = true;
   return json.windows;
 }
 

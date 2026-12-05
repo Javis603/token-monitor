@@ -9838,6 +9838,7 @@ app.on('window-all-closed', () => {
 const rendererCrashReloadAt = new Map();
 app.on('render-process-gone', (_event, contents, details) => {
   if (mainWindow && contents === mainWindow.webContents) lastRendererStatsFingerprint = null;
+  if (dashboardWindow && contents === dashboardWindow.webContents) setDashboardRolling24hActive(false);
   if (quitRequested || details.reason === 'clean-exit') return;
   if (!contents || contents.isDestroyed()) return;
   const reloadAt = rendererCrashReloadAt.get(contents.id) || 0;
