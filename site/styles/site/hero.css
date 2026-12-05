@@ -579,6 +579,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
     0 0 0 1px rgba(255, 255, 255, 0.1),
     var(--shadow-deep);
 }
+html:not(.js) .desk-screen { display: none; }
 .desk-scene, .live-desktop, .desktop-workspace { position: absolute; inset: 0; }
 .live-desktop:not([data-ready]) > .desktop-workspace { visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {

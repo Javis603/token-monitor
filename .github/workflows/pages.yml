@@ -4,6 +4,7 @@ on:
   push:
     branches: ['main']
     paths:
+      - 'package.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
@@ -31,6 +32,7 @@ on:
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
+      - 'package.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'

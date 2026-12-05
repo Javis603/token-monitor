@@ -634,9 +634,9 @@ test("homepage assets resolve from source stylesheets and from the Pages bundle"
     "site/styles/site/surfaces.css", "_site/site.css"]) {
     const url = new URL(path, root);
     const css = await readFile(url, "utf8");
-    const assets = [...css.matchAll(/url\("((?:\.\.\/)*assets\/[^"]+)"\)/g)];
+    const assets = [...css.matchAll(/url\((["']?)((?:\.\.\/)*assets\/[^"')]+)\1\)/g)];
     assert.ok(assets.length > 0, path);
-    for (const [, source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
+    for (const [, , source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
   }
 });
 
@@ -702,4 +702,104 @@ test("archived periods include today's attribution and report only observed thro
   assert.equal(stats.periods.today.capabilities.throughput, true);
   assert.equal(stats.periods.month.capabilities.throughput, false);
   assert.equal(stats.periods.allTime.capabilities.throughput, false);
+});
+
+function pngDimensions(buffer) {
+  assert.equal(buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(buffer.subarray(12, 16).toString("ascii"), "IHDR");
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+test("built pages include absolute social metadata, canonical links, favicons, and early js/lang boot", async () => {
+  const output = new URL("_site/", root);
+  const rootPkg = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+  const ogUrl = "https://javis-ai.com/token-monitor/assets/og-card.png";
+
+  const landing = await readFile(new URL("index.html", output), "utf8");
+  assert.ok(landing.includes('<link rel="canonical" href="https://javis-ai.com/token-monitor/">'));
+  assert.ok(landing.includes('<meta property="og:url" content="https://javis-ai.com/token-monitor/">'));
+  assert.ok(landing.includes(`<meta property="og:image" content="${ogUrl}">`));
+  assert.ok(landing.includes('<meta name="twitter:card" content="summary_large_image">'));
+  assert.ok(landing.includes(`<meta name="twitter:image" content="${ogUrl}">`));
+  assert.ok(landing.includes('href="favicon.ico"'));
+  assert.ok(landing.includes('href="assets/apple-touch-icon.png"'));
+  assert.ok(landing.includes('href="site.webmanifest"'));
+  assert.ok(landing.includes(`>v${rootPkg.version}</span>`));
+
+  const ldMatch = landing.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  assert.ok(ldMatch);
+  const ld = JSON.parse(ldMatch[1]);
+  assert.equal(ld["@type"], "SoftwareApplication");
+  assert.equal(ld.softwareVersion, rootPkg.version);
+  assert.equal(ld.image, ogUrl);
+
+  const legacyRoutes = new Set(["plugin-ui.html", "plugin-data.html", "plugin-share.html"]);
+  const docsFiles = (await readdir(new URL("docs/", output))).filter(name => name.endsWith(".html"));
+  for (const name of docsFiles) {
+    const html = await readFile(new URL(`docs/${name}`, output), "utf8");
+    assert.ok(html.includes(`<meta property="og:image" content="${ogUrl}">`), name);
+    assert.ok(html.includes('<meta name="twitter:card" content="summary_large_image">'), name);
+    assert.ok(html.includes('href="../favicon.ico"'), name);
+    assert.ok(html.includes('href="../assets/apple-touch-icon.png"'), name);
+    assert.ok(html.includes('href="../site.webmanifest"'), name);
+    assert.ok(html.includes('src="../assets/brand-small.png"'), name);
+    assert.ok(!html.includes("../assets/icon.png"), name);
+    assert.ok(html.includes('documentElement.classList.add("js")'), name);
+    assert.ok(html.includes("preferredLanguage()"), name);
+    if (legacyRoutes.has(name)) {
+      assert.ok(html.includes('<meta name="robots" content="noindex">'), name);
+      assert.ok(html.includes('<link rel="canonical" href="https://javis-ai.com/token-monitor/docs/plugin-quickstart.html">'), name);
+    } else {
+      const expectedPath = name === "index.html" ? "" : name;
+      assert.ok(html.includes(`<link rel="canonical" href="https://javis-ai.com/token-monitor/docs/${expectedPath}">`), name);
+      assert.ok(html.includes(`<meta property="og:url" content="https://javis-ai.com/token-monitor/docs/${expectedPath}">`), name);
+    }
+  }
+
+  for (const reference of references) {
+    const html = await readFile(new URL(`docs/${reference.page}.html`, output), "utf8");
+    const desc = html.match(/<meta name="description" content="([^"]+)">/)?.[1];
+    const ogDesc = html.match(/<meta property="og:description" content="([^"]+)">/)?.[1];
+    assert.ok(desc && desc !== reference.title && desc.length > reference.title.length, reference.page);
+    assert.equal(ogDesc, desc, reference.page);
+  }
+
+  for (const frame of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
+    const html = await readFile(new URL(`app/src/electron/renderer/${frame}`, output), "utf8");
+    assert.ok(html.includes('<meta name="robots" content="noindex, nofollow">'), frame);
+  }
+});
+
+test("social image, favicons, manifest, crawl metadata, 404, and trimmed docs CSS exist cleanly", async () => {
+  const output = new URL("_site/", root);
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/og-card.png", output))), { width: 1200, height: 630 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/apple-touch-icon.png", output))), { width: 180, height: 180 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/icon-192.png", output))), { width: 192, height: 192 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/icon-512.png", output))), { width: 512, height: 512 });
+
+  const ico = await readFile(new URL("favicon.ico", output));
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.ok(ico.readUInt16LE(4) >= 1);
+
+  const manifest = JSON.parse(await readFile(new URL("site.webmanifest", output), "utf8"));
+  assert.equal(manifest.name, "Token Monitor");
+  for (const icon of manifest.icons) assert.ok((await stat(new URL(icon.src, output))).isFile(), icon.src);
+
+  const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
+  assert.ok(sitemap.includes("<loc>https://javis-ai.com/token-monitor/</loc>"));
+  assert.ok(!sitemap.includes("plugin-ui.html"));
+  assert.ok(!sitemap.includes("/app/"));
+  for (const reference of references) assert.ok(sitemap.includes(`docs/${reference.page}.html`), reference.page);
+
+  const llms = await readFile(new URL("llms.txt", output), "utf8");
+  assert.ok(llms.includes("https://javis-ai.com/token-monitor/"));
+  for (const reference of references) assert.ok(llms.includes(reference.source), reference.source);
+
+  const notFound = await readFile(new URL("404.html", output), "utf8");
+  assert.ok(notFound.includes('<meta name="robots" content="noindex">'));
+  assert.ok(notFound.includes('href="/token-monitor/"'));
+
+  assert.ok((await stat(new URL("styles.css", output))).size < 15 * 1024);
+  assert.match(await readFile(new URL("site.css", output), "utf8"), /html:not\(\.js\)\s+\.desk-screen\{display:none\}/);
 });
