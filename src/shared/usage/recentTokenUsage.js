@@ -63,14 +63,18 @@ function addCounts(target, source) {
   }
 }
 
+/** @param {ModelUsage | undefined} target @param {ModelUsage} source */
+function addHourlyModelUsage(target, source) {
+  const total = target ?? { ...emptyCounts(), cost: 0, unpricedTokens: 0 };
+  addCounts(total, source);
+  total.cost += source.cost;
+  total.unpricedTokens += source.unpricedTokens;
+  return total;
+}
+
 /** @param {Record<string, ModelUsage>} target @param {Record<string, ModelUsage>} source */
 function addModels(target, source) {
-  for (const [model, usage] of Object.entries(source)) {
-    const total = target[model] ??= { ...emptyCounts(), cost: 0, unpricedTokens: 0 };
-    addCounts(total, usage);
-    total.cost += usage.cost;
-    total.unpricedTokens += usage.unpricedTokens;
-  }
+  for (const [model, usage] of Object.entries(source)) target[model] = addHourlyModelUsage(target[model], usage);
 }
 
 /** @param {any} source @param {string} client */
@@ -254,4 +258,4 @@ function summarizeHour(entries, confirmed) {
   };
 }
 
-module.exports = { coverTodayHours, hourlyKey, readHourlyCounts, recentTokenUsage, rollingHourlyTokens, splitHourlyCounts };
+module.exports = { addHourlyModelUsage, coverTodayHours, hourlyKey, readHourlyCounts, recentTokenUsage, rollingHourlyTokens, splitHourlyCounts };

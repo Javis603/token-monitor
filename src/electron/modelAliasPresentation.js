@@ -7,6 +7,7 @@ const {
   createModelAliasResolver
 } = require('./renderer/modelAliases');
 const { historyRevision, num } = require('../shared/history');
+const { addHourlyModelUsage } = require('../shared/usage/recentTokenUsage');
 const { isGrokBotSession } = require('./renderer/sessionRows');
 
 const MODEL_MAP_FIELDS = [
@@ -115,6 +116,10 @@ function collectStatsModelIds(stats) {
   }
   collectHistoryModelIds(stats.history, modelIds);
   collectHistoryModelIds(stats.historyPreview, modelIds);
+  const hours = stats.localRecentTokenUsage?.bars;
+  if (Array.isArray(hours)) {
+    for (const hour of hours) addModelMapIds(modelIds, hour?.perModel);
+  }
   return modelIds;
 }
 
@@ -214,7 +219,7 @@ function mergeHistoryModel(previous, bucket) {
   return merged;
 }
 
-function projectHistoryRow(row, resolve) {
+function projectHistoryRow(row, resolve, mergeModel = mergeHistoryModel) {
   if (!row || typeof row !== 'object') return row;
   const regroups = row.perModel && Object.keys(row.perModel).some((model) => resolve(model) !== model);
   const clientModelCosts = row.clientModelCosts
@@ -226,7 +231,7 @@ function projectHistoryRow(row, resolve) {
     const grouped = new Map();
     for (const [model, bucket] of Object.entries(row.perModel)) {
       const key = resolve(model);
-      grouped.set(key, mergeHistoryModel(grouped.get(key), bucket));
+      grouped.set(key, mergeModel(grouped.get(key), bucket));
     }
     result.perModel = Object.fromEntries(grouped);
   }
@@ -411,6 +416,11 @@ function projectModelAliasStats(stats, aliases, options = {}) {
   // The root always gains modelAliasSourceIds below, so it is the one object this
   // projection cannot hand back by reference; a single shallow copy is the cost.
   const result = projected === stats ? { ...stats } : projected;
+  const hourly = stats.localRecentTokenUsage;
+  if (Array.isArray(hourly?.bars)) {
+    const bars = mapRows(hourly.bars, row => projectHistoryRow(row, plan.resolve, addHourlyModelUsage));
+    if (bars !== hourly.bars) result.localRecentTokenUsage = { ...hourly, bars };
+  }
   const pricingSourceIds = new Set();
   for (const period of ['today', 'month', 'allTime']) {
     addModelMapIds(pricingSourceIds, stats.periods?.[period]?.models);

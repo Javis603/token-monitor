@@ -12,6 +12,38 @@ const {
 
 const aliases = { 'anthropic/claude-opus-5': 'claude-opus-5' };
 
+test('hourly model groups follow manual and automatic aliases without losing accounting details', () => {
+  const perModel = {
+    'anthropic/claude-opus-5': {
+      tokens: 40, cost: 1, unpricedTokens: 10, messageCount: 2, turnCount: null,
+      tokenBreakdown: { input: 30, output: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0 }
+    },
+    'claude-opus-5': {
+      tokens: 60, cost: 2, unpricedTokens: 20, messageCount: 3, turnCount: 1,
+      tokenBreakdown: { input: 35, output: 15, cacheRead: 5, cacheWrite: 5, cacheWrite1h: 2, reasoning: 0 }
+    }
+  };
+  const perClient = { claude: { tokens: 100 } };
+  const missing = { start: 1, tokens: null, perModel: null };
+  const hourly = { bars: [{ start: 0, tokens: 100, cost: 3, perModel, perClient }, missing], incomplete: true };
+  const stats = { localRecentTokenUsage: hourly };
+  const before = structuredClone(stats);
+  for (const [settings, options] of [[aliases, {}], [{}, { grouping: 'duplicates' }]]) {
+    const projected = projectModelAliasStats(stats, settings, options).localRecentTokenUsage;
+    assert.equal(projected.incomplete, true);
+    assert.strictEqual(projected.bars[1], missing);
+    assert.strictEqual(projected.bars[0].perClient, perClient);
+    assert.deepEqual(projected.bars[0].perModel, {
+      'claude-opus-5': {
+        tokens: 100, cost: 3, unpricedTokens: 30, messageCount: 5, turnCount: null,
+        tokenBreakdown: { input: 65, output: 25, cacheRead: 5, cacheWrite: 5, cacheWrite1h: 2, reasoning: 0 }
+      }
+    });
+  }
+  assert.deepEqual(stats, before);
+  assert.strictEqual(projectModelAliasStats(stats, { other: 'else' }).localRecentTokenUsage, hourly);
+});
+
 test('projection results follow each alias policy without retaining another plan', () => {
   const model = 'vendor/GPT.X';
   const stats = { periods: { today: { models: { [model]: 10 } } } };
