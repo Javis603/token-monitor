@@ -557,6 +557,12 @@ const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
   activeKey: () => inlineHistory?.data.key,
   switchImmediately: false,
   open: openDockHistory,
+  rememberWindow(_provider, windowKey) {
+    if (!inlineHistory) return;
+    const { cell, reveal } = state.payload;
+    const { data, interactive } = inlineHistory;
+    bridge.rememberLimitHistoryWindow?.({ key: data.key, cellId: cell.id, reveal, interactive, windowKey });
+  },
   // Entering another account switches to it, so only leaving towards something
   // else folds a hover expansion away; a clicked one stays until clicked again.
   enter() { clearTimeout(historyCollapseTimer); },
@@ -2465,16 +2471,17 @@ function renderBubble(payload) {
   const historyHost = dockHistory && card.querySelector('.edge-dock-history[data-dom-island]');
   if (historyHost) {
     if (!inlineHistoryView) {
-      inlineHistoryView = window.TokenMonitorLimitsHistoryView.create({ layout: 'dock' });
+      inlineHistoryView = window.TokenMonitorLimitsHistoryView.create({ layout: 'dock', rememberWindow: dockHistory.rememberWindow });
       // The section sits inside the row; its clicks must not toggle the row.
       inlineHistoryView.element.addEventListener('click', event => event.stopPropagation());
     }
     const entering = inlineHistoryView.element.parentNode !== historyHost;
     if (entering) historyHost.replaceChildren(inlineHistoryView.element);
     historyHost.style.setProperty('--quota-history-accent', limitProviderColor(cell.provider));
-    if (paintedHistory?.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
-      paintedHistory = { data: inlineHistory.data, locale: state.locale };
-      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale });
+    const opening = paintedHistory?.expansion !== inlineHistory;
+    if (opening || paintedHistory.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
+      paintedHistory = { expansion: inlineHistory, data: inlineHistory.data, locale: state.locale };
+      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale }, { opening });
     } else inlineHistoryView.drawTrend();
     if (entering && card.parentNode === contentLayer && !prefersReducedMotion()) {
       animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);

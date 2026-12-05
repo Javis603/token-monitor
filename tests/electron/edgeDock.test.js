@@ -216,6 +216,7 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const source = dock.slice(dock.indexOf('const dockHistory ='), dock.indexOf('async function openDockHistory('));
   const reads = [];
+  const choices = [];
   let fold;
   const fixture = Function('deps', `
     const { bridge, setTimeout, clearTimeout } = deps;
@@ -224,9 +225,13 @@ test('sidebar history retries a superseded open and discards a refresh after fol
     function openDockHistory() {}
     function renderBubble() {}
     ${source}
-    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave, expanded: () => inlineHistory };
+    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave,
+      rememberWindow: dockHistory.rememberWindow, expanded: () => inlineHistory };
   `)({
-    bridge: { readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })) },
+    bridge: {
+      readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })),
+      rememberLimitHistoryWindow: request => choices.push(request)
+    },
     setTimeout: callback => { fold = callback; },
     clearTimeout: () => { fold = null; }
   });
@@ -238,6 +243,8 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   reads[1].resolve(data);
   await explicit;
   assert.deepEqual(fixture.expanded(), { data, interactive: true });
+  fixture.rememberWindow('codex', 'weekly');
+  assert.deepEqual(choices, [{ ...reads[1].request, windowKey: 'weekly' }]);
   fixture.leave('a');
   assert.equal(fold, undefined, 'clicked history stays pinned');
 
@@ -253,6 +260,8 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   reads[3].resolve({ key: 'b', updated: true });
   await refresh;
   assert.equal(fixture.expanded(), null);
+  fixture.rememberWindow('codex', 'session');
+  assert.equal(choices.length, 1, 'a folded history section cannot save a choice');
 });
 
 test('reopening hides the previous reading before a delayed placement acknowledgement', () => {

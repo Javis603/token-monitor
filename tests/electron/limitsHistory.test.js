@@ -2086,7 +2086,7 @@ for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 
   if (change === 'activity' || change === 'dock-manual') {
     assert.ok(result);
     assert.equal(result.windows.length, 1);
-    assert.equal(result.preferredWindow, dock ? undefined : preferredWindow);
+    assert.equal(result.preferredWindow, preferredWindow, 'both history surfaces use the provider preference');
     assert.match(result.interfaceFont, /^"Token Monitor Noto Sans SC", "Token Monitor YaHei UI", /);
   } else assert.equal(result, change === 'quota' || change === 'dock-replaced' ? undefined : null);
 });
