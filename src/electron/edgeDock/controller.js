@@ -1833,6 +1833,10 @@ function createEdgeDockController(deps) {
     pollTimer = null;
     drag = null;
     placementOverride = null;
+    // Forget always-visible too: an always-visible rail ignores a retract, and
+    // a restart (such as unlocking the screen) would otherwise find it already
+    // revealed and show it without the unfurl it plays at launch.
+    intent.setAlways(false);
     intent.retract();
     fullScreen = false;
     fullScreenCheckedAt = -Infinity;
