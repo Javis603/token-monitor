@@ -581,10 +581,15 @@ export function demoStats(now, previous, activityAt = now, activityDay) {
   var sampleAt = activityAt.getTime();
   var rateBaselineAt = previous?.sampleAt ?? sampleAt - DEMO_UPDATE_MS;
   var baseline = previous?.stats || demoStatsWithThroughputAt(stats, rateBaselineAt, activityDay);
-  var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
-  tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client").entries);
-  var liveRate = tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client").entries).sample;
-  return { stats, history: cachedHistory.history, records, sampleAt, activityDay, rateBaselineAt, liveRate };
+  function rateForScope(scope) {
+    var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
+    tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client", scope).entries);
+    return tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client", scope).entries).sample;
+  }
+  return {
+    stats, history: cachedHistory.history, records, sampleAt, activityDay, rateBaselineAt,
+    liveRate: rateForScope("all"), localLiveRate: rateForScope("device")
+  };
 }
 
 function fleetHistory(records) {

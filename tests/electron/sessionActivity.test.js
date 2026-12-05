@@ -116,7 +116,7 @@ function mainActivityHarness(hubMode, externalAgent = false) {
   const context = {
     console, Date, AbortSignal, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
     lastCollectedDevice: local, localDevice: null, localStats: null, latestStats: null, statsPushSource: null,
-    statsPushRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
+    statsPushRevision: 0, manualStatsRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
     ...projection, ...syncDisplay, rendererStats: publisher.rendererStats,
     buildStatsDelta: () => ({ delta: null, fingerprint: null }),
     fingerprintStats: () => null,

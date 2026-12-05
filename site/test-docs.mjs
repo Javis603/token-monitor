@@ -509,6 +509,65 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
   }
 });
 
+test("the built widget demo sends a live reading when enabled and extends its chart on the next tick", async () => {
+  const { runInNewContext } = await import("node:vm");
+  let now = new Date(2026, 11, 2, 12).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  let refresh;
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.html"),
+    setTimeout() {},
+    clearInterval() {},
+    addEventListener() {}
+  };
+  let snapshot = demoStats(new Date(now));
+  window.parent = { tokenMonitorSiteDemo: {
+    read: () => snapshot,
+    subscribe(callback) { refresh = callback; return () => {}; }
+  } };
+  const tick = () => { snapshot = demoStats(new Date(now), snapshot); refresh(snapshot); };
+  const document = { hidden: false };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, Date: Clock, console
+  });
+  const readings = [];
+  window.tokenMonitor.onLiveTokenRatePush(reading => readings.push(reading));
+  assert.equal(readings.length, 0, "live rate is opt-in");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings.length, 1);
+  assert.ok(readings[0].sample.speed > 0);
+  assert.equal(readings[0].sample.deviceCount, 1, "the local-mode footer reads this device only");
+  assert.ok(readings[0].sample.devices.every(device => device.id === `device:${snapshot.stats.localDeviceId}`));
+  assert.equal(readings[0].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 2);
+  assert.equal(readings[1].history.length, 2);
+  assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
+  refresh({ ...snapshot, liveRate: null, localLiveRate: null });
+  assert.equal(readings[2].sample, null);
+  assert.deepEqual(readings[2].history, readings[1].history, "a missing reading keeps recent chart points");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 3);
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings[3].history.length, 1);
+  await window.tokenMonitor.updateSettings({ hubMode: "client" });
+  assert.equal(readings[4].sample.speed, snapshot.liveRate.speed, "shared mode reads the fleet");
+  assert.ok(readings[4].sample.deviceCount > 1);
+  assert.equal(readings[4].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings[5].history.length, 2);
+  await window.tokenMonitor.updateSettings({ liveTokenRateScope: "device" });
+  assert.equal(readings[6].sample.deviceCount, 1);
+  assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
+});
+
 test("homepage captures and new preview frames start from the same demo reading", () => {
   const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
   const visitorTime = new Date(2027, 0, 12, 3, 45);

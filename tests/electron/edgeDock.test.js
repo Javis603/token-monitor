@@ -1363,7 +1363,7 @@ test('the standalone sessions card prunes the activity cache against its whole l
 // permanently blank - the cell existed but nothing ever computed its sample.
 test('the live-rate tracker is kept alive by a rate-mode sessions item', () => {
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
-  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function edgeDockLiveRateSample('));
+  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function desktopLiveRateSample('));
   assert.match(gate, /item\.metric === 'liveRate'/);
   assert.match(gate, /item\.metric === 'sessions' && item\.cellDetail === 'rate'/);
 });

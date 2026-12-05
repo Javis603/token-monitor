@@ -197,7 +197,7 @@ test('native visibility is resynced after every renderer load without blocking t
   // would leave the 2.5s fallback as the only way a replaced window can appear.
   // The listener must also survive Cmd+Shift+R: tray-mode URLs retain
   // windowHidden=1, so a visible reloaded renderer needs the native truth again.
-  assert.match(visibilityHooks, /win\.webContents\.on\('did-finish-load'/);
+  assert.match(visibilityHooks, /const widgetContents = win\.webContents;\s*if \(!options\.previousWindow\) widgetContents\.on\('did-finish-load'/);
   assert.match(visibilityHooks, /if \(mainWindow\?\.isVisible\(\)\) sendMainWindowVisibility\(mainWindow\);/);
   assert.doesNotMatch(visibilityHooks, /^\s*sendMainWindowVisibility\(win\);/m);
 });

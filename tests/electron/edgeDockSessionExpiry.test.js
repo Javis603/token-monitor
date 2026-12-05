@@ -20,7 +20,7 @@ const dock = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron',
 // module before the fix: a default tracker reported `nextExpiryAt` 8015 and the delay
 // computed as 20ms, an epoch one reported 1789898282825 and 8020ms.
 test('the dock rate tracker is read on the same clock its timer is scheduled with', () => {
-  const tracker = main.slice(main.indexOf('function edgeDockLiveRateSample('), main.indexOf('// Only ranges without a matching local snapshot'));
+  const tracker = main.slice(main.indexOf('function desktopLiveRateSample('), main.indexOf('// Only ranges without a matching local snapshot'));
   assert.match(tracker, /createLiveTokenRateGroupTracker\(\{/);
   assert.match(tracker, /now: Date\.now,/);
   assert.match(tracker, /Math\.max\(0, expiresAt - Date\.now\(\)\)/);
@@ -31,7 +31,7 @@ test('the dock rate tracker is read on the same clock its timer is scheduled wit
   // nothing, so it could not have caught the clock drifting back.
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
   const callSites = app.match(/createLiveTokenRateGroupTracker\(\{[^}]*\}/g) || [];
-  assert.ok(callSites.length >= 2, 'the renderer builds its group trackers through the shared factory');
+  assert.ok(callSites.length > 0, 'the renderer builds its group trackers through the shared factory');
   for (const site of callSites) assert.match(site, /now: \(\) => Date\.now\(\)/);
   // And the shared default stays monotonic, which is what makes the explicit clock a
   // real choice at each call site rather than a no-op.
@@ -77,12 +77,12 @@ test('the edge dock arms a re-projection for the moment its running reading expi
   assert.match(statsPath, /pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
   const syncPath = main.slice(main.indexOf('function syncDockSurfaces('));
   assert.match(syncPath, /const stats = edgeDockStats\(\);/);
-  assert.match(syncPath, /if \(stats\) pushEdgeDockCells\(edgeDockCellsFor\(electronPresentationStats\(stats\)\)\);/);
+  assert.match(syncPath, /if \(visibleStats\) pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
   assert.doesNotMatch(main, /controller\.setCells\(edgeDockCellsFor/);
   // The tick re-projects through the same projection the pushes use, so the renderer
   // keeps re-deriving from cells that were built the same way.
   const timerPath = main.slice(main.indexOf('function scheduleSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
   assert.match(timerPath, /repaintDockSurfaces\(\);/);
   const repaintPath = main.slice(main.indexOf('function repaintDockSurfaces('), main.indexOf('function edgeDockDerivedSelections('));
-  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\)\)/);
+  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\), options\)/);
 });

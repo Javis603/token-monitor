@@ -4956,7 +4956,7 @@ function sendPush(payload, options = {}) {
     }
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
     pluginRuntime?.publishStats(visibleStats, latestStats);
-    updateEdgeDockCells(visibleStats);
+    updateEdgeDockCells(visibleStats, { accounting: true });
     syncCodexPresentationActiveAccount();
     updateTrayDisplay();
     if (!options.skipExport && settings.exportAutoEnabled && settings.exportDir && Date.now() - lastExportAt >= exportIntervalMs()) {
@@ -5901,14 +5901,19 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
   };
 }
 
-// The dock's live-rate readout keeps its own tracker, fed from the same stats
-// pushes, so it works whether or not the widget's footer rate is switched on.
-const EDGE_DOCK_RATE_ACTIVE_MS = 8000;
-const EDGE_DOCK_RATE_CLEAR_MS = 3 * 60 * 1000;
-let edgeDockRateTracker = null;
-const edgeDockRateHistory = tokenRateApi.createLiveTokenRateHistory();
-let edgeDockRateContext = '';
-let edgeDockRateTimer = null;
+// Both desktop cards read one sample and history, including while the widget
+// is hidden and does not receive usage snapshots.
+const DESKTOP_LIVE_RATE_ACTIVE_MS = 8000;
+const DESKTOP_LIVE_RATE_CLEAR_MS = 3 * 60 * 1000;
+let desktopLiveRateTracker = null;
+const desktopLiveRateHistory = tokenRateApi.createLiveTokenRateHistory();
+let desktopLiveRateContext = '';
+let desktopLiveRateAliases = '';
+let desktopLiveRateTimer = null;
+let desktopLiveRate = { sample: null, history: [] };
+let desktopLiveRateKey = '';
+let widgetLiveRateEnabled = false;
+let desktopLiveRateAccounting = null;
 
 function configuredDockItemLists() {
   return [...(settings?.edgeDockEnabled !== false ? [settings?.edgeDockItems] : []),
@@ -5927,52 +5932,85 @@ function edgeDockShowsLiveRate() {
   ));
 }
 
-function edgeDockLiveRateSample(visibleStats) {
-  if (edgeDockRateTimer) clearTimeout(edgeDockRateTimer);
-  edgeDockRateTimer = null;
-  if (!edgeDockShowsLiveRate()) {
-    edgeDockRateTracker = null;
-    edgeDockRateHistory.reset();
-    edgeDockRateContext = '';
+function desktopLiveRateSample(stats, source, accounting) {
+  if (desktopLiveRateTimer) clearTimeout(desktopLiveRateTimer);
+  desktopLiveRateTimer = null;
+  if (!stats || !(settings?.showLiveTokenRate === true || edgeDockShowsLiveRate())) {
+    desktopLiveRateTracker = null;
+    desktopLiveRateHistory.reset();
+    desktopLiveRateContext = '';
     return null;
   }
   const hubMode = settings?.hubMode;
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   const scope = syncMode && settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
-  const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
-  const context = [mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', scope, selection.source].join('|');
-  if (!edgeDockRateTracker) {
-    edgeDockRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
+  const visibleStats = electronPresentationStats(stats);
+  const { entries, source: periodSource } = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
+  const localDevice = stats.devices?.find(device => device.deviceId === settings?.deviceId);
+  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
+  const context = JSON.stringify([source, scope, periodSource, collectedClients]);
+  const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
+  if (!desktopLiveRateTracker) {
+    desktopLiveRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
       // Expiry timers subtract Date.now(), so samples must use epoch time too.
       // The default monotonic clock would produce a negative delay and repeatedly
       // repaint at the timer floor while a sample is retained.
       now: Date.now,
-      activeMs: EDGE_DOCK_RATE_ACTIVE_MS,
-      clearMs: EDGE_DOCK_RATE_CLEAR_MS
+      activeMs: DESKTOP_LIVE_RATE_ACTIVE_MS,
+      clearMs: DESKTOP_LIVE_RATE_CLEAR_MS
     });
   }
-  if (context !== edgeDockRateContext) {
-    edgeDockRateContext = context;
-    edgeDockRateTracker.reset(selection.entries);
-    edgeDockRateHistory.reset();
-  } else {
-    const result = edgeDockRateTracker.observe(selection.entries);
-    if (result.changed && !result.sample) edgeDockRateHistory.reset();
-    // Only the side dock's speed card draws history. The Notch and sessions
-    // readouts share the live sample but do not create a chart demand.
-    const historyEnabled = settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate');
-    if (historyEnabled) edgeDockRateHistory.observe(result.sample);
-    else edgeDockRateHistory.reset();
+  if (context !== desktopLiveRateContext) {
+    desktopLiveRateContext = context;
+    desktopLiveRateTracker.reset(entries);
+    desktopLiveRateHistory.reset();
+  } else if (accounting) {
+    const result = desktopLiveRateTracker.observe(entries);
+    if (result.changed && !result.sample) desktopLiveRateHistory.reset();
+    desktopLiveRateHistory.observe(result.sample);
+  } else if (aliases !== desktopLiveRateAliases) {
+    // Identical totals keep the captured reading while updating the model
+    // counters that the next accounting delta will be compared with.
+    desktopLiveRateTracker.observe(entries);
   }
+  desktopLiveRateAliases = aliases;
+  // Notch and sessions readouts need the headline. The speed cards need a chart.
+  const historyEnabled = settings?.showLiveTokenRate === true
+    || (settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
+  if (!historyEnabled) desktopLiveRateHistory.reset();
   // A sample goes idle and then clears without any new push; re-project then.
-  const expiresAt = Math.min(...[edgeDockRateTracker.nextExpiryAt(), edgeDockRateHistory.nextExpiryAt()].filter(Boolean));
+  const expiresAt = Math.min(...[desktopLiveRateTracker.nextExpiryAt(), desktopLiveRateHistory.nextExpiryAt()].filter(Boolean));
   if (Number.isFinite(expiresAt)) {
-    edgeDockRateTimer = setTimeout(() => {
-      edgeDockRateTimer = null;
+    desktopLiveRateTimer = setTimeout(() => {
+      desktopLiveRateTimer = null;
       repaintDockSurfaces();
     }, Math.max(0, expiresAt - Date.now()) + 20);
   }
-  return edgeDockRateTracker.getSample();
+  return desktopLiveRateTracker.getSample();
+}
+
+function sendDesktopLiveRateToWidget() {
+  const reading = desktopLiveRate;
+  sendMainWindowEvent('liveRate:push', reading, () => settings?.showLiveTokenRate === true && desktopLiveRate === reading);
+}
+
+function updateDesktopLiveRate(stats, { accounting = false } = {}) {
+  // A repaint can carry counters from before a manual refresh or under an old
+  // client selection. Seed from the accepted snapshot for this source only.
+  const source = JSON.stringify([hubModeGeneration, mode, settings?.hubMode, settings?.hubUrl, settings?.deviceId, settings?.clients]);
+  if (accounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
+  else if (!stats || desktopLiveRateAccounting?.source !== source) desktopLiveRateAccounting = null;
+  const sample = desktopLiveRateSample(desktopLiveRateAccounting?.stats, source, accounting);
+  const reading = { sample, history: desktopLiveRateHistory.getSamples() };
+  const key = JSON.stringify(reading);
+  const changed = key !== desktopLiveRateKey;
+  if (changed) {
+    desktopLiveRate = reading;
+    desktopLiveRateKey = key;
+  }
+  const show = settings?.showLiveTokenRate === true;
+  if (show && (changed || !widgetLiveRateEnabled)) sendDesktopLiveRateToWidget();
+  widgetLiveRateEnabled = show;
 }
 
 // Only ranges without a matching local snapshot need an asynchronous read.
@@ -6005,9 +6043,9 @@ function edgeDockStats() {
   return edgeDockHasCurrentManualStats() ? edgeDockManualStats.stats : latestStats;
 }
 
-function repaintDockSurfaces() {
+function repaintDockSurfaces(options) {
   const stats = edgeDockStats();
-  if (stats) updateEdgeDockCells(electronPresentationStats(stats));
+  if (stats) updateEdgeDockCells(electronPresentationStats(stats), options);
 }
 
 function edgeDockDerivedSelections() {
@@ -6200,14 +6238,15 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
     limitsEnabled: settings?.limitsEnabled !== false,
     limitProviders: settings?.limitProviders,
     limitProviderOrder: settings?.limitProviderOrder,
-    liveRate: edgeDockLiveRateSample(visibleStats),
-    liveRateHistory: edgeDockRateHistory.getSamples(),
+    liveRate: desktopLiveRate.sample,
+    liveRateHistory: desktopLiveRate.history,
     tokenRateMode: settings?.tokenRateMode
   });
 }
 
-function updateEdgeDockCells(visibleStats) {
-  if ((!edgeDockController?.isRunning() && !notchController?.isRunning()) || !visibleStats) return;
+function updateEdgeDockCells(visibleStats, options) {
+  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? edgeDockStats() : null, options);
+  if (!visibleStats) return;
   if (edgeDockController?.isRunning()) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
   if (notchController?.isRunning()) pushNotchCells(visibleStats);
 }
@@ -6371,19 +6410,14 @@ function ensureEdgeDockController() {
 function syncDockSurfaces(rendererSettings) {
   dockAppearancePreview = null;
   if (!settings || screenUiSuspended) return;
+  const stats = edgeDockStats();
+  const visibleStats = stats ? electronPresentationStats(stats) : null;
+  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? stats : null);
   syncNotch(rendererSettings);
   if (!canUseEdgeDock(settings)) {
     edgeDockController?.stop();
     edgeDockPeriodRead = null;
     scheduleEdgeDockPeriodRollover(null);
-    // The same sample feeds top-only rate and sessions items.
-    if (!notchController?.isRunning()) {
-      if (edgeDockRateTimer) clearTimeout(edgeDockRateTimer);
-      edgeDockRateTimer = null;
-      edgeDockRateTracker = null;
-      edgeDockRateContext = '';
-      edgeDockRateHistory.reset();
-    }
     syncPluginQuotaSurfaceDemand();
     return;
   }
@@ -6394,8 +6428,7 @@ function syncDockSurfaces(rendererSettings) {
   // Through the same path as a stats push, so the session-expiry timer is armed
   // from these cells too: a settings change replaces what is on screen just as a
   // push does, and skipping the reschedule here left the rail on a stale reading.
-  const stats = edgeDockStats();
-  if (stats) pushEdgeDockCells(edgeDockCellsFor(electronPresentationStats(stats)));
+  if (visibleStats) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
   controller.sync();
   // Now that the controller is running (sync() starts it when enabled), arm the
   // timer against the cells that were just handed over.
@@ -7128,6 +7161,7 @@ async function writeExportTo(dir, periods, options = {}) {
 }
 
 let manualStatsRefreshInFlight = null;
+let manualStatsRevision = 0;
 
 let fullUsageScanInFlight = null;
 let fullUsageScanRevision = 0;
@@ -7163,15 +7197,22 @@ function refreshManualStats() {
   void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
   const request = { runtime, generation, promise: null };
-  request.promise = fetchStats({ force: true, todayOnly: true }).then((stats) => {
+  let cacheHubStats;
+  request.promise = fetchStats({
+    force: true,
+    todayOnly: true,
+    deferHubCache: (commit) => { cacheHubStats = commit; }
+  }).then((stats) => {
     // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
+      cacheHubStats?.();
       edgeDockManualStats = { stats, generation, runtime };
+      manualStatsRevision += 1;
       if (stats?.limits && stats.limits !== latestStats?.limits) {
         void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
       }
-      repaintDockSurfaces();
+      repaintDockSurfaces({ accounting: true });
     }
     return stats;
   }).finally(() => {
@@ -7256,7 +7297,15 @@ async function fetchStats(options = {}) {
       forceSelfSync: false
     });
   }
-  setLatestHubStatsCache(stats, 'client', requestGeneration, requestHubIdentity);
+  // Publishing callers can defer the cache write until their read wins. Keep
+  // the cache and published counters on the same side of the freshness check.
+  const cacheHubStats = () => {
+    if (hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) {
+      setLatestHubStatsCache(stats, 'client', requestGeneration, requestHubIdentity);
+    }
+  };
+  if (options.deferHubCache) options.deferHubCache(cacheHubStats);
+  else cacheHubStats();
   return injectLocalDeviceStatus(composeLocalSyncSummary(stats, lastCollectedDevice));
 }
 
@@ -7935,12 +7984,16 @@ function createWindow(boundsOverride, options = {}) {
   for (const event of ['show', 'restore', 'closed']) {
     win.on(event, () => { if (win === mainWindow) cancelMainWindowHibernate(); });
   }
-  if (!options.previousWindow) win.webContents.on('did-finish-load', () => {
+  const widgetContents = win.webContents;
+  if (!options.previousWindow) widgetContents.on('did-finish-load', () => {
     // A window rebuilt after hibernation can share a renderer with the dock or
     // notch, which leaves an opaque canvas over the native material (as with
     // the Dashboard). Restore transparency on every completed load.
     if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
-    if (win === mainWindow) lastRendererStatsFingerprint = null;
+    if (widgetContents === mainWindow?.webContents) {
+      lastRendererStatsFingerprint = null;
+      if (settings?.showLiveTokenRate === true) sendDesktopLiveRateToWidget();
+    }
     sendFloatingBubbleState();
     // Only report a window that is already on screen. A window still awaiting its
     // reveal reports isVisible() === false. loadWindowFile waits for renderer
@@ -9267,17 +9320,32 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
+    const generation = hubModeGeneration;
+    const manualRevision = manualStatsRevision;
+    const manual = options?.force === true && options?.feedback === true && options.forceHistory !== true;
     let cachedHubStats = false;
-    const fetched = await (options?.force === true && options?.feedback === true && options.forceHistory !== true
+    let cacheHubStats;
+    const fetched = await (manual
       ? refreshManualStats()
-      : fetchStats({ ...options, onStreamCacheHit: () => { cachedHubStats = true; } }));
+      : fetchStats({
+          ...options,
+          onStreamCacheHit: () => { cachedHubStats = true; },
+          deferHubCache: (commit) => { cacheHubStats = commit; }
+        }));
     // A push from the same source/generation supersedes its pending read. A
     // retried read after a Hub switch must adopt the new source instead.
     // Compare the source of the revision, not the latest local composition:
     // a local B publication must not relabel a revision advanced by Hub A.
     const sameSource = statsPushSource?.generation === hubModeGeneration
       && statsPushSource.identity === currentHubStatsIdentity();
-    const current = sameSource && statsPushRevision !== revision && latestStats ? latestStats : fetched;
+    let current = fetched;
+    if (sameSource && statsPushRevision !== revision && latestStats) current = latestStats;
+    else if (!manual && generation === hubModeGeneration && manualStatsRevision !== manualRevision) {
+      // A fallback overtaken by a manual read must not publish over it. Use
+      // the already published view, or the manual snapshot on a cold start.
+      if (latestStatsMatchCurrentSource()) current = latestStats;
+      else if (edgeDockHasCurrentManualStats()) current = edgeDockStats();
+    } else cacheHubStats?.();
     if (current !== latestStats) sendPush({ event: 'stats', data: { stats: current, reason: 'read' } }, { skipExport: true, cachedHubStats });
     const stats = latestStats || current;
     // The stream normally carries the stamp, but it is precisely when the stream

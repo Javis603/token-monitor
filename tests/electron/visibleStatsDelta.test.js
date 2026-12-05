@@ -22,7 +22,7 @@ test('main sends visible session changes as a delta from a compact fingerprint',
   assert.match(main, /const fingerprint = fingerprintStats\(copy\)/);
   assert.match(main, /lastRendererStatsFingerprint = fingerprint/);
   assert.match(main, /event\.sender === mainWindow\.webContents/);
-  assert.match(main, /if \(win === mainWindow\) lastRendererStatsFingerprint = null/);
+  assert.match(main, /if \(widgetContents === mainWindow\?\.webContents\) \{\s*lastRendererStatsFingerprint = null/);
 });
 
 test('the renderer loads the delta decoder before its stats handler', () => {

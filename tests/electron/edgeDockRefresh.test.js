@@ -70,7 +70,8 @@ function fixture() {
     codexAccountsForRenderer: () => [],
     codexPresentationPendingAccountId: '',
     codexPresentationActiveAccountId: '',
-    edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => null,
+    desktopLiveRate: { sample: null, history: [] },
+    updateDesktopLiveRate() {},
     statsHistoryRevision: (stats) => stats?.historyRevision,
     injectLocalDeviceStatus: (stats) => stats,
     getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
@@ -465,7 +466,7 @@ test('forecast completion and session expiry re-project the manually refreshed d
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)/);
+  assert.match(main, /const manual = options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true;[\s\S]*?await \(manual\s+\? refreshManualStats\(\)\s+: fetchStats\(\{\s+\.\.\.options,\s+onStreamCacheHit:[\s\S]*?\}\s*\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -536,6 +537,36 @@ test('a concurrent cached IPC publication cannot suppress a fresh Hub response',
   response.resolve(fresh);
   assert.equal(await pending, fresh);
   assert.deepEqual(notifications, [[cached, true], [fresh, false]]);
+});
+
+for (const coldStart of [false, true]) test(`a pending Hub fallback cannot replace an accepted manual snapshot or cache (${coldStart ? 'cold start' : 'published'})`, async () => {
+  const { context, response, old } = clientFixture();
+  const manual = { updatedAt: 'manual' };
+  const reset = { updatedAt: 'reset' };
+  let cached, handler;
+  Object.assign(context, {
+    latestStats: coldStart ? null : old,
+    latestStatsMatchCurrentSource: () => Boolean(context.latestStats),
+    statsPushSource: null,
+    currentHubStatsCache: () => cached,
+    setLatestHubStatsCache: stats => { cached = stats; },
+    ipcMain: { handle: (_name, fn) => { handler = fn; } }
+  });
+  const start = main.indexOf("  ipcMain.handle('stats:get',");
+  vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
+  const pending = handler({}, {});
+  context.fetchFromHub = async () => ({ ok: true, json: async () => manual });
+  assert.equal((await context.refreshStatsFromEdgeDock()).ok, true);
+  assert.equal(context.dockStats, manual);
+  response.resolve({ updatedAt: 'stale' });
+  assert.equal(await pending, coldStart ? manual : old, 'a superseded fallback returns a current snapshot');
+  assert.equal(context.dockStats, manual, 'the late fallback does not reach the dock or rate observer');
+  assert.equal(cached, manual, 'the late response does not overwrite the newer Hub cache');
+
+  context.fetchFromHub = async () => ({ ok: true, json: async () => reset });
+  assert.equal(await handler({}, {}), reset, 'a read started after the manual refresh can publish a reset');
+  assert.equal(context.dockStats, reset);
+  assert.equal(cached, reset);
 });
 
 test('App-only Client refresh updates the dock and replaces its previous manual snapshot', async () => {

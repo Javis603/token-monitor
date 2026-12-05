@@ -83,6 +83,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('stats:push', listener);
     return () => ipcRenderer.removeListener('stats:push', listener);
   },
+  onLiveTokenRatePush: (callback) => {
+    const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+    ipcRenderer.on('liveRate:push', listener);
+    return () => ipcRenderer.removeListener('liveRate:push', listener);
+  },
   onWindowVisibilityPush: (callback) => {
     const listener = (_event, visible) => { try { callback(Boolean(visible)); } catch (_) {} };
     ipcRenderer.on('window:visibility', listener);
