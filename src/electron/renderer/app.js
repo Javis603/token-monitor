@@ -428,6 +428,8 @@ let viewSwitcherLongPressTriggered = false;
 let viewSwitcherHoverCloseTimer = null;
 let viewSwitcherRenderKey = '';
 const els = {
+  liveTokenRateCard: document.getElementById('liveTokenRateCard'),
+  liveTokenRateCardBody: document.getElementById('liveTokenRateCardBody'),
   sessionToolSubtotal: document.getElementById('sessionToolSubtotal'),
   sessionToolSubtotalLabel: document.getElementById('sessionToolSubtotalLabel'),
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
@@ -1173,13 +1175,14 @@ const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
   readValue: currentTokenRateValue,
   canStart: () => els.shell?.classList.contains('title-icon-only') || els.shell?.classList.contains('title-collapsed'),
   prefersReducedMotion,
-  onChange: () => renderTokenRate()
+  onChange: renderTitleTokenRate
 });
 const liveTokenRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
   now: () => Date.now(),
   activeMs: LIVE_TOKEN_RATE_ACTIVE_MS,
   clearMs: LIVE_TOKEN_RATE_CLEAR_MS
 });
+const liveTokenRateHistory = tokenRateApi.createLiveTokenRateHistory();
 const displayLiveTokenRateTrackers = new Map();
 const displayLiveTokenRateContexts = new Map();
 let displayLiveTokenRateExpiryTimer = null;
@@ -1217,6 +1220,7 @@ function resetLiveTokenRateTracking() {
   liveTokenRateContext = '';
   liveTokenRateRenderedRevision = 0;
   liveTokenRateTracker.reset();
+  liveTokenRateHistory.reset();
   clearLiveTokenRateTimers();
 }
 
@@ -1335,8 +1339,11 @@ function displayLiveTokenRateSamples() {
 function scheduleLiveTokenRateExpiry() {
   if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
   liveTokenRateIdleTimer = null;
-  const expiresAt = liveTokenRateTracker.nextExpiryAt();
-  if (!expiresAt) return;
+  const expiresAt = Math.min(
+    liveTokenRateTracker.nextExpiryAt() ?? Infinity,
+    liveTokenRateHistory.nextExpiryAt() ?? Infinity
+  );
+  if (!Number.isFinite(expiresAt)) return;
   liveTokenRateIdleTimer = setTimeout(() => {
     liveTokenRateIdleTimer = null;
     renderLiveTokenRate();
@@ -1356,12 +1363,14 @@ function observeLiveTokenRate(stats) {
   if (sourceKey !== liveTokenRateContext) {
     liveTokenRateContext = sourceKey;
     liveTokenRateTracker.reset(selection.entries);
+    liveTokenRateHistory.reset();
     clearLiveTokenRateTimers();
     renderLiveTokenRate();
     return;
   }
   const result = liveTokenRateTracker.observe(selection.entries);
   if (!result.changed) return;
+  liveTokenRateHistory.observe(result.sample);
   scheduleLiveTokenRateExpiry();
   renderLiveTokenRate();
 }
@@ -1375,26 +1384,63 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
-function renderLiveTokenRate() {
+function bindLiveTokenRateCard(button, card, body, prepareCard) {
+  const open = () => {
+    if (card.matches(':popover-open')) return;
+    prepareCard();
+    card.showPopover();
+  };
+  const closeOutside = ({ relatedTarget, type }) => {
+    if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
+    const remainingInteraction = type === 'pointerleave' ? ':focus-within' : ':hover';
+    if (button.matches(remainingInteraction) || card.matches(remainingInteraction)) return;
+    card.hidePopover();
+  };
+  const onKeyDown = event => {
+    if (!card.matches(':popover-open')) return;
+    if (body.scrollHeight <= body.clientHeight) return;
+    const offsets = { ArrowUp: -24, ArrowDown: 24, PageUp: -body.clientHeight, PageDown: body.clientHeight };
+    const offset = offsets[event.key];
+    if (typeof offset !== 'number') return;
+    event.preventDefault();
+    body.scrollTop += offset;
+  };
+  button.addEventListener('pointerenter', open);
+  button.addEventListener('focusin', open);
+  // Hover can open the card while a different control owns keyboard focus.
+  button.ownerDocument.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && card.matches(':popover-open')) card.hidePopover();
+  }, true);
+  for (const target of [button, card]) {
+    target.addEventListener('pointerleave', closeOutside);
+    target.addEventListener('focusout', closeOutside);
+    target.addEventListener('keydown', onKeyDown);
+  }
+}
+
+function renderLiveTokenRate(openingCard = false) {
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
-  if (!enabled) {
-    resetLiveTokenRateTracking();
-    limitWindowsView.setDetailTooltip(els.liveTokenRate, null);
-  }
+  if (!enabled) resetLiveTokenRateTracking();
   els.liveTokenRate.classList.toggle('hidden', !enabled);
   syncLiveTokenRateFooterState();
   if (!enabled) return;
 
   const burn = state.settings?.tokenRateMode === 'burn';
   const sample = liveTokenRateTracker.getSample();
-  const unit = burn ? 'TPM' : 'tok/s';
-  const rate = sample ? (burn ? sample.burn : sample.speed) : null;
-  const value = rate === null ? '—' : formatLiveTokenRate(rate);
-  const text = `${value} ${unit}`;
+  const mode = burn ? 'burn' : 'speed';
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({ t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(), sample, mode });
+  if (openingCard || els.liveTokenRateCard.matches(':popover-open')) {
+    const body = els.liveTokenRateCardBody;
+    const scrollTop = openingCard ? 0 : body.scrollTop;
+    cardApi.render(body, { t, details, history: liveTokenRateHistory.getSamples() });
+    body.scrollTop = scrollTop;
+  }
+  const { reading, secondary, entries } = details;
   const idle = !sample || sample.idle === true;
-  els.liveTokenRateValue.textContent = text;
-  els.liveTokenRate.dataset.mode = burn ? 'burn' : 'speed';
+  els.liveTokenRateValue.textContent = reading;
+  els.liveTokenRate.dataset.mode = mode;
   els.liveTokenRate.classList.toggle('is-idle', idle);
   if (idle) els.liveTokenRate.classList.remove('is-fresh');
   const scope = t(effectiveLiveTokenRateScope() === 'all'
@@ -1403,25 +1449,9 @@ function renderLiveTokenRate() {
   const labelKey = idle && sample
     ? (burn ? 'home.liveTokenRate.burnIdleTitle' : 'home.liveTokenRate.speedIdleTitle')
     : (burn ? 'home.liveTokenRate.burnTitle' : 'home.liveTokenRate.speedTitle');
-  const label = t(labelKey, { value: text, scope });
-  const detailEntries = tokenRateApi.liveTokenRateTooltipEntries(
-    sample, burn ? 'burn' : 'speed', formatLiveTokenRate
-  );
-  limitWindowsView.setDetailTooltip(els.liveTokenRate, detailEntries.length ? detailEntries : null);
-  for (const cell of els.liveTokenRate.querySelectorAll('.limit-detail-tooltip-row span:first-child')) {
-    const model = cell.textContent;
-    const icon = document.createElement('span');
-    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
-    icon.setAttribute('aria-hidden', 'true');
-    const name = document.createElement('span');
-    name.className = 'live-token-rate-model-label';
-    name.textContent = model;
-    cell.classList.add('live-token-rate-model-name');
-    cell.replaceChildren(icon, name);
-  }
-  els.liveTokenRate.setAttribute('aria-label', [label, ...detailEntries.map((entry) =>
-    Array.isArray(entry) ? entry.join(': ') : entry.full)].join(', '));
-  syncLiveTokenRateFooterState();
+  const label = t(labelKey, { value: reading, scope });
+  els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...entries.map((entry) =>
+    Array.isArray(entry) ? entry.join(': ') : entry.full)].filter(Boolean).join(', '));
 
   if (!idle && sample.revision !== liveTokenRateRenderedRevision) {
     liveTokenRateRenderedRevision = sample.revision;
@@ -1447,6 +1477,7 @@ function syncLiveTokenRateFooterState() {
   footer.classList.toggle('live-token-rate-obscured', enabled && obscured);
   els.liveTokenRate.tabIndex = enabled && !obscured ? 0 : -1;
   els.liveTokenRate.setAttribute('aria-hidden', String(!enabled || obscured));
+  if (!enabled || obscured) els.liveTokenRateCard?.hidePopover();
 }
 
 function tokenRateText(rate, burn) {
@@ -1458,18 +1489,20 @@ function tokenRateText(rate, burn) {
     })
     : '';
 }
+function renderTitleTokenRate() {
+  if (!els.tokenRateReveal) return;
+  tokenRateBoost.refresh();
+  const { burn, rate } = currentTokenRateValue();
+  const boost = tokenRateBoost.getSnapshot();
+  const displayRate = boost ? boost.displayRate : rate;
+  const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
+  els.tokenRateReveal.textContent = text;
+  els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
+  els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
+  els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
+}
 function renderTokenRate() {
-  if (els.tokenRateReveal) {
-    tokenRateBoost.refresh();
-    const { burn, rate } = currentTokenRateValue();
-    const boost = tokenRateBoost.getSnapshot();
-    const displayRate = boost ? boost.displayRate : rate;
-    const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
-    els.tokenRateReveal.textContent = text;
-    els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
-    els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
-    els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
-  }
+  renderTitleTokenRate();
   renderLiveTokenRate();
 }
 function startTokenRateBoost(event) {
@@ -16985,6 +17018,9 @@ els.appTitleMark?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
 els.liveDot?.addEventListener('click', toggleTokenRateMode);
+if (els.liveTokenRate && els.liveTokenRateCard && els.liveTokenRateCardBody) {
+  bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody, () => renderLiveTokenRate(true));
+}
 els.liveTokenRate?.addEventListener('click', toggleTokenRateMode);
 
 els.languageInput?.addEventListener('change', async () => {

@@ -1742,6 +1742,9 @@
           <span class="live-token-rate-icon" aria-hidden="true"></span>
           <span id="liveTokenRateValue" class="live-token-rate-value">— tok/s</span>
         </button>
+        <div id="liveTokenRateCard" class="limit-detail-tooltip live-token-rate-card" popover="manual" role="tooltip">
+          <div id="liveTokenRateCardBody" class="live-rate-card live-token-rate-card-body" tabindex="-1"></div>
+        </div>
         <div class="footer-update-actions">
           <div id="appUpdatePill" class="update-pill hidden">
             <button id="appUpdatePillAction" type="button" class="update-pill-action" data-status="available">
@@ -1958,6 +1961,7 @@
     <script src="edgeDock/composer.js"></script>
     <script src="../../shared/trayLayout.js"></script>
     <script src="tokenRatePresentation.js"></script>
+    <script src="liveRateCard.js"></script>
     <script src="../motionPreference.js"></script>
     <script src="../tokenNumberAnimation.js"></script>
     <script src="edgeDock/railNumberRoll.js"></script>

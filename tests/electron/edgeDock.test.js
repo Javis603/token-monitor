@@ -1234,7 +1234,8 @@ test('the sessions rate line carries no unreachable tooltip', () => {
   // The toggle wording is still used by the cell that really does toggle, so this
   // is a scoping fix rather than a removal of the affordance.
   const liveRateCard = dock.slice(dock.indexOf('function appendLiveRate('), dock.indexOf('function statCard('));
-  assert.match(liveRateCard, /t\('edgeDock\.rate\.switch'\)/);
+  assert.match(liveRateCard, /const cardApi = window\.TokenMonitorLiveRateCard;[\s\S]*cardApi\.render\(card,/);
+  assert.match(readRendererFile('liveRateCard.js'), /t\('edgeDock\.rate\.switch'\)/);
   const toggle = controller.slice(controller.indexOf("ipcMain.on('edgeDock:click'"), controller.indexOf("ipcMain.on('edgeDock:dragStart'"));
   assert.match(toggle, /metric === 'liveRate'/);
   assert.doesNotMatch(toggle, /cellDetail/);
@@ -3033,37 +3034,56 @@ test('the handle retreats into the edge while the window can still show it', () 
   assert.match(dock, /root\.classList\.toggle\('is-handle-hidden', payload\.peeking !== true\);/);
 });
 
-test('live rate card renders device model rows with vendor marks and retains every row', () => {
+test('shared live rate card shows the same readings and model details on both surfaces', () => {
   const devices = [{ id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.1-sol', speed: 40, burn: 2400 }] }, { id: 'b', name: 'Desktop', models: Array.from({ length: 8 }, (_, i) => ({ model: `claude-${i}`, speed: i + 1, burn: 60 * (i + 1) })) }];
-  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: { speed: 76, burn: 4560, idle: false, devices } });
+  const sample = { speed: 76, burn: 4560, idle: false, devices, deviceCount: 2 };
+  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample });
   assert.deepEqual(cell.rateDevices, devices);
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const body = dock.slice(dock.indexOf('function appendLiveRateDetails('), dock.indexOf('function statCard('));
-  const node = (tag, className, text) => ({ tag, className, text, dataset: {}, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
-  const createNode = (...args) => { const result = node(...args); result.classList.owner = result; return result; };
-  const render = Function('window', 'el', 'formatRate', 'markNode', 'modelVendorFor', `return (${body})`)(
-    { TokenMonitorTokenRate: require('../../src/electron/renderer/tokenRatePresentation') }, createNode, String,
-    (vendor) => createNode('span', vendor), require('../../src/electron/renderer/usageCharts').modelVendorFor
-  );
-  const card = node('section', '');
-  render(card, cell);
-  const rows = card.children[0].children.filter((row) => row.className === 'edge-dock-rate-model');
+  const { describe, render } = require('../../src/electron/renderer/liveRateCard');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const createNode = tag => {
+    const classes = new Set();
+    return {
+      tag, ownerDocument: document, dataset: {}, classes, children: [], attributes: {},
+      classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } },
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      setAttribute(name, value) { this.attributes[name] = value; }
+    };
+  };
+  const document = { createElement: createNode, createElementNS: (_namespace, tag) => createNode(tag) };
+  const draw = (sample, interactive = false) => {
+    const card = createNode('section');
+    const t = (key, values) => translate('en', key, values);
+    const details = describe({ t, locale: 'en', mode: 'speed', sample });
+    return { card, ...details, ...render(card, { t, details, history: [], interactive }) };
+  };
+
+  const footer = draw(sample);
+  const dock = draw(sample, true);
+  assert.equal(footer.reading, '76 tok/s');
+  assert.equal(footer.secondary, 'Burn 4.6K TPM');
+  assert.equal(dock.reading, footer.reading);
+  assert.equal(dock.secondary, footer.secondary);
+  assert.equal(footer.figure.tag, 'div');
+  assert.equal(dock.figure.tag, 'button');
+  const modelList = footer.card.children[2];
+  const rows = modelList.children.filter(row => row.className === 'live-rate-model');
   assert.equal(rows.length, 9);
-  assert.equal(rows[0].children[0].className, 'codex');
-  assert.equal(rows[0].children[2].text, '40 tok/s');
-  assert.equal(rows[1].children[0].className, 'claude');
-  const headings = card.children[0].children.filter((row) => row.className === 'edge-dock-rate-device');
-  assert.deepEqual(headings.map((row) => row.text), ['MacBook', 'Desktop']);
+  assert.match(rows[0].children[0].className, /row-icon-codex/);
+  assert.equal(rows[0].children[2].textContent, '40 tok/s');
+  assert.match(rows[1].children[0].className, /row-icon-claude/);
+  const headings = modelList.children.filter(row => row.className === 'live-rate-device');
+  assert.deepEqual(headings.map((row) => row.textContent), ['MacBook', 'Desktop']);
   assert.deepEqual(headings.map((row) => row.classes.has('is-separated')), [false, true]);
-  const single = node('section', '');
-  render(single, { rateDevices: [devices[0]] });
-  assert.equal(single.children[0].children.some((row) => row.className === 'edge-dock-rate-device'), false);
-  const mixed = node('section', '');
-  render(mixed, { rateDevices: [devices[0]], deviceCount: 2 });
-  assert.equal(mixed.children[0].children[0].text, 'MacBook');
-  const empty = node('section', '');
-  render(empty, { rateDevices: [] });
-  assert.equal(empty.children.length, 0);
+  const single = draw({ ...sample, speed: 40, devices: [devices[0]], deviceCount: 1 });
+  assert.equal(single.card.children[2].children[0].children.length, 2, 'a single matching model omits the repeated rate');
+  const mixed = draw({ ...sample, devices: [devices[0]] });
+  assert.equal(mixed.card.children[2].children[0].textContent, 'MacBook');
+  assert.match(mixed.secondary, /2 devices/);
+  const waiting = draw(null);
+  assert.equal(waiting.card.children.length, 2);
+  assert.equal(waiting.card.children[0].children[1].children[1].textContent, 'Waiting for activity');
 });
 
 test('refresh placement preserves rail bounds and stays accessible at either display edge', () => {

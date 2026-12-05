@@ -2006,114 +2006,34 @@ function providerUsageNode(usage) {
   return node;
 }
 
-function liveRateChartNode(cell) {
-  const chart = el('div', 'edge-dock-rate-chart');
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '-3 0 150 64');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', t('edgeDock.rate.history', {
-    unit: t(cell.rateMode === 'burn' ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit')
-  }));
-  const { points } = window.TokenMonitorTokenRate.liveTokenRateChart(cell.rateHistory, Date.now(), cell.rateMode);
-  const baseline = document.createElementNS(SVG_NS, 'path');
-  baseline.setAttribute('d', 'M0 59H144');
-  baseline.setAttribute('class', 'edge-dock-rate-chart-baseline');
-  svg.append(baseline);
-  if (points.length > 1) {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', points.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '));
-    svg.append(path);
-  }
-  const latest = points.at(-1);
-  if (latest) {
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('cx', latest.x);
-    dot.setAttribute('cy', latest.y);
-    dot.setAttribute('r', '2');
-    svg.append(dot);
-  }
-  chart.append(svg);
-  return chart;
-}
-
-// Selected measure and recent sample trend, with model/device detail underneath.
-// Pressing the figure retains the existing tok/s ↔ TPM toggle.
-function appendLiveRate(card, head, cell) {
-  const hasSample = cell.rate !== null && cell.rate !== undefined;
-  const burnMode = cell.rateMode === 'burn';
-
-  const status = el('span', 'edge-dock-rate-status');
-  const live = hasSample && !cell.idle;
-  status.classList.toggle('is-live', live);
-  const dot = el('span', 'edge-dock-rate-dot');
-  dot.setAttribute('aria-hidden', 'true');
-  status.append(dot, el('span', '', t(!hasSample ? 'edgeDock.rate.noSample' : live ? 'edgeDock.rate.live' : 'edgeDock.rate.idle')));
-  head.append(status);
-
-  const headline = el('div', 'edge-dock-stat-headline edge-dock-rate-headline');
-  const figure = el('button', 'edge-dock-rate-figure');
-  figure.type = 'button';
-  figure.dataset.rateMode = cell.rateMode;
-  figure.setAttribute('aria-description', t('edgeDock.rate.switch'));
-  const unit = el('span', 'edge-dock-rate-unit', t(burnMode ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit'));
-  figure.append(el('strong', '', hasSample ? formatRate(cell.rate) : '—'), unit, el('span', 'edge-dock-rate-swap', '⇄'));
-  // Start the mode change on press, retaining keyboard-click activation.
+function appendLiveRate(card, cell) {
+  card.classList.add('live-rate-card');
+  const sample = cell.rate === null || cell.rate === undefined ? null : {
+    speed: cell.speed, burn: cell.burn, idle: cell.idle,
+    devices: cell.rateDevices, deviceCount: cell.deviceCount
+  };
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({
+    t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
+    sample, mode: cell.rateMode
+  });
+  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory, interactive: true });
+  // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
-    const burnMode = figure.dataset.rateMode === 'burn';
-    unit.textContent = t(burnMode ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
+    unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
     bridge.toggleRateMode();
   });
-  headline.append(figure);
-  const other = burnMode ? cell.speed : cell.burn;
-  const secondary = [];
-  if (hasSample && other !== null && other !== undefined) {
-    secondary.push(`≈ ${formatRate(other)} ${t(burnMode ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit')}`);
-  }
-  // Named device groups already describe the scope. Keep a count only when
-  // some contributing devices lack model attribution and cannot be listed.
-  if (cell.deviceCount > 1 && cell.rateDevices.length < cell.deviceCount) secondary.push(t('edgeDock.rate.devices', { count: cell.deviceCount }));
-  if (secondary.length) headline.append(el('span', '', secondary.join(' · ')));
-  const overview = el('div', 'edge-dock-rate-overview');
-  overview.classList.toggle('is-idle', !hasSample || cell.idle);
-  overview.classList.toggle('is-burn', burnMode);
-  overview.append(headline, liveRateChartNode(cell));
-  card.append(overview);
-  appendLiveRateDetails(card, cell);
-}
-
-function appendLiveRateDetails(card, cell) {
-  const entries = window.TokenMonitorTokenRate.liveTokenRateTooltipEntries(
-    { devices: cell.rateDevices, deviceCount: cell.deviceCount }, cell.rateMode, formatRate
-  );
-  if (!entries.length) return;
-  const list = el('div', 'edge-dock-accounts edge-dock-clients edge-dock-rate-details');
-  for (const entry of entries) {
-    if (!Array.isArray(entry)) {
-      const heading = el('div', 'edge-dock-rate-device', entry.full);
-      heading.classList.toggle('is-separated', entry.separated === true);
-      list.append(heading);
-      continue;
-    }
-    const row = el('div', 'edge-dock-rate-model');
-    row.dataset.key = entry[0];
-    const mark = markNode(modelVendorFor(entry[0]) || 'token-monitor', null, true);
-    mark.setAttribute('aria-hidden', 'true');
-    row.append(mark, el('span', 'edge-dock-rate-model-name', entry[0]), el('span', 'edge-dock-rate-model-value', entry[1]));
-    list.append(row);
-  }
-  card.append(list);
 }
 
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
+  if (cell.metric === 'liveRate') {
+    appendLiveRate(card, cell);
+    return card;
+  }
   const head = el('header', 'edge-dock-card-head');
   head.append(el('span', 'edge-dock-stat-caption', statLabel(cell.metric)));
   card.append(head);
-  if (cell.metric === 'liveRate') {
-    head.classList.add('is-inline');
-    appendLiveRate(card, head, cell);
-    return card;
-  }
   if (cell.metric === presentation.SESSIONS_METRIC) return sessionsCard(cell, card, head);
   if (cell.metric === 'cacheHit') {
     head.classList.add('is-inline');
@@ -2322,7 +2242,7 @@ function sessionsCard(cell, card, head) {
 
 // New cards stage until the main process accepts their measured size; live
 // readings reconcile in place. Switch motion keeps text unscaled inside the clip.
-const CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list';
+const CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list, .live-rate-models';
 
 let observedResizableCard = null;
 const stagingLayer = document.createElement('div');
@@ -2361,7 +2281,7 @@ function commitCard(card, cellId) {
 // rows avoids baking the current font metrics and meter spacing into a second
 // magic pixel height.
 function clampBreakdownList(card) {
-  const list = card.querySelector('.edge-dock-clients, .edge-dock-cache-hit-sessions');
+  const list = card.querySelector('.edge-dock-clients, .edge-dock-cache-hit-sessions, .live-rate-models');
   const rows = Array.from(list?.children || []);
   if (rows.length <= BREAKDOWN_VISIBLE_ROWS) return;
   const first = rows[0].getBoundingClientRect();
