@@ -7161,6 +7161,7 @@ async function writeExportTo(dir, periods, options = {}) {
 }
 
 let manualStatsRefreshInFlight = null;
+let manualStatsRevision = 0;
 
 let fullUsageScanInFlight = null;
 let fullUsageScanRevision = 0;
@@ -7196,11 +7197,18 @@ function refreshManualStats() {
   void pluginRuntime?.refreshLimits().catch(error => console.log(`[plugins] Limits refresh failed: ${error.message}`));
   const revision = statsPushRevision;
   const request = { runtime, generation, promise: null };
-  request.promise = fetchStats({ force: true, todayOnly: true }).then((stats) => {
+  let cacheHubStats;
+  request.promise = fetchStats({
+    force: true,
+    todayOnly: true,
+    deferHubCache: (commit) => { cacheHubStats = commit; }
+  }).then((stats) => {
     // A manual refresh updates the dock once. A push received while this read was
     // pending has already taken over, so a late read must not replace it.
     if (runtime === deviceRuntimeHandle && generation === hubModeGeneration && revision === statsPushRevision) {
+      cacheHubStats?.();
       edgeDockManualStats = { stats, generation, runtime };
+      manualStatsRevision += 1;
       if (stats?.limits && stats.limits !== latestStats?.limits) {
         void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
       }
@@ -7289,7 +7297,15 @@ async function fetchStats(options = {}) {
       forceSelfSync: false
     });
   }
-  setLatestHubStatsCache(stats, 'client', requestGeneration, requestHubIdentity);
+  // Publishing callers can defer the cache write until their read wins. Keep
+  // the cache and published counters on the same side of the freshness check.
+  const cacheHubStats = () => {
+    if (hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) {
+      setLatestHubStatsCache(stats, 'client', requestGeneration, requestHubIdentity);
+    }
+  };
+  if (options.deferHubCache) options.deferHubCache(cacheHubStats);
+  else cacheHubStats();
   return injectLocalDeviceStatus(composeLocalSyncSummary(stats, lastCollectedDevice));
 }
 
@@ -9304,17 +9320,32 @@ app.whenReady().then(() => {
     }
 
     const revision = statsPushRevision;
+    const generation = hubModeGeneration;
+    const manualRevision = manualStatsRevision;
+    const manual = options?.force === true && options?.feedback === true && options.forceHistory !== true;
     let cachedHubStats = false;
-    const fetched = await (options?.force === true && options?.feedback === true && options.forceHistory !== true
+    let cacheHubStats;
+    const fetched = await (manual
       ? refreshManualStats()
-      : fetchStats({ ...options, onStreamCacheHit: () => { cachedHubStats = true; } }));
+      : fetchStats({
+          ...options,
+          onStreamCacheHit: () => { cachedHubStats = true; },
+          deferHubCache: (commit) => { cacheHubStats = commit; }
+        }));
     // A push from the same source/generation supersedes its pending read. A
     // retried read after a Hub switch must adopt the new source instead.
     // Compare the source of the revision, not the latest local composition:
     // a local B publication must not relabel a revision advanced by Hub A.
     const sameSource = statsPushSource?.generation === hubModeGeneration
       && statsPushSource.identity === currentHubStatsIdentity();
-    const current = sameSource && statsPushRevision !== revision && latestStats ? latestStats : fetched;
+    let current = fetched;
+    if (sameSource && statsPushRevision !== revision && latestStats) current = latestStats;
+    else if (!manual && generation === hubModeGeneration && manualStatsRevision !== manualRevision) {
+      // A fallback overtaken by a manual read must not publish over it. Use
+      // the already published view, or the manual snapshot on a cold start.
+      if (latestStatsMatchCurrentSource()) current = latestStats;
+      else if (edgeDockHasCurrentManualStats()) current = edgeDockStats();
+    } else cacheHubStats?.();
     if (current !== latestStats) sendPush({ event: 'stats', data: { stats: current, reason: 'read' } }, { skipExport: true, cachedHubStats });
     const stats = latestStats || current;
     // The stream normally carries the stamp, but it is precisely when the stream

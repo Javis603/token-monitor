@@ -539,13 +539,15 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
   assert.equal(readings.length, 1);
   assert.ok(readings[0].sample.speed > 0);
+  assert.equal(readings[0].sample.deviceCount, 1, "the local-mode footer reads this device only");
+  assert.ok(readings[0].sample.devices.every(device => device.id === `device:${snapshot.stats.localDeviceId}`));
   assert.equal(readings[0].history.length, 1);
   now += DEMO_UPDATE_MS;
   tick();
   assert.equal(readings.length, 2);
   assert.equal(readings[1].history.length, 2);
   assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
-  refresh({ ...snapshot, liveRate: null });
+  refresh({ ...snapshot, liveRate: null, localLiveRate: null });
   assert.equal(readings[2].sample, null);
   assert.deepEqual(readings[2].history, readings[1].history, "a missing reading keeps recent chart points");
   await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
@@ -554,6 +556,16 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   assert.equal(readings.length, 3);
   await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
   assert.equal(readings[3].history.length, 1);
+  await window.tokenMonitor.updateSettings({ hubMode: "client" });
+  assert.equal(readings[4].sample.speed, snapshot.liveRate.speed, "shared mode reads the fleet");
+  assert.ok(readings[4].sample.deviceCount > 1);
+  assert.equal(readings[4].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings[5].history.length, 2);
+  await window.tokenMonitor.updateSettings({ liveTokenRateScope: "device" });
+  assert.equal(readings[6].sample.deviceCount, 1);
+  assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
 });
 
 test("homepage captures and new preview frames start from the same demo reading", () => {

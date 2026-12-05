@@ -417,6 +417,10 @@ function heroReady() {
   if (!hostedHero) startHeroUpdates();
 }
 
+function widgetRateScope() {
+  return tokenRate.isSharedSyncMode(settings.hubMode) && settings.liveTokenRateScope !== "device" ? "all" : "device";
+}
+
 function publishWidgetLiveRate() {
   if (settings.showLiveTokenRate !== true) {
     widgetRateHistory.reset();
@@ -424,16 +428,20 @@ function publishWidgetLiveRate() {
   }
   // The demo derives each reading from a pair of snapshots. Its timestamp
   // identifies the tick when the temporary tracker starts at revision one.
-  var sample = current.liveRate ? { ...current.liveRate, revision: current.liveRate.sampledAt } : null;
+  var rate = widgetRateScope() === "device" ? current.localLiveRate : current.liveRate;
+  var sample = rate ? { ...rate, revision: rate.sampledAt } : null;
   if (sample) widgetRateHistory.observe(sample);
   emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
 }
 
 function updateDemoSettings(patch) {
   var rateWasEnabled = settings.showLiveTokenRate;
+  var previousRateScope = widgetRateScope();
   settings = Object.assign({}, settings, patch);
   emit("onSettingsPush", clone(settings));
-  if (rateWasEnabled !== settings.showLiveTokenRate) publishWidgetLiveRate();
+  var scopeChanged = previousRateScope !== widgetRateScope();
+  if (scopeChanged) widgetRateHistory.reset();
+  if (rateWasEnabled !== settings.showLiveTokenRate || scopeChanged) publishWidgetLiveRate();
   if (surface) renderDock();
   return settings;
 }
