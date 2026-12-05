@@ -14,6 +14,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 
 const { startCollector } = require('../collector');
 const { externalAgentActive } = require('./agentPid');
+const { normalizeArchivedClientUsage } = require('./clientUsageArchive');
 const { createCursorUsageEventIndex } = require('../providers/cursor/usageEvents');
 const { createSessionUsageArchiveStore } = require('./sessionUsageArchiveStore');
 const { trackLiveSubprocesses } = require('../subprocessTermination');
@@ -28,6 +29,16 @@ const isExternalAgentActive = () => externalAgentActive(config.agentPidPath);
 const store = createSessionUsageArchiveStore({ cursorUsageEvents: createCursorUsageEventIndex() });
 let collector = null;
 
+function normalizeTransformSettings(settings) {
+  const next = { ...(settings || {}) };
+  if (next.archivedClientUsage !== undefined) {
+    next.archivedClientUsage = normalizeArchivedClientUsage(next.archivedClientUsage);
+  }
+  return next;
+}
+
+config.transformSettings = normalizeTransformSettings(config.transformSettings);
+
 function post(message) {
   try { parentPort.postMessage(message); } catch (_) { /* owner is gone */ }
 }
@@ -41,6 +52,7 @@ function diagnostics() {
 const transform = createUsageTransform({
   store,
   getSettings: () => config.transformSettings || {},
+  canonicalArchivedClientUsage: true,
   isExternalAgentActive,
   onCaptureFailure: () => post({
     type: 'diagnostic',
@@ -150,7 +162,7 @@ parentPort.on('message', (message) => {
     return;
   }
   if (message?.type === 'transformSettings') {
-    config.transformSettings = message.settings || {};
+    config.transformSettings = normalizeTransformSettings(message.settings);
     post({ type: 'transformSettingsApplied' });
     return;
   }
