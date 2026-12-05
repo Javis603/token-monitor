@@ -75,6 +75,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     canPositionWindow: () => true,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
+    updateDesktopLiveRate() {}, sendDesktopLiveRatesToDashboard() {},
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
@@ -3461,6 +3462,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     charts,
     deviceRateTracker: { getSample: () => null },
     rateHistory: { getSamples: () => [] },
+    desktopLiveRates: null,
     deviceRateTrackers: new Map(),
     activeHover: null,
     heatmapMotionGeneration: 0,

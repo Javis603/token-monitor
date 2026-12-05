@@ -772,6 +772,7 @@ test('the desktop rate remains active for the top dock with the side dock disabl
   const context = {
     settings: { hubMode: 'local', edgeDockEnabled: false, notchEnabled: true },
     process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
+    dashboardWindow: null, dashboardWindowReady: false,
     notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
     tokenRateApi: require('../../src/electron/renderer/tokenRatePresentation'),
     electronPresentationStats: stats => stats,

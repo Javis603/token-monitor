@@ -528,6 +528,7 @@ function api(path) {
     get: function (_target, key) {
       if (key === "then" || typeof key === "symbol") return undefined;
       if (path === "limits" && key === "openHistory" && embed === "hero-widget") return undefined;
+      if (key === "onDashboardLiveRates") return undefined;
       if (/^on[A-Z]/.test(key)) return subscribe(key);
       return api(path ? path + "." + key : key);
     },

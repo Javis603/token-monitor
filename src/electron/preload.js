@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   openDashboard: () => ipcRenderer.invoke('dashboard:open'),
   getDashboardHistory: (options) => ipcRenderer.invoke('dashboard:getHistory', options),
   getSyncedFixedPeriod: (...args) => ipcRenderer.invoke('stats:fixedPeriod', ...args),
+  onDashboardLiveRates: (callback) => {
+    const listener = (_event, readings) => { try { callback(readings); } catch (_) {} };
+    ipcRenderer.on('dashboard:liveRates', listener);
+    return () => ipcRenderer.removeListener('dashboard:liveRates', listener);
+  },
   onDashboardHistoryChanged: (callback) => {
     const listener = () => { try { callback(); } catch (_) {} };
     ipcRenderer.on('dashboard:historyChanged', listener);
