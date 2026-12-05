@@ -5971,6 +5971,7 @@ function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
   const requested = new Map();
   const devices = new Set();
   let allScope;
+  let localScope;
   let desktopScope;
   if (stats && (dockEnabled || dashboardEnabled)) {
     const hubMode = settings?.hubMode;
@@ -5978,6 +5979,7 @@ function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
     const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
     const visibleStats = electronPresentationStats(stats);
     const local = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'device');
+    localScope = local.source;
     const all = syncMode && (dashboardEnabled || settings?.liveTokenRateScope !== 'device')
       ? tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'all')
       : local;
@@ -6011,12 +6013,14 @@ function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
   const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
   // The local scope can switch from aggregate counters to the device's own counters.
   const usesAggregateFallback = !tokenRateApi.isSharedSyncMode(settings?.hubMode) && !localDevice?.periods?.today;
-  const context = JSON.stringify([source, collectedClients, usesAggregateFallback]);
+  const localContext = JSON.stringify([source, collectedClients, usesAggregateFallback]);
   const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
   const aliasesChanged = aliases !== desktopLiveRateAliases;
   desktopLiveRateAliases = aliases;
   const readings = new Map();
   for (const [key, { entries, historyEnabled }] of requested) {
+    const remoteDevice = devices.has(key) && key !== localScope;
+    const context = remoteDevice ? source : localContext;
     readings.set(key, desktopLiveRateSample(key, entries, context, { accounting, aliasesChanged, historyEnabled }));
   }
 

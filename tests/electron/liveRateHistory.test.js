@@ -277,6 +277,45 @@ test('local live rate starts a fresh baseline when the device replaces the aggre
   assert.equal(snapshot().history.length, 1);
 });
 
+test('local client discovery keeps the selected remote Dashboard history', () => {
+  const settings = { showLiveTokenRate: true, hubMode: 'client', deviceId: 'a' };
+  const fixture = liveRateFixture(settings);
+  const { context, tick } = fixture;
+  let desktopLiveRates;
+  context.dashboardWindow = {
+    isDestroyed: () => false,
+    webContents: { send(_channel, readings) { desktopLiveRates = readings; } }
+  };
+  context.dashboardWindowReady = true;
+  function device(deviceId, output, duration) {
+    const today = { timedTokens: output * 10, timedOutputTokens: output, timedDurationMs: duration };
+    return { deviceId, periods: { today } };
+  }
+  const firstRemote = device('b', 100, 1000);
+  fixture.update({ devices: [firstRemote] });
+  tick();
+  const remote = device('b', 160, 2000);
+  fixture.update({ devices: [remote] });
+  const previousRemote = desktopLiveRates.devices.b;
+  assert.equal(previousRemote.sample.speed, 60);
+  assert.equal(previousRemote.history.length, 1);
+
+  tick();
+  const local = { ...device('a', 140, 3000), trackedClients: ['codex'] };
+  const stats = { localDeviceId: 'a', devices: [local, remote] };
+  fixture.update(stats);
+  assert.deepEqual(desktopLiveRates.devices.b, previousRemote);
+  assert.equal(desktopLiveRates.all.sample, null, 'the fleet establishes a fresh baseline');
+  const { velocity } = buildScopedOverview({ stats, desktopLiveRates, settings, selectedDeviceId: 'b', nowMs: 3000 });
+  assert.equal(velocity.primaryValue, 60);
+  assert.equal(velocity.points.length, 1);
+
+  tick();
+  fixture.update({ ...stats, devices: [local, device('b', 200, 3000)] });
+  assert.equal(desktopLiveRates.devices.b.sample.speed, 40);
+  assert.equal(desktopLiveRates.devices.b.history.length, 2);
+});
+
 test('sparse rate charts form one consistent line with one endpoint', () => {
   const node = tag => ({ tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = String(value); }, append(...children) { this.children.push(...children); } });
   const document = { createElementNS: (_, tag) => node(tag) };
