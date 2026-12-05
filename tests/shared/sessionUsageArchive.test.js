@@ -13,6 +13,7 @@ try {
 } catch (_) {}
 
 const {
+  applySessionDayArchive,
   applySessionUsageArchive,
   captureSessionUsageArchive,
   clearSessionUsageArchive,
@@ -968,4 +969,22 @@ test('still preserves Cursor conversation sessions after the live source drops t
   assert.equal(visible.allTime.totalTokens, 1000);
   assert.equal(visible.allTime.clients.cursor, 1000);
   assert.equal(visible.allTime.sessions[`cursor:${CURSOR_UUID}`].archived, true);
+});
+
+test('shareSessions matches full replay without cloning retained maps while default and range replay detach', () => {
+  const freeze = (v) => { if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.values(v).forEach(freeze); Object.freeze(v); } return v; };
+  const key = `cursor:${CURSOR_UUID}`;
+  const base = cursorSummary([cursorSession(CURSOR_UUID, 1000)]);
+  const archive = freeze(captureSessionUsageArchive({}, { ...base, today: base.allTime }, NOW));
+  const empty = () => ({ allTime: normalizePeriod({ sessions: {} }) });
+
+  const detached = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true });
+  const shared = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true, shareSessions: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(shared)), JSON.parse(JSON.stringify(detached)));
+  assert.equal(shared.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  assert.notEqual(detached.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+
+  const day = require('../../src/shared/archiveHelpers').localDay(NOW);
+  const ranged = applySessionDayArchive({ nativeRanges: { last7: normalizePeriod({ sessions: {} }) }, nativeRangeWindows: { last7: { start: day, end: day } } }, archive, { now: NOW, canonical: true });
+  assert.notEqual(ranged.nativeRanges.last7.sessions[key].models, archive.sessions[key].periods.today.models);
 });

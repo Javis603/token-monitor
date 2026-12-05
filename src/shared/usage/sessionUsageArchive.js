@@ -502,12 +502,12 @@ function addSessionBreakdown(period, session) {
   }
 }
 
-function addArchivedSession(period, session, archiveKey = null) {
+function addArchivedSession(period, session, archiveKey = null, shareSessions = false) {
   if (isReasonixSyntheticSession(session)) return;
   const key = archiveKey || sessionKey(session.client, session.sessionId);
   if (!key || period.sessions[key]) return;
 
-  const archived = { ...cloneJson(session), archived: true };
+  const archived = shareSessions ? { ...session, archived: true } : { ...cloneJson(session), archived: true };
   period.sessions[key] = archived;
   const tokens = Math.max(0, Math.round(numberValue(archived.totalTokens)));
   const cost = numberValue(archived.costUsd);
@@ -558,10 +558,10 @@ function isLiveUnderSplitId(period, entry, session) {
   return Boolean(period?.sessions?.[`${split}:${sessionId}`]);
 }
 
-function shouldApplyPeriod(periodName, entry, now) {
+function shouldApplyPeriod(periodName, entry, todayKey, monthKey) {
   const window = entry?.periodWindows?.[periodName] || {};
-  if (periodName === 'today') return (window.day || entry.day) === localDay(now);
-  if (periodName === 'month') return (window.month || entry.month) === localMonth(now);
+  if (periodName === 'today') return (window.day || entry.day) === todayKey;
+  if (periodName === 'month') return (window.month || entry.month) === monthKey;
   return periodName === 'allTime';
 }
 
@@ -571,6 +571,13 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     : normalizeSessionUsageArchive(archive);
   const forkParents = legacyPiForkParents(normalizedArchive, summary, options);
   const now = toDate(options.now);
+  let todayKey = null;
+  let monthKey = null;
+  const shouldApply = (periodName, entry) => {
+    if (periodName === 'today') return shouldApplyPeriod(periodName, entry, todayKey ??= localDay(now));
+    if (periodName === 'month') return shouldApplyPeriod(periodName, entry, undefined, monthKey ??= localMonth(now));
+    return periodName === 'allTime';
+  };
   const next = options.mutate === true ? summary : cloneJson(summary);
   const periodContainer = next.periods && typeof next.periods === 'object' ? next.periods : next;
   for (const periodName of PERIODS) {
@@ -599,7 +606,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
     for (const periodName of PERIODS) {
       const session = entry.periods?.[periodName];
-      if (!session || !shouldApplyPeriod(periodName, entry, now)) continue;
+      if (!session || !shouldApply(periodName, entry)) continue;
       // Same rule as the client archive: never create a period the summary does
       // not have. A progressive preview is marked partial by the periods it
       // omits, and a partial that looks complete loses the attribution fields
@@ -615,7 +622,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
       selectRetainedRow(retainedRows, { periodName, period, key, entry, session, observedAt, archiveKey });
     }
   }
-  replayRetainedRows(retainedRows, forkParents);
+  replayRetainedRows(retainedRows, forkParents, options.shareSessions === true);
   return next;
 }
 
@@ -630,7 +637,7 @@ function selectRetainedRow(retainedRows, row) {
   retainedRows.set(selectionKey, row);
 }
 
-function replayRetainedRows(retainedRows, forkParents) {
+function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
   const supersededRows = [];
   const mergedRows = [];
   for (const { period, key: archiveKey, entry, session } of retainedRows.values()) {
@@ -648,7 +655,7 @@ function replayRetainedRows(retainedRows, forkParents) {
       supersededRows.push([period, archiveKey, session, entry.supersededBy]);
       continue;
     }
-    addArchivedSession(period, session, archiveKey);
+    addArchivedSession(period, session, archiveKey, shareSessions);
   }
 
   for (const [period, archiveKey, entry, session] of mergedRows) {
@@ -665,13 +672,13 @@ function replayRetainedRows(retainedRows, forkParents) {
       supersededRows.push([period, archiveKey, session, supersededBy]);
       continue;
     }
-    addArchivedSession(period, session, archiveKey);
+    addArchivedSession(period, session, archiveKey, shareSessions);
   }
 
   // Legacy Cursor events and inherited Pi fork copies are judged after every
   // other row has replayed. Without the replacement, retain the only record.
   for (const [period, archiveKey, session, supersededBy] of supersededRows) {
-    if (!period.sessions[supersededBy]) addArchivedSession(period, session, archiveKey);
+    if (!period.sessions[supersededBy]) addArchivedSession(period, session, archiveKey, shareSessions);
   }
 }
 
@@ -684,14 +691,14 @@ const RANGE_PROJECT_FIELDS = Object.freeze(['projectId', 'projectLabel']);
 // days in that range, plus its retained Today when the range ends today. Its
 // title, project and links come from its All Time row; every count comes from
 // the days themselves.
-function sessionForRange(entry, window, today, now, key) {
+function sessionForRange(entry, window, today, key) {
   const single = window.start === window.end && window.start < today ? entry.days?.[window.start] : null;
   const days = window.start === window.end
     ? (single ? [[window.start, single]] : [])
     : Object.entries(entry.days || {}).filter(([day]) => day >= window.start && day <= window.end && day < today);
   const rows = days.map(([, value]) => value.session);
   const captures = days.map(([, value]) => Date.parse(value.capturedAt) || 0);
-  if (window.start <= today && today <= window.end && entry.periods?.today && shouldApplyPeriod('today', entry, now)) {
+  if (window.start <= today && today <= window.end && entry.periods?.today && shouldApplyPeriod('today', entry, today)) {
     rows.push(entry.periods.today);
     captures.push(Date.parse(entry.periodWindows?.today?.capturedAt || entry.capturedAt || '') || 0);
   }
@@ -772,7 +779,7 @@ function applySessionDayArchive(summary, archive, options = {}) {
     const relevant = window.start === window.end ? dayCandidates.get(window.start) : candidates;
     for (const [key, entry, archiveKey] of relevant) {
       if (range.sessions?.[key]) continue;
-      const restored = sessionForRange(entry, window, today, now, key);
+      const restored = sessionForRange(entry, window, today, key);
       if (!restored) continue;
       // Copied only once a row can reach the range, never written in place.
       if (!targets.has(name)) targets.set(name, writablePeriod(range));
@@ -780,7 +787,7 @@ function applySessionDayArchive(summary, archive, options = {}) {
     }
   }
   if (!targets.size) return summary;
-  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options));
+  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options), true);
   const nextRanges = { ...ranges };
   for (const [name, target] of targets) nextRanges[name] = target;
   return { ...summary, nativeRanges: nextRanges };

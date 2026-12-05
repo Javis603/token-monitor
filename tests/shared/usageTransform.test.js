@@ -308,7 +308,7 @@ test('only live non-preview transform shares canonical rows while project() and 
   const settings = { clients: 'codex', projectsEnabled: true, archivedClientUsage: captureArchivedClientUsage({}, { today: claude, allTime: claude }, ['claude'], now) };
   const transform = createUsageTransform({ store: fakeStore(), getSettings: () => settings });
 
-  // Public project() detaches nativeRanges and archived client sessions, and normalizes raw cold-start disk anchors.
+  // Public project() detaches nativeRanges, archived client sessions, and retained session maps, and normalizes legacy disk anchors.
   const rawAllTime = JSON.parse(JSON.stringify(source.allTime));
   delete rawAllTime.clientUnclassifiedTokens;
   rawAllTime.clients['lm-studio'] = 20;
@@ -319,11 +319,17 @@ test('only live non-preview transform shares canonical rows while project() and 
     configFingerprint: configFingerprint('codex', '2024-01-01', true), fullScanAt: AT
   }, { clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: true, wslScanEnabled: false, now });
   seed.nativeRanges = { last7: normalizePeriod(source.allTime) };
-  const projected = transform.project(seed, { version: 1, sessions: {} }, now);
+  const retained = captureSessionUsageArchive({}, {
+    updatedAt: AT,
+    allTime: normalizePeriod({ totalTokens: 11, clients: { codex: 11 }, sessions: { 'codex:r1': { client: 'codex', sessionId: 'r1', totalTokens: 11, models: { 'gpt-5': 11 } } } })
+  }, now);
+  const projected = transform.project(seed, retained, now);
   projected.nativeRanges.last7.sessions['codex:c1'].totalTokens = 999;
   projected.allTime.sessions['claude:cl1'].totalTokens = 999;
+  projected.allTime.sessions['codex:r1'].models['gpt-5'] = 999;
   assert.equal(seed.nativeRanges.last7.sessions['codex:c1'].totalTokens, 42);
   assert.equal(settings.archivedClientUsage.clients.claude.periods.allTime.sessions['claude:cl1'].totalTokens, 40);
+  assert.equal(retained.sessions['codex:r1'].periods.allTime.models['gpt-5'], 11);
   assert.ok(projected.allTime.sessions['lmstudio:s1'] && !projected.allTime.sessions['lm-studio:s1']);
 
   // Live non-preview transform() shares nativeRanges without mutating source.

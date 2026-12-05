@@ -161,7 +161,8 @@ function createUsageTransform(options = {}) {
           now,
           canonical: true,
           canonicalSummary: true,
-          mutate: true
+          mutate: true,
+          shareSessions: live
         }), archive, archiveOptions);
     delete visibleSummary.sessionUsageArchiveFullScan;
     projectDailySessionPeriods(days, visibleSummary,
