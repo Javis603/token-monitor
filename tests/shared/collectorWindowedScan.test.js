@@ -515,3 +515,26 @@ test('a calendar-only scanner rejects the timestamp before scanning and keeps th
     assert.equal(calls.length, 3);
   });
 });
+
+test('a scanner that excludes every requested client leaves 24H unavailable', () => withSpawn(
+  (args) => {
+    if (args.includes('--help')) return { stdout: '--client [possible values: claude]' };
+    const clients = args[args.indexOf('--client') + 1];
+    if (clients.split(',').includes('qodercn')) {
+      return { code: 2, stderr: "error: invalid value 'qodercn' for '--client <CLIENTS>'" };
+    }
+    return { stdout: JSON.stringify({ entries: [] }) };
+  },
+  async (calls, { collectUsageOnce }) => {
+    const options = baseOptions({ clients: 'qodercn' });
+    assert.equal((await collectUsageOnce(options)).today.totalTokens, 0);
+    const callCount = calls.length;
+    const rolling = await collectUsageOnce({ ...options, rolling24hActive: true });
+    assert.equal(rolling.localRollingUsage, null);
+    assert.equal(calls.length, callCount, 'the cached client filter skips the subprocess');
+
+    const empty = await collectUsageOnce({ ...options, clients: '', rolling24hActive: true });
+    assert.equal(empty.localRollingUsage.period.totalTokens, 0);
+    assert.equal(empty.localRollingUsage.incomplete, false);
+  }
+));

@@ -780,15 +780,14 @@ async function runTokscaleWindows({ windows, onHourly, ...input }) {
   const { identity } = tokscaleCommand();
   if (tokscaleWindowSupport.get(identity) === false) return null;
   const calendarWindows = windows.filter(({ since }) => !since?.startsWith('@'));
+  // Capability filtering can skip the scan entirely. In that case there is
+  // no timestamp report, even though the calendar fallback supplies empty rows.
+  const emptyResult = {
+    schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
+    windows: Object.fromEntries(calendarWindows.map(({ name }) => [name, { entries: [] }]))
+  };
   const attempt = (selected) => {
     const leadingFlags = selected.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
-    const emptyResult = {
-      schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
-      windows: Object.fromEntries(selected.map(({ name, since }) => [name, {
-        entries: [],
-        ...(since?.startsWith('@') ? { timedActivity: { hourlyTokens: {}, activeTimeMs: 0 } } : {})
-      }]))
-    };
     return runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
   };
   let json;
