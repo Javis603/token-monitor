@@ -92,6 +92,7 @@ function fixture(platform = 'linux') {
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
     canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {}, scheduleSessionExpiry() {},
+    updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     syncPluginQuotaSurfaceDemand() {}, dockAppearancePreview: null,
     ipcMain: new EventEmitter(),
     DEFAULT_WINDOW: { width: 340, height: 650 }, WINDOW_LIMITS: {},
@@ -117,6 +118,7 @@ function fixture(platform = 'linux') {
     scheduleMainWindowShowSync() {}, sendFloatingBubbleState() {}, sendMainWindowVisibility() {},
     restoreWindowMaximizedForReveal: () => false, revealWindow: win => win.show(),
     sendMainWindowEvent: channel => summons.push(channel),
+    sendDesktopLiveRateToWidget: () => summons.push('liveRate:push'),
     setTimeout(callback, ms) {
       const timer = { callback, ms, unref() { this.unrefed = true; } };
       timers.add(timer);
@@ -205,6 +207,20 @@ test('a macOS main window rebuilt after screen lock restores its transparent can
   assert.equal(next.visible, true);
   next.webContents.emit('did-finish-load');
   assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
+});
+
+test('reloading retained Windows contents replays the speed card after a host transfer', () => {
+  const { context, original, addWindow, summons } = fixture('win32');
+  context.settings.showLiveTokenRate = true;
+  const next = addWindow('widget');
+  next.webContents = original.webContents;
+  context.mainWindow = next;
+  original.destroy();
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(summons, ['liveRate:push']);
+  context.mainWindow = addWindow('widget');
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(summons, ['liveRate:push'], 'a detached page cannot replay to the new widget');
 });
 
 test('a dependent window preserves the UI and keeps the existing Notch lock behavior', () => {
