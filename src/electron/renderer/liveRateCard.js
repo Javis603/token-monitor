@@ -44,7 +44,7 @@
     const other = sample?.[burn ? 'speed' : 'burn'];
     const secondary = [];
     if (hasSample && other !== null && other !== undefined) {
-      secondary.push(t(burn ? 'liveRate.card.speedReading' : 'liveRate.card.burnReading', { value: `${format(other)} ${otherUnit}` }));
+      secondary.push(`≈ ${format(other)} ${otherUnit}`);
     }
     if (sample && sample.deviceCount > 1 && sample.devices.length < sample.deviceCount) {
       secondary.push(t('edgeDock.rate.devices', { count: sample.deviceCount }));
@@ -55,8 +55,8 @@
 
   /** @param {HTMLElement} card
    * @param {{ t: Translate, details: ReturnType<typeof describe>, history: HistoryPoint[],
-   *           now?: number, interactive?: boolean }} options */
-  function render(card, { t, details, history, now = Date.now(), interactive = false }) {
+   *           now?: number }} options */
+  function render(card, { t, details, history, now = Date.now() }) {
     const document = card.ownerDocument;
     /** @template {keyof HTMLElementTagNameMap} Tag
      * @param {Tag} tag @param {string} className @param {string} [text] */
@@ -66,7 +66,7 @@
       if (text !== undefined) element.textContent = text;
       return element;
     }
-    const { mode, unit, hasSample, live, value, reading, secondary, entries } = details;
+    const { mode, unit, hasSample, live, value, secondary, entries } = details;
     const burn = mode === 'burn';
 
     const header = node('header', 'live-rate-card-header');
@@ -74,24 +74,22 @@
     const dot = node('span', 'live-rate-card-dot');
     dot.setAttribute('aria-hidden', 'true');
     status.classList.toggle('is-live', live);
-    status.append(dot, node('span', '', t(!hasSample ? 'edgeDock.rate.noSample' : live ? 'edgeDock.rate.live' : 'liveRate.card.lastReading')));
-    header.append(node('span', 'live-rate-card-title', t(burn ? 'liveRate.card.burnTitle' : 'edgeDock.stat.liveRate')), status);
+    status.append(dot, node('span', '', t(!hasSample ? 'edgeDock.rate.noSample' : live ? 'edgeDock.rate.live' : 'edgeDock.rate.idle')));
+    const title = node('span', 'live-rate-card-title', t('edgeDock.stat.liveRate'));
+    header.append(title, status);
 
     const overview = node('div', 'live-rate-overview');
     overview.classList.toggle('is-idle', !live);
     overview.classList.toggle('is-burn', burn);
     const headline = node('div', 'live-rate-headline');
-    const figure = node(interactive ? 'button' : 'div', 'live-rate-figure');
+    const figure = node('button', 'live-rate-figure');
+    figure.type = 'button';
+    figure.dataset.rateMode = mode;
+    figure.setAttribute('aria-description', t('edgeDock.rate.switch'));
     const unitNode = node('span', 'live-rate-unit', unit);
-    figure.append(node('strong', '', value), unitNode);
-    if (interactive) {
-      figure.setAttribute('type', 'button');
-      figure.dataset.rateMode = mode;
-      figure.setAttribute('aria-description', t('edgeDock.rate.switch'));
-      const swap = node('span', 'live-rate-swap', '⇄');
-      swap.setAttribute('aria-hidden', 'true');
-      figure.append(swap);
-    }
+    const swap = node('span', 'live-rate-swap', '⇄');
+    swap.setAttribute('aria-hidden', 'true');
+    figure.append(node('strong', '', value), unitNode, swap);
     headline.append(figure);
 
     if (secondary) headline.append(node('span', 'live-rate-secondary', secondary));
@@ -115,12 +113,11 @@
       row.dataset.key = model;
       const icon = node('span', `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`);
       icon.setAttribute('aria-hidden', 'true');
-      row.append(icon, node('span', 'live-rate-model-name', model));
-      if (entries.length > 1 || modelReading !== reading) row.append(node('span', 'live-rate-model-value', modelReading));
+      row.append(icon, node('span', 'live-rate-model-name', model), node('span', 'live-rate-model-value', modelReading));
       models.append(row);
     }
     if (entries.length) card.append(models);
-    return { figure, unitNode };
+    return { figure, unitNode, title };
   }
 
   const api = { describe, render };

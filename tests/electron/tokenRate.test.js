@@ -657,15 +657,17 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
 });
 
 test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
+  assert.match(html, /id="liveTokenRateCard"[^>]*role="dialog"[^>]*aria-labelledby="liveTokenRateCardTitle"/);
   assert.match(html, /id="liveTokenRateCardBody"[^>]*tabindex="-1"/);
   class FixtureNode extends EventTarget {
     states = new Set();
     contains(node) { return node === this || node === this.child; }
-    matches(selector) { return this.states.has(selector); }
+    matches(selector) { return selector.split(', ').some(state => this.states.has(state)); }
   }
   const button = new FixtureNode();
   const document = new EventTarget();
   button.ownerDocument = document;
+  button.focus = () => { document.activeElement = button; };
   const card = new FixtureNode();
   const body = new FixtureNode();
   card.child = body;
@@ -695,12 +697,24 @@ test('the footer card stays open while moving to its scroll area and accepts key
   assert.equal(open, true);
   button.states.add(':focus-within');
   dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
-  assert.equal(open, true);
+  assert.equal(open, false, 'mouse focus alone does not keep the tooltip open');
+  button.states.add(':focus-visible');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true, 'keyboard focus keeps the tooltip open');
+  document.activeElement = body;
   dispatch(document, 'keydown', { key: 'Escape', isComposing: true });
   assert.equal(open, true);
+  assert.equal(document.activeElement, body);
   dispatch(document, 'keydown', { key: 'Escape' });
   assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'Escape returns focus from the card to its trigger');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerdown');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false, 'clicking an already keyboard-focused trigger allows pointer dismissal');
   button.states.delete(':focus-within');
+  button.states.delete(':focus-visible');
   dispatch(button, 'focusin');
   card.states.add(':hover');
   dispatch(button, 'focusout', { relatedTarget: new FixtureNode() });
@@ -715,7 +729,7 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   const { translate } = require(path.join(rendererDir, 'i18n.js'));
   const cardUpdates = [];
   const classList = { toggle() {}, remove() {} };
-  const body = { scrollTop: 0 };
+  const body = { scrollTop: 0, ownerDocument: { createElement: () => ({ childNodes: [] }) } };
   const button = { classList, dataset: {}, setAttribute(key, value) { this[key] = value; } };
   let open = false;
   let hidden = false;
@@ -739,10 +753,12 @@ test('footer updates while closed, builds the latest card on open, and ignores t
     isSettingsSurfaceVisible: () => false, settingsDomSyncPending: false, ensureServiceStatusTicker() {},
     statsRenderScheduler: { visibilityChanged: () => true, flush() {} },
     currentLocale: () => 'en', effectiveCompactTokenUnits: () => 'western', effectiveLiveTokenRateScope: () => 'device',
+    toggleTokenRateMode() {}, rendererDom: { reconcileChildren() {} },
     t: (key, values) => translate('en', key, values),
     window: {
       tokenMonitor: { onLiveTokenRatePush(handler) { receiveReading = handler; } },
-      TokenMonitorLiveRateCard: { ...cardApi, render: (_, options) => cardUpdates.push(options) }
+      TokenMonitorLiveRateCard: { ...cardApi, render(_, options) { cardUpdates.push(options); return { figure: {}, title: {} }; } },
+      TokenMonitorPressActivation: { activateOnPress() {} }
     }
   });
   const section = (start, stop) => app.slice(app.indexOf(start), app.indexOf(stop));
@@ -761,6 +777,7 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   assert.equal(cardUpdates.length, 0);
   context.renderLiveTokenRate(true);
   assert.equal(cardUpdates[0].details.reading, '40 tok/s');
+  assert.equal(cardUpdates[0].details.secondary, '≈ 1.0K TPM');
   assert.equal(cardUpdates[0].history.length, 2);
   open = true;
   titleFrame();
@@ -770,6 +787,7 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   body.scrollTop = 19;
   context.renderTokenRate();
   assert.equal(cardUpdates[1].details.reading, '1.0K TPM');
+  assert.equal(cardUpdates[1].details.secondary, '≈ 40 tok/s');
   assert.equal(body.scrollTop, 19);
 
   hidden = true;
