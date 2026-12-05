@@ -1033,7 +1033,8 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
     getMaterialOptions: () => f.material || { enabled: false },
     syncWindowsMaterial: (_win, options) => f.materials.push(options),
     getOpenMode: () => f.mode, now: () => f.clock || 0, setFrameTimer: fn => { f.frame = fn; return 1; }, clearFrameTimer: () => { f.frame = null; }, setTimer: fn => { f.timer = fn; return 1; }, clearTimer: () => { f.timer = null; },
-    isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; } });
+    isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; },
+    rememberWindow: (provider, windowKey) => { (f.remembered ||= []).push([provider, windowKey]); } });
   f.shown = () => f.window.visible && !f.window.ignoreMouse;
   f.controller.register();
   f.handlers = handlers;
@@ -1157,6 +1158,27 @@ test('pinning the visible history supersedes an earlier explicit account switch'
 
   assert.equal(await switchToB, false);
   assert.equal(f.lastPayload.title, 'A');
+});
+
+test('only the history card may set the provider window it remembers', async t => {
+  const f = previewFixture(t);
+  await f.open('a', true);
+  assert.equal(f.shown(), true);
+  const handler = f.handlers.get('limitsHistory:rememberWindow');
+
+  handler({ sender: f.owner.webContents }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, undefined, 'the source widget cannot choose for the card');
+
+  handler({ sender: {} }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, undefined, 'an unrelated sender cannot choose for the card');
+
+  handler({ sender: f.window.webContents }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, [['opencode', 'monthly']], 'the card itself reports the window it shows');
+
+  f.controller.hide();
+  handler({ sender: f.window.webContents }, 'opencode', 'weekly');
+  assert.deepEqual(f.remembered, [['opencode', 'monthly'], ['opencode', 'weekly']],
+    'a hidden card still reports: the click that dismissed it was a choice');
 });
 
 test('a refresh finishing after an account switch cannot update the new history card', async t => {
@@ -2025,6 +2047,7 @@ for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 
   const row = provider(at(2, 10));
   const dock = change.startsWith('dock-');
   let manual = { limits: { providers: [row] } };
+  const preferredWindow = require('../../src/shared/limits/usageItems').limitWindowKey(row.windows[0]);
   let complete;
   const context = {
     latestStats: { limits: { providers: dock ? [] : [row] } }, statsPushSource: null, hubModeGeneration: 0, scope: 'local',
@@ -2036,7 +2059,9 @@ for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 
       assert.equal(queried, row);
       return new Promise(resolve => { complete = resolve; });
     } }),
-    settings: {}, historyWindowHidden: () => false, historyMaskEmail: value => value,
+    limitsHistoryWindow: require('../../src/shared/limits/usageItems').limitsHistoryWindow,
+    settings: { limitsHistoryWindows: { [row.provider]: preferredWindow } },
+    historyWindowHidden: () => false, historyMaskEmail: value => value,
     historyProviderCatalog: [], historyVendorColors: () => ({}),
     fontSettingsApi: require('../../src/shared/fontSettings'),
     trayMenuLocale: () => 'zh-CN',
@@ -2061,6 +2086,7 @@ for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 
   if (change === 'activity' || change === 'dock-manual') {
     assert.ok(result);
     assert.equal(result.windows.length, 1);
+    assert.equal(result.preferredWindow, preferredWindow, 'both history surfaces use the provider preference');
     assert.match(result.interfaceFont, /^"Token Monitor Noto Sans SC", "Token Monitor YaHei UI", /);
   } else assert.equal(result, change === 'quota' || change === 'dock-replaced' ? undefined : null);
 });

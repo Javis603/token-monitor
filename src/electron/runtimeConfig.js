@@ -46,7 +46,7 @@ const USAGE_STRUCTURAL_KEYS = Object.freeze([
 const USAGE_CONFIG_FINGERPRINT_KEYS = Object.freeze([
   'clients',
   'codexDotsEnabled',
-  'nativeRangesEnabled', 'dailySessionSyncEnabled', 'recentTokenUsageEnabled',
+  'nativeRangesEnabled', 'dailySessionSyncEnabled',
   'weekStartsOn',
   'customScanPaths',
   'allTimeSince',
@@ -128,7 +128,6 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,
     nativeRangesEnabled: context.nativeRangesEnabled === true,
-    recentTokenUsageEnabled: context.recentTokenUsageEnabled === true,
     dailySessionSyncEnabled: context.dailySessionSyncEnabled === true,
     ...(Number.isInteger(context.weekStartsOn) ? { weekStartsOn: context.weekStartsOn } : {}),
     onError: context.onError,

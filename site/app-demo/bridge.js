@@ -29,9 +29,13 @@ function getDemoHost() {
 var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
+// The website presents the App in dark appearance, including standalone demo pages.
+var demoColorScheme = "dark";
+var siteVendorColors = Object.fromEntries(vendors.VENDOR_PRESENTATION
+  .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
+  .map(entry => [entry.id, "#ffffff"]));
 var settings = demoSettings();
 var hostLayout = null;
-var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
 // The hero's dashboard is a product preview fixed at its top; leaving any of
 // its overflow regions scrollable would capture the page's wheel gestures.
@@ -48,16 +52,8 @@ if (embed === "hero") {
   document.addEventListener("keydown", enableDashboardScroll, true);
 }
 
-// The visitor's appearance stands in for macOS's. With the default "follow
-// system" appearance the App picks its Dark or Light palette from this, the
-// same way main.js does from nativeTheme; Classic only applies when a user
-// has saved their own colours.
-function systemScheme() {
-  return !schemeQuery || schemeQuery.matches ? "dark" : "light";
-}
-
 function nativeMaterialState() {
-  return { type: "vibrancy", colorScheme: systemScheme(), reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
+  return { type: "vibrancy", colorScheme: demoColorScheme, reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
 }
 
 // A fresh install's settings (injected at build time from main.js's
@@ -66,9 +62,7 @@ function demoSettings() {
   var lang = params.get("lang");
   var demoLimitProviders = DEMO_LIMIT_PROVIDERS.join(",");
   return Object.assign({}, __TM_DEFAULT_SETTINGS__, {
-    vendorColors: Object.fromEntries(vendors.VENDOR_PRESENTATION
-      .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
-      .map(entry => [entry.id, "#ffffff"])),
+    vendorColors: siteVendorColors,
     limitProviders: demoLimitProviders,
     limitProviderOrder: demoLimitProviders,
     homeLimitProviderOrder: demoLimitProviders,
@@ -135,7 +129,7 @@ function dockItems() {
 
 function dockAppearance() {
   var presets = window.TokenMonitorThemePresets;
-  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, systemScheme())) : settings.themeColors;
+  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, demoColorScheme)) : settings.themeColors;
   // macOS has no font context (main.js windowsFontContext() is Windows-only).
   var appearance = Object.assign({}, settings, { themeColors: themeColors });
   delete appearance.fontContext;
@@ -421,13 +415,20 @@ function heroReady() {
   if (!hostedHero) startHeroUpdates();
 }
 
+function updateDemoSettings(patch) {
+  settings = Object.assign({}, settings, patch);
+  emit("onSettingsPush", clone(settings));
+  if (surface) renderDock();
+  return settings;
+}
+
 var handlers = {
   "getSettings": function () { return settings; },
   "updateSettings": function (patch) {
-    settings = Object.assign({}, settings, patch || {});
-    emit("onSettingsPush", clone(settings));
-    if (surface) renderDock();
-    return settings;
+    if (patch && Object.hasOwn(patch, "vendorColors")) {
+      patch = { ...patch, vendorColors: { ...siteVendorColors, ...patch.vendorColors } };
+    }
+    return updateDemoSettings(patch);
   },
   "getStats": function () {
     seedDashboardRates();
@@ -445,7 +446,7 @@ var handlers = {
   },
   "getDashboardHistory": function () { return current.history; },
   "getStreamStatus": function () { return { connected: true, mode: "client" }; },
-  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: systemScheme() === "dark" }; },
+  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: true }; },
   "getNativeMaterialState": function () { return nativeMaterialState(); },
   "getAllTimeSessions": function () { return { sessions: [] }; },
   "getArchivedSessionCount": function () { return 0; },
@@ -571,12 +572,6 @@ window.addEventListener("pagehide", function () {
   heroFirstTick = undefined;
 });
 window.addEventListener("pageshow", function (event) { if (event.persisted) startDemoUpdates(); });
-
-if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
-  emit("onNativeMaterialState", nativeMaterialState());
-  emit("onSystemUiThemePush", { dark: systemScheme() === "dark" });
-  if (surface) renderDock();
-});
 
 window.addEventListener("message", function (event) {
   if (event.origin !== window.location.origin || !event.data) return;

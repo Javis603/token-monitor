@@ -430,6 +430,37 @@ test('dashboard.html wires the shared modules and the two panels', () => {
   assert.match(html, /id="rangeSelect"/);
 });
 
+test('dashboard trend range buttons expose and update their pressed state', () => {
+  const state = { range: '30' };
+  const ranges = ['7', '30'];
+  const buttons = ranges.map((value) => ({
+    dataset: { val: value },
+    classList: { toggle: (_name, active) => { activeByRange[value] = active; } },
+    addEventListener(_event, listener) { this.click = () => listener({ target: this }); },
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const activeByRange = {};
+  const rangeSelect = { querySelectorAll: () => buttons };
+  const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', {
+    RANGES: ranges,
+    state,
+    els: { rangeSelect },
+    escapeHtml: (value) => value,
+    t: (key) => key,
+    hideTooltip() {},
+    syncSegIndicator() {},
+    render() {}
+  });
+
+  populate();
+  assert.match(rangeSelect.innerHTML, /class="range-btn" data-val="7" aria-pressed="false"/);
+  assert.match(rangeSelect.innerHTML, /class="range-btn active" data-val="30" aria-pressed="true"/);
+  buttons[0].click();
+  assert.equal(state.range, '7');
+  assert.deepEqual(activeByRange, { 7: true, 30: false });
+  assert.deepEqual(buttons.map((button) => button['aria-pressed']), ['true', 'false']);
+});
+
 test('dashboard.css declares chart classes and a flat theme override', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.candle-up/);
@@ -1437,7 +1468,7 @@ test('remote sessions never read local transcripts, delayed Hub A history is fen
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -1769,7 +1800,7 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   };
   const uiContext = {
     els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, legend: legendEl },
-    state: { range: '7', dailyRange: '7', soloKey: null, trendMetric: 'tokens' },
+    state: { range: '7', soloKey: null, trendMetric: 'tokens' },
     charts,
     document: { activeElement: focusTarget },
     todayKey: () => '2026-11-26',
@@ -1785,24 +1816,19 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => k
   };
   vm.runInNewContext(js.slice(js.indexOf('function findByDataset'), js.indexOf('\nfunction renderTrends')), uiContext);
-  const ledgerOverview = {
+  uiContext.renderDailyLedger({
     dailyLedger: [
       { date: '2026-11-26', tokens: 300, cost: 1, deltaPercent: null },
       { date: '2026-11-10', tokens: 100, cost: 0.5, deltaPercent: null }
     ]
-  };
-  uiContext.renderDailyLedger(ledgerOverview);
+  });
   assert.match(ledgerEl.innerHTML, /2026-11-26/);
   assert.doesNotMatch(ledgerEl.innerHTML, /2026-11-10/);
   assert.equal(focusCalls, 1, 'keyboard focus should restore onto matching rebuilt ledger row');
-  const dailyMarkup = ledgerEl.innerHTML;
-  uiContext.state.range = '24h';
-  uiContext.renderDailyLedger(ledgerOverview);
-  assert.equal(ledgerEl.innerHTML, dailyMarkup, 'hourly chart selection preserves the daily ledger even without hourly data');
 
   uiContext.document.activeElement = legendRow;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });
-  assert.equal(focusCalls, 3, 'keyboard focus should restore onto matching rebuilt legend row');
+  assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -1890,7 +1916,7 @@ test('dashboard guards synced ambiguous transcripts, native activity redaction, 
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -2339,7 +2365,7 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3134,7 +3160,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3402,9 +3428,6 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       activityPane: makeEl(),
       heatmap: makeEl(),
       chart: chartEl,
-      rangeSelect: makeEl(),
-      hourlyReading: makeEl(),
-      hourlyCoverage: makeEl(),
       legend: makeEl(),
       dailyLedger: dailyLedgerEl,
       ledgerMeta: makeEl(),
@@ -3418,8 +3441,6 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       workModeBtns: [],
       tooltip: { matches: () => false, classList: { contains: () => true } }
     },
-    RANGES: ['7', '30', '90', '365', 'all'],
-    syncSegIndicator() {},
     modelApi: dashboardModel,
     charts,
     deviceRateTracker: { getSample: () => null },
@@ -3467,8 +3488,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     document: { hidden: false, querySelector: () => null }
   };
 
-  const snippet = js.slice(js.indexOf('function populateRangeSelect('), js.indexOf('\nfunction displayColor('))
-    + '\n' + js.slice(js.indexOf('function renderLegend('), js.indexOf('\nfunction renderBreakdown('))
+  const snippet = js.slice(js.indexOf('function renderLegend('), js.indexOf('\nfunction renderBreakdown('))
     + '\n'
     + js.slice(js.indexOf('function renderDeviceSelector('), js.indexOf('\nfunction animateMetricText('))
     + '\n'
@@ -3522,7 +3542,6 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   context.state.statsMode = 'local';
   context.renderNow();
   assert.ok(scopeClasses.has('hidden'), 'local mode hides the header device shortcut');
-  assert.match(context.els.rangeSelect.innerHTML, /data-val="24h"/);
   assert.equal(context.state.overview?.dailyLedger?.[0]?.tokens, 900);
   context.state.statsMode = 'sync';
 
@@ -3603,7 +3622,7 @@ test('dashboard open group drawer revalidates member ownership on click and pres
       statsMode: 'sync'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3942,7 +3961,7 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle: { textContent: '' },

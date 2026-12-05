@@ -27,7 +27,7 @@ test('period tabs use one sliding selection indicator', () => {
   assert.match(html, /<nav id="periodTabs" class="tabs"[\s\S]*?<span class="tab-indicator" aria-hidden="true"><\/span>[\s\S]*?data-period="today"[\s\S]*?data-period="month"[\s\S]*?data-period="allTime"/);
   assert.match(css, /grid-template-columns:\s*repeat\(var\(--period-count\), minmax\(0, 1fr\)\)/);
   assert.match(css, /\.tab-indicator\s*\{[^}]*transform:\s*translate3d\(calc\(var\(--period-index\)/s);
-  assert.match(css, /\.tab-indicator\s*\{[^}]*transition:\s*transform 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\)/s);
+  assert.match(css, /\.tab-indicator\s*\{[^}]*transition:\s*transform 220ms cubic-bezier\(0\.32, 1\.18, 0\.48, 1\)/s);
   assert.match(app, /style\.setProperty\('--period-index', String\(activeIndex\)\)/);
   assert.match(app, /tab\.setAttribute\('aria-pressed', String\(active\)\)/);
 });

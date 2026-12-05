@@ -193,6 +193,7 @@ function createFixture(options = {}) {
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
     readLimitHistory: options.readLimitHistory,
+    rememberLimitHistoryWindow: options.rememberLimitHistoryWindow,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
@@ -796,6 +797,38 @@ test('sidebar history reads only the open provider card and grows below the orig
   fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
   reads[3].resolve(data);
   assert.equal(await stale, null);
+});
+
+test('Edge Dock saves a window choice for the account in its current quota card', (t) => {
+  const account = { provider: 'codex', accountKey: 'first' };
+  const writes = [];
+  const fixture = createFixture({ rememberLimitHistoryWindow: (...args) => writes.push(args) });
+  t.after(() => fixture.controller.stop());
+  const rail = { sender: fixture.windowFor('rail').webContents };
+  const bubble = fixture.windowFor('bubble');
+  const sender = { sender: bubble.webContents };
+  fixture.controller.setCells([{ id: 'codex', kind: 'provider', accounts: [{ record: account }] }]);
+  fixture.ipcMain.emit('edgeDock:click', rail, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex', height: 180 });
+  const request = {
+    key: historyRowKey(account), cellId: 'codex', reveal: sentPayload(bubble, 'bubble').reveal,
+    windowKey: require('../../src/shared/limits/usageItems').limitWindowKey({ kind: 'session' })
+  };
+  const choose = (event, payload) => fixture.ipcMain.emit('edgeDock:rememberLimitHistoryWindow', event, payload);
+
+  choose(rail, request);
+  choose(sender, { ...request, reveal: request.reveal - 1 });
+  choose(sender, { ...request, key: historyRowKey({ ...account, accountKey: 'other' }) });
+  fixture.settings.edgeDockHistoryOpenMode = 'off';
+  choose(sender, request);
+  assert.deepEqual(writes, []);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'hover';
+  choose(sender, request);
+  fixture.settings.edgeDockHistoryOpenMode = 'click';
+  choose(sender, request);
+  choose(sender, { ...request, interactive: true });
+  assert.deepEqual(writes, [['codex', request.windowKey], ['codex', request.windowKey]]);
 });
 
 test('dragging onto another display moves the dock there and persists its id', async (t) => {
@@ -1771,6 +1804,28 @@ test('an always-visible rail unfurls from its centre when it appears by itself',
   // A page that never reports its paint does not leave the rail stuck on the nub.
   advance(1200);
   assert.equal(sentPayload(rail, 'rail').shape.body, undefined);
+});
+
+// Locking the screen in tray mode stops the dock and unlocking starts it again
+// with the cells it already had; the rail comes back the way it does at launch.
+test('an always-visible rail unfurls again when the dock restarts', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  advance(1200);
+  const launched = sentPayload(fixture.windowFor('rail'), 'rail');
+  assert.equal(launched.unfurling, false);
+
+  fixture.controller.stop();
+  fixture.controller.sync();
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.visible, false, 'waits for the new page');
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  const opening = sentPayload(rail, 'rail');
+  assert.equal(opening.unfurling, true);
+  assert.ok(opening.shape.body, 'opens on the nub');
+  assert.ok(opening.reveal > launched.reveal, 'counts as a new reveal');
+  assert.equal(rail.opacity, 1);
 });
 
 test('a rail the pointer reveals slides in at once rather than unfurling', (t) => {

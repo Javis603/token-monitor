@@ -1,0 +1,265 @@
+/* chrome.css: shared navigation header, language menu, and footer for docs pages */
+
+/* header / nav */
+.site-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  padding: 0.85rem 0 0.35rem;
+  background: transparent;
+  border-bottom: 0;
+  color: #f4f8ff;
+  pointer-events: none;
+}
+.nav {
+  width: var(--navw);
+  min-height: 60px;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.48rem 0.58rem 0.48rem 0.62rem;
+  border: 1px solid var(--nav-border);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,0.08), rgba(255,255,255,0.025)),
+    var(--nav-bg);
+  box-shadow: 0 14px 34px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.10);
+  backdrop-filter: blur(22px) saturate(145%);
+  pointer-events: auto;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.62rem;
+  min-width: 0;
+  text-decoration: none;
+  font-weight: 780;
+  letter-spacing: 0;
+  color: var(--text-strong);
+}
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  margin: -4px 0; /* the glyph has built-in glow padding; pull it back to the cap height */
+  object-fit: contain;
+  flex: none;
+}
+.nav-actions {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+/* compact navigation controls */
+.nav-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: 38px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nav-muted);
+  text-decoration: none;
+  cursor: pointer;
+  transition: color .15s ease;
+}
+.nav-icon-btn:hover { color: var(--nav-text); background: transparent; }
+.nav-github-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.48rem;
+  width: auto;
+  height: 38px;
+  min-height: 38px;
+  margin-left: 0;
+  padding: 0.24rem 0.68rem;
+  border: 1px solid var(--nav-control-border);
+  border-radius: 12px;
+  background: var(--nav-control-bg);
+  color: var(--nav-muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+  text-decoration: none;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.nav-github-link:hover {
+  color: var(--nav-text);
+  border-color: color-mix(in srgb, var(--nav-control-border) 55%, #fff 45%);
+  background: var(--nav-control-hover);
+}
+.nav-github-link .ico { width: 18px; height: 18px; }
+.nav-github-count {
+  color: var(--nav-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.nav-docs-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 0.7rem;
+  border-radius: 12px;
+  color: var(--nav-muted);
+  font-size: 0.88rem;
+  font-weight: 750;
+  text-decoration: none;
+  transition: color .15s ease, background .15s ease;
+}
+.nav-docs-link:hover,
+.nav-docs-link[aria-current="page"] { color: var(--nav-text); background: var(--nav-control-hover); }
+.nav-docs-link:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px; }
+.site-header .brand { color: var(--nav-text); }
+
+/* icons */
+.ico { width: 1.1em; height: 1.1em; display: inline-block; flex: none; }
+.nav-icon-btn .ico { width: 18px; height: 18px; }
+
+/* Language dropdown — native details keeps click/touch and no-JS behavior;
+   main.js adds hover intent, focus handling, outside-click and Escape. */
+.lang-menu {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding-left: 0;
+}
+.lang-btn {
+  min-width: 38px;
+  width: auto;
+  gap: 0.34rem;
+  padding: 0 0.1rem;
+  list-style: none;
+  user-select: none;
+}
+.lang-btn::-webkit-details-marker { display: none; }
+.lang-symbol {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lang-chevron {
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  opacity: 0.7;
+  transition: opacity .18s ease;
+}
+.lang-menu[open] .lang-chevron {
+  opacity: 1;
+}
+.lang-menu[open] .lang-btn { color: var(--nav-text); background: transparent; }
+.lang-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  min-width: 172px;
+  max-height: calc(100vh - 84px);
+  max-height: calc(100dvh - 84px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  border: 1px solid var(--nav-control-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--nav-bg) 96%, #202127);
+  box-shadow: 0 6px 8px rgba(0,0,0,0.34);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+}
+.lang-pop::before {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 8px;
+  content: "";
+}
+.lang-menu[open] .lang-pop {
+  animation: lang-pop-in .16s cubic-bezier(.22, 1, .36, 1) both;
+  transform-origin: top right;
+}
+@keyframes lang-pop-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.lang-pop button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--nav-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease;
+}
+.lang-pop button:hover { color: var(--nav-text); background: var(--nav-control-hover); }
+.lang-pop button::after { content: "\2713"; font-size: 0.78rem; opacity: 0; }
+.lang-pop button[aria-checked="true"] { color: var(--nav-text); }
+.lang-pop button[aria-checked="true"]::after { opacity: 1; }
+.lang-pop button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lang-menu[open] .lang-pop { animation: none; }
+  .lang-chevron { transition: none; }
+}
+
+/* focus */
+.brand:focus-visible, .nav-icon-btn:focus-visible, .nav-github-link:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 980px) {
+  .nav {
+    grid-template-columns: minmax(170px, 1fr) auto;
+  }
+}
+
+@media (max-width: 680px) {
+  .site-header { padding: 0.6rem 0 0.3rem; }
+  .nav {
+    width: var(--navw);
+    grid-template-columns: auto 1fr;
+    min-height: 54px;
+    padding: 0.34rem 0.38rem;
+    gap: 0.45rem;
+  }
+  .brand span { display: none; }
+  .brand-mark { width: 34px; height: 34px; }
+  .nav-actions { gap: 0.8rem; }
+}
+
+@media (max-width: 480px) {
+  .nav-github-label { display: none; }
+}
+
+/* footer */
+.footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 2rem 0 3rem; color: var(--muted); }
+.footer-links { display: flex; flex-wrap: wrap; gap: 1rem; }
+.footer a { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); font-weight: 700; text-decoration: none; }
+.footer a:hover { color: var(--text); }
+@media (max-width: 680px) { .footer { flex-direction: column; align-items: flex-start; } }

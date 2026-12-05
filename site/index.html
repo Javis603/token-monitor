@@ -5,18 +5,33 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title data-i18n="meta.title">Token Monitor: AI Tools usage at a glance</title>
     <meta name="description" content="Token Monitor is a local-first desktop app that shows live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.description">
+    <meta property="og:site_name" content="Token Monitor">
     <meta property="og:title" content="Token Monitor" data-i18n-attr="content:meta.ogTitle">
     <meta property="og:description" content="Live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
     <meta property="og:type" content="website">
-    <meta property="og:image" content="assets/icon.png">
+    <meta property="og:url" content="https://javis-ai.com/token-monitor/">
+    <meta property="og:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Token Monitor desktop dashboard showing live tokens, velocity, active sessions, and quota limits across AI coding tools">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Token Monitor: AI Tools usage at a glance" data-i18n-attr="content:meta.title">
+    <meta name="twitter:description" content="Live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
+    <meta name="twitter:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
+    <meta name="twitter:image:alt" content="Token Monitor desktop dashboard showing live tokens, velocity, active sessions, and quota limits across AI coding tools">
     <meta name="theme-color" content="#06070a">
-    <link rel="icon" href="assets/brand-small.png">
+    <link rel="canonical" href="https://javis-ai.com/token-monitor/">
+    <link rel="icon" href="favicon.ico" sizes="32x32">
+    <link rel="icon" href="assets/icon-192.png" type="image/png" sizes="192x192">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" sizes="180x180">
+    <link rel="manifest" href="site.webmanifest">
     <script src="scripts/language.js"></script>
     <script>
       document.documentElement.classList.add("js");
       document.documentElement.lang = preferredLanguage();
-      function heroPosterUrl(kind, lang, light) {
-        return "assets/hero-" + kind + "-" + lang + (light ? "-light" : "") + ".webp?v=hero-sample";
+      function heroPosterUrl(kind, lang) {
+        return "assets/hero-" + kind + "-" + lang + ".webp?v=hero-sample";
       }
       var heroPosterPreload = document.createElement("link");
       heroPosterPreload.rel = "preload";
@@ -24,8 +39,7 @@
       heroPosterPreload.setAttribute("fetchpriority", "high");
       heroPosterPreload.href = heroPosterUrl(
         matchMedia("(max-width: 759px)").matches ? "widget" : "dashboard",
-        document.documentElement.lang,
-        matchMedia("(prefers-color-scheme: light)").matches
+        document.documentElement.lang
       );
       document.head.append(heroPosterPreload);
       function recommendedDownloadPlatform(nav) {
@@ -51,6 +65,26 @@
     <link rel="stylesheet" href="styles/site/closing.css?v=20261201-v102">
     <script src="scripts/i18n.js?v=20261201-v102" defer></script>
     <script src="scripts/main.js?v=20261201-v102" defer></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Token Monitor",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS 13+, Windows 10, Windows 11, Linux",
+        "softwareVersion": "0.105.0",
+        "url": "https://javis-ai.com/token-monitor/",
+        "downloadUrl": "https://github.com/Javis603/token-monitor/releases/latest",
+        "image": "https://javis-ai.com/token-monitor/assets/og-card.png",
+        "license": "https://github.com/Javis603/token-monitor/blob/main/LICENSE",
+        "description": "Local-first desktop app that shows live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body class="landing">
     <a class="skip-link" href="#main" data-i18n="nav.skip">Skip to content</a>
@@ -103,7 +137,7 @@
 
         <div class="shell hero-head">
           <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest" data-ambient-motion>
-            <span class="release-tag" data-release-tag>v0.102.0</span>
+            <span class="release-tag" data-release-tag>v0.105.0</span>
             <span class="release-divider" aria-hidden="true"></span>
             <span class="release-label" data-i18n="hero.release">Release notes</span>
             <svg class="release-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.25 2.25 3.5 3.75-3.5 3.75"/></svg>
@@ -154,9 +188,7 @@
                 <div class="hero-poster">
                   <noscript>
                     <picture>
-                      <source media="(max-width: 759px) and (prefers-color-scheme: light)" srcset="assets/hero-widget-en-light.webp?v=hero-sample" width="340" height="650">
                       <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp?v=hero-sample" width="340" height="650">
-                      <source media="(prefers-color-scheme: light)" srcset="assets/hero-dashboard-en-light.webp?v=hero-sample">
                       <img src="assets/hero-dashboard-en.webp?v=hero-sample" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
                     </picture>
                   </noscript>
@@ -164,16 +196,10 @@
                     function createHeroPoster(lang) {
                       var picture = document.createElement("picture");
                       picture.lang = lang;
-                      [
-                        ["(max-width: 759px) and (prefers-color-scheme: light)", "widget", true],
-                        ["(max-width: 759px)", "widget", false],
-                        ["(prefers-color-scheme: light)", "dashboard", true]
-                      ].forEach(function ([media, kind, light]) {
-                        var source = document.createElement("source");
-                        source.media = media;
-                        source.srcset = heroPosterUrl(kind, lang, light);
-                        picture.append(source);
-                      });
+                      var source = document.createElement("source");
+                      source.media = "(max-width: 759px)";
+                      source.srcset = heroPosterUrl("widget", lang);
+                      picture.append(source);
                       var img = document.createElement("img");
                       img.alt = "Token Monitor";
                       img.width = 1180;
@@ -181,7 +207,7 @@
                       img.setAttribute("fetchpriority", "high");
                       picture.append(img);
                       // Set the fallback after adding the responsive source so only one image is fetched.
-                      img.src = heroPosterUrl("dashboard", lang, false);
+                      img.src = heroPosterUrl("dashboard", lang);
                       return picture;
                     }
                     document.currentScript.parentElement.replaceChildren(createHeroPoster(document.documentElement.lang));
@@ -198,6 +224,7 @@
         </div>
 
         <div class="shell hero-tools" data-react-island="tools-directory" data-ambient-motion></div>
+        <noscript><p class="shell noscript-note">Tracks Claude Code, Codex, OpenCode, Cursor, Antigravity, Gemini CLI, Hermes Agent, GitHub Copilot, Cline, Zed, OpenRouter, and 45+ more tools and providers. <a href="https://github.com/Javis603/token-monitor#supported-tools">See the full list on GitHub</a>.</p></noscript>
       </section>
 
       <section class="section" id="desktop" data-reveal>
@@ -214,6 +241,7 @@
             <div class="desk-scene" data-react-island="live-desktop"></div>
             <button type="button" class="btn btn-primary desktop-retry" data-i18n="desktop.retry" hidden>Reload page to retry the preview</button>
           </div>
+          <noscript><p class="noscript-note">Interactive macOS Notch, Edge Dock, and menu bar preview requires JavaScript. <a href="docs/app.html">Read the App guide</a>.</p></noscript>
         </div>
       </section>
 
@@ -225,6 +253,7 @@
             <p class="section-lede" data-i18n="surfaces.sec.lede">Compose your own menu bar readout, float a bubble over full-screen editors, pin native macOS widgets, or share today's stack on Discord.</p>
           </header>
           <div data-react-island="surfaces-bento"></div>
+          <noscript><p class="noscript-note">Compose custom menu bar &amp; tray readouts, keep a floating bubble over full-screen editors, pin native macOS widgets, view active sessions, and share live stats via Discord Rich Presence.</p></noscript>
         </div>
       </section>
 
@@ -236,6 +265,7 @@
             <p class="section-lede" data-i18n="plugins.sec.lede">Plugins add cards to the main window, Notch, Edge Dock, menu bar and floating bubble, with an optional local Node backend. Start from the official ones or let your coding agent write one.</p>
           </header>
           <div data-react-island="plugins-showcase"></div>
+          <noscript><p class="noscript-note">Add custom cards to the Main Window, Notch Panel, Edge Dock, menu bar, or floating bubble with an optional local Node backend. <a href="docs/plugins.html">Using plugins</a> · <a href="docs/plugin-quickstart.html">Developer quickstart</a> · <a href="docs/plugin-reference.html">Plugin API reference</a>.</p></noscript>
         </div>
       </section>
 
@@ -247,6 +277,7 @@
             <p class="section-lede" data-i18n="privacy.sec.lede">Use Token Monitor on one device or sync via iCloud Drive or your own hub. Prompts, replies and source code stay on your device.</p>
           </header>
           <div data-react-island="sync-privacy" data-ambient-motion></div>
+          <noscript><p class="noscript-note">Run purely local, sync via iCloud Drive, or connect to your own Hub (In-widget, Node CLI, or Cloudflare Worker). Raw prompts, conversation transcripts, source files, and OAuth credentials stay on your device.</p></noscript>
         </div>
       </section>
 

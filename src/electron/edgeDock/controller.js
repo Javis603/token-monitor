@@ -116,6 +116,7 @@ function createEdgeDockController(deps) {
     // A quota row's own refresh button on the card: (providerId, account).
     onRefreshLimitAccount,
     readLimitHistory,
+    rememberLimitHistoryWindow,
     // The limits probes in flight, so the card's rows can spin for a refresh
     // they did not start; re-sent to a card window when it (re)loads.
     limitProbes = () => [],
@@ -1676,25 +1677,29 @@ function createEdgeDockController(deps) {
     ipcMain.on('edgeDock:hideSpendTooltip', event => {
       if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
     });
+    function currentHistoryAccount(sender, request) {
+      if (surfaceFor(sender) !== 'bubble' || typeof request?.key !== 'string' || request.key.length > 2048) return null;
+      const { key, cellId, reveal, interactive } = request;
+      const cell = cells[bubbleCell];
+      const mode = settings().edgeDockHistoryOpenMode;
+      if (!bubbleVisible || bubbleReveal !== reveal || cell?.kind !== 'provider' || cell.id !== cellId
+        || mode === 'off' || (mode === 'click' && interactive !== true)) return null;
+      return cell.accounts.find(({ record }) => record && historyRowKey(record) === key)?.record;
+    }
     ipcMain.removeHandler('edgeDock:readLimitHistory');
     ipcMain.handle('edgeDock:readLimitHistory', async (event, request) => {
-      if (!readLimitHistory || surfaceFor(event.sender) !== 'bubble' || typeof request?.key !== 'string' || request.key.length > 2048) return null;
-      const { key, cellId, reveal, interactive } = request;
-      const currentAccount = () => {
-        const cell = cells[bubbleCell];
-        const mode = settings().edgeDockHistoryOpenMode;
-        return bubbleVisible && bubbleReveal === reveal && cell?.id === cellId && cell.kind === 'provider'
-          && mode !== 'off' && (mode !== 'click' || interactive === true)
-          && cell.accounts.some(({ record }) => record && historyRowKey(record) === key);
-      };
-      if (!currentAccount()) return null;
+      if (!readLimitHistory || !currentHistoryAccount(event.sender, request)) return null;
       try {
-        const history = await readLimitHistory(key);
-        return currentAccount() ? history : null;
+        const history = await readLimitHistory(request.key);
+        return currentHistoryAccount(event.sender, request) ? history : null;
       } catch (error) {
         logger(`[edge-dock] quota history read failed: ${error.message}`);
         return null;
       }
+    });
+    ipcMain.on('edgeDock:rememberLimitHistoryWindow', (event, request) => {
+      const account = currentHistoryAccount(event.sender, request);
+      if (account) rememberLimitHistoryWindow?.(account.provider, request.windowKey);
     });
     ipcMain.on('edgeDock:toggleRateMode', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
@@ -1833,6 +1838,10 @@ function createEdgeDockController(deps) {
     pollTimer = null;
     drag = null;
     placementOverride = null;
+    // Forget always-visible too: an always-visible rail ignores a retract, and
+    // a restart (such as unlocking the screen) would otherwise find it already
+    // revealed and show it without the unfurl it plays at launch.
+    intent.setAlways(false);
     intent.retract();
     fullScreen = false;
     fullScreenCheckedAt = -Infinity;
