@@ -132,6 +132,40 @@ test('final project attribution retries a transient progressive miss', async () 
   assert.equal(summary.allTime.sessions['opencode:s1'].projectLabel, 'project');
 });
 
+test('rolling full scans retry project metadata without publishing a preview', async () => {
+  let metadataReads = 0;
+  let scans = 0;
+  const previews = [];
+  const report = { entries: [{ client: 'opencode', sessionId: 's1', model: 'm', input: 1 }] };
+  const summary = await collectUsageOnce({
+    clients: 'opencode', allTimeSince: '2025-01-01', deviceId: 'dev1',
+    limitsEnabled: false, historyEnabled: false, rolling24hActive: true,
+    runTokscale: async () => assert.fail('the full scan must use the combined report'),
+    runTokscaleWindows: async () => {
+      scans += 1;
+      return {
+        today: report, month: report, allTime: report,
+        last24h: { ...report, timedActivity: { hourly: {}, activeTimeMs: 0, incomplete: false } }
+      };
+    },
+    collectWslUsage: async () => ({ bundle: emptyWslBundle(), detected: [] }),
+    sessionMetadataDeps: {
+      readOpencodeMeta: (ids) => {
+        metadataReads += 1;
+        if (metadataReads === 1) return new Map();
+        return new Map([...ids].map((id) => [id, { projectPath: '/work/project' }]));
+      }
+    },
+    onProgress: (preview) => previews.push(preview)
+  });
+  assert.equal(scans, 1);
+  assert.equal(metadataReads, 2);
+  assert.deepEqual(previews, []);
+  for (const period of [summary.today, summary.month, summary.allTime, summary.localRollingUsage.period]) {
+    assert.equal(period.sessions['opencode:s1'].projectLabel, 'project');
+  }
+});
+
 test('disabling project tracking skips local metadata attribution', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-progress-project-disabled-'));
   try {

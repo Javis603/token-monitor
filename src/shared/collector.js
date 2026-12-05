@@ -1559,9 +1559,10 @@ async function collectUsageOnce(options) {
     localSessionMetadataDeps.catalogProjectFallbacks = sessionMetadataFallback;
   }
   const emitProgress = (periods) => {
-    // Rolling views keep the last complete capture until the replacement is ready.
-    if (requestRolling || typeof options.onProgress !== 'function') return;
+    if (typeof options.onProgress !== 'function') return;
     decorateLocalPeriods(periods);
+    // Keep the initial metadata read, but publish only complete rolling captures.
+    if (requestRolling) return;
     try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
   };
   if (normalizedClients) {
