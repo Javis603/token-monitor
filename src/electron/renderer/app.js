@@ -1320,13 +1320,18 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
     prepareCard();
     card.showPopover();
   };
+  const dismiss = () => {
+    if (card.contains(button.ownerDocument.activeElement)) button.focus({ preventScroll: true });
+    card.hidePopover();
+  };
   const closeOutside = ({ relatedTarget, type }) => {
     if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
     const keepOpen = type === 'pointerleave'
       ? !pointerInteraction && matches(':focus-visible, :has(:focus-visible)')
       : matches(':hover');
     if (keepOpen) return;
-    card.hidePopover();
+    if (type === 'pointerleave') dismiss();
+    else card.hidePopover();
   };
   const onKeyDown = event => {
     pointerInteraction = false;
@@ -1347,8 +1352,7 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
   // Hover can open the card while a different control owns keyboard focus.
   button.ownerDocument.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || !card.matches(':popover-open')) return;
-    if (card.contains(button.ownerDocument.activeElement)) button.focus({ preventScroll: true });
-    card.hidePopover();
+    dismiss();
   }, true);
   for (const target of [button, card]) {
     target.addEventListener('pointerdown', onPointerDown);

@@ -691,8 +691,11 @@ test('the footer card stays open while moving to its scroll area and accepts key
   assert.equal(prepared, 1, 'focus after hover does not redraw the open card');
   assert.equal(dispatch(button, 'keydown', { key: 'PageDown' }), false);
   assert.equal(body.scrollTop, 100);
-  dispatch(card, 'focusout', { relatedTarget: new FixtureNode() });
+  const outside = new FixtureNode();
+  document.activeElement = outside;
+  dispatch(card, 'focusout', { relatedTarget: outside });
   assert.equal(open, false);
+  assert.equal(document.activeElement, outside, 'tabbing away leaves focus on the destination');
   dispatch(button, 'focusin');
   assert.equal(open, true);
   button.states.add(':focus-within');
@@ -709,6 +712,12 @@ test('the footer card stays open while moving to its scroll area and accepts key
   dispatch(document, 'keydown', { key: 'Escape' });
   assert.equal(open, false);
   assert.equal(document.activeElement, button, 'Escape returns focus from the card to its trigger');
+  dispatch(button, 'focusin');
+  document.activeElement = body;
+  dispatch(card, 'pointerdown');
+  dispatch(card, 'pointerleave', { relatedTarget: outside });
+  assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'leaving after a press inside the card returns focus to its trigger');
   dispatch(button, 'focusin');
   dispatch(button, 'pointerdown');
   dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
