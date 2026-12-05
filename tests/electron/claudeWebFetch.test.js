@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
 const { createClaudeWebFetch } = require('../../src/electron/providers/claude/webFetch');
+const { fetchJson } = require('../../src/shared/limits/providerHelpers');
 
 function fakeNet(responseFactory) {
   return {
@@ -88,5 +89,43 @@ test('Claude Web Electron fetch aborts the native request', async () => {
   controller.abort();
 
   await assert.rejects(promise, (error) => error?.name === 'AbortError');
+  assert.equal(aborted, true);
+});
+
+test('Claude Web uses the environment proxy transport with browser headers and raw cookies', async () => {
+  const url = 'https://claude.ai/api/organizations';
+  const controller = new AbortController();
+  const response = Response.json({ ok: true }, { headers: [
+    ['Set-Cookie', 'other=value; Path=/'],
+    ['Set-Cookie', 'sessionKey=sk-ant-renewed; Path=/; Secure']
+  ] });
+  const fetch = createClaudeWebFetch({ request: () => assert.fail('request bypassed the environment proxy') },
+    () => async (input, init) => {
+      assert.equal(input, url);
+      assert.equal(init.headers.cookie, 'sessionKey=sk-ant-test');
+      assert.match(init.headers['user-agent'], /^Mozilla/);
+      assert.equal(init.signal, controller.signal);
+      return response;
+    });
+  const result = await fetch(url, { signal: controller.signal, headers: { cookie: 'sessionKey=sk-ant-test' } });
+  assert.equal(result, response);
+  assert.equal(result.headers.getSetCookie().length, 2);
+});
+
+test('fetchJson preserves the caller deadline through the Claude Web Electron adapter', async () => {
+  const request = new EventEmitter();
+  request.end = () => {};
+  let aborted = false;
+  request.abort = () => { aborted = true; };
+  const controller = new AbortController();
+  const deadline = Object.assign(new Error('account deadline reached'), { name: 'ProbeTimeoutError' });
+
+  const pending = fetchJson('https://claude.ai/api/organizations', {}, {
+    fetch: createClaudeWebFetch({ request: () => request }),
+    signal: controller.signal
+  });
+  controller.abort(deadline);
+
+  await assert.rejects(pending, (error) => error === deadline);
   assert.equal(aborted, true);
 });

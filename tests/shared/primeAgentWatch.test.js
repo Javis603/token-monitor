@@ -9,6 +9,18 @@ const { clientSourceRoots } = require('../../src/shared/clientSources');
 const { watchIgnoreMatcher, openWatch, watchAttributionRootsForClients, clientsForWatchPath } = require('../../src/shared/collector');
 const chokidar = require('../../src/shared/fileWatcher');
 
+function openTestWatch(chokidarModule, config) {
+  if (config.usePolling !== true) return openWatch(chokidarModule, config);
+  const prior = process.env.CHOKIDAR_INTERVAL;
+  process.env.CHOKIDAR_INTERVAL = '50';
+  try {
+    return openWatch(chokidarModule, config);
+  } finally {
+    if (prior === undefined) delete process.env.CHOKIDAR_INTERVAL;
+    else process.env.CHOKIDAR_INTERVAL = prior;
+  }
+}
+
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-prime-watch-'));
   const artifacts = path.join(home, 'session-artifacts');
@@ -79,8 +91,9 @@ for (const usePolling of [false, true]) {
       fs.writeFileSync(path.join(sessions, dir, 'noise.jsonl'), '{}\n');
     }
     options.env.PRIME_AGENT_SESSION_DIR = sessions;
-    const watcher = openWatch(chokidar, { ...options, clients: 'prime-agent', dirs: [sessions, artifacts], usePolling, pollingEntryLimit: 40 });
+    const watcher = openTestWatch(chokidar, { ...options, clients: 'prime-agent', dirs: [sessions, artifacts], usePolling, pollingEntryLimit: 40 });
     f.watcher = watcher;
+    if (usePolling) assert.equal(watcher.options.interval, 50, 'the test polling interval override must reach chokidar');
     await new Promise((resolve, reject) => { watcher.once('ready', resolve); watcher.once('error', reject); });
     const watched = watcher.getWatched();
     assert.ok(watched[sessions]?.includes('root.jsonl'));

@@ -1094,6 +1094,56 @@ function verifyCodexOutputRateContract(binPath) {
   }
 }
 
+// Exercise the same growing journal through both the scanner and saved History.
+function verifyVibeArchiveContract(binPath) {
+  const assert = require('node:assert/strict');
+  const { captureDailyHistoryArchive, graphFromDailyHistoryArchive } = require('../src/shared/dailyHistoryArchive');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-vibe-archive-'));
+  const env = hermeticEnv(home);
+  const id = '019e1e27-6f8e-73cb-b0eb-78da684e5111';
+  const session = path.join(home, '.vibe/logs/session/unified', id);
+  const journal = path.join(session, 'journal/0000000000000001.jsonl');
+  const call = sequence => ({ sequence, type: 'action_result', payload: { result: {
+    type: 'completion_succeeded', result: { usage: { input_tokens: 1200, output_tokens: 200 } }
+  } } });
+  const envelope = (sequence, date, calls) => ({ sequence, type: 'projection_delta', payload: { delta: [{
+    op: 'set_envelope', state: { session: { updatedAt: Date.parse(date + 'T12:00:00Z'), tokenUsage: {
+      inputTokens: 1200 * calls, outputTokens: 200 * calls, totalTokens: 1400 * calls
+    } } }
+  }] } });
+  const run = args => {
+    const result = spawnSync(binPath, ['--offline', ...args, '--home', home, '--client', 'vibe', '--bucket-timezone', 'UTC', '--no-spinner'], { env, encoding: 'utf8', timeout: 15000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return JSON.parse(result.stdout);
+  };
+  const first = '2026-11-28', second = '2026-11-30', third = '2026-12-01';
+  let archive = {};
+  const scan = (date, records, total, expectedDays) => {
+    const end = date + 'T12:00:00Z';
+    fs.writeFileSync(path.join(session, 'meta.json'), JSON.stringify({ session_id: id, end_time: end }));
+    fs.appendFileSync(journal, records.map(record => JSON.stringify(record) + '\n').join(''));
+    fs.utimesSync(journal, new Date(end), new Date(end));
+    assert.equal(extractUsageFromTokscale(run(['--json', '--group-by', 'client,workspace,session,model'])).totalTokens, total);
+    const bounded = run(['--json', '--group-by', 'client,workspace,session,model', '--since', first, '--until', date]);
+    assert.equal(extractUsageFromTokscale(bounded).totalTokens, expectedDays.reduce((sum, entry) => sum + entry[1], 0));
+    const options = { todayKey: date, timeZone: 'UTC' };
+    archive = JSON.parse(JSON.stringify(captureDailyHistoryArchive(archive, run(['graph']), options)));
+    const replay = graphFromDailyHistoryArchive([], archive, options);
+    assert.deepEqual(replay.contributions.map(day => [day.date, day.clients.reduce((sum, row) => sum + row.tokens.input + row.tokens.output, 0)]), expectedDays);
+  };
+  try {
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    scan(first, [call(1), envelope(2, first, 1)], 1400, [[first, 1400]]);
+    scan(second, [call(3)], 2800, [[first, 1400]]);
+    scan(third, [call(4)], 4200, [[first, 1400]]);
+    const settledDays = [[first, 1400], [second, 1400], [third, 1400]];
+    scan(third, [envelope(5, second, 2), envelope(6, third, 3)], 4200, settledDays);
+    scan(third, [], 4200, settledDays);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
 function verifyReportTimezoneContract(binPath) {
   const assert = require('node:assert/strict');
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-timezone-contract-'));
@@ -1149,6 +1199,7 @@ function main() {
     );
   }
 
+  verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
   verifyKimiTimingContracts(binPath);
   verifyGooseScannerContract(binPath);
@@ -1196,4 +1247,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract };
+module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract };

@@ -8,7 +8,7 @@ const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile }} CliDeps */
+/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -71,14 +71,18 @@ async function readAntigravityCliQuota(deps = {}) {
   const env = deps.env || process.env;
   const command = findAgy(env);
   if (!command) return null;
-  const cliDeps = { ...deps, env };
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const cliDeps = { ...deps, env: childEnv };
   const version = await runAgy(command, ['--version'], 3000, cliDeps);
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return null;
   const [major, minor, patch] = match.slice(1).map(Number);
   // Older versions can interpret /usage as a model prompt.
   if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
-  const stdout = await runAgy(command, ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull], 10000, cliDeps);
+  const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
+    ? ['usage', '--json']
+    : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
+  const stdout = await runAgy(command, usageArgs, 20_000, cliDeps);
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
   return reading;

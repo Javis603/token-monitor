@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
   limitWindowKey,
@@ -80,41 +81,77 @@ test('the default is no choice at all, not a stored weekly preference', () => {
   assert.doesNotMatch(projection, /limitsHistoryWindows/);
 });
 
-test('the card opens on the remembered window and keeps Weekly as its fallback', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/history.js'), 'utf8');
-  assert.match(source, /selected = openingWindow\(next\.windows, next\.preferredWindow\);/);
+function historyViewFixture(rememberWindow) {
+  const parts = new Map();
+  const makeElement = () => ({
+    children: [],
+    dataset: {},
+    attributes: {},
+    listeners: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, listener) { this.listeners[name] = listener; },
+    replaceChildren() { this.children = []; },
+    append(child) { this.children.push(child); },
+    getBoundingClientRect() { return { width: 0 }; },
+    querySelectorAll() { return [...parts.values()]; },
+    set innerHTML(html) {
+      for (const [, name] of html.matchAll(/data-history-part="([^"]+)"/g)) {
+        parts.set(name, { ...makeElement(), dataset: { historyPart: name } });
+      }
+    }
+  });
+  const window = {
+    TokenMonitorLimitsHistoryModel: require('../../src/electron/renderer/limits/historyModel'),
+    TokenMonitorI18n: require('../../src/electron/renderer/i18n'),
+    TokenMonitorLimitWindowLabels: require('../../src/shared/limits/windowLabels'),
+    TokenMonitorLimitBalanceDisplay: require('../../src/shared/limits/balanceDisplay')
+  };
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/historyView.js'), 'utf8');
+  vm.runInNewContext(source, { window, document: { createElement: makeElement } });
+  const view = window.TokenMonitorLimitsHistoryView.create({ rememberWindow });
+  const buttons = () => parts.get('windows').children;
+  return {
+    update: view.update,
+    selected: () => buttons().find(button => button.attributes['aria-pressed'] === 'true').dataset.historyWindow,
+    click: key => buttons().find(button => button.dataset.historyWindow === key).listeners.click()
+  };
+}
 
-  // Run the real chooser: the ordering it encodes is the whole fix, and a
-  // remembered key is only ever a hint about a window the account still reports.
-  const chooser = source.slice(source.indexOf('  function openingWindow('), source.indexOf('  function svgNode('));
-  const vm = require('node:vm');
-  const context = vm.createContext({});
-  vm.runInContext(`${chooser}\nthis.openingWindow = openingWindow;`, context);
-  const opencode = [
-    { key: 'session', window: { kind: 'session' } },
-    { key: 'weekly', window: { kind: 'weekly' } },
-    { key: 'monthly', window: { kind: 'billing', metric: 'credits' } }
-  ];
+const emptyHistory = { points: [], distribution: { buckets: [], unallocated: 0 } };
+const sessionEntry = { ...emptyHistory, key: 'session', window: { kind: 'session' } };
+const weeklyEntry = { ...emptyHistory, key: weeklyKey, window: weekly };
+const monthlyEntry = { ...emptyHistory, key: monthlyMoneyKey, window: monthly };
 
-  assert.equal(context.openingWindow(opencode, 'monthly'), 'monthly', 'a remembered window wins over the weekly default');
-  assert.equal(context.openingWindow(opencode, ''), 'weekly', 'no choice keeps the previous default');
-  assert.equal(context.openingWindow(opencode, 'gone'), 'weekly', 'a window this account no longer reports falls back');
-  assert.equal(context.openingWindow([{ key: 'monthly', window: { kind: 'billing' } }], 'gone'), 'monthly', 'without a weekly window, the first one is used');
-  assert.equal(context.openingWindow([], 'monthly'), '');
-  assert.equal(context.openingWindow(undefined, 'monthly'), '');
+test('the card reapplies a provider preference when the same account reopens', () => {
+  const remembered = [];
+  const view = historyViewFixture((...args) => remembered.push(args));
+  const all = [sessionEntry, weeklyEntry, monthlyEntry];
+  const account = { provider: 'opencode', key: 'a', locale: 'en', preferredWindow: monthlyMoneyKey };
+  view.update({ ...account, windows: all }, { opening: true });
+  assert.equal(view.selected(), monthlyMoneyKey);
+
+  const otherAccount = { ...account, key: 'b' };
+  view.update({ ...otherAccount, windows: [sessionEntry, weeklyEntry] });
+  assert.equal(view.selected(), weeklyKey, 'an unavailable preference falls back to Weekly on another account');
+  view.update({ ...otherAccount, windows: all });
+  assert.equal(view.selected(), weeklyKey, 'a background update keeps the visible selection');
+  view.update({ ...otherAccount, windows: all }, { opening: true });
+  assert.equal(view.selected(), monthlyMoneyKey, 'reopening the same account restores the saved window');
+  assert.deepEqual(remembered, [], 'opening and refreshing do not write the fallback');
 });
 
-test('only the user click writes the preference, and the renderer hears it back from the payload', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/history.js'), 'utf8');
-  const rendererWrites = source.match(/bridge\.rememberWindow\(/g) || [];
-  assert.equal(rendererWrites.length, 1, 'one place reports the choice: the window button click');
-  const click = source.slice(source.indexOf("option.addEventListener('click'"), source.indexOf("if (item === entry) $('quota')"));
-  assert.ok(click.indexOf('bridge.rememberWindow') < click.indexOf('if (selected === item.key) return;'),
-    'the click reports before the equality guard, so choosing the window already shown is still a choice');
-  assert.doesNotMatch(source, /saveSettings\(/, 'this panel must never write settings it cannot see');
-
-  const preload = fs.readFileSync(path.join(__dirname, '../../src/electron/limits/historyPreload.js'), 'utf8');
-  assert.match(preload, /rememberWindow: \(provider, windowKey\) => ipcRenderer\.send\('limitsHistory:rememberWindow', provider, windowKey\)/);
+test('an explicit fallback click is remembered and accounts without Weekly use the first window', () => {
+  const remembered = [];
+  const view = historyViewFixture((...args) => remembered.push(args));
+  const account = { provider: 'opencode', key: 'a', locale: 'en', preferredWindow: monthlyMoneyKey };
+  view.update({ ...account, windows: [sessionEntry, weeklyEntry] }, { opening: true });
+  assert.equal(view.selected(), weeklyKey);
+  view.click(weeklyKey);
+  assert.deepEqual(remembered, [['opencode', weeklyKey]]);
+  view.update({ ...account, key: 'b', preferredWindow: weeklyKey, windows: [sessionEntry, weeklyEntry, monthlyEntry] });
+  assert.equal(view.selected(), weeklyKey, 'another account follows the explicit preference');
+  view.update({ ...account, key: 'c', windows: [sessionEntry] });
+  assert.equal(view.selected(), 'session');
 });
 
 test('the controller only accepts the choice from its own card window', () => {

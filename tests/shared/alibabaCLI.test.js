@@ -66,6 +66,7 @@ test('Alibaba Team CLI paginates seats, excludes inactive seats and uses the sel
     const deps = cliDeps(args => args[3] === '1'
       ? page(Array.from({ length: 10 }, (_, i) => seat(String(i))), 11)
       : page([seat('inactive', { Status: 'DISABLED' })], 11, 2));
+    deps.resolveLimitsCliEnv = async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' });
     const [row] = await fetchAlibabaLimits({ alibabaVariant: variant }, deps);
     assert.equal(row.status, 'ok');
     assert.equal(row.source, 'cli');
@@ -74,6 +75,7 @@ test('Alibaba Team CLI paginates seats, excludes inactive seats and uses the sel
     assert.equal(row.windows[0].remaining, 300);
     assert.equal(row.windows[0].resetsAt, new Date(end).toISOString());
     assert.equal(deps.calls.length, 2);
+    assert.ok(deps.calls.every(({ options }) => options.env.HTTPS_PROXY === 'http://proxy.test:8080'));
     assert.deepEqual(deps.calls[1].args, ['token-plan', 'list-seats', '--page-no', '2', '--page-size', '10', '--output', 'json']);
     const host = variant === 'intl' ? 'https://dashscope-intl.aliyuncs.com' : 'https://dashscope.aliyuncs.com';
     assert.equal(deps.calls[0].options.env.DASHSCOPE_BASE_URL, host);

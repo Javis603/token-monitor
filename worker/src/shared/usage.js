@@ -985,28 +985,43 @@ function normalizeSession(input, fallbackKey) {
   return session;
 }
 
-function cursorAutoRawModels(source, roundTokens) {
+function renamedClientModelTotals(source, roundTokens) {
   const totals = new Map();
   for (const [client, models] of Object.entries(source || {})) {
-    if (normalizeClientName(client) !== 'cursor' || !models || typeof models !== 'object') continue;
+    const id = normalizeClientName(client);
+    if ((id !== 'cursor' && id !== 'antigravity') || !models || typeof models !== 'object') continue;
     for (const [model, value] of Object.entries(models)) {
       const raw = normalizeModelName(model);
-      if (raw !== 'auto' && raw !== 'default') continue;
+      const canonical = normalizeTokscaleModelNameForClient(raw, id);
+      if (!raw || canonical === raw) continue;
       const next = Math.max(0, roundTokens ? Math.round(asNumber(value)) : asNumber(value));
-      totals.set(raw, (totals.get(raw) || 0) + next);
+      totals.set(raw, { canonical, amount: (totals.get(raw)?.amount || 0) + next });
     }
   }
   return totals;
 }
 
-function reconcileCursorAutoGlobalModels(period, input) {
-  for (const [raw, moved] of cursorAutoRawModels(input.clientModels, true)) {
+function reconcileRenamedGlobalModels(period, input) {
+  const renamedUnpriced = renamedClientModelTotals(input.clientModelUnpricedTokens, true);
+  for (const [raw, { canonical, amount: moved }] of renamedClientModelTotals(input.clientModels, true)) {
     const available = Math.max(0, Math.round(asNumber(period.models[raw])));
     if (moved <= 0 || moved > available) continue;
     const exclusive = moved === available;
     period.models[raw] = available - moved;
     if (period.models[raw] === 0) delete period.models[raw];
-    period.models['cursor-auto'] = (period.models['cursor-auto'] || 0) + moved;
+    period.models[canonical] = (period.models[canonical] || 0) + moved;
+    if (period.modelThroughput?.[raw]) {
+      if (exclusive) {
+        const from = period.modelThroughput[raw];
+        const target = period.modelThroughput[canonical] ||= { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
+        for (const field of ['timedTokens', 'timedOutputTokens', 'timedDurationMs']) target[field] += from[field];
+        delete period.modelThroughput[raw];
+      } else {
+        // A missing key in a present map is a zero baseline for live deltas.
+        // Neither model has that baseline when their timing cannot be split.
+        delete period.modelThroughput;
+      }
+    }
     if (exclusive) {
       for (const key of [
         'modelCacheReads',
@@ -1016,28 +1031,46 @@ function reconcileCursorAutoGlobalModels(period, input) {
         'modelUnpricedTokens'
       ]) {
         if (!period[key]?.[raw]) continue;
-        period[key]['cursor-auto'] = (period[key]['cursor-auto'] || 0) + period[key][raw];
+        period[key][canonical] = (period[key][canonical] || 0) + period[key][raw];
         delete period[key][raw];
       }
     } else {
+      const unpriced = Math.min(period.modelUnpricedTokens?.[raw] || 0, available);
+      if (unpriced > 0) {
+        let rawCapacity = available - moved;
+        // A sparse client-model map only proves a client's raw share when it accounts for
+        // that client's full unpriced subtotal. Other retained clients keep their capacity.
+        for (const [client, prices] of Object.entries(period.clientModelUnpricedTokens || {})) {
+          const owned = period.clientModels[client]?.[raw] || 0;
+          if (owned && unpricedMapTotal(prices) === period.clientUnpricedTokens?.[client]) {
+            rawCapacity -= Math.max(0, owned - (prices[raw] || 0));
+          }
+        }
+        const attributed = renamedUnpriced.get(raw)?.amount || 0;
+        const toCanonical = Math.min(unpriced, moved, Math.max(attributed, unpriced - rawCapacity));
+        const toRaw = unpriced - toCanonical;
+        if (toRaw) period.modelUnpricedTokens[raw] = toRaw;
+        else delete period.modelUnpricedTokens[raw];
+        if (toCanonical) period.modelUnpricedTokens[canonical] = (period.modelUnpricedTokens[canonical] || 0) + toCanonical;
+      }
       // The source period has one global component bucket for multiple
       // clients. Keep the token split, but do not invent a cache/output split.
       for (const key of ['modelCacheReads', 'modelCacheWrites', 'modelOutputs']) delete period[key][raw];
       period.modelUnclassifiedTokens[raw] = period.models[raw];
-      period.modelUnclassifiedTokens['cursor-auto'] = Math.min(
-        period.models['cursor-auto'],
-        (period.modelUnclassifiedTokens['cursor-auto'] || 0) + moved
+      period.modelUnclassifiedTokens[canonical] = Math.min(
+        period.models[canonical],
+        (period.modelUnclassifiedTokens[canonical] || 0) + moved
       );
       period.capabilities.tokenComponents = false;
     }
   }
-  for (const [raw, requested] of cursorAutoRawModels(input.clientModelCosts, false)) {
+  for (const [raw, { canonical, amount: requested }] of renamedClientModelTotals(input.clientModelCosts, false)) {
     const available = Math.max(0, asNumber(period.modelCosts[raw]));
     if (requested <= 0 || requested > available + 1e-9) continue;
     const moved = Math.min(requested, available);
     period.modelCosts[raw] = available - moved;
     if (period.modelCosts[raw] === 0) delete period.modelCosts[raw];
-    period.modelCosts['cursor-auto'] = (period.modelCosts['cursor-auto'] || 0) + moved;
+    period.modelCosts[canonical] = (period.modelCosts[canonical] || 0) + moved;
   }
 }
 
@@ -1196,7 +1229,7 @@ function normalizePeriod(input, options = {}) {
       }
     }
   }
-  reconcileCursorAutoGlobalModels(period, input);
+  reconcileRenamedGlobalModels(period, input);
   if (input.sessions && typeof input.sessions === 'object') {
     for (const [key, value] of Object.entries(input.sessions)) {
       const session = normalizeSession(sessionWithActivity(input, key, value, now), key);

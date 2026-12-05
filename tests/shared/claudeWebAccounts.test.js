@@ -161,11 +161,16 @@ test('a scoped Web refresh cannot overwrite a different runtime account', async 
 test('a timed-out Web account does not discard another account’s result', async () => {
   const f = fixture();
   const fetch = f.deps.fetch;
+  let transportAborted = false;
   f.deps.fetch = (url, init) => init.headers.cookie === 'sessionKey=sk-ant-b'
-    ? new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
+    ? new Promise((_, reject) => init.signal.addEventListener('abort', () => {
+      transportAborted = true;
+      reject(init.signal.reason);
+    }, { once: true }))
     : fetch(url, init);
   const summary = await collectLimitsOnce({ limitProviders: ['claude'], claudeManagedAccounts: f.accounts }, { ...f.deps, claudeAccountTimeoutMs: 15 });
   assert.deepEqual(summary.providers.filter((row) => row.status === 'ok').map((row) => row.accountEmail).sort(), ['a@example.com', 'c@example.com']);
+  assert.equal(transportAborted, true, 'the account deadline must abort the underlying web fetch');
 });
 
 test('runtime removal still retires a managed Web account while a legacy Web account remains', async (t) => {

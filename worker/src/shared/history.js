@@ -31,16 +31,46 @@ function normalizeTokscaleClientName(value) {
   return TOKSCALE_CLIENT_ALIASES.get(raw) || raw;
 }
 
+// Released Antigravity scans used these route IDs before Tokscale 4.24.
+const ANTIGRAVITY_MODEL_ALIASES = new Map([
+  ['gemini-flash-worker-agy', 'gemini-4-hydrogen'],
+  ['gemini-pro-orchestrator-neon', 'gemini-4-neon'],
+  ['gemini-pro-orchestrator-g1-pro', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator-argon', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator', 'gemini-4-carbon'],
+  ['model_placeholder_m669', 'gemini-4-hydrogen'],
+  ['model_placeholder_m537', 'gemini-4-neon'],
+  ['model_placeholder_m668', 'gemini-4-argon'],
+  ['model_placeholder_m681', 'gemini-4-argon'],
+  ['model_placeholder_m667', 'gemini-4-carbon'],
+  ['model_placeholder_m532', 'gemini-4-neon'],
+  ['model_placeholder_m533', 'gemini-4-neon'],
+  ['model_placeholder_m534', 'gemini-4-neon'],
+  ['model_placeholder_m535', 'gemini-4-neon'],
+  ['model_placeholder_m525', 'gemini-4-hydrogen'],
+  ['model_placeholder_m526', 'gemini-4-hydrogen'],
+  ['model_placeholder_m527', 'gemini-4-hydrogen'],
+  ['model_placeholder_m528', 'gemini-4-hydrogen'],
+  ['model_placeholder_m427', 'gemini-4-carbon'],
+  ['model_placeholder_m437', 'gemini-4-carbon'],
+  ['model_placeholder_m438', 'gemini-4-carbon'],
+  ['model_placeholder_m417', 'gemini-4-argon'],
+  ['model_placeholder_m418', 'gemini-4-argon'],
+  ['model_placeholder_m419', 'gemini-4-argon']
+]);
+
 function normalizeTokscaleModelNameForClient(value, client) {
   const model = String(value ?? '').trim();
-  if (normalizeTokscaleClientName(client) === 'cursor' && /^(?:auto|default)$/i.test(model)) {
+  const clientId = normalizeTokscaleClientName(client);
+  if (clientId === 'antigravity') return ANTIGRAVITY_MODEL_ALIASES.get(model.toLowerCase()) || model;
+  if (clientId === 'cursor' && /^(?:auto|default)$/i.test(model)) {
     return 'cursor-auto';
   }
   return model;
 }
 
 // A graph/day component summary is keyed by the source model labels. Its
-// per-model buckets can follow a Cursor rename only if no other client shares
+// per-model buckets can follow a client-specific rename only if no other client shares
 // the old label; otherwise the aggregate has no client split to recover.
 function normalizeTokscaleModelComponentSummary(summary, rows) {
   if (!summary?.perModel) return summary;
@@ -105,7 +135,7 @@ function normalizeTimeMetrics(value) {
 // reasoning-inclusive, folding reasoning back in here counts it twice.
 // Grok, Tencent Buddy and Cherry Studio chat ledgers also emit independent reasoning.
 // Gemini CLI `thoughts` are a separate additive bucket; `output` is candidates only.
-const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'grok', 'gemini', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'jcode', 'junie', 'qoder', 'qodercn']);
+const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'grok', 'gemini', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'jcode', 'junie', 'qoder', 'qodercn', 'mistral']);
 
 function hasDisjointReasoning(client) {
   return TOKSCALE_DISJOINT_REASONING_CLIENTS.has(normalizeTokscaleClientName(client));

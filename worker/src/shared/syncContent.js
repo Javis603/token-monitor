@@ -45,16 +45,21 @@ function normalizeSharedSyncValue(kind, value) {
     const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 256 && key.trim() === key;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, group]) => {
       if (!LIMIT_PROVIDER_IDS.includes(id)) throw badRequest('unknown provider');
-      onlyKeys(group, ['labels', 'order']);
-      if (!object(group.labels) || Object.keys(group.labels).length > 200 || !Array.isArray(group.order)
-        || group.order.length > 200 || !group.order.every(validKey) || new Set(group.order).size !== group.order.length) throw badRequest('invalid account presentation entries');
-      const labels = Object.fromEntries(Object.entries(group.labels).map(([key, label]) => {
-        if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
-        const clean = normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '';
-        if (label.trim() && !clean) throw badRequest('invalid account label');
-        return [key, clean];
-      }));
-      return [id, { labels, order: [...group.order] }];
+      onlyKeys(group, id === 'antigravity' ? ['labels', 'order', 'planLabels'] : ['labels', 'order']);
+      if (!Array.isArray(group.order) || group.order.length > 200 || !group.order.every(validKey)
+        || new Set(group.order).size !== group.order.length) throw badRequest('invalid account presentation order');
+      const normalizeLabels = labels => {
+        if (!object(labels) || Object.keys(labels).length > 200) throw badRequest('invalid account presentation labels');
+        return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
+          if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
+          const clean = normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '';
+          if (label.trim() && !clean) throw badRequest('invalid account label');
+          return [key, clean];
+        }));
+      };
+      const labels = normalizeLabels(group.labels);
+      const planLabels = Object.hasOwn(group, 'planLabels') ? normalizeLabels(group.planLabels) : {};
+      return [id, { labels, order: [...group.order], ...(Object.keys(planLabels).length ? { planLabels } : {}) }];
     }));
   }
   if (kind === 'modelAliases') {

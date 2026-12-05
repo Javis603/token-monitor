@@ -63,7 +63,7 @@ A healthy Code or API reading keeps the provider summary live; API key status ne
 
 ## Service status
 
-The Status panel lists MiniMax (China) and MiniMax (International) separately because their official status pages publish different incidents. Each region can be hidden independently. These public checks cover both regions regardless of the local API-region setting, including when viewing usage from multiple devices. The existing `minimax` status preference remains the China entry; `minimax-intl` controls the international entry.
+The Status panel lists MiniMax (China) and MiniMax (International) separately because their official status pages publish different incidents. Each region can be hidden independently. These public checks cover both regions regardless of the local API-region setting, including when viewing usage from multiple devices. The existing `minimax` status preference remains the China entry; `minimax-intl` controls the international entry. The international page is Flashcat-hosted, so its status is summarized from its Atom feed (`feed.atom`); the China page still answers the Statuspage summary.
 
 ## Credentials and transport
 

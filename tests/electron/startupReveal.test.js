@@ -11,6 +11,36 @@ const electronDir = path.join(__dirname, '../../src/electron');
 const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
 const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
 
+test('widget and Dashboard use system colors before renderer settings load', () => {
+  const schemes = [
+    { dark: false, accent: '#1f1e1c', glass: '255, 255, 255', controls: 'light' },
+    { dark: true, accent: '#ecebe8', glass: '18, 18, 18', controls: undefined }
+  ];
+  for (const page of ['renderer/index.html', 'renderer/dashboard/dashboard.html']) {
+    const file = path.join(electronDir, page);
+    const head = fs.readFileSync(file, 'utf8').split('</head>')[0];
+    for (const { dark, accent, glass, controls } of schemes) {
+      const properties = new Map();
+      const context = vm.createContext({
+        window: {
+          location: { search: '' },
+          matchMedia: query => ({ matches: dark && query === '(prefers-color-scheme: dark)' })
+        },
+        document: { documentElement: { style: { setProperty: (name, value) => properties.set(name, value) } } },
+        URLSearchParams
+      });
+      for (const [, src] of head.matchAll(/<script src="([^"]+)">/g)) {
+        const script = path.resolve(path.dirname(file), src);
+        vm.runInContext(fs.readFileSync(script, 'utf8'), context, { filename: script });
+      }
+      const label = `${page} in ${dark ? 'dark' : 'light'} mode`;
+      assert.equal(properties.get('--accent'), accent, label);
+      assert.equal(properties.get('--glass-rgb'), glass, label);
+      assert.equal(properties.get('color-scheme'), controls, label);
+    }
+  }
+});
+
 function startupWindow(options = {}, settings = {}) {
   const ipcMain = new EventEmitter();
   const target = new EventEmitter();

@@ -7,6 +7,7 @@ const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
+const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -191,6 +192,7 @@ function createFixture(options = {}) {
     canRefreshLimits: options.canRefreshLimits,
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
+    readLimitHistory: options.readLimitHistory,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
@@ -198,6 +200,7 @@ function createFixture(options = {}) {
     isFullScreen: options.isFullScreen,
     primaryButtonDown: options.primaryButtonDown,
     installNonActivatingInput: options.installNonActivatingInput,
+    keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces,
     applyShapeMask: (win) => {
       maskWindows.push(win);
       return options.maskAvailable !== false;
@@ -214,11 +217,14 @@ function createFixture(options = {}) {
       settings.edgeDockDisplayId = placement.displayId;
     }
   });
-  controller.setCells([
-    { id: 'claude', kind: 'provider', label: 'Claude' },
-    { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 70 },
-    { id: 'cursor', kind: 'provider', label: 'Cursor' }
-  ]);
+  // `cells: null` starts the dock before any cell list has arrived, as a launch does.
+  if (options.cells !== null) {
+    controller.setCells(options.cells || [
+      { id: 'claude', kind: 'provider', label: 'Claude' },
+      { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 70 },
+      { id: 'cursor', kind: 'provider', label: 'Cursor' }
+    ]);
+  }
   controller.sync();
   if (options.load !== false) for (const win of FakeBrowserWindow.instances) win.webContents.emit('did-finish-load');
   const windowFor = (surface) => FakeBrowserWindow.instances.filter((win) => !win.destroyed && win.surface === surface).at(-1);
@@ -227,7 +233,12 @@ function createFixture(options = {}) {
     const payload = sentPayload(win, 'peek');
     ipcMain.emit('edgeDock:peekPainted', { sender: win.webContents }, { mode: payload.peekMode, shapeKey: payload.shape?.key });
   };
-  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek };
+  // The page reports the unfurl's opening frame painted; the growth waits for it.
+  const paintRail = () => {
+    const win = windowFor('rail');
+    ipcMain.emit('edgeDock:railPainted', { sender: win.webContents }, { reveal: sentPayload(win, 'rail').reveal });
+  };
+  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
 
 test('macOS dock clears reused renderer backgrounds on both readiness paths after material switches', (t) => {
@@ -275,6 +286,44 @@ test('macOS Edge Dock keeps clicks from activating the app on every surface', (t
   t.after(() => fixture.controller.stop());
   assert.deepEqual(installed, FakeBrowserWindow.instances);
   assert.equal(installed.length, 3);
+});
+
+test('macOS Edge Dock adds every surface to the stationary Space, including rebuilt windows', (t) => {
+  const held = [];
+  const fixture = createFixture({ platform: 'darwin', keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  assert.deepEqual(held, FakeBrowserWindow.instances);
+  assert.equal(held.length, 3);
+  fixture.controller.sync();
+  assert.equal(held.length, 3, 'ordinary sync does not re-add windows');
+  fixture.settings.edgeDockEnabled = false;
+  fixture.controller.sync();
+  fixture.settings.edgeDockEnabled = true;
+  fixture.controller.sync();
+  assert.deepEqual(held, FakeBrowserWindow.instances);
+  assert.equal(held.filter((win) => !win.destroyed).length, 3);
+});
+
+test('macOS Edge Dock puts the rail back in the stationary Space after the user drags it', async (t) => {
+  const held = [];
+  const fixture = createFixture({ platform: 'darwin', keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  held.length = 0;
+  fixture.screen.point = { x: 500, y: 420 };
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30, gestureId: 7 });
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.deepEqual(held, [], 'nothing changes while the drag is in progress');
+  fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 7, releasePoint: fixture.screen.point });
+  assert.deepEqual(held, [rail]);
+});
+
+test('Windows Edge Dock leaves Space placement alone', (t) => {
+  const held = [];
+  const fixture = createFixture({ keepStationaryAcrossSpaces: (win) => held.push(win) });
+  t.after(() => fixture.controller.stop());
+  assert.equal(FakeBrowserWindow.instances.length, 3);
+  assert.deepEqual(held, []);
 });
 
 test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion and topmost after showing', (t) => {
@@ -691,6 +740,62 @@ test('updated content keeps an open card visible while its replacement is measur
   assert.deepEqual(sentPayload(bubble, 'bubble').placed, { cellId: 'codex', height: 220 });
   assert.equal(paintedCardBounds(bubble).height, 220);
   assert.equal(bubble.opacity, 1);
+});
+
+test('sidebar history reads only the open provider card and grows below the original card', async (t) => {
+  const account = { provider: 'codex', accountKey: 'first' };
+  const other = { provider: 'codex', accountKey: 'other' };
+  const key = historyRowKey(account);
+  const reads = [];
+  const fixture = createFixture({ readLimitHistory: key => new Promise(resolve => reads.push({ key, resolve })) });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const sender = { sender: bubble.webContents };
+  fixture.controller.setCells([
+    { id: 'codex-first', kind: 'provider', accounts: [{ record: account }] },
+    { id: 'codex-other', kind: 'provider', accounts: [{ record: other }] }
+  ]);
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 180 });
+  const request = { key, cellId: 'codex-first', reveal: sentPayload(bubble, 'bubble').reveal };
+  const read = fixture.ipcMain.handlers.get('edgeDock:readLimitHistory');
+  assert.equal(await read(sender, { ...request, key: historyRowKey(other) }), null);
+  assert.equal(await read({ sender: rail.webContents }, request), null);
+  fixture.settings.limitsHistoryOpenMode = 'off';
+  const hover = read(sender, request);
+  const data = { key, windows: [] };
+  assert.equal(reads[0].key, key);
+  reads[0].resolve(data);
+  assert.equal(await hover, data);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'click';
+  assert.equal(await read(sender, request), null);
+  assert.equal(reads.length, 1);
+  const opening = read(sender, { ...request, interactive: true });
+  assert.equal(reads[1].key, key);
+  reads[1].resolve(data);
+  assert.equal(await opening, data);
+
+  const base = paintedCardBounds(bubble);
+  fixture.ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex-first', height: 330, historyExpanded: true });
+  const expanded = paintedCardBounds(bubble);
+  assert.equal(expanded.y, base.y);
+  assert.equal(expanded.height, 330);
+  fixture.controller.notifyHistoryChanged();
+  assert.equal(bubble.webContents.messages.at(-1).channel, 'edgeDock:limitHistoryChanged');
+
+  const disabled = read(sender, { ...request, interactive: true });
+  fixture.settings.edgeDockHistoryOpenMode = 'off';
+  reads[2].resolve(data);
+  assert.equal(await disabled, null);
+  assert.equal(await read(sender, { ...request, interactive: true }), null);
+
+  fixture.settings.edgeDockHistoryOpenMode = 'hover';
+  const stale = read(sender, { ...request, interactive: true });
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  reads[3].resolve(data);
+  assert.equal(await stale, null);
 });
 
 test('dragging onto another display moves the dock there and persists its id', async (t) => {
@@ -1558,6 +1663,127 @@ test('a rail payload carries the reveal that keys the entrance', (t) => {
   assert.equal(rail.opacity, 1);
 });
 
+// At launch the dock starts before the first stats, so it has no cells to size
+// the rail on; a rail laid out on none is only its two shoulders meeting.
+test('a rail revealed before any cells is held until the first list arrives', (t) => {
+  const fixture = createFixture({ cells: null });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0, 'nothing to show yet');
+
+  const cells = ['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id }));
+  fixture.controller.setCells(cells);
+  assert.equal(rail.opacity, 1);
+  assert.equal(rail.bounds.height, edgeDockCellLayout({ height: 860 }, cells.map(() => 'provider')).length);
+  assert.equal(sentPayload(rail, 'rail').cells.length, 3);
+});
+
+test('a material rebuild before the first cell list keeps the reveal held', (t) => {
+  const fixture = createFixture({ cells: null, platform: 'darwin', settings: { edgeDockMacBackdrop: 'transparent' } });
+  t.after(() => fixture.controller.stop());
+  fixture.settings.edgeDockMacBackdrop = 'vibrancy';
+  fixture.controller.sync();
+  const rail = fixture.windowFor('rail');
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  assert.equal(rail.opacity, 0, 'the rebuilt rail waits for cells too');
+  fixture.controller.setCells(['claude', 'codex'].map((id) => ({ id, kind: 'provider', label: id })));
+  assert.equal(rail.opacity, 1);
+});
+
+test('a page that reports ready before it finishes loading still starts the unfurl on its paint', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ cells: null, load: false, prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.controller.setCells(['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id })));
+  fixture.ipcMain.emit('edgeDock:ready', { sender: rail.webContents });
+  fixture.paintRail();
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  const nub = sentPayload(rail, 'rail').shape.body;
+  advance(160);
+  const grown = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame').at(-1)?.payload.shape.body;
+  assert.ok(grown && grown.bottom - grown.top > nub.bottom - nub.top, 'grows from the paint, not the fallback');
+});
+
+test('an empty first cell list still releases a held reveal', (t) => {
+  const fixture = createFixture({ cells: null });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0);
+  fixture.controller.setCells([]);
+  assert.equal(rail.opacity, 1);
+});
+
+test('an unfurl that waits on the page does not show the full rail first', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ cells: null, load: false, prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.controller.setCells(['claude', 'codex', 'cursor'].map((id) => ({ id, kind: 'provider', label: id })));
+  advance(300);
+  assert.equal(rail.visible, false, 'nothing shows before the page can draw the nub');
+  for (const win of [rail, fixture.windowFor('peek'), fixture.windowFor('bubble')]) win.webContents.emit('did-finish-load');
+  assert.equal(rail.visible, true);
+  assert.equal(rail.opacity, 1);
+  assert.ok(sentPayload(rail, 'rail').shape.body, 'opens on the nub');
+});
+
+test('an always-visible rail unfurls from its centre when it appears by itself', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const height = rail.bounds.height;
+  const opening = sentPayload(rail, 'rail');
+  assert.equal(opening.unfurling, true, 'the page skips its sideways slide');
+  const span = ({ top, bottom }) => bottom - top;
+  assert.ok(span(opening.shape.body) < height / 4, 'opens on a nub');
+  assert.equal((opening.shape.body.top + opening.shape.body.bottom) / 2, height / 2, 'centred on the rail');
+
+  // A cold page can take a while to lay the cells out; the nub waits for it
+  // rather than playing the opening unseen.
+  advance(200);
+  const held = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame').at(-1)?.payload.shape || opening.shape;
+  assert.equal(span(held.body), span(opening.shape.body), 'holds on the nub until painted');
+  fixture.paintRail();
+  advance(160);
+  const frames = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:shapeFrame');
+  const mid = frames.at(-1).payload.shape;
+  assert.ok(span(mid.body) > span(opening.shape.body) && span(mid.body) < height, 'grows over several frames');
+  assert.equal(rail.bounds.height, height, 'the window holds its size; only the silhouette grows');
+
+  advance(500);
+  const settled = sentPayload(rail, 'rail');
+  assert.equal(settled.unfurling, false);
+  assert.equal(settled.shape.body, undefined, 'the page drops its fade');
+  assert.notEqual(settled.shape.d, mid.d);
+
+  // Back to always-visible from auto-hide: the unfurl is the entrance, so the
+  // window does not also fade in over the nub.
+  fixture.settings.edgeDockMode = 'autoHide';
+  fixture.controller.sync();
+  advance(400);
+  assert.equal(rail.opacity, 0);
+  fixture.settings.edgeDockMode = 'always';
+  fixture.controller.sync();
+  assert.equal(rail.opacity, 1, 'shown at once');
+  assert.ok(sentPayload(rail, 'rail').shape.body, 'on the nub');
+  // A page that never reports its paint does not leave the rail stuck on the nub.
+  advance(1200);
+  assert.equal(sentPayload(rail, 'rail').shape.body, undefined);
+});
+
+test('a rail the pointer reveals slides in at once rather than unfurling', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockMode: 'autoHide' } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents }, {});
+  advance(32);
+  assert.equal(sentPayload(rail, 'rail').unfurling, false);
+  assert.equal(rail.webContents.messages.some(entry => entry.payload?.shape?.body), false);
+});
+
 // The handle's exit is played by the page, so the peek payload has to carry the
 // handle's own visibility the way the rail's carries its reveal. It is also what
 // used to put the handle back on top of an open rail: a settings push ran showPeek
@@ -2000,6 +2226,11 @@ for (const mode of ['always', 'alwaysExceptFullScreen']) {
         onRefreshLimits: () => new Promise((resolve, reject) => { finish = resolve; fail = reject; })
       });
       t.after(() => fixture.controller.stop());
+      // The launch unfurl holds the refresh action back until it lands.
+      if (animated) {
+        fixture.paintRail();
+        advance(650);
+      }
       const peek = fixture.windowFor('peek');
       const rail = fixture.windowFor('rail');
       fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 40 };
@@ -2401,6 +2632,34 @@ test('Windows card switches follow renderer frames and reject stale motion ids',
   assert.deepEqual(paintedCardBounds(card), settled, 'frames queued after completion cannot restart the spring');
 });
 
+test('sidebar history transitions animate while settled history size updates stay direct', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const layout = sentPayload(rail, 'rail').cellLayout;
+  fixture.screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[0] + layout.heights[0] / 2 };
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  const resize = (height, historyExpanded = false, historyAnimating = false) => {
+    fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height, historyExpanded, historyAnimating });
+  };
+  const isAnimating = () => card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
+
+  resize(180);
+  advance(720);
+  resize(310, true);
+  assert.equal(isAnimating(), true, 'opening history starts the spring');
+  advance(720);
+  resize(325, true);
+  assert.equal(isAnimating(), false, 'live data can resize an already expanded card directly');
+  assert.equal(paintedCardBounds(card).height, 325);
+  resize(340, true, true);
+  assert.equal(isAnimating(), true, 'switching between two histories uses the spring');
+  advance(720);
+  resize(180);
+  assert.equal(isAnimating(), true, 'folding history starts the spring');
+});
+
 test('Windows card retargets do not restart the frame fallback grace period', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
@@ -2451,11 +2710,97 @@ test('native release finishes a held drag at its final location and acknowledges
   assert.equal(rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:dragEnded').at(-1).payload.gestureId, 7);
 });
 
+for (const release of ['pointerup', 'unpressed move', 'native poll']) {
+  test(`macOS rail ignores cursor movement after release detected by ${release}`, (t) => {
+    const advance = mockDockClock(t);
+    let down = true;
+    const fixture = createFixture({ platform: 'darwin', primaryButtonDown: () => down });
+    t.after(() => fixture.controller.stop());
+    const rail = fixture.windowFor('rail');
+    const sender = { sender: rail.webContents };
+    fixture.screen.point = { x: 600, y: 300 };
+    fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+    advance(32);
+    assert.equal(rail.bounds.x, 580);
+    assert.equal(rail.bounds.y, 270);
+
+    down = false;
+    fixture.screen.point = { x: 20, y: 500 };
+    if (release === 'pointerup') {
+      // Chromium recorded the release before the cursor moved to the edge.
+      fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 615, y: 310 } });
+    } else if (release === 'unpressed move') {
+      fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7 });
+    }
+    const expected = release === 'pointerup' ? { x: 595, y: 280 } : { x: 580, y: 270 };
+    advance(32);
+    assert.deepEqual({ x: rail.bounds.x, y: rail.bounds.y }, expected, 'no jump during the release grace period');
+    fixture.screen.point = { x: 1190, y: 600 };
+    advance(96);
+    assert.deepEqual({ x: rail.bounds.x, y: rail.bounds.y }, expected);
+    assert.equal(fixture.placements.length, 1);
+    assert.equal(rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:dragEnded').at(-1).payload.gestureId, 7);
+  });
+}
+
+test('macOS native release waits for an in-flight drop on another display', (t) => {
+  const advance = mockDockClock(t);
+  let down = true;
+  const fixture = createFixture({
+    platform: 'darwin',
+    primaryButtonDown: () => down,
+    displays: [0, 1200].map((x, index) => ({
+      id: index + 1, bounds: { x, y: 0, width: 1200, height: 900 }, workArea: { x, y: 0, width: 1200, height: 860 }
+    }))
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const sender = { sender: rail.webContents };
+  fixture.screen.point = { x: 600, y: 300 };
+  fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+  advance(96);
+  assert.equal(rail.bounds.x, 580);
+
+  down = false;
+  fixture.screen.point = { x: 1190, y: 550 };
+  advance(16);
+  assert.equal(rail.bounds.x, 580, 'the native release freezes live cursor tracking');
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7 });
+  assert.equal(fixture.placements.length, 0, 'the matching pointerup can still arrive');
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 1640, y: 400 } });
+  advance(64);
+  assert.equal(rail.bounds.x, 1620);
+  assert.equal(rail.bounds.y, 370);
+  assert.equal(fixture.placements.length, 1);
+  assert.equal(fixture.placements[0].displayId, '2');
+});
+
+test('macOS snaps to the same rail position when pointerup reports a fractional coordinate', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', primaryButtonDown: () => true, settings: { edgeDockFloatingX: 0.5 } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const sender = { sender: rail.webContents };
+  fixture.ipcMain.emit('edgeDock:dragStart', sender, { grabOffsetX: 20, grabOffsetY: 30, gestureId: 7 });
+  fixture.screen.point = { x: 1190, y: 300 };
+  advance(96);
+  const attached = rail.getBounds();
+  assert.equal(attached.x, 1136);
+  assert.equal(attached.y, 270);
+
+  fixture.ipcMain.emit('edgeDock:dragEnd', sender, { gestureId: 7, releasePoint: { x: 1190, y: 300.5 } });
+  assert.deepEqual(rail.getBounds(), attached);
+  assert.equal(fixture.placements.length, 1);
+  assert.equal(fixture.placements[0].floatingX, null);
+});
+
 test('detaching morphs the shared silhouette over several frames without rebuilding rail content', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false });
   t.after(() => fixture.controller.stop());
-  advance(200);
+  // Past the launch unfurl, so the rail stands at its attached silhouette.
+  fixture.paintRail();
+  advance(650);
   const rail = fixture.windowFor('rail');
   const attached = sentPayload(rail, 'rail').shape.d;
   const before = rail.webContents.messages.filter(entry => entry.channel === 'edgeDock:render').length;
@@ -2534,7 +2879,8 @@ test('cancelling mid-morph restores the renderer shape even when it matches the 
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false, primaryButtonDown: () => null });
   t.after(() => fixture.controller.stop());
-  advance(200);
+  fixture.paintRail();
+  advance(650);
   const rail = fixture.windowFor('rail');
   const attached = sentPayload(rail, 'rail').shape.d;
   const paintedShape = () => rail.webContents.messages.filter(entry => ['edgeDock:render', 'edgeDock:shapeFrame'].includes(entry.channel)).at(-1).payload.shape.d;
@@ -2590,7 +2936,7 @@ for (const buttonState of [true, false, null]) {
     Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', `${source}; bindRailGestures(railNode);`)(
       {
         dragStart: (grabOffsetY, grabOffsetX, gestureId) => emit('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
-        dragEnd: () => emit('edgeDock:dragEnd'),
+        dragEnd: (gestureId, releasePoint) => emit('edgeDock:dragEnd', { gestureId, releasePoint }),
         dragCaptureLost: (gestureId) => emit('edgeDock:dragCaptureLost', { gestureId }),
         onDragEnded: (fn) => { acknowledge = fn; }
       }, node, () => 0, 5, { payload: { platform: 'darwin' } });
@@ -2637,6 +2983,8 @@ for (const direction of ['detach', 'redock']) {
       settings: { edgeDockFloatingX: direction === 'redock' ? 0.5 : null }
     });
     t.after(() => fixture.controller.stop());
+    fixture.paintRail();
+    advance(650);
     const rail = fixture.windowFor('rail');
     const refresh = fixture.windowFor('peek');
     fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 60 };
@@ -2648,7 +2996,7 @@ for (const direction of ['detach', 'redock']) {
     fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 32, grabOffsetY: 60, gestureId: 11 });
     fixture.screen.point = { x: direction === 'redock' ? 1190 : 600, y: 300 };
     advance(32);
-    fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+    fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 11 });
     advance(32);
     fixture.paintPeek();
     assert.equal(refresh.ignoreMouse, true, 'refresh cannot appear at the destination while the rail is still moving');
@@ -3042,4 +3390,121 @@ test('the card refreshes one quota row and follows the probes in flight', async 
   // Only the card carries quota rows.
   assert.equal((await handler({ sender: fixture.windowFor('rail').webContents }, { provider: 'codex' })).ok, false);
   assert.equal(requests.length, 1);
+});
+
+test('hidden macOS rail and bubble pause renderer animations and hide Liquid Glass until reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'autoHide' },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const bubble = fixture.windowFor('bubble');
+  const railGlass = factory.glasses.find((glass) => glass.win === rail);
+  const bubbleGlass = factory.glasses.find((glass) => glass.win === bubble);
+  const visibilityEvents = (win) => win.webContents.messages
+    .filter((message) => message.channel === 'edgeDock:visibility')
+    .map((message) => message.payload.hidden);
+
+  fixture.ipcMain.emit('edgeDock:ready', { sender: rail.webContents });
+  fixture.ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(visibilityEvents(bubble).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Structural/appearance updates while hidden must not unhide Liquid Glass.
+  fixture.controller.setAppearance({ glassOpacity: 72 });
+  assert.equal(railGlass.updates.at(-1).visible, false);
+  assert.equal(bubbleGlass.updates.at(-1).visible, false);
+
+  // Reveal restores glass and unpauses animations before opacity rises above 0.
+  let hiddenAtFirstOpacity = null;
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = rail.setOpacity.bind(rail);
+  rail.setOpacity = (value) => {
+    if (value > 0 && hiddenAtFirstOpacity === null) {
+      hiddenAtFirstOpacity = visibilityEvents(rail).at(-1);
+      glassVisibleAtFirstOpacity = railGlass.updates.at(-1).visible;
+    }
+    origSetOpacity(value);
+  };
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(hiddenAtFirstOpacity, false);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(rail.opacity, 1);
+
+  // Mid-fade cancel keeps glass visible and animations active.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(48);
+  assert.equal(visibilityEvents(rail).at(-1), false, 'still fading out');
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  t.mock.timers.tick(200);
+  assert.equal(visibilityEvents(rail).at(-1), false);
+  assert.equal(railGlass.updates.at(-1).visible, true);
+
+  // Completed fade-out pauses animations and hides Liquid Glass.
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: rail.webContents });
+  t.mock.timers.tick(200);
+  assert.equal(rail.opacity, 0);
+  assert.equal(visibilityEvents(rail).at(-1), true);
+  assert.equal(railGlass.updates.at(-1).visible, false);
+});
+
+test('always-visible refresh peek hides Liquid Glass after fade-out and restores it before reveal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const factory = fakeGlassFactory();
+  const fixture = createFixture({
+    platform: 'darwin',
+    osRelease: '25.3.0',
+    settings: { edgeDockMode: 'always', edgeDockRefreshEnabled: true },
+    nativeGlass: true,
+    liquidGlass: { dark: true },
+    createGlass: factory.create,
+    canRefreshLimits: () => true,
+    prefersReducedMotion: () => false
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.paintRail();
+  t.mock.timers.tick(650);
+  const rail = fixture.windowFor('rail');
+  const peek = fixture.windowFor('peek');
+
+  // Hovering the always-visible rail shows the refresh peek with Liquid Glass.
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  const peekGlass = factory.glasses.find((glass) => glass.win === peek);
+  assert.equal(peekGlass.updates.at(-1).visible, false, 'glass stays hidden while waiting for first refresh paint');
+  fixture.paintPeek();
+  t.mock.timers.tick(200);
+  assert.equal(peek.opacity, 1);
+  assert.equal(peekGlass.updates.at(-1).visible, true);
+
+  // Leaving fades out the refresh peek and hides its Liquid Glass while staying in refresh mode.
+  fixture.screen.point = { x: 100, y: 100 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(250);
+  assert.equal(peek.opacity, 0);
+  assert.equal(peekGlass.updates.at(-1).visible, false);
+
+  // Re-entering restores Liquid Glass before opacity rises above 0.
+  let glassVisibleAtFirstOpacity = null;
+  const origSetOpacity = peek.setOpacity.bind(peek);
+  peek.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtFirstOpacity === null) glassVisibleAtFirstOpacity = peekGlass.updates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  fixture.screen.point = { x: rail.bounds.x + 32, y: rail.bounds.y + 20 };
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(200);
+  assert.equal(glassVisibleAtFirstOpacity, true);
+  assert.equal(peek.opacity, 1);
 });

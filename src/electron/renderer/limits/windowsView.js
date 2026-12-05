@@ -1172,6 +1172,7 @@
       || window.metric === 'spend' && typeof window.used === 'number')
     ))) {
       const key = deps.history.key(provider);
+      if (!key) return row;
       const openHistory = (interactive) => {
         if (!row.isConnected) return;
         if (!interactive && windowOwners[id]?.historyHoverBlocked?.(row)) return;
@@ -1182,7 +1183,7 @@
       row.addEventListener('pointerenter', () => {
         deps.history.enter(key);
         if (settings()?.limitsHistoryOpenMode === 'click') return;
-        if (deps.history.activeKey?.()) openHistory(false);
+        if (deps.history.switchImmediately !== false && deps.history.activeKey?.()) openHistory(false);
         else hoverTimer = setTimeout(() => openHistory(false), 160);
       });
       windowOwners[id]?.bindHistoryHover?.(row, () => clearTimeout(hoverTimer), () => { hoverTimer = setTimeout(() => openHistory(false), 160); });

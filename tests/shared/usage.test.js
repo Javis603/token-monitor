@@ -1276,6 +1276,99 @@ test('extractUsageFromTokscale folds disjoint Codex reasoning into the public ou
   assert.equal(period.sessions['cursor:cursor-active'].models['cursor-auto'], 3);
 });
 
+test('saved Antigravity model totals and costs match their client and session rows after a rename', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const model = 'gemini-4-neon';
+  const period = normalizePeriod({
+    timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000, outputTokens: 25,
+    modelThroughput: {
+      [old]: { timedTokens: 100, timedOutputTokens: 20, timedDurationMs: 600 },
+      [model]: { timedTokens: 40, timedOutputTokens: 5, timedDurationMs: 400 }
+    },
+    totalTokens: 140, models: { [old]: 100, [model]: 40 }, modelCosts: { [old]: 1, [model]: 0.4 },
+    modelOutputs: { [old]: 20, [model]: 5 }, clientModels: { 'antigravity-cli': { [old]: 100, [model]: 40 } },
+    clientModelCosts: { 'antigravity-cli': { [old]: 1, [model]: 0.4 } },
+    sessions: { 'antigravity:s': { client: 'antigravity', sessionId: 's', totalTokens: 140, models: { [old]: 100, [model]: 40 } } }
+  });
+  assert.deepEqual(Object.entries(period.models), [[model, 140]]);
+  assert.equal(period.modelOutputs[model], 25);
+  assert.equal(period.modelCosts[model], 1.4);
+  assert.equal(period.clientModels.antigravity[model], 140);
+  assert.equal(period.sessions['antigravity:s'].models[model], 140);
+  assert.deepEqual(normalizePeriod(period).models, period.models);
+  assert.deepEqual(Object.entries(period.modelThroughput), [[model, { timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000 }]]);
+});
+
+test('a shared route moves its client-attributed unpriced tokens into the canonical model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [oldUnpriced, antigravityUnpriced] of [[100, 60], [45, 15], [30, 0]]) {
+    const period = normalizePeriod({
+      totalTokens: 110, models: { [raw]: 100, [canonical]: 10 },
+      clientModels: { antigravity: { [raw]: 60, [canonical]: 10 }, codex: { [raw]: 40 } },
+      unpricedTokens: oldUnpriced + 5, modelUnpricedTokens: { [raw]: oldUnpriced, [canonical]: 5 },
+      clientModelUnpricedTokens: {
+        antigravity: { ...(antigravityUnpriced ? { [raw]: antigravityUnpriced } : {}), [canonical]: 5 }, codex: { [raw]: oldUnpriced - antigravityUnpriced }
+      }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], oldUnpriced - antigravityUnpriced);
+    assert.equal(period.modelUnpricedTokens[canonical], antigravityUnpriced + 5);
+    assert.equal(period.unpricedTokens, oldUnpriced + 5);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a partial retained-client pricing map does not assign its missing tokens to the renamed model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [clientUnpricedTokens, expectedRaw] of [
+    [undefined, 30],
+    [{ codex: 30 }, 30],
+    [{ codex: 10, antigravity: 20 }, 10]
+  ]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: 30, modelUnpricedTokens: { [raw]: 30 }, clientUnpricedTokens,
+      clientModelUnpricedTokens: { codex: { [raw]: 10 } }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, 30 - expectedRaw);
+    assert.equal(period.unpricedTokens, 30);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a partial rename without client pricing preserves the saved model subtotal up to its remaining capacity', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [unpriced, expectedRaw] of [[30, 30], [75, 40]]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: unpriced, modelUnpricedTokens: { [raw]: unpriced }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, unpriced - expectedRaw);
+    assert.equal(period.unpricedTokens, unpriced);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a shared Antigravity rename leaves period timing available without claiming a zero model baseline', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const timing = { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 600 };
+  const period = normalizePeriod({
+    ...timing, totalTokens: 100, outputTokens: 10, models: { [old]: 100 },
+    modelThroughput: { [old]: timing },
+    clientModels: { antigravity: { [old]: 60 }, codex: { [old]: 40 } }
+  });
+  assert.equal(period.modelThroughput, undefined);
+  assert.equal(period.timedDurationMs, 600);
+  assert.equal(period.timedOutputTokens, 10);
+  assert.equal(period.timedTokens, 100);
+});
+
 test('extractUsageFromTokscale maps Cursor `default` to cursor-auto without touching other clients', () => {
   // tokscale's JSON usage cache renames Cursor Auto requests from `auto` to
   // `default`; both must fold onto cursor-auto so history is not split in two.

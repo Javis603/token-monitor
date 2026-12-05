@@ -135,6 +135,14 @@ test('default providers cover the tracked tools with per-format summary endpoint
   // official page's Atom feed instead of the stale statuspage.io mirror.
   assert.equal(byId.get('deepseek').summaryUrl, 'https://status.deepseek.com/feed.atom');
   assert.equal(byId.get('deepseek').summaryFormat, 'atom-feed');
+  // MiniMax (International) moved the same way: status.minimax.io is now a
+  // Flashcat-hosted page whose /api/v2/summary.json answers HTTP 404, so its
+  // events are summarized from the official page's Atom feed instead. The
+  // China page (status.minimaxi.com) still answers the Statuspage summary.
+  assert.equal(byId.get('minimax-intl').summaryUrl, 'https://status.minimax.io/feed.atom');
+  assert.equal(byId.get('minimax-intl').summaryFormat, 'atom-feed');
+  assert.equal(byId.get('minimax').summaryUrl, 'https://status.minimaxi.com/api/v2/summary.json');
+  assert.equal(byId.get('minimax').summaryFormat, undefined);
   // OpenCode and Zed publish non-Statuspage feeds with their own shape.
   assert.equal(byId.get('opencode').summaryFormat, 'opencode-json');
   assert.equal(byId.get('zed').summaryFormat, 'instatus');
