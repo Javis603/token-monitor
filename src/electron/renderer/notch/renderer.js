@@ -736,7 +736,11 @@
     });
 
 
+    const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onReducedMotionChange = () => { if (state.payload?.motion) syncNativeWave(state.payload.motion); };
+    reducedMotionMedia?.addEventListener?.('change', onReducedMotionChange);
     window.addEventListener('pagehide', () => {
+      reducedMotionMedia?.removeEventListener?.('change', onReducedMotionChange);
       for (const held of notchNumbers.values()) stopNotchNumber(held);
     }, { once: true });
 

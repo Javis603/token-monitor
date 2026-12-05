@@ -355,7 +355,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     const measurementKey = hasSummary ? JSON.stringify([data.summary, zoom(), current.display.id, current.geometry]) : null;
     if (!hasSummary) summaryMeasurement = null;
     else if (!summaryMeasured && summaryMeasurement?.key !== measurementKey) summaryMeasurement = { id: ++summaryGeneration, key: measurementKey, measuring: true };
-    const payload = { ...base, expanded, visible: expanded, quietFullScreen: fullScreen, motion: frame,
+    const payload = { ...base, expanded, visible: expanded, quietFullScreen: fullScreen, motion: frame ? { ...frame, nativeWaveEpoch } : frame,
       nativeHardwareShade: glass.notch?.hardwareShade === true,
       nativeWave: Boolean(nativeWave) && !prefersReducedMotion(),
       geometry: { ...current.geometry, summaryBudget: current.summaryBudget, headerX: current.closed.x - (viewport || current.canvas).x, headerWidth: current.closed.width,
