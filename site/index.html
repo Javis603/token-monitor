@@ -30,18 +30,6 @@
     <script>
       document.documentElement.classList.add("js");
       document.documentElement.lang = preferredLanguage();
-      function heroPosterUrl(kind, lang) {
-        return "assets/hero-" + kind + "-" + lang + ".webp?v=hero-sample";
-      }
-      var heroPosterPreload = document.createElement("link");
-      heroPosterPreload.rel = "preload";
-      heroPosterPreload.as = "image";
-      heroPosterPreload.setAttribute("fetchpriority", "high");
-      heroPosterPreload.href = heroPosterUrl(
-        matchMedia("(max-width: 759px)").matches ? "widget" : "dashboard",
-        document.documentElement.lang
-      );
-      document.head.append(heroPosterPreload);
       function recommendedDownloadPlatform(nav) {
         var agent = nav.userAgent || "";
         var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
@@ -55,6 +43,20 @@
         return "generic";
       }
       document.documentElement.dataset.platform = recommendedDownloadPlatform(navigator);
+      function heroPosterUrl(kind, lang) {
+        // The embedded Dashboard uses native system fonts.
+        var suffix = kind === "dashboard" && document.documentElement.dataset.platform === "windows" ? "-windows" : "";
+        return "assets/hero-" + kind + "-" + lang + suffix + ".webp?v=hero-sample";
+      }
+      var heroPosterPreload = document.createElement("link");
+      heroPosterPreload.rel = "preload";
+      heroPosterPreload.as = "image";
+      heroPosterPreload.setAttribute("fetchpriority", "high");
+      heroPosterPreload.href = heroPosterUrl(
+        matchMedia("(max-width: 759px)").matches ? "widget" : "dashboard",
+        document.documentElement.lang
+      );
+      document.head.append(heroPosterPreload);
     </script>
     <!-- Development links; the build collapses them into site.css, which also
          carries the App's own notch and dashboard rules. -->

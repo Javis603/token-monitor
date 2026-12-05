@@ -568,6 +568,48 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
 });
 
+test("the homepage Dashboard finishes its first paint before restoring normal motion", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const frames = [];
+  const messages = [];
+  const listeners = new Map();
+  const style = {};
+  const parent = { postMessage: message => messages.push(message) };
+  const window = {
+    parent,
+    location: new URL("https://example.test/app/src/electron/renderer/dashboard/dashboard.html?embed=hero"),
+    frameElement: { closest: () => ({}) },
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    setTimeout() {}
+  };
+  const document = {
+    createElement: () => style,
+    head: { appendChild() {} },
+    addEventListener() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, console, performance,
+    requestAnimationFrame: callback => frames.push(callback)
+  });
+
+  const { tokenMonitor } = window;
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+  tokenMonitor.dashboard.ready();
+  assert.equal(messages.length, 0);
+  frames.shift()();
+  assert.equal(messages.length, 0, "give the populated frame a paint before revealing it");
+  frames.shift()();
+  assert.deepEqual(messages.map(message => message.event), ["heroReady"]);
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+
+  listeners.get("message")({
+    source: parent,
+    origin: window.location.origin,
+    data: { type: "tm-demo-hero-visible" }
+  });
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "system");
+});
+
 test("homepage captures and new preview frames start from the same demo reading", () => {
   const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
   const visitorTime = new Date(2027, 0, 12, 3, 45);
@@ -674,15 +716,42 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
+test("the homepage preloads the poster for its viewport, platform and language", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const boot = html.match(/<script\s*>([\s\S]*?)<\/script>/i)[1];
+  for (const [platform, compact, expected] of [
+    ["Win32", false, "hero-dashboard-zh-TW-windows.webp"],
+    ["MacIntel", false, "hero-dashboard-zh-TW.webp"],
+    ["Win32", true, "hero-widget-zh-TW.webp"]
+  ]) {
+    const links = [];
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    const navigator = { platform };
+    const window = { navigator, location: { search: "?lang=zh-TW", hash: "" } };
+    const document = {
+      documentElement,
+      createElement: () => ({ setAttribute() {} }),
+      head: { append: link => links.push(link) }
+    };
+    const posterUrl = runInNewContext(boot + "\nheroPosterUrl", {
+      document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: compact })
+    });
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href.split("?")[0], `assets/${expected}`);
+    assert.equal(links[0].href, posterUrl(compact ? "widget" : "dashboard", "zh-TW"));
+  }
+});
+
 test("the homepage ships only the dark first frames for each demo locale and size", async () => {
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
   for (const lang of languages) {
-    for (const view of ["dashboard", "widget"]) {
-      const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}.webp`, root));
-      assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}`);
-      await assert.rejects(stat(new URL(`_site/assets/hero-${view}-${lang}-light.webp`, root)), { code: "ENOENT" });
+    for (const poster of [`dashboard-${lang}`, `dashboard-${lang}-windows`, `widget-${lang}`]) {
+      const image = await readFile(new URL(`_site/assets/hero-${poster}.webp`, root));
+      assert.equal(image.toString("ascii", 8, 12), "WEBP", poster);
+      await assert.rejects(stat(new URL(`_site/assets/hero-${poster}-light.webp`, root)), { code: "ENOENT" });
     }
   }
 });
