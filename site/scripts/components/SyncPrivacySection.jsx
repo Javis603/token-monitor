@@ -38,7 +38,7 @@ var WIRE_EXAMPLE = [
     "  \"deviceId\": \"macbook-pro\",",
     "  \"hostname\": \"MacBook Pro\",",
     "  \"platform\": \"darwin-arm64\",",
-    "  \"agentVersion\": \"0.102.0\",",
+    "  \"agentVersion\": \"0.105.0\",",
     "  \"updatedAt\": \"2026-07-28T10:14:20.193Z\","
   ] },
   { id: "usage", lines: [
@@ -83,15 +83,14 @@ export default function SyncPrivacySection() {
             <h3>{t("sync.title", "How your devices stay in sync")}</h3>
             <p>{t("sync.lede", "Pick a mode to see where usage travels.")}</p>
           </div>
-          <div className="sync-mode-tabs" role="tablist" aria-label="Sync architecture mode">
+          <div className="sync-mode-tabs" role="group" aria-label="Sync architecture mode">
             {SYNC_MODES.map(function (m) {
               var active = syncMode === m.id;
               return (
                 <button
                   key={m.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   className={active ? "is-active" : ""}
                   onClick={function () { setSyncMode(m.id); }}
                 >
