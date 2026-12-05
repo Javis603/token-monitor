@@ -233,7 +233,9 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   object-fit: cover;
   color: transparent;
 }
-.hero-stage-frame:not([data-live]) iframe,
+/* Keep Dashboard frame callbacks running while the inert preview prepares. */
+.hero-stage-frame:not([data-live]) .hero-view-dash iframe { opacity: 0; }
+.hero-stage-frame:not([data-live]) .hero-view-widget iframe,
 .hero-stage-frame[data-live] .hero-poster { visibility: hidden; }
 @media (max-width: 759px) {
   .hero-stage-window-shell {
