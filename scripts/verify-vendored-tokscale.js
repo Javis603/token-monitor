@@ -1186,6 +1186,40 @@ function verifyReportTimezoneContract(binPath) {
   }
 }
 
+function verifyClaudeCompressedTranscript(binPath) {
+  const assert = require('node:assert/strict');
+  const { zstdCompressSync } = require('node:zlib');
+  const fixtureHome = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-claude-compressed-'));
+  try {
+    const project = path.join(fixtureHome, '.claude', 'projects', 'compressed-contract');
+    fs.mkdirSync(project, { recursive: true });
+    const transcript = path.join(project, 'compressed-contract.jsonl');
+    // Filename-based identity and a row without a dedup key catch both a
+    // changed archive session ID and double-counting when the plain copy exists.
+    const content = JSON.stringify({
+      type: 'assistant', timestamp: '2026-12-01T18:00:00Z',
+      message: { model: 'claude-sonnet-4-5', usage: { input_tokens: 100, output_tokens: 50 } }
+    }) + '\n';
+    const check = (label) => {
+      const result = spawnSync(binPath, [
+        '--offline', '--json', '--home', fixtureHome, '--client', 'claude',
+        '--group-by', 'client,session,model', '--no-spinner'
+      ], { encoding: 'utf8', timeout: 15_000, env: hermeticEnv(fixtureHome) });
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      const period = extractUsageFromTokscale(JSON.parse(result.stdout));
+      assert.equal(period.totalTokens, 150, label);
+      assert.deepEqual(Object.keys(period.sessions), ['claude:compressed-contract'], label);
+      assert.equal(period.sessions['claude:compressed-contract'].outputTokens, 50, label);
+    };
+    fs.writeFileSync(transcript + '.zst', zstdCompressSync(Buffer.from(content)));
+    check('compressed-only transcript');
+    fs.writeFileSync(transcript, content);
+    check('plain and compressed copies');
+  } finally {
+    fs.rmSync(fixtureHome, { recursive: true, force: true });
+  }
+}
+
 function main() {
   const manifest = loadManifest();
   const isUpstream = manifestMode(manifest) === 'upstream';
@@ -1201,6 +1235,7 @@ function main() {
 
   verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
+  verifyClaudeCompressedTranscript(binPath);
   verifyKimiTimingContracts(binPath);
   verifyGooseScannerContract(binPath);
   verifyCodexOutputRateContract(binPath);
@@ -1247,4 +1282,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract };
+module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };
