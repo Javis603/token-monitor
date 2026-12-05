@@ -1559,7 +1559,9 @@ async function collectUsageOnce(options) {
     localSessionMetadataDeps.catalogProjectFallbacks = sessionMetadataFallback;
   }
   const emitProgress = (periods) => {
-    if (typeof options.onProgress !== 'function') return;
+    // Rolling views keep the last complete capture until the replacement is ready.
+    if (requestRolling || typeof options.onProgress !== 'function') return;
+    decorateLocalPeriods(periods);
     try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
   };
   if (normalizedClients) {
@@ -1683,7 +1685,6 @@ async function collectUsageOnce(options) {
         today = todayBundle.period;
         todayPartitions = todayBundle.byClient;
         month = extractScanBundle(windowed.month, { partitions: false }).period;
-        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
         emitProgress({ today, month });
         allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
         if (windowed.daysComplete) {
@@ -1700,12 +1701,10 @@ async function collectUsageOnce(options) {
         const todayBundle = extractScanBundle(todayJson);
         today = todayBundle.period;
         todayPartitions = todayBundle.byClient;
-        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
         emitProgress({ today });
         const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
         month = extractScanBundle(monthJson, { partitions: false }).period;
-        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
         emitProgress({ today, month });
         const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
@@ -3214,7 +3213,7 @@ function startCollector(options) {
           if (scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) sourceChangeObserved = true;
           if (visibilityRevision !== codexVisibilityRevision) return;
           if (visibilityRevision !== publishedCodexVisibilityRevision) return;
-          if (!partial.today) return;
+          if (rolling24hActive || !partial.today) return;
           if (pricingChanged || pricingFingerprint(options) !== tickPricingRevision
               || sourcesChanged || sourceChangeObserved) return;
           try {

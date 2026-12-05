@@ -102,8 +102,10 @@ const scanCalls = (calls) => calls.filter((args) => !args.includes('--help'));
 
 test('a full tick reads every period from one windowed scan in the captured calendar', async () => {
   const requests = [];
+  const previews = [];
   const { collectUsageOnce } = freshCollector();
   const result = await collectUsageOnce(baseOptions({
+    onProgress: (preview) => previews.push(preview),
     runTokscaleWindows: async (input) => {
       requests.push(input);
       return WINDOWED.windows;
@@ -112,6 +114,9 @@ test('a full tick reads every period from one windowed scan in the captured cale
   }));
 
   assertPeriods(result);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].today.totalTokens, 1);
+  assert.equal(previews[0].month.totalTokens, 20);
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].windows, [
     { name: 'today', since: '2026-11-24', until: '2026-11-24' },
@@ -216,6 +221,7 @@ test('a windowed report in another shape fails the tick', () => withSpawn(
 test('exact last 24 hours shares the calendar scan and advances every tracked client on watch ticks', async () => {
   const { collectUsageOnce } = freshCollector();
   const calls = [];
+  const previews = [];
   let now = new Date(2026, 10, 24, 0, 37, 19, 510);
   let captured;
   const options = baseOptions({
@@ -224,6 +230,7 @@ test('exact last 24 hours shares the calendar scan and advances every tracked cl
     codexLocalUsageEnabled: false,
     rolling24hActive: true,
     onAnchorComputed: (value) => { captured = value; },
+    onProgress: (preview) => previews.push(preview),
     runTokscale: async () => assert.fail('rolling and Today must share the scan'),
     runTokscaleWindows: async ({ clients, windows }) => {
       calls.push({ clients, windows });
@@ -247,6 +254,7 @@ test('exact last 24 hours shares the calendar scan and advances every tracked cl
   });
   const first = await collectUsageOnce(options);
   assertPeriods(first);
+  assert.equal(previews.length, 0, 'rolling views keep their previous complete snapshot until the new one is ready');
   assert.equal(first.localRollingUsage.period.totalTokens, 30);
   assert.equal(first.localRollingUsage.period.sessions['claude:timed'].costUsd, 0.125);
   assert.equal(first.localRollingUsage.activeTimeMs, 10_000);
