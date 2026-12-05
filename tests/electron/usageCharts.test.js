@@ -7,8 +7,22 @@ const test = require('node:test');
 
 const {
   weekStartKey, dailyBarsChart, barsChartSvg, candleChart, computeHeatmapIntensities, contribHeatmap, statsCards, sparklinePreview,
-  areaLineChart, areaLineSvg, heatmapSvg, rollingYearHeatmap
+  areaLineChart, areaLineSvg, formatHourlyLabels, heatmapSvg, rollingYearHeatmap
 } = require('../../src/electron/renderer/usageCharts');
+
+test('hourly labels distinguish the two fall-back hours and keep ordinary labels short', (t) => {
+  const previousTimeZone = process.env.TZ;
+  t.after(() => {
+    if (previousTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimeZone;
+  });
+  process.env.TZ = 'America/New_York';
+  const timestamps = ['04', '05', '06', '07'].map(hour => Date.parse(`2026-11-01T${hour}:00:00Z`));
+
+  assert.deepEqual(formatHourlyLabels(timestamps, 'en-US'), [
+    '11/1, 12:00 AM', '11/1, 1:00 AM GMT-4', '11/1, 1:00 AM GMT-5', '11/1, 2:00 AM'
+  ]);
+});
 
 test('focusable chart bars declare their accessible labels in the rendered SVG', () => {
   const chart = dailyBarsChart([{ date: '2026-12-03', perClient: { claude: { tokens: 42 } } }]);

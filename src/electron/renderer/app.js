@@ -6683,9 +6683,9 @@ function handleTrendsWindowBlur() {
   hideTrendTooltip();
 }
 
-function bindTrendTooltip(spark, model, points, labelKey, metric) {
+function bindTrendTooltip(spark, model, points, labelKey, metric, hourlyLabels) {
   if (state.trendTooltipBinding?.spark === spark) {
-    state.trendTooltipBinding.update(model, points, labelKey, metric);
+    state.trendTooltipBinding.update(model, points, labelKey, metric, hourlyLabels);
     return;
   }
   const tooltip = homeActivityTooltipEl('trends-tooltip');
@@ -6735,7 +6735,7 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
     bars[selected]?.removeAttribute('data-active');
     selected = index;
     const point = points[index];
-    const date = labelKey === 'hour' ? trendShortLabel(point.hour, labelKey) : String(point[labelKey] || '');
+    const date = hourlyLabels?.[index] ?? String(point[labelKey] || '');
     const value = `${formatNumber(point[metric])} tokens`;
     spark.setAttribute('aria-label', `${t('trends.open')} · ${date} · ${value}`);
     tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(point[metric]);
@@ -6770,10 +6770,11 @@ function bindTrendTooltip(spark, model, points, labelKey, metric) {
     if (focused) position(); else hide();
   });
   spark.addEventListener('focusout', () => { focused = false; if (!hovered) hide(); });
-  state.trendTooltipBinding = { spark, update(nextModel, nextPoints, nextLabelKey, nextMetric) {
+  state.trendTooltipBinding = { spark, update(nextModel, nextPoints, nextLabelKey, nextMetric, nextHourlyLabels) {
     const date = points[selected]?.[labelKey];
     bars[selected]?.removeAttribute('data-active');
     model = nextModel; points = nextPoints; labelKey = nextLabelKey; metric = nextMetric;
+    hourlyLabels = nextHourlyLabels;
     bars = Array.from(spark.querySelectorAll('.spark-bar'));
     const index = points.findIndex(point => point[labelKey] === date);
     select(index < 0 ? points.length - 1 : index);
@@ -6840,7 +6841,8 @@ function renderTrends() {
   }
 
   const model = charts.sparklinePreview(finalPoints, { width: 300, height: 120, gap: 0.3, metric });
-  const titles = finalPoints.map((p) => `${trendShortLabel(p[labelKey], labelKey)} · ${formatCompact(p[metric])}`);
+  const hourlyLabels = rolling ? charts.formatHourlyLabels(finalPoints.map(p => Number(p.hour)), currentLocale()) : null;
+  const titles = finalPoints.map((p, index) => `${hourlyLabels?.[index] ?? trendShortLabel(p[labelKey], labelKey)} · ${formatCompact(p[metric])}`);
   const svg = charts.sparklineSvg(model, { titles, showZeroMarkers: state.period === 'today' || Boolean(rolling) });
 
   const summary = homeOverviewApi.activityStatsForPeriod({
@@ -6878,7 +6880,7 @@ function renderTrends() {
     bar.dataset.motionKey = String(finalPoints[index]?.[labelKey] || index);
   });
   rendererDom.reconcileChildren(els.trendsPanel, [...next.childNodes]);
-  bindTrendTooltip(els.trendsPanel.querySelector('.trends-spark'), model, finalPoints, labelKey, metric);
+  bindTrendTooltip(els.trendsPanel.querySelector('.trends-spark'), model, finalPoints, labelKey, metric, hourlyLabels);
   const fromZero = state.animateChartsOnRender;
   animateTrendBarsFrom(previousBars, { fromZero });
   if (fromZero) state.animateChartsOnRender = false;

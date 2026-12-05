@@ -126,6 +126,21 @@
     });
   }
 
+  function formatHourlyLabels(timestamps, locale) {
+    const options = { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+    const formatter = new Intl.DateTimeFormat(locale, options);
+    const labels = timestamps.map(timestamp => formatter.format(timestamp));
+    const seen = new Set();
+    const repeated = new Set();
+    for (const label of labels) {
+      if (seen.has(label)) repeated.add(label);
+      seen.add(label);
+    }
+    if (!repeated.size) return labels;
+    const withOffset = new Intl.DateTimeFormat(locale, { ...options, timeZoneName: 'shortOffset' });
+    return labels.map((label, index) => repeated.has(label) ? withOffset.format(timestamps[index]) : label);
+  }
+
   function dailyBarsChart(series, options) {
     const o = Object.assign(
       { width: 600, height: 180, padTop: 8, padRight: 8, padBottom: 20, padLeft: 40, gap: 0.2, stackBy: 'client', metric: 'tokens', labelKey: 'date' },
@@ -745,7 +760,7 @@
 
   return {
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
-    areaLineChart, areaLineSvg,
+    areaLineChart, areaLineSvg, formatHourlyLabels,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
     applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths

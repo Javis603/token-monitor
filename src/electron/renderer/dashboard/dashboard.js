@@ -1004,21 +1004,8 @@ function renderHourlyLedger() {
     els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.hourly.unavailable'))}</div>`;
     return;
   }
-  const formatter = new Intl.DateTimeFormat(state.locale, {
-    month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit'
-  });
-  const labels = bars.map(bar => formatter.format(bar.start));
-  const seen = new Set();
-  const repeated = new Set();
-  for (const label of labels) {
-    if (seen.has(label)) repeated.add(label);
-    seen.add(label);
-  }
-  const offsetFormatter = new Intl.DateTimeFormat(state.locale, {
-    month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'shortOffset'
-  });
+  const labels = charts.formatHourlyLabels(bars.map(bar => bar.start), state.locale);
   const rows = bars.map((bar, index) => {
-    const label = repeated.has(labels[index]) ? offsetFormatter.format(bar.start) : labels[index];
     const current = index === bars.length - 1;
     const previous = bars[index - 1];
     const comparable = !current && bar.tokens != null && !bar.partial && previous && !previous.partial && previous.tokens > 0
@@ -1036,7 +1023,7 @@ function renderHourlyLedger() {
     const statusHtml = status ? `<small class="dash-ledger-hour-status">${escapeHtml(status)}</small>` : '';
     const costHint = bar.unpricedTokens > 0 ? t('dashboard.hourly.partialCost') : '';
     return `<div class="dash-ledger-row" data-hour="${bar.start}">`
-      + `<span>${escapeHtml(label)}${statusHtml}</span>`
+      + `<span>${escapeHtml(labels[index])}${statusHtml}</span>`
       + ledgerCells({ ...bar, topClient, deltaPercent }, costHint)
       + `</div>`;
   });
