@@ -65,6 +65,8 @@ A plan-specific API key is an inference credential: it calls models, it does not
 
 Team quota is allocated **per seat**, not as one shared pool. The CLI path aggregates active seat credits; the Cookie path shows `TotalValue` / `TotalSurplusValue` from `GetSubscriptionSummary`, which is the account-level summary Alibaba's own My Subscriptions page headlines as its "overall quota usage percentage" — the same endpoint behind that page. The endpoint also returns `TotalCount`, which is read only to tell an empty subscription apart from a populated one; how it and the value fields behave on a multi-seat account has not been verified against a real one.
 
+The Cookie path shows a reset countdown only when the account summary includes a quota-cycle end or reset time. Credits reset each subscription month, so a subscription expiry such as `NearestExpireDate` is unsuitable for the countdown. The Bailian CLI can supply the current credit-cycle end when the active seats share one.
+
 **This figure does not tell you whether a given seat can still call.** Alibaba's Team FAQ is explicit: "When the seat quota is exhausted, API calls are blocked and no pay-as-you-go charges apply." A seat that runs out continues only if the team has eligible shared usage pack quota left, and an admin can cap how much of that pack an individual member may draw. So on a multi-seat team, read this as overall base-plan usage across the account, never as one member's remaining callable quota.
 
 ## Personal windows

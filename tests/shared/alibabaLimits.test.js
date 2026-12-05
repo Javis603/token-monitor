@@ -153,7 +153,7 @@ test('parseTeamSummary reads the captured mainland Team payload', () => {
   // The captured payload names no tier, so the row still says which product it
   // is for. A payload that does name one shows that instead.
   assert.equal(summary.planName, 'Token Plan');
-  assert.equal(summary.resetsAt, '2026-09-28T08:00:00.000Z');
+  assert.equal(summary.resetsAt, null);
 });
 
 // The gateway double-stringifies its envelopes; without expansion a perfectly
@@ -203,9 +203,25 @@ test('parseTeamSummary prefers a reported used over deriving it', () => {
 
 // Both consoles run on UTC+8 (Beijing and ap-southeast-1). Reading a bare
 // console timestamp as UTC would report every reset eight hours early.
-test('parseTeamSummary reads a zoneless reset timestamp at the console offset', () => {
-  const summary = parseTeamSummary({ Data: { TotalValue: 100, TotalSurplusValue: 40, EndTime: '2026-09-28 16:00:00' } });
+test('parseTeamSummary uses the quota cycle end at the console offset', () => {
+  const summary = parseTeamSummary({ Data: {
+    TotalValue: 100,
+    TotalSurplusValue: 40,
+    CycleEndTime: '2026-09-28 16:00:00',
+    ExpireTime: '2027-05-01 16:00:00',
+    EndTime: '2027-05-01 16:00:00'
+  } });
   assert.equal(summary.resetsAt, '2026-09-28T08:00:00.000Z');
+});
+
+test('parseTeamSummary ignores dates outside the account quota summary', () => {
+  const summary = parseTeamSummary({ Data: {
+    TotalValue: 100,
+    TotalSurplusValue: 40,
+    EndTime: '2027-05-01 16:00:00',
+    Seats: [{ CycleEndTime: '2026-09-28 16:00:00' }]
+  } });
+  assert.equal(summary.resetsAt, null);
 });
 
 test('secTokenFromHtml reads the console shell’s unquoted upper-case key', () => {
@@ -399,6 +415,7 @@ test('fetchAlibabaLimits posts GetSubscriptionSummary and normalizes the Team po
   assert.equal(provider.windows[0].label, '');
   assert.equal(provider.windows[0].limit, 250000);
   assert.equal(provider.windows[0].remaining, 239673.78313);
+  assert.equal(provider.windows[0].resetsAt, null);
 });
 
 // Chromium cancels a cross-origin Referer that carries a path, so the console

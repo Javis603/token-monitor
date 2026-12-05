@@ -329,11 +329,6 @@ const REMAINING_KEYS = [
   'surplusValue', 'cycleSurplusValue', 'balance', 'remaining'
 ];
 const COUNT_KEYS = ['totalCount', 'subscriptionTotalNumber'];
-const RESET_KEYS = [
-  'nextRefreshTime', 'resetTime', 'periodEndTime', 'billingCycleEnd',
-  'billCycleEndTime', 'expireTime', 'expirationTime', 'validEndTime',
-  'instanceEndTime', 'cycleEndTime', 'nearestExpireDate', 'endTime'
-];
 const SEC_TOKEN_KEYS = ['secToken', 'sec_token'];
 const UID_KEYS = ['uid', 'userId', 'aliyunId', 'pk'];
 
@@ -516,7 +511,9 @@ function parseTeamSummary(payload) {
     ? reportedUsed
     : (total !== null && remaining !== null ? Math.max(0, total - remaining) : null);
   const subscriptions = firstNumber(frame, COUNT_KEYS);
-  const resetsAt = firstDate(frame, RESET_KEYS) || firstDate(payload, RESET_KEYS);
+  // A subscription can outlast its monthly credits. Use only a reset for the
+  // account summary itself, since individual seats can also end on different dates.
+  const resetsAt = toIsoDate(pickKey(frame, 'cycleEndTime')) || toIsoDate(pickKey(frame, 'resetTime'));
   const uidValue = firstNumber(payload, UID_KEYS) ?? firstString(payload, UID_KEYS);
   const planName = firstString(frame, PLAN_NAME_KEYS) || firstString(payload, PLAN_NAME_KEYS);
 
