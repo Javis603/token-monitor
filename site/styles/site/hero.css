@@ -166,7 +166,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 
 /* Product stage. */
 .hero-shot {
-  --hero-color-scheme: dark;
   --dashboard-fade: linear-gradient(180deg, #000 72%, transparent 100%);
   position: relative;
   display: grid;
@@ -234,12 +233,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   object-fit: cover;
   color: transparent;
 }
-.hero-preview-contents .app-window iframe { color-scheme: var(--hero-color-scheme); }
 .hero-stage-frame:not([data-live]) iframe,
 .hero-stage-frame[data-live] .hero-poster { visibility: hidden; }
-@media (prefers-color-scheme: light) {
-  .hero-shot { --hero-color-scheme: light; }
-}
 @media (max-width: 759px) {
   .hero-stage-window-shell {
     width: min(340px, calc(100% - 24px));
