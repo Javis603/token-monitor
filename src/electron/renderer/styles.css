@@ -8057,38 +8057,28 @@ html.is-windows .limit-live-badge {
 .live-rate-model-value { color: var(--muted); text-align: right; white-space: nowrap; }
 
 .live-token-rate-card {
-  --live-rate-popover-bg: rgba(var(--glass-rgb), max(var(--glass-alpha), 0.9));
   --live-rate-card-gap: 5px;
   position-anchor: --footer-live-rate;
-  top: 8px;
-  bottom: calc(anchor(top) + var(--live-rate-card-gap));
-  right: auto;
-  left: anchor(center);
-  translate: -50% 0;
+  /* The area above the anchor caps long lists without stretching short cards. */
+  position-area: top center;
+  inset: auto;
+  align-self: end;
+  margin-bottom: var(--live-rate-card-gap);
   width: 280px;
-  height: auto;
   max-width: calc(100vw - 24px);
+  max-height: calc(100% - var(--live-rate-card-gap) - 8px);
   box-sizing: border-box;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  align-items: end;
   padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
 }
 .live-token-rate-card-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
-  box-sizing: border-box;
-  max-height: 100%;
+  align-content: start;
   padding: var(--live-rate-card-padding);
-  border-radius: 14px;
-  background: var(--live-rate-popover-bg);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 0 0 1px var(--line);
-  backdrop-filter: blur(28px) saturate(115%);
+  border-radius: inherit;
   color: var(--text);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -8107,8 +8097,6 @@ html.is-windows .limit-live-badge {
 .live-token-rate-card::after {
   right: auto;
   left: calc(50% - 4px);
-  background: var(--live-rate-popover-bg);
-  border-color: var(--line);
 }
 
 .live-token-rate:hover {
