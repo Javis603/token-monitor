@@ -1773,6 +1773,28 @@ test('an always-visible rail unfurls from its centre when it appears by itself',
   assert.equal(sentPayload(rail, 'rail').shape.body, undefined);
 });
 
+// Locking the screen in tray mode stops the dock and unlocking starts it again
+// with the cells it already had; the rail comes back the way it does at launch.
+test('an always-visible rail unfurls again when the dock restarts', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  advance(1200);
+  const launched = sentPayload(fixture.windowFor('rail'), 'rail');
+  assert.equal(launched.unfurling, false);
+
+  fixture.controller.stop();
+  fixture.controller.sync();
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.visible, false, 'waits for the new page');
+  for (const surface of ['peek', 'rail', 'bubble']) fixture.windowFor(surface).webContents.emit('did-finish-load');
+  const opening = sentPayload(rail, 'rail');
+  assert.equal(opening.unfurling, true);
+  assert.ok(opening.shape.body, 'opens on the nub');
+  assert.ok(opening.reveal > launched.reveal, 'counts as a new reveal');
+  assert.equal(rail.opacity, 1);
+});
+
 test('a rail the pointer reveals slides in at once rather than unfurling', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockMode: 'autoHide' } });
