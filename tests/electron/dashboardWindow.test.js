@@ -1468,7 +1468,7 @@ test('remote sessions never read local transcripts, delayed Hub A history is fen
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -1916,7 +1916,7 @@ test('dashboard guards synced ambiguous transcripts, native activity redaction, 
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -2365,7 +2365,7 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3160,7 +3160,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3622,7 +3622,7 @@ test('dashboard open group drawer revalidates member ownership on click and pres
       statsMode: 'sync'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3961,7 +3961,7 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle: { textContent: '' },

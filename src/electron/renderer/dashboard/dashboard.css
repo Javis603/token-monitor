@@ -2555,6 +2555,11 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   background: rgba(0, 0, 0, 0.16);
 }
 
+.dash-drawer-scrim:has(+ .dash-drawer[data-kind="session"]) {
+  opacity: 1;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .dash-drawer {
   position: fixed;
   inset: auto;
@@ -2596,7 +2601,19 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   transform: translateX(0);
 }
 
+.dash-drawer[data-kind="session"]:popover-open {
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1.08, 0.36, 1),
+    display 260ms allow-discrete,
+    overlay 260ms allow-discrete;
+}
+
 @starting-style {
+  .dash-drawer-scrim:has(+ .dash-drawer[data-kind="session"]) {
+    opacity: 0;
+  }
+
   .dash-drawer:popover-open {
     opacity: 0;
     transform: translateX(14px);
