@@ -22,9 +22,11 @@
 // resize border, so it does not match; the desktop and taskbar do, and are
 // excluded by class.
 //
-// Everything is best-effort: koffi or a library failing to load, or any call
-// throwing, returns a probe that reports "not full screen", which leaves the
-// dock always visible - the mode's desktop behaviour.
+// Everything is best-effort: koffi or a library failing to load returns a
+// probe that reports "not full screen", which leaves the dock always visible -
+// the mode's desktop behaviour. A read that throws reports null ("unknown")
+// so the controller keeps its last known state instead of treating the failed
+// read as a desktop observation.
 
 const CF_STRING_ENCODING_UTF8 = 0x08000100;
 const CF_NUMBER_DOUBLE_TYPE = 13;
@@ -289,7 +291,9 @@ function createFullScreenProbe(options = {}) {
       return windowsDisplayIsFullScreen(read(), display.bounds, ownPid, toDip);
     } catch (error) {
       logger(`[edge-dock] full-screen detection failed: ${error.message}`);
-      return false;
+      // Unknown, not "not full screen": a transient read error must not look
+      // like a desktop observation.
+      return null;
     }
   };
 }

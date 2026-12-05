@@ -122,6 +122,31 @@ test('the probe reports not full screen when native access is unavailable', () =
   assert.equal(createFullScreenProbe({ platform: 'linux' })(display), false);
 });
 
+test('a transient read error reports unknown rather than not full screen', () => {
+  const logs = [];
+  const fakeKoffi = {
+    load() {
+      return {
+        func(signature, ...rest) {
+          const name = rest.length ? signature : signature.match(/(\w+)\(/)[1];
+          if (name === 'GetTopWindow') return () => { throw new Error('reader failed'); };
+          return () => 0;
+        }
+      };
+    },
+    struct: (name) => name,
+    sizeof: () => 40
+  };
+  const probe = createFullScreenProbe({
+    platform: 'win32',
+    pid: 1,
+    koffi: fakeKoffi,
+    logger: (message) => logs.push(message)
+  });
+  assert.equal(probe({ id: 1, bounds: display }), null, 'a failed read is unknown, not a desktop observation');
+  assert.equal(logs.length, 1);
+});
+
 test('macOS reader reads each display\'s current Space type and releases what it copies', () => {
   const released = [];
   // CFDictionaryGetValue hands back CFNumber pointers, never bare numbers.
