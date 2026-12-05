@@ -42,6 +42,9 @@ var hostLayout = null;
 // The hero's dashboard is a product preview fixed at its top; leaving any of
 // its overflow regions scrollable would capture the page's wheel gestures.
 if (embed === "hero") {
+  // The poster already shows the initial readings at rest. Suppress the
+  // Dashboard's entrance motion until the first populated frame is visible.
+  settings.reduceMotion = "on";
   var heroEmbedStyle = document.createElement("style");
   heroEmbedStyle.textContent = ".dash-stage,.dash-topo-col-scroll,.dash-quotas-list,.dash-legend,.dash-ledger{overflow:hidden!important;}";
   document.head.appendChild(heroEmbedStyle);
@@ -458,7 +461,9 @@ var handlers = {
     seedDashboardRates();
     return current.stats;
   },
-  "dashboard.ready": function () { if (embed === "hero") heroReady(); },
+  "dashboard.ready": function () {
+    if (embed === "hero") requestAnimationFrame(() => requestAnimationFrame(heroReady));
+  },
   "signalContentReady": function () {
     if (embed === "hero-widget") heroReady();
     else if (trayPreview) toHost({ event: "trayReady" });
@@ -561,6 +566,7 @@ var heroFirstTick;
 function startHeroUpdates() {
   if (!heroPreview || heroVisibleAt !== undefined) return;
   heroVisibleAt = performance.now();
+  if (embed === "hero") updateDemoSettings({ reduceMotion: __TM_DEFAULT_SETTINGS__.reduceMotion });
   // Give the matched first frame one normal tick before changing its numbers.
   heroFirstTick = window.setTimeout(function () {
     heroFirstTick = undefined;
