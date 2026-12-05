@@ -45,20 +45,26 @@ const baseOptions = {
   historyEnabled: false
 };
 
+// The exact shape is asserted below, so the sources are pinned: a redirected
+// Windows HOME on the machine running the suite adds its own profile roots.
+const hermeticFingerprint = (clients, allTimeSince, projectsEnabled) => (
+  configFingerprint(clients, allTimeSince, projectsEnabled, null, undefined, { env: {} })
+);
+
 test('configFingerprint normalizes clients and includes allTimeSince and project tracking', () => {
-  const a = configFingerprint('claude, codex', '2024-01-01');
-  const b = configFingerprint('claude,codex', '2024-01-01');
+  const a = hermeticFingerprint('claude, codex', '2024-01-01');
+  const b = hermeticFingerprint('claude,codex', '2024-01-01');
   // whitespace-normalised to the same value
   assert.equal(a, b, 'whitespace should be normalized');
   assert.match(a, /^claude,codex\|2024-01-01\|projects:on\|pricing:[0-9a-f]{64}$/);
 
-  const c = configFingerprint('claude', '2024-01-01');
+  const c = hermeticFingerprint('claude', '2024-01-01');
   assert.notEqual(a, c, 'different clients should differ');
 
-  const d = configFingerprint('claude,codex', '2024-06-01');
+  const d = hermeticFingerprint('claude,codex', '2024-06-01');
   assert.notEqual(a, d, 'different allTimeSince should differ');
 
-  const e = configFingerprint('claude,codex', '2024-01-01', false);
+  const e = hermeticFingerprint('claude,codex', '2024-01-01', false);
   assert.notEqual(a, e, 'project tracking changes should invalidate persisted anchors');
 });
 
@@ -79,7 +85,7 @@ test('configFingerprint handles undefined and empty clients', () => {
   const b = configFingerprint('', '2024-01-01');
   assert.equal(b, `|2024-01-01|projects:on|pricing:${pricingFingerprint()}`, 'empty clients should produce same as undefined');
 
-  const c = configFingerprint('claude', undefined);
+  const c = hermeticFingerprint('claude', undefined);
   assert.match(c, /\|undefined\|projects:on\|pricing:[0-9a-f]{64}$/, 'undefined allTimeSince produces string "undefined"');
 });
 
@@ -979,7 +985,8 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
   }
   fs.writeFileSync(file, JSON.stringify({ dateKey: localTodayKey(), ...anchorPeriods,
     calendarKey: collectionCalendarKey(),
-    configFingerprint: configFingerprint('codex', '2024-01-01', false), fullScanAt: capturedAt,
+    // Same sources as the collector below, so the anchor stays its own.
+    configFingerprint: configFingerprint('codex', '2024-01-01', false, null, undefined, { homeDir: home, env: {} }), fullScanAt: capturedAt,
     sessionIdentityVersion: antigravityChild ? 2 : 1, ...(antigravityChild ? { nativePastRanges } : {}) }));
   const scans = [], resolved = [], updates = [];
   let relationReads = 0;
