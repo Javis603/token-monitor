@@ -141,8 +141,8 @@ test('ERNIE models use the Wenxin mark and brand colour', () => {
   assert.equal(modelVendorFor('qianfan-agent-speed-8k'), null);
   assert.equal(modelVendorFor('ernie-proxy/other-model'), null);
   assert.equal(modelVendorFor('erniest'), null);
-  assert.equal(ROW_ICON_MASKS.ernie, 'wenxin-color');
-  assert.deepEqual(widgetVendorPalette().ernie, { color: '#167ADF', icon: 'wenxin-color' });
+  assert.equal(ROW_ICON_MASKS.ernie, 'ernie');
+  assert.deepEqual(widgetVendorPalette().ernie, { color: '#167ADF' });
 });
 
 
