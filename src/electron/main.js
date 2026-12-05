@@ -189,7 +189,7 @@ const { probeHubBuild } = require('./hubBuildStatus');
 const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = require('../shared/limits/collector');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
-const { normalizeLimitProviderHiddenItems } = require('../shared/limits/usageItems');
+const { normalizeLimitProviderHiddenItems, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
 const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, initialAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
 const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
 function ordinarySlotPersistence(provider) {
@@ -808,6 +808,9 @@ function defaultSettings() {
     showLimitSource: parseBoolean(process.env.TOKEN_MONITOR_SHOW_LIMIT_SOURCE, false),
     maskLimitAccountEmails: false,
     limitsHistoryOpenMode: 'hover',
+    // Per provider, the quota-history window the user last read. Empty means
+    // the card keeps its own default order (Weekly, then the first window).
+    limitsHistoryWindows: {},
     claudePrepaidBalanceEnabled: parseBoolean(process.env.TOKEN_MONITOR_CLAUDE_PREPAID_BALANCE, true),
     claudeCliFallbackEnabled: true,
     antigravityQuotaSource: 'cli',
@@ -2221,6 +2224,7 @@ function readSettings() {
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
     merged.workbuddyQuotaTotalEnabled = parseBoolean(merged.workbuddyQuotaTotalEnabled, false);
     merged.limitsHistoryOpenMode = normalizeHistoryOpenMode(merged.limitsHistoryOpenMode);
+    merged.limitsHistoryWindows = normalizeLimitsHistoryWindows(merged.limitsHistoryWindows);
     merged.showCodexAdditionalLimits = parseBoolean(merged.showCodexAdditionalLimits, true);
     merged.opencodeLocalLimitsEnabled = parseBoolean(merged.opencodeLocalLimitsEnabled, false);
     delete merged.workbuddyLocalAppEnabled;
@@ -2863,6 +2867,7 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
     provider: provider.provider,
     label: historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
     account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
+    ...(dock ? {} : { preferredWindow: limitsHistoryWindow(settings?.limitsHistoryWindows, provider.provider) }),
     updatedAt: provider.updatedAt,
     locale, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
     color: palette[colorId] || palette.default,
@@ -2882,9 +2887,22 @@ function getLimitsHistoryController() {
     isOwner: win => win === mainWindow || win === dashboardWindow,
     read: limitsHistoryPayload,
     getOpenMode: () => settings.limitsHistoryOpenMode,
+    rememberWindow: rememberLimitsHistoryWindow,
     getMaterialOptions: () => ({ ...nativeMaterialOptions(), windowsBackdrop: settings.windowsBackdrop, radius: 14 })
   });
   return limitsHistoryController;
+}
+
+// The quota-history card remembers the window the user last read for a
+// provider. The key names a window of that provider, is normalized at this
+// boundary, and is ignored by the card when it no longer matches a window.
+// Presentation only: no limit is re-fetched and no history is rewritten.
+function rememberLimitsHistoryWindow(provider, windowKey) {
+  const next = setLimitsHistoryWindow(settings?.limitsHistoryWindows, provider, windowKey);
+  if (JSON.stringify(next) === JSON.stringify(normalizeLimitsHistoryWindows(settings?.limitsHistoryWindows))) return;
+  const previous = settings.limitsHistoryWindows;
+  settings.limitsHistoryWindows = next;
+  if (!saveSettings()) settings.limitsHistoryWindows = previous;
 }
 let statsPushSource = null;
 let statsPushRevision = 0;
@@ -8745,6 +8763,9 @@ app.whenReady().then(() => {
     }
     if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);
     if (patch.sessionContextMetric !== undefined) normalizedPatch.sessionContextMetric = normalizeSessionContextMetric(patch.sessionContextMetric, settings.sessionContextMetric);
+    // The history card writes its own window choice per provider; anything else
+    // saved here keeps the stored value rather than clearing it.
+    if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
     settings = normalizeWindowBehaviorSettings({
       ...settings,
       ...normalizedPatch,

@@ -32,7 +32,13 @@
     document.documentElement.classList.toggle('system-glass-disabled', settings.systemGlass === false);
   }
 
-  const view = window.TokenMonitorLimitsHistoryView.create({ nonActivating: true, onSelect: () => renderContent(true) });
+  const view = window.TokenMonitorLimitsHistoryView.create({
+    nonActivating: true,
+    onSelect: () => renderContent(true),
+    rememberWindow(provider, key) {
+      try { bridge.rememberWindow(provider, key); } catch (_) { /* Keep the current card usable. */ }
+    }
+  });
   view.element.id = 'history-content';
   $('history').append(view.element);
   const cardSwitch = window.TokenMonitorCardSwitch.createCardSwitch({ contentLayer: $('history'),
