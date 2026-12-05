@@ -793,11 +793,13 @@ test("social image, favicons, manifest, crawl metadata, 404, and trimmed docs CS
   for (const reference of references) assert.ok(sitemap.includes(`docs/${reference.page}.html`), reference.page);
 
   const llms = await readFile(new URL("llms.txt", output), "utf8");
-  assert.ok(llms.includes("https://javis-ai.com/token-monitor/"));
+  assert.ok(llms.split("\n").includes("- Homepage: https://javis-ai.com/token-monitor/"));
   for (const reference of references) assert.ok(llms.includes(reference.source), reference.source);
 
   const notFound = await readFile(new URL("404.html", output), "utf8");
   assert.ok(notFound.includes('<meta name="robots" content="noindex">'));
+  assert.ok(notFound.includes('href="/token-monitor/favicon.ico"'));
+  assert.ok(notFound.includes('href="/token-monitor/site.webmanifest"'));
   assert.ok(notFound.includes('href="/token-monitor/"'));
 
   assert.ok((await stat(new URL("styles.css", output))).size < 15 * 1024);

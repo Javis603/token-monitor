@@ -167,6 +167,10 @@
   right: 0;
   z-index: 30;
   min-width: 172px;
+  max-height: calc(100vh - 84px);
+  max-height: calc(100dvh - 84px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px;
   border: 1px solid var(--nav-control-border);
   border-radius: 14px;
