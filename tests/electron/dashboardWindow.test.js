@@ -577,9 +577,7 @@ test('Dashboard Trends renders the selected calendar range and labels unrecorded
   // the calendar window instead, keep the slots hoverable, and say "no record"
   // rather than claiming a measured zero.
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  const trends = /function renderTrends\(\) \{([\s\S]*?)\n\}\n\nfunction renderBreakdown/.exec(js);
-  assert.ok(trends, 'renderTrends exists');
-  assert.match(trends[1], /charts\.dailyWindow\(state\.history\?\.daily \|\| \[\],\s*\{\s*days: state\.range === 'all' \? 0 : Number\(state\.range\)\s*\}\)/);
+  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\) \}\)/);
   assert.doesNotMatch(js, /charts\.clampDaily/);
   assert.match(js, /t\('dashboard\.noRecord'\)/);
 });
@@ -1829,6 +1827,20 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   uiContext.document.activeElement = legendRow;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });
   assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
+
+  uiContext.renderDailyLedger({
+    dailyLedger: [
+      { date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: -100 },
+      { date: '2026-11-25', tokens: 100, cost: 0.5, deltaPercent: null }
+    ]
+  }, 'model', new Set(['gpt-5']));
+  assert.match(ledgerEl.innerHTML, /data-day="2026-11-26"/);
+  assert.match(ledgerEl.innerHTML, /-100%/);
+
+  uiContext.renderDailyLedger({
+    dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
+  }, 'model', new Set(['gpt-5']));
+  assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -3407,6 +3419,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       breakdownMode: 'both',
       workMode: 'sessions',
       soloKey: null,
+      trendSelection: { client: new Set(), model: new Set() },
       locale: 'en',
       currency: 'USD',
       settings: {},
@@ -3429,6 +3442,9 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       heatmap: makeEl(),
       chart: chartEl,
       legend: makeEl(),
+      trendFilterTrigger: { ...makeEl(), firstElementChild: makeEl() },
+      trendFilterClear: makeEl(),
+      trendFilter: { matches: () => false },
       dailyLedger: dailyLedgerEl,
       ledgerMeta: makeEl(),
       modeBtns: [],
