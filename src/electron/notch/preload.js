@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   setLimitsDemand: (active) => ipcRenderer.send('topNotch:limitsDemand', active),
   reportNotchSize: (height, slots, summaryMeasurement) => ipcRenderer.send('topNotch:size', { height, slots, summaryMeasurement }),
   reportMotionFrame: (id, elapsed) => ipcRenderer.send('topNotch:frame', { id, elapsed }),
+  setNativeWave: (payload) => ipcRenderer.send('topNotch:nativeWave', payload),
   onAnimate: (callback) => subscribe('topNotch:animate', callback),
   onMotion: (callback) => subscribe('topNotch:motion', callback),
   dismiss: () => ipcRenderer.send('topNotch:dismiss'),
