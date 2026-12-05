@@ -29,9 +29,11 @@ function getDemoHost() {
 var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
+var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+var siteVendorColors = demoVendorColors();
+var customVendorColors = {};
 var settings = demoSettings();
 var hostLayout = null;
-var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
 // The hero's dashboard is a product preview fixed at its top; leaving any of
 // its overflow regions scrollable would capture the page's wheel gestures.
@@ -60,15 +62,20 @@ function nativeMaterialState() {
   return { type: "vibrancy", colorScheme: systemScheme(), reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
 }
 
+function demoVendorColors() {
+  var ink = systemScheme() === "dark" ? "#ffffff" : "#475361";
+  return Object.fromEntries(vendors.VENDOR_PRESENTATION
+    .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
+    .map(entry => [entry.id, ink]));
+}
+
 // A fresh install's settings (injected at build time from main.js's
 // defaultSettings()), following the website's language when it passes one.
 function demoSettings() {
   var lang = params.get("lang");
   var demoLimitProviders = DEMO_LIMIT_PROVIDERS.join(",");
   return Object.assign({}, __TM_DEFAULT_SETTINGS__, {
-    vendorColors: Object.fromEntries(vendors.VENDOR_PRESENTATION
-      .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
-      .map(entry => [entry.id, "#ffffff"])),
+    vendorColors: siteVendorColors,
     limitProviders: demoLimitProviders,
     limitProviderOrder: demoLimitProviders,
     homeLimitProviderOrder: demoLimitProviders,
@@ -421,13 +428,23 @@ function heroReady() {
   if (!hostedHero) startHeroUpdates();
 }
 
+function updateDemoSettings(patch) {
+  settings = Object.assign({}, settings, patch);
+  emit("onSettingsPush", clone(settings));
+  if (surface) renderDock();
+  return settings;
+}
+
 var handlers = {
   "getSettings": function () { return settings; },
   "updateSettings": function (patch) {
-    settings = Object.assign({}, settings, patch || {});
-    emit("onSettingsPush", clone(settings));
-    if (surface) renderDock();
-    return settings;
+    if (patch && Object.hasOwn(patch, "vendorColors")) {
+      // The renderer sends the whole palette, including untouched demo defaults.
+      customVendorColors = Object.fromEntries(Object.entries(patch.vendorColors || {})
+        .filter(([id, color]) => Object.hasOwn(customVendorColors, id) || color !== siteVendorColors[id]));
+      patch = { ...patch, vendorColors: { ...siteVendorColors, ...customVendorColors } };
+    }
+    return updateDemoSettings(patch);
   },
   "getStats": function () {
     seedDashboardRates();
@@ -575,7 +592,8 @@ window.addEventListener("pageshow", function (event) { if (event.persisted) star
 if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
   emit("onNativeMaterialState", nativeMaterialState());
   emit("onSystemUiThemePush", { dark: systemScheme() === "dark" });
-  if (surface) renderDock();
+  siteVendorColors = demoVendorColors();
+  updateDemoSettings({ vendorColors: { ...siteVendorColors, ...customVendorColors } });
 });
 
 window.addEventListener("message", function (event) {
