@@ -1313,18 +1313,28 @@ function formatLiveTokenRate(value) {
 }
 
 function bindLiveTokenRateCard(button, card, body, prepareCard) {
+  let pointerInteraction = false;
+  const matches = selector => button.matches(selector) || card.matches(selector);
   const open = () => {
     if (card.matches(':popover-open')) return;
     prepareCard();
     card.showPopover();
   };
-  const closeOutside = ({ relatedTarget, type }) => {
-    if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
-    const remainingInteraction = type === 'pointerleave' ? ':focus-within' : ':hover';
-    if (button.matches(remainingInteraction) || card.matches(remainingInteraction)) return;
+  const dismiss = () => {
+    if (card.contains(button.ownerDocument.activeElement)) button.focus({ preventScroll: true });
     card.hidePopover();
   };
+  const closeOutside = ({ relatedTarget, type }) => {
+    if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
+    const keepOpen = type === 'pointerleave'
+      ? !pointerInteraction && matches(':focus-visible, :has(:focus-visible)')
+      : matches(':hover');
+    if (keepOpen) return;
+    if (type === 'pointerleave') dismiss();
+    else card.hidePopover();
+  };
   const onKeyDown = event => {
+    pointerInteraction = false;
     if (!card.matches(':popover-open')) return;
     if (body.scrollHeight <= body.clientHeight) return;
     const offsets = { ArrowUp: -24, ArrowDown: 24, PageUp: -body.clientHeight, PageDown: body.clientHeight };
@@ -1334,12 +1344,18 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
     body.scrollTop += offset;
   };
   button.addEventListener('pointerenter', open);
-  button.addEventListener('focusin', open);
+  button.addEventListener('focusin', () => {
+    pointerInteraction = false;
+    open();
+  });
+  const onPointerDown = () => { pointerInteraction = true; };
   // Hover can open the card while a different control owns keyboard focus.
   button.ownerDocument.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.isComposing && card.matches(':popover-open')) card.hidePopover();
+    if (event.key !== 'Escape' || event.isComposing || !card.matches(':popover-open')) return;
+    dismiss();
   }, true);
   for (const target of [button, card]) {
+    target.addEventListener('pointerdown', onPointerDown);
     target.addEventListener('pointerleave', closeOutside);
     target.addEventListener('focusout', closeOutside);
     target.addEventListener('keydown', onKeyDown);
@@ -1363,7 +1379,11 @@ function renderLiveTokenRate(openingCard = false) {
   if (openingCard || els.liveTokenRateCard.matches(':popover-open')) {
     const body = els.liveTokenRateCardBody;
     const scrollTop = openingCard ? 0 : body.scrollTop;
-    cardApi.render(body, { t, details, history });
+    const next = body.ownerDocument.createElement('div');
+    const { figure, title } = cardApi.render(next, { t, details, history });
+    title.id = 'liveTokenRateCardTitle';
+    window.TokenMonitorPressActivation.activateOnPress(figure, toggleTokenRateMode);
+    rendererDom.reconcileChildren(body, [...next.childNodes]);
     body.scrollTop = scrollTop;
   }
   const { reading, secondary, entries } = details;

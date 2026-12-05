@@ -3043,7 +3043,7 @@ test('the handle retreats into the edge while the window can still show it', () 
   assert.match(dock, /root\.classList\.toggle\('is-handle-hidden', payload\.peeking !== true\);/);
 });
 
-test('shared live rate card shows the same readings and model details on both surfaces', () => {
+test('shared live rate card preserves the released Edge Dock labels and model details', () => {
   const devices = [{ id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.1-sol', speed: 40, burn: 2400 }] }, { id: 'b', name: 'Desktop', models: Array.from({ length: 8 }, (_, i) => ({ model: `claude-${i}`, speed: i + 1, burn: 60 * (i + 1) })) }];
   const sample = { speed: 76, burn: 4560, idle: false, devices, deviceCount: 2 };
   const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample });
@@ -3061,21 +3061,22 @@ test('shared live rate card shows the same readings and model details on both su
     };
   };
   const document = { createElement: createNode, createElementNS: (_namespace, tag) => createNode(tag) };
-  const draw = (sample, interactive = false) => {
+  const draw = (sample, mode = 'speed') => {
     const card = createNode('section');
     const t = (key, values) => translate('en', key, values);
-    const details = describe({ t, locale: 'en', mode: 'speed', sample });
-    return { card, ...details, ...render(card, { t, details, history: [], interactive }) };
+    const details = describe({ t, locale: 'en', mode, sample });
+    return { card, ...details, ...render(card, { t, details, history: [] }) };
   };
 
   const footer = draw(sample);
-  const dock = draw(sample, true);
   assert.equal(footer.reading, '76 tok/s');
-  assert.equal(footer.secondary, 'Burn 4.6K TPM');
-  assert.equal(dock.reading, footer.reading);
-  assert.equal(dock.secondary, footer.secondary);
-  assert.equal(footer.figure.tag, 'div');
-  assert.equal(dock.figure.tag, 'button');
+  assert.equal(footer.secondary, '≈ 4.6K TPM');
+  assert.equal(footer.figure.tag, 'button');
+  assert.equal(footer.figure.children[2].textContent, '⇄');
+  const idle = draw({ ...sample, idle: true }, 'burn');
+  assert.equal(idle.secondary, '≈ 76 tok/s');
+  assert.equal(idle.card.children[0].children[0].textContent, 'Live rate');
+  assert.equal(idle.card.children[0].children[1].children[1].textContent, 'Idle');
   const modelList = footer.card.children[2];
   const rows = modelList.children.filter(row => row.className === 'live-rate-model');
   assert.equal(rows.length, 9);
@@ -3086,7 +3087,7 @@ test('shared live rate card shows the same readings and model details on both su
   assert.deepEqual(headings.map((row) => row.textContent), ['MacBook', 'Desktop']);
   assert.deepEqual(headings.map((row) => row.classes.has('is-separated')), [false, true]);
   const single = draw({ ...sample, speed: 40, devices: [devices[0]], deviceCount: 1 });
-  assert.equal(single.card.children[2].children[0].children.length, 2, 'a single matching model omits the repeated rate');
+  assert.equal(single.card.children[2].children[0].children[2].textContent, '40 tok/s', 'the released card shows every model rate');
   const mixed = draw({ ...sample, devices: [devices[0]] });
   assert.equal(mixed.card.children[2].children[0].textContent, 'MacBook');
   assert.match(mixed.secondary, /2 devices/);
