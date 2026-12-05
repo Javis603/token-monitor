@@ -244,7 +244,6 @@ function buildSyncPayload(summary, {
   delete payload.nativeRanges;
   delete payload.nativeRangeWindows;
   delete payload.nativeRangeDays;
-  delete payload.localRecentTokenUsage;
   delete payload.dailySessionPeriods;
   const projectsEnabled = summary.projectsEnabled !== false;
   delete payload.allTimeProjectsOmitted;
