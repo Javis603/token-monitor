@@ -597,10 +597,8 @@ if (!gotLock) app.exit(0);
 
 const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
-
 function normalizePeriodMonthMode(value) {
-  return PERIOD_MONTH_MODES.has(value) ? value : 'month';
+  return fixedPeriodRangesApi.normalizeMonthMode(value);
 }
 
 function normalizeProjectBreakdownMode(value) {
@@ -989,6 +987,7 @@ function electronUsageConfig(errorPrefix, { synced = false } = {}) {
   return usageConfigFromSettings(settings, {
     nativeRangesEnabled: true,
     recentTokenUsageEnabled: !synced,
+    rolling24hActive: !synced && rendererViewState.period === 'last24h',
     dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
@@ -1693,6 +1692,10 @@ function updateRendererViewState(patch) {
     || previous.breakdown !== rendererViewState.breakdown;
   if (changed && settings) {
     settings.lastViewState = { ...rendererViewState };
+    if (mode === 'local' && previous.period !== rendererViewState.period) {
+      void deviceRuntimeHandle?.setRolling24hActive(rendererViewState.period === 'last24h')
+        .catch(error => console.log(`[usage] 24-hour period change failed: ${error.message}`));
+    }
     saveSettings();
   }
   return rendererViewState;

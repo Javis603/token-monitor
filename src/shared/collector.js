@@ -13,7 +13,7 @@ const { abortReason, throwIfAborted } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
-const { coverTodayHours, hourlyKey, readHourlyCounts, recentTokenUsage, splitHourlyCounts } = require('./usage/recentTokenUsage');
+const { coverTodayHours, hourlyKey, readHourlyCounts, recentTokenUsage, rollingHourlyTokens, splitHourlyCounts } = require('./usage/recentTokenUsage');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
 const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
@@ -78,7 +78,7 @@ const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
-const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
+const { cursorLifecycleBusy, withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
 const { isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
@@ -489,6 +489,7 @@ function resetTokscaleCapabilityCache() {
   tokscaleWorkspaceGroupBySupport.clear();
   tokscaleWindowSupport.clear();
   hourlyUnsupported.clear();
+  timestampWindowsUnsupported.clear();
 }
 
 // Exit code 2 alone is clap's generic "argument parsing failed" code, not a
@@ -671,6 +672,8 @@ function runTokscale({
 // identity so later ticks go straight to the serial scans.
 const tokscaleWindowSupport = new Map();
 const hourlyUnsupported = new Set();
+const timestampWindowsUnsupported = new Set();
+const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
 const TOKSCALE_WINDOW_SCHEMA_VERSION = 1;
 // `--window` accepts only real calendar days. A plain `--since` compares day
 // strings, so a start such as 2026-02-30 keeps working through the serial scans.
@@ -776,14 +779,30 @@ function isUnknownTokscaleWindowError(error) {
 async function runTokscaleWindows({ windows, onHourly, ...input }) {
   const { identity } = tokscaleCommand();
   if (tokscaleWindowSupport.get(identity) === false) return null;
-  const leadingFlags = windows.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
-  const emptyResult = {
-    schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
-    windows: Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]))
+  const calendarWindows = windows.filter(({ since }) => !since?.startsWith('@'));
+  const attempt = (selected) => {
+    const leadingFlags = selected.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
+    const emptyResult = {
+      schemaVersion: TOKSCALE_WINDOW_SCHEMA_VERSION,
+      windows: Object.fromEntries(selected.map(({ name, since }) => [name, {
+        entries: [],
+        ...(since?.startsWith('@') ? { timedActivity: { hourlyTokens: {}, activeTimeMs: 0 } } : {})
+      }]))
+    };
+    return runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
   };
   let json;
   try {
-    json = await runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
+    const selected = timestampWindowsUnsupported.has(identity) ? calendarWindows : windows;
+    try {
+      json = await attempt(selected);
+    } catch (error) {
+      // Before parsing any logs the older CLI rejects the timestamp bound.
+      if (selected.length === calendarWindows.length
+        || !/--window 'last24h' bound must be YYYY-MM-DD or empty/i.test(error?.tokscaleStderr || '')) throw error;
+      timestampWindowsUnsupported.add(identity);
+      json = await attempt(calendarWindows);
+    }
   } catch (error) {
     if (!isUnknownTokscaleWindowError(error)) throw error;
     tokscaleWindowSupport.set(identity, false);
@@ -1312,6 +1331,12 @@ async function collectUsageOnce(options) {
   const cursorSnapshot = options.cursorSnapshot;
   const cursorReports = new WeakMap();
   const includeHourly = options.recentTokenUsageEnabled === true;
+  const requestRolling = options.rolling24hActive === true;
+  const rollingEnd = collectedAt.getTime();
+  const rollingStart = rollingEnd - ROLLING_24H_MS;
+  const rollingWindow = { name: 'last24h', since: `@${rollingStart}`, until: `@${rollingEnd}` };
+  let rollingReport;
+  let rollingCursorOmitted = false;
   const scanTimes = new WeakMap();
   let hourlyTiming;
   const hourlyClock = (injected) => collectionDate(injected ? options.now : undefined);
@@ -1404,6 +1429,41 @@ async function collectUsageOnce(options) {
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
+  // A rolling window advances for every tool, including ones with no new
+  // writes. Read it alongside the calendar reports using the same parse.
+  const scanWindows = async (clientsCsv, calendarWindows, timeoutMs) => {
+    const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
+    const nativeClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
+    // An account refresh owns a separate Cursor lane. A busy lane must not
+    // delay reports from the local tools. Its next publication retries 24H.
+    rollingCursorOmitted = requestRolling && includesCursor && cursorLifecycleBusy();
+    const clients = requestRolling && !rollingCursorOmitted ? clientsCsv : nativeClients;
+    const windows = requestRolling
+      ? [...calendarWindows.slice(0, -1), rollingWindow, calendarWindows.at(-1)]
+      : calendarWindows;
+    let hourly;
+    const started = includeHourly ? hourlyClock(options.runTokscaleWindows) : null;
+    const reports = clients
+      ? await runTokscaleWindowsScan({ clients, windows, antigravityAcpPaths, commandTimeoutMs: timeoutMs, signal: options.signal, timeZone: periodWindows.timeZone,
+        ...(requestRolling && includesCursor && !rollingCursorOmitted ? { offline: true } : {}),
+        ...(includeHourly ? { includeHourly: true, onHourly: (value) => { hourly = value; } } : {}) })
+      : Object.fromEntries(calendarWindows.map(({ name }) => [name, { entries: [] }]));
+    if (!reports) return null;
+    assertCollectionCalendar();
+    if (requestRolling && reports.last24h) {
+      assertWindowReports(reports, [rollingWindow]);
+      rollingReport = finishScanJson(reports.last24h, 'last24h', false);
+    }
+    // Cursor's calendar reports use its separately managed account/cache
+    // snapshot. Keep that generation for Today and its delta, even though the
+    // same subprocess can read the timestamped Cursor rows for last24h.
+    const calendarReport = (name) => {
+      const report = reports[name];
+      if (!includesCursor || !requestRolling || !report.entries.some(row => row.client === 'cursor')) return report;
+      return { entries: report.entries.filter(row => row.client !== 'cursor'), sessions: report.sessions, workspaces: report.workspaces };
+    };
+    return { reports, calendarReport, includesCursor, hourly, timing: started ? scanCoverage(started, hourlyClock(options.runTokscaleWindows)) : null };
+  };
   // The full tick's Today, Month, All Time and native-range days from one scan,
   // in the calendar this collection captured. Null when the binary has no
   // windowed mode.
@@ -1411,25 +1471,18 @@ async function collectUsageOnce(options) {
     const todayKey = localTodayKey(collectedAt);
     if (!runTokscaleWindowsScan || !isTokscaleWindowDay(allTimeSince)) return null;
     const windows = fullTickWindows(todayKey, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true);
-    const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
-    const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
-    let hourly;
-    const started = includeHourly ? hourlyClock(options.runTokscaleWindows) : null;
-    const reports = scanClients
-      ? await runTokscaleWindowsScan({ clients: scanClients, windows, antigravityAcpPaths, commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone,
-        ...(includeHourly ? { includeHourly: true, onHourly: (value) => { hourly = value; } } : {}) })
-      : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
-    if (!reports) return null;
-    assertCollectionCalendar();
+    const scan = await scanWindows(clientsCsv, windows, allTimeTimeoutMs);
+    if (!scan) return null;
+    const { reports, calendarReport, includesCursor, hourly, timing } = scan;
     assertWindowReports(reports, windows.slice(0, 3));
     const yesterday = dayKeyAddDays(todayKey, -1);
     const result = {
       hourly: includeHourly ? readHourlyCounts(hourly, hourlyClients(clientsCsv, includesCursor)) : null,
-      hourlyTiming: started ? scanCoverage(started, hourlyClock(options.runTokscaleWindows)) : null,
+      hourlyTiming: timing,
       includesYesterday: includeHourly && windows.some(({ since, until }) => (!since || since <= yesterday) && (!until || until >= yesterday)),
-      today: finishScanJson(reports.today, 'today', includesCursor),
-      month: finishScanJson(reports.month, 'month', includesCursor),
-      allTime: finishScanJson(reports.allTime, 'allTime', includesCursor),
+      today: finishScanJson(calendarReport('today'), 'today', includesCursor),
+      month: finishScanJson(calendarReport('month'), 'month', includesCursor),
+      allTime: finishScanJson(calendarReport('allTime'), 'allTime', includesCursor),
       days: {},
       daysComplete: options.nativeRangesEnabled === true
     };
@@ -1444,7 +1497,7 @@ async function collectUsageOnce(options) {
         if (key >= dayKeyAddDays(todayKey, -NATIVE_RANGE_PAST_DAYS)) result.daysComplete = false;
         continue;
       }
-      result.days[key] = finishScanJson(reports[name], name, includesCursor, cursorDay);
+      result.days[key] = finishScanJson(calendarReport(name), name, includesCursor, cursorDay);
     }
     return result;
   };
@@ -1501,7 +1554,7 @@ async function collectUsageOnce(options) {
     { ...localSessionMetadataDeps, retryMisses, deferT3SessionParents, resolveProjects: projectsEnabled }
   );
   const trackedClientSet = new Set(normalizedClients.split(',').filter(Boolean));
-  const targetClients = [...new Set(normalizeClientsCsv(options.targetClients).split(',').filter((client) => trackedClientSet.has(client)))];
+  const targetClients = requestRolling ? [] : [...new Set(normalizeClientsCsv(options.targetClients).split(',').filter((client) => trackedClientSet.has(client)))];
   const targetRequested = targetClients.length > 0;
   const targetClientSet = new Set(targetClients);
   const targetClientsCsv = targetClients.join(',');
@@ -1591,8 +1644,21 @@ async function collectUsageOnce(options) {
           hourlyTiming = anchor.hourlyTiming;
         }
       } else if (scanClients) {
-        const todayJson = await runTokscaleFn({ clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
-        freshRecent = readRecent(todayJson, scanClients);
+        const key = localTodayKey(collectedAt);
+        const windowSpec = [{ name: 'today', since: key, until: key }];
+        const scan = requestRolling && runTokscaleWindowsScan
+          ? await scanWindows(scanClients, windowSpec, commandTimeoutMs) : null;
+        let todayJson;
+        if (scan) {
+          assertWindowReports(scan.reports, windowSpec);
+          todayJson = finishScanJson(scan.calendarReport('today'), 'today', scan.includesCursor);
+          hourlyTiming = scan.timing;
+          const counts = includeHourly && readHourlyCounts(scan.hourly, hourlyClients(scanClients, scan.includesCursor));
+          freshRecent = counts ? coverTodayHours(counts, hourlyTiming.through) : null;
+        } else {
+          todayJson = await runTokscaleFn({ clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+          freshRecent = readRecent(todayJson, scanClients);
+        }
         throwIfAborted(options.signal);
         const bundle = extractScanBundle(todayJson);
         freshPartitions = bundle.byClient;
@@ -1991,6 +2057,21 @@ async function collectUsageOnce(options) {
       Boolean((cursorSnapshot && trackedClientSet.has('cursor')) || periodHasUsage(wslBundle.allTime)
         || codexDotsUsage || codexLocalHistoryReadFailed)
     ) : null;
+  let localRollingUsage;
+  if (rollingReport || (requestRolling && (!normalizedClients || (rollingCursorOmitted && !withoutCursor(normalizedClients))))) {
+    const period = rollingReport ? extractScanBundle(rollingReport, { partitions: false }).period : emptyPeriod();
+    propagateTodayProjects(allTime, [period], { ...localSessionMetadataDeps, projectsFromToday: true });
+    const activity = rollingReport?.timedActivity;
+    localRollingUsage = {
+      start: rollingStart,
+      end: rollingEnd,
+      period: normalizePeriod(period),
+      hourlyTokens: rollingHourlyTokens(activity?.hourlyTokens || {}),
+      activeTimeMs: activity?.activeTimeMs || 0,
+      incomplete: Boolean(activity?.incomplete || rollingCursorOmitted
+        || periodHasUsage(wslBundle.allTime) || codexDotsUsage || codexLocalHistoryReadFailed)
+    };
+  }
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
       allTimeSince,
@@ -2039,6 +2120,7 @@ async function collectUsageOnce(options) {
     allTime,
     // Local only: syncPayload keeps these off the wire.
     ...(localRecentTokenUsage ? { localRecentTokenUsage } : {}),
+    ...(requestRolling ? { localRollingUsage: localRollingUsage || null } : {}),
     ...nativeRangeSnapshot,
     // A full tick's past days, for the session archive only (usageTransform).
     ...(nativeRangeSnapshot && nativeDays && !anchorUsed
@@ -2625,6 +2707,7 @@ function startCollector(options) {
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
   let anchor = null;
+  let rolling24hActive = options.recentTokenUsageEnabled === true && options.rolling24hActive === true;
   let cachedAntigravityToday;
   let publishedAntigravityMetadata;
   let wslAnchor = null;
@@ -2889,7 +2972,7 @@ function startCollector(options) {
           // anchored all-client tick after restart. Persisted partitions
           // could be stale for clients that changed while the app was down.
           todayPartitions: null,
-          recentPast: options.recentTokenUsageEnabled === true ? saved.hourlyPastCoverage : null
+          recentPast: options.recentTokenUsageEnabled === true ? (saved.hourlyPastUsage ?? saved.hourlyPastCoverage) : null
         };
         // Don't restore a persisted WSL snapshot when WSL scanning is now off —
         // the configFingerprint intentionally ignores the toggle (host periods
@@ -2956,7 +3039,7 @@ function startCollector(options) {
         // Watch ticks after a restart reuse the anchor; without its past days
         // the native ranges would wait for the next full scan.
         ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
-        ...(anchor.recentPast ? { hourlyPastCoverage: anchor.recentPast } : {}),
+        ...(anchor.recentPast ? { hourlyPastUsage: anchor.recentPast } : {}),
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
@@ -3114,7 +3197,7 @@ function startCollector(options) {
       let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
-      const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      const targetClients = anchored && targetAnchorReady && !rolling24hActive ? requestedTargetClients : [];
       // A catalog write can refresh metadata alone once real usage and the
       // current Today anchor are available and no reconciliation is due.
       const catalogOnly = Boolean(tickOptions.antigravityCatalogOnly && cachedAntigravityToday
@@ -3142,6 +3225,7 @@ function startCollector(options) {
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
+        rolling24hActive,
         signal: runtimeSignal,
         clients,
         allTimeSince,
@@ -4059,6 +4143,7 @@ function startCollector(options) {
     const activityGated = intervalRequiresActivity && !watchIntervalFallback;
     if (
       activityGated &&
+      !rolling24hActive &&
       initialCollectionComplete &&
       !fullScanDue &&
       !antigravitySourceScanDue &&
@@ -4282,6 +4367,13 @@ function startCollector(options) {
   return {
     getDiagnostics,
     refreshClient,
+    setRolling24hActive(active) {
+      if (stopped || options.recentTokenUsageEnabled !== true) return Promise.resolve(false);
+      const next = active === true;
+      if (next === rolling24hActive) return Promise.resolve(true);
+      rolling24hActive = next;
+      return next ? runTick('rolling-24h', { todayOnly: true }) : Promise.resolve(true);
+    },
     setCodexDotsVisible(visible) {
       if (stopped) return Promise.resolve(false);
       const next = visible !== false;

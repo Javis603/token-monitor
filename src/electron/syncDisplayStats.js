@@ -21,6 +21,15 @@ function nonNegativeNumber(value) {
 function attachLocalNativeRanges(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   if (localDevice?.localRecentTokenUsage) stats.localRecentTokenUsage = localDevice.localRecentTokenUsage;
+  if (hasOwn(localDevice, 'localRollingUsage')) {
+    const rolling = localDevice.localRollingUsage;
+    stats.localRollingUsage = null;
+    if (rolling) {
+      const { period, ...metadata } = rolling;
+      stats.localRollingUsage = metadata;
+      stats.periods = { ...stats.periods, last24h: period };
+    }
+  }
   const ranges = localDevice?.nativeRanges;
   const windows = localDevice?.nativeRangeWindows;
   if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return stats;

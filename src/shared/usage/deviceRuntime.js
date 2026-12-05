@@ -219,6 +219,11 @@ function createDeviceRuntime(options = {}, deps = {}) {
     }),
     getSnapshot: () => deviceState.getSnapshot(),
     reconfigureUsage,
+    setRolling24hActive: (enabled) => {
+      if (!active) return Promise.resolve(false);
+      activeUsageOptions = { ...activeUsageOptions, rolling24hActive: enabled === true };
+      return usageRuntime.setRolling24hActive(enabled);
+    },
     setCodexDotsVisible: (visible) => {
       if (!active) return Promise.resolve(false);
       activeUsageOptions = { ...activeUsageOptions, codexDotsVisible: visible !== false };

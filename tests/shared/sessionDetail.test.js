@@ -507,3 +507,14 @@ test('a native range keeps only the turns on its local days', () => {
   assert.deepEqual(kept[0].turns.map((t) => t.timestamp), [at(18, 0), at(24, 23)]);
   assert.equal(filterExchangesByPeriod(exchanges, 'range:2026-11-19:2026-11-23', new Date()).length, 0);
 });
+
+test('Session Details use the rolling report’s exact inclusive start and exclusive end', () => {
+  const start = Date.parse('2026-03-07T12:40:00.010Z');
+  const end = start + 86_400_000;
+  const turns = [start - 1, start, end - 1, end].map(at => ({
+    timestamp: new Date(at).toISOString(), tokens: { input: 3, total: 3 }
+  }));
+  const kept = filterExchangesByPeriod([{ promptPreview: 'Fixture', turns }], `time:${start}:${end}`);
+  assert.deepEqual(kept[0].turns, turns.slice(1, 3));
+  assert.equal(kept[0].tokens.total, 6);
+});

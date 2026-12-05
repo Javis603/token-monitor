@@ -784,6 +784,20 @@ function applySessionDayArchive(summary, archive, options = {}) {
   replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options));
   const nextRanges = { ...ranges };
   for (const [name, target] of targets) nextRanges[name] = target;
+  const rolling = summary.localRollingUsage;
+  if (rolling && !rolling.incomplete) {
+    const first = localDay(new Date(rolling.start));
+    const last = localDay(new Date(rolling.end - 1));
+    for (const { periodName, period, key, entry } of retainedRows.values()) {
+      if (period.sessions[key]?.archived !== true) continue;
+      const { start, end } = windows[periodName];
+      if (Object.entries(entry.days || {}).some(([day, record]) => (
+        day >= first && day <= last && day >= start && day <= end && day < today && hasSessionUsage(record.session)
+      ))) {
+        return { ...summary, nativeRanges: nextRanges, localRollingUsage: { ...rolling, incomplete: true } };
+      }
+    }
+  }
   return { ...summary, nativeRanges: nextRanges };
 }
 

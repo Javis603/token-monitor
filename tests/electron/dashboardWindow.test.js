@@ -1060,7 +1060,7 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
     state: { chartKind: 'bar', chartModel: { bars: [bar], candles: [candle] } },
     showBarTooltip: show, showCandleTooltip: show, hideTooltip() {}
   };
-  const chartListener = js.indexOf("els.chart.addEventListener('mousemove'");
+  const chartListener = js.indexOf('function inspectTrendChart(');
   vm.runInNewContext(js.slice(chartListener, js.indexOf('els.heatmap.addEventListener', chartListener)), hoverContext);
   const refresh = dashboardFunction('refreshActiveHover', '\nlet localSessionActivity', hoverContext);
   for (const [kind, entry, valueField] of [['bar', bar, 'total'], ['candle', candle, 'close']]) {
@@ -1073,6 +1073,49 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
     refresh();
     assert.equal(readings.at(-1), 43);
     assert.equal(style.transform, 'translate3d(248px, 289px, 0)');
+  }
+});
+
+test('hourly tooltips keep midnight compact and distinguish unavailable detail from missing usage', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const timezone = process.env.TZ;
+  const createContext = (start, end, tokens) => {
+    const context = {
+      state: { locale: 'zh-TW', range: '24h', trendMetric: 'tokens', stats: {
+        localRecentTokenUsage: { bars: [{ start, end, tokens }] }
+      } },
+      t: key => ({
+        'dashboard.heatmap.tokens': 'Tokens',
+        'dashboard.hourly.costUnavailable': '暫無成本',
+        'dashboard.hourly.modelUnavailable': '暫無模型明細',
+        'dashboard.noRecord': '無紀錄'
+      })[key],
+      formatCompact: value => `${(value / 1_000_000).toFixed(1)}M`
+    };
+    vm.runInNewContext(js.slice(js.indexOf('function hourlyBars('), js.indexOf('function renderTrends(')), context);
+    return context;
+  };
+  try {
+    process.env.TZ = 'Asia/Hong_Kong';
+    const context = createContext(Date.parse('2026-12-04T15:00:00Z'), Date.parse('2026-12-04T16:00:00Z'), 40_135_687);
+    const bar = { index: 0, total: 40_135_687, hasRecord: true };
+    assert.equal(context.hourlyBarTitle(bar), '12/4 23:00–00:00 · 40.1M');
+    assert.equal(context.hourlyBarTitle(bar, true), '12/4 23:00–00:00 · 40,135,687 Tokens');
+    context.state.trendMetric = 'cost';
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 暫無成本');
+    context.state.trendMetric = 'tokens';
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 暫無模型明細');
+    context.state.stats.localRecentTokenUsage.bars[0].tokens = null;
+    assert.equal(context.hourlyBarTitle({ ...bar, hasRecord: false }), '12/4 23:00–00:00 · 無紀錄');
+
+    process.env.TZ = 'America/New_York';
+    const start = Date.parse('2026-11-01T05:00:00Z');
+    const end = Date.parse('2026-11-01T06:00:00Z');
+    const repeated = createContext(start, end, 10);
+    assert.match(repeated.hourlyRangeLabel(start, end), /01:00 \[?GMT-4\]?–01:00 \[?GMT-5\]?/);
+  } finally {
+    if (timezone === undefined) delete process.env.TZ;
+    else process.env.TZ = timezone;
   }
 });
 
@@ -1768,7 +1811,7 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     querySelectorAll: () => [rebuiltLegendRow]
   };
   const uiContext = {
-    els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, legend: legendEl },
+    els: { dailyLedger: ledgerEl, ledgerMeta: { textContent: '' }, ledgerTitle: { dataset: {} }, legend: legendEl },
     state: { range: '7', dailyRange: '7', soloKey: null, trendMetric: 'tokens' },
     charts,
     document: { activeElement: focusTarget },
@@ -1798,7 +1841,25 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   const dailyMarkup = ledgerEl.innerHTML;
   uiContext.state.range = '24h';
   uiContext.renderDailyLedger(ledgerOverview);
-  assert.equal(ledgerEl.innerHTML, dailyMarkup, 'hourly chart selection preserves the daily ledger even without hourly data');
+  assert.equal(uiContext.els.ledgerTitle.textContent, 'dashboard.hourly.title');
+  assert.match(ledgerEl.innerHTML, /dashboard.hourly.unavailable/);
+  const hour = 3_600_000;
+  uiContext.window = { TokenMonitorClientCatalog: { CLIENT_LABELS: { codex: 'Codex' } } };
+  uiContext.state.stats = { localRecentTokenUsage: { bars: [
+    { start: 0, end: hour, tokens: 100, cost: null },
+    { start: hour, end: 2 * hour, tokens: 150, cost: 0.25, perClient: { codex: { tokens: 150 } } },
+    { start: 2 * hour, end: 2.5 * hour, tokens: 100, cost: 0.5 }
+  ] } };
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.match(ledgerEl.innerHTML, /dashboard.hourly.inProgress[\s\S]*Codex[\s\S]*150[\s\S]*0\.25[\s\S]*\+50%/);
+  assert.doesNotMatch(ledgerEl.innerHTML, /-33%|2026-11-26/);
+  const hourlyMarkup = ledgerEl.innerHTML;
+  uiContext.state.range = '7';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(ledgerEl.innerHTML, dailyMarkup);
+  uiContext.state.range = '24h';
+  uiContext.renderDailyLedger(ledgerOverview);
+  assert.equal(ledgerEl.innerHTML, hourlyMarkup, 'switching back restores the hourly breakdown for an unchanged snapshot');
 
   uiContext.document.activeElement = legendRow;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });

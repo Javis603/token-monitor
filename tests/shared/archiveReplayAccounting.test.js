@@ -176,3 +176,16 @@ test('real SQLite capture/reopen and production transform restore known input wi
     assert.equal(Object.keys(fresh.allTime.sessions).length, 1);
   } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('archive replay marks 24H coverage partial without adding the archived day totals', () => {
+  const archive = captureSessionUsageArchive(null, record(sample()), now);
+  const transform = createUsageTransform({ getSettings: () => ({ clients: 'claude', projectsEnabled: false }) });
+  const end = now.getTime();
+  const live = {
+    ...empty(), localRollingUsage: { start: end - 86_400_000, end, period: emptyPeriod(), incomplete: false }
+  };
+  const result = transform.project(live, archive, now);
+  assert.equal(result.today.totalTokens, 100);
+  assert.equal(result.localRollingUsage.incomplete, true);
+  assert.equal(result.localRollingUsage.period.totalTokens, 0);
+});

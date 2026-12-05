@@ -533,12 +533,16 @@ function groupEvents(events) {
 
 // `range:<YYYY-MM-DD>:<YYYY-MM-DD>` selects local days inclusively, for the
 // native Yesterday / Week / Last 7 days / Last 30 days a session row was opened from.
+const TIMESTAMP_RANGE_PERIOD = /^time:(\d{1,16}):(\d{1,16})$/;
 const DAY_RANGE_PERIOD = /^range:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/;
 
 function withinPeriod(timestamp, period, now) {
   if (period === 'total') return true;
+  if (period === 'last24h') return false; // Requires the captured bounds.
   const date = new Date(timestamp || '');
   if (Number.isNaN(date.getTime())) return false;
+  const timedRange = TIMESTAMP_RANGE_PERIOD.exec(String(period));
+  if (timedRange) return date.getTime() >= Number(timedRange[1]) && date.getTime() < Number(timedRange[2]);
   const range = DAY_RANGE_PERIOD.exec(String(period));
   if (range) {
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

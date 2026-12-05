@@ -276,3 +276,32 @@ test('Yesterday restores a deleted session from its one retained day, never from
   assert.equal(ranges.yesterday.sessions['claude:gone'].totalTokens, 30);
   assert.equal(ranges.last7.sessions['claude:gone'].totalTokens, 70);
 });
+
+test('rolling coverage includes a third calendar date across a spring-forward transition', () => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    const now = new Date('2026-03-09T04:30:00Z');
+    const end = now.getTime();
+    const archived = capture(normalizeSessionUsageArchive({}), fullTick({
+      updatedAt: now,
+      allTime: period(row('gone', 150)),
+      days: { '2026-03-07': period(row('gone', 100)), '2026-03-06': period(row('gone', 50)) }
+    }), now);
+    const summary = {
+      nativeRanges: { last7: emptyPeriod() },
+      nativeRangeWindows: { last7: { start: '2026-03-03', end: '2026-03-09' } },
+      localRollingUsage: { start: end - 86_400_000, end, period: emptyPeriod(), incomplete: false }
+    };
+    const next = applySessionDayArchive(summary, archived, { now });
+    assert.equal(new Date(summary.localRollingUsage.start).getDate(), 7);
+    assert.equal(next.nativeRanges.last7.totalTokens, 150);
+    assert.equal(next.localRollingUsage.incomplete, true);
+    assert.equal(next.localRollingUsage.period.totalTokens, 0);
+    const later = { ...summary, localRollingUsage: { ...summary.localRollingUsage, start: end - 82_800_000, end: end + 3_600_000 } };
+    assert.equal(applySessionDayArchive(later, archived, { now }).localRollingUsage.incomplete, false);
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});

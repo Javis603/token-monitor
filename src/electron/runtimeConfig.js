@@ -129,6 +129,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     wslScanEnabled: settings.wslScanEnabled === true,
     nativeRangesEnabled: context.nativeRangesEnabled === true,
     recentTokenUsageEnabled: context.recentTokenUsageEnabled === true,
+    rolling24hActive: context.rolling24hActive === true,
     dailySessionSyncEnabled: context.dailySessionSyncEnabled === true,
     ...(Number.isInteger(context.weekStartsOn) ? { weekStartsOn: context.weekStartsOn } : {}),
     onError: context.onError,
