@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   dashboard: {
     ready: () => ipcRenderer.send('dashboard:ready'),
+    setRolling24hActive: (active) => ipcRenderer.send('dashboard:rolling24h', active),
     openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
     close: () => ipcRenderer.send('dashboard:close')

@@ -189,7 +189,7 @@ const { probeHubBuild } = require('./hubBuildStatus');
 const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = require('../shared/limits/collector');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
-const { normalizeLimitProviderHiddenItems, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
+const { normalizeHistoryWindowKey, normalizeLimitProviderHiddenItems, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
 const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, initialAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
 const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
 function ordinarySlotPersistence(provider) {
@@ -559,6 +559,7 @@ const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'tre
 let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
+let dashboardRolling24hActive = false;
 let pendingDashboardWindowBounds = null;
 let settingsPath = null;
 let settings = null;
@@ -986,8 +987,8 @@ function collectorWeekStartsOn() {
 function electronUsageConfig(errorPrefix, { synced = false } = {}) {
   return usageConfigFromSettings(settings, {
     nativeRangesEnabled: true,
-    recentTokenUsageEnabled: !synced,
-    rolling24hActive: !synced && rendererViewState.period === 'last24h',
+    rolling24hEnabled: !synced,
+    rolling24hActive: !synced && wantsRolling24h(),
     dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
@@ -1682,6 +1683,22 @@ function ensureSettingsLoaded() {
   return settings;
 }
 
+function wantsRolling24h() {
+  return rendererViewState.period === 'last24h' || dashboardRolling24hActive;
+}
+
+function syncRolling24hDemand() {
+  if (mode !== 'local') return;
+  void deviceRuntimeHandle?.setRolling24hActive(wantsRolling24h())
+    .catch(error => console.log('[usage] 24-hour period change failed:', error.message));
+}
+
+function setDashboardRolling24hActive(active) {
+  if (dashboardRolling24hActive === active) return;
+  dashboardRolling24hActive = active;
+  syncRolling24hDemand();
+}
+
 function updateRendererViewState(patch) {
   const previous = rendererViewState;
   rendererViewState = normalizeInitialRendererViewState({
@@ -1692,10 +1709,7 @@ function updateRendererViewState(patch) {
     || previous.breakdown !== rendererViewState.breakdown;
   if (changed && settings) {
     settings.lastViewState = { ...rendererViewState };
-    if (mode === 'local' && previous.period !== rendererViewState.period) {
-      void deviceRuntimeHandle?.setRolling24hActive(rendererViewState.period === 'last24h')
-        .catch(error => console.log(`[usage] 24-hour period change failed: ${error.message}`));
-    }
+    if (previous.period !== rendererViewState.period) syncRolling24hDemand();
     saveSettings();
   }
   return rendererViewState;
@@ -2870,7 +2884,7 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
     provider: provider.provider,
     label: historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
     account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
-    ...(dock ? {} : { preferredWindow: limitsHistoryWindow(settings?.limitsHistoryWindows, provider.provider) }),
+    preferredWindow: limitsHistoryWindow(settings?.limitsHistoryWindows, provider.provider),
     updatedAt: provider.updatedAt,
     locale, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
     color: palette[colorId] || palette.default,
@@ -2901,6 +2915,7 @@ function getLimitsHistoryController() {
 // boundary, and is ignored by the card when it no longer matches a window.
 // Presentation only: no limit is re-fetched and no history is rewritten.
 function rememberLimitsHistoryWindow(provider, windowKey) {
+  if (!normalizeHistoryWindowKey(windowKey)) return;
   const next = setLimitsHistoryWindow(settings?.limitsHistoryWindows, provider, windowKey);
   if (JSON.stringify(next) === JSON.stringify(normalizeLimitsHistoryWindows(settings?.limitsHistoryWindows))) return;
   const previous = settings.limitsHistoryWindows;
@@ -6351,6 +6366,7 @@ function ensureEdgeDockController() {
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
     readLimitHistory: key => limitsHistoryPayload(key, { dock: true }),
+    rememberLimitHistoryWindow: rememberLimitsHistoryWindow,
     limitProbes: () => limitProbes,
     onOpenResetForecastSource: () => {
       if (isAllowedExternalUrl(CODEX_RESET_FORECAST_SOURCE_URL)) void shell.openExternal(CODEX_RESET_FORECAST_SOURCE_URL);
@@ -8186,6 +8202,7 @@ function createDashboardWindow() {
       dashboardWindow = null;
       dashboardWindowReady = false;
       pendingDashboardWindowBounds = null;
+      setDashboardRolling24hActive(false);
     }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
@@ -9685,6 +9702,10 @@ app.whenReady().then(() => {
     const bounds = dashboardWindowReady ? null : restoredDashboardBounds();
     dashboardWindowReady = true;
     showDashboardWindow(win, bounds);
+  });
+  ipcMain.on('dashboard:rolling24h', (event, active) => {
+    if (event.sender !== dashboardWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    if (typeof active === 'boolean') setDashboardRolling24hActive(active);
   });
   ipcMain.on('dashboard:openAppSettings', (event) => {
     if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();

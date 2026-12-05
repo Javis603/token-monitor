@@ -174,6 +174,75 @@ test('first summary is measured and committed before reveal on either screen sha
   }
 });
 
+// Unlocking either rebuilds the shell (tray mode tears it down while locked)
+// or reveals the one that hid. Both bring the summary back with the spring a
+// returning summary uses, from the bare shell, rather than at full width.
+test('the summary springs out of the bare shell after a screen-lock restart or unlock', (t) => {
+  for (const notched of [true, false]) {
+    const f = fixture(t, {}, { measureSummary: false, reducedMotion: false,
+      readScreens: () => ({ screens: notched ? [native] : [], mainDisplayId: 1 }) });
+    const input = { cells: [], sessions: Object.values(stats().periods.today.sessions), summary: { items: [{ type: 'text', text: '123.46B' }] } };
+    const slots = { left: 17, right: 70, minimumLeft: 17, minimumRight: 70 };
+    const measure = (win) => {
+      const request = last(win).summaryMeasurement;
+      f.ipcMain.emit('topNotch:size', { sender: win.webContents }, { slots, summaryMeasurement: { id: request.id } });
+      f.ipcMain.emit('topNotch:size', { sender: win.webContents }, { summaryMeasurement: { id: request.id, ready: true } });
+    };
+    const full = notchBounds(display, notchGeometry(display, notched ? native : null), false, 180, slots).width;
+    const entrance = (win, label) => {
+      const renders = win.messages.filter(m => m.channel === 'topNotch:render').map(m => m.payload);
+      const bare = renders.findLastIndex(payload => payload.summary === null);
+      assert.ok(bare >= 0 && renders.slice(bare + 1).some(payload => payload.summary), `${label}: the bare shell comes first`);
+      assert.ok(renders[bare].geometry.headerWidth < full, `${label}: the bare shell is narrower`);
+      assert.equal(last(win).geometry.headerWidth, full, `${label}: the summary lands at full width`);
+      const spring = win.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload;
+      assert.ok(spring.duration > 0, `${label}: it springs`);
+      // The page's last frame is the full summary until it draws the spring.
+      assert.equal(win.isVisible(), true);
+      assert.equal(win.opacity, 0, `${label}: transparent until the spring is drawn`);
+      f.ipcMain.emit('topNotch:frame', { sender: win.webContents }, { id: spring.id, elapsed: 16 });
+      assert.equal(win.opacity, 1, `${label}: shown with the spring's first frame`);
+    };
+
+    // Launch: the shell is already up when the first summary arrives, so it
+    // settles as before.
+    f.controller.setData(input);
+    measure(notchWindow(f));
+    assert.equal(notchWindow(f).messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration, 0);
+
+    // Tray mode tears the shell down while locked and rebuilds it on unlock.
+    f.controller.setLocked(true);
+    f.controller.stop({ preserveSummary: true });
+    f.controller.setLocked(false);
+    f.controller.sync();
+    const rebuilt = notchWindow(f);
+    const show = rebuilt.showInactive.bind(rebuilt);
+    rebuilt.showInactive = () => {
+      assert.equal(rebuilt.opacity, 0, 'never shown over the full summary it measured');
+      show();
+    };
+    f.ipcMain.emit('topNotch:ready', { sender: rebuilt.webContents });
+    assert.equal(rebuilt.isVisible(), false, 'hidden while the summary is measured');
+    measure(rebuilt);
+    entrance(rebuilt, `${notched ? 'notched' : 'capsule'} restart`);
+
+    // A material rebuild while running is not an entrance.
+    f.preferences.notchStyle = 'vibrancy';
+    f.controller.sync();
+    const restyled = notchWindow(f);
+    assert.notEqual(restyled, rebuilt, 'the material change replaces the window');
+    f.ipcMain.emit('topNotch:ready', { sender: restyled.webContents });
+    measure(restyled);
+    assert.equal(restyled.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration, 0);
+
+    // Otherwise the shell only hides while locked and keeps its page.
+    restyled.messages.length = 0;
+    f.controller.setLocked(true);
+    f.controller.setLocked(false);
+    entrance(restyled, `${notched ? 'notched' : 'capsule'} unlock`);
+  }
+});
+
 test('a replaced or withdrawn first summary cannot be revealed by a late size report', (t) => {
   const f = fixture(t, {}, { measureSummary: false });
   const win = f.windows[0], input = { cells: [], sessions: Object.values(stats().periods.today.sessions), summary: { items: [{ type: 'text', text: '100' }] } };

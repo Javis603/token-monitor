@@ -975,7 +975,7 @@ function ledgerCells({ topClient, tokens, cost, unpricedTokens, deltaPercent }, 
 }
 
 function hourlyBars() {
-  return state.stats?.localRecentTokenUsage?.bars || [];
+  return state.stats?.localRollingUsage?.bars || [];
 }
 
 let lastHourLocale;
@@ -1006,9 +1006,8 @@ function renderHourlyLedger() {
   }
   const labels = charts.formatHourlyLabels(bars.map(bar => bar.start), state.locale);
   const rows = bars.map((bar, index) => {
-    const current = index === bars.length - 1;
     const previous = bars[index - 1];
-    const comparable = !current && bar.tokens != null && !bar.partial && previous && !previous.partial && previous.tokens > 0
+    const comparable = bar.tokens != null && previous?.tokens > 0
       && bar.end - bar.start === previous.end - previous.start;
     const deltaPercent = comparable ? (bar.tokens / previous.tokens - 1) * 100 : null;
     const top = Object.entries(bar.perClient || {}).reduce((highest, entry) =>
@@ -1018,12 +1017,9 @@ function renderHourlyLedger() {
       label: window.TokenMonitorClientCatalog?.CLIENT_LABELS[id] || id,
       color: charts.clientColors[id] || charts.clientColors.default
     } : null;
-    const status = bar.tokens == null ? t('dashboard.noRecord')
-      : bar.partial ? t('dashboard.hourly.partialHour') : current ? t('dashboard.hourly.inProgress') : '';
-    const statusHtml = status ? `<small class="dash-ledger-hour-status">${escapeHtml(status)}</small>` : '';
     const costHint = bar.unpricedTokens > 0 ? t('dashboard.hourly.partialCost') : '';
     return `<div class="dash-ledger-row" data-hour="${bar.start}">`
-      + `<span>${escapeHtml(labels[index])}${statusHtml}</span>`
+      + `<span>${escapeHtml(labels[index])}</span>`
       + ledgerCells({ ...bar, topClient, deltaPercent }, costHint)
       + `</div>`;
   });
@@ -1046,7 +1042,7 @@ function patchDashboardMarkup(container, html, beforePatch) {
 function renderHourlyCoverage(bars, needsDetails) {
   const notes = [];
   if (!bars.length) notes.push(t('dashboard.hourly.unavailable'));
-  else if (state.stats.localRecentTokenUsage.incomplete) notes.push(t('dashboard.hourly.partial'));
+  else if (state.stats.localRollingUsage.incomplete) notes.push(t('dashboard.hourly.partial'));
   if (needsDetails && bars.some(bar => bar.tokens > 0 && !bar.perModel)) notes.push(t('dashboard.hourly.detailsUnavailable'));
   if (bars.some(bar => bar.unpricedTokens > 0)) notes.push(t('dashboard.hourly.partialCost'));
   els.hourlyCoverage.hidden = notes.length === 0;
@@ -1064,8 +1060,7 @@ function hourlyBarTitle(bar, exact = false) {
   const value = !bar.hasRecord ? hourlyMissingLabel(hour.start)
     : state.trendMetric === 'cost' ? formatCost(bar.total)
       : exact ? `${bar.total.toLocaleString(state.locale)} ${t('dashboard.heatmap.tokens')}` : formatCompact(bar.total);
-  const partial = bar.hasRecord && hour.partial ? ` · ${t('dashboard.hourly.partialHour')}` : '';
-  return `${hourlyRangeLabel(hour.start, hour.end)} · ${value}${partial}`;
+  return `${hourlyRangeLabel(hour.start, hour.end)} · ${value}`;
 }
 
 function hourlyCandleLabel(candle) {
@@ -4328,6 +4323,7 @@ function closeRolledOverAccountingDrawer(previous, current) {
 }
 
 function renderNow() {
+  syncRolling24hDemand();
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = deviceRateTracker?.getSample?.() || null;
   const deviceRateSamples = {};
@@ -4475,7 +4471,16 @@ function scheduleDashboardRefresh() {
   });
 }
 
+let rolling24hRequested = false;
+function syncRolling24hDemand() {
+  const active = !document.hidden && state.tab === 'trends' && state.range === '24h' && !isSyncedStatsContext();
+  if (active === rolling24hRequested) return;
+  rolling24hRequested = active;
+  window.tokenMonitor.dashboard?.setRolling24hActive?.(active);
+}
+
 function handleDashboardVisibilityChange() {
+  syncRolling24hDemand();
   if (!dashboardRenderScheduler.visibilityChanged()) return;
   if (!document.hidden) {
     dashboardRenderScheduler.flush();

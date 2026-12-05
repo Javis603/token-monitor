@@ -121,171 +121,6 @@ test('a full tick reads every period from one windowed scan in the captured cale
   assert.equal(requests[0].clients, 'claude');
 });
 
-test('rolling hours use the existing full and targeted scans and replace each client partition', async () => {
-  const { collectUsageOnce } = freshCollector();
-  const now = new Date(2026, 10, 24, 12, 40, 25);
-  const tokens = (input, reasoning = 0) => ({ input, output: 0, cache_read: 0, cache_write: 0, reasoning });
-  const models = (input, reasoning, model, cost, messageCount, turnCount, unpriced = 0) => {
-    const totals = { ...tokens(input, reasoning), cost, messageCount, turnCount };
-    return { ...totals, models: { [model]: { ...totals, unpriced: tokens(unpriced) } } };
-  };
-  const calls = [];
-  let captured;
-  const cursor = { entries: [] };
-  const options = baseOptions({
-    now,
-    clients: 'claude,codex,cursor',
-    cursorSnapshot: { today: cursor, month: cursor, allTime: cursor },
-    codexLocalUsageEnabled: false,
-    nativeRangesEnabled: true,
-    recentTokenUsageEnabled: true,
-    onAnchorComputed: (value) => { captured = value; },
-    runTokscaleWindows: async ({ windows, includeHourly, onHourly }) => {
-      calls.push('windowed');
-      assert.equal(includeHourly, true);
-      onHourly({
-        '2026-11-23 13:00': { claude: tokens(10) },
-        '2026-11-24 12:00': { claude: models(20, 1, 'claude-sonnet', 0.25, 3, 1), codex: models(30, 2, 'gpt-5.4', 0.5, 4, 2, 5) }
-      });
-      return {
-        ...Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
-        today: report(1),
-        month: report(20),
-        allTime: report(300)
-      };
-    },
-    runTokscale: async ({ clients, flags, includeHourly }) => {
-      calls.push(flags.join(' '));
-      assert.equal(clients, 'claude');
-      assert.equal(includeHourly, true);
-      return { ...report(40), hourly: { '2026-11-24 12:00': { claude: models(40, 1, 'claude-opus', 1, 6, 2) } } };
-    }
-  });
-  const full = await collectUsageOnce(options);
-  const { bars } = full.localRecentTokenUsage;
-  const { syncPayload } = require('../../src/shared/syncPayload');
-  assert.equal(Object.hasOwn(syncPayload(full), 'localRecentTokenUsage'), false);
-  assert.equal(bars.length, 24);
-  assert.equal(bars[0].start, +new Date(2026, 10, 23, 13));
-  assert.equal(bars[0].tokens, 10);
-  assert.equal(bars[0].perClient.claude.tokens, 10);
-  assert.equal(bars[0].perModel, null);
-  assert.equal(bars[0].cost, null);
-  assert.equal(bars[0].messageCount, null);
-  assert.equal(bars[0].turnCount, null);
-  assert.equal(bars.at(-1).end, +now);
-  assert.equal(bars.at(-1).tokens, 52);
-  assert.equal(bars.at(-1).cost, 0.75);
-  assert.equal(bars.at(-1).unpricedTokens, 5);
-  assert.equal(bars.at(-1).messageCount, 7);
-  assert.equal(bars.at(-1).turnCount, 3);
-  assert.deepEqual(bars.at(-1).tokenBreakdown, { input: 50, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 3 });
-  assert.deepEqual(bars.at(-1).perModel['gpt-5.4'], {
-    tokens: 32, cost: 0.5, unpricedTokens: 5, messageCount: 4, turnCount: 2,
-    tokenBreakdown: { input: 30, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 2 }
-  });
-  assert.equal(bars[1].tokens, 0);
-  assert.equal(bars[1].messageCount, 0);
-  assert.equal(bars[1].turnCount, 0);
-  const anchor = {
-    dateKey: '2026-11-24',
-    ...captured.windowsPeriods,
-    todayPartitions: captured.todayPartitions,
-    recentPast: captured.recentPast,
-    recentToday: captured.recentToday,
-    hourlyTiming: captured.hourlyTiming
-  };
-  const refresh = () => collectUsageOnce({ ...options, todayOnlyAnchor: anchor, targetClients: ['claude'] });
-  const first = await refresh();
-  const repeated = await refresh();
-  assert.equal(first.localRecentTokenUsage.bars[0].tokens, 10);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).tokens, 72);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).cost, 1.5);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).messageCount, 10);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).turnCount, 4);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).perClient.codex.messageCount, 4);
-  assert.equal(first.localRecentTokenUsage.bars.at(-1).perClient.claude.messageCount, 6);
-  assert.deepEqual(Object.keys(first.localRecentTokenUsage.bars.at(-1).perModel).sort(), ['claude-opus', 'gpt-5.4']);
-  assert.deepEqual(repeated.localRecentTokenUsage, first.localRecentTokenUsage);
-  const cursorOnly = await collectUsageOnce({ ...options, targetClients: ['cursor'], todayOnlyAnchor: anchor });
-  assert.deepEqual(cursorOnly.localRecentTokenUsage.bars, bars);
-  assert.equal(cursorOnly.localRecentTokenUsage.incomplete, true);
-  assert.deepEqual(calls, ['windowed', '--today', '--today']);
-});
-
-test('hour rollover keeps unscanned client buckets unknown across targeted refreshes', async () => {
-  const { collectUsageOnce } = freshCollector();
-  let now = new Date(2026, 10, 24, 12, 59, 59);
-  let captured;
-  const calls = [];
-  const options = baseOptions({
-    now: () => now,
-    clients: 'claude,codex',
-    codexLocalUsageEnabled: false,
-    recentTokenUsageEnabled: true,
-    onAnchorComputed: value => { captured = value; },
-    runTokscaleWindows: async ({ onHourly }) => {
-      now = new Date(2026, 10, 24, 13, 0, 1);
-      onHourly({});
-      return WINDOWED.windows;
-    },
-    runTokscale: async ({ clients }) => {
-      calls.push(clients);
-      return { entries: [], hourly: {} };
-    }
-  });
-  const result = await collectUsageOnce(options);
-  const { bars, incomplete } = result.localRecentTokenUsage;
-  assert.equal(bars[0].start, +new Date(2026, 10, 23, 14));
-  assert.equal(bars[0].tokens, 0);
-  assert.equal(bars.at(-1).tokens, null);
-  assert.equal(bars.at(-1).end, +now);
-  assert.equal(incomplete, true);
-  const refresh = async clients => collectUsageOnce({
-    ...options, targetClients: clients, todayOnlyAnchor: {
-      dateKey: '2026-11-24',
-      ...captured.windowsPeriods,
-      todayPartitions: captured.todayPartitions,
-      recentPast: captured.recentPast,
-      recentToday: captured.recentToday,
-      hourlyTiming: captured.hourlyTiming
-    }
-  });
-  const claude = await refresh(['claude']);
-  assert.equal(claude.localRecentTokenUsage.bars.at(-1).tokens, null);
-  assert.equal(claude.localRecentTokenUsage.incomplete, true);
-  const codex = await refresh(['codex']);
-  assert.equal(codex.localRecentTokenUsage.bars.at(-1).tokens, 0);
-  assert.equal(codex.localRecentTokenUsage.incomplete, false);
-  assert.deepEqual(calls, ['claude', 'codex']);
-});
-
-test('local clock hours match Tokscale across daylight-saving transitions', () => {
-  const { coverTodayHours, hourlyKey, recentTokenUsage } = require('../../src/shared/usage/recentTokenUsage');
-  const chart = (counts, now) => recentTokenUsage(null, coverTodayHours(counts, hourlyKey(now)), now, false);
-  const oldZone = process.env.TZ;
-  process.env.TZ = 'America/New_York';
-  try {
-    const spring = chart({}, new Date('2026-03-08T16:00:00Z'));
-    assert.equal(spring.bars.length, 23);
-    assert.ok(spring.bars.every(bar => new Date(bar.start).getHours() !== 2 || new Date(bar.start).getDate() !== 8));
-    const fall = chart({ claude: { '2026-11-01 01:00': 120 } }, new Date('2026-11-01T17:00:00Z'));
-    assert.equal(fall.bars.length, 24);
-    const repeated = fall.bars.filter(bar => bar.tokens === 120);
-    assert.equal(repeated.length, 1);
-    assert.equal(repeated[0].end - repeated[0].start, 2 * 3_600_000);
-    process.env.TZ = 'Pacific/Chatham';
-    const now = new Date('2026-09-26T14:05:00Z');
-    const chatham = chart({ claude: { '2026-09-27 03:00': 123 } }, now);
-    assert.equal(chatham.bars.at(-1).tokens, 123);
-    assert.equal(chatham.bars.at(-1).start, Date.parse('2026-09-26T14:00:00Z'));
-    assert.equal(chatham.bars.at(-1).end, +now);
-  } finally {
-    if (oldZone === undefined) delete process.env.TZ;
-    else process.env.TZ = oldZone;
-  }
-});
-
 test('a windowed result missing a window fails the tick instead of publishing the rest', async () => {
   // Absent, or present without the entries every report carries: neither may
   // publish as zero All Time usage.
@@ -370,21 +205,6 @@ test('a binary that rejects --window falls back without a capability probe and i
   }
 ));
 
-test('an older windowed binary keeps its reports after rejecting --include-hourly once', () => withSpawn(
-  args => args.includes('--include-hourly')
-    ? { code: 2, stderr: "error: unexpected argument '--include-hourly' found" }
-    : { stdout: JSON.stringify(WINDOWED) },
-  async (calls, { collectUsageOnce }) => {
-    for (let tick = 0; tick < 2; tick++) {
-      const result = await collectUsageOnce(baseOptions({ recentTokenUsageEnabled: true }));
-      assertPeriods(result);
-      assert.equal(result.localRecentTokenUsage, undefined);
-    }
-    assert.equal(calls.filter(args => args.includes('--include-hourly')).length, 1);
-    assert.equal(scanCalls(calls).length, 3);
-  }
-));
-
 test('a windowed report in another shape fails the tick', () => withSpawn(
   () => ({ stdout: JSON.stringify(report(1)) }),
   async (calls, { collectUsageOnce }) => {
@@ -412,11 +232,15 @@ test('exact last 24 hours shares the calendar scan and advances every tracked cl
         name: 'last24h', since: `@${start}`, until: `@${+now}`
       });
       const input = calls.length === 1 ? 30 : 12;
+      const fields = {
+        input, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, cost: 0.125, messageCount: 2, turnCount: 1
+      };
+      const model = { ...fields, unpriced: { input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 } };
       return {
         ...WINDOWED.windows,
         last24h: {
           entries: [{ client: 'claude', sessionId: 'timed', model: 'claude-sonnet-4-5', input, cost: 0.125 }],
-          timedActivity: { hourlyTokens: { [start]: { claude: { input, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 } } }, activeTimeMs: 10_000, incomplete: false }
+          timedActivity: { hourly: { [start]: { claude: { ...fields, models: { 'claude-sonnet-4-5': model } } } }, activeTimeMs: 10_000, incomplete: false }
         }
       };
     }
@@ -426,7 +250,16 @@ test('exact last 24 hours shares the calendar scan and advances every tracked cl
   assert.equal(first.localRollingUsage.period.totalTokens, 30);
   assert.equal(first.localRollingUsage.period.sessions['claude:timed'].costUsd, 0.125);
   assert.equal(first.localRollingUsage.activeTimeMs, 10_000);
-  assert.equal(first.localRollingUsage.hourlyTokens[first.localRollingUsage.start], 30);
+  assert.equal(first.localRollingUsage.bars.length, 24);
+  const firstBar = first.localRollingUsage.bars[0];
+  assert.equal(firstBar.start, first.localRollingUsage.start);
+  assert.equal(firstBar.tokens, first.localRollingUsage.period.totalTokens);
+  assert.equal(firstBar.cost, 0.125);
+  assert.equal(firstBar.messageCount, 2);
+  assert.equal(firstBar.turnCount, 1);
+  assert.equal(firstBar.perModel['claude-sonnet-4-5'].tokens, 30);
+  assert.equal(first.localRollingUsage.bars.at(-1).end, first.localRollingUsage.end);
+  assert.equal(Object.hasOwn(require('../../src/shared/syncPayload').syncPayload(first), 'localRollingUsage'), false);
   assert.equal(first.localRollingUsage.end - first.localRollingUsage.start, 86_400_000);
   assert.equal(Object.hasOwn(require('../../src/shared/syncPayload').syncPayload(first), 'localRollingUsage'), false);
   const anchor = {
@@ -458,7 +291,7 @@ test('a busy Cursor account does not block 24H and Copilot reasoning matches the
           last24h: {
             entries: [{ client: 'copilot', sessionId: 'timed', model: 'gpt-5.4', input: 100, output: 60, reasoning: 20 }],
             timedActivity: {
-              hourlyTokens: { [+baseOptions().now - 86_400_000]: {
+              hourly: { [+baseOptions().now - 86_400_000]: {
                 copilot: { input: 100, output: 60, cache_read: 0, cache_write: 0, reasoning: 20 }
               } },
               activeTimeMs: 0
@@ -470,7 +303,7 @@ test('a busy Cursor account does not block 24H and Copilot reasoning matches the
     const result = await collectUsageOnce(options);
     assert.equal(result.localRollingUsage.incomplete, true);
     assert.equal(result.localRollingUsage.period.totalTokens, 160);
-    assert.equal(result.localRollingUsage.hourlyTokens[result.localRollingUsage.start], 160);
+    assert.equal(result.localRollingUsage.bars[0].tokens, 160);
   } finally {
     release();
     await held;
@@ -486,7 +319,7 @@ test('rolling scans only read the Cursor cache when its account lane is idle', a
     runTokscaleWindows: async ({ clients, offline }) => {
       assert.equal(clients, 'claude,cursor');
       assert.equal(offline, true);
-      return { ...WINDOWED.windows, last24h: { entries: [], timedActivity: { hourlyTokens: {}, activeTimeMs: 0 } } };
+      return { ...WINDOWED.windows, last24h: { entries: [], timedActivity: { hourly: {}, activeTimeMs: 0 } } };
     }
   });
   const result = await collectUsageOnce(options);

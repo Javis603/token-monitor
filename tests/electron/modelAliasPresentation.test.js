@@ -26,10 +26,10 @@ test('hourly model groups follow manual and automatic aliases without losing acc
   const perClient = { claude: { tokens: 100 } };
   const missing = { start: 1, tokens: null, perModel: null };
   const hourly = { bars: [{ start: 0, tokens: 100, cost: 3, perModel, perClient }, missing], incomplete: true };
-  const stats = { localRecentTokenUsage: hourly };
+  const stats = { localRollingUsage: hourly };
   const before = structuredClone(stats);
   for (const [settings, options] of [[aliases, {}], [{}, { grouping: 'duplicates' }]]) {
-    const projected = projectModelAliasStats(stats, settings, options).localRecentTokenUsage;
+    const projected = projectModelAliasStats(stats, settings, options).localRollingUsage;
     assert.equal(projected.incomplete, true);
     assert.strictEqual(projected.bars[1], missing);
     assert.strictEqual(projected.bars[0].perClient, perClient);
@@ -41,7 +41,7 @@ test('hourly model groups follow manual and automatic aliases without losing acc
     });
   }
   assert.deepEqual(stats, before);
-  assert.strictEqual(projectModelAliasStats(stats, { other: 'else' }).localRecentTokenUsage, hourly);
+  assert.strictEqual(projectModelAliasStats(stats, { other: 'else' }).localRollingUsage, hourly);
 });
 
 test('projection results follow each alias policy without retaining another plan', () => {

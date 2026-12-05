@@ -6824,10 +6824,7 @@ function renderTrends() {
   // active-time and peak cards below still describe the selected fixed period.
   const rolling = state.period === 'last24h' ? state.stats?.localRollingUsage : null;
   const selected = rolling
-    ? { points: Array.from({ length: 24 }, (_, index) => {
-        const hour = rolling.start + index * 3_600_000;
-        return { hour: String(hour), tokens: rolling.hourlyTokens[hour] || 0 };
-      }), metric: 'tokens', labelKey: 'hour' }
+    ? { points: rolling.bars.map(bar => ({ hour: String(bar.start), tokens: bar.tokens })), metric: 'tokens', labelKey: 'hour' }
     : charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
   const finalPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;

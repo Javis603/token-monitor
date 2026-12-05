@@ -20,7 +20,6 @@ function nonNegativeNumber(value) {
 // there keep coming from History.
 function attachLocalNativeRanges(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
-  if (localDevice?.localRecentTokenUsage) stats.localRecentTokenUsage = localDevice.localRecentTokenUsage;
   if (hasOwn(localDevice, 'localRollingUsage')) {
     const rolling = localDevice.localRollingUsage;
     stats.localRollingUsage = null;

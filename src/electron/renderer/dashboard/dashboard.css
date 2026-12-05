@@ -2548,12 +2548,6 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   grid-template-columns: minmax(96px, 1fr) minmax(58px, 2fr) minmax(48px, 90px) minmax(60px, 84px) minmax(50px, 80px);
   cursor: default;
 }
-.dash-ledger-hour-status {
-  display: block;
-  margin-top: 2px;
-  font-size: 10px;
-  color: var(--readable-muted, var(--muted));
-}
 .dash-ledger-tool { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash-ledger-pages { display: flex; justify-content: space-between; align-items: center; padding-block: 6px; }
 .dash-ledger-num { text-align: right; }

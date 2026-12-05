@@ -331,9 +331,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
 
   function register() {
     ipcMain.handle('limitsHistory:open', (event, request) => open(event.sender, request));
-    // The card names the window the user just read; this panel is the only
-    // surface that knows it, and it is the owner's own preference, so the
-    // sender is checked rather than trusted.
+    // Only the preview renderer can report a quota selection made in its card.
     ipcMain.on('limitsHistory:rememberWindow', (event, provider, windowKey) => {
       if (event.sender !== win?.webContents) return;
       rememberWindow(provider, windowKey);

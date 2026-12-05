@@ -94,7 +94,7 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
       + scripts.map(file => script(`${relBundle}/${file}`)).join("")
       + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");
     const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "")
-      .replace(/(<head>\n?)/, `$1${script(relBridge)}${headBoot ? script(`${relBundle}/${headBoot}`, false) : ""}`);
+      .replace(/(<head>\n?)/, `$1    <meta name="robots" content="noindex, nofollow">\n    <meta name="color-scheme" content="dark">\n${script(relBridge)}${headBoot ? script(`${relBundle}/${headBoot}`, false) : ""}`);
     await mkdir(path.dirname(path.join(appRoot, page)), { recursive: true });
     await writeFile(path.join(appRoot, page), `${rewrittenHead}</head>${rewrittenBody}`);
   }

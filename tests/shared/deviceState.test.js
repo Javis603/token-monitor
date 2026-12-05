@@ -138,7 +138,6 @@ test('partial usage previews carry broader periods and optional usage state', ()
   const state = createDeviceState();
   state.updateUsage(usage('2026-07-21T01:00:00.000Z', {
     periodWindows: { today: { startsAt: '2026-07-21T00:00:00.000Z', endsAt: '2026-07-22T00:00:00.000Z' } },
-    localRecentTokenUsage: { bars: [{ tokens: 10 }], incomplete: false },
     localRollingUsage: { endsAt: 1784595600000 },
     historyAvailable: true,
     allTimeProjectsIncomplete: true
@@ -162,7 +161,6 @@ test('partial usage previews carry broader periods and optional usage state', ()
   assert.equal(preview.wslStatus.state, 'active');
   assert.equal(preview.periodWindows.today.endsAt, '2026-07-22T00:00:00.000Z');
   assert.equal(preview.allTimeProjectsIncomplete, true);
-  assert.equal(Object.hasOwn(preview, 'localRecentTokenUsage'), false);
   assert.equal(Object.hasOwn(preview, 'localRollingUsage'), false);
 });
 

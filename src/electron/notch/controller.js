@@ -102,6 +102,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   const surfaces = ['notch'];
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
   let materialKey = '', running = false, expanded = false, peeked = false, hoverTicked = false, locked = false;
+  // `entering` hides the summary for one layout so it can spring out from the
+  // bare shell; `entrancePending` asks a cold start to do that on first reveal.
+  // `entranceHold` keeps the shell transparent until the page draws the spring,
+  // since its last frame is still the full summary.
+  let entering = false, entrancePending = false, entranceHold = null;
   let capabilities = null, scrollBinding = null;
   let appearance = {}, data = { cells: [], summary: null };
   let panelLimitsDemand = false;
@@ -179,7 +184,19 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
 
   function summaryVisible() {
-    return Boolean(data.summary && (!(fullScreen || summaryDismissed) || expanded));
+    return Boolean(!entering && data.summary && (!(fullScreen || summaryDismissed) || expanded));
+  }
+
+  // Lay the shell out without its summary at once, then spring the summary out
+  // of it the way bringing back a dismissed summary does.
+  function playEntrance(layBare = refreshLayout) {
+    if (prefersReducedMotion()) { layBare(); return; }
+    entering = true; settleSummary = true; layoutKey = ''; entranceHold = true;
+    layBare();
+    entering = settleSummary = false;
+    refreshLayout();
+    entranceHold = motion?.id ?? null;
+    visibility();
   }
 
   // Reuse EdgeDock's 500ms full-screen cadence on this entry's selected display.
@@ -524,10 +541,16 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     onWebSurfaceChanged();
     const win = windows.notch;
     if (!alive(win)) return;
-    if (ready.notch && !locked && (!summaryVisible() || summaryMeasured) && !win.isVisible()) win.showInactive();
+    // A spring replaced or dropped before its first frame no longer holds.
+    if (typeof entranceHold === 'number' && motion?.id !== entranceHold) entranceHold = null;
+    if (ready.notch && !locked && (!summaryVisible() || summaryMeasured) && !win.isVisible()) {
+      // A held entrance appears transparent, not at the opacity it was hidden with.
+      if (entranceHold !== null && win.getOpacity() !== 0) win.setOpacity(0);
+      win.showInactive();
+    }
     // Keep the transparent canvas alive for polling and frame acknowledgements.
     const hidden = shellHidden();
-    const opacity = hidden ? 0 : 1;
+    const opacity = hidden || entranceHold !== null ? 0 : 1;
     const syncVisibility = () => {
       if (!ready.notch || lastHidden === hidden) return;
       lastHidden = hidden;
@@ -845,6 +868,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     previewScale = null;
     if (settings().notchRefreshEnabled !== true) refreshEpoch++;
     if (platform !== 'darwin' || settings().notchEnabled !== true) { stop(); return; }
+    const cold = !running;
     running = true;
     // Turning swipes off, or the mode they need, brings a hidden summary back.
     const restoreSummary = summaryDismissed && !verticalSwipesEnabled();
@@ -857,6 +881,9 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     const key = !material ? 'none' : isLiquidGlassBackdrop(backdrop) && liquidGlass() ? 'liquid' : 'vibrancy';
     if (materialKey !== key || !surfaces.every((s) => alive(windows[s]))) {
       destroyWindows(); materialKey = key; expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;
+      // Launch, enabling the notch and unlocking the screen start cold; a
+      // material rebuild while running does not replay the entrance.
+      entrancePending = cold;
       for (const s of surfaces) {
         const win = new BrowserWindow({ width: 360, height: 32, show: false, frame: false, focusable: false,
           type: 'panel', acceptFirstMouse: true, roundedCorners: false, transparent: true, hasShadow: false,
@@ -928,6 +955,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     'topNotch:frame': (event, payload) => {
       if (ownedSender(event.sender) !== 'notch' || !motion || payload?.id !== motion.id
         || !Number.isFinite(payload?.elapsed) || payload.elapsed < motion.elapsed) return;
+      if (entranceHold === motion.id) { entranceHold = null; visibility(); }
       advanceMotion(Math.max(0, payload.elapsed));
     },
     'topNotch:size': (event, payload) => {
@@ -938,6 +966,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         if (measured.ready === true) {
           if (summaryMeasurement.measuring) return;
           summaryMeasured = true; summaryMeasurement = null;
+          // A cold start reveals the shell only now; one already showing has
+          // had its entrance.
+          const entrance = entrancePending && !expanded && !windows.notch.isVisible();
+          entrancePending = false;
+          if (entrance) { playEntrance(); return; }
           if (expanded && progress < 1) animateShell(layout());
           send('notch'); visibility(); return;
         }
@@ -1020,7 +1053,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         clearTimeout(pollTimer); pollTimer = null;
       } else if (running) {
         startScrollMonitor();
-        invalidateGeometry();
+        // The shell kept its page while locked, so the measured summary can
+        // spring straight back out.
+        if (ready.notch && summaryMeasured && data.summary) playEntrance(invalidateGeometry);
+        else invalidateGeometry();
         if (!pollTimer) schedulePoll();
       }
       visibility();

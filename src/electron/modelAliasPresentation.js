@@ -7,7 +7,7 @@ const {
   createModelAliasResolver
 } = require('./renderer/modelAliases');
 const { historyRevision, num } = require('../shared/history');
-const { addHourlyModelUsage } = require('../shared/usage/recentTokenUsage');
+const { addHourlyModelUsage } = require('../shared/usage/rollingHourlyUsage');
 const { isGrokBotSession } = require('./renderer/sessionRows');
 
 const MODEL_MAP_FIELDS = [
@@ -116,7 +116,7 @@ function collectStatsModelIds(stats) {
   }
   collectHistoryModelIds(stats.history, modelIds);
   collectHistoryModelIds(stats.historyPreview, modelIds);
-  const hours = stats.localRecentTokenUsage?.bars;
+  const hours = stats.localRollingUsage?.bars;
   if (Array.isArray(hours)) {
     for (const hour of hours) addModelMapIds(modelIds, hour?.perModel);
   }
@@ -416,10 +416,10 @@ function projectModelAliasStats(stats, aliases, options = {}) {
   // The root always gains modelAliasSourceIds below, so it is the one object this
   // projection cannot hand back by reference; a single shallow copy is the cost.
   const result = projected === stats ? { ...stats } : projected;
-  const hourly = stats.localRecentTokenUsage;
+  const hourly = stats.localRollingUsage;
   if (Array.isArray(hourly?.bars)) {
     const bars = mapRows(hourly.bars, row => projectHistoryRow(row, plan.resolve, addHourlyModelUsage));
-    if (bars !== hourly.bars) result.localRecentTokenUsage = { ...hourly, bars };
+    if (bars !== hourly.bars) result.localRollingUsage = { ...hourly, bars };
   }
   const pricingSourceIds = new Set();
   for (const period of ['today', 'month', 'allTime']) {
