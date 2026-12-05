@@ -72,7 +72,7 @@ function fixture(t, settings = {}, options = {}) {
   screen.getCursorScreenPoint = () => screen.point;
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
-  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
+  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, createNativeWave: options.createNativeWave, prefersReducedMotion: options.prefersReducedMotion || (() => options.reducedMotion !== false), platform: options.platform || 'darwin' };
   const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
@@ -3624,4 +3624,142 @@ test('Notch hides Liquid Glass when locked, freezes resting body, and backs off 
   state.payload.expanded = true;
   apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
   assert.equal(classes.get('is-notch-resting'), false);
+});
+
+test('macOS native wave bridge parses colors safely, tracks contentView swaps, and balances layer retains', () => {
+  const { createMacNotchWave, parseCssColor } = require('../../src/electron/notch/macNativeWave');
+  assert.deepEqual(parseCssColor('rgb(204, 124, 94)'), [204 / 255, 124 / 255, 94 / 255, 1]);
+  assert.deepEqual(parseCssColor('rgba(255, 0, 0, 0.5)'), [1, 0, 0, 0.5]);
+  assert.equal(parseCssColor('rgb(1.2.3, 0, 0)'), null);
+  assert.equal(parseCssColor('invalid'), null);
+
+  let nextId = 100, contentView = 10, rootLayer = 20, flipped = false, inTx = 0;
+  const retained = new Map(), superlayers = new Map(), frames = new Map(), noop = () => {};
+  const fakeApi = {
+    cls: n => n, isMainThread: () => true, getDouble: () => 2,
+    flag: (_t, n) => n === 'isGeometryFlipped' && flipped,
+    getBounds: () => ({ origin: { x: 0, y: 0 }, size: { width: 800, height: 300 } }),
+    get: (t, n) => n === 'window' ? 1 : n === 'contentView' ? contentView : n === 'layer' ? (t === contentView ? rootLayer : ++nextId)
+      : n === 'superlayer' ? (superlayers.get(t) || 0) : n === 'retain' ? (retained.set(t, (retained.get(t) || 0) + 1), t) : 0,
+    call: (t, n) => { if (n === 'removeFromSuperlayer') superlayers.delete(t); if (n === 'release') retained.set(t, (retained.get(t) || 0) - 1); },
+    put: (t, n, v) => { if (n === 'addSublayer:') { assert.ok(inTx > 0); superlayers.set(v, t); } },
+    setFrame: (t, _n, r) => frames.set(t, r),
+    double: noop, float: noop, putTwo: noop, object: () => ++nextId, scalar: v => v, str: v => v, cgColor: () => 1,
+    withoutAnimation(fn) { inTx += 1; try { fn(); } finally { inTx -= 1; } }
+  };
+  const native = createMacNotchWave({ getNativeWindowHandle: () => Buffer.alloc(8), isDestroyed: () => false }, { api: fakeApi });
+  native.update([{ x: 10, y: 12, width: 2, height: 8, color: 'rgb(255,255,255)' }]);
+  const barId = [...frames.keys()][0];
+  assert.equal(frames.get(barId).origin.y, 280);
+  contentView = 11; rootLayer = 21; flipped = true;
+  native.update([{ x: 10, y: 12, width: 2, height: 8, color: 'rgb(255,255,255)' }]);
+  assert.equal(frames.get(barId).origin.y, 12);
+  native.dispose();
+  assert.ok([...retained.values()].every(count => count === 0));
+});
+
+test('Notch controller gates native wave by epoch, motion, summary visibility, reduced motion, and fallback', (t) => {
+  const waveUpdates = [];
+  let disposed = 0, shouldThrow = false, reducedMotion = false;
+  const f = fixture(t, { notchStyle: 'liquid-glass', notchHoverAction: 'peek' }, {
+    prefersReducedMotion: () => reducedMotion,
+    createNativeWave: () => ({
+      update(bars) { if (shouldThrow) throw new Error('layer gone'); waveUpdates.push(bars); },
+      dispose() { disposed += 1; }
+    })
+  });
+  const win = notchWindow(f);
+  const latest = ch => win.messages.filter(m => m.channel === ch).at(-1)?.payload;
+  const epoch = () => (latest('topNotch:motion') || latest('topNotch:render')?.motion)?.nativeWaveEpoch ?? 0;
+  const emitWave = (ep, bars) => f.ipcMain.emit('topNotch:nativeWave', { sender: win.webContents }, { epoch: ep, bars });
+  const bars = [{ x: 494, y: 12, width: 2, height: 8, color: 'rgb(204, 124, 94)' }];
+
+  // Hidden before a measured summary exists; after measurement, drop stale epoch and out-of-bounds geometry.
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  f.controller.setData({ cells: [], summary: { sessionOnly: true, items: [{ id: 'a', type: 'activity', provider: 'claude', running: 1, waiting: 0 }] } });
+  const activeEpoch = epoch();
+  emitWave(activeEpoch - 1, bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  emitWave(activeEpoch, [{ x: 1e308, y: 0, width: 2, height: 8, color: 'rgb(0,0,0)' }, ...bars]);
+  assert.deepEqual(waveUpdates.at(-1), bars);
+
+  // Peek spring hides wave & bumps epoch; settling emits moving:false after setBounds.
+  f.screen.point = { x: 735, y: 10 };
+  f.controller.poll();
+  assert.deepEqual(waveUpdates.at(-1), []);
+  const peekAnim = latest('topNotch:animate');
+  f.ipcMain.emit('topNotch:frame', { sender: win.webContents }, { id: peekAnim.id, elapsed: peekAnim.duration });
+  assert.ok(epoch() > activeEpoch && latest('topNotch:motion').moving === false);
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), bars);
+
+  // Lock hides active wave; shape switch delivers render before motion.
+  f.controller.setLocked(true);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  reducedMotion = true; f.controller.setLocked(false); reducedMotion = false;
+  const beforeShape = win.messages.length;
+  f.preferences.notchShape = 'pill';
+  f.controller.sync();
+  const shapeMsgs = win.messages.slice(beforeShape).map(m => m.channel);
+  assert.ok(shapeMsgs.indexOf('topNotch:render') !== -1 && shapeMsgs.indexOf('topNotch:render') < shapeMsgs.indexOf('topNotch:motion'));
+
+  // Split-brain reduced motion restores static DOM; runtime error disposes and falls back to CSS.
+  reducedMotion = true;
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  assert.equal(latest('topNotch:render').nativeWave, false);
+  reducedMotion = false;
+  f.controller.sync();
+  shouldThrow = true;
+  emitWave(epoch(), bars);
+  assert.equal(disposed, 1);
+  assert.equal(latest('topNotch:render').nativeWave, false);
+  f.controller.dispose();
+  assert.equal(f.ipcMain.listenerCount('topNotch:nativeWave'), 0);
+});
+
+test('Notch renderer syncs native wave only while resting and deduplicates per epoch', () => {
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
+  assert.match(css, /\.is-notch-resting\.has-native-notch-wave \.notch-summary \.notch-wave \{ visibility: hidden; \}/);
+  assert.match(css, /\.is-notch-resting\.has-native-notch-wave \.notch-summary \.notch-wave i \{ animation: none !important; \}/);
+
+  const syncSrc = rendererSrc.slice(rendererSrc.indexOf('let lastNativeWaveKey'), rendererSrc.indexOf('function applyNotchMotion('));
+  const classes = new Map([['is-notch-resting', false]]), sent = [];
+  const state = { payload: { expanded: false, nativeWave: true } };
+  const frame = (overrides) => ({ shape: { d: 'M0 0Z' }, progress: 0, moving: false, nativeWaveEpoch: 1, ...overrides });
+  let waves = [{ querySelectorAll: () => [{ getBoundingClientRect: () => ({ left: 494, top: 12, width: 2, height: 8.05 }) }] }];
+  let reduced = false, styleReads = 0;
+  const syncWave = vm.runInNewContext(`${syncSrc}; syncNativeWave`, {
+    state, notchLogicalPoint: v => Math.round(v * 1000) / 1000, prefersReducedMotion: () => reduced,
+    contentLayer: { querySelectorAll: () => waves },
+    root: { classList: { toggle: (k, v) => classes.set(k, v), contains: k => classes.get(k) === true } },
+    window: { getComputedStyle: () => { styleReads += 1; return { backgroundColor: 'rgb(204, 124, 94)' }; } },
+    bridge: { setNativeWave: payload => sent.push(payload) }
+  });
+
+  // Missing shape or non-resting class prevents double wave and mid-animation measurement.
+  syncWave(null);
+  syncWave(frame());
+  assert.equal(classes.get('has-native-notch-wave'), false);
+  assert.equal(styleReads, 0);
+
+  classes.set('is-notch-resting', true);
+  syncWave(frame());
+  assert.equal(classes.get('has-native-notch-wave'), true);
+  assert.equal(styleReads, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { epoch: 1, bars: [{ x: 494, y: 12, width: 2, height: 8.05, color: 'rgb(204, 124, 94)' }] });
+
+  const afterFirst = sent.length;
+  syncWave(frame());
+  assert.equal(sent.length, afterFirst);
+  syncWave(frame({ nativeWaveEpoch: 2 }));
+  assert.equal(sent.length, afterFirst + 1);
+  for (const check of [() => syncWave(frame({ moving: true, nativeWaveEpoch: 2 })),
+    () => { reduced = true; syncWave(frame({ nativeWaveEpoch: 2 })); },
+    () => { reduced = false; waves = []; syncWave(frame({ nativeWaveEpoch: 2 })); }]) {
+    check();
+    assert.equal(classes.get('has-native-notch-wave'), false);
+  }
 });

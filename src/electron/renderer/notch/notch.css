@@ -118,6 +118,8 @@ html.notch-black .edge-dock-root[data-surface="notch"].is-notch-resting .edge-do
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *,
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::before,
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::after { animation-play-state: paused !important; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave { visibility: hidden; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave i { animation: none !important; }
 .notch-panel {
   --notch-band-height: 34px; --notch-gap-width: 0px; --notch-page-gap: 40px;
   --notch-ink: var(--text); --notch-dim: var(--muted); --notch-faint: color-mix(in srgb, var(--muted) 82%, transparent);
