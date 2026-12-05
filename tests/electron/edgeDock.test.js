@@ -1234,7 +1234,7 @@ test('the sessions rate line carries no unreachable tooltip', () => {
   // The toggle wording is still used by the cell that really does toggle, so this
   // is a scoping fix rather than a removal of the affordance.
   const liveRateCard = dock.slice(dock.indexOf('function appendLiveRate('), dock.indexOf('function statCard('));
-  assert.match(liveRateCard, /TokenMonitorLiveRateCard\.render\(card,/);
+  assert.match(liveRateCard, /const cardApi = window\.TokenMonitorLiveRateCard;[\s\S]*cardApi\.render\(card,/);
   assert.match(readRendererFile('liveRateCard.js'), /t\('edgeDock\.rate\.switch'\)/);
   const toggle = controller.slice(controller.indexOf("ipcMain.on('edgeDock:click'"), controller.indexOf("ipcMain.on('edgeDock:dragStart'"));
   assert.match(toggle, /metric === 'liveRate'/);
@@ -3039,7 +3039,7 @@ test('shared live rate card shows the same readings and model details on both su
   const sample = { speed: 76, burn: 4560, idle: false, devices, deviceCount: 2 };
   const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample });
   assert.deepEqual(cell.rateDevices, devices);
-  const { render } = require('../../src/electron/renderer/liveRateCard');
+  const { describe, render } = require('../../src/electron/renderer/liveRateCard');
   const { translate } = require('../../src/electron/renderer/i18n');
   const createNode = tag => {
     const classes = new Set();
@@ -3054,8 +3054,9 @@ test('shared live rate card shows the same readings and model details on both su
   const document = { createElement: createNode, createElementNS: (_namespace, tag) => createNode(tag) };
   const draw = (sample, interactive = false) => {
     const card = createNode('section');
-    const reading = render(card, { t: (key, values) => translate('en', key, values), locale: 'en', mode: 'speed', sample, history: [], interactive });
-    return { card, ...reading };
+    const t = (key, values) => translate('en', key, values);
+    const details = describe({ t, locale: 'en', mode: 'speed', sample });
+    return { card, ...details, ...render(card, { t, details, history: [], interactive }) };
   };
 
   const footer = draw(sample);

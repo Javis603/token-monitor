@@ -1175,7 +1175,7 @@ const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
   readValue: currentTokenRateValue,
   canStart: () => els.shell?.classList.contains('title-icon-only') || els.shell?.classList.contains('title-collapsed'),
   prefersReducedMotion,
-  onChange: () => renderTokenRate()
+  onChange: renderTitleTokenRate
 });
 const liveTokenRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
   now: () => Date.now(),
@@ -1384,8 +1384,12 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
-function bindLiveTokenRateCard(button, card, body) {
-  const open = () => card.showPopover();
+function bindLiveTokenRateCard(button, card, body, prepareCard) {
+  const open = () => {
+    if (card.matches(':popover-open')) return;
+    prepareCard();
+    card.showPopover();
+  };
   const closeOutside = ({ relatedTarget, type }) => {
     if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
     const remainingInteraction = type === 'pointerleave' ? ':focus-within' : ':hover';
@@ -1414,7 +1418,7 @@ function bindLiveTokenRateCard(button, card, body) {
   }
 }
 
-function renderLiveTokenRate() {
+function renderLiveTokenRate(openingCard = false) {
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
   if (!enabled) resetLiveTokenRateTracking();
@@ -1425,13 +1429,15 @@ function renderLiveTokenRate() {
   const burn = state.settings?.tokenRateMode === 'burn';
   const sample = liveTokenRateTracker.getSample();
   const mode = burn ? 'burn' : 'speed';
-  const body = els.liveTokenRateCardBody;
-  const scrollTop = els.liveTokenRateCard.matches(':popover-open') ? body.scrollTop : 0;
-  const { reading, secondary, entries } = window.TokenMonitorLiveRateCard.render(body, {
-    t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(),
-    sample, mode, history: liveTokenRateHistory.getSamples()
-  });
-  if (scrollTop) body.scrollTop = scrollTop;
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({ t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(), sample, mode });
+  if (openingCard || els.liveTokenRateCard.matches(':popover-open')) {
+    const body = els.liveTokenRateCardBody;
+    const scrollTop = openingCard ? 0 : body.scrollTop;
+    cardApi.render(body, { t, details, history: liveTokenRateHistory.getSamples() });
+    body.scrollTop = scrollTop;
+  }
+  const { reading, secondary, entries } = details;
   const idle = !sample || sample.idle === true;
   els.liveTokenRateValue.textContent = reading;
   els.liveTokenRate.dataset.mode = mode;
@@ -1483,18 +1489,20 @@ function tokenRateText(rate, burn) {
     })
     : '';
 }
+function renderTitleTokenRate() {
+  if (!els.tokenRateReveal) return;
+  tokenRateBoost.refresh();
+  const { burn, rate } = currentTokenRateValue();
+  const boost = tokenRateBoost.getSnapshot();
+  const displayRate = boost ? boost.displayRate : rate;
+  const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
+  els.tokenRateReveal.textContent = text;
+  els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
+  els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
+  els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
+}
 function renderTokenRate() {
-  if (els.tokenRateReveal) {
-    tokenRateBoost.refresh();
-    const { burn, rate } = currentTokenRateValue();
-    const boost = tokenRateBoost.getSnapshot();
-    const displayRate = boost ? boost.displayRate : rate;
-    const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
-    els.tokenRateReveal.textContent = text;
-    els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
-    els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
-    els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
-  }
+  renderTitleTokenRate();
   renderLiveTokenRate();
 }
 function startTokenRateBoost(event) {
@@ -17011,7 +17019,7 @@ els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
 els.liveDot?.addEventListener('click', toggleTokenRateMode);
 if (els.liveTokenRate && els.liveTokenRateCard && els.liveTokenRateCardBody) {
-  bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody);
+  bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody, () => renderLiveTokenRate(true));
 }
 els.liveTokenRate?.addEventListener('click', toggleTokenRateMode);
 

@@ -2012,10 +2012,12 @@ function appendLiveRate(card, cell) {
     speed: cell.speed, burn: cell.burn, idle: cell.idle,
     devices: cell.rateDevices, deviceCount: cell.deviceCount
   };
-  const { figure, unitNode } = window.TokenMonitorLiveRateCard.render(card, {
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({
     t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
-    sample, mode: cell.rateMode, history: cell.rateHistory, interactive: true
+    sample, mode: cell.rateMode
   });
+  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory, interactive: true });
   // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
     unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
