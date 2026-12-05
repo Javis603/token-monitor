@@ -67,6 +67,7 @@ test('floating glass previews share live tints without replacing styles or saved
   };
   context = vm.createContext({
     settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, normalizeLiquidGlassTint,
+    edgeDockStats: () => null, updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: read, isRunning: () => true, stop() {} },
     notchController: { setAppearance: read, isRunning: () => true },
@@ -96,6 +97,7 @@ test('frosted glass previews deliver opacity and depth to both floating renderer
   };
   const context = vm.createContext({
     settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, normalizeLiquidGlassTint,
+    edgeDockStats: () => null, updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: receive, isRunning: () => true, stop() {} },
     notchController: { setAppearance: receive, isRunning: () => true },

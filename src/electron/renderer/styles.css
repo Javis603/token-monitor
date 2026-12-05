@@ -8025,6 +8025,19 @@ html.is-windows .limit-live-badge {
   font: inherit;
   text-align: left;
 }
+button.live-rate-figure { cursor: pointer; transition: background-color 140ms ease; }
+button.live-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
+button.live-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.live-rate-swap {
+  position: absolute;
+  right: -12px;
+  top: 0;
+  color: var(--muted);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1; }
 .live-rate-figure strong {
   font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
   font-size: 30px;
@@ -8058,16 +8071,18 @@ html.is-windows .limit-live-badge {
 
 .live-token-rate-card {
   --live-rate-card-gap: 5px;
+  --live-rate-card-border: 1px;
   position-anchor: --footer-live-rate;
   /* The area above the anchor caps long lists without stretching short cards. */
   position-area: top center;
   inset: auto;
   align-self: end;
   margin-bottom: var(--live-rate-card-gap);
-  width: 280px;
+  width: calc(280px + 2 * var(--live-rate-card-border));
   max-width: calc(100vw - 24px);
   max-height: calc(100% - var(--live-rate-card-gap) - 8px);
   box-sizing: border-box;
+  border-width: var(--live-rate-card-border);
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   padding: 0;
@@ -8089,8 +8104,8 @@ html.is-windows .limit-live-badge {
 /* Bridge the gap so the card stays open while the pointer moves up to scroll. */
 .live-token-rate-card:popover-open::before {
   position: absolute;
-  inset: auto 0 calc(-1 * var(--live-rate-card-gap));
-  height: var(--live-rate-card-gap);
+  inset: auto 0 calc(-1 * (var(--live-rate-card-gap) + var(--live-rate-card-border)));
+  height: calc(var(--live-rate-card-gap) + var(--live-rate-card-border));
   pointer-events: auto;
   content: '';
 }

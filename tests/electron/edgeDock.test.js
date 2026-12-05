@@ -1363,7 +1363,7 @@ test('the standalone sessions card prunes the activity cache against its whole l
 // permanently blank - the cell existed but nothing ever computed its sample.
 test('the live-rate tracker is kept alive by a rate-mode sessions item', () => {
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
-  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function edgeDockLiveRateSample('));
+  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function desktopLiveRateSample('));
   assert.match(gate, /item\.metric === 'liveRate'/);
   assert.match(gate, /item\.metric === 'sessions' && item\.cellDetail === 'rate'/);
 });
@@ -3046,7 +3046,8 @@ test('the handle retreats into the edge while the window can still show it', () 
 test('shared live rate card shows the same readings and model details on both surfaces', () => {
   const devices = [{ id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.1-sol', speed: 40, burn: 2400 }] }, { id: 'b', name: 'Desktop', models: Array.from({ length: 8 }, (_, i) => ({ model: `claude-${i}`, speed: i + 1, burn: 60 * (i + 1) })) }];
   const sample = { speed: 76, burn: 4560, idle: false, devices, deviceCount: 2 };
-  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample });
+  const history = [{ at: 1000, speed: 39, burn: 2340 }, { at: 2000, speed: 76, burn: 4560 }];
+  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample, liveRateHistory: history });
   assert.deepEqual(cell.rateDevices, devices);
   const { describe, render } = require('../../src/electron/renderer/liveRateCard');
   const { translate } = require('../../src/electron/renderer/i18n');
@@ -3061,21 +3062,20 @@ test('shared live rate card shows the same readings and model details on both su
     };
   };
   const document = { createElement: createNode, createElementNS: (_namespace, tag) => createNode(tag) };
-  const draw = (sample, interactive = false) => {
+  const draw = (sample, history = []) => {
     const card = createNode('section');
     const t = (key, values) => translate('en', key, values);
     const details = describe({ t, locale: 'en', mode: 'speed', sample });
-    return { card, ...details, ...render(card, { t, details, history: [], interactive }) };
+    return { card, ...details, ...render(card, { t, details, history, now: 2000 }) };
   };
 
-  const footer = draw(sample);
-  const dock = draw(sample, true);
+  const footer = draw(sample, history);
+  const dock = draw({ speed: cell.speed, burn: cell.burn, idle: cell.idle, devices: cell.rateDevices, deviceCount: cell.deviceCount }, cell.rateHistory);
   assert.equal(footer.reading, '76 tok/s');
   assert.equal(footer.secondary, 'Burn 4.6K TPM');
-  assert.equal(dock.reading, footer.reading);
-  assert.equal(dock.secondary, footer.secondary);
-  assert.equal(footer.figure.tag, 'div');
-  assert.equal(dock.figure.tag, 'button');
+  assert.equal(JSON.stringify(dock.card.children), JSON.stringify(footer.card.children));
+  assert.equal(footer.figure.tag, 'button');
+  assert.equal(footer.figure.children[2].textContent, '⇄');
   const modelList = footer.card.children[2];
   const rows = modelList.children.filter(row => row.className === 'live-rate-model');
   assert.equal(rows.length, 9);

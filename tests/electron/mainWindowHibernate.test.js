@@ -92,6 +92,7 @@ function fixture(platform = 'linux') {
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
     canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {}, scheduleSessionExpiry() {},
+    updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     syncPluginQuotaSurfaceDemand() {}, dockAppearancePreview: null,
     ipcMain: new EventEmitter(),
     DEFAULT_WINDOW: { width: 340, height: 650 }, WINDOW_LIMITS: {},
