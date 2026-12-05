@@ -94,8 +94,6 @@ Worker 以開放 CORS 的純 JSON 暴露 `GET /api/stats`，所以 iOS 小工具
 
 開啟公開端點：在 Cloudflare dashboard 打開這個 Worker，進入 **Settings → Variables and Secrets → Add**，類型選 **Text**，把 `PUBLIC_STATS_ENABLED` 設為 `1`，再按 **Deploy**。dashboard 會直接顯示目前的值，`keep_vars = true` 會在重新部署時保留它。不設定則保持 `/api/public/stats` 關閉。
 
-先前以 Secret 設定的 hub 照常運作。如想在 dashboard 看到值，先執行 `curl -s -o /dev/null -w '%{http_code}' https://<your-hub>/api/public/stats`（`200` 為開啟，`404` 為關閉）。然後在同一次編輯中刪除該 Secret、以同名 Text 變數重新加入並對應設為 `1` 或 `0`，最後只按一次 **Deploy**。
-
 ### Widgy
 
 選 **async / no main()** 範本。使用 `?secret=` 查詢字串驗證：Widgy 那個隱藏的 WKWebView 可能會卡在 `Authorization: Bearer` 觸發的 CORS 預檢上。這是有限相容路徑：URL 裡的密鑰可能進入代理、平台或歷史日誌。能設 Header 的客戶端請走 Header。

@@ -109,13 +109,6 @@ go to **Settings → Variables and Secrets → Add**, choose type **Text**, and 
 current value, and `keep_vars = true` preserves it across deployments. Leave it
 unset to keep `/api/public/stats` disabled.
 
-Hubs that set it earlier as a secret keep working. To see the value in the
-dashboard, first run
-`curl -s -o /dev/null -w '%{http_code}' https://<your-hub>/api/public/stats`
-(`200` means on, `404` means off). Then, in one edit, delete the secret and add
-the same name back as a Text variable set to `1` or `0` to match, and select
-**Deploy** once.
-
 ### Widgy
 
 Pick the **async / no main()** template. Use the `?secret=` query-string
