@@ -7,6 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const tokenRateApi = require('../../src/electron/renderer/tokenRatePresentation');
 const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+const { projectModelAliasStats } = require('../../src/electron/modelAliasPresentation');
 
 test('both speed cards share a sample and history as surfaces and sources change', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
@@ -22,13 +23,15 @@ test('both speed cards share a sample and history as surfaces and sources change
     mode: 'local', hubModeGeneration: 0, process, Date: Clock,
     setTimeout(callback, delay) { pending = { callback, at: now + delay }; return pending; },
     clearTimeout() { pending = null; },
+    electronPresentationStats(stats) { return projectModelAliasStats(stats, context.settings.modelAliases); },
     repaintDockSurfaces() { vm.runInContext('updateDesktopLiveRate(stats)', context); },
     sendMainWindowEvent(channel, reading, isCurrent) { pushes.push({ channel, reading, isCurrent }); }
   });
   vm.runInContext(source, context);
   const snapshot = () => vm.runInContext('desktopLiveRate', context);
   const observe = (output, total, duration, { accounting = true, trackedClients } = {}) => {
-    context.stats = { periods: { today: { timedOutputTokens: output, timedTokens: total, timedDurationMs: duration } } };
+    const counters = { timedOutputTokens: output, timedTokens: total, timedDurationMs: duration };
+    context.stats = { periods: { today: { ...counters, modelThroughput: { 'gpt-5.4': counters } } } };
     if (trackedClients) {
       context.stats.devices = [{ deviceId: context.settings.deviceId, trackedClients, periods: context.stats.periods }];
     }
@@ -62,18 +65,27 @@ test('both speed cards share a sample and history as surfaces and sources change
   const accepted = snapshot();
   observe(132, 2000, 2000, { accounting: false });
   assert.equal(snapshot(), accepted, 'an activity repaint cannot discard a newer manual reading');
+  context.settings.modelAliases = { 'gpt-5.4': 'GPT' };
+  observe(132, 2000, 2000, { accounting: false });
+  assert.equal(snapshot(), accepted, 'an alias edit against older stats leaves the reading and chart intact');
+  now += 1000;
+  const renamed = observe(196, 4000, 4000);
+  assert.equal(renamed.sample.speed, 32);
+  assert.equal(renamed.sample.devices[0]?.models[0]?.model, 'GPT', 'the next increment uses the new alias');
+  assert.equal(renamed.history.length, 3, 'only the next accounting increment adds a history point');
   assert.equal(pushes[0].isCurrent(), false, 'old deferred updates expire when a new sample arrives');
   expire();
   assert.equal(snapshot().sample.idle, true);
   expire();
   assert.equal(snapshot().sample, null);
-  assert.equal(snapshot().history.length, 2, 'headline expiry does not wipe the chart');
+  assert.equal(snapshot().history.length, 3, 'headline expiry does not wipe the chart');
+  expire();
   expire();
   expire();
   assert.equal(snapshot().history.length, 0);
 
   now += 1000;
-  observe(196, 4000, 4000);
+  observe(198, 4200, 4200);
   assert.equal(snapshot().history.length, 1);
   context.hubModeGeneration += 1;
   observe(200, 4500, 4500);
@@ -101,6 +113,13 @@ test('both speed cards share a sample and history as surfaces and sources change
   observe(460, 6500, 7000, { trackedClients: ['codex', 'claude'] });
   assert.equal(snapshot().sample, null);
   assert.equal(pending, null, 'the tracker stops when no surface needs it');
+  now += 1000;
+  observe(492, 7500, 8000, { trackedClients: ['codex', 'claude'] });
+  context.settings.showLiveTokenRate = true;
+  observe(460, 6500, 7000, { accounting: false, trackedClients: ['codex', 'claude'] });
+  now += 1000;
+  assert.equal(observe(532, 8500, 9000, { trackedClients: ['codex', 'claude'] }).sample?.speed, 40,
+    'enabling the footer uses the last accepted counters as its baseline');
 });
 
 test('sparse rate charts form one consistent line with one endpoint', () => {

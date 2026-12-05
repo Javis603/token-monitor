@@ -516,14 +516,19 @@ test("the built widget demo sends a live reading when enabled and extends its ch
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return now; }
   }
-  let tick;
+  let refresh;
   const window = {
     location: new URL("https://example.test/app/src/electron/renderer/index.html"),
     setTimeout() {},
-    setInterval(callback) { tick = callback; return 1; },
+    clearInterval() {},
     addEventListener() {}
   };
-  window.parent = window;
+  let snapshot = demoStats(new Date(now));
+  window.parent = { tokenMonitorSiteDemo: {
+    read: () => snapshot,
+    subscribe(callback) { refresh = callback; return () => {}; }
+  } };
+  const tick = () => { snapshot = demoStats(new Date(now), snapshot); refresh(snapshot); };
   const document = { hidden: false };
   runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
     window, document, URLSearchParams, Date: Clock, console
@@ -540,12 +545,15 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   assert.equal(readings.length, 2);
   assert.equal(readings[1].history.length, 2);
   assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
+  refresh({ ...snapshot, liveRate: null });
+  assert.equal(readings[2].sample, null);
+  assert.deepEqual(readings[2].history, readings[1].history, "a missing reading keeps recent chart points");
   await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
   now += DEMO_UPDATE_MS;
   tick();
-  assert.equal(readings.length, 2);
+  assert.equal(readings.length, 3);
   await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
-  assert.equal(readings[2].history.length, 1);
+  assert.equal(readings[3].history.length, 1);
 });
 
 test("homepage captures and new preview frames start from the same demo reading", () => {

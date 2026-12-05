@@ -426,7 +426,6 @@ function publishWidgetLiveRate() {
   // identifies the tick when the temporary tracker starts at revision one.
   var sample = current.liveRate ? { ...current.liveRate, revision: current.liveRate.sampledAt } : null;
   if (sample) widgetRateHistory.observe(sample);
-  else widgetRateHistory.reset();
   emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
 }
 

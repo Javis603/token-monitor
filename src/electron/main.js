@@ -5908,12 +5908,12 @@ const DESKTOP_LIVE_RATE_CLEAR_MS = 3 * 60 * 1000;
 let desktopLiveRateTracker = null;
 const desktopLiveRateHistory = tokenRateApi.createLiveTokenRateHistory();
 let desktopLiveRateContext = '';
-let desktopLiveRateSource = '';
+let desktopLiveRateAliases = '';
 let desktopLiveRateTimer = null;
 let desktopLiveRate = { sample: null, history: [] };
 let desktopLiveRateKey = '';
 let widgetLiveRateEnabled = false;
-let desktopLiveRateClients;
+let desktopLiveRateAccounting = null;
 
 function configuredDockItemLists() {
   return [...(settings?.edgeDockEnabled !== false ? [settings?.edgeDockItems] : []),
@@ -5932,29 +5932,24 @@ function edgeDockShowsLiveRate() {
   ));
 }
 
-function desktopLiveRateSample(visibleStats, accounting) {
+function desktopLiveRateSample(stats, source, accounting) {
   if (desktopLiveRateTimer) clearTimeout(desktopLiveRateTimer);
   desktopLiveRateTimer = null;
-  if (!visibleStats || !(settings?.showLiveTokenRate === true || edgeDockShowsLiveRate())) {
+  if (!stats || !(settings?.showLiveTokenRate === true || edgeDockShowsLiveRate())) {
     desktopLiveRateTracker = null;
     desktopLiveRateHistory.reset();
     desktopLiveRateContext = '';
-    desktopLiveRateSource = '';
     return null;
   }
   const hubMode = settings?.hubMode;
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   const scope = syncMode && settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
-  let entries;
-  // An activity repaint may still carry counters from before a manual refresh.
-  if (accounting) {
-    const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
-    const localDevice = visibleStats.devices?.find(device => device.deviceId === settings?.deviceId);
-    const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
-    desktopLiveRateSource = `${selection.source}|${collectedClients}`;
-    entries = selection.entries;
-  }
-  const context = [hubModeGeneration, mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', scope, desktopLiveRateSource].join('|');
+  const visibleStats = electronPresentationStats(stats);
+  const { entries, source: periodSource } = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
+  const localDevice = stats.devices?.find(device => device.deviceId === settings?.deviceId);
+  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
+  const context = JSON.stringify([source, scope, periodSource, collectedClients]);
+  const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
   if (!desktopLiveRateTracker) {
     desktopLiveRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
       // Expiry timers subtract Date.now(), so samples must use epoch time too.
@@ -5973,7 +5968,12 @@ function desktopLiveRateSample(visibleStats, accounting) {
     const result = desktopLiveRateTracker.observe(entries);
     if (result.changed && !result.sample) desktopLiveRateHistory.reset();
     desktopLiveRateHistory.observe(result.sample);
+  } else if (aliases !== desktopLiveRateAliases) {
+    // Identical totals keep the captured reading while updating the model
+    // counters that the next accounting delta will be compared with.
+    desktopLiveRateTracker.observe(entries);
   }
+  desktopLiveRateAliases = aliases;
   // Notch and sessions readouts need the headline. The speed cards need a chart.
   const historyEnabled = settings?.showLiveTokenRate === true
     || (settings?.edgeDockEnabled !== false && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
@@ -5994,11 +5994,13 @@ function sendDesktopLiveRateToWidget() {
   sendMainWindowEvent('liveRate:push', reading, () => settings?.showLiveTokenRate === true && desktopLiveRate === reading);
 }
 
-function updateDesktopLiveRate(visibleStats, { accounting = false } = {}) {
-  // A settings-only repaint can still carry counters for the old client set.
-  const clients = settings?.clients || '';
-  if (accounting && visibleStats) desktopLiveRateClients = clients;
-  const sample = desktopLiveRateSample(desktopLiveRateClients === clients ? visibleStats : null, accounting);
+function updateDesktopLiveRate(stats, { accounting = false } = {}) {
+  // A repaint can carry counters from before a manual refresh or under an old
+  // client selection. Seed from the accepted snapshot for this source only.
+  const source = JSON.stringify([hubModeGeneration, mode, settings?.hubMode, settings?.hubUrl, settings?.deviceId, settings?.clients]);
+  if (accounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
+  else if (!stats || desktopLiveRateAccounting?.source !== source) desktopLiveRateAccounting = null;
+  const sample = desktopLiveRateSample(desktopLiveRateAccounting?.stats, source, accounting);
   const reading = { sample, history: desktopLiveRateHistory.getSamples() };
   const key = JSON.stringify(reading);
   const changed = key !== desktopLiveRateKey;
@@ -6243,7 +6245,7 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
 }
 
 function updateEdgeDockCells(visibleStats, options) {
-  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? visibleStats : null, options);
+  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? edgeDockStats() : null, options);
   if (!visibleStats) return;
   if (edgeDockController?.isRunning()) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
   if (notchController?.isRunning()) pushNotchCells(visibleStats);
@@ -6410,7 +6412,7 @@ function syncDockSurfaces(rendererSettings) {
   if (!settings || screenUiSuspended) return;
   const stats = edgeDockStats();
   const visibleStats = stats ? electronPresentationStats(stats) : null;
-  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? visibleStats : null);
+  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? stats : null);
   syncNotch(rendererSettings);
   if (!canUseEdgeDock(settings)) {
     edgeDockController?.stop();

@@ -354,7 +354,7 @@ test('top-only real provider projection updates while the side controller is abs
     + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('// The soonest moment any sessions cell'));
   const update = vm.runInNewContext(`${code}; updateEdgeDockCells`, {
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
-    updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
+    updateDesktopLiveRate() {}, edgeDockStats: () => null, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
     settings: {}, scheduleSessionExpiry() {}, notchLastCells: [],
     edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
@@ -774,6 +774,7 @@ test('the desktop rate remains active for the top dock with the side dock disabl
     process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
     notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
     tokenRateApi: require('../../src/electron/renderer/tokenRatePresentation'),
+    electronPresentationStats: stats => stats,
     setTimeout: () => 42, clearTimeout() {}
   };
   const update = output => {
