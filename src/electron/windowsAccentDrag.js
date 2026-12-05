@@ -19,9 +19,9 @@ const DEFAULT_REFRESH_RATE = 60;
 /** @typedef {import('electron').Rectangle} Bounds */
 /** @typedef {{ start: Bounds, display: Bounds, interval: number, nextAt: number, accepted: Bounds, pending: Bounds | null, proposed: Bounds | null }} Drag */
 
-/** @param {Bounds} a @param {Bounds} b */
+/** @param {Bounds | null} a @param {Bounds} b */
 function sameBounds(a, b) {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 /** @param {Bounds} bounds @param {Bounds} display */
@@ -49,17 +49,24 @@ function createNativePositionAccess(win) {
   const koffi = require('koffi');
   const user32 = koffi.load('user32.dll');
   const hwnd = pointerValue(win.getNativeWindowHandle());
+  const getWindowRect = user32.func('int32_t __stdcall GetWindowRect(uintptr_t, void *)');
   const setTimer = user32.func('uintptr_t __stdcall SetTimer(uintptr_t, uintptr_t, uint32_t, void *)');
   const killTimer = user32.func('int32_t __stdcall KillTimer(uintptr_t, uintptr_t)');
   const setWindowPos = user32.func('int32_t __stdcall SetWindowPos(uintptr_t, uintptr_t, int32_t, int32_t, int32_t, int32_t, uint32_t)');
   const RECT = koffi.array('int32_t', 4);
   const flagsOffset = 2 * koffi.sizeof('uintptr_t') + 4 * koffi.sizeof('int32_t');
+  /** @param {Buffer | bigint} rect @returns {Bounds} */
+  const readBounds = (rect) => {
+    const [left, top, right, bottom] = koffi.decode(rect, RECT);
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  };
   return {
-    /** @param {Buffer} param @returns {Bounds} */
-    movingBounds(param) {
-      const [left, top, right, bottom] = koffi.decode(pointerValue(param), RECT);
-      return { x: left, y: top, width: right - left, height: bottom - top };
+    getBounds() {
+      const rect = Buffer.alloc(koffi.sizeof(RECT));
+      return getWindowRect(hwnd, rect) ? readBounds(rect) : null;
     },
+    /** @param {Buffer} param */
+    movingBounds: (param) => readBounds(pointerValue(param)),
     /** @param {Buffer} param @param {Bounds} proposed @param {boolean} skip */
     matchPosition(param, proposed, skip) {
       const pointer = pointerValue(param);
@@ -81,7 +88,7 @@ function createNativePositionAccess(win) {
 
 /**
  * @param {import('electron').BaseWindow} win
- * @param {Pick<import('electron').Screen, 'getDisplayMatching' | 'dipToScreenRect' | 'screenToDipRect'>} screen
+ * @param {Pick<import('electron').Screen, 'getDisplayMatching' | 'dipToScreenRect'>} screen
  * @param {() => boolean} accentActive
  * @param {{ platform?: NodeJS.Platform, release?: string, now?: () => number, native?: ReturnType<typeof createNativePositionAccess> }} [options]
  */
@@ -117,9 +124,9 @@ function attachWindowsAccentDrag(win, screen, accentActive, {
     const dipBounds = win.getBounds();
     const display = screen.getDisplayMatching(dipBounds);
     const physicalDisplay = screen.dipToScreenRect(null, display.bounds);
-    const start = screen.dipToScreenRect(null, dipBounds);
-    if (!withinDisplay(start, physicalDisplay)) return;
     native ||= createNativePositionAccess(win);
+    const start = native.getBounds();
+    if (!start || !withinDisplay(start, physicalDisplay)) return;
     const hz = display.displayFrequency >= 24 ? display.displayFrequency : DEFAULT_REFRESH_RATE;
     drag = { start, display: physicalDisplay, interval: 1000 / hz, nextAt: -Infinity, accepted: start, pending: null, proposed: null };
   });
@@ -141,7 +148,9 @@ function attachWindowsAccentDrag(win, screen, accentActive, {
     const bounds = drag.proposed;
     drag.proposed = null;
     const time = now();
-    const skip = time < drag.nextAt && !sameBounds(bounds, drag.start);
+    // Keep the first move away from the origin so release at that point is
+    // distinguishable from Windows restoring the initial position on Escape.
+    const skip = time < drag.nextAt && !sameBounds(bounds, drag.start) && !sameBounds(drag.accepted, drag.start);
     // Cancelling will-move would overwrite the WM_MOVING rectangle, shifting
     // the native drag's anchor. Suppress only the corresponding placement.
     if (!native.matchPosition(lParam, bounds, skip)) {
@@ -162,8 +171,7 @@ function attachWindowsAccentDrag(win, screen, accentActive, {
   win.hookWindowMessage(WM_TIMER, (wParam) => {
     if (pointerValue(wParam) !== DRAG_TIMER || !timerArmed || !drag || !native) return;
     stopTimer();
-    if (!accentActive() || !drag.pending
-        || !sameBounds(screen.dipToScreenRect(null, win.getBounds()), drag.accepted)) {
+    if (!accentActive() || !drag.pending || !sameBounds(native.getBounds(), drag.accepted)) {
       resetDrag();
       return;
     }
@@ -179,15 +187,15 @@ function attachWindowsAccentDrag(win, screen, accentActive, {
     const completed = drag;
     resetDrag();
     const pending = completed?.pending;
-    if (!completed || !pending || sameBounds(completed.accepted, completed.start)
+    const position = native;
+    if (!completed || !pending || !position || sameBounds(completed.accepted, completed.start)
         || sameBounds(completed.accepted, pending)) return;
     // Resolve after the native move loop, so Windows can snap or cancel first.
     finish = setImmediate(() => {
       finish = null;
       if (win.isDestroyed() || !accentActive() || win.isMaximized() || win.isFullScreen()
-          || !sameBounds(screen.dipToScreenRect(null, win.getBounds()), completed.accepted)) return;
-      const target = screen.screenToDipRect(null, pending);
-      win.setPosition(target.x, target.y);
+          || !sameBounds(position.getBounds(), completed.accepted)) return;
+      position.place(pending);
     });
   });
   win.once('closed', () => {

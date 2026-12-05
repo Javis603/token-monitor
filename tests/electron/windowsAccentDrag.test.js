@@ -8,7 +8,7 @@ const { attachWindowsAccentDrag } = require('../../src/electron/windowsAccentDra
 
 const INITIAL = { x: 100, y: 100, width: 320, height: 490 };
 
-function fixture({ platform = 'win32', release = '10.0.19045', hz = 60 } = {}) {
+function fixture({ platform = 'win32', release = '10.0.19045', hz = 60, scale = 1 } = {}) {
   const win = new EventEmitter();
   const positions = [];
   const display = { displayFrequency: hz, bounds: { x: 0, y: 0, width: 1024, height: 768 } };
@@ -20,20 +20,22 @@ function fixture({ platform = 'win32', release = '10.0.19045', hz = 60 } = {}) {
   let prevented;
   let timerDelay = null;
   const messages = new Map();
+  const scaleRect = (rect, ratio) => Object.fromEntries(
+    Object.entries(rect).map(([key, value]) => [key, Math.round(value * ratio)])
+  );
   Object.assign(win, {
     hookWindowMessage: (message, callback) => messages.set(message, callback),
-    getBounds: () => bounds,
+    getBounds: () => scaleRect(bounds, 1 / scale),
     isDestroyed: () => false,
     isMaximized: () => false,
     isFullScreen: () => false,
-    setPosition(x, y) { positions.push([x, y]); bounds = { ...bounds, x, y }; },
   });
   const screen = {
     getDisplayMatching: () => display,
-    dipToScreenRect: (_win, rect) => rect,
-    screenToDipRect: (_win, rect) => rect,
+    dipToScreenRect: (_win, rect) => scaleRect(rect, scale),
   };
   const native = {
+    getBounds: () => bounds,
     movingBounds: () => movingBounds,
     matchPosition(_param, expected, skip) {
       if (!Object.keys(expected).every(key => expected[key] === placement[key])) return false;
@@ -68,6 +70,7 @@ function fixture({ platform = 'win32', release = '10.0.19045', hz = 60 } = {}) {
       messages.get(0x0113)?.(wParam);
     },
     timerDelay: () => timerDelay,
+    bounds: () => bounds,
     async end(nativeBounds) {
       win.emit('moved');
       if (nativeBounds) bounds = nativeBounds;
@@ -160,4 +163,28 @@ test('places the latest pending point when the pointer pauses during a drag', as
   assert.deepEqual(f.positions, [[130, 100]]);
   await f.end();
   assert.deepEqual(f.positions, [[130, 100]]);
+});
+
+test('preserves exact physical positions when scaled display coordinates round', async () => {
+  for (const scale of [1.25, 2]) {
+    for (const pause of [true, false]) {
+      const f = fixture({ scale });
+      f.command();
+      assert.equal(f.move(0, { x: scale === 2 ? 101 : 102 }), false);
+      assert.equal(f.move(4, { x: 107 }), true);
+      if (pause) f.fireTimer(17);
+      await f.end();
+      assert.deepEqual(f.positions, [[107, 100]]);
+    }
+  }
+});
+
+test('applies the first departure after returning to the drag origin', async () => {
+  const f = fixture();
+  f.command();
+  assert.equal(f.move(0, { x: 110 }), false);
+  assert.equal(f.move(4, { x: 100 }), false);
+  assert.equal(f.move(8, { x: 120 }), false);
+  await f.end();
+  assert.equal(f.bounds().x, 120);
 });
