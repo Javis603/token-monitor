@@ -615,16 +615,15 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
-test("the homepage ships a first frame for each demo locale, size and appearance", async () => {
+test("the homepage ships only the dark first frames for each demo locale and size", async () => {
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
   for (const lang of languages) {
     for (const view of ["dashboard", "widget"]) {
-      for (const suffix of ["", "-light"]) {
-        const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}${suffix}.webp`, root));
-        assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}${suffix}`);
-      }
+      const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}.webp`, root));
+      assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}`);
+      await assert.rejects(stat(new URL(`_site/assets/hero-${view}-${lang}-light.webp`, root)), { code: "ENOENT" });
     }
   }
 });
@@ -668,6 +667,7 @@ test("the live preview pages preserve synchronous bootstrap and defer subsequent
     if (headBoot) {
       assert.ok(bootIndex > 0, page);
       assert.ok(tags[bootIndex].index < html.indexOf('<link rel="stylesheet"'), page);
+      assert.ok(html.slice(0, tags[bootIndex].index).includes('<meta name="color-scheme" content="dark">'), page);
     }
     for (const [index, tag] of tags.entries()) {
       assert.equal(tag[0].includes('" defer>'), index !== bootIndex, tag[1]);

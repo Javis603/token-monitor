@@ -29,9 +29,11 @@ function getDemoHost() {
 var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
-var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-var siteVendorColors = demoVendorColors();
-var customVendorColors = {};
+// The website presents the App in dark appearance, including standalone demo pages.
+var demoColorScheme = "dark";
+var siteVendorColors = Object.fromEntries(vendors.VENDOR_PRESENTATION
+  .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
+  .map(entry => [entry.id, "#ffffff"]));
 var settings = demoSettings();
 var hostLayout = null;
 
@@ -50,23 +52,8 @@ if (embed === "hero") {
   document.addEventListener("keydown", enableDashboardScroll, true);
 }
 
-// The visitor's appearance stands in for macOS's. With the default "follow
-// system" appearance the App picks its Dark or Light palette from this, the
-// same way main.js does from nativeTheme; Classic only applies when a user
-// has saved their own colours.
-function systemScheme() {
-  return !schemeQuery || schemeQuery.matches ? "dark" : "light";
-}
-
 function nativeMaterialState() {
-  return { type: "vibrancy", colorScheme: systemScheme(), reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
-}
-
-function demoVendorColors() {
-  var ink = systemScheme() === "dark" ? "#ffffff" : "#475361";
-  return Object.fromEntries(vendors.VENDOR_PRESENTATION
-    .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
-    .map(entry => [entry.id, ink]));
+  return { type: "vibrancy", colorScheme: demoColorScheme, reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
 }
 
 // A fresh install's settings (injected at build time from main.js's
@@ -142,7 +129,7 @@ function dockItems() {
 
 function dockAppearance() {
   var presets = window.TokenMonitorThemePresets;
-  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, systemScheme())) : settings.themeColors;
+  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, demoColorScheme)) : settings.themeColors;
   // macOS has no font context (main.js windowsFontContext() is Windows-only).
   var appearance = Object.assign({}, settings, { themeColors: themeColors });
   delete appearance.fontContext;
@@ -439,10 +426,7 @@ var handlers = {
   "getSettings": function () { return settings; },
   "updateSettings": function (patch) {
     if (patch && Object.hasOwn(patch, "vendorColors")) {
-      // The renderer sends the whole palette, including untouched demo defaults.
-      customVendorColors = Object.fromEntries(Object.entries(patch.vendorColors || {})
-        .filter(([id, color]) => Object.hasOwn(customVendorColors, id) || color !== siteVendorColors[id]));
-      patch = { ...patch, vendorColors: { ...siteVendorColors, ...customVendorColors } };
+      patch = { ...patch, vendorColors: { ...siteVendorColors, ...patch.vendorColors } };
     }
     return updateDemoSettings(patch);
   },
@@ -462,7 +446,7 @@ var handlers = {
   },
   "getDashboardHistory": function () { return current.history; },
   "getStreamStatus": function () { return { connected: true, mode: "client" }; },
-  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: systemScheme() === "dark" }; },
+  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: true }; },
   "getNativeMaterialState": function () { return nativeMaterialState(); },
   "getAllTimeSessions": function () { return { sessions: [] }; },
   "getArchivedSessionCount": function () { return 0; },
@@ -588,13 +572,6 @@ window.addEventListener("pagehide", function () {
   heroFirstTick = undefined;
 });
 window.addEventListener("pageshow", function (event) { if (event.persisted) startDemoUpdates(); });
-
-if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
-  emit("onNativeMaterialState", nativeMaterialState());
-  emit("onSystemUiThemePush", { dark: systemScheme() === "dark" });
-  siteVendorColors = demoVendorColors();
-  updateDemoSettings({ vendorColors: { ...siteVendorColors, ...customVendorColors } });
-});
 
 window.addEventListener("message", function (event) {
   if (event.origin !== window.location.origin || !event.data) return;

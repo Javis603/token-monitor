@@ -227,7 +227,7 @@ code { font-family: var(--mono); }
   .nav-actions { gap: 4px; }
   .nav-github-label { display: none; }
   .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 8px; }
-  .nav-cta { padding: 0 12px; margin-left: 0; }
+  .nav-cta { display: none; }
 }
 
 @media (max-width: 520px) {
@@ -235,9 +235,7 @@ code { font-family: var(--mono); }
 }
 
 @media (max-width: 390px) {
-  .nav-github-count { display: none; }
-  .nav-docs-link, .nav-cta { font-size: 12.5px; }
-  .nav-cta { padding: 0 10px; }
+  .nav-docs-link { font-size: 12.5px; }
   .nav { position: relative; }
   .lang-menu { position: static; }
 }
