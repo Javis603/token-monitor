@@ -8025,19 +8025,6 @@ html.is-windows .limit-live-badge {
   font: inherit;
   text-align: left;
 }
-button.live-rate-figure { cursor: pointer; transition: background-color 140ms ease; }
-button.live-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
-button.live-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.live-rate-swap {
-  position: absolute;
-  right: -12px;
-  top: 0;
-  color: var(--muted);
-  font-size: 12px;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1; }
 .live-rate-figure strong {
   font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
   font-size: 30px;

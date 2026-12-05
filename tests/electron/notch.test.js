@@ -354,7 +354,6 @@ test('top-only real provider projection updates while the side controller is abs
     + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('// The soonest moment any sessions cell'));
   const update = vm.runInNewContext(`${code}; updateEdgeDockCells`, {
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
-    updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
     settings: {}, scheduleSessionExpiry() {}, notchLastCells: [],
     edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
@@ -764,29 +763,21 @@ test('top rate toggle accepts only its own shell and removes its listener on dis
 });
 
 
-test('the desktop rate remains active for the top dock with the side dock disabled', () => {
+test('disabling only the side dock preserves the shared rate expiry timer for the top dock', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const code = source.slice(source.indexOf('const DESKTOP_LIVE_RATE_ACTIVE_MS'), source.indexOf('// Only ranges without a matching local snapshot'));
-  let now = 1000;
-  class Clock extends Date { static now() { return now; } }
-  const context = {
-    settings: { hubMode: 'local', edgeDockEnabled: false, notchEnabled: true },
-    process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
-    notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
-    tokenRateApi: require('../../src/electron/renderer/tokenRatePresentation'),
-    setTimeout: () => 42, clearTimeout() {}
-  };
-  const update = output => {
-    context.stats = { periods: { today: { timedOutputTokens: output, timedTokens: output * 3, timedDurationMs: output * 10 } } };
-    return vm.runInContext('updateDesktopLiveRate(stats, { accounting: true }); desktopLiveRateTimer', context);
-  };
-  vm.createContext(context);
-  vm.runInContext(code, context);
-  update(100);
-  now += 1000;
-  assert.equal(update(150), 42, 'top-only live rate still refreshes on expiry');
-  context.settings.notchEnabled = false;
-  assert.equal(update(150), null);
+  const code = source.slice(source.indexOf('function syncDockSurfaces('), source.indexOf('function refreshLimitStatsPresentation('));
+  const cleared = [];
+  let topRunning = true;
+  const context = { settings: {}, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, syncNotch() {}, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {},
+    edgeDockController: { stop() {} }, notchController: { isRunning: () => topRunning },
+    edgeDockRateTimer: 42, edgeDockRateTracker: null, edgeDockRateContext: '', edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), clearTimeout: (timer) => cleared.push(timer) };
+  vm.runInNewContext(`${code}; syncDockSurfaces({});`, context);
+  assert.deepEqual(cleared, [], 'top-only live rate must still go idle without another data push');
+  assert.equal(context.edgeDockRateTimer, 42);
+  topRunning = false;
+  context.syncDockSurfaces({});
+  assert.deepEqual(cleared, [42]);
+  assert.equal(context.edgeDockRateTimer, null);
 });
 
 
@@ -814,7 +805,7 @@ test('top and side reuse projection with independent ordered selections', () => 
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const fn = source.slice(source.indexOf('function edgeDockCellsFor('), source.indexOf('function updateEdgeDockCells('));
   const settings = { edgeDockItems: [{ type: 'stat', metric: 'today' }], notchItems: [{ type: 'stat', metric: 'sessions', groupBy: 'client' }] };
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, buildEdgeDockCells, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, buildEdgeDockCells, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => null };
   vm.createContext(context);vm.runInContext(fn, context);
   assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
   assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems)[0].id, 'stat:sessions');

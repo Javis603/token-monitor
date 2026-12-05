@@ -1177,18 +1177,51 @@ const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
   prefersReducedMotion,
   onChange: renderTitleTokenRate
 });
-let widgetLiveRate = { sample: null, history: [] };
-let liveTokenRateRenderPending = false;
+const liveTokenRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
+  now: () => Date.now(),
+  activeMs: LIVE_TOKEN_RATE_ACTIVE_MS,
+  clearMs: LIVE_TOKEN_RATE_CLEAR_MS
+});
+const liveTokenRateHistory = tokenRateApi.createLiveTokenRateHistory();
 const displayLiveTokenRateTrackers = new Map();
 const displayLiveTokenRateContexts = new Map();
 let displayLiveTokenRateExpiryTimer = null;
+let liveTokenRateContext = '';
+let liveTokenRateIdleTimer = null;
 let liveTokenRateAnimationTimer = null;
 let liveTokenRateRenderedRevision = 0;
+
+function liveTokenRateSourceKey(periodSource) {
+  return [
+    state.mode,
+    state.settings?.hubMode || '',
+    state.settings?.hubUrl || '',
+    state.settings?.deviceId || '',
+    state.settings?.clients || '',
+    effectiveLiveTokenRateScope(),
+    periodSource
+  ].join('|');
+}
 
 function effectiveLiveTokenRateScope() {
   const hubMode = state.settings?.hubMode;
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   return syncMode && state.settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
+}
+
+function clearLiveTokenRateTimers() {
+  if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
+  if (liveTokenRateAnimationTimer) clearTimeout(liveTokenRateAnimationTimer);
+  liveTokenRateIdleTimer = null;
+  liveTokenRateAnimationTimer = null;
+}
+
+function resetLiveTokenRateTracking() {
+  liveTokenRateContext = '';
+  liveTokenRateRenderedRevision = 0;
+  liveTokenRateTracker.reset();
+  liveTokenRateHistory.reset();
+  clearLiveTokenRateTimers();
 }
 
 function displayLiveTokenRateItems() {
@@ -1303,6 +1336,45 @@ function displayLiveTokenRateSamples() {
   return { all, device };
 }
 
+function scheduleLiveTokenRateExpiry() {
+  if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
+  liveTokenRateIdleTimer = null;
+  const expiresAt = Math.min(
+    liveTokenRateTracker.nextExpiryAt() ?? Infinity,
+    liveTokenRateHistory.nextExpiryAt() ?? Infinity
+  );
+  if (!Number.isFinite(expiresAt)) return;
+  liveTokenRateIdleTimer = setTimeout(() => {
+    liveTokenRateIdleTimer = null;
+    renderLiveTokenRate();
+    scheduleLiveTokenRateExpiry();
+  }, Math.max(0, expiresAt - Date.now()) + 10);
+}
+
+function observeLiveTokenRate(stats) {
+  if (state.settings?.showLiveTokenRate !== true) return;
+  const selection = tokenRateApi.selectLiveTokenRatePeriods(
+    stats,
+    state.settings?.deviceId,
+    state.settings?.hubMode,
+    effectiveLiveTokenRateScope()
+  );
+  const sourceKey = liveTokenRateSourceKey(selection.source);
+  if (sourceKey !== liveTokenRateContext) {
+    liveTokenRateContext = sourceKey;
+    liveTokenRateTracker.reset(selection.entries);
+    liveTokenRateHistory.reset();
+    clearLiveTokenRateTimers();
+    renderLiveTokenRate();
+    return;
+  }
+  const result = liveTokenRateTracker.observe(selection.entries);
+  if (!result.changed) return;
+  liveTokenRateHistory.observe(result.sample);
+  scheduleLiveTokenRateExpiry();
+  renderLiveTokenRate();
+}
+
 function formatLiveTokenRate(value) {
   const rate = Math.max(0, Number(value) || 0);
   if (rate > 0 && rate < 0.1) return '<0.1';
@@ -1337,9 +1409,7 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
   button.addEventListener('focusin', open);
   // Hover can open the card while a different control owns keyboard focus.
   button.ownerDocument.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing || !card.matches(':popover-open')) return;
-    if (card.contains(button.ownerDocument.activeElement)) button.focus({ preventScroll: true });
-    card.hidePopover();
+    if (event.key === 'Escape' && !event.isComposing && card.matches(':popover-open')) card.hidePopover();
   }, true);
   for (const target of [button, card]) {
     target.addEventListener('pointerleave', closeOutside);
@@ -1349,26 +1419,22 @@ function bindLiveTokenRateCard(button, card, body, prepareCard) {
 }
 
 function renderLiveTokenRate(openingCard = false) {
-  liveTokenRateRenderPending = isRendererWindowHidden();
-  if (liveTokenRateRenderPending) return;
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
+  if (!enabled) resetLiveTokenRateTracking();
   els.liveTokenRate.classList.toggle('hidden', !enabled);
   syncLiveTokenRateFooterState();
   if (!enabled) return;
 
   const burn = state.settings?.tokenRateMode === 'burn';
-  const { sample, history } = widgetLiveRate;
+  const sample = liveTokenRateTracker.getSample();
   const mode = burn ? 'burn' : 'speed';
   const cardApi = window.TokenMonitorLiveRateCard;
   const details = cardApi.describe({ t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(), sample, mode });
   if (openingCard || els.liveTokenRateCard.matches(':popover-open')) {
     const body = els.liveTokenRateCardBody;
     const scrollTop = openingCard ? 0 : body.scrollTop;
-    const next = body.cloneNode(false);
-    const { figure } = cardApi.render(next, { t, details, history });
-    window.TokenMonitorPressActivation.activateOnPress(figure, toggleTokenRateMode);
-    rendererDom.reconcileChildren(body, [...next.childNodes]);
+    cardApi.render(body, { t, details, history: liveTokenRateHistory.getSamples() });
     body.scrollTop = scrollTop;
   }
   const { reading, secondary, entries } = details;
@@ -1387,7 +1453,6 @@ function renderLiveTokenRate(openingCard = false) {
   els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...entries.map((entry) =>
     Array.isArray(entry) ? entry.join(': ') : entry.full)].filter(Boolean).join(', '));
 
-  if (!sample) liveTokenRateRenderedRevision = 0;
   if (!idle && sample.revision !== liveTokenRateRenderedRevision) {
     liveTokenRateRenderedRevision = sample.revision;
     els.liveTokenRate.classList.remove('is-fresh');
@@ -9773,6 +9838,7 @@ async function refreshStats(options = {}) {
   }
   try {
     const nextStats = await window.tokenMonitor.getStats(options);
+    observeLiveTokenRate(nextStats);
     allTimeSessions.invalidate();
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(nextStats));
     observeDisplayLiveTokenRates(nextStats);
@@ -17395,12 +17461,17 @@ els.showLiveTokenRateInput.addEventListener('change', async () => {
   const liveRateHasScope = state.settings.showLiveTokenRate
     && tokenRateApi.isSharedSyncMode(state.settings.hubMode);
   els.liveTokenRateScopeRow?.classList.toggle('hidden', !liveRateHasScope);
+  if (state.settings.showLiveTokenRate) observeLiveTokenRate(state.stats);
   renderLiveTokenRate();
   await saveAppearanceFromControls();
+  if (state.settings.showLiveTokenRate) observeLiveTokenRate(state.stats);
   renderLiveTokenRate();
 });
-function saveLiveTokenRateScope(scope) {
-  return saveSettings({ liveTokenRateScope: scope });
+async function saveLiveTokenRateScope(scope) {
+  await saveSettings({ liveTokenRateScope: scope });
+  resetLiveTokenRateTracking();
+  observeLiveTokenRate(state.stats);
+  renderLiveTokenRate();
 }
 els.liveTokenRateScopeInput?.addEventListener('change', () => saveLiveTokenRateScope(
   els.liveTokenRateScopeInput.value === 'device' ? 'device' : 'all'
@@ -18124,7 +18195,6 @@ function handleWindowVisibilityChange() {
   const settingsVisible = isSettingsSurfaceVisible();
   if (settingsDomSyncPending || (settingsVisible && !isNativeWindowTransfer())) syncSettingsForm();
   statsRenderScheduler.flush();
-  if (liveTokenRateRenderPending && !isRendererWindowHidden()) renderLiveTokenRate();
   if (settingsVisible) {
     renderConnectionStatus();
     // syncSettingsForm() is not a stats render, so a window revealed straight
@@ -18145,10 +18215,6 @@ window.tokenMonitor.onWindowVisibilityPush?.((visible) => {
 window.tokenMonitor.onWindowSummoned(() => windowActivationFocus.summon());
 window.tokenMonitor.onWindowSummonCancelled(() => windowActivationFocus.cancel());
 
-window.tokenMonitor.onLiveTokenRatePush?.((reading) => {
-  widgetLiveRate = reading;
-  renderLiveTokenRate();
-});
 window.tokenMonitor.onStatsPush?.((payload) => {
   if (!payload) return;
   if (payload.event === 'session-activity') {
@@ -18196,6 +18262,7 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     if (payload.data?.icloud) state.icloudStatus = payload.data.icloud;
     allTimeSessions.invalidate();
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(incomingStats));
+    observeLiveTokenRate(state.stats);
     observeDisplayLiveTokenRates(state.stats);
     if (typeof signalHibernateRevealIfReady === 'function') signalHibernateRevealIfReady();
     applyCodexActiveAccountFromStats();
