@@ -668,6 +668,7 @@ function defaultSettings() {
     dashboardWindowBehavior: 'normal',
     dashboardWindowBounds: null,
     dashboardFlowMode: 'sync',
+    dashboardRibbonMode: 'tools',
     dashboardFollowPeriodTabs: false,
     dashboardVisiblePeriods: [],
     dashboardShowVelocity: true,
@@ -868,6 +869,10 @@ function normalizeDashboardStageView(value) {
 
 function normalizeDashboardFlowMode(value) {
   return value === 'stagger' ? 'stagger' : 'sync';
+}
+
+function normalizeDashboardRibbonMode(value) {
+  return value === 'tokens' ? 'tokens' : 'tools';
 }
 
 function normalizeDashboardPeriods(value) {
@@ -2264,6 +2269,7 @@ function readSettings() {
     merged.dashboardBackdrop = normalizeDashboardBackdrop(saved.dashboardBackdrop ?? (saved.dashboardFlat === true ? 'solid' : 'inherit'));
     merged.dashboardWindowBehavior = normalizeWindowBehavior(merged.dashboardWindowBehavior, 'normal');
     merged.dashboardFlowMode = normalizeDashboardFlowMode(merged.dashboardFlowMode);
+    merged.dashboardRibbonMode = normalizeDashboardRibbonMode(merged.dashboardRibbonMode);
     merged.dashboardVisiblePeriods = normalizeDashboardPeriods(merged.dashboardVisiblePeriods);
     merged.dashboardFollowPeriodTabs = parseBoolean(merged.dashboardFollowPeriodTabs, false);
     merged.dashboardShowVelocity = parseBoolean(merged.dashboardShowVelocity, true);
@@ -8811,6 +8817,7 @@ app.whenReady().then(() => {
     if (patch.dashboardBackdrop !== undefined) normalizedPatch.dashboardBackdrop = normalizeDashboardBackdrop(patch.dashboardBackdrop);
     if (patch.dashboardStageView !== undefined) normalizedPatch.dashboardStageView = normalizeDashboardStageView(patch.dashboardStageView);
     if (patch.dashboardFlowMode !== undefined) normalizedPatch.dashboardFlowMode = normalizeDashboardFlowMode(patch.dashboardFlowMode);
+    if (patch.dashboardRibbonMode !== undefined) normalizedPatch.dashboardRibbonMode = normalizeDashboardRibbonMode(patch.dashboardRibbonMode);
     if (patch.dashboardQuotaProviderOrder !== undefined) {
       normalizedPatch.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
         patch.dashboardQuotaProviderOrder ?? '', parseLimitProviders

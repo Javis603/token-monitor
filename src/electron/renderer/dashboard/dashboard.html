@@ -53,6 +53,13 @@
               <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="settings.home.showLimitBars">Highlight low limits</span><input type="checkbox" id="dashHighlightLowLimits"></label>
               <button type="button" id="dashQuotaOrderOpen" class="main-view-link" aria-controls="dashQuotaOrder" data-i18n="dashboard.settings.quotaOrder">Limit provider order</button>
               <div class="settings-item">
+                <label for="dashRibbonMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.ribbonMode">Usage bar grouping</label>
+                <select id="dashRibbonMode">
+                  <option value="tools" data-i18n="dashboard.settings.ribbonTools">AI tools</option>
+                  <option value="tokens" data-i18n="dashboard.settings.ribbonTokens">Token types</option>
+                </select>
+              </div>
+              <div class="settings-item">
                 <label for="dashFlowMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.flowMode">Live Flow animation</label>
                 <select id="dashFlowMode">
                   <option value="sync" data-i18n="dashboard.settings.flowModeSync">Synchronized</option>
@@ -122,7 +129,7 @@
                 <div class="dash-hero-tracks">
                   <div id="dashHeroRibbon" class="dash-ribbon" aria-hidden="true"></div>
                   <div class="dash-hero-legend">
-                    <div id="dashHeroAnatomy" class="dash-anatomy"></div>
+                    <div id="dashHeroAnatomy" class="dash-anatomy" role="group"></div>
                     <span id="dashHeroCacheItem" class="dash-hero-meta-item hidden">
                       <span class="dash-hero-metric-label dash-hero-metric-cache" data-i18n="dashboard.hero.cacheHit">Cache hit</span>
                       <strong id="dashHeroCache" class="dash-hero-meta-v">—</strong>
