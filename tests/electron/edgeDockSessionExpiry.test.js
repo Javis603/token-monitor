@@ -84,5 +84,5 @@ test('the edge dock arms a re-projection for the moment its running reading expi
   const timerPath = main.slice(main.indexOf('function scheduleSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
   assert.match(timerPath, /repaintDockSurfaces\(\);/);
   const repaintPath = main.slice(main.indexOf('function repaintDockSurfaces('), main.indexOf('function edgeDockDerivedSelections('));
-  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\)\)/);
+  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\), options\)/);
 });

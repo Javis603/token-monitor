@@ -770,6 +770,27 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   assert.equal(body.scrollTop, 19);
 });
 
+test('rolling back a rejected disable keeps the last shared speed card reading', async () => {
+  const settings = { showLiveTokenRate: true };
+  const original = { sample: { speed: 42 }, history: [{ speed: 40 }, { speed: 42 }] };
+  let change;
+  const context = {
+    state: { settings }, widgetLiveRate: original,
+    tokenRateApi: { isSharedSyncMode: () => false },
+    els: { showLiveTokenRateInput: { checked: false, addEventListener: (_, handler) => { change = handler; } } },
+    renderLiveTokenRate() {},
+    async saveAppearanceFromControls() {
+      assert.equal(settings.showLiveTokenRate, false, 'the optimistic update hides the card');
+      settings.showLiveTokenRate = true;
+      throw new Error('settings write failed');
+    }
+  };
+  vm.runInNewContext(app.slice(app.indexOf('els.showLiveTokenRateInput.addEventListener('), app.indexOf('function saveLiveTokenRateScope(')), context);
+  await assert.rejects(change(), /settings write failed/);
+  assert.equal(settings.showLiveTokenRate, true);
+  assert.equal(context.widgetLiveRate, original);
+});
+
 test('compact display surfaces can render live rates independently of the footer setting', () => {
   assert.match(trayLayout, /'liveTokenRate'/);
   assert.match(trayLayout, /rateMode: 'speed'/);

@@ -778,7 +778,7 @@ test('the desktop rate remains active for the top dock with the side dock disabl
   };
   const update = output => {
     context.stats = { periods: { today: { timedOutputTokens: output, timedTokens: output * 3, timedDurationMs: output * 10 } } };
-    return vm.runInContext('updateDesktopLiveRate(stats); desktopLiveRateTimer', context);
+    return vm.runInContext('updateDesktopLiveRate(stats, { accounting: true }); desktopLiveRateTimer', context);
   };
   vm.createContext(context);
   vm.runInContext(code, context);

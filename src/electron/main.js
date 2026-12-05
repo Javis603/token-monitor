@@ -4956,7 +4956,7 @@ function sendPush(payload, options = {}) {
     }
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
     pluginRuntime?.publishStats(visibleStats, latestStats);
-    updateEdgeDockCells(visibleStats);
+    updateEdgeDockCells(visibleStats, { accounting: true });
     syncCodexPresentationActiveAccount();
     updateTrayDisplay();
     if (!options.skipExport && settings.exportAutoEnabled && settings.exportDir && Date.now() - lastExportAt >= exportIntervalMs()) {
@@ -5912,6 +5912,7 @@ let desktopLiveRateTimer = null;
 let desktopLiveRate = { sample: null, history: [] };
 let desktopLiveRateKey = '';
 let widgetLiveRateEnabled = false;
+let desktopLiveRateClients;
 
 function configuredDockItemLists() {
   return [...(settings?.edgeDockEnabled !== false ? [settings?.edgeDockItems] : []),
@@ -5943,7 +5944,9 @@ function desktopLiveRateSample(visibleStats) {
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   const scope = syncMode && settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
   const selection = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, settings?.deviceId, hubMode, scope);
-  const context = [hubModeGeneration, mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', scope, selection.source].join('|');
+  const localDevice = visibleStats.devices?.find(device => device.deviceId === settings?.deviceId);
+  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
+  const context = [hubModeGeneration, mode, hubMode || '', settings?.hubUrl || '', settings?.deviceId || '', settings?.clients || '', collectedClients, scope, selection.source].join('|');
   if (!desktopLiveRateTracker) {
     desktopLiveRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
       // Expiry timers subtract Date.now(), so samples must use epoch time too.
@@ -5984,8 +5987,12 @@ function sendDesktopLiveRateToWidget() {
   sendMainWindowEvent('liveRate:push', reading, () => settings?.showLiveTokenRate === true && desktopLiveRate === reading);
 }
 
-function updateDesktopLiveRate(visibleStats) {
-  const reading = { sample: desktopLiveRateSample(visibleStats), history: desktopLiveRateHistory.getSamples() };
+function updateDesktopLiveRate(visibleStats, { accounting = false } = {}) {
+  // A settings-only repaint can still carry counters for the old client set.
+  const clients = settings?.clients || '';
+  if (accounting && visibleStats) desktopLiveRateClients = clients;
+  const sample = desktopLiveRateSample(desktopLiveRateClients === clients ? visibleStats : null);
+  const reading = { sample, history: desktopLiveRateHistory.getSamples() };
   const key = JSON.stringify(reading);
   const changed = key !== desktopLiveRateKey;
   if (changed) {
@@ -6027,9 +6034,9 @@ function edgeDockStats() {
   return edgeDockHasCurrentManualStats() ? edgeDockManualStats.stats : latestStats;
 }
 
-function repaintDockSurfaces() {
+function repaintDockSurfaces(options) {
   const stats = edgeDockStats();
-  if (stats) updateEdgeDockCells(electronPresentationStats(stats));
+  if (stats) updateEdgeDockCells(electronPresentationStats(stats), options);
 }
 
 function edgeDockDerivedSelections() {
@@ -6228,8 +6235,8 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
   });
 }
 
-function updateEdgeDockCells(visibleStats) {
-  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? visibleStats : null);
+function updateEdgeDockCells(visibleStats, options) {
+  updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? visibleStats : null, options);
   if (!visibleStats) return;
   if (edgeDockController?.isRunning()) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
   if (notchController?.isRunning()) pushNotchCells(visibleStats);
@@ -7188,7 +7195,7 @@ function refreshManualStats() {
       if (stats?.limits && stats.limits !== latestStats?.limits) {
         void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
       }
-      repaintDockSurfaces();
+      repaintDockSurfaces({ accounting: true });
     }
     return stats;
   }).finally(() => {
@@ -7952,12 +7959,13 @@ function createWindow(boundsOverride, options = {}) {
   for (const event of ['show', 'restore', 'closed']) {
     win.on(event, () => { if (win === mainWindow) cancelMainWindowHibernate(); });
   }
-  if (!options.previousWindow) win.webContents.on('did-finish-load', () => {
+  const widgetContents = win.webContents;
+  if (!options.previousWindow) widgetContents.on('did-finish-load', () => {
     // A window rebuilt after hibernation can share a renderer with the dock or
     // notch, which leaves an opaque canvas over the native material (as with
     // the Dashboard). Restore transparency on every completed load.
     if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
-    if (win === mainWindow) {
+    if (widgetContents === mainWindow?.webContents) {
       lastRendererStatsFingerprint = null;
       if (settings?.showLiveTokenRate === true) sendDesktopLiveRateToWidget();
     }

@@ -27,9 +27,13 @@ test('both speed cards share a sample and history as surfaces and sources change
   });
   vm.runInContext(source, context);
   const snapshot = () => vm.runInContext('desktopLiveRate', context);
-  const observe = (output, total, duration) => {
+  const observe = (output, total, duration, { accounting = true, trackedClients } = {}) => {
     context.stats = { periods: { today: { timedOutputTokens: output, timedTokens: total, timedDurationMs: duration } } };
-    vm.runInContext('updateDesktopLiveRate(stats)', context);
+    if (trackedClients) {
+      context.stats.devices = [{ deviceId: context.settings.deviceId, trackedClients, periods: context.stats.periods }];
+    }
+    context.accounting = accounting;
+    vm.runInContext('updateDesktopLiveRate(stats, { accounting })', context);
     return snapshot();
   };
   const cell = () => {
@@ -75,15 +79,23 @@ test('both speed cards share a sample and history as surfaces and sources change
   observe(228, 5000, 5000);
   assert.equal(snapshot().sample, null);
   assert.equal(snapshot().history.length, 0, 'a device switch resets both cards');
+  context.settings.clients = 'codex';
+  observe(228, 5000, 5000, { trackedClients: ['codex'] });
+  context.settings.clients = 'codex,claude';
+  observe(228, 5000, 5000, { accounting: false, trackedClients: ['codex'] });
+  now += 1000;
+  assert.equal(observe(428, 5500, 6000, { trackedClients: ['codex', 'claude'] }).sample, null,
+    'client membership changes establish a new baseline even with existing usage');
+  assert.equal(snapshot().history.length, 0);
   context.settings.showLiveTokenRate = false;
   context.settings.edgeDockEnabled = true;
   context.settings.edgeDockItems = [{ type: 'stat', metric: 'sessions', cellDetail: 'rate' }];
   now += 1000;
-  observe(260, 6000, 6000);
+  observe(460, 6500, 7000, { trackedClients: ['codex', 'claude'] });
   assert.equal(snapshot().sample.speed, 32);
   assert.equal(snapshot().history.length, 0, 'the sessions readout does not request a chart');
   context.settings.edgeDockItems = [];
-  observe(260, 6000, 6000);
+  observe(460, 6500, 7000, { trackedClients: ['codex', 'claude'] });
   assert.equal(snapshot().sample, null);
   assert.equal(pending, null, 'the tracker stops when no surface needs it');
 });

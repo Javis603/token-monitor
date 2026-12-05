@@ -17389,7 +17389,6 @@ els.detailTokensUseCompactUnitsInput?.addEventListener('change', async () => {
 });
 els.showLiveTokenRateInput.addEventListener('change', async () => {
   state.settings.showLiveTokenRate = els.showLiveTokenRateInput.checked;
-  if (!state.settings.showLiveTokenRate) widgetLiveRate = { sample: null, history: [] };
   const liveRateHasScope = state.settings.showLiveTokenRate
     && tokenRateApi.isSharedSyncMode(state.settings.hubMode);
   els.liveTokenRateScopeRow?.classList.toggle('hidden', !liveRateHasScope);
