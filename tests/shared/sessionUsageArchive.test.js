@@ -969,3 +969,81 @@ test('still preserves Cursor conversation sessions after the live source drops t
   assert.equal(visible.allTime.clients.cursor, 1000);
   assert.equal(visible.allTime.sessions[`cursor:${CURSOR_UUID}`].archived, true);
 });
+
+test('shareSessions matches full replay without cloning retained session maps while default replay detaches', () => {
+  const freeze = (value) => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const key = `cursor:${CURSOR_UUID}`;
+  const archive = freeze(captureSessionUsageArchive({}, cursorSummary([cursorSession(CURSOR_UUID, 1000)]), NOW));
+  const empty = () => ({ allTime: normalizePeriod({ sessions: {} }) });
+
+  const detached = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true });
+  const shared = applySessionUsageArchive(empty(), archive, {
+    now: NOW,
+    canonical: true,
+    canonicalSummary: true,
+    shareSessions: true
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(shared)), JSON.parse(JSON.stringify(detached)));
+  assert.equal(shared.allTime.sessions[key].archived, true);
+  assert.equal(shared.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  assert.notEqual(detached.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  detached.allTime.sessions[key].models['gpt-5'] = 9999;
+  assert.equal(archive.sessions[key].periods.allTime.models['gpt-5'], undefined);
+});
+
+test('updateSessionUsageArchive ignores null-vs-Object prototype differences on unchanged sessions', () => {
+  const key = 'codex:proto-check';
+  const makePeriod = (input, cacheRead, output) => {
+    const total = input + cacheRead + output;
+    return normalizePeriod({
+      sessions: {
+        [key]: {
+          client: 'codex',
+          sessionId: 'proto-check',
+          totalTokens: total,
+          inputTokens: input,
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: 0,
+          outputTokens: output,
+          costUsd: 0.12,
+          models: { 'gpt-5': total },
+          modelCosts: { 'gpt-5': 0.12 },
+          modelTokenComponents: {
+            'gpt-5': { totalTokens: total, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: 0, outputTokens: output }
+          },
+          lastUsedAt: NOW.toISOString()
+        }
+      }
+    });
+  };
+
+  const normalized = makePeriod(200, 700, 100);
+  const archive = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { allTime: normalized }, NOW));
+  const jsonAnchor = JSON.parse(JSON.stringify(normalized));
+  assert.equal(Object.getPrototypeOf(archive.sessions[key].periods.allTime.modelTokenComponents), null);
+  assert.equal(Object.getPrototypeOf(jsonAnchor.sessions[key].modelTokenComponents), Object.prototype);
+
+  const t = (offsetMs) => new Date(NOW.getTime() + offsetMs);
+  const opts = { canonicalSummary: true };
+
+  // Null-prototype store vs Object-prototype anchor must not rewrite unchanged rows.
+  assert.equal(updateSessionUsageArchive(archive, { allTime: jsonAnchor }, t(5000), opts).changedKeys.size, 0);
+
+  // Real update writes an Object-prototype clone; repeating the null-prototype live row must stay unchanged.
+  const updated = makePeriod(200, 700, 300);
+  const grown = updateSessionUsageArchive(archive, { allTime: updated }, t(10000), opts);
+  assert.equal(grown.changedKeys.has(key), true);
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: updated }, t(15000), opts).changedKeys.size, 0);
+
+  // Transient liveActivity stays ignored, while a real nested component shift still triggers a write.
+  const withTransient = { allTime: { ...updated, sessions: { [key]: { ...updated.sessions[key], liveActivity: { state: 'working', observedAt: t(15000).toISOString() } } } } };
+  assert.equal(updateSessionUsageArchive(grown.archive, withTransient, t(20000), opts).changedKeys.size, 0);
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: makePeriod(250, 650, 300) }, t(25000), opts).changedKeys.has(key), true);
+});

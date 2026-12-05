@@ -294,3 +294,95 @@ test('the transform reads no setting outside the ones a worker is handed', () =>
     { clients: 'codex', projectsEnabled: false }
   );
 });
+
+test('live transform shares nativeRanges sessions while direct project() isolates them', () => {
+  const { captureArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
+  const source = summary(42);
+  source.nativeRanges = { last7: normalizePeriod(source.allTime) };
+  source.nativeRangeWindows = { last7: { start: '2026-07-03', end: '2026-07-09' } };
+  const claudeRecord = {
+    allTime: normalizePeriod({
+      totalTokens: 40,
+      clients: { claude: 40 },
+      sessions: { 'claude:cl1': { client: 'claude', sessionId: 'cl1', totalTokens: 40 } }
+    })
+  };
+  const settings = {
+    clients: 'codex',
+    projectsEnabled: true,
+    archivedClientUsage: captureArchivedClientUsage({}, claudeRecord, ['claude'], new Date(AT))
+  };
+  const transform = createUsageTransform({
+    store: fakeStore(),
+    getSettings: () => settings,
+    canonicalArchivedClientUsage: true
+  });
+
+  const projected = transform.project(source, { version: 1, sessions: {} }, new Date(AT));
+  projected.nativeRanges.last7.sessions['codex:c1'].totalTokens = 999;
+  assert.equal(source.nativeRanges.last7.sessions['codex:c1'].totalTokens, 42);
+
+  const visible = transform.transform(source);
+  assert.equal(visible.allTime.totalTokens, 82);
+  assert.equal(visible.allTime.sessions['codex:c1'], source.allTime.sessions['codex:c1']);
+  assert.equal(visible.nativeRanges.last7.sessions['codex:c1'], source.nativeRanges.last7.sessions['codex:c1']);
+  assert.equal(source.allTime.totalTokens, 42);
+});
+
+test('cold-start disk anchor missing newer period maps projects cleanly with legacy client archive', () => {
+  const { deviceRecordFromAnchor } = require('../../src/shared/anchorSeed');
+  const { collectionCalendarKey, configFingerprint } = require('../../src/shared/collector');
+  const { localDay } = require('../../src/shared/archiveHelpers');
+  const now = new Date(2026, 7, 8, 12, 0, 0);
+  const base = summary(100);
+  const allTime = JSON.parse(JSON.stringify(base.allTime));
+  delete allTime.clientUnclassifiedTokens;
+  const seed = deviceRecordFromAnchor({
+    dateKey: localDay(now),
+    calendarKey: collectionCalendarKey(now),
+    today: base.today,
+    month: base.month,
+    allTime,
+    configFingerprint: configFingerprint('codex', '2024-01-01', true),
+    fullScanAt: now.toISOString()
+  }, { clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: true, wslScanEnabled: false, now });
+  assert.equal(seed.allTime.clientUnclassifiedTokens, undefined);
+
+  const archived = {
+    version: 1,
+    clients: {
+      claude: {
+        capturedAt: now.toISOString(),
+        day: localDay(now),
+        month: localDay(now).slice(0, 7),
+        periods: { allTime: { totalTokens: 10, costUsd: 0.01, models: { 'claude-sonnet': 10 }, modelCosts: { 'claude-sonnet': 0.01 }, sessions: {} } }
+      }
+    }
+  };
+  const transform = createUsageTransform({ getSettings: () => ({ clients: 'codex', projectsEnabled: true, archivedClientUsage: archived }) });
+  const visible = transform.project(seed, { version: 1, sessions: {} }, now);
+  assert.equal(visible.allTime.totalTokens, 110);
+  assert.equal(visible.allTime.clientUnclassifiedTokens.claude, 10);
+});
+
+test('direct project() keeps retained session nested maps detached from the archive', () => {
+  const retainedRecord = {
+    updatedAt: AT,
+    allTime: normalizePeriod({
+      totalTokens: 11,
+      clients: { codex: 11 },
+      sessions: {
+        'codex:r1': { client: 'codex', sessionId: 'r1', totalTokens: 11, models: { 'gpt-5': 11 } }
+      }
+    })
+  };
+  const archive = captureSessionUsageArchive({}, retainedRecord, new Date(AT));
+  const emptyRecord = () => ({ updatedAt: AT, allTime: normalizePeriod({ sessions: {} }) });
+  const transform = createUsageTransform({ getSettings: () => ({ clients: 'codex', projectsEnabled: false }) });
+
+  const first = transform.project(emptyRecord(), archive, new Date(AT));
+  first.allTime.sessions['codex:r1'].models['gpt-5'] = 123;
+
+  const second = transform.project(emptyRecord(), archive, new Date(AT));
+  assert.equal(second.allTime.sessions['codex:r1'].models['gpt-5'], 11);
+});

@@ -708,3 +708,43 @@ test('recapturing Pi carries the merged snapshot residue forward', () => {
   const applied = applyArchivedClientUsage(liveSummary(now, {}), recaptured, { activeClients: '', now });
   assert.equal(applied.periods.allTime.totalTokens, 100);
 });
+
+test('canonical client archive replay matches full replay, shares live sessions, and leaves frozen inputs untouched', () => {
+  const { normalizePeriod } = require('../../src/shared/usage');
+  const freeze = (value) => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const now = localNoon(2026, 9, 1);
+  const makePeriod = (entries) => normalizePeriod(liveSummary(now, entries).periods.allTime);
+  const live = freeze({
+    updatedAt: now.toISOString(),
+    today: makePeriod({ codex: [['c1', 50]] }),
+    month: makePeriod({ codex: [['c1', 50], ['c2', 75]] }),
+    allTime: makePeriod({ codex: [['c1', 50], ['c2', 75]], omp: [['omp1', 40]] }),
+    nativeRanges: { last7: makePeriod({ codex: [['c1', 50], ['c2', 75]] }) }
+  });
+  const captured = captureArchivedClientUsage(
+    legacyMergedArchive(now),
+    liveSummary(now, { hermes: [['h1', 30]], cline: [['cl1', 20]] }),
+    ['hermes', 'cline'],
+    now
+  );
+  const canonicalArchive = freeze(normalizeArchivedClientUsage(captured));
+  const opts = { activeClients: 'codex,omp', now, shareSessions: true, canonicalSummary: true, canonicalArchive: true };
+
+  const baseline = applyArchivedClientUsage(live, captured, { activeClients: 'codex,omp', now });
+  const fast = applyArchivedClientUsage(live, canonicalArchive, opts);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(fast)), JSON.parse(JSON.stringify(baseline)));
+  assert.equal(fast.allTime.sessions['codex:c1'], live.allTime.sessions['codex:c1']);
+  assert.equal(fast.nativeRanges.last7.sessions['codex:c1'], live.nativeRanges.last7.sessions['codex:c1']);
+  assert.equal(fast.allTime.totalTokens, 50 + 75 + 40 + 60 + 30 + 20);
+
+  const detached = applyArchivedClientUsage(live, canonicalArchive, { ...opts, shareSessions: false });
+  detached.allTime.sessions['hermes:h1'].totalTokens = 9999;
+  assert.equal(canonicalArchive.clients.hermes.periods.allTime.sessions['hermes:h1'].totalTokens, 30);
+});
