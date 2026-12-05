@@ -364,3 +364,25 @@ test('cold-start disk anchor missing newer period maps projects cleanly with leg
   assert.equal(visible.allTime.totalTokens, 110);
   assert.equal(visible.allTime.clientUnclassifiedTokens.claude, 10);
 });
+
+test('direct project() keeps retained session nested maps detached from the archive', () => {
+  const retainedRecord = {
+    updatedAt: AT,
+    allTime: normalizePeriod({
+      totalTokens: 11,
+      clients: { codex: 11 },
+      sessions: {
+        'codex:r1': { client: 'codex', sessionId: 'r1', totalTokens: 11, models: { 'gpt-5': 11 } }
+      }
+    })
+  };
+  const archive = captureSessionUsageArchive({}, retainedRecord, new Date(AT));
+  const emptyRecord = () => ({ updatedAt: AT, allTime: normalizePeriod({ sessions: {} }) });
+  const transform = createUsageTransform({ getSettings: () => ({ clients: 'codex', projectsEnabled: false }) });
+
+  const first = transform.project(emptyRecord(), archive, new Date(AT));
+  first.allTime.sessions['codex:r1'].models['gpt-5'] = 123;
+
+  const second = transform.project(emptyRecord(), archive, new Date(AT));
+  assert.equal(second.allTime.sessions['codex:r1'].models['gpt-5'], 11);
+});

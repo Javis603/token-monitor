@@ -145,7 +145,8 @@ function createUsageTransform(options = {}) {
           now,
           canonical: true,
           canonicalSummary: true,
-          mutate: true
+          mutate: true,
+          shareSessions: live
         }), archive, { now, canonical: true, activeClients: settings.clients });
     delete visibleSummary.sessionUsageArchiveFullScan;
     if (days) {

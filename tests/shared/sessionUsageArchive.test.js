@@ -969,3 +969,31 @@ test('still preserves Cursor conversation sessions after the live source drops t
   assert.equal(visible.allTime.clients.cursor, 1000);
   assert.equal(visible.allTime.sessions[`cursor:${CURSOR_UUID}`].archived, true);
 });
+
+test('shareSessions matches full replay without cloning retained session maps while default replay detaches', () => {
+  const freeze = (value) => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const key = `cursor:${CURSOR_UUID}`;
+  const archive = freeze(captureSessionUsageArchive({}, cursorSummary([cursorSession(CURSOR_UUID, 1000)]), NOW));
+  const empty = () => ({ allTime: normalizePeriod({ sessions: {} }) });
+
+  const detached = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true });
+  const shared = applySessionUsageArchive(empty(), archive, {
+    now: NOW,
+    canonical: true,
+    canonicalSummary: true,
+    shareSessions: true
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(shared)), JSON.parse(JSON.stringify(detached)));
+  assert.equal(shared.allTime.sessions[key].archived, true);
+  assert.equal(shared.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  assert.notEqual(detached.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  detached.allTime.sessions[key].models['gpt-5'] = 9999;
+  assert.equal(archive.sessions[key].periods.allTime.models['gpt-5'], undefined);
+});
