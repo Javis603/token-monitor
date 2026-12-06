@@ -47,6 +47,10 @@ const SURFACES = Object.freeze(['peek', 'rail', 'bubble']);
 // Space transition itself takes longer than this, so a faster poll would only
 // spend window-list reads without making the dock react sooner.
 const FULL_SCREEN_POLL_MS = 500;
+// Windows games can briefly replace/resize their window during launch or a
+// display-mode switch. Hide immediately, but do not raise the rail between
+// those windows; require a sustained desktop observation before restoring it.
+const WINDOWS_FULL_SCREEN_EXIT_MS = 1000;
 const REFRESH_RESULT_HOLD_MS = 900;
 const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
@@ -209,6 +213,8 @@ function createEdgeDockController(deps) {
   let placementOverride = null;
   let fullScreen = false;
   let fullScreenCheckedAt = -Infinity;
+  let fullScreenDisplayId = null;
+  let fullScreenExitSince = null;
   let ipcRegistered = false;
   let displayListenersAttached = false;
   const shapes = { peek: null, rail: null, bubble: null };
@@ -233,13 +239,32 @@ function createEdgeDockController(deps) {
     if (normalizeEdgeDockMode(settings().edgeDockMode) !== 'alwaysExceptFullScreen') {
       fullScreen = false;
       fullScreenCheckedAt = -Infinity;
+      fullScreenDisplayId = null;
+      fullScreenExitSince = null;
     } else if (force || now - fullScreenCheckedAt >= FULL_SCREEN_POLL_MS) {
       fullScreenCheckedAt = now;
+      const currentDisplay = display();
+      let detected = null;
       try {
-        fullScreen = isFullScreen(display()) === true;
+        detected = isFullScreen(currentDisplay);
       } catch (error) {
         logger(`[edge-dock] full-screen check failed: ${error.message}`);
-        fullScreen = false;
+      }
+      // A failed probe (null or a throw) is not an exit observation: keep the
+      // last known state and restart the sustained-exit window.
+      if (detected === null) {
+        fullScreenExitSince = null;
+        return false;
+      }
+      detected = detected === true;
+      const sameDisplay = fullScreenDisplayId === currentDisplay?.id;
+      fullScreenDisplayId = currentDisplay?.id;
+      if (platform === 'win32' && fullScreen && !detected && sameDisplay) {
+        fullScreenExitSince ??= now;
+        if (now - fullScreenExitSince >= WINDOWS_FULL_SCREEN_EXIT_MS) fullScreen = false;
+      } else {
+        fullScreen = detected;
+        fullScreenExitSince = null;
       }
     }
     return fullScreen !== previous;
@@ -418,7 +443,10 @@ function createEdgeDockController(deps) {
         // Reassert stacking after the first non-activating native show.
         win.setSkipTaskbar?.(true);
         win.setAlwaysOnTop(true, 'pop-up-menu');
-      } else if (platform === 'win32' && revealing) {
+      } else if (platform === 'win32' && revealing
+        && !(fullScreen && surface === 'peek' && peekMode === 'handle')) {
+        // A passive return of the auto-hide handle must not move above a
+        // full-screen game. Deliberately revealing the rail still restores it.
         restoreWindowsTopmost(true);
       }
       // Keep the nested refresh action above the rail's transparent shoulder.
@@ -1845,6 +1873,8 @@ function createEdgeDockController(deps) {
     intent.retract();
     fullScreen = false;
     fullScreenCheckedAt = -Infinity;
+    fullScreenDisplayId = null;
+    fullScreenExitSince = null;
     destroyWindows();
   }
 
