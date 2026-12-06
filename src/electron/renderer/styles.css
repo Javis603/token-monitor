@@ -121,6 +121,73 @@
   :root:not([data-reduce-motion="off"]) .limit-row[data-limit-history] .limit-meter { transition: none; }
 }
 * { box-sizing: border-box; }
+/* The bare pseudo-element selectors leave panel-specific scrollbar hiding in charge. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: rgba(var(--overlay-rgb), .24);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: rgba(var(--overlay-rgb), .36); }
+::-webkit-scrollbar-thumb:active { background-color: rgba(var(--overlay-rgb), .48); }
+
+.tm-overlay-scroll { scrollbar-width: none; -webkit-app-region: no-drag; }
+.tm-overlay-scroll::-webkit-scrollbar { display: none; }
+.tm-overlay-scrollbar-layer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 1000;
+  width: 100px;
+  height: 100px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+.tm-overlay-scrollbar-layer::backdrop { background: transparent; pointer-events: none; }
+.tm-overlay-scrollbar-track {
+  position: absolute;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  -webkit-app-region: no-drag;
+}
+.tm-overlay-scrollbar-layer.is-visible .tm-overlay-scrollbar-track { opacity: 1; }
+.tm-overlay-scrollbar-thumb {
+  position: absolute;
+  border-radius: 999px;
+  background-color: rgba(var(--overlay-rgb), .28);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+}
+.tm-overlay-scrollbar-track[data-axis="y"] > .tm-overlay-scrollbar-thumb {
+  right: 15%;
+  top: var(--tm-thumb-start);
+  width: 40%;
+  height: var(--tm-thumb-length);
+}
+.tm-overlay-scrollbar-track[data-axis="x"] > .tm-overlay-scrollbar-thumb {
+  left: var(--tm-thumb-start);
+  bottom: 15%;
+  width: var(--tm-thumb-length);
+  height: 40%;
+}
+.tm-overlay-scrollbar-track:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb {
+  background-color: rgba(var(--overlay-rgb), .52);
+}
+.tm-overlay-scrollbar-track[data-axis="y"]:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb { width: 65%; }
+.tm-overlay-scrollbar-track[data-axis="x"]:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb { height: 65%; }
+:root[data-reduce-motion="on"] :is(.tm-overlay-scrollbar-track, .tm-overlay-scrollbar-thumb) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) :is(.tm-overlay-scrollbar-track, .tm-overlay-scrollbar-thumb) { transition: none; }
+}
+@media (forced-colors: active) {
+  .tm-overlay-scrollbar-thumb { border: 1px solid CanvasText; }
+}
+
 html, body {
   width: 100%;
   height: 100%;
@@ -8097,7 +8164,6 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   color: var(--text);
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   -webkit-app-region: no-drag;
 }
 .live-token-rate-card:popover-open .live-token-rate-card-body { pointer-events: auto; }
@@ -11170,7 +11236,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-main-detach svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .plugin-main-page > .plugin-action-error { order: -1; margin: 0; }
 .plugin-main-detach:hover { color: var(--text); }
-.plugin-main-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 2px; }
+.plugin-main-content { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
 .plugin-main-heading h2:focus-visible, .plugin-main-detach:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 
 
@@ -11459,7 +11525,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-catalog-dialog::backdrop { background: rgba(0, 0, 0, .48); }
 .plugin-catalog-dialog-head, .plugin-catalog-dialog-footer { display: flex; align-items: center; gap: 12px; padding: 12px 16px; flex: 0 0 auto; }
 .plugin-catalog-dialog-head { border-bottom: 1px solid var(--line); }
-.plugin-catalog-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; scrollbar-width: thin; }
+.plugin-catalog-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
 .plugin-catalog-dialog-footer { border-top: 1px solid var(--line); justify-content: flex-end; }
 .plugin-catalog-dialog-footer button, .plugin-update-action { border: 1px solid var(--line); border-radius: 6px; background: rgba(var(--overlay-rgb), .05); color: var(--text); padding: 6px 10px; font: inherit; font-size: .6875rem; cursor: pointer; }
 .plugin-dialog-close { margin-inline-start: auto; width: 36px; height: 36px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 1.25rem; cursor: pointer; }
