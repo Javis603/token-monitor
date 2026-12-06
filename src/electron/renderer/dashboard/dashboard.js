@@ -1073,7 +1073,7 @@ function renderTrends(daily) {
 
 function breakdownSessionMeta(row) {
   if (!(row.sessionCount > 0)) return '';
-  return t('dashboard.tools.sessionMeta', {
+  return t(row.sessionCount === 1 ? 'dashboard.tools.sessionMetaOne' : 'dashboard.tools.sessionMeta', {
     count: row.sessionCount.toLocaleString(state.locale),
     average: formatCompact(row.tokensPerSession)
   });

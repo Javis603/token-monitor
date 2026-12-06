@@ -1782,6 +1782,8 @@ test('session summary counts only complete session lists', () => {
   assert.equal(summary({ periods: { today: today({}) } }).status, 'unavailable', 'a Hub-normalized empty map with usage is not zero');
   assert.equal(summary({ periods: { today: { totalTokens: 0 } } }).status, 'ready', 'no usage is a real zero');
   assert.equal(summary(null).status, 'unavailable', 'a period not loaded yet is not a zero');
+  assert.equal(summary({ periods: { today: { totalTokens: 0, costUsd: 2.5, sessions: {} } } }).status, 'unavailable',
+    'cost-only usage without session rows is not a zero');
 
   const syncedAllTime = model.buildScopedOverview({
     stats: { mode: 'sync', periods: { allTime: { ...today({ 'claude:a': session('a') }) } } },

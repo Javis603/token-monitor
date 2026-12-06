@@ -3211,8 +3211,8 @@
     const sessionSummary = {
       status: !periodData || sessionsIncomplete || accountingExpired || options.sessionsPending === true
         || (synced && periodKey === 'allTime')
-        || (sessions.length === 0 && totalTokens > 0)
-        || scopeMachines.some((m) => m.tokens > 0 && m.periodSessionCount === 0)
+        || (sessions.length === 0 && periodHasUsage(periodData))
+        || scopeMachines.some((m) => (m.tokens > 0 || m.cost > 0) && m.periodSessionCount === 0)
         ? 'unavailable'
         : 'ready',
       ...summarizeSessionRows(sessions)
