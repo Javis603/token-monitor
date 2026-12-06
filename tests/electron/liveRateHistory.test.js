@@ -27,7 +27,8 @@ function liveRateFixture(settings) {
     repaintDockSurfaces() { vm.runInContext('updateDesktopLiveRate(stats)', context); },
     sendMainWindowEvent(channel, reading, isCurrent) { pushes.push({ channel, reading, isCurrent }); }
   });
-  vm.runInContext(source, context);
+  const visibility = main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('));
+  vm.runInContext(visibility + source, context);
   return {
     context, pushes,
     setNow: time => { now = time; },
@@ -145,7 +146,7 @@ test('Dashboard receives the existing desktop history and uses the shared readin
   let dashboardReading;
   const openDashboard = () => {
     context.dashboardWindow = {
-      isDestroyed: () => false,
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
       webContents: {
         send(channel, payload) {
           assert.equal(channel, 'dashboard:liveRates');
@@ -238,7 +239,7 @@ test('a one-machine synced Dashboard reuses the existing This device reading', (
   fixture.update(current);
   let desktopLiveRates;
   context.dashboardWindow = {
-    isDestroyed: () => false,
+    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
     webContents: { send(_channel, readings) { desktopLiveRates = readings; } }
   };
   context.dashboardWindowReady = true;
@@ -283,7 +284,7 @@ test('local client discovery keeps the selected remote Dashboard history', () =>
   const { context, tick } = fixture;
   let desktopLiveRates;
   context.dashboardWindow = {
-    isDestroyed: () => false,
+    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
     webContents: { send(_channel, readings) { desktopLiveRates = readings; } }
   };
   context.dashboardWindowReady = true;
@@ -314,6 +315,51 @@ test('local client discovery keeps the selected remote Dashboard history', () =>
   fixture.update({ ...stats, devices: [local, device('b', 200, 3000)] });
   assert.equal(desktopLiveRates.devices.b.sample.speed, 40);
   assert.equal(desktopLiveRates.devices.b.history.length, 2);
+});
+
+test('a minimized or hidden Dashboard receives only the latest reading on return', () => {
+  const fixture = liveRateFixture({ hubMode: 'local', deviceId: 'a' });
+  const { context, tick } = fixture;
+  const received = [];
+  let minimized = false;
+  let visible = true;
+  context.dashboardWindow = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => minimized,
+    webContents: { send(_channel, readings) { received.push(readings.all); } }
+  };
+  context.dashboardWindowReady = true;
+  function publish(output, duration) {
+    fixture.update({ periods: { today: {
+      timedTokens: output * 10, timedOutputTokens: output, timedDurationMs: duration
+    } } });
+    tick();
+  }
+  publish(100, 1000);
+  publish(130, 2000);
+  const visibleCount = received.length;
+  assert.equal(received.at(-1).sample.speed, 30);
+
+  minimized = true;
+  publish(170, 3000);
+  publish(220, 4000);
+  assert.equal(received.length, visibleCount, 'main keeps accepting stats without minimized window IPC');
+
+  minimized = false;
+  vm.runInContext('sendDesktopLiveRatesToDashboard(); sendDesktopLiveRatesToDashboard();', context);
+  assert.equal(received.length, visibleCount + 1, 'show and restore can both fire for the same reading');
+  assert.equal(received.at(-1).sample.speed, 50);
+  assert.equal(received.at(-1).history.length, 3);
+
+  visible = false;
+  publish(280, 5000);
+  assert.equal(received.length, visibleCount + 1);
+  visible = true;
+  vm.runInContext('sendDesktopLiveRatesToDashboard()', context);
+  assert.equal(received.length, visibleCount + 2);
+  assert.equal(received.at(-1).sample.speed, 60);
+  assert.equal(received.at(-1).history.length, 4);
 });
 
 test('sparse rate charts form one consistent line with one endpoint', () => {
