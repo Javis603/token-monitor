@@ -206,6 +206,7 @@ const deviceIconsApi = window.TokenMonitorDeviceIcons;
 const toolDetailsApi = window.TokenMonitorToolDetails;
 const usageAttributionRowsApi = window.TokenMonitorUsageAttributionRows;
 const projectRowsApi = window.TokenMonitorProjectRows;
+const rowPinPreferencesApi = window.TokenMonitorRowPinPreferences;
 const sessionDetailApi = window.TokenMonitorSessionDetail;
 const windowShortcutApi = window.TokenMonitorWindowShortcut;
 const LIMIT_REFRESH_OPTIONS = [60000, 120000, 300000, 900000, 1800000];
@@ -408,6 +409,7 @@ state.sessionPagerSignature = '';
 state.sessionSearchOpen = false;
 state.sessionSearchQuery = '';
 state.sessionSort = 'recent';
+state.projectSort = 'tokens';
 state.sessionRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
@@ -746,7 +748,7 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.target.closest('[data-detail-token-toggle="true"]')) return;
+  if (event.target.closest('button, a, input, select, textarea, [data-detail-token-toggle="true"]')) return;
   const row = event.target.closest('.row-head')?.closest('.row.has-accordion');
   if (!row || (event.key !== 'Enter' && event.key !== ' ')) return;
   event.preventDefault();
@@ -2636,7 +2638,7 @@ function rowTemplate(rowData) {
   // `.row-live` is absolutely positioned over the mark's corner and `.row-context`
   // is the third metrics line; both stay empty and hidden on every row that is
   // not a live session, so the shared template keeps building one shape.
-  row.innerHTML = `<div class="row-head"><div class="row-name"><span class="row-mark"></span><span class="row-live" aria-hidden="true">${rowLiveMarkup}</span><div class="row-label"><span class="row-title"></span><span class="row-subtitle"></span><span class="row-activity"></span><span class="row-device hidden"></span><span class="row-detail"></span></div></div><div class="row-metrics"><div class="row-value"></div><div class="row-cost"></div><div class="row-context hidden"><span class="row-context-meter"><span class="row-context-fill"></span></span><span class="row-context-value"></span></div></div></div><div class="row-body"><div class="bar"><div class="bar-fill"></div></div><div class="row-accordion"><div class="row-accordion-inner"></div></div></div>`;
+  row.innerHTML = `<div class="row-head"><div class="row-name"><span class="row-mark"></span><span class="row-live" aria-hidden="true">${rowLiveMarkup}</span><div class="row-label"><span class="row-title"></span><span class="row-subtitle"></span><span class="row-activity"></span><span class="row-device hidden"></span><span class="row-detail"></span></div></div><button class="row-pin-button tool-pin-button hidden" type="button" data-row-pin="true"></button><div class="row-metrics"><div class="row-value"></div><div class="row-cost"></div><div class="row-context hidden"><span class="row-context-meter"><span class="row-context-fill"></span></span><span class="row-context-value"></span></div></div></div><div class="row-body"><div class="bar"><div class="bar-fill"></div></div><div class="row-accordion"><div class="row-accordion-inner"></div></div></div>`;
   row.querySelector('.row-title').textContent = name;
   row.querySelector('.row-subtitle').textContent = subtitle || '';
   row.querySelector('.row-activity').textContent = activity || '';
@@ -3251,6 +3253,28 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   const rowHead = row.querySelector('.row-head');
   const hasAccordion = row.classList.contains('has-accordion');
   accordionInner.inert = !row.classList.contains('expanded');
+  const pinnable = state.breakdown === 'project'
+    || (state.breakdown === 'session' && !state.openSession && (kind === 'session' || kind === 'summary'));
+  const pinnedList = state.breakdown === 'project'
+    ? state.settings?.pinnedProjects
+    : state.breakdown === 'session'
+      ? state.settings?.pinnedSessions
+      : null;
+  const rowKey = row.dataset.key || '';
+  const pinned = pinnable && Array.isArray(pinnedList) && pinnedList.includes(rowKey);
+  row.classList.toggle('is-pinned', pinned);
+  const pinButton = row.querySelector('.row-pin-button');
+  if (pinButton) {
+    pinButton.classList.toggle('hidden', !pinnable);
+    pinButton.classList.toggle('is-pinned', pinned);
+    if (pinnable) {
+      pinButton.setAttribute('aria-pressed', String(pinned));
+      pinButton.setAttribute('aria-label', t(pinned ? 'rows.unpin' : 'rows.pin', { name: name || '' }));
+    } else {
+      pinButton.removeAttribute('aria-pressed');
+      pinButton.removeAttribute('aria-label');
+    }
+  }
   const costLabel = `, ${t('dashboard.stat.totalCost')}: ${costLabelText}`;
   sessionRowsApi.applyBreakdownRowSemantics(row, rowHead, {
     interactive,
@@ -3367,11 +3391,14 @@ function setSessionSearchStatus(query, count) {
 
 function syncSessionSearchChrome() {
   const sessionsVisible = state.breakdown === 'session' && !state.openSession;
+  const projectsVisible = state.breakdown === 'project';
   const modelsVisible = state.breakdown === 'model';
   const visible = sessionsVisible || modelsVisible;
+  const sortVisible = sessionsVisible || projectsVisible;
   const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
-  const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
+  const sortMode = projectsVisible ? state.projectSort : state.sessionSort;
+  els.sessionSortToggle.classList.toggle('hidden', !sortVisible);
+  const sortLabel = t(sortMode === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
   if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
   els.sessionSearchToggle?.classList.toggle('hidden', !visible);
   els.sessionSearchToggle?.classList.toggle('is-active', open);
@@ -3667,7 +3694,9 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
     // The context gauge carries its own Remaining/Used preference, so flipping
     // either it or the limits meters has to invalidate these rows.
     showLimitUsed: state.settings?.showLimitUsed === true,
-    sessionContextMetric: state.settings?.sessionContextMetric === 'remaining' ? 'remaining' : 'used'
+    sessionContextMetric: state.settings?.sessionContextMetric === 'remaining' ? 'remaining' : 'used',
+    pinnedProjects: state.settings?.pinnedProjects || [],
+    pinnedSessions: state.settings?.pinnedSessions || []
   };
   const nextFingerprints = new Map(visibleRows.map((row) => [
     row.key,
@@ -3969,7 +3998,7 @@ function sessionRowsForPeriod(period) {
   }
   const rows = rawSessionRowsForPeriod(period, options);
   if (rows.length > 0) return sessionRowsApi.sessionListRows(rows, {
-    ...options, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+    ...options, sortBy: state.sessionSort, pinnedKeys: state.settings?.pinnedSessions, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
   if (Number(period?.totalTokens || 0) === 0) return [];
   return modelRowsForPeriod(period);
@@ -3986,12 +4015,15 @@ function projectRowsForPeriod(period, stats = state.stats) {
     clientColors,
     stableColor,
     shareBy: state.settings?.projectBreakdownMode,
+    sortBy: state.projectSort,
+    pinnedKeys: state.settings?.pinnedProjects,
     modelColor,
     fallbackColors: fallbackModelColors,
     unknownClientLabel: t('projects.unknownTool'),
     unknownModelLabel: t('projects.unknownModel'),
     allowSessionModelAttribution: !projectRowsApi.projectBreakdownIncomplete(stats, state.period),
-    nativeProjects: state.stats?.nativeProjects?.[state.period] || {}
+    nativeProjects: state.stats?.nativeProjects?.[state.period] || {},
+    nativeSessions: state.stats?.nativeSessions?.[state.period] || {}
   });
 }
 
@@ -16751,8 +16783,31 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+async function togglePinnedBreakdownRow(key) {
+  if (!key) return;
+  const field = state.breakdown === 'project'
+    ? 'pinnedProjects'
+    : state.breakdown === 'session'
+      ? 'pinnedSessions'
+      : '';
+  if (!field) return;
+  const current = Object.assign({}, state.settings, ...pendingSettingsPatches)[field];
+  const next = rowPinPreferencesApi.togglePinnedRowKey(current, key);
+  if (state.settings) state.settings = { ...state.settings, [field]: next };
+  if (state.breakdown === 'session') state.sessionPage = 0;
+  render();
+  try {
+    await saveSettings({ [field]: next });
+  } catch (_) {}
+}
+
 els.breakdown.addEventListener('scroll', settleOffscreenBreakdownNumbers, { passive: true });
 els.breakdown.addEventListener('click', (event) => {
+  if (event.target?.dataset?.rowPin === 'true') {
+    const rowEl = event.target.closest?.('.row');
+    if (rowEl?.dataset?.key) void togglePinnedBreakdownRow(rowEl.dataset.key);
+    return;
+  }
   if (event.target?.dataset?.detailTokenToggle === 'true') return;
   if (state.breakdown !== 'session') return;
   const rowEl = event.target.closest('.row');
@@ -17345,8 +17400,12 @@ for (const input of els.reduceMotionInputs || []) {
 }
 els.liveDotInput.addEventListener('change', saveAppearanceFromControls);
 els.sessionSortToggle.addEventListener('click', () => {
-  state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';
-  state.sessionPage = 0;
+  if (state.breakdown === 'project') {
+    state.projectSort = state.projectSort === 'recent' ? 'tokens' : 'recent';
+  } else {
+    state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';
+    state.sessionPage = 0;
+  }
   els.breakdown.scrollTop = 0;
   render();
 });
