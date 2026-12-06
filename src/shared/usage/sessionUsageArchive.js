@@ -266,6 +266,12 @@ function calendarObservations(entry, timeZone, systemTimeZone, write = false) {
   return calendars[timeZone] ||= { timeZone, periods: {}, periodWindows: {} };
 }
 
+function rollingObservation(entry, scoped, periodName, timeZone) {
+  if (scoped?.periods?.[periodName]) return scoped;
+  // A legacy writer can leave a tagged window at the root while a new scope fills in.
+  return entry.periodWindows?.[periodName]?.timeZone === timeZone ? entry : undefined;
+}
+
 function retainEndedToday(entry, oldestDay, systemTimeZone) {
   const window = entry.periodWindows.today;
   const day = window?.day || entry.day;
@@ -419,7 +425,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     const observations = Object.values(period.sessions || {});
     if (liveKeys && periodName !== 'allTime') {
       for (const [key, root] of Object.entries(archive.sessions)) {
-        const entry = calendarObservations(root, timeZone, systemTimeZone);
+        const scoped = calendarObservations(root, timeZone, systemTimeZone);
+        const entry = rollingObservation(root, scoped, periodName, timeZone);
         if (!entry?.periods?.[periodName] || (entry.periodWindows?.[periodName]?.timeZone || entry.timeZone || systemTimeZone) !== timeZone) continue;
         const identity = sessionKey(root.client, root.sessionId);
         if (!liveKeys.has(identity) || period.sessions?.[identity] || sourceArchivedKeys.has(key)) continue;
@@ -736,9 +743,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
     const scoped = calendarObservations(entry, calendar.timeZone, calendar.systemTimeZone);
     for (const periodName of PERIODS) {
-      // A legacy update can replace one rolling window and leave other tagged windows at the root.
-      const rootMatches = !scoped && entry.periodWindows?.[periodName]?.timeZone === calendar.timeZone;
-      const observations = periodName === 'allTime' || rootMatches ? entry : scoped;
+      const observations = periodName === 'allTime' ? entry : rollingObservation(entry, scoped, periodName, calendar.timeZone);
       const session = observations?.periods?.[periodName];
       if (!session || !shouldApplyPeriod(periodName, observations, calendar)) continue;
       // Same rule as the client archive: never create a period the summary does

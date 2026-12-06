@@ -197,6 +197,15 @@ test('an old writer can update All Time without erasing saved reporting calendar
   assert.deepEqual(totals(systemWindows), [0, 100, 500]);
 
   assert.equal(row().periods.today, undefined, 'a legacy writer can remove an expired window');
+
+  const nextAt = new Date(capturedAt.getTime() + 120_000);
+  assert.equal(store.capture({ ...summary(50, 'one', ['today']), periodWindows: systemWindows }, nextAt).error, null);
+  assert.deepEqual(totals(systemWindows), [50, 100, 500]);
+
+  const complete = { ...summary(50), month: emptyPeriod(), periodWindows: systemWindows, sessionUsageArchiveFullScan: true };
+  assert.equal(store.capture(complete, new Date(nextAt.getTime() + 1000)).error, null);
+  assert.equal(row().calendars['Asia/Shanghai'].periods.month?.totalTokens, 0);
+  assert.deepEqual(totals(systemWindows), [50, 0, 50]);
 });
 
 test('a legacy writer can replace a malformed saved rolling window', t => {

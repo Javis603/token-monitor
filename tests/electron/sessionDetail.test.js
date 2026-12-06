@@ -764,19 +764,23 @@ test('session detail can read an evicted snapshot using its captured calendar', 
   const source = main.slice(main.indexOf('  function sessionWindows('), main.indexOf("  ipcMain.handle('stream:status'"));
   const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
   const rendererSnapshots = createRendererSnapshots({ source: () => 1 });
-  const lastCollectedDevice = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-12-01' } } };
-  const oldDevice = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-11-30' } } };
-  const { snapshot } = rendererSnapshots.stamp({ devices: [oldDevice] }, {});
+  const lastCollectedDevice = { deviceId: 'local', periodWindows: { timeZone: 'UTC', today: { key: '2026-12-01' } } };
+  const oldDevice = { deviceId: 'local', periodWindows: { timeZone: 'America/Los_Angeles', today: { key: '2026-11-30' } } };
+  const oldStats = { devices: [oldDevice] };
+  const { snapshot } = rendererSnapshots.stamp(oldStats, {});
+  const capturedLocal = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-12-01' } } };
+  const snapshotLocalDevices = new WeakMap([[oldStats, { localDevice: capturedLocal }]]);
   const handlers = {};
   vm.runInNewContext(source, {
     ipcMain: { handle(name, handler) { handlers[name] = handler; } }, rendererSnapshots,
-    hubModeGeneration: 1, snapshotLocalDevices: new WeakMap(), lastCollectedDevice,
+    hubModeGeneration: 1, snapshotLocalDevices, lastCollectedDevice,
     settings: { deviceId: 'local' }, readSessionDetailForPlatform: args => args, lookupModelPricing: () => null,
     ...require('../../src/shared/usageCalendar')
   });
   const read = handlers['session:getDetail'];
   const args = { client: 'codex', sessionId: 'one', period: 'today' };
   assert.equal(read(null, { ...args, snapshot }).period, 'range:2026-11-30:2026-11-30');
+  assert.equal(read(null, { ...args, snapshot }).usageTimeZone, 'America/Los_Angeles');
   const native = read(null, { ...args, client: 'claude', snapshot, isNativeLocal: true });
   assert.equal(native.period, 'today');
   assert.equal(native.usageTimeZone, 'Asia/Shanghai');
