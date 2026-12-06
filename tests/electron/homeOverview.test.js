@@ -1021,20 +1021,21 @@ test('synced charts ignore impossible reporting and history dates', () => {
   assert.doesNotThrow(() => charts.rollingYearHeatmap(daily, { endDate: dates.endDay }));
 });
 
-test('synced Trends summaries use the live reporting day and keep the fleet fallback', () => {
+test('synced Trends summaries use the reporting day and month and keep the fleet Today fallback', () => {
   const charts = require('../../src/electron/renderer/usageCharts');
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const start = app.indexOf('function renderTrends()');
   const end = app.indexOf('  const rangeLabel =', start);
   const now = Date.parse('2026-12-06T17:00:00Z');
   const host = { periodWindows: { today: { key: '2026-12-07', endsAt: '2026-12-07T16:00:00Z' } } };
-  let localDay = '2026-12-06';
+  let systemDay = '2026-12-06';
+  let localDay = systemDay;
   const stats = { devices: [host], periods: { today: { totalTokens: 1_100 } }, historyPreview: { daily: [
     { date: '2026-12-06', tokens: 400, activeTimeMs: 10 }, { date: '2026-12-07', tokens: 1_000, activeTimeMs: 20 }
   ] } };
   const context = vm.createContext({
     state: { mode: 'sync', period: 'today', stats },
-    window: { TokenMonitorUsageCharts: { ...charts, localDayKey: () => '2026-12-06',
+    window: { TokenMonitorUsageCharts: { ...charts, localDayKey: () => systemDay,
       dailyUsageChartDates: (daily, source, day) => charts.dailyUsageChartDates(daily, source, day, now) } },
     homeOverviewApi: { activityStatsForPeriod }, captureTrendBarMotion() {},
     fixedPeriodRangesApi: { isDerived: () => false }, fixedPeriodTodayKey: () => localDay,
@@ -1046,6 +1047,14 @@ test('synced Trends summaries use the live reporting day and keep the fleet fall
   localDay = '2026-12-07';
   stats.devices.push({ periodWindows: { today: { key: '2026-12-06', endsAt: '2026-12-07T00:00:00Z' } } });
   assert.deepEqual([result().peakDayTokens, result().activeTimeMs], [400, 10]);
+
+  context.state.period = 'month';
+  systemDay = '2026-11-30';
+  localDay = '2026-12-01';
+  stats.historyPreview.daily = [
+    { date: systemDay, tokens: 400, activeTimeMs: 10 }, { date: localDay, tokens: 1_000, activeTimeMs: 20 }
+  ];
+  assert.deepEqual([result().peakDayTokens, result().activeTimeMs], [1_000, 20]);
 });
 
 test('patchDailyToday overwrites the frozen today bucket with the live headline total', () => {
