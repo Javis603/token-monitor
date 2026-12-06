@@ -402,15 +402,32 @@
     return { points: daily.slice(-7), metric: 'tokens', labelKey: 'date' }; // 'today' -> last 7 days
   }
 
-  // History omits zero-usage days. Build the rolling preview from seven local
+  function dailyUsageChartDates(daily, stats, referenceDay, now = Date.now()) {
+    const windows = (stats?.devices || []).map(device => device.periodWindows?.today);
+    if (!windows.some(Boolean)) return { endDay: referenceDay, liveDay: referenceDay };
+    // Bound reporting dates to the same UTC-12 through UTC+14 range as the Hub.
+    const earliest = new Date(now - 12 * 3600000).toISOString().slice(0, 10);
+    const latest = new Date(now + 14 * 3600000).toISOString().slice(0, 10);
+    const date = windows[0]?.key;
+    const liveDay = isCalendarDayKey(date) && date >= earliest && date <= latest
+      && windows.every(window => window?.key === date && Date.parse(window.endsAt) > now) ? date : '';
+    let endDay = referenceDay > latest ? latest : referenceDay;
+    for (const key of [...windows.map(window => window?.key), ...daily.map(row => row?.date)]) {
+      if (key > endDay && key <= latest && isCalendarDayKey(key)) endDay = key;
+    }
+    return { endDay, liveDay };
+  }
+
+  // History omits zero-usage days. Build the rolling preview from seven
   // calendar dates so sparse history cannot shift today's value onto an older
   // row or make the empty days disappear from the chart.
   const TREND_WINDOW_DAYS = 7;
-  function patchTodayBar(points, todayTotal, todayDate = localDayKey()) {
+  function patchTodayBar(points, todayTotal, todayDate = localDayKey(), liveDate) {
     if (!Array.isArray(points)) return [];
-    const liveTotal = n(todayTotal);
-    if (points.length === 0 && liveTotal === 0) return [];
     const date = String(todayDate || localDayKey()).slice(0, 10);
+    const liveDay = liveDate === undefined ? date : liveDate;
+    const liveTotal = liveDay ? n(todayTotal) : 0;
+    if (points.length === 0 && liveTotal === 0) return [];
     const byDate = new Map();
     for (const point of points) {
       const key = String(point?.date || '').slice(0, 10);
@@ -421,8 +438,8 @@
       const key = addDaysUTC(date, offset);
       const point = byDate.get(key);
       result.push(point
-        ? Object.assign({}, point, { tokens: key === date ? liveTotal : n(point.tokens) })
-        : { date: key, tokens: key === date ? liveTotal : 0 });
+        ? Object.assign({}, point, { tokens: key === liveDay ? liveTotal : n(point.tokens) })
+        : { date: key, tokens: key === liveDay ? liveTotal : 0 });
     }
     return result;
   }
@@ -742,7 +759,7 @@
   return {
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
-    selectPreviewSeries, patchTodayBar, sparklineSvg,
+    selectPreviewSeries, dailyUsageChartDates, patchTodayBar, sparklineSvg,
     applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };

@@ -2,6 +2,7 @@
 
 const { extractUsageFromTokscale } = require('../../usage');
 const { localDayKey } = require('../../history');
+const { zonedUsageDay, zonedUsageDayStart } = require('../../usageCalendar');
 const { createLocalUsageStore } = require('./localUsageStore');
 
 function estimatedCost(usage, pricing) {
@@ -21,9 +22,16 @@ function estimatedCost(usage, pricing) {
 
 function buildLocalUsageView(rows, options = {}) {
   const now = new Date(options.now || Date.now());
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-  const since = Date.parse(options.allTimeSince || '') || 0;
+  const { usageTimeZone } = options;
+  const dayKey = (date) => usageTimeZone ? zonedUsageDay(date, usageTimeZone) : localDayKey(date);
+  const today = dayKey(now);
+  const todayStart = usageTimeZone ? zonedUsageDayStart(today, usageTimeZone)
+    : new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const monthStart = usageTimeZone ? zonedUsageDayStart(`${today.slice(0, 7)}-01`, usageTimeZone)
+    : new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const allTimeSince = options.allTimeSince || '';
+  const since = usageTimeZone && /^\d{4}-\d{2}-\d{2}$/.test(allTimeSince) && Number.isFinite(Date.parse(allTimeSince))
+    ? zonedUsageDayStart(allTimeSince, usageTimeZone) : Date.parse(allTimeSince) || 0;
   const nativeIds = new Set();
   for (const session of Object.values(options.nativePeriod?.sessions || {})) {
     if (session.client !== 'codex') continue;
@@ -51,7 +59,7 @@ function buildLocalUsageView(rows, options = {}) {
     delete entry.total;
     entries.push(entry);
     metadata.set(row.threadId, row);
-    const date = localDayKey(new Date(at));
+    const date = dayKey(new Date(at));
     if (!days.has(date)) days.set(date, { date, clients: [] });
     const day = days.get(date);
     let model = day.clients.find((item) => item.modelId === row.model);

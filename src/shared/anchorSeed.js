@@ -2,10 +2,11 @@
 
 const { archivedHistory, collectorAnchorTrust, composeNativeRanges, computePeriodWindows, matchingNativePastRanges } = require('./collector');
 const { mergePeriods } = require('./usage');
+const { isUsageDayKey, zonedUsageDayStart } = require('./usageCalendar');
 const { filterReasonixSyntheticSessions } = require('./providers/reasonix/sessionGuard');
 
 // The collector persists every full scan to collector-anchor.json so it can
-// derive month/allTime from a `--today` scan after a restart. A widget cold
+// derive month/allTime from a Today-only scan after a restart. A widget cold
 // start reuses that same file for a second purpose: putting real numbers on
 // screen immediately instead of zeros for the length of the first full scan
 // (today + month + `--since allTimeSince`, run serially to avoid the CPU spike
@@ -28,6 +29,7 @@ function deviceRecordFromAnchor(saved, options = {}) {
     envelope = {},
     clients = '',
     allTimeSince = '',
+    usageTimeZone = '',
     projectsEnabled = true,
     customScanPaths = null,
     sourcePlatform,
@@ -45,12 +47,17 @@ function deviceRecordFromAnchor(saved, options = {}) {
   } = options;
   const trust = collectorAnchorTrust(saved, { ...options, platform: sourcePlatform || process.platform, clients, allTimeSince, projectsEnabled, customScanPaths, now, allowEarlierDay: true, allowRepricing: true });
   if (!trust) return null;
-  const anchorDay = /^(\d{4})-(\d{2})-(\d{2})$/.exec(saved.dateKey);
-  if (!anchorDay) return null;
-  const anchorWindows = computePeriodWindows(new Date(Number(anchorDay[1]), Number(anchorDay[2]) - 1, Number(anchorDay[3])));
+  if (!isUsageDayKey(saved.dateKey)) return null;
+  const [year, month, day] = saved.dateKey.split('-').map(Number);
+  const anchorDate = usageTimeZone
+    ? new Date(zonedUsageDayStart(saved.dateKey, usageTimeZone))
+    : new Date(year, month - 1, day);
+  if (!Number.isFinite(anchorDate.getTime())) return null;
+  const anchorWindows = computePeriodWindows(anchorDate, usageTimeZone);
+  if (anchorWindows.today.key !== saved.dateKey) return null;
   // Native views are shown per window with no date of their own, so an ended
   // window's views are dropped here rather than left to aggregation.
-  const currentWindows = computePeriodWindows(now);
+  const currentWindows = computePeriodWindows(now, usageTimeZone);
   const ended = ['today', 'month'].filter(period => anchorWindows[period].key !== currentWindows[period].key);
   // Upgrades can reopen an anchor with Reasonix's retired native rows.
   // Their Tokscale totals are already in the ordinary periods.

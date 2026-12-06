@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   deleteDevice: (deviceId) => ipcRenderer.invoke('devices:delete', deviceId),
   getAllTimeSessions: (snapshotId) => ipcRenderer.invoke('stats:allTimeSessions', snapshotId),
   getArchivedSessionCount: () => ipcRenderer.invoke('stats:archivedSessionCount'),
-  listReasonixSessions: () => ipcRenderer.invoke('session:listReasonix'),
+  listReasonixSessions: (snapshot) => ipcRenderer.invoke('session:listReasonix', snapshot),
   getSessionDetail: (args) => ipcRenderer.invoke('session:getDetail', args),
   getStreamStatus: () => ipcRenderer.invoke('stream:status'),
   getServiceStatus: (options) => ipcRenderer.invoke('serviceStatus:get', options),

@@ -65,6 +65,7 @@ const { createSessionActivityScheduler } = require('./sessionActivityScheduler')
 const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
 const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
 const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
+const { isUsageDayKey, zonedUsageDay, zonedUsageDayStart, zonedUsageOffset } = require('./usageCalendar');
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
@@ -582,9 +583,18 @@ function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld =
   return includesCursor && !lifecycleHeld ? withCursorLifecycle(operation, { signal }) : operation();
 }
 
+function capturedReportFlags(flags, day) {
+  if (!day) return flags;
+  // Tokscale evaluates relative ranges at subprocess startup, which can be
+  // after the collection's captured day has ended.
+  return flags.flatMap(flag => flag === '--today' ? ['--since', day, '--until', day]
+    : flag === '--month' ? ['--since', `${day.slice(0, 7)}-01`, '--until', day] : [flag]);
+}
+
 function runTokscale({
   clients,
   flags,
+  reportDay,
   commandTimeoutMs,
   signal,
   terminationOptions,
@@ -620,7 +630,8 @@ function runTokscale({
   const groupBy = () => (workspaces && workspaceGroupBySupported(command.identity)
     ? TOKSCALE_WORKSPACE_GROUP_BY
     : TOKSCALE_SESSION_GROUP_BY);
-  const runArgs = (filter, grouping) => [...(offline || offlinePricing ? ['--offline'] : []), '--bucket-timezone', timeZone, '--json', ...leadingFlags, '--client', filter, '--group-by', grouping, ...flags];
+  const reportFlags = capturedReportFlags(flags, reportDay);
+  const runArgs = (filter, grouping) => [...(offline || offlinePricing ? ['--offline'] : []), '--bucket-timezone', timeZone, '--json', ...leadingFlags, '--client', filter, '--group-by', grouping, ...reportFlags];
   const subprocessOptions = {
     operation: 'tokscale scan',
     terminationOptions,
@@ -663,15 +674,6 @@ function runTokscale({
 // identity so later ticks go straight to the serial scans.
 const tokscaleWindowSupport = new Map();
 const TOKSCALE_WINDOW_SCHEMA_VERSION = 1;
-// `--window` accepts only real calendar days. A plain `--since` compares day
-// strings, so a start such as 2026-02-30 keeps working through the serial scans.
-function isTokscaleWindowDay(value) {
-  const key = String(value);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
-  const date = new Date(`${key}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key;
-}
-
 // Native date ranges (Week, Last 7 days, Last 30 days) are Today plus the past
 // days in range; Yesterday is its one past day. A full tick reads each of those past days as its own window in
 // the same scan, named `d<YYYY-MM-DD>`, enough for the longest range.
@@ -821,9 +823,12 @@ function lookupModelPricing(modelId, commandTimeoutMs = 15000) {
 // calendar day or the aggregate re-keys what the collector wrote, so there is one
 // implementation rather than two formatters free to drift. Kept under the collector's
 // own name: it is exported and reads as the stamping side at its call sites.
-const localTodayKey = localDayKey;
+function localTodayKey(now = new Date(), usageTimeZone = '') {
+  return usageTimeZone ? zonedUsageDay(now, usageTimeZone) : localDayKey(now);
+}
 
-function collectionCalendarKey(now = new Date()) {
+function collectionCalendarKey(now = new Date(), usageTimeZone = '') {
+  if (usageTimeZone) return `${usageTimeZone}|${zonedUsageOffset(now, usageTimeZone)}`;
   return `${Intl.DateTimeFormat().resolvedOptions().timeZone}|${now.getTimezoneOffset()}`;
 }
 
@@ -836,14 +841,24 @@ function collectionDate(now) {
 // (next local midnight / next month start, in this device's timezone). The hub
 // uses these to expire a frozen snapshot once it goes offline past a day/month
 // boundary, instead of counting stale "today" data forever (issue #37).
-function computePeriodWindows(now = new Date()) {
+function computePeriodWindows(now = new Date(), usageTimeZone = '') {
+  const timeZone = usageTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (timeZone) {
+    const day = localTodayKey(now, usageTimeZone);
+    const month = day.slice(0, 7);
+    const nextMonth = new Date(`${month}-01T00:00:00Z`);
+    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+    const endsAt = (key) => new Date(zonedUsageDayStart(key, timeZone, now.getTime())).toISOString();
+    return {
+      timeZone,
+      today: { key: day, endsAt: endsAt(dayKeyAddDays(day, 1)) },
+      month: { key: month, endsAt: endsAt(nextMonth.toISOString().slice(0, 10)) }
+    };
+  }
   const startOfNextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
   const startOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, 0);
   const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  let timeZone = '';
-  try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) {}
   return {
-    ...(timeZone ? { timeZone } : {}),
     today: { key: localTodayKey(now), endsAt: startOfNextDay.toISOString() },
     month: { key: monthKey, endsAt: startOfNextMonth.toISOString() }
   };
@@ -1148,7 +1163,7 @@ async function collectHistoryOnce(options) {
   const rawGraphs = [];
   const runGraph = options.runGraph || runTokscaleGraph;
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
-  const todayKey = options.todayKey || localTodayKey();
+  const todayKey = options.todayKey || localTodayKey(new Date(), options.timeZone);
   const baseline = options.historyBaseline;
   const scopeGraph = graph => baseline && graph
     ? { ...graph, contributions: graph.contributions.filter(row => row.date === todayKey) }
@@ -1278,10 +1293,11 @@ async function collectUsageOnce(options) {
   // straddles local midnight cannot pair a day-N today scan with a day-N+1
   // window (issue #37 follow-up). Injectable for tests.
   const collectedAt = collectionDate(options.now);
-  const calendarKey = collectionCalendarKey(collectedAt);
-  const periodWindows = computePeriodWindows(collectedAt);
+  const calendarKey = collectionCalendarKey(collectedAt, options.usageTimeZone);
+  const periodWindows = computePeriodWindows(collectedAt, options.usageTimeZone);
+  const todayKey = periodWindows.today.key;
   const assertCollectionCalendar = () => {
-    if (collectionCalendarKey(collectedAt) !== calendarKey
+    if (collectionCalendarKey(collectedAt, options.usageTimeZone) !== calendarKey
       || (options.expectedCalendarKey && options.expectedCalendarKey !== calendarKey)) {
       throw new Error('System timezone changed during usage collection; retry the full scan');
     }
@@ -1345,7 +1361,10 @@ async function collectUsageOnce(options) {
       : cursorSnapshot && input.flags.includes('--home') ? { ...input, offline: true } : input;
     const scanAcpPaths = input.flags.includes('--home') ? [] : antigravityAcpPaths;
     const json = scanInput.clients
-      ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone })
+      ? await runTokscaleScan({
+          ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone,
+          reportDay: options.usageTimeZone ? todayKey : undefined
+        })
       : { entries: [] };
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
@@ -1366,8 +1385,8 @@ async function collectUsageOnce(options) {
   // in the calendar this collection captured. Null when the binary has no
   // windowed mode.
   const runFullWindowsFn = async (clientsCsv) => {
-    const todayKey = localTodayKey(collectedAt);
-    if (!runTokscaleWindowsScan || !isTokscaleWindowDay(allTimeSince)) return null;
+    // Older configurations may have a partial date that only plain --since accepts.
+    if (!runTokscaleWindowsScan || !isUsageDayKey(String(allTimeSince))) return null;
     const windows = fullTickWindows(todayKey, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true);
     const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
     const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
@@ -1471,7 +1490,7 @@ async function collectUsageOnce(options) {
   const anchor = options.todayOnlyAnchor;
   const anchorUsed = Boolean(
     anchor
-    && anchor.dateKey === localTodayKey(collectedAt)
+    && anchor.dateKey === todayKey
     && (!anchor.calendarKey || anchor.calendarKey === calendarKey)
     && canTargetTodayPartitions(anchor, targetClients)
   );
@@ -1492,7 +1511,7 @@ async function collectUsageOnce(options) {
   }
   const emitProgress = (periods) => {
     if (typeof options.onProgress !== 'function') return;
-    try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
+    try { options.onProgress({ ...periods, periodWindows, updatedAt: collectedAt.toISOString() }); } catch (_) {}
   };
   if (normalizedClients) {
     const selectedSyncClients = targetRequested ? targetClientsCsv : normalizedClients;
@@ -1730,7 +1749,6 @@ async function collectUsageOnce(options) {
   const weekStartsOn = Number.isInteger(options.weekStartsOn) && options.weekStartsOn >= 0 && options.weekStartsOn <= 6
     ? options.weekStartsOn
     : 1;
-  const todayKey = localTodayKey(collectedAt);
   const upgradeRangeLinks = anchorUsed && sessionIdentitiesComplete && anchor.sessionIdentityVersion !== SESSION_IDENTITY_VERSION;
   const changedT3ThreadKeys = localSessionMetadataDeps.changedT3ThreadKeys;
   const refreshRangeLinks = changedT3ThreadKeys.size || localSessionMetadataDeps.revokedT3ThreadKeys.size;
@@ -2081,7 +2099,7 @@ async function collectUsageOnce(options) {
       options.lastActivityDays,
       summary.history,
       today,
-      localTodayKey(collectedAt)
+      todayKey
     )
   });
   if (clientHealth) summary.clientHealth = clientHealth;
@@ -2388,7 +2406,8 @@ function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, cus
     ? `|qoder:${clientSourceRoots('qoder', sourceOptions).qoder[0].dir}` : '';
   const scanKey = customScanPathsFingerprint(customScanPaths);
   const scanPart = scanKey ? `|scan:${scanKey}` : '';
-  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
+  const timeZonePart = sourceOptions.usageTimeZone ? `|usageTimeZone:${sourceOptions.usageTimeZone}` : '';
+  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}${timeZonePart}|pricing:${pricingRevision}`;
 }
 
 // The one place that decides whether a persisted anchor may be reused, shared by
@@ -2415,9 +2434,9 @@ function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, cus
 function collectorAnchorTrust(saved, options = {}) {
   const { clients = '', allTimeSince = '', projectsEnabled = true, customScanPaths = null, now = new Date() } = options;
   if (!saved || typeof saved.dateKey !== 'string') return null;
-  const todayKey = localTodayKey(now);
+  const todayKey = localTodayKey(now, options.usageTimeZone);
   if (saved.dateKey !== todayKey && !(options.allowEarlierDay === true && saved.dateKey < todayKey)) return null;
-  if (saved.calendarKey !== collectionCalendarKey(now)) return null;
+  if (saved.calendarKey !== collectionCalendarKey(now, options.usageTimeZone)) return null;
   if (!saved.today || !saved.month || !saved.allTime) return null;
   // A flat provenance ledger cannot prove each period's project source.
   if (Object.keys(saved.catalogProjects || {}).length && !saved.catalogProjects.today) return null;
@@ -2505,6 +2524,7 @@ function startCollector(options) {
   const log = logger || (() => {});
   const normalizedClients = normalizeClientsCsv(clients);
   const sourceOptions = {
+    usageTimeZone: options.usageTimeZone,
     customScanPaths: options.customScanPaths,
     env: options.env || options.sessionMetadataDeps?.env,
     homeDir: options.homeDir,
@@ -2540,7 +2560,7 @@ function startCollector(options) {
   let lastHistoryScanDurationMs = null;
   let rolloverHistoryPending = false;
   let rolloverHistoryRetryTimer = null;
-  // Last full-scan snapshot; lets watch ticks scan only --today and derive
+  // Last full-scan snapshot; lets watch ticks scan only Today and derive
   // month/allTime exactly (applyPeriodDelta). Reset by every full tick.
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
@@ -2622,7 +2642,7 @@ function startCollector(options) {
   let publishedCursorRevision = trackedClients.has('cursor') ? -1 : 0;
   const cursorSource = trackedClients.has('cursor') ? createCursorUsageSource({
     signal: runtimeSignal,
-    context: { day: localTodayKey(collectionDate(options.now)), pricing: pricingRevision, calendar: collectionCalendarKey(collectionDate(options.now)) },
+    context: { day: localTodayKey(collectionDate(options.now), options.usageTimeZone), pricing: pricingRevision, calendar: collectionCalendarKey(collectionDate(options.now), options.usageTimeZone) },
     sync: (syncOptions) => maybeSyncCursor('cursor', log, {
       ...syncOptions,
       terminationOptions: options.subprocessTerminationOptions,
@@ -2637,13 +2657,14 @@ function startCollector(options) {
         workspaces: options.projectsEnabled !== false,
         terminationOptions: options.subprocessTerminationOptions,
         offline: true, cursorLifecycleHeld: true,
-        timeZone: context.calendar.split('|')[0]
+        timeZone: context.calendar.split('|')[0],
+        reportDay: options.usageTimeZone ? context.day : undefined
       };
       const next = {};
       // Keep all windows and History on one cache/account generation. The
       // windowed scan also supplies the native-range days; an injected or
       // older scanner keeps the three serial scans and no days.
-      const windows = !options.runTokscale && isTokscaleWindowDay(allTimeSince) && isTokscaleWindowDay(context.day)
+      const windows = !options.runTokscale && isUsageDayKey(String(allTimeSince)) && isUsageDayKey(context.day)
         ? fullTickWindows(context.day, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true)
         : null;
       const reports = windows
@@ -2680,8 +2701,8 @@ function startCollector(options) {
       }
       throwIfAborted(signal);
       // The next local tick also fences pricing changes during publication.
-      if (localTodayKey(collectionDate(options.now)) !== context.day || pricingFingerprint(options) !== context.pricing
-        || collectionCalendarKey(collectionDate(options.now)) !== context.calendar) {
+      if (localTodayKey(collectionDate(options.now), options.usageTimeZone) !== context.day || pricingFingerprint(options) !== context.pricing
+        || collectionCalendarKey(collectionDate(options.now), options.usageTimeZone) !== context.calendar) {
         throw new Error('Cursor snapshot inputs changed during cache scan');
       }
       return next;
@@ -2942,8 +2963,8 @@ function startCollector(options) {
     const visibilityRevision = codexVisibilityRevision;
     const tickStartedAt = Date.now();
     const collectedAt = collectionDate(options.now);
-    const todayKey = localTodayKey(collectedAt);
-    const tickCalendarKey = collectionCalendarKey(collectedAt);
+    const todayKey = localTodayKey(collectedAt, options.usageTimeZone);
+    const tickCalendarKey = collectionCalendarKey(collectedAt, options.usageTimeZone);
     const timezoneChanged = Boolean(anchor && anchor.calendarKey !== tickCalendarKey);
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
@@ -3473,7 +3494,7 @@ function startCollector(options) {
       if (stopped || runtimeSignal.aborted) return false;
     }
     if (cursorSource) {
-      const context = { day: localTodayKey(collectionDate(options.now)), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now)) };
+      const context = { day: localTodayKey(collectionDate(options.now), options.usageTimeZone), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now), options.usageTimeZone) };
       try {
         // Context/explicit waits are outside tickInFlight. Other tools keep
         // collecting while a requested Cursor refresh owns its separate lane.
@@ -3948,6 +3969,13 @@ function startCollector(options) {
     return job;
   }
 
+  function scheduleIntervalTick() {
+    if (stopped) return;
+    const now = collectionDate(options.now);
+    const midnight = Date.parse(computePeriodWindows(now, options.usageTimeZone).today.endsAt);
+    intervalTimer = setTimeout(loop, Math.min(intervalMs, Math.max(1, midnight - now.getTime())));
+  }
+
   function loop() {
     if (stopped) return;
     const awaitAmp = options.awaitInitialAmpSync === true && !initialCollectionComplete && trackedClients.has('amp');
@@ -3965,7 +3993,10 @@ function startCollector(options) {
     // Native watchers are an optimization, not the source of truth. Always
     // retain the hourly reconciliation path for missed events, newly created
     // client directories, WSL-only activity, and cross-day metadata refreshes.
-    const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
+    const now = collectionDate(options.now);
+    const todayKey = localTodayKey(now, options.usageTimeZone);
+    const calendarChanged = Boolean(anchor && (anchor.dateKey !== todayKey
+      || anchor.calendarKey !== collectionCalendarKey(now, options.usageTimeZone)));
     const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
     const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
@@ -3981,14 +4012,14 @@ function startCollector(options) {
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
-      intervalTimer = setTimeout(loop, intervalMs);
+      scheduleIntervalTick();
       return;
     }
     // Full scan at least once per FULL_SCAN_INTERVAL_MS so the anchor
     // does not drift from reality over a long-running session.
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
-    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
+    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === todayKey);
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync
@@ -4002,10 +4033,7 @@ function startCollector(options) {
       ...(anchorToday ? { todayOnly: true, refreshWsl: true, targetClients } : {}),
       ...(sourceSelfSync ? { sourceSelfSync } : {}),
       activityRevision: activityRevisionAtStart
-    }).finally(() => {
-      if (stopped) return;
-      intervalTimer = setTimeout(loop, intervalMs);
-    });
+    }).finally(scheduleIntervalTick);
   }
 
   function pollSessionActivity() {
@@ -4176,7 +4204,7 @@ function startCollector(options) {
       throw new TypeError(`Unsupported targeted usage client: ${normalized || '(empty)'}`);
     }
     if (normalized === 'cursor' && cursorSource && refreshOptions.forceSync !== true) {
-      return cursorSource.readCache({ day: localTodayKey(collectionDate(options.now)), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now)) })
+      return cursorSource.readCache({ day: localTodayKey(collectionDate(options.now), options.usageTimeZone), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now), options.usageTimeZone) })
         .then(() => runTick('client:cursor', { forceHistory: true, cursorSnapshotRefresh: true }))
         .catch(error => {
           if (!stopped) {

@@ -399,6 +399,7 @@ const {
   usageConfigFingerprint,
   usageConfigFromSettings
 } = require('./runtimeConfig');
+const { isUsageDayKey, normalizeUsageTimeZone, zonedUsageDay } = require('../shared/usageCalendar');
 const {
   CUSTOM_SCAN_CLIENT_IDS,
   customScanPathLimitError,
@@ -783,6 +784,7 @@ function defaultSettings() {
     exportDir: '',
     exportIntervalMs: 60 * 1000,
     collectionMode: 'live',
+    usageTimeZone: '',
     collectionIntervalMs: 5 * 60 * 1000,
     syncUploadIntervalMs: normalizeSyncUploadIntervalMs(process.env.TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS),
     serviceProviderDisplayOrder: '',
@@ -900,7 +902,7 @@ function resettableSettingsDefaults() {
     'systemGlass', 'windowsBackdrop', 'macBackdrop', 'textSize', 'reduceMotion', 'tokenNumberAnimation',
     'showCompactTotalTokens', 'detailTokensUseCompactUnits', 'compactTokenUnits', 'showLiveTokenRate', 'liveTokenRateScope',
     'settingsInTitlebar', 'showLiveDot', 'showToolIcons', 'titleIconOnly',
-    'collectionMode', 'exportIntervalMs',
+    'collectionMode', 'usageTimeZone', 'exportIntervalMs',
     'showLimitSource', 'showLimitUsed', 'workbuddyQuotaTotalEnabled', 'syncUploadIntervalMs'
   ];
   return {
@@ -2261,6 +2263,7 @@ function readSettings() {
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
     merged.collectionMode = normalizeCollectionMode(merged.collectionMode);
+    merged.usageTimeZone = normalizeUsageTimeZone(merged.usageTimeZone);
     merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
@@ -4624,6 +4627,10 @@ function injectLocalDeviceStatus(stats) {
   })) };
   if (mode !== 'local') {
     snapshotLocalDevices.set(stats, { localDevice: lastCollectedDevice });
+    delete stats.localSessionPeriodWindows;
+    if (stats.nativeSessions && lastCollectedDevice?.deviceId === settings?.deviceId && lastCollectedDevice?.periodWindows) {
+      stats.localSessionPeriodWindows = lastCollectedDevice.periodWindows;
+    }
     delete stats.localFixedRangeRevision;
     if (settings?.hubMode === 'client' && ownsUsageRuntime() && lastCollectedDevice?.nativeRanges
       && stats.devices.some(device => device.deviceId === lastCollectedDevice.deviceId
@@ -5209,6 +5216,7 @@ function primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner) {
       envelope: electronDeviceEnvelope(),
       clients: usageOptions.clients,
       allTimeSince: usageOptions.allTimeSince,
+      usageTimeZone: usageOptions.usageTimeZone,
       projectsEnabled: usageOptions.projectsEnabled,
       customScanPaths: usageOptions.customScanPaths,
       wslScanEnabled: usageOptions.wslScanEnabled,
@@ -6141,8 +6149,11 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
     return {};
   }
 
-  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || []);
-  const todayKey = fixedPeriodRangesApi.localDayKey();
+  const statsDevices = visibleStats.devices || [];
+  scheduleEdgeDockPeriodRollover(statsDevices);
+  const local = mode === 'local' ? statsDevices[0]
+    : statsDevices.find(device => device.deviceId === (visibleStats.localDeviceId || settings?.deviceId));
+  const todayKey = fixedPeriodRangesApi.deviceDayState(local, { now: Date.now() })?.currentKey || fixedPeriodRangesApi.localDayKey();
   const locale = collectorCalendarLocale();
   const native = {};
   if (mode === 'local') {
@@ -9068,6 +9079,7 @@ app.whenReady().then(() => {
       sessionUsageArchiveEnabled,
       wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),
       collectionMode: normalizeCollectionMode(patch.collectionMode ?? settings.collectionMode),
+      usageTimeZone: patch.usageTimeZone === undefined ? settings.usageTimeZone : normalizeUsageTimeZone(patch.usageTimeZone),
       collectionIntervalMs: normalizeCollectionIntervalMs(patch.collectionIntervalMs ?? settings.collectionIntervalMs),
       syncUploadIntervalMs: normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs ?? settings.syncUploadIntervalMs),
       serviceProviderDisplayOrder: patch.serviceProviderDisplayOrder !== undefined ? String(patch.serviceProviderDisplayOrder || '') : (settings.serviceProviderDisplayOrder || ''),
@@ -9502,14 +9514,35 @@ app.whenReady().then(() => {
     if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
     return { ok: true, dir: result.filePaths[0] };
   });
+  function sessionWindows(snapshot, preferLocal = false) {
+    const stats = snapshot && rendererSnapshots.get(snapshot.id, snapshot.source);
+    if (snapshot?.id != null && !stats) return null;
+    const device = stats?.devices?.find(device => device.deviceId === settings.deviceId);
+    const local = stats && snapshotLocalDevices.get(stats)?.localDevice;
+    return (preferLocal ? local || device : device || local)?.periodWindows || lastCollectedDevice?.periodWindows || {};
+  }
+  function capturedDetailWindows(windows) {
+    const timeZone = normalizeUsageTimeZone(windows?.timeZone);
+    const day = windows?.today?.key;
+    if (!timeZone || !isUsageDayKey(day)) return null;
+    const month = windows.month?.key;
+    return { timeZone, today: { key: day }, month: { key: isUsageDayKey(`${month}-01`) ? month : day.slice(0, 7) } };
+  }
+  function reasonixReportingDay(usageTimeZone) {
+    return usageTimeZone ? zonedUsageDay(Date.now(), usageTimeZone) : fixedPeriodRangesApi.localDayKey();
+  }
   let reasonixSessionRead;
-  ipcMain.handle('session:listReasonix', async (event) => {
+  ipcMain.handle('session:listReasonix', async (event, snapshot) => {
     if (event.sender !== mainWindow?.webContents || !trackedClientSet(clientsCsvForSetting(settings?.clients)).has('reasonix')) return {};
     const allTimeSince = settings.allTimeSince;
-    const todayKey = fixedPeriodRangesApi.localDayKey();
-    if (!reasonixSessionRead || reasonixSessionRead.allTimeSince !== allTimeSince || reasonixSessionRead.todayKey !== todayKey) {
-      const request = { allTimeSince, todayKey, promise: null };
-      request.promise = runSessionDetailWorker({ action: 'listReasonixSessions', allTimeSince }).finally(() => {
+    const calendar = sessionWindows(snapshot);
+    if (!calendar) return null;
+    const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
+    const todayKey = reasonixReportingDay(usageTimeZone);
+    const key = JSON.stringify([allTimeSince, usageTimeZone, todayKey]);
+    if (reasonixSessionRead?.key !== key) {
+      const request = { key, promise: null };
+      request.promise = runSessionDetailWorker({ action: 'listReasonixSessions', allTimeSince, usageTimeZone, todayKey }).finally(() => {
         if (reasonixSessionRead === request) reasonixSessionRead = null;
       });
       reasonixSessionRead = request;
@@ -9523,10 +9556,28 @@ app.whenReady().then(() => {
     ]));
   });
   ipcMain.handle('session:getDetail', (_event, args) => {
-    const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
-    if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
+    const {
+      client, sessionId, period, sessionCost, reasonixSessionRef, snapshot, snapshotSource,
+      isNativeLocal, resumedFromPriorPeriod, reportingWindows
+    } = args || {};
+    const source = snapshot?.source ?? snapshotSource;
+    if (source != null && source !== hubModeGeneration) return null;
+    const calendar = sessionWindows(snapshot, isNativeLocal || period === 'allTime')
+      || (snapshot?.source === hubModeGeneration ? capturedDetailWindows(reportingWindows) : null);
+    if (!calendar) return null;
+    const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
+    const day = client === 'reasonix' ? reasonixReportingDay(usageTimeZone) : calendar.today?.key;
+    const month = client === 'reasonix' ? day?.slice(0, 7) : calendar.month?.key || day?.slice(0, 7);
+    let selectedPeriod = period;
+    if (period === 'today' && day && !resumedFromPriorPeriod) selectedPeriod = `range:${day}:${day}`;
+    if (period === 'month' && /^\d{4}-\d{2}$/.test(month)) {
+      const start = `${month}-01`;
+      const end = new Date(`${start}T00:00:00Z`);
+      end.setUTCMonth(end.getUTCMonth() + 1, 0);
+      if (Number.isFinite(end.getTime())) selectedPeriod = `range:${start}:${end.toISOString().slice(0, 10)}`;
+    }
     return readSessionDetailForPlatform({
-      client, sessionId, period, sessionCost, reasonixSessionRef,
+      client, sessionId, period: selectedPeriod, sessionCost, reasonixSessionRef, usageTimeZone,
       customScanPaths: client === 'codex' ? { codex: settings?.customScanPaths?.codex } : undefined
     }, {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
