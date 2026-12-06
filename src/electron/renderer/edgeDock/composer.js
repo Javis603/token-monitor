@@ -5,18 +5,12 @@
 // extend with +) but is laid out for the dock: a vertical miniature rail on the
 // left, the selected item's options on the right.
 (function exposeEdgeDockComposer(root, factory) {
-  const node = typeof module === 'object' && module.exports;
-  const scope = node ? require('../../../shared/limits/accountScope') : root.TokenMonitorLimitAccountScope;
-  const providerPresentation = node ? require('../limits/providerPresentation') : root.TokenMonitorLimitProviderPresentation;
-  const api = factory(scope, providerPresentation);
-  if (node) module.exports = api;
+  const scope = typeof module === 'object' && module.exports ? require('../../../shared/limits/accountScope') : root.TokenMonitorLimitAccountScope;
+  const api = factory(scope);
+  if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorEdgeDockComposer = api;
-})(typeof window !== 'undefined' ? window : null, function createEdgeDockComposerApi(scope, providerPresentation) {
+})(typeof window !== 'undefined' ? window : null, function createEdgeDockComposerApi(scope) {
   const selectionKey = record => scope.accountSelectionKey(record.provider, record.accountKey, record.region);
-  const accountPlanLabel = account => account.provider === 'antigravity'
-    ? providerPresentation.limitProviderPlanDisplayLabel(account,
-        String(account.planLabel || '').trim() || providerPresentation.limitProviderLegacyPlanLabel(account))
-    : account.planLabel;
   function createEdgeDockComposer(deps) {
     const {
       root,
@@ -271,7 +265,7 @@
         const option = document.createElement('option');
         option.value = account.accountKey;
         option.textContent = account.accountDisplayName || account.accountName || maskEmail(account.accountEmail)
-          || accountPlanLabel(account) || providerLabel(item.provider);
+          || account.planLabel || providerLabel(item.provider);
         return option;
       });
       if (!accounts.some((account) => account.accountKey === item.accountKey)) {
@@ -489,15 +483,14 @@
           });
           const identity = account.accountDisplayName || account.accountName || maskEmail(account.accountEmail);
           const product = item.provider === 'mimo' ? mimoProductLabel(account) : '';
-          const planLabel = accountPlanLabel(account);
           const name = product || item.provider === 'alibaba'
             ? limitAccountTitle(item.provider, account, accounts.indexOf(account), accounts)
-            : identity || planLabel || providerLabel(item.provider);
+            : identity || account.planLabel || providerLabel(item.provider);
           const text = el('span', 'edge-dock-composer-account-name', name);
           text.setAttribute('aria-label', name);
           const planText = item.provider === 'alibaba'
             ? t(`settings.alibaba.${{ cn: 'planCn', intl: 'planIntl', 'cn-personal': 'planCnPersonal', 'intl-personal': 'planIntlPersonal' }[account.region] || 'planCn'}`)
-            : planLabel;
+            : account.planLabel;
           const plan = planText && name !== planText ? el('span', 'edge-dock-composer-account-plan', planText) : null;
           label.append(input, text);
           if (plan) label.append(plan);

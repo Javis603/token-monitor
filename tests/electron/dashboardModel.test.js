@@ -626,20 +626,6 @@ test('buildQuotaAccounts keys credits formatting off metric === credits across a
   assert.equal(ags[1].plan, 'Pro');
 });
 
-test('Dashboard quota accounts shorten Antigravity plan names from both label fields', () => {
-  const windows = [{ kind: 'weekly', label: 'Gemini weekly', remainingPercent: 70 }];
-  const providers = [
-    { provider: 'antigravity', accountKey: 'legacy', source: 'rpc', accountLabel: 'Antigravity Starter Quota', windows },
-    { provider: 'antigravity', accountKey: 'explicit', source: 'oauth', accountName: 'Personal', planLabel: 'Antigravity Pro', windows },
-    { provider: 'codex', accountKey: 'other', planLabel: 'Antigravity Team', windows }
-  ];
-  const quotas = model.buildQuotaAccounts({ limits: { providers } }, { showHomeLimitProviderNames: true });
-  assert.deepEqual(Object.fromEntries(quotas.filter(row => row.providerId === 'antigravity').map(row => [row.plan, row.name])), {
-    'Starter Quota': 'Antigravity', Pro: 'Antigravity · Personal'
-  });
-  assert.equal(quotas.find(row => row.providerId === 'codex').plan, 'Antigravity Team');
-});
-
 test('buildLiveVelocityModel projects Edge Dock speed/burn telemetry and scopes to selected machine', () => {
   const now = 1_760_000_000_000;
   const sample = {
