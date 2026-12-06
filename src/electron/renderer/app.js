@@ -6794,6 +6794,8 @@ function renderTrends() {
   const today = fixedPeriodTodayKey();
   const chartDays = state.period === 'today' ? charts.dailyUsageChartDates(points, state.stats, today) : null;
   const finalPoints = chartDays ? charts.patchTodayBar(points, todayTotal, chartDays.endDay, chartDays.liveDay) : points;
+  const summaryDay = chartDays && state.mode === 'sync' && !chartDays.liveDay
+    ? charts.localDayKey() : chartDays?.liveDay || today;
 
   // A loading range would describe its active time and peak from no data.
   if (finalPoints.length === 0 || state.periodLoadingReason) {
@@ -6812,7 +6814,7 @@ function renderTrends() {
     fixedSnapshot: fixed,
     daily: chartDays?.liveDay ? finalPoints : preview.daily,
     historySummary: preview.summary,
-    todayKey: chartDays?.liveDay || (state.mode === 'sync' ? charts.localDayKey() : today)
+    todayKey: summaryDay
   });
   const rangeLabel = fixed?.status === 'ready' || state.period === 'allTime'
     ? t('trends.range.year')
