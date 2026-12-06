@@ -623,8 +623,11 @@ function shortDate(key) {
 
 function axisEvery(list) { return Math.max(1, Math.ceil(list.length / 9)); }
 function todayKey(now = Date.now()) {
-  const local = !isSyncedStatsContext() && state.stats?.devices?.[0];
-  return fixedPeriodRangesApi.deviceDayState(local, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
+  const devices = state.stats?.devices || [];
+  const selected = state.selectedDeviceId !== 'all'
+    && devices.find(device => (device.deviceId || device.id) === state.selectedDeviceId);
+  const device = devices.length === 1 ? devices[0] : selected;
+  return fixedPeriodRangesApi.deviceDayState(device, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
 }
 
 function daysBetween(a, b) {

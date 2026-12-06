@@ -648,6 +648,41 @@ test('Dashboard Trends renders the selected calendar range and labels unrecorded
   assert.match(js, /t\('dashboard\.noRecord'\)/);
 });
 
+test('Synced Dashboard chart ranges follow a single or selected device calendar', () => {
+  const fixedPeriodRangesApi = require('../../src/electron/renderer/fixedPeriodRanges');
+  const { dailyWindow } = require('../../src/electron/renderer/usageCharts');
+  const now = Date.parse('2026-12-07T04:00:00Z');
+  const viewerDay = '2026-12-07';
+  const losAngeles = {
+    deviceId: 'mac',
+    periodWindows: { timeZone: 'America/Los_Angeles', today: { key: '2026-12-06', endsAt: '2026-12-07T08:00:00Z' } }
+  };
+  const utc = {
+    deviceId: 'remote',
+    periodWindows: { timeZone: 'UTC', today: { key: viewerDay, endsAt: '2026-12-08T00:00:00Z' } }
+  };
+  const state = { selectedDeviceId: 'all', stats: { mode: 'sync', devices: [losAngeles] } };
+  const todayKey = dashboardFunction('todayKey', '\nfunction daysBetween', {
+    state, isSyncedStatsContext: () => true,
+    fixedPeriodRangesApi: { ...fixedPeriodRangesApi, localDayKey: () => viewerDay }
+  });
+  const rows = ['2026-11-30', ...Array.from({ length: 6 }, (_, i) => `2026-12-0${i + 1}`)]
+    .map(date => ({ date, tokens: 100 }));
+  function totals() {
+    const window = dailyWindow(rows, { days: 7, todayKey: todayKey(now) });
+    return [window[0].date, window.at(-1).date, window.reduce((sum, row) => sum + row.tokens, 0)];
+  }
+
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
+  state.stats.devices = [losAngeles, utc];
+  state.selectedDeviceId = 'mac';
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
+  state.selectedDeviceId = 'remote';
+  assert.equal(todayKey(now), viewerDay);
+  state.selectedDeviceId = 'all';
+  assert.equal(todayKey(now), viewerDay);
+});
+
 test('Hero labels partial coverage and distinguishes unavailable totals from zero', () => {
   const classes = new Set();
   const coverage = { textContent: '', classList: {
