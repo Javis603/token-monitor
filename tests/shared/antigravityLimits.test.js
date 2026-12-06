@@ -162,7 +162,7 @@ test('fetchAntigravityLimits does not invent session windows for Starter account
     })
   });
 
-  assert.equal(result.accountLabel, 'Antigravity Starter Quota');
+  assert.equal(result.accountLabel, 'Starter Quota');
   assert.deepEqual(result.windows.map((window) => [window.label, window.kind]), [
     ['Gemini weekly', 'weekly'],
     ['Claude/GPT weekly', 'weekly']

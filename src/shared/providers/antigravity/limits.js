@@ -40,7 +40,7 @@ function mergeMissingOAuthGroups(local, existing) {
 
 function antigravityPlanLabelFromParts(...parts) {
   const text = parts.map((part) => String(part || '').trim()).find(Boolean) || '';
-  const raw = cleanPlanText(text, ['google', 'ai']);
+  const raw = cleanPlanText(text, ['google', 'ai', 'antigravity']);
   if (!raw) return '';
   return planLabelFromParts(raw);
 }
