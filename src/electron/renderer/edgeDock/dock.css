@@ -866,6 +866,11 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
    widget stylesheet this page also loads — including the two-column grid, so a
    card pairs Session with Weekly exactly as the page does. What is left here is
    what a 280px card needs that a resizable page does not. */
+/* Let a plan label truncate within the card instead of growing the shared
+   account column and pushing every account's weekly quota past the edge. */
+.edge-dock-accounts :is(.limit-row, .limit-account-list) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .edge-dock-accounts .limit-windows {
   gap: 9px 12px;
 }

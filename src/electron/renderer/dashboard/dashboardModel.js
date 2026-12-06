@@ -22,11 +22,12 @@
     isNode ? require('../tokenRatePresentation') : win?.TokenMonitorTokenRate,
     isNode ? require('../accountIdentity') : win?.TokenMonitorAccountIdentity,
     isNode ? require('../sessionRows') : win?.TokenMonitorSessionRows,
-    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard
+    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard,
+    isNode ? require('../providers/antigravity/presentation') : win?.TokenMonitorProviderPresentationPolicies?.antigravity
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {any} antigravityPresentation */ function createDashboardModelApi(
   usageCharts,
   vendorPresentation,
   deviceKindApi,
@@ -43,7 +44,8 @@
   tokenRateApi,
   accountIdentityApi,
   sessionRowsApi,
-  reasonixSessionGuard
+  reasonixSessionGuard,
+  antigravityPresentation
 ) {
   /** @param {unknown} value */
   function n(value) {
@@ -1010,11 +1012,14 @@
     const colors = { ...(usageCharts?.clientColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
     const maskEmail = settings?.maskLimitAccountEmails === true;
     const showProviderTitle = settings?.showHomeLimitProviderNames === true || settings?.showToolIcons === false;
-    /** @param {unknown} value */
-    const formatPlanDisplayLabel = (value) => {
+    /** @param {any} provider @param {unknown} value */
+    const formatPlanDisplayLabel = (provider, value) => {
       const label = String(value || '').trim();
       if (!label || label.includes('@')) return '';
-      return label.replace(/^[a-z]/, (letter) => letter.toUpperCase());
+      const display = label.replace(/^[a-z]/, (letter) => letter.toUpperCase());
+      return String(provider?.provider || '').trim().toLowerCase() === 'antigravity'
+        ? antigravityPresentation.planLabel(display)
+        : display;
     };
     /** @param {string} providerId @param {any} win */
     const isWindowHidden = (providerId, win) => (
@@ -1034,17 +1039,17 @@
           compact: false,
           accountPlan: (/** @type {any} */ provider) => {
             const explicit = String(provider?.planLabel || provider?.plan || '').trim();
-            if (explicit) return formatPlanDisplayLabel(explicit);
-            const legacy = String(provider?.accountLabel || '').trim();
-            return legacy && !legacy.includes('@') ? formatPlanDisplayLabel(legacy) : '';
+            return formatPlanDisplayLabel(provider, explicit || provider?.accountLabel);
           },
           accountName: (/** @type {any} */ provider, /** @type {number} */ index, /** @type {any[]} */ providerEntries) => {
             const id = String(provider?.provider || '').trim().toLowerCase();
             const option = providerOptions.find(entry => entry.id === id);
             const label = option?.label || String(provider?.provider || id);
             if (!Array.isArray(providerEntries) || providerEntries.length <= 1) return label;
+            // Antigravity's legacy accountLabel describes the plan.
+            const legacyAccountTitle = id === 'antigravity' ? '' : provider?.accountLabel;
             const accountTitle = accountIdentityApi?.accountTitleLabel?.(provider, providerEntries, { maskEmail, index })
-              || String(provider?.accountLabel || provider?.accountName || provider?.label || provider?.region || '').trim();
+              || String(legacyAccountTitle || provider?.accountName || provider?.label || provider?.region || '').trim();
             if (!accountTitle) return label;
             return showProviderTitle ? `${label} · ${accountTitle}` : accountTitle;
           }

@@ -67,9 +67,23 @@ function accountChoices(provider, rows, presentationApi, settings = {}) {
   all(root).find((node) => node.className === 'edge-dock-composer-item').listeners.click();
   return {
     composer,
-    names: () => all(root).filter((node) => node.className === 'edge-dock-composer-account-name').map((node) => node.textContent)
+    names: () => all(root).filter((node) => node.className === 'edge-dock-composer-account-name').map((node) => node.textContent),
+    plans: () => all(root).filter((node) => node.className === 'edge-dock-composer-account-plan').map((node) => node.textContent)
   };
 }
+
+test('dock account choices show Antigravity plans without the provider prefix', () => {
+  const previousDocument = global.document;
+  global.document = { createElement: (tag) => new Element(tag), activeElement: null };
+  try {
+    const accounts = accountChoices('antigravity', [
+      { provider: 'antigravity', accountKey: 'starter', accountName: 'Starter account', planLabel: 'Antigravity Starter Quota' },
+      { provider: 'antigravity', accountKey: 'pro', planLabel: 'Antigravity Pro' }
+    ], { connectedLimitProviders: () => ['antigravity'] });
+    assert.deepEqual(accounts.names(), ['Starter account', 'Pro']);
+    assert.deepEqual(accounts.plans(), ['Starter Quota']);
+  } finally { global.document = previousDocument; }
+});
 
 test('dock account choices distinguish MiMo products without changing sibling providers', () => {
   const previousDocument = global.document;

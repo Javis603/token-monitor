@@ -93,6 +93,14 @@ test('Zed plan labels omit only the redundant provider prefix', () => {
   assert.equal(limitProviderPlanDisplayLabel('codex', 'ChatGPT Plus'), 'ChatGPT Plus');
 });
 
+test('Antigravity plan labels omit the leading provider name', () => {
+  assert.equal(limitProviderPlanDisplayLabel('antigravity', 'Antigravity Starter Quota'), 'Starter Quota');
+  assert.equal(limitProviderPlanDisplayLabel('antigravity', 'antigravity  Pro'), 'Pro');
+  assert.equal(limitProviderPlanDisplayLabel('antigravity', 'Pro'), 'Pro');
+  assert.equal(limitProviderPlanDisplayLabel('antigravity', 'Antigravity'), 'Antigravity');
+  assert.equal(limitProviderPlanDisplayLabel('antigravity', 'Workspace Antigravity'), 'Workspace Antigravity');
+});
+
 test('Codex additional quota display names map gpt-reserve and preserve unknown names', () => {
   assert.equal(codexAdditionalQuotaDisplayName('gpt-reserve'), 'Luna Reserve');
   assert.equal(codexAdditionalQuotaDisplayName(' GPT-RESERVE '), 'Luna Reserve');

@@ -1801,6 +1801,7 @@ test('account plan details honor provider plan policies and do not repeat identi
     ['cursor', { accountLabel: 'user@example.com', accountEmail: 'user@example.com' }, ''],
     ['qoder', { accountLabel: 'User', accountName: 'User' }, ''],
     ['mimo', { accountLabel: 'Console', planLabel: 'Pro' }, 'Pro'],
+    ['antigravity', { accountLabel: 'Antigravity Starter Quota' }, 'Starter Quota'],
     ['minimax', { accountLabel: 'Profile' }, ''],
     ['qoder', { accountLabel: 'Old', planLabel: 'Premium' }, 'Premium']
   ]) {
@@ -1812,6 +1813,23 @@ test('account plan details honor provider plan policies and do not repeat identi
     // A pasted credential is the default origin, so no provenance is appended.
     assert.equal(detail, expected, provider);
   }
+});
+
+test('Antigravity shortens displayed custom plan labels and edits the original label', () => {
+  const h = harness();
+  const panel = createPanel({
+    form: { id: 'antigravity', fields: [] }, label: 'Antigravity', document: h.document, t,
+    ipc: h.ipc, forms: {}, preserveScroll: fn => fn(), onChanged() {}, openExternal() {}
+  });
+  h.document.root.append(panel.element);
+  const slot = { id: 'cli', accountKey: 'cli', enabled: true, fingerprint: '123' };
+  const reading = { provider: 'antigravity', accountKey: 'cli', status: 'ok', source: 'cli' };
+  const planLabel = 'Antigravity Starter Quota';
+  panel.update([slot], [reading], { presentation: { planLabels: { cli: planLabel } } });
+  const row = [...panel.element.walk()].find(node => node.dataset.slotId === 'cli');
+  assert.equal(row.querySelector('.slot-detail').textContent, 'Starter Quota');
+  h.click(row, 'Edit plan label');
+  assert.equal(row.querySelector('.slot-rename').value, planLabel);
 });
 
 test('healthy account shows its source with accessible status; failures keep explicit status and source detail', () => {

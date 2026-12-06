@@ -52,7 +52,7 @@
     if (!value) return '';
     const identities = [slot.accountEmail, slot.accountName, row.accountEmail, row.email, row.accountName];
     if (identities.some(identity => identity && String(identity).toLowerCase() === String(value).toLowerCase())) return '';
-    return presentationApi.limitProviderPlanDisplayLabel(row, value);
+    return value;
   }
   // `probing` says a refresh that will answer for this account is in flight.
   // Without a reading, that is a check still running, not a failed one.
@@ -985,7 +985,7 @@
         const provenance = secondary && secondary !== source ? secondary : !source && slot.source === 'environment'
           ? t('settings.limits.sources.env') : '';
         const canEditPlan = supportsManualPlanLabel(reading);
-        const plan = effectivePlanLabel(slot, reading);
+        const plan = presentationApi.limitProviderPlanDisplayLabel(reading || form.id, effectivePlanLabel(slot, reading));
         const detail = [...(!slot.credentialFor ? [maskEmail(plan)] : []),
           status !== 'connected' || sharesStatus ? source : '', provenance, detailText(slot)]
           .filter((value, index, all) => value && all.indexOf(value) === index).join(' · ');
