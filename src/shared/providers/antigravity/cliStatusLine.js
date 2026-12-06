@@ -68,22 +68,25 @@ function readSnapshot(file, now) {
     return null;
   }
   if (!snapshot) return null;
-  const groups = GROUPS.map(([id, displayName]) => ({
-    displayName,
-    buckets: [`${id}-5h`, `${id}-weekly`].flatMap(bucketId => {
+  const groups = [];
+  for (const [id, displayName] of GROUPS) {
+    const bucketIds = [`${id}-5h`, `${id}-weekly`];
+    const buckets = bucketIds.flatMap(bucketId => {
       const bucket = snapshot.quota[bucketId];
       if (!bucket) return [];
       const resetElapsed = bucket.reset_time && Date.parse(bucket.reset_time) <= now;
-      // The CLI can report a fully replenished bucket with its previous reset time.
-      if (resetElapsed && bucket.remaining_fraction !== 1) return [];
+      // Replenished and disabled buckets can still carry their previous reset time.
+      if (resetElapsed && !bucket.disabled && bucket.remaining_fraction !== 1) return [];
       return [{
         bucketId,
         remainingFraction: bucket.remaining_fraction,
         resetTime: resetElapsed ? null : bucket.reset_time,
         disabled: bucket.disabled
       }];
-    })
-  }));
+    });
+    if (!buckets.length && bucketIds.some(bucketId => snapshot.quota[bucketId])) return false;
+    groups.push({ displayName, buckets });
+  }
   const { _quotaSummaryWindows } = require('./probe');
   const windows = _quotaSummaryWindows({ groups });
   if (!windows.some(window => window.showMeter)) return null;

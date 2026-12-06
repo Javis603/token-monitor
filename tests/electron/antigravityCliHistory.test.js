@@ -68,6 +68,7 @@ test('Antigravity CLI retains the captured quota while the probe shuts down', as
   const frame = statusLine('fixture@example.com', 0.5);
   frame.quota['3p-5h'] = { remaining_fraction: 1, reset_time: elapsed };
   frame.quota['3p-weekly'] = { remaining_fraction: 0.75, reset_time: elapsed };
+  frame.quota['gemini-argon-wtu-weekly'] = { disabled: true, reset_time: elapsed };
   const reading = await readStatusLineQuota('agy', {
     env: {},
     now: () => new Date(2026, 10, 3, 9).getTime(),
@@ -85,14 +86,31 @@ test('Antigravity CLI retains the captured quota while the probe shuts down', as
     }
   });
   assert.equal(reading?.accountEmail, 'fixture@example.com');
-  assert.deepEqual(reading.windows.map(({ name, remainingFraction, resetTime }) => [name, remainingFraction, resetTime]), [
-    ['Gemini weekly', 0.5, FIXTURE_RESET],
-    ['Claude/GPT 5-hour', 1, null]
+  assert.deepEqual(reading.windows.map(({ name, remainingFraction, resetTime, showMeter }) => [
+    name, remainingFraction, resetTime, showMeter
+  ]), [
+    ['Gemini weekly', 0.5, FIXTURE_RESET, true],
+    ['Gemini 4 Argon weekly', null, null, false],
+    ['Claude/GPT 5-hour', 1, null, true]
   ]);
 });
 
 const startPty = { darwin: startMacStatusLine, linux: startLinuxStatusLine }[process.platform];
 test(`automatic Antigravity CLI A → B → A resumes A’s persistent history on ${process.platform}`, { skip: !startPty }, async t => {
+  if (process.platform === 'linux') {
+    const guard = require.resolve('../../src/shared/providers/antigravity/cliLandlock');
+    const check = spawnSync(process.execPath, [guard, process.execPath, '-p', 'true'], {
+      cwd: os.tmpdir(), encoding: 'utf8'
+    });
+    assert.ifError(check.error);
+    // The guard exits silently with status 1 when it cannot apply Landlock.
+    if (check.status === 1 && check.stdout === '' && check.stderr === '') {
+      t.skip('Landlock filesystem protection is unavailable');
+      return;
+    }
+    assert.equal(check.status, 0, check.stderr);
+    assert.equal(check.stdout.trim(), 'true');
+  }
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-cli-history-'));
   const home = path.join(directory, "settings owner's home");
   const cliSettings = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
@@ -179,6 +197,7 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
         num_turns: 0,
         command: { data: { groups: [
           { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] },
+          { name: 'Claude/GPT', buckets: [{ window: 'weekly', remaining_fraction: 0.75 }] },
           { name: 'Extra', buckets: [{ window: 'weekly', remaining_fraction: 0.25 }] }
         ] } }
       });
@@ -230,17 +249,21 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
   assert.deepEqual(await points(anonymous), [[time(0), 50]]);
   assert.deepEqual(cliCalls, [['--version'], ['usage', '--json'], ['--version'], ['--version'], ['--version']]);
 
-  frame = statusLine('a@example.com', 1);
-  frame.quota['extra-weekly'] = { remaining_fraction: 0.25 };
-  now = time(26);
-  const fallback = await refresh();
-  assert.equal(fallback.accountEmail, '');
-  assert.equal(fallback.accountKey, anonymous.accountKey);
-  assert.equal(fallback.windows[0].usedPercent, 50);
-  assert.deepEqual(fallback.windows.map(window => window.label), ['Gemini weekly', 'Extra weekly']);
-  assert.deepEqual(cliCalls.slice(-2), [['--version'], ['usage', '--json']]);
+  async function checkFallback(minute, quota) {
+    frame = statusLine('a@example.com', 1);
+    Object.assign(frame.quota, quota);
+    now = time(minute);
+    const fallback = await refresh();
+    assert.equal(fallback.accountEmail, '');
+    assert.equal(fallback.accountKey, anonymous.accountKey);
+    assert.equal(fallback.windows[0].usedPercent, 50);
+    assert.deepEqual(fallback.windows.map(window => window.label), ['Gemini weekly', 'Claude/GPT weekly', 'Extra weekly']);
+    assert.deepEqual(cliCalls.slice(-2), [['--version'], ['usage', '--json']]);
+  }
+  await checkFallback(26, { 'extra-weekly': { remaining_fraction: 0.25 } });
+  await checkFallback(27, { '3p-weekly': { remaining_fraction: 0.5, reset_time: new Date(time(0)).toISOString() } });
   assert.deepEqual(await points(nextA), [[time(5), 12.5], [time(15), 25]]);
-  assert.equal(new Set(probes.map(probe => probe.cwd)).size, 5);
+  assert.equal(new Set(probes.map(probe => probe.cwd)).size, 6);
   for (const probe of probes) {
     assert.equal(probe.titleRan, false);
     assert.equal(fs.existsSync(probe.cwd), false);
