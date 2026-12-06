@@ -2816,9 +2816,11 @@ function startCollector(options) {
         // re-merge the old WSL totals before the first full tick clears them.
         wslAnchor = options.wslScanEnabled === true ? (saved.wslBundle || null) : null;
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
-        // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
-        // a full scan on the first interval tick (see loop()).
-        if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
+        // A saved legacy range has no extra day for daily publication. Keep the
+        // anchor for previews and let the first interval tick rebuild it.
+        const needsDailyRescan = options.dailySessionSyncEnabled === true
+          && anchor.nativePastRanges && !anchor.dailySessionPastDays;
+        if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
       }
     } catch (_) {}
   }

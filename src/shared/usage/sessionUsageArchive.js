@@ -27,9 +27,8 @@ const {
   supersedingCursorSessionId
 } = require('../providers/cursor/sessionGuard');
 
-// Native ranges reach back 29 days before Today; their retained days live as
-// long as the longest range can show them.
-const SESSION_DAY_RETENTION = 30;
+// Daily Hub detail includes the 30th day before Today for 31-day months.
+const SESSION_DAY_RETENTION = 31;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function dayKeyAddDays(key, delta) {
