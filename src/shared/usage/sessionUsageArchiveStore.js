@@ -255,16 +255,33 @@ function createSessionUsageArchiveStore(options = {}) {
       if (storedVersion && Number(storedVersion) !== SESSION_ARCHIVE_DATABASE_VERSION) {
         throw new Error(`unsupported session archive database version: ${storedVersion}`);
       }
-      // Older agents rewrite the whole row with only the fields they know.
-      // Keep the calendars while accepting their updates to the original fields.
+      // An old writer strips calendar metadata. Use its rolling observations'
+      // capture stamps to restore metadata only for windows it did not replace.
       database.exec(`
         CREATE TRIGGER IF NOT EXISTS preserve_session_calendars
         AFTER UPDATE OF entry_json ON sessions
-        WHEN json_valid(OLD.entry_json) AND json_type(OLD.entry_json, '$.calendars') = 'object'
+        WHEN json_valid(OLD.entry_json) AND json_valid(NEW.entry_json)
           AND json_type(NEW.entry_json, '$.calendars') IS NULL
+          AND (json_type(OLD.entry_json, '$.calendars') = 'object' OR json_type(OLD.entry_json, '$.timeZone') = 'text')
         BEGIN
           UPDATE sessions
-          SET entry_json = json_set(NEW.entry_json, '$.calendars', json_extract(OLD.entry_json, '$.calendars'))
+          SET entry_json = json_set(
+            NEW.entry_json,
+            '$.calendars', json_extract(OLD.entry_json, '$.calendars'),
+            '$.timeZone', CASE WHEN NOT EXISTS (
+              SELECT 1 FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
+              WHERE incoming.key IN ('today', 'month') AND json_extract(incoming.value, '$.capturedAt')
+                IS NOT json_extract(OLD.entry_json, '$.periodWindows.' || incoming.key || '.capturedAt')
+            ) THEN json_extract(OLD.entry_json, '$.timeZone') END,
+            '$.periodWindows', json((
+              SELECT json_group_object(incoming.key, json(CASE
+                WHEN incoming.key IN ('today', 'month') AND json_extract(incoming.value, '$.capturedAt')
+                  = json_extract(previous.value, '$.capturedAt') THEN previous.value
+                ELSE incoming.value END))
+              FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
+              LEFT JOIN json_each(OLD.entry_json, '$.periodWindows') AS previous USING (key)
+            ))
+          )
           WHERE session_key = NEW.session_key;
         END;
       `);

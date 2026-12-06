@@ -257,9 +257,11 @@ function canonicalSessionUsageArchive(value) {
 // root, and a different calendar gets its own rolling periods and dated rows.
 function calendarObservations(entry, timeZone, systemTimeZone, write = false) {
   if (!entry) return undefined;
+  const scoped = entry.calendars?.[timeZone];
+  if (scoped) return scoped;
   if (write && !entry.timeZone) entry.timeZone = systemTimeZone;
   if ((entry.timeZone || systemTimeZone) === timeZone) return entry;
-  if (!write) return entry.calendars?.[timeZone];
+  if (!write) return undefined;
   const calendars = entry.calendars ||= Object.create(null);
   return calendars[timeZone] ||= { timeZone, periods: {}, periodWindows: {} };
 }
@@ -282,9 +284,14 @@ function retainEndedToday(entry, oldestDay, systemTimeZone) {
 function pruneExpiredSessionUsagePeriods(archive, capturedAt, changedKeys) {
   const day = localDay(capturedAt);
   const month = day.slice(0, 7);
+  const midnight = new Date(capturedAt);
+  midnight.setHours(0, 0, 0, 0);
+  const boundary = midnight.toISOString();
+  const advancesDay = !archive.prunedDay || archive.prunedDay < day;
+  const advancesBoundary = !archive.prunedBefore || archive.prunedBefore < boundary;
   // Collector snapshots can finish out of order across processes. A stale
   // snapshot must never move the pruning frontier backwards.
-  const pruneDay = !archive.prunedDay || archive.prunedDay < day;
+  const pruneDay = advancesDay || advancesBoundary;
   const pruneMonth = !archive.prunedMonth || archive.prunedMonth < month;
   if (!pruneDay && !pruneMonth) return;
 
@@ -343,14 +350,8 @@ function pruneExpiredSessionUsagePeriods(archive, capturedAt, changedKeys) {
       changedKeys.add(key);
     }
   }
-  if (pruneDay) {
-    archive.prunedDay = day;
-    // Keep the writer’s midnight as an instant for a reader with a different TZ.
-    const midnight = new Date(capturedAt);
-    midnight.setHours(0, 0, 0, 0);
-    const boundary = midnight.toISOString();
-    if (!archive.prunedBefore || archive.prunedBefore < boundary) archive.prunedBefore = boundary;
-  }
+  if (advancesDay) archive.prunedDay = day;
+  if (advancesBoundary) archive.prunedBefore = boundary;
   if (pruneMonth) archive.prunedMonth = month;
 }
 
@@ -390,7 +391,10 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
   const month = day.slice(0, 7);
   const windows = deviceRecord.periodWindows;
   const systemDay = localDay(captureDate);
-  const systemFrontier = Date.parse(archive.prunedBefore || `${archive.prunedDay}T00:00:00`);
+  // Old writers only persist a date. UTC+14 is the earliest possible midnight
+  // for it, so this bound never mistakes an open window for expired usage.
+  const legacyFrontier = Date.parse(`${archive.prunedDay}T00:00:00Z`) - 14 * 60 * 60 * 1000;
+  const systemFrontier = Math.max(Date.parse(archive.prunedBefore) || -Infinity, legacyFrontier || -Infinity);
   const sourceArchivedKeys = new Set(deviceRecord.codexLocalSessionKeys || []);
   // This marks completed App report requests, not parser completeness. A
   // Today-only tick and a progressive preview cannot clear other observations.
@@ -732,7 +736,9 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
     const scoped = calendarObservations(entry, calendar.timeZone, calendar.systemTimeZone);
     for (const periodName of PERIODS) {
-      const observations = periodName === 'allTime' ? entry : scoped;
+      // A legacy update can replace one rolling window and leave other tagged windows at the root.
+      const rootMatches = !scoped && entry.periodWindows?.[periodName]?.timeZone === calendar.timeZone;
+      const observations = periodName === 'allTime' || rootMatches ? entry : scoped;
       const session = observations?.periods?.[periodName];
       if (!session || !shouldApplyPeriod(periodName, observations, calendar)) continue;
       // Same rule as the client archive: never create a period the summary does

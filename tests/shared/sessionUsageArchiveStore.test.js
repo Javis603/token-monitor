@@ -103,6 +103,36 @@ test('a shared archive uses the writer’s midnight when judging another process
   const stale = new Date('2026-12-05T16:02:00Z');
   assert.equal(west.capture({ ...summary(300, 'stale'), periodWindows: computePeriodWindows(stale) }, stale).error, null);
   assert.equal(west.refresh().sessions['codex:stale'].periods.today, undefined);
+
+  const justBeforeMidnight = new Date('2026-12-07T07:59:00Z');
+  const delayed = { ...summary(300, 'delayed'), periodWindows: computePeriodWindows(justBeforeMidnight) };
+  west.read(new Date('2026-12-07T08:01:00Z'));
+  assert.equal(west.capture(delayed, justBeforeMidnight).error, null);
+  assert.equal(west.refresh().sessions['codex:delayed'].periods.today, undefined);
+});
+
+test('a newer day from an old writer rejects a definitely expired Today capture', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-old-prune-'));
+  const store = createSessionUsageArchiveStore({ env: { TOKEN_MONITOR_SHARED_DIR: dir } });
+  const database = new DatabaseSync(store.databasePath);
+  const hostZone = process.env.TZ;
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    database.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.TZ = 'Asia/Shanghai';
+  store.read(new Date('2026-12-06T16:01:00Z'));
+  database.prepare("UPDATE metadata SET value = '2026-12-08' WHERE key = 'pruned-day'").run();
+  process.env.TZ = 'America/Los_Angeles';
+  const capturedAt = new Date('2026-12-07T07:59:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(capturedAt) }, capturedAt).error, null);
+  assert.equal(store.refresh().sessions['codex:one'].periods.today, undefined);
+  const stillOpen = new Date('2026-12-07T09:00:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(stillOpen) }, stillOpen).error, null);
+  assert.equal(store.refresh().sessions['codex:one'].periods.today?.totalTokens, 100);
 });
 
 test('an old writer can update All Time without erasing saved reporting calendars', t => {
@@ -110,23 +140,52 @@ test('an old writer can update All Time without erasing saved reporting calendar
   const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
   const store = createSessionUsageArchiveStore(options);
   const database = new DatabaseSync(store.databasePath);
-  t.after(() => { database.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const hostZone = process.env.TZ;
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    database.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const capturedAt = new Date('2026-11-02T18:00:00Z');
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone === 'Europe/London' ? 'UTC' : 'Europe/London';
+  process.env.TZ = 'Asia/Shanghai';
+  const systemWindows = computePeriodWindows(capturedAt);
+  assert.equal(store.capture({ ...summary(), periodWindows: systemWindows }, capturedAt).error, null);
+  const zone = 'America/Los_Angeles';
   const periodWindows = computePeriodWindows(capturedAt, zone);
-  assert.equal(store.capture({ ...summary(), periodWindows }, capturedAt).error, null);
+  assert.equal(store.capture({ ...summary(200), periodWindows }, capturedAt).error, null);
   const sessionKey = 'codex:one';
   const row = () => JSON.parse(database.prepare('SELECT entry_json FROM sessions WHERE session_key = ?').get(sessionKey).entry_json);
   const entry = row();
-  assert.equal(entry.calendars[zone].periods.today.totalTokens, 100);
+  assert.equal(entry.calendars[zone].periods.today.totalTokens, 200);
 
   delete entry.calendars;
-  entry.periods.allTime.totalTokens = 200;
+  delete entry.timeZone;
+  for (const window of Object.values(entry.periodWindows)) {
+    delete window.timeZone;
+    delete window.endsAt;
+  }
+  entry.periods.allTime.totalTokens = 300;
   database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?').run(JSON.stringify(entry), sessionKey);
-  assert.equal(row().periods.allTime.totalTokens, 200);
-  assert.equal(row().calendars?.[zone]?.periods.today.totalTokens, 100);
-
+  process.env.TZ = zone;
   store.release();
+  const totals = (windows) => {
+    const projected = applySessionUsageArchive({
+      periodWindows: windows, today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod()
+    }, store.refresh(), { now: capturedAt });
+    return [projected.today.totalTokens, projected.month.totalTokens, projected.allTime.totalTokens];
+  };
+  assert.deepEqual(totals(periodWindows), [200, 200, 300]);
+  assert.deepEqual(totals(systemWindows), [100, 100, 300]);
+
+  entry.periodWindows.today = { day: periodWindows.today.key, capturedAt: '2026-11-02T18:01:00Z' };
+  entry.periods.today.totalTokens = 400;
+  database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?').run(JSON.stringify(entry), sessionKey);
+  store.release();
+  assert.deepEqual(totals(periodWindows), [200, 200, 300]);
+  assert.deepEqual(totals(systemWindows), [0, 100, 300]);
+
   store.read(new Date('2027-01-01T12:00:00Z'));
   assert.equal(row().calendars?.[zone], undefined);
 });
