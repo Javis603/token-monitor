@@ -153,9 +153,11 @@ function normalizeCodexUsageRateLimit(rateLimit, meta = {}) {
   const source = rateLimit && typeof rateLimit === 'object' ? rateLimit : {};
   const primary = normalizeCodexUsageWindow(source.primaryWindow || source.primary_window);
   const secondary = normalizeCodexUsageWindow(source.secondaryWindow || source.secondary_window);
+  const credits = source.credits !== undefined ? source.credits : meta.credits;
   return {
     ...(primary ? { primary } : {}),
     ...(secondary ? { secondary } : {}),
+    ...(credits !== undefined ? { credits } : {}),
     ...(meta.limitId ? { limitId: meta.limitId } : {}),
     ...(meta.limitName ? { limitName: meta.limitName } : {}),
     planType: meta.planType
@@ -172,7 +174,11 @@ function normalizeCodexUsagePayload(payload = {}) {
 
   const planType = payload.planType ?? payload.plan_type;
   const rateLimit = payload.rateLimit ?? payload.rate_limit;
-  const rateLimits = normalizeCodexUsageRateLimit(rateLimit, { limitId: 'codex', planType });
+  const rateLimits = normalizeCodexUsageRateLimit(rateLimit, {
+    limitId: 'codex',
+    planType,
+    credits: payload.credits
+  });
   const rateLimitsByLimitId = { ...codexRateLimitsById(payload), codex: rateLimits };
   const additional = payload.additionalRateLimits ?? payload.additional_rate_limits;
   for (const entry of Array.isArray(additional) ? additional : []) {
@@ -219,6 +225,37 @@ function codexAlternatePlanType(snapshot) {
   return normalized || null;
 }
 
+function parseCodexCreditsBalance(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeCodexCreditsSnapshot(credits) {
+  if (!credits || typeof credits !== 'object') return null;
+  const unlimited = credits.unlimited === true;
+  const hasCredits = credits.hasCredits === true || credits.has_credits === true;
+  const balance = parseCodexCreditsBalance(credits.balance);
+  if (unlimited) {
+    return { hasCredits: true, unlimited: true, balance: null };
+  }
+  if (balance === null) return null;
+  // Standard plans without top-up credits report has_credits: false with a
+  // null or "0" balance; skip unfunded zero balances while preserving an
+  // explicit has_credits: true zero balance or any positive balance.
+  if (!hasCredits && balance <= 0) return null;
+  return { hasCredits: true, unlimited: false, balance };
+}
+
+function codexAlternateCredits(snapshot) {
+  return normalizeCodexCreditsSnapshot(snapshot?.credits);
+}
+
 function codexAlternateResetCredits(snapshot) {
   const resetCredits = snapshot?.rateLimitResetCredits ?? snapshot?.rate_limit_reset_credits;
   return normalizeLimitProvider({ provider: 'codex', resetCredits }).resetCredits;
@@ -244,6 +281,12 @@ function unambiguousAlternateCodexRateLimits(rateLimitsById) {
   const normalizedPlanTypes = new Set(planTypes.map((value) => value?.toLowerCase() || null));
   if (normalizedPlanTypes.size === 1 && planTypes[0]) consensus.planType = planTypes[0];
 
+  const creditsList = snapshots.map(codexAlternateCredits);
+  const creditSignatures = new Set(creditsList.map((value) => JSON.stringify(value)));
+  if (creditSignatures.size === 1 && creditsList[0]) {
+    consensus.credits = creditsList[0];
+  }
+
   const resetCredits = snapshots.map(codexAlternateResetCredits);
   const resetCreditSignatures = new Set(resetCredits.map((value) => JSON.stringify(value)));
   if (resetCreditSignatures.size === 1 && resetCredits[0]) {
@@ -265,6 +308,39 @@ function codexRateLimitSnapshot(payload = {}) {
   const alternate = unambiguousAlternateCodexRateLimits(rateLimitsById);
   if (alternate) return alternate;
   return direct || {};
+}
+
+function codexCreditsSnapshot(payload = {}) {
+  const rateLimits = codexRateLimitSnapshot(payload);
+  if (Object.hasOwn(rateLimits, 'credits') && rateLimits.credits !== undefined) {
+    return normalizeCodexCreditsSnapshot(rateLimits.credits);
+  }
+  if (Object.hasOwn(payload, 'credits') && payload.credits !== undefined) {
+    return normalizeCodexCreditsSnapshot(payload.credits);
+  }
+  const direct = codexDirectRateLimits(payload);
+  if (Object.hasOwn(direct, 'credits') && direct.credits !== undefined) {
+    return normalizeCodexCreditsSnapshot(direct.credits);
+  }
+  return null;
+}
+
+function codexCreditsWindow(payload = {}) {
+  const credits = codexCreditsSnapshot(payload);
+  if (!credits) return null;
+  return {
+    kind: 'billing',
+    metric: 'credits',
+    label: 'Credits',
+    currency: 'CREDITS',
+    ...(credits.unlimited ? { detail: 'Unlimited' } : { remaining: credits.balance }),
+    showMeter: false
+  };
+}
+
+function hasCodexQuotaData(payload = {}) {
+  return hasCodexRateLimitWindows(codexRateLimitSnapshot(payload))
+    || Boolean(codexCreditsSnapshot(payload));
 }
 
 function codexResetCreditsSnapshot(payload = {}) {
@@ -543,6 +619,8 @@ function mapCodexRateLimitsToProvider(payload, meta = {}) {
     });
   }
   windows.push(...codexAdditionalRateLimitWindows(payload));
+  const creditsWindow = codexCreditsWindow(payload);
+  if (creditsWindow) windows.push(creditsWindow);
   return normalizeLimitProvider({
     provider: 'codex',
     accountKey: meta.accountKey || '',
@@ -1053,6 +1131,7 @@ function codexRpcPayload(rateLimitResult, account, command, deps = {}) {
     account,
     rateLimits,
     rateLimitsByLimitId,
+    ...(rateLimitResult?.credits !== undefined ? { credits: rateLimitResult.credits } : {}),
     rateLimitResetCredits: rateLimitResult?.rateLimitResetCredits || rateLimitResult?.rate_limit_reset_credits || null,
     sourceDetail: codexCommandSourceDetail(command, deps.platform || process.platform)
   };
@@ -1088,7 +1167,7 @@ async function readCodexRpcWithCommand(command, deps = {}) {
     let payload = codexRpcPayload(rateLimitResult, account, command, deps);
     if (
       accountReadError &&
-      !hasCodexRateLimitWindows(codexRateLimitSnapshot(payload)) &&
+      !hasCodexQuotaData(payload) &&
       accountReadError.codexTransportFailure
     ) {
       throw accountReadError;
@@ -1109,7 +1188,7 @@ async function readCodexRpcWithCommand(command, deps = {}) {
         if (error?.codexTransportFailure) throw error;
       }
     }
-    if (!account && !hasCodexRateLimitWindows(codexRateLimitSnapshot(payload))) {
+    if (!account && !hasCodexQuotaData(payload)) {
       throw errorWithStatus('notConfigured', 'Codex account not configured');
     }
     if (signal?.aborted) throw abortError(signal);

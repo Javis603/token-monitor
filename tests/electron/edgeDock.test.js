@@ -2092,6 +2092,30 @@ test('two balance-only accounts leave the one closest to empty on the rail', () 
   assert.equal(mixed.credits, null);
 });
 
+test('active Codex credits-only account stays the rail headline in active account mode', () => {
+  const activeCredits = provider('codex', {
+    accountKey: 'sha256:active',
+    accountEmail: 'cbp@example.com',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Credits', remaining: 320.5, currency: 'CREDITS', showMeter: false }]
+  });
+  const managedQuota = provider('codex', {
+    accountKey: 'sha256:managed',
+    accountEmail: 'plus@example.com',
+    sourceDetail: 'managed',
+    windows: [{ kind: 'session', label: 'Session', remainingPercent: 80 }]
+  });
+  const [cell] = buildEdgeDockCells(
+    { limits: { providers: [activeCredits, managedQuota] } },
+    {
+      items: normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode: 'active' }]),
+      activeCodexAccount: { accountKey: 'sha256:active', accountEmail: 'cbp@example.com' }
+    }
+  );
+  assert.equal(cell.status, 'ok');
+  assert.equal(cell.remainingPercent, null);
+  assert.deepEqual(cell.credits, { amount: 320.5, currency: 'CREDITS' });
+});
+
 test('a pinned rail window ignores automatic exhaustion and keeps its identity across refreshes', () => {
   const session = { kind: 'session', label: 'Session', remainingPercent: 85 };
   const weekly = { kind: 'weekly', label: 'Weekly', remainingPercent: 0 };

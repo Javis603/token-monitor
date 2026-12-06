@@ -2203,3 +2203,163 @@ test('a scoped refresh of one live Codex row never returns the account signed in
   const same = await fetchCodexLimits({ limitRefreshScope: scope({ accountKey: signedInNow.accountKey }) }, liveDeps('b@example.com'));
   assert.equal(same.accountKey, signedInNow.accountKey);
 });
+
+test('fetchCodexLimits reads top-up credits from OAuth usage responses', async () => {
+  const fetchWithCredits = async (credits, extra = {}) => fetchCodexLimits({}, {
+    now: () => Date.parse('2026-06-01T00:00:00Z'),
+    env: { PATH: '/usr/bin' },
+    readFileSync: () => JSON.stringify({
+      tokens: {
+        access_token: 'access-token',
+        account_id: 'ws_live',
+        id_token: makeIdToken({ email: 'live@example.com', 'https://api.openai.com/auth': { chatgpt_account_id: 'ws_live' } })
+      }
+    }),
+    readCodexUsage: async () => ({
+      plan_type: 'plus',
+      rate_limit: {
+        primary_window: { used_percent: 25, reset_at: 1_770_000_000, limit_window_seconds: 18_000 },
+        secondary_window: { used_percent: 40, reset_at: 1_770_500_000, limit_window_seconds: 604_800 }
+      },
+      credits,
+      ...extra
+    }),
+    readCodexResetCredits: async () => null
+  });
+
+  const funded = await fetchWithCredits({ has_credits: true, unlimited: false, balance: '61081.0898345000' });
+  assert.equal(funded.balance, null);
+  assert.deepEqual(funded.windows.map((window) => [window.kind, window.metric || '', window.label]), [
+    ['session', '', ''],
+    ['weekly', '', ''],
+    ['billing', 'credits', 'Credits']
+  ]);
+  const creditsWindow = funded.windows.find((window) => window.metric === 'credits');
+  assert.equal(creditsWindow.remaining, 61081.0898345);
+  assert.equal(creditsWindow.currency, 'CREDITS');
+  assert.equal(creditsWindow.showMeter, false);
+  assert.equal(creditsWindow.detail, '');
+
+  const activeZero = await fetchWithCredits({ has_credits: true, unlimited: false, balance: '0' });
+  const zeroWindow = activeZero.windows.find((window) => window.metric === 'credits');
+  assert.equal(zeroWindow.remaining, 0);
+  assert.equal(zeroWindow.currency, 'CREDITS');
+  assert.equal(zeroWindow.showMeter, false);
+
+  const unlimited = await fetchWithCredits({ has_credits: false, unlimited: true, balance: null });
+  const unlimitedWindow = unlimited.windows.find((window) => window.metric === 'credits');
+  assert.equal(unlimitedWindow.remaining, null);
+  assert.equal(unlimitedWindow.currency, 'CREDITS');
+  assert.equal(unlimitedWindow.detail, 'Unlimited');
+  assert.equal(unlimitedWindow.showMeter, false);
+
+  for (const omitted of [
+    null,
+    { has_credits: false, unlimited: false, balance: null },
+    { has_credits: false, unlimited: false, balance: '0' },
+    { has_credits: true, unlimited: false, balance: null },
+    { has_credits: true, unlimited: false, balance: 'abc' },
+    { has_credits: true, unlimited: false, balance: '-5' },
+    { has_credits: true, unlimited: false, balance: '0x10' }
+  ]) {
+    const provider = await fetchWithCredits(omitted);
+    assert.equal(provider.windows.some((window) => window.metric === 'credits'), false, JSON.stringify(omitted));
+  }
+
+  const creditsOnly = await fetchWithCredits(
+    { has_credits: true, unlimited: false, balance: '420.5' },
+    { plan_type: 'enterprise_cbp_usage_based', rate_limit: null }
+  );
+  assert.equal(creditsOnly.status, 'ok');
+  assert.equal(creditsOnly.windows.length, 1);
+  assert.equal(creditsOnly.windows[0].metric, 'credits');
+  assert.equal(creditsOnly.windows[0].remaining, 420.5);
+});
+
+test('Codex RPC reads top-up credits and preserves credits-only snapshots when account read fails', async () => {
+  const { EventEmitter } = require('node:events');
+  const runRpc = (rateLimitResult, accountError = false) => fetchCodexLimits({}, {
+    now: () => Date.parse('2026-06-01T00:00:00Z'),
+    env: { PATH: '/usr/bin' },
+    codexCommand: 'codex',
+    codexEmptyQuotaRetryDelayMs: 0,
+    ...noLiveAuth,
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = {
+        write(line) {
+          const message = JSON.parse(String(line));
+          const emit = (payload) => queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify(payload)}\n`));
+          if (message.method === 'initialize') emit({ id: message.id, result: {} });
+          if (message.method === 'account/rateLimits/read') emit({ id: message.id, result: rateLimitResult });
+          if (message.method === 'account/read') {
+            emit(accountError
+              ? { id: message.id, error: { message: 'account unavailable' } }
+              : { id: message.id, result: { account: { email: 'live@example.com', planType: 'pro' } } });
+          }
+        }
+      };
+      child.kill = () => {};
+      return child;
+    }
+  });
+
+  const rpc = await runRpc({
+    rateLimits: {
+      limitId: 'codex',
+      primary: { usedPercent: 10, resetsAt: '2026-06-01T05:00:00Z', windowDurationMins: 300 },
+      credits: { hasCredits: true, unlimited: false, balance: '1250.25' },
+      planType: 'pro'
+    },
+    rateLimitsByLimitId: {
+      codex: {
+        limitId: 'codex',
+        primary: { usedPercent: 10, resetsAt: '2026-06-01T05:00:00Z', windowDurationMins: 300 },
+        credits: { hasCredits: true, unlimited: false, balance: '1250.25' },
+        planType: 'pro'
+      }
+    }
+  });
+  assert.equal(rpc.status, 'ok');
+  const creditsWindow = rpc.windows.find((window) => window.metric === 'credits');
+  assert.equal(creditsWindow.remaining, 1250.25);
+  assert.equal(creditsWindow.currency, 'CREDITS');
+  assert.equal(creditsWindow.showMeter, false);
+
+  const creditsOnly = await runRpc({
+    rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '88' } },
+    rateLimitsByLimitId: { codex: { credits: { hasCredits: true, unlimited: false, balance: '88' } } }
+  }, true);
+  assert.equal(creditsOnly.status, 'ok');
+  assert.equal(creditsOnly.windows.length, 1);
+  assert.equal(creditsOnly.windows[0].remaining, 88);
+
+  await assert.rejects(
+    runRpc({
+      rateLimits: { credits: { hasCredits: false, unlimited: false, balance: '0' } },
+      rateLimitsByLimitId: { codex: { credits: { hasCredits: false, unlimited: false, balance: '0' } } }
+    }, true),
+    (error) => error?.status === 'notConfigured'
+  );
+});
+
+test('Codex alternate rate limit buckets keep credits only when every bucket agrees', () => {
+  const window = { usedPercent: 15, resetsAt: '2026-06-01T05:00:00Z', windowDurationMins: 300 };
+  const agreed = mapCodexRateLimitsToProvider({
+    rateLimitsByLimitId: {
+      'gpt-5.4': { primary: window, credits: { hasCredits: true, unlimited: false, balance: '300.5' } },
+      'gpt-5.4-mini': { primary: { ...window }, credits: { has_credits: true, unlimited: false, balance: 300.5 } }
+    }
+  }, { source: 'rpc', updatedAt: '2026-06-01T00:00:00Z' });
+  assert.equal(agreed.windows.find((entry) => entry.metric === 'credits')?.remaining, 300.5);
+
+  const conflicted = mapCodexRateLimitsToProvider({
+    rateLimitsByLimitId: {
+      'gpt-5.4': { primary: window, credits: { hasCredits: true, unlimited: false, balance: '300.5' } },
+      'gpt-5.4-mini': { primary: { ...window }, credits: { hasCredits: true, unlimited: false, balance: '100' } }
+    }
+  }, { source: 'rpc', updatedAt: '2026-06-01T00:00:00Z' });
+  assert.equal(conflicted.windows.some((entry) => entry.metric === 'credits'), false);
+});
