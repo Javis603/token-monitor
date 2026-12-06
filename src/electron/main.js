@@ -5921,6 +5921,7 @@ let desktopLiveRateKey = '';
 let widgetLiveRateEnabled = false;
 let dashboardLiveRates = { all: emptyDesktopLiveRate, devices: {} };
 let dashboardLiveRatesKey = '';
+let dashboardLiveRatesSent = null;
 let desktopLiveRateAccounting = null;
 
 function configuredDockItemLists() {
@@ -6056,8 +6057,11 @@ function sendDesktopLiveRateToWidget() {
 }
 
 function sendDesktopLiveRatesToDashboard() {
-  if (!dashboardWindowReady || !dashboardWindow || dashboardWindow.isDestroyed()) return;
-  try { dashboardWindow.webContents.send('dashboard:liveRates', dashboardLiveRates); } catch (_) {}
+  if (!dashboardStatsPushWanted() || dashboardLiveRatesSent === dashboardLiveRates) return;
+  try {
+    dashboardWindow.webContents.send('dashboard:liveRates', dashboardLiveRates);
+    dashboardLiveRatesSent = dashboardLiveRates;
+  } catch (_) {}
 }
 
 function updateDesktopLiveRate(
@@ -8211,6 +8215,7 @@ function showDashboardWindow(win, bounds) {
     const [x, y] = win.getPosition();
     if (x !== bounds.x || y !== bounds.y) win.setPosition(bounds.x, bounds.y);
   }
+  sendDesktopLiveRatesToDashboard();
 }
 
 function persistDashboardWindowBounds(win) {
@@ -8307,12 +8312,26 @@ function createDashboardWindow() {
     boundsTimer = setTimeout(() => persistDashboardWindowBounds(win), 400);
   };
   for (const event of ['resize', 'resized', 'move', 'moved']) win.on(event, scheduleBoundsSave);
+  const sendLiveRatesOnReveal = () => {
+    if (dashboardStatsPushWanted()) {
+      sendDesktopLiveRatesToDashboard();
+      return;
+    }
+    // macOS can emit 'show' before the window reports itself visible.
+    const timer = setTimeout(() => {
+      if (!quitRequested && win === dashboardWindow) sendDesktopLiveRatesToDashboard();
+    }, 50);
+    timer.unref?.();
+  };
+  win.on('show', sendLiveRatesOnReveal);
+  win.on('restore', sendLiveRatesOnReveal);
   win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
     clearTimeout(boundsTimer);
     if (dashboardWindow === win) {
       dashboardWindow = null;
       dashboardWindowReady = false;
+      dashboardLiveRatesSent = null;
       pendingDashboardWindowBounds = null;
       updateDesktopLiveRate();
     }
@@ -9832,7 +9851,7 @@ app.whenReady().then(() => {
     if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
     const bounds = dashboardWindowReady ? null : restoredDashboardBounds();
     dashboardWindowReady = true;
-    sendDesktopLiveRatesToDashboard();
+    dashboardLiveRatesSent = null;
     showDashboardWindow(win, bounds);
   });
   ipcMain.on('dashboard:openAppSettings', (event) => {

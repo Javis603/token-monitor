@@ -26,6 +26,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const handlers = new Map();
   const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
   const boundsTimers = new Map();
+  const liveRateSends = [];
   class Window extends EventEmitter {
     constructor({ x = 40, y = 50, width, height }) {
       super();
@@ -37,6 +38,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       this.webContents.isDestroyed = () => this.isDestroyed();
       this.webContents.id = windows.length + 1;
       this.webContents.draft = { tab: 'activity', range: 'month' };
+      this.webContents.send = (channel, readings) => {
+        if (channel === 'dashboard:liveRates') liveRateSends.push({ readings, visible: this.isVisible() });
+      };
       windows.push(this);
     }
     isDestroyed() { return this.destroyed === true; }
@@ -49,13 +53,19 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     setPosition(x, y) { Object.assign(this.bounds, { x, y }); }
     hide() { this.visible = false; this.calls.push('hide'); }
     show() {
+      const wasVisible = this.isVisible();
       this.visible = true;
       if (this.shiftOnShow) this.bounds.x += 80;
       this.calls.push('show');
+      if (!wasVisible) this.emit('show');
     }
     focus() { this.calls.push('focus'); }
     setBackgroundColor(color) { this.calls.push(['background', color]); }
-    restore() { this.minimized = false; this.calls.push('restore'); }
+    restore() {
+      this.minimized = false;
+      this.calls.push('restore');
+      this.emit('restore');
+    }
     setAlwaysOnTop(value) { this.alwaysOnTop = value; }
     setMovable(value) { this.movable = value; }
     setResizable(value) { this.resizable = value; }
@@ -75,7 +85,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     canPositionWindow: () => true,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
-    updateDesktopLiveRate() {}, sendDesktopLiveRatesToDashboard() {},
+    updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
@@ -99,7 +109,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function normalizeDashboardBackdrop('), main.indexOf('function withHistoryPreview(')), context);
-  vm.runInContext(main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
+  vm.runInContext(main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
+    + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
+    + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
   const app = new EventEmitter();
   Object.assign(context, {
@@ -109,11 +121,19 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, open: () => context.createDashboardWindow(),
+    windows, backdrops, displays, liveRateSends, open: () => context.createDashboardWindow(),
+    setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
     ready: win => handlers.get('dashboard:ready')({ sender: win.webContents }),
+    runTimers(delay) {
+      for (const [id, timer] of boundsTimers) {
+        if (timer.delay !== delay) continue;
+        boundsTimers.delete(id);
+        timer.fn();
+      }
+    },
     crash(win) {
       const details = { reason: 'crashed' };
       win.webContents.emit('render-process-gone', {}, details);
@@ -125,6 +145,51 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     }
   };
 }
+
+test('Dashboard delivers its cached live rate on ready, show and restore', () => {
+  const fixture = dashboardWindowFixture();
+  const win = fixture.open();
+  const sentRates = () => fixture.liveRateSends.map(({ readings }) => readings.all.sample.speed);
+  fixture.setLiveRate(30);
+  fixture.ready(win);
+  assert.deepEqual(sentRates(), [30]);
+  assert.equal(fixture.liveRateSends[0].visible, true);
+
+  win.hide();
+  fixture.setLiveRate(40);
+  win.show();
+  assert.deepEqual(sentRates(), [30, 40]);
+
+  win.minimized = true;
+  fixture.setLiveRate(50);
+  win.restore();
+  assert.deepEqual(sentRates(), [30, 40, 50]);
+
+  fixture.ready(win);
+  assert.deepEqual(sentRates(), [30, 40, 50, 50], 'a visible Dashboard receives the unchanged reading once after reload');
+});
+
+test('Dashboard rechecks visibility when macOS emits show before the window becomes visible', () => {
+  const fixture = dashboardWindowFixture('darwin');
+  const win = fixture.open();
+  fixture.setLiveRate(30);
+  fixture.ready(win);
+  const sentRates = () => fixture.liveRateSends.map(({ readings }) => readings.all.sample.speed);
+
+  win.hide();
+  fixture.setLiveRate(40);
+  win.emit('show');
+  assert.deepEqual(sentRates(), [30], 'an early native show event leaves delivery pending');
+  win.visible = true;
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'the latest reading is delivered without a new usage update');
+
+  win.hide();
+  fixture.setLiveRate(50);
+  win.emit('show');
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'a deferred check still skips a hidden window');
+});
 
 test('Windows Dashboard uses the widget backdrop on open and when appearance changes', () => {
   const settings = { systemGlass: true, windowsBackdrop: 'mica-alt' };
