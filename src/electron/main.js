@@ -9516,13 +9516,16 @@ app.whenReady().then(() => {
     const local = stats && snapshotLocalDevices.get(stats)?.localDevice;
     return (preferLocal ? local || device : device || local)?.periodWindows || lastCollectedDevice?.periodWindows || {};
   }
+  function reasonixReportingDay(usageTimeZone) {
+    return usageTimeZone ? zonedUsageDay(Date.now(), usageTimeZone) : fixedPeriodRangesApi.localDayKey();
+  }
   let reasonixSessionRead;
   ipcMain.handle('session:listReasonix', async (event, snapshot) => {
     if (event.sender !== mainWindow?.webContents || !trackedClientSet(clientsCsvForSetting(settings?.clients)).has('reasonix')) return {};
     const allTimeSince = settings.allTimeSince;
-    const calendar = sessionWindows(snapshot, true);
+    const calendar = sessionWindows(snapshot);
     const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
-    const todayKey = calendar.today?.key || (usageTimeZone ? zonedUsageDay(Date.now(), usageTimeZone) : fixedPeriodRangesApi.localDayKey());
+    const todayKey = reasonixReportingDay(usageTimeZone);
     const key = JSON.stringify([allTimeSince, usageTimeZone, todayKey]);
     if (reasonixSessionRead?.key !== key) {
       const request = { key, promise: null };
@@ -9543,13 +9546,13 @@ app.whenReady().then(() => {
     const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshot, snapshotSource, isNativeLocal, resumedFromPriorPeriod } = args || {};
     const source = snapshot?.source ?? snapshotSource;
     if (source != null && source !== hubModeGeneration) return null;
-    const calendar = sessionWindows(snapshot, isNativeLocal || client === 'reasonix' || period === 'allTime');
+    const calendar = sessionWindows(snapshot, isNativeLocal || period === 'allTime');
     const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
-    const day = calendar.today?.key;
+    const day = client === 'reasonix' ? reasonixReportingDay(usageTimeZone) : calendar.today?.key;
+    const month = client === 'reasonix' ? day?.slice(0, 7) : calendar.month?.key || day?.slice(0, 7);
     let selectedPeriod = period;
     if (period === 'today' && day && !resumedFromPriorPeriod) selectedPeriod = `range:${day}:${day}`;
-    if (period === 'month' && /^\d{4}-\d{2}$/.test(calendar.month?.key || day?.slice(0, 7))) {
-      const month = calendar.month?.key || day.slice(0, 7);
+    if (period === 'month' && /^\d{4}-\d{2}$/.test(month)) {
       const start = `${month}-01`;
       const end = new Date(`${start}T00:00:00Z`);
       end.setUTCMonth(end.getUTCMonth() + 1, 0);

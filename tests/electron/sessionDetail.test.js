@@ -759,35 +759,44 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
 });
 
-test('Reasonix list IPC does not reuse a worker read started before midnight', async () => {
+test('Reasonix list and detail advance past a stale snapshot at reporting midnight', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('  let reasonixSessionRead;'),
-    main.indexOf("  ipcMain.handle('session:getDetail'"));
+  const source = main.slice(main.indexOf('  function reasonixReportingDay('),
+    main.indexOf("  ipcMain.handle('stream:status'"));
   const reads = [];
-  let today = '2026-11-30';
+  let now = Date.parse('2026-11-30T15:59:00Z');
+  class Clock extends Date { static now() { return now; } }
   let list;
+  let detail;
   const sender = {};
   vm.runInNewContext(source, {
-    ipcMain: { handle: (_name, handler) => { list = handler; } },
+    ipcMain: { handle: (name, handler) => { if (name === 'session:listReasonix') list = handler; else detail = handler; } },
     mainWindow: { webContents: sender },
     settings: { clients: ['reasonix'] },
     clientsCsvForSetting: clients => clients,
     trackedClientSet: clients => new Set(clients),
-    sessionWindows: () => ({}),
-    fixedPeriodRangesApi: { localDayKey: () => today },
+    sessionWindows: () => ({ timeZone: 'Asia/Shanghai', today: { key: '2026-11-30' }, month: { key: '2026-11' } }),
+    Date: Clock,
+    zonedUsageDay: require('../../src/shared/usageCalendar').zonedUsageDay,
+    readSessionDetailForPlatform: args => args,
+    lookupModelPricing: () => null,
     latestStats: null,
     projectModelAliasSessions: (_stats, rows) => rows,
-    runSessionDetailWorker() {
+    runSessionDetailWorker({ todayKey }) {
       const read = deferred();
+      read.todayKey = todayKey;
       reads.push(read);
       return read.promise;
     }
   });
 
   const previous = list({ sender });
-  today = '2026-12-01';
+  now = Date.parse('2026-11-30T16:01:00Z');
   const current = list({ sender });
   assert.equal(reads.length, 2);
+  assert.deepEqual(reads.map(read => read.todayKey), ['2026-11-30', '2026-12-01']);
+  assert.equal(detail(null, { client: 'reasonix', period: 'today' }).period, 'range:2026-12-01:2026-12-01');
+  assert.equal(detail(null, { client: 'reasonix', period: 'month' }).period, 'range:2026-12-01:2026-12-31');
   reads[0].resolve({ today: { previous: {} } });
   assert.deepEqual(Object.keys((await previous).today), ['previous']);
 

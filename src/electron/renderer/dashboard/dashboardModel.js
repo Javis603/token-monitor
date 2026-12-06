@@ -365,6 +365,13 @@
     return null;
   }
 
+  /** @param {any} stats @param {boolean} synced @param {number} now */
+  function overviewDayKey(stats, synced, now) {
+    const device = stats?.devices?.[0] || stats;
+    return (!synced && fixedPeriodRanges?.deviceDayState(device, { now })?.currentKey)
+      || fixedPeriodRanges?.localDayKey(now) || '';
+  }
+
   /**
    * Folds per-client token/cost maps while mapping legacy `antigravity-cli` to `antigravity`.
    *
@@ -532,7 +539,7 @@
 
     const rangeOptions = {
       locale: synced ? settings.locale : settings.calendarLocale || settings.locale,
-      todayKey: fixedPeriodRanges?.localDayKey(nowMs),
+      todayKey: overviewDayKey(stats, synced, nowMs),
       historyEnabled: settings.historyEnabled !== false,
       nowMs,
       synced
@@ -3006,7 +3013,7 @@
       : null;
     const accountingExpired = activeMachine ? activeMachine.accountingExpired : freshness.expired;
 
-    const todayKey = fixedPeriodRanges.localDayKey(nowMs);
+    const todayKey = overviewDayKey(stats, synced, nowMs);
     /** @param {string} day */
     const activityRange = (day) => fixed ? fixedPeriodRanges.rangeForSelection(periodKey, {
       todayKey: day,

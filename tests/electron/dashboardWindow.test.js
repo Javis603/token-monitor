@@ -4585,6 +4585,31 @@ test('Dashboard discards synced Yesterday at device midnight without a Stats pus
   assert.equal(context.revalidateSyncedPeriodOnRender(), boundary, 'History-only periods still have a deadline');
 });
 
+test('Local Dashboard uses the reporting day for native ranges with History off', t => {
+  const hostZone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+  });
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const ranges = require('../../src/electron/renderer/fixedPeriodRanges');
+  const nowMs = Date.parse('2026-11-30T17:00:00Z');
+  const todayKey = '2026-12-01';
+  const periodWindows = { timeZone: 'Asia/Shanghai', today: { key: todayKey, endsAt: '2026-12-01T16:00:00Z' } };
+  const session = { client: 'codex', sessionId: 'across-midnight', totalTokens: 100 };
+  const last7 = { totalTokens: 100, sessions: { 'codex:across-midnight': session } };
+  const stats = {
+    mode: 'local', localDeviceId: 'mac', devices: [{ deviceId: 'mac', periodWindows }],
+    nativeRangeWindows: { last7: ranges.rangeForSelection('last7', { todayKey, locale: 'en' }) },
+    periods: { today: { totalTokens: 10 }, last7 }
+  };
+  const overview = model.buildScopedOverview({ stats, nowMs, periodKey: 'last7', settings: { historyEnabled: false } });
+  assert.equal(overview.hero.tokens, 100);
+  assert.equal(overview.fleet.machines[0].tokens, 100);
+  assert.deepEqual(overview.sessions.map(row => row.sessionId), ['across-midnight']);
+});
+
 test('Local Dashboard repaints Yesterday at local midnight without a Stats push', () => {
   const boundary = new Date(2026, 10, 27).getTime();
   let now = boundary - 1000;
