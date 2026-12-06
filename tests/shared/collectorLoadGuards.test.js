@@ -3675,7 +3675,10 @@ test('smart collection coalesces watch events into one targeted interval tick', 
   }
 });
 
-test('smart collection keeps events received during a scan pending', async () => {
+test('smart collection keeps events received during a scan pending', async (t) => {
+  // Freeze the calendar (timers stay real): a scan that crosses local midnight
+  // is legitimately promoted to a full rescan.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
   const tmp = withTmpHome([path.join('.claude', 'projects')]);
   const originalHomedir = os.homedir;
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
@@ -3725,8 +3728,6 @@ test('smart collection keeps events received during a scan pending', async () =>
       intervalRequiresActivity: true,
       limitsEnabled: false,
       historyEnabled: false,
-      // A real clock crossing local midnight turns the second scan into a full one.
-      now: () => new Date(new Date().setHours(12, 0, 0, 0)),
       onUpdate: (_summary, reason) => updates.push(reason)
     });
 

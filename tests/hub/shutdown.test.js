@@ -317,11 +317,12 @@ for (const stalledRequest of ['unfinished POST', 'late SSE']) {
       await exited;
       fs.rmSync(directory, { recursive: true, force: true });
     });
+    let port;
     await waitFor(() => {
       assert.equal(child.exitCode, null, stderr);
-      return output.includes('hub listening');
+      port = Number(output.match(/hub listening on http:\/\/\S+:(\d+)\n/)?.[1]);
+      return port > 0;
     }, 'standalone Hub did not start');
-    const port = Number(output.match(/hub listening on http:\/\/[^\s]+:(\d+)/)[1]);
     const response = await fetch(`http://127.0.0.1:${port}/api/ingest`, {
       method: 'POST', headers: { authorization: 'Bearer synthetic-shutdown-secret', 'content-type': 'application/json' },
       body: JSON.stringify({ deviceId: 'accepted', today: { totalTokens: 42 } })

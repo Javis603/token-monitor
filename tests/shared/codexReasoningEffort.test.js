@@ -91,7 +91,12 @@ test('a replacement whose Windows-sized file ID rounds onto the old one is not r
   const f = fixture(t);
   // NTFS file IDs carry a sequence number in the high bits, beyond 2^53, so two
   // distinct files can share one numeric ino. Only the bigint ino tells them apart.
-  const wide = ino => (1n << 60n) + BigInt(ino);
+  // Each distinct file gets 2^60 + n; every such value rounds to 2^60 as a number.
+  const ids = new Map();
+  const wide = ino => {
+    if (!ids.has(ino)) ids.set(ino, (1n << 60n) + BigInt(ids.size));
+    return ids.get(ino);
+  };
   const statSync = (file, options) => {
     const stat = fs.statSync(file, { bigint: true });
     const ino = wide(stat.ino);
