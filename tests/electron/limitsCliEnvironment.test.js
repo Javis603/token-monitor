@@ -104,6 +104,7 @@ test('the Antigravity Limits runtime passes resolved proxies to the real quota s
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
     env: parent,
     autoRetry: false,
+    startAntigravityStatusLine: () => null,
     resolveLimitsCliEnv: createLimitsCliEnvironment({ getSettings: () => settings }),
     execFile(_command, args, options, cb) {
       envs.push(options.env);

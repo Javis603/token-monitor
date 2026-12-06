@@ -96,7 +96,7 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. the installed Antigravity CLI’s quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions) or an opted-in CLI status line snapshot;
+1. the installed Antigravity CLI's status line snapshot on macOS or its quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions);
 2. local RPC from a running Antigravity app, CLI, or IDE process;
 3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
@@ -120,23 +120,11 @@ In **Auto** with enabled managed accounts, a successful local RPC snapshot with 
 
 When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding Google OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** reads only the signed-in `agy` CLI and pauses local OAuth and RPC polling on this device.
 
-### Optional account-aware CLI quota
+### Account-aware CLI quota on macOS
 
-The official [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) can supply the signed-in email, plan and quota buckets in the same event. To try this from a Token Monitor checkout, set `TOKEN_MONITOR_ANTIGRAVITY_STATUSLINE_FILE` in the environment that launches Token Monitor or its agent to an absolute path inside a private local directory. In Antigravity CLI settings, configure the hook with the same output path and use a Node.js 22.22+ executable available to the CLI.
+When CLI collection is allowed, the macOS prototype tries the official [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) on 1.5.22 and newer. A private pseudo-terminal uses a session-only `--settings` override to receive the signed-in email, plan and quota in one event. The process uses a private directory, sends no terminal input, and runs with writes to both the CLI and shared Antigravity settings files denied. It stops after a usable event or six seconds, then removes the temporary snapshot. The normal refresh schedule controls when it runs.
 
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "node \"/absolute/path/to/Token Monitor/src/shared/providers/antigravity/cliStatusLine.js\" \"/absolute/private/path/antigravity-quota.json\"",
-    "stack_with_default": true
-  }
-}
-```
-
-If you already use a custom status line or the context-window hook, pass the same stdin JSON to the quota hook alongside the existing command. The hook writes only the account email, plan, supported quota buckets and observation time to the local file. Identified quota uses the existing authenticated Hub sync path if configured.
-
-When CLI collection is allowed, the collector prefers the latest usable interactive observation younger than ten minutes and falls back to the usual anonymous CLI report when no fresh snapshot is available. With concurrent interactive sessions, the latest written snapshot determines the displayed account. History uses the observation time and the Google email-derived account key. Returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key.
+Successful snapshots supply the quota directly. The anonymous CLI report remains available when a snapshot cannot be collected and on other platforms. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
 
 ### Local RPC
 
@@ -222,7 +210,7 @@ Token/session tracking remains dependent on local source data. OAuth does not ma
 | Usage source roots, health and watch mapping | `src/shared/clientSources.js`, `src/shared/clientSourceObservations.js`, `src/shared/collector.js`, `src/shared/clientTracking.js`, `src/shared/clientHealth.js`, `src/shared/usage.js` |
 | Session metadata and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/sessionMetadata.js` |
 | Self-sync and the tokscale sync lock | `src/shared/providers/antigravity/selfSync.js`, `src/shared/selfSyncThrottle.js` |
-| CLI quota report and opt-in status line snapshot | `src/shared/providers/antigravity/cliQuota.js`, `src/shared/providers/antigravity/cliStatusLine.js` |
+| CLI quota report and macOS status line snapshot | `src/shared/providers/antigravity/cliQuota.js`, `src/shared/providers/antigravity/cliStatusLine.js`, `src/shared/providers/antigravity/cliPty.js` |
 | Local RPC and remote quota requests | `src/shared/providers/antigravity/probe.js`, `src/shared/providers/antigravity/oauth.js`, `src/shared/providers/antigravity/limits.js` |
 | Browser OAuth lifecycle | `src/electron/providers/antigravity/oauthLogin.js`, `src/electron/main.js`, `src/electron/preload.js` |
 | Account settings and credentials | `src/shared/credentialStore.js`, `src/electron/main.js`, renderer settings files |

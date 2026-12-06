@@ -2,12 +2,13 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { readRegularFileNoFollow, writePrivateJsonAtomic } = require('../../credentialStore');
+const { abortError } = require('../../probeDeadline');
+const { startMacStatusLine } = require('./cliPty');
 
-const STATUS_LINE_FILE_ENV = 'TOKEN_MONITOR_ANTIGRAVITY_STATUSLINE_FILE';
-const MAX_AGE_MS = 10 * 60_000;
-const REPEAT_WRITE_MS = 60_000;
+const STATUS_LINE_TIMEOUT_MS = 6_000;
 const GROUPS = [
   ['gemini', 'Gemini'],
   ['3p', 'Claude/GPT'],
@@ -17,7 +18,7 @@ const BUCKET_IDS = GROUPS.flatMap(([id]) => [`${id}-5h`, `${id}-weekly`]);
 
 /** @typedef {{ remaining_fraction: number | null, reset_time: string | null, disabled: boolean }} Bucket */
 /** @typedef {{ product: 'antigravity', email: string, plan_tier: string, quota: Record<string, Bucket> }} Frame */
-/** @typedef {Frame & { observedAt: number }} Snapshot */
+/** @typedef {{ env: NodeJS.ProcessEnv, now?: () => number, signal?: AbortSignal, startAntigravityStatusLine?: typeof startMacStatusLine }} StatusLineDeps */
 
 /** @param {unknown} payload @returns {Frame | null} */
 function normalizeFrame(payload) {
@@ -48,34 +49,15 @@ function normalizeFrame(payload) {
   return { product: 'antigravity', email, plan_tier, quota };
 }
 
-/** @param {string} file @returns {Snapshot | null} */
-function readSnapshot(file) {
+/** @param {string} file @param {number} now */
+function readSnapshot(file, now) {
+  let snapshot;
   try {
-    const input = JSON.parse(readRegularFileNoFollow(file, { maxBytes: 8192 }));
-    const frame = normalizeFrame(input);
-    return frame && Number.isSafeInteger(input.observedAt) ? { ...frame, observedAt: input.observedAt } : null;
+    snapshot = normalizeFrame(JSON.parse(readRegularFileNoFollow(file, { maxBytes: 8192 })));
   } catch (_) {
     return null;
   }
-}
-
-/** @param {string} file @param {unknown} input @param {number} [now] */
-function writeStatusLineSnapshot(file, input, now = Date.now()) {
-  if (!path.isAbsolute(file)) return;
-  const frame = normalizeFrame(input);
-  if (!frame) return;
-  const previous = readSnapshot(file);
-  if (previous && previous.observedAt <= now && now - previous.observedAt < REPEAT_WRITE_MS
-    && JSON.stringify(previous) === JSON.stringify({ ...frame, observedAt: previous.observedAt })) return;
-  writePrivateJsonAtomic(file, { ...frame, observedAt: now });
-}
-
-/** @param {NodeJS.ProcessEnv} env @param {number} now */
-function readStatusLineQuota(env, now) {
-  const file = env[STATUS_LINE_FILE_ENV];
-  if (!file || !path.isAbsolute(file)) return null;
-  const snapshot = readSnapshot(file);
-  if (!snapshot || snapshot.observedAt > now || now - snapshot.observedAt >= MAX_AGE_MS) return null;
+  if (!snapshot) return null;
   const groups = GROUPS.map(([id, displayName]) => ({
     displayName,
     buckets: [`${id}-5h`, `${id}-weekly`].flatMap(bucketId => {
@@ -94,21 +76,79 @@ function readStatusLineQuota(env, now) {
   if (!windows.some(window => window.showMeter)) return null;
   return {
     sourceDetail: 'cli',
-    observedAt: snapshot.observedAt,
+    observedAt: now,
     accountEmail: snapshot.email,
     accountPlan: snapshot.plan_tier,
     windows
   };
 }
 
+/** @param {string} arg */
+function shellQuote(arg) {
+  return "'" + arg.replaceAll("'", "'\\''") + "'";
+}
+
+/** @param {string} command @param {StatusLineDeps} deps */
+async function readStatusLineQuota(command, deps) {
+  const start = deps.startAntigravityStatusLine || (process.platform === 'darwin' ? startMacStatusLine : null);
+  if (!start) return null;
+  if (deps.signal?.aborted) throw abortError(deps.signal);
+  let directory;
+  try {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
+    const file = path.join(directory, 'quota.json');
+    const hook = [process.execPath, __filename, file].map(shellQuote).join(' ');
+    const settings = JSON.stringify({ statusLine: { type: 'command', command: hook, enabled: true } });
+    const probe = start(command, ['--settings', settings, '--log-file', os.devNull], {
+      cwd: directory,
+      env: {
+        ...deps.env,
+        AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+        TERM: 'xterm-256color',
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {})
+      }
+    });
+    if (!probe) return null;
+
+    const now = deps.now || Date.now;
+    /** @type {ReturnType<typeof readSnapshot>} */
+    let reading = null;
+    await new Promise(resolve => {
+      const interval = setInterval(() => {
+        reading = readSnapshot(file, now());
+        if (reading) probe.stop();
+      }, 75);
+      const timeout = setTimeout(probe.stop, STATUS_LINE_TIMEOUT_MS);
+      probe.child.once('error', probe.stop);
+      probe.child.once('close', () => {
+        clearInterval(interval);
+        clearTimeout(timeout);
+        deps.signal?.removeEventListener('abort', probe.stop);
+        // The helper can publish just before the CLI exits independently.
+        resolve(null);
+      });
+      deps.signal?.addEventListener('abort', probe.stop, { once: true });
+      if (deps.signal?.aborted) probe.stop();
+    });
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    return reading || readSnapshot(file, now());
+  } catch (error) {
+    if (deps.signal?.aborted) throw error;
+    return null;
+  } finally {
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 if (require.main === module) {
   const file = process.argv[2];
   if (file && path.isAbsolute(file)) {
-    // Leave the built-in status line in place, even if a frame cannot be saved.
+    // Retry with the next frame if the CLI has no quota yet.
     try {
-      writeStatusLineSnapshot(file, JSON.parse(fs.readFileSync(0, 'utf8')));
+      const input = normalizeFrame(JSON.parse(fs.readFileSync(0, 'utf8')));
+      if (input) writePrivateJsonAtomic(file, input);
     } catch (_) { /* Retry on the next frame. */ }
   }
 }
 
-module.exports = { readStatusLineQuota, writeStatusLineSnapshot };
+module.exports = { readStatusLineQuota };
