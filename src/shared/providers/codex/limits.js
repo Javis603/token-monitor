@@ -46,6 +46,7 @@ const CODEX_BACKEND_PATHS = Object.freeze({
   })
 });
 const CODEX_EMPTY_QUOTA_RETRY_DELAY_MS = 300;
+const RPC_RETRY_CREDITS = Symbol('Codex RPC retry credits');
 const CODEX_RPC_TIMEOUT_MS = 20_000;
 function codexAuthPath(env = process.env) {
   const base = env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -245,11 +246,7 @@ function normalizeCodexCreditsSnapshot(credits) {
     return { hasCredits: true, unlimited: true, balance: null };
   }
   if (balance === null) return null;
-  // Standard plans without top-up credits report has_credits: false with a
-  // null or "0" balance; skip unfunded zero balances while preserving an
-  // explicit has_credits: true zero balance or any positive balance.
-  if (!hasCredits && balance <= 0) return null;
-  return { hasCredits: true, unlimited: false, balance };
+  return { hasCredits: hasCredits || balance > 0, unlimited: false, balance };
 }
 
 function codexAlternateCredits(snapshot) {
@@ -311,6 +308,7 @@ function codexRateLimitSnapshot(payload = {}) {
 }
 
 function codexCreditsSnapshot(payload = {}) {
+  if (Object.hasOwn(payload, RPC_RETRY_CREDITS)) return payload[RPC_RETRY_CREDITS];
   const rateLimits = codexRateLimitSnapshot(payload);
   if (Object.hasOwn(rateLimits, 'credits') && rateLimits.credits !== undefined) {
     return normalizeCodexCreditsSnapshot(rateLimits.credits);
@@ -327,7 +325,7 @@ function codexCreditsSnapshot(payload = {}) {
 
 function codexCreditsWindow(payload = {}) {
   const credits = codexCreditsSnapshot(payload);
-  if (!credits) return null;
+  if (!credits?.hasCredits) return null;
   return {
     kind: 'billing',
     metric: 'credits',
@@ -340,7 +338,7 @@ function codexCreditsWindow(payload = {}) {
 
 function hasCodexQuotaData(payload = {}) {
   return hasCodexRateLimitWindows(codexRateLimitSnapshot(payload))
-    || Boolean(codexCreditsSnapshot(payload));
+    || Boolean(codexCreditsSnapshot(payload)?.hasCredits);
 }
 
 function codexResetCreditsSnapshot(payload = {}) {
@@ -1172,20 +1170,25 @@ async function readCodexRpcWithCommand(command, deps = {}) {
     ) {
       throw accountReadError;
     }
-    if (deps.codexEmptyQuotaRetry !== false && shouldRetryCodexEmptyQuotaPayload(payload)) {
+    if (!accountReadError?.codexTransportFailure
+      && deps.codexEmptyQuotaRetry !== false && shouldRetryCodexEmptyQuotaPayload(payload)) {
       await waitForCodexEmptyQuotaRetry(deps);
       try {
         rateLimitResult = await rpc.send('account/rateLimits/read');
         const retryPayload = codexRpcPayload(rateLimitResult, account, command, deps);
-        if (hasCodexRateLimitWindows(codexRateLimitSnapshot(retryPayload))) {
+        const retryCredits = codexCreditsSnapshot(retryPayload);
+        if (hasCodexRateLimitWindows(codexRateLimitSnapshot(retryPayload)) || retryCredits) {
           payload = {
             ...retryPayload,
+            // The quota windows and wallet are separate readings. An explicit
+            // zero from the retry replaces an older balance.
+            [RPC_RETRY_CREDITS]: retryCredits ?? codexCreditsSnapshot(payload),
             rateLimitResetCredits: retryPayload.rateLimitResetCredits || payload.rateLimitResetCredits
           };
         }
       } catch (error) {
         if (signal?.aborted) throw abortError(signal);
-        if (error?.codexTransportFailure) throw error;
+        if (error?.codexTransportFailure && !hasCodexQuotaData(payload)) throw error;
       }
     }
     if (!account && !hasCodexQuotaData(payload)) {

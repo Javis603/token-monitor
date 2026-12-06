@@ -2104,16 +2104,38 @@ test('active Codex credits-only account stays the rail headline in active accoun
     sourceDetail: 'managed',
     windows: [{ kind: 'session', label: 'Session', remainingPercent: 80 }]
   });
-  const [cell] = buildEdgeDockCells(
-    { limits: { providers: [activeCredits, managedQuota] } },
-    {
-      items: normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode: 'active' }]),
-      activeCodexAccount: { accountKey: 'sha256:active', accountEmail: 'cbp@example.com' }
-    }
-  );
-  assert.equal(cell.status, 'ok');
-  assert.equal(cell.remainingPercent, null);
-  assert.deepEqual(cell.credits, { amount: 320.5, currency: 'CREDITS' });
+  const [wallet] = activeCredits.windows;
+  const cellFor = (window, { hiddenItems, accountMode = 'active', sibling = managedQuota } = {}) => {
+    const active = { ...activeCredits, windows: [window] };
+    return buildEdgeDockCells({ limits: { providers: [active, sibling] } }, {
+      items: normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode }]),
+      limitProviderHiddenItems: hiddenItems
+    })[0];
+  };
+  const funded = cellFor(wallet);
+  assert.equal(funded.status, 'ok');
+  assert.equal(funded.remainingPercent, null);
+  assert.deepEqual(funded.credits, { amount: 320.5, currency: 'CREDITS' });
+
+  const unlimitedWindow = { ...wallet, remaining: null, detail: 'Unlimited' };
+  const unlimited = cellFor(unlimitedWindow);
+  assert.equal(unlimited.creditsUnlimited, true);
+  assert.equal(unlimited.remainingPercent, null);
+
+  const lowest = cellFor(unlimitedWindow, {
+    accountMode: 'lowest',
+    sibling: { ...managedQuota, windows: [{ ...wallet, remaining: 13 }] }
+  });
+  assert.deepEqual(lowest.credits, { amount: 13, currency: 'CREDITS' });
+
+  for (const fallback of [
+    cellFor(wallet, { hiddenItems: { codex: ['credits'] } }),
+    cellFor(unlimitedWindow, { hiddenItems: { codex: ['credits'] } }),
+    cellFor({ ...wallet, remaining: 0 })
+  ]) {
+    assert.equal(fallback.remainingPercent, 80);
+    assert.equal(fallback.credits, null);
+  }
 });
 
 test('a pinned rail window ignores automatic exhaustion and keeps its identity across refreshes', () => {

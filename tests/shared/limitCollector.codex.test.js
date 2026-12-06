@@ -1817,58 +1817,64 @@ test('fetchCodexLimits retries another command when optional account read loses 
   assert.equal(providers.windows[0].remainingPercent, 93);
 });
 
-test('fetchCodexLimits retries empty Codex quota reads on the same RPC session', async () => {
+test('fetchCodexLimits retries empty Codex quota reads without losing either reading', async t => {
   const { EventEmitter } = require('node:events');
-  let spawns = 0;
-  let rateLimitReads = 0;
-  const providers = await fetchCodexLimits({}, {
-    now: () => Date.parse('2026-06-01T00:00:00Z'),
-    env: { PATH: '/usr/bin' },
-    codexCommand: 'codex',
-    codexEmptyQuotaRetryDelayMs: 0,
-    ...noLiveAuth,
-    spawn: () => {
-      spawns += 1;
-      const child = new EventEmitter();
-      child.stdout = new EventEmitter();
-      child.stderr = new EventEmitter();
-      child.stdin = {
-        write(line) {
-          const message = JSON.parse(String(line));
-          const respond = (result) => {
-            queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result })}\n`));
+  const credits = { hasCredits: true, balance: '88' };
+  const primary = { usedPercent: 4, resetsAt: '2026-06-01T05:00:00Z', windowDurationMins: 300 };
+  const cases = [
+    { name: 'empty then quota', first: {}, retry: { primary }, expected: [96, null] },
+    { name: 'empty then credits only', first: {}, retry: { credits }, expected: [null, 88] },
+    { name: 'credits then quota without credits', first: { credits }, retry: { primary }, expected: [96, 88] },
+    { name: 'credits then explicit unfunded zero', first: { credits }, retry: { credits: { hasCredits: false, balance: '0' } }, expected: [null, null] },
+    { name: 'credits then retry disconnects', first: { credits }, retry: null, expected: [null, 88] },
+    { name: 'credits then account lookup disconnects', first: { credits }, disconnectDuringAccount: true, expected: [null, 88] }
+  ];
+  for (const { name, first, retry, disconnectDuringAccount, expected } of cases) {
+    await t.test(name, async () => {
+      let spawns = 0;
+      let rateLimitReads = 0;
+      const provider = await fetchCodexLimits({}, {
+        now: () => Date.parse('2026-06-01T00:00:00Z'),
+        env: { PATH: '/usr/bin' },
+        codexCommand: 'codex',
+        codexEmptyQuotaRetryDelayMs: 0,
+        ...noLiveAuth,
+        spawn: () => {
+          spawns += 1;
+          const child = new EventEmitter();
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.stdin = {
+            write(line) {
+              const message = JSON.parse(String(line));
+              const respond = result => queueMicrotask(() => child.stdout.emit('data', JSON.stringify({ id: message.id, result }) + '\n'));
+              const disconnect = () => queueMicrotask(() => child.emit('close', 1));
+              if (message.method === 'initialize') respond({});
+              if (message.method === 'account/read') {
+                if (disconnectDuringAccount) disconnect();
+                else respond({ account: { email: 'live@example.com', planType: 'plus' } });
+              }
+              if (message.method === 'account/rateLimits/read') {
+                const snapshot = ++rateLimitReads === 1 ? first : retry;
+                if (snapshot) respond({ rateLimits: { planType: 'plus', ...snapshot } });
+                else disconnect();
+              }
+            }
           };
-          if (message.method === 'initialize') respond({});
-          if (message.method === 'account/rateLimits/read') {
-            rateLimitReads += 1;
-            respond(rateLimitReads === 1
-              ? {
-                  rateLimits: { planType: 'plus' },
-                  rateLimitsByLimitId: {}
-                }
-              : {
-                  rateLimits: {
-                    primary: {
-                      usedPercent: 4,
-                      resetsAt: '2026-06-01T05:00:00Z',
-                      windowDurationMins: 300
-                    }
-                  }
-                });
-          }
-          if (message.method === 'account/read') respond({ account: { email: 'live@example.com', planType: 'plus' } });
+          child.kill = () => {};
+          return child;
         }
-      };
-      child.kill = () => {};
-      return child;
-    }
-  });
-
-  assert.equal(spawns, 1);
-  assert.equal(rateLimitReads, 2);
-  assert.equal(providers.status, 'ok');
-  assert.equal(providers.accountLabel, 'Plus');
-  assert.equal(providers.windows[0].remainingPercent, 96);
+      });
+      assert.equal(spawns, 1);
+      assert.equal(rateLimitReads, disconnectDuringAccount ? 1 : 2);
+      assert.equal(provider.status, 'ok');
+      assert.equal(provider.accountLabel, 'Plus');
+      assert.deepEqual([
+        provider.windows.find(window => window.kind === 'session')?.remainingPercent ?? null,
+        provider.windows.find(window => window.metric === 'credits')?.remaining ?? null
+      ], expected);
+    });
+  }
 });
 
 test('fetchCodexLimits gives Codex RPC a generous default timeout', async () => {

@@ -226,6 +226,7 @@
   // For surfaces that list a provider's windows rather than its card rows (the
   // Home module, the dock's pinned-window picker).
   function isLimitWindowHidden(value, providerId, window) {
+    if (normalizedId(providerId) === 'codex' && window?.metric === 'credits' && window.remaining === 0) return true;
     const hidden = hiddenUsageItemSet(value, providerId);
     return hidden.size > 0 && hidden.has(limitUsageItemId(window, providerId));
   }

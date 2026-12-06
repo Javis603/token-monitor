@@ -604,9 +604,11 @@
     function accountReadings(record, nowMs = Date.now()) {
       if (!record) return [];
       return orderedWindows(record).map((windowValue) => {
-        const remaining = trayText.remainingPercent(windowValue, record);
-        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining),
-          credits: balance.isCreditsWindow(windowValue), nowMs };
+        const credits = balance.isCreditsWindow(windowValue);
+        const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
+          ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
+          : trayText.remainingPercent(windowValue, record);
+        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
       });
     }
 

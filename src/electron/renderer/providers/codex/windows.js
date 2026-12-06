@@ -42,6 +42,7 @@
       windows.append(additionalNode);
     }
     for (const creditsWindow of (provider.windows || []).filter(isCreditsWindow)) {
+      if (usageItems.isLimitWindowHidden(null, 'codex', creditsWindow)) continue;
       const value = creditsBalanceValue(provider, creditsWindow);
       if (!value) continue;
       const label = providerWindowLabel(provider, creditsWindow, 'Credits');

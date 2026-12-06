@@ -1626,10 +1626,11 @@ test('linked MiniMax API keys keep distinct Notch column labels', t => {
 });
 
 test('Notch renders Codex numeric and unlimited credits and hides them when unchecked', t => {
-  const f = panelFixture(t);
+  const f = panelFixture(t, { notchWarnColors: true });
   const funded = {
     provider: 'codex',
     status: 'ok',
+    balance: { monthSpend: 5000 },
     windows: [
       { kind: 'session', remainingPercent: 80 },
       { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 420.5, currency: 'CREDITS', showMeter: false }
@@ -1638,8 +1639,18 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
   const cells = buildEdgeDockCells({ limits: { providers: [funded] } }, { items: [{ type: 'limit', provider: 'codex' }] });
   f.panel.render({ ...payload(), cells });
   assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '420.50']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
   f.panel.selectPage('limits');
   assert.equal(f.find('notch-limit-money').textContent, '420.50');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+
+  const zero = { ...funded, windows: [funded.windows[0], { ...funded.windows[1], remaining: 0 }] };
+  const zeroCells = buildEdgeDockCells({ limits: { providers: [zero] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  f.panel.selectPage('home');
+  f.panel.render({ ...payload(), cells: zeroCells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%']);
+  f.panel.selectPage('limits');
+  assert.equal(f.all('notch-limit-money').length, 0);
 
   const unlimited = {
     provider: 'codex',
