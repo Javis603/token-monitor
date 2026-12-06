@@ -49,8 +49,8 @@ function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = nul
   const updatedAt = nowIso(nowMs ?? Date.now());
   const accountEmail = String(snapshot?.accountEmail || account?.accountEmail || '').trim().toLowerCase();
   const accountLabel = snapshot?.accountPlan ? antigravityPlanLabelFromParts(snapshot.accountPlan) : '';
-  const accountKey = source === 'cli' ? hashKey('antigravity', 'agy-cli', deviceId || defaultDeviceId())
-    : accountEmail ? antigravityOAuth.accountKey(accountEmail)
+  const accountKey = accountEmail ? antigravityOAuth.accountKey(accountEmail)
+    : source === 'cli' ? hashKey('antigravity', 'agy-cli', deviceId || defaultDeviceId())
       : hashKey('antigravity', snapshot?.accountPlan || account?.id || 'default');
   const legacyPools = source === 'oauth' ? snapshot?.pools || [] : [];
   const windows = Array.isArray(snapshot?.windows)
@@ -174,8 +174,8 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       || (!scope.accountKey || scope.accountKey === account.accountKey)
       && (!scope.accountEmail || scope.accountEmail === account.accountEmail));
 
-  // The official usage report is anonymous. Do not substitute it for a
-  // managed Google account, even when only one account is configured.
+  // Keep the CLI scoped to its own observed login. Managed Google accounts
+  // refresh through their own sources even when only one is configured.
   const previousRows = options.previousLimits?.providers || [];
   const retireLocalSource = (row, source) => row?.status === 'ok'
     ? previousRows.filter(old => old.provider === 'antigravity' && old.source === source
@@ -192,7 +192,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     try {
       const cli = await readCli(deps);
       if (cli) {
-        const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
+        const reading = mapAntigravitySnapshot(cli, { nowMs: cli.observedAt ?? nowMs, source: 'cli', deviceId: options.deviceId });
         const removals = retireLocalSource(reading, 'cli');
         return removals.length ? [reading, ...removals] : reading;
       }

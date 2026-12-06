@@ -7,8 +7,9 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
+const { readStatusLineQuota } = require('./cliStatusLine');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{ env?: NodeJS.ProcessEnv, now?: () => number, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -69,6 +70,8 @@ function runAgy(command, args, timeout, deps) {
 /** @param {CliDeps} [deps] */
 async function readAntigravityCliQuota(deps = {}) {
   const env = deps.env || process.env;
+  const snapshot = readStatusLineQuota(env, (deps.now || Date.now)());
+  if (snapshot) return snapshot;
   const command = findAgy(env);
   if (!command) return null;
   const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
