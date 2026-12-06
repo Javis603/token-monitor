@@ -24,10 +24,12 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('Antigravity detail availability probes only the latest visible local sessions', async () => {
+test('Antigravity detail availability follows the visible page and recovers from probe failure', async () => {
   const probes = [];
   let repaints = 0;
+  let now = 0;
   const context = {
+    Date: { now: () => now },
     state: { settings: { deviceId: 'local' } },
     statsRenderScheduler: { request: () => { repaints += 1; } },
     window: { tokenMonitor: { findAntigravityCliDetails(ids) {
@@ -56,6 +58,21 @@ test('Antigravity detail availability probes only the latest visible local sessi
   const [available, otherDevice] = context.project([second, remote]);
   assert.equal(available.sessionDetailAvailable, true);
   assert.equal(otherDevice.sessionDetailAvailable, false);
+
+  now += 15_000;
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, true, 'keep availability while rechecking');
+  probes[2].result.reject(new Error('Transcript lookup timed out'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, false, 'a failed lookup clears cached availability');
+  assert.equal(repaints, 2);
+  assert.equal(probes.length, 3, 'the repaint does not retry immediately');
+
+  now += 15_000;
+  context.project([second, remote]);
+  probes[3].result.resolve(['second']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, true, 'a subsequent successful lookup makes the row interactive again');
+  assert.equal(repaints, 3);
 });
 
 test('session detail keeps its group destination only while replacement pages are pending', () => {

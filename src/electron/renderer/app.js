@@ -3956,6 +3956,10 @@ async function loadAntigravityCliDetails() {
     if (changed) statsRenderScheduler.request();
   } catch (_) {
     // A missing or temporarily inaccessible log leaves the row static.
+    if (antigravityCliDetails === request && request.available.size > 0) {
+      request.available = new Set();
+      statsRenderScheduler.request();
+    }
   } finally {
     request.checkedAt = Date.now();
     antigravityCliDetailRead = false;
