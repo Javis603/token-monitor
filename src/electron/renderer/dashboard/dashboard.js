@@ -150,6 +150,7 @@ const dashboardSettings = {
   quotaOrderList: document.getElementById('dashQuotaOrderList'),
   quotaOrderReset: document.getElementById('dashQuotaOrderReset'),
   flowMode: document.getElementById('dashFlowMode'),
+  ribbonMode: document.getElementById('dashRibbonMode'),
   error: document.getElementById('dashSettingsError'),
   shortcutError: document.getElementById('dashShortcutSaveError')
 };
@@ -666,6 +667,7 @@ function syncDashboardSettings(settings) {
   dashboardSettings.quotas.checked = settings.dashboardShowQuotas !== false;
   dashboardSettings.highlightLowLimits.checked = settings.dashboardHighlightLowLimits !== false;
   if (dashboardSettings.flowMode) dashboardSettings.flowMode.value = state.flowMode;
+  if (dashboardSettings.ribbonMode) dashboardSettings.ribbonMode.value = settings.dashboardRibbonMode === 'tokens' ? 'tokens' : 'tools';
   if (dashboardSettings.quotaOrder?.classList.contains('hidden') === false) renderDashboardQuotaOrder(settings);
   if (dashboardSettings.backdrop) renderDashboardBackdrop(settings);
   if (dashboardSettings.windowBehavior) dashboardSettings.windowBehavior.value = settings.dashboardWindowBehavior || 'normal';
@@ -1528,53 +1530,57 @@ function renderHero(overview) {
   }
   els.heroCacheItem?.classList.toggle('hidden', !hasCacheHit);
 
+  const components = hero.anatomy?.segments || [];
+  const segments = [
+    ['cacheMiss', 'dashboard.anatomy.input'],
+    ['cacheRead', 'dashboard.anatomy.cacheRead'],
+    ['cacheWrite'],
+    ['output'],
+    ['unclassified']
+  ].flatMap(([key, labelKey]) => {
+    const component = components.find(seg => seg.key === key);
+    return component ? [{
+      key,
+      tokens: component.tokens,
+      label: t(labelKey || component.labelKey),
+      exact: component.tokens.toLocaleString(state.locale)
+    }] : [];
+  });
+
+  const byTokenType = state.settings?.dashboardRibbonMode === 'tokens';
   if (els.heroRibbon) {
-    const visibleTools = (tools || []).filter((tRow) => tRow.tokens > 0).slice(0, 8);
-    const existingSegs = Array.from(els.heroRibbon.children);
-    const sameOrder = existingSegs.length === visibleTools.length
-      && visibleTools.every((tRow, idx) => existingSegs[idx]?.dataset?.tipId === tRow.id);
-    if (sameOrder && visibleTools.length > 0) {
-      visibleTools.forEach((tRow, idx) => {
-        const seg = existingSegs[idx];
-        const w = String(Math.max(1, Math.round(tRow.share * 1000)));
-        const c = displayColor(tRow.color);
-        const val = formatCompact(tRow.tokens);
-        seg.setAttribute('data-weight', w);
-        seg.setAttribute('data-c', c);
-        seg.setAttribute('data-tip-name', tRow.label);
-        seg.setAttribute('data-tip-val', val);
-        seg.setAttribute('aria-label', `${tRow.label}: ${val}`);
-        seg.style.setProperty('--seg-weight', w);
-        seg.style.background = c;
-      });
-    } else {
-      els.heroRibbon.innerHTML = visibleTools.map((tRow) =>
-        `<span class="dash-ribbon-seg" data-weight="${Math.max(1, Math.round(tRow.share * 1000))}" data-c="${displayColor(tRow.color)}" data-tip-id="${escapeHtml(tRow.id)}" data-tip-name="${escapeHtml(tRow.label)}" data-tip-val="${escapeHtml(formatCompact(tRow.tokens))}" aria-label="${escapeHtml(tRow.label)}: ${escapeHtml(formatCompact(tRow.tokens))}"></span>`
-      ).join('');
-      applySwatchColors(els.heroRibbon);
-    }
+    const ribbonSegments = byTokenType ? segments.map((seg) => ({
+      key: seg.key,
+      label: seg.label,
+      weight: seg.tokens,
+      value: seg.exact
+    })) : (tools || []).filter(tool => tool.tokens > 0).slice(0, 8).map((tool) => ({
+      key: tool.id,
+      label: tool.label,
+      weight: Math.max(1, Math.round(tool.share * 1000)),
+      value: formatCompact(tool.tokens),
+      color: displayColor(tool.color)
+    }));
+    const changed = patchDashboardMarkup(els.heroRibbon, ribbonSegments.map((seg) => {
+      const key = escapeHtml(seg.key);
+      const swatch = byTokenType ? ` dash-token-swatch kind-${key}` : '';
+      const toolColor = byTokenType ? '' : ` data-c="${escapeHtml(seg.color)}"`;
+      const segmentKey = `${byTokenType ? 'token' : 'tool'}-${key}`;
+      return `<span class="dash-ribbon-seg${swatch}" data-key="${segmentKey}" data-weight="${seg.weight}"${toolColor}`
+        + ` data-tip-id="${key}" data-tip-name="${escapeHtml(seg.label)}" data-tip-val="${escapeHtml(seg.value)}"></span>`;
+    }).join(''));
+    if (changed) applySwatchColors(els.heroRibbon);
   }
 
   if (els.heroAnatomy) {
-    const anatomy = hero.anatomy;
-    const components = anatomy?.segments || [];
-    const cacheMissComponents = components.filter(seg => seg.key === 'cacheWrite' || seg.key === 'cacheMiss');
-    const segments = components.flatMap(seg => {
-      if (!cacheMissComponents.includes(seg)) return [seg];
-      if (seg !== cacheMissComponents[0]) return [];
-      return [{
-        key: 'cacheMiss', labelKey: 'dashboard.tooltip.inputCacheMiss',
-        tokens: anatomy.cacheWrite + anatomy.cacheMiss
-      }];
-    });
+    els.heroAnatomy.tabIndex = segments.length > 0 ? 0 : -1;
+    els.heroAnatomy.setAttribute('aria-label', t('dashboard.anatomy.title'));
+    els.heroAnatomy.setAttribute('aria-description', segments.map(seg => `${seg.label}: ${seg.exact}`).join(' · '));
     patchDashboardMarkup(els.heroAnatomy, segments.map((seg) => {
       const kind = escapeHtml(seg.key);
-      const details = seg.key === 'cacheMiss'
-        ? ` tabindex="0" aria-description="${escapeHtml(heroCacheMissDetails(anatomy).map(([label, value]) => `${label}: ${value}`).join(' · '))}"`
-        : '';
-      return `<span class="dash-anatomy-item" data-kind="${kind}" data-key="${kind}"${details}>`
-        + `<span class="dash-anatomy-dot kind-${kind}" aria-hidden="true"></span>`
-        + `<span class="dash-anatomy-label">${escapeHtml(t(seg.labelKey))}</span>`
+      return `<span class="dash-anatomy-item" data-kind="${kind}" data-key="${kind}" data-exact="${escapeHtml(seg.exact)}">`
+        + `<span class="dash-anatomy-dot dash-token-swatch kind-${kind}" aria-hidden="true"></span>`
+        + `<span class="dash-anatomy-label">${escapeHtml(seg.label)}</span>`
         + `<strong>${escapeHtml(formatCompact(seg.tokens))}</strong>`
         + `</span>`;
     }).join(''));
@@ -3638,10 +3644,8 @@ function refreshActiveHover() {
       const anchor = hit.querySelector('.iso-face-top') || hit;
       showHeatTooltip(activeHover.date, day, anchor);
     } else hideTooltip();
-  } else if (activeHover.kind === 'cacheMiss') {
-    const item = els.heroAnatomy?.querySelector('[data-kind="cacheMiss"]');
-    if (item) showHeroCacheMissTooltip(item);
-    else hideTooltip();
+  } else if (activeHover.kind === 'anatomy') {
+    showHeroAnatomyTooltip();
   } else if (activeHover.kind === 'ribbon' && activeHover.id) {
     const seg = findByDataset(els.heroRibbon, '.dash-ribbon-seg[data-tip-id]', (el) => el.getAttribute('data-tip-id') === activeHover.id);
     if (seg) showRibbonTooltip(seg);
@@ -4542,28 +4546,29 @@ function showHeatTooltip(date, day, evOrCell) {
 function showRibbonTooltip(seg) {
   const name = seg.getAttribute('data-tip-name') || '';
   const val = seg.getAttribute('data-tip-val') || '';
-  const color = seg.getAttribute('data-c') || '#6ab4f0';
-  activeHover = { kind: 'ribbon', id: seg.getAttribute('data-tip-id') || '' };
-  els.tooltip.innerHTML = `<div class="tt-row"><span class="tt-dot" data-c="${escapeHtml(color)}"></span><span class="tt-name">${escapeHtml(name)}</span><span class="tt-val">${escapeHtml(val)}</span></div>`;
-  applySwatchColors(els.tooltip);
+  const kind = seg.getAttribute('data-tip-id') || '';
+  const color = seg.getAttribute('data-c');
+  const swatch = color ? `<span class="tt-dot" data-c="${escapeHtml(color)}"></span>`
+    : `<span class="tt-dot dash-token-swatch kind-${escapeHtml(kind)}"></span>`;
+  activeHover = { kind: 'ribbon', id: kind };
+  els.tooltip.innerHTML = `<div class="tt-row">${swatch}<span class="tt-name">${escapeHtml(name)}</span><span class="tt-val">${escapeHtml(val)}</span></div>`;
+  if (color) applySwatchColors(els.tooltip);
   positionTooltip(seg);
 }
 
-function heroCacheMissDetails(anatomy) {
-  return [
-    [t('dashboard.tooltip.inputCacheMiss'), anatomy.cacheMiss.toLocaleString(state.locale)],
-    [t('dashboard.anatomy.cacheWrite'), anatomy.cacheWrite.toLocaleString(state.locale)]
-  ];
-}
-
-function showHeroCacheMissTooltip(anchor) {
-  const anatomy = state.overview?.hero?.anatomy;
-  if (!anatomy) return;
-  activeHover = { kind: 'cacheMiss' };
-  els.tooltip.innerHTML = heroCacheMissDetails(anatomy).map(([label, value]) =>
-    `<div class="tt-row"><span class="tt-name">${escapeHtml(label)}</span><span class="tt-val">${escapeHtml(value)}</span></div>`
-  ).join('');
-  positionTooltip(anchor);
+function showHeroAnatomyTooltip() {
+  const items = els.heroAnatomy.querySelectorAll('.dash-anatomy-item');
+  if (!items.length) {
+    hideTooltip();
+    return;
+  }
+  const rows = Array.from(items, item => {
+    const label = item.querySelector('.dash-anatomy-label').textContent;
+    return `<div class="tt-row"><span class="tt-name">${escapeHtml(label)}</span><span class="tt-val">${escapeHtml(item.dataset.exact)}</span></div>`;
+  });
+  activeHover = { kind: 'anatomy' };
+  els.tooltip.innerHTML = rows.join('');
+  positionTooltip(els.heroAnatomy);
 }
 
 function moveHeatmapSpotlight(x, y) {
@@ -5034,6 +5039,10 @@ window.tokenMonitor.onSettingsPush?.((next) => {
       needsRender = true;
     }
   }
+  if ('dashboardRibbonMode' in next && state.settings.dashboardRibbonMode !== previousSettings?.dashboardRibbonMode) {
+    hideTooltip();
+    needsRender = true;
+  }
   if ('dashboardFlowMode' in next) {
     const nextFlowMode = next.dashboardFlowMode === 'stagger' ? 'stagger' : 'sync';
     if (state.flowMode !== nextFlowMode) {
@@ -5413,7 +5422,7 @@ dashboardSettings.quotaOrderList?.addEventListener('keydown', event => {
   void saveDashboardQuotaOrder(order);
 });
 
-const dashboardSelectControls = [dashboardSettings.flowMode, dashboardSettings.backdrop, dashboardSettings.windowBehavior].map(select =>
+const dashboardSelectControls = [dashboardSettings.ribbonMode, dashboardSettings.flowMode, dashboardSettings.backdrop, dashboardSettings.windowBehavior].map(select =>
   window.TokenMonitorSelectControl?.enhance(select, { align: 'end' }));
 dashboardSettings.popover?.addEventListener('toggle', event => {
   if (event.newState === 'closed') {
@@ -5447,6 +5456,8 @@ dashboardSettings.popover?.addEventListener('change', (event) => {
     void saveDashboardSettings({ dashboardWindowBehavior: input.value });
   } else if (input === dashboardSettings.backdrop) {
     void saveDashboardSettings({ dashboardBackdrop: input.value });
+  } else if (input === dashboardSettings.ribbonMode) {
+    void saveDashboardSettings({ dashboardRibbonMode: input.value });
   } else if (input === dashboardSettings.flowMode) {
     void saveDashboardSettings({ dashboardFlowMode: input.value });
   }
@@ -5809,18 +5820,14 @@ els.heroRibbon?.addEventListener('pointerleave', () => {
   if (activeHover?.kind === 'ribbon') hideTooltip();
 });
 
-for (const event of ['pointerover', 'focusin']) {
-  els.heroAnatomy?.addEventListener(event, (ev) => {
-    const item = ev.target.closest('[data-kind="cacheMiss"]');
-    if (item) showHeroCacheMissTooltip(item);
-  });
-}
-for (const event of ['pointerout', 'focusout']) {
-  els.heroAnatomy?.addEventListener(event, (ev) => {
-    const item = ev.target.closest('[data-kind="cacheMiss"]');
-    if (activeHover?.kind === 'cacheMiss' && item && !item.contains(ev.relatedTarget)) hideTooltip();
-  });
-}
+els.heroAnatomy?.addEventListener('pointerenter', showHeroAnatomyTooltip);
+els.heroAnatomy?.addEventListener('pointerleave', () => {
+  if (activeHover?.kind === 'anatomy' && document.activeElement !== els.heroAnatomy) hideTooltip();
+});
+els.heroAnatomy?.addEventListener('focus', showHeroAnatomyTooltip);
+els.heroAnatomy?.addEventListener('blur', () => {
+  if (activeHover?.kind === 'anatomy') hideTooltip();
+});
 
 let resizeTimer = null;
 window.addEventListener('resize', () => {

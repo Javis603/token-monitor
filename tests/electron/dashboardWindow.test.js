@@ -611,27 +611,69 @@ test('Hero labels partial coverage and distinguishes unavailable totals from zer
   assert.equal(cost.textContent, '0');
 });
 
-test('Dashboard hero shows token counts and displays the cache hit rate separately', () => {
-  let markup;
+test('Dashboard hero defaults to a tool bar and can show the token breakdown instead', () => {
+  const { computeTokenAnatomy } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const anatomyAttributes = new Map();
+  const heroAnatomy = { innerHTML: '', setAttribute: (name, value) => anatomyAttributes.set(name, value) };
+  const heroRibbon = { children: [], innerHTML: '' };
   const heroCache = { textContent: '' };
   const context = {
-    els: { heroAnatomy: {}, heroCache },
-    state: { selectedDeviceId: 'all', periodKey: 'today' },
+    els: { heroAnatomy, heroCache, heroRibbon },
+    state: { selectedDeviceId: 'all', periodKey: 'today', locale: 'en' },
     lastHeroRender: {}, t: String, escapeHtml: String, formatExactTokens: String,
-    formatCompact: String, updateHeroTokens() {}, heroCacheMissDetails: () => [],
-    patchDashboardMarkup(_target, html) { markup = html; }
+    displayColor: String, formatCompact: String, updateHeroTokens() {},
+    applySwatchColors() {},
+    patchDashboardMarkup(target, html) { target.innerHTML = html; return true; }
   };
   context.formatHeroPercent = dashboardFunction('formatHeroPercent', '\nfunction renderHero', context);
   const render = dashboardFunction('renderHero', '\nfunction renderVelocity', context);
-  const segments = [
-    { key: 'cacheRead', labelKey: 'Cached input', tokens: 970, share: 0.97 },
-    { key: 'cacheMiss', labelKey: 'Uncached input', tokens: 29, share: 0.029 },
-    { key: 'output', labelKey: 'Output', tokens: 1, share: 0.001 }
-  ];
-  render({ hero: { tokens: 1000, cacheHitRate: 0.97, anatomy: { cacheWrite: 0, cacheMiss: 29, segments } } });
-  assert.deepEqual(Array.from(markup.matchAll(/<strong>(\d+)<\/strong>/g), match => match[1]), ['970', '29', '1']);
-  assert.doesNotMatch(markup, /%/);
-  assert.equal(heroCache.textContent, '97%');
+  const items = () => Array.from(
+    heroAnatomy.innerHTML.matchAll(/data-kind="([^"]+)"[^>]*>.*?<strong>(\d+)<\/strong>/g),
+    match => [match[1], Number(match[2])]
+  );
+  const bar = () => Array.from(
+    heroRibbon.innerHTML.matchAll(/data-weight="(\d+)"[^>]*data-tip-id="([^"]+)"/g),
+    match => [match[2], Number(match[1])]
+  );
+  const show = (period) => {
+    const anatomy = computeTokenAnatomy(period);
+    render({
+      hero: { tokens: anatomy.totalTokens, cacheHitRate: anatomy.cacheHitRate, anatomy },
+      tools: [{ id: 'codex', label: 'Codex', color: '#fff', tokens: anatomy.totalTokens, share: 1 }]
+    });
+  };
+
+  const period = { totalTokens: 1010, cacheReadTokens: 950, cacheWriteTokens: 20, outputTokens: 10 };
+  show(period);
+  assert.deepEqual(items(), [['cacheMiss', 30], ['cacheRead', 950], ['cacheWrite', 20], ['output', 10]]);
+  assert.match(heroAnatomy.innerHTML, /dashboard\.anatomy\.input/);
+  assert.match(heroAnatomy.innerHTML, /dashboard\.anatomy\.cacheRead/);
+  assert.doesNotMatch(heroAnatomy.innerHTML, /%/);
+  assert.equal(heroCache.textContent, '95%');
+  assert.deepEqual(bar(), [['codex', 1000]]);
+  assert.match(heroRibbon.innerHTML, /data-c="#fff"/);
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
+  const description = anatomyAttributes.get('aria-description');
+  assert.match(description, /dashboard\.anatomy\.input: 30/);
+  assert.match(description, /dashboard\.anatomy\.cacheWrite: 20/);
+  assert.equal(heroAnatomy.tabIndex, 0);
+
+  context.state.settings = { dashboardRibbonMode: 'tokens' };
+  show(period);
+  assert.deepEqual(bar(), items());
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
+  assert.match(heroRibbon.innerHTML, /dash-ribbon-seg.*kind-cacheRead/);
+  assert.equal(heroAnatomy.tabIndex, 0);
+  assert.equal(anatomyAttributes.get('aria-description'), description);
+
+  show({ totalTokens: 100, cacheReadTokens: 50, outputTokens: 10, unclassifiedTokens: 40 });
+  assert.deepEqual(items(), [['cacheRead', 50], ['output', 10], ['unclassified', 40]]);
+  assert.deepEqual(bar(), items());
+
+  context.state.settings.dashboardRibbonMode = 'tools';
+  show(period);
+  assert.deepEqual(bar(), [['codex', 1000]]);
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
 });
 
 test('Dashboard tooltips distinguish unrecorded days and buckets from recorded zeros', () => {
