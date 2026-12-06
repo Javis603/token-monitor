@@ -427,7 +427,7 @@ test('all live-rate surfaces use shared scope for iCloud', () => {
   assert.match(app, /function effectiveLiveTokenRateScope\(\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /function effectiveDisplayLiveTokenRateScope\(scope\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /const liveRateHasScope = state\.settings\.showLiveTokenRate === true\s*&& tokenRateApi\.isSharedSyncMode\(state\.settings\.hubMode\)/);
-  assert.match(main, /function desktopLiveRateSample\([^)]*\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
+  assert.match(main, /function projectDesktopLiveRates\([^)]*\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
 });
 
 test('holding the title mark accelerates from the real rate and keeps rising', () => {

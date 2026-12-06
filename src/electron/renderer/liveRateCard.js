@@ -120,7 +120,7 @@
     return { figure, unitNode, title };
   }
 
-  const api = { describe, render };
+  const api = { describe, formatRate, render };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) Object.assign(root, { TokenMonitorLiveRateCard: api });
 })();

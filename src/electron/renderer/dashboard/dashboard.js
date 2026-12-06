@@ -238,7 +238,9 @@ const spotlightTarget = { x: -200, y: -200 };
 const deviceRateTracker = tokenRateApi?.createLiveTokenRateGroupTracker
   ? tokenRateApi.createLiveTokenRateGroupTracker({ now: Date.now, activeMs: 12_000 })
   : null;
-const rateHistory = tokenRateApi?.createLiveTokenRateHistory
+// The web demo has no Electron rate publisher and keeps its simulated history here.
+let desktopLiveRates = window.tokenMonitor.onDashboardLiveRates ? { all: null, devices: {} } : null;
+const rateHistory = !desktopLiveRates && tokenRateApi?.createLiveTokenRateHistory
   ? tokenRateApi.createLiveTokenRateHistory()
   : null;
 const deviceRateTrackers = new Map();
@@ -571,10 +573,7 @@ function formatExactTokens(value) {
 }
 
 function formatRate(value) {
-  const num = Number(value || 0);
-  if (!Number.isFinite(num) || num <= 0) return '0';
-  if (num >= 1000) return formatCompact(num);
-  return String(Math.round(num));
+  return window.TokenMonitorLiveRateCard.formatRate(value, state.locale, effectiveCompactTokenUnits());
 }
 
 function formatDurationCompact(ms) {
@@ -4244,16 +4243,18 @@ function closeRolledOverAccountingDrawer(previous, current) {
 
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
-  const sample = deviceRateTracker?.getSample?.() || null;
+  const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
   const deviceRateSamples = {};
   const cardRateSamples = {};
   const rateSamplesByDevice = {};
   for (const [devId, devState] of deviceRateTrackers.entries()) {
-    const devSample = devState.tracker.getSample?.();
-    if (devSample) deviceRateSamples[devId] = devSample;
     const cardSample = devState.cardTracker.getSample();
     if (cardSample) cardRateSamples[devId] = cardSample;
-    rateSamplesByDevice[devId] = devState.history.getSamples?.() || [];
+    if (devState.history) {
+      const devSample = devState.tracker.getSample?.();
+      if (devSample) deviceRateSamples[devId] = devSample;
+      rateSamplesByDevice[devId] = devState.history.getSamples();
+    }
   }
   const overview = modelApi?.buildScopedOverview?.({
     stats: state.periodKey === 'allTime' && state.stats?.allTimeProjectRevisions && readAllTimeProjects
@@ -4264,6 +4265,7 @@ function renderNow() {
     settings: state.settings,
     statsMode: state.statsMode,
     liveRatesByDevice: currentLiveRatesByDevice(),
+    desktopLiveRates,
     rateSample: sample,
     deviceRateSamples,
     rateSamples: rateHistory?.getSamples?.() || [],
@@ -4698,14 +4700,14 @@ function observeStatsRates(stats) {
         devState = {
           tracker: tokenRateApi.createLiveTokenRateGroupTracker({ now: Date.now, activeMs: 12_000 }),
           cardTracker: tokenRateApi.createLiveTokenRateGroupTracker({ now: Date.now }),
-          history: tokenRateApi.createLiveTokenRateHistory()
+          history: rateHistory ? tokenRateApi.createLiveTokenRateHistory() : null
         };
         deviceRateTrackers.set(entry.id, devState);
       }
       devState.cardTracker.observe([entry]);
       const devRes = devState.tracker.observe([entry]);
       if (devRes?.sample && !devRes.sample.idle) {
-        devState.history.observe(devRes.sample);
+        devState.history?.observe(devRes.sample);
       }
     }
   }
@@ -5168,6 +5170,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
     needsRender = true;
   }
   if (typeof syncDashboardSettings === 'function') syncDashboardSettings(state.settings);
+  if (next.liveTokenRateScope !== undefined && next.liveTokenRateScope !== previousSettings?.liveTokenRateScope) needsRender = true;
   if (next.dashboardShowVelocity !== undefined && next.dashboardShowVelocity !== previousSettings?.dashboardShowVelocity
     || next.dashboardShowQuotas !== undefined && next.dashboardShowQuotas !== previousSettings?.dashboardShowQuotas
     || next.dashboardHighlightLowLimits !== undefined && next.dashboardHighlightLowLimits !== previousSettings?.dashboardHighlightLowLimits
@@ -5220,6 +5223,11 @@ function handleDashboardHistoryChanged() {
 }
 
 window.tokenMonitor.onDashboardHistoryChanged?.(handleDashboardHistoryChanged);
+
+window.tokenMonitor.onDashboardLiveRates?.((readings) => {
+  desktopLiveRates = readings;
+  render();
+});
 
 els.velocityFigure?.addEventListener('click', () => {
   void saveDashboardSettings(() => ({

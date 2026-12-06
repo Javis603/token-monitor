@@ -2924,6 +2924,7 @@
    *   settings?: any,
    *   statsMode?: string,
    *   liveRatesByDevice?: Record<string, number>,
+   *   desktopLiveRates?: { all: { sample: any, history: any[] } | null, devices: Record<string, { sample: any, history: any[] }> } | null,
    *   rateSample?: any,
    *   deviceRateSamples?: Record<string, any> | Map<string, any>,
    *   rateSamples?: any[],
@@ -3120,13 +3121,30 @@
     });
     const quotas = buildQuotaAccounts(stats, settings, nowMs);
 
+    const desktopLiveRates = options.desktopLiveRates;
+    // With only the local machine visible, the device picker is unavailable
+    // and the local and fleet scopes cover the same live usage.
+    const [firstMachine] = fleet.machines;
+    const singleLocalScope = !fleet.isFleetMode && firstMachine?.isLocal && firstMachine.online
+      && settings.liveTokenRateScope === 'device';
+    const rateDeviceId = activeMachine?.deviceId || (singleLocalScope ? firstMachine.deviceId : null);
+    let scopedRate = desktopLiveRates?.all;
+    if (desktopLiveRates && rateDeviceId) {
+      const { devices } = desktopLiveRates;
+      scopedRate = Object.hasOwn(devices, rateDeviceId) ? devices[rateDeviceId] : null;
+    }
     const velocity = buildLiveVelocityModel({
-      sample: options.rateSample || null,
-      deviceRateSamples: options.deviceRateSamples,
-      rateSamples: options.rateSamples || [],
-      rateSamplesByDevice: options.rateSamplesByDevice,
+      ...(desktopLiveRates ? {
+        sample: scopedRate?.sample,
+        rateSamples: scopedRate?.history
+      } : {
+        sample: options.rateSample,
+        deviceRateSamples: options.deviceRateSamples,
+        rateSamples: options.rateSamples,
+        rateSamplesByDevice: options.rateSamplesByDevice,
+        selectedDeviceId: activeMachine?.deviceId
+      }),
       rateMode: options.rateMode === 'burn' ? 'burn' : 'speed',
-      selectedDeviceId: activeMachine ? activeMachine.deviceId : 'all',
       now: nowMs
     });
 
