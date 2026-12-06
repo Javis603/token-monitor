@@ -163,7 +163,7 @@ test('renderer applies the policy before touching breakdown rows', () => {
   assert.match(app, /row\.dataset\.tokenDataUnavailable = 'true'/);
   assert.match(app, /showToolIcons:\s*toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
   assert.match(app, /const page = breakdownPage\(rows, \{ breakdown: state\.breakdown, page: state\.sessionPage \}\)/);
-  assert.match(app, /const visibleRows = page\.rows;/);
+  assert.match(app, /const visibleRows = [^;]*withAntigravityCliDetails\(page\.rows\) : page\.rows;/);
   assert.match(app, /visibleRows\.map\(\(row\) => existing\.get\(row\.key\) \|\| rowTemplate\(row\)\)/);
   assert.match(html, /<div id="sessionPagerHost" class="session-pager-host hidden"><\/div>/);
   assert.ok(html.indexOf('id="trendsPanel"') < html.indexOf('id="sessionPagerHost"'));

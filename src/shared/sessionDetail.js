@@ -522,7 +522,7 @@ function finalizeExchange(ex) {
   return ex;
 }
 
-function groupEvents(events) {
+function groupEvents(events, keepPromptTime = false) {
   const exchanges = [];
   let current = null;
   for (const event of events) {
@@ -546,7 +546,8 @@ function groupEvents(events) {
       };
       current.turns.push(turnEntry);
       addTokens(current.tokens, event.tokens);
-      if (event.timestamp && (!current.startedAt || event.timestamp < current.startedAt)) current.startedAt = event.timestamp;
+      if ((!keepPromptTime || !current.promptPreview) && event.timestamp
+        && (!current.startedAt || event.timestamp < current.startedAt)) current.startedAt = event.timestamp;
       if (event.timestamp && event.timestamp > current.endedAt) current.endedAt = event.timestamp;
     }
   }
@@ -590,7 +591,11 @@ function filterExchangesByPeriod(exchanges, period, now = new Date(), includeUna
     next.turns = turns;
     next.tokensAvailable = turns.every((turn) => turn.tokensAvailable !== false);
     for (const t of turns) addTokens(next.tokens, t.tokens);
-    next.startedAt = turns.reduce((min, t) => (t.timestamp && (!min || t.timestamp < min) ? t.timestamp : min), '');
+    // Text transcripts key the exchange by its prompt, even when the first
+    // visible reply arrives later or falls in a different reporting period.
+    if (!includeUnanswered || !ex.promptPreview) {
+      next.startedAt = turns.reduce((min, t) => (t.timestamp && (!min || t.timestamp < min) ? t.timestamp : min), '');
+    }
     next.endedAt = turns.reduce((max, t) => (t.timestamp > max ? t.timestamp : max), '');
     result.push(finalizeExchange(next));
   }
@@ -748,7 +753,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
     if (client === 'antigravity') {
       // The text log has no per-turn usage or price information.
       const exchanges = filterExchangesByPeriod(
-        groupEvents(parseAntigravityTranscriptLines(lines)), period === 'allTime' ? 'total' : period, now, true
+        groupEvents(parseAntigravityTranscriptLines(lines), true), period === 'allTime' ? 'total' : period, now, true
       );
       return {
         found: true, client, sessionId, period, exchanges,

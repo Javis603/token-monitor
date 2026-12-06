@@ -7,16 +7,22 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { readSessionDetail } = require('../../src/shared/sessionDetail');
-const { readSessionDetailForPlatform } = require('../../src/shared/sessionDetailResolver');
+const {
+  findAntigravityCliDetails,
+  readSessionDetailForPlatform,
+  resolveSessionDetailForPlatform,
+  runSessionDetailWorker
+} = require('../../src/shared/sessionDetailResolver');
 const { resolveSessionFile } = require('../../src/shared/sessionFiles');
 const { exchangeRows } = require('../../src/electron/renderer/sessionDetail');
 const { sessionRowDetailAvailable } = require('../../src/electron/renderer/sessionRows');
 
 const sessionId = '91f29005-f0a2-466e-a9c8-f8f4773e7701';
 
-function writeConversation(t) {
-  const geminiHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-session-'));
-  t.after(() => fs.rmSync(geminiHome, { recursive: true, force: true }));
+function writeConversation(t, { scoped = false, finalPromptTime } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-session-'));
+  const geminiHome = scoped ? path.join(home, '.gemini') : home;
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(geminiHome, 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs');
   fs.mkdirSync(dir, { recursive: true });
   // Format observed in warden's captured two-turn Antigravity CLI fixture.
@@ -32,12 +38,13 @@ function writeConversation(t) {
   ];
   const records = steps.map(([type, source, content], step_index) => JSON.stringify({
     step_index, source, type, status: 'DONE',
-    created_at: step_index < 4 ? '2026-06-28T10:04:18Z' : step_index < 7 ? '2026-06-28T10:05:43Z' : undefined,
+    created_at: step_index === 7 ? finalPromptTime
+      : (step_index < 4 ? '2026-06-28T10:04:18Z' : '2026-06-28T10:05:43Z'),
     content
   }));
   const file = path.join(dir, 'transcript.jsonl');
   fs.writeFileSync(file, records.concat('{"incomplete":').join('\n'));
-  return { geminiHome, file };
+  return { home, geminiHome, file };
 }
 
 test('the desktop detail worker renders a standalone Antigravity conversation in transcript order', async (t) => {
@@ -49,7 +56,13 @@ test('the desktop detail worker renders a standalone Antigravity conversation in
     else process.env.GEMINI_CLI_HOME = previousHome;
   });
 
-  assert.equal(sessionRowDetailAvailable({ client: 'antigravity' }), true);
+  const ideSessionId = '462631c4-07fa-464c-a7ff-45bc1be974e5';
+  const available = await runSessionDetailWorker({
+    action: 'findAntigravityCliDetails', sessionIds: [sessionId, ideSessionId]
+  });
+  assert.deepEqual(available, [sessionId]);
+  assert.equal(sessionRowDetailAvailable({ client: 'antigravity', sessionDetailAvailable: available.includes(sessionId) }), true);
+  assert.equal(sessionRowDetailAvailable({ client: 'antigravity', sessionDetailAvailable: available.includes(ideSessionId) }), false);
   const detail = await readSessionDetailForPlatform({ client: 'antigravity', sessionId, sessionCost: 1, period: 'allTime' });
   assert.equal(detail.found, true);
   assert.equal(detail.tokenDataUnavailable, true);
@@ -61,6 +74,36 @@ test('the desktop detail worker renders a standalone Antigravity conversation in
     ['Unanswered prompt', []]
   ]);
   assert.ok(rows.every(row => row.tokensAvailable === false));
+});
+
+test('an Antigravity prompt keeps its renderer key when the first reply arrives', (t) => {
+  const { home, geminiHome, file } = writeConversation(t, { finalPromptTime: '2026-06-28T10:06:00Z' });
+  const args = { client: 'antigravity', sessionId, home, env: { GEMINI_CLI_HOME: geminiHome }, period: 'allTime' };
+  const before = exchangeRows(readSessionDetail(args)).at(-1);
+  assert.deepEqual(before.turns, []);
+  fs.appendFileSync(file, '\n' + JSON.stringify({
+    type: 'PLANNER_RESPONSE', source: 'MODEL', created_at: '2026-06-28T10:07:00Z', content: 'New reply'
+  }));
+  const after = exchangeRows(readSessionDetail(args)).at(-1);
+  assert.equal(after.key, before.key);
+  assert.equal(after.turns[0].replyText, 'New reply');
+});
+
+test('Windows finds CLI logs in scoped WSL homes after a native miss', async (t) => {
+  const { home } = writeConversation(t, { scoped: true });
+  let wslLookups = 0;
+  const deps = {
+    platform: 'win32',
+    homedir: () => path.join(home, 'host'),
+    env: { GEMINI_CLI_HOME: path.join(home, 'configured-host-profile') },
+    wslUsageHomes: () => { wslLookups += 1; return [home]; }
+  };
+  const missingId = '462631c4-07fa-464c-a7ff-45bc1be974e5';
+  assert.deepEqual(await findAntigravityCliDetails([sessionId, missingId], deps), [sessionId]);
+  assert.equal(wslLookups, 1);
+  const detail = await resolveSessionDetailForPlatform({ client: 'antigravity', sessionId }, deps);
+  assert.equal(detail.found, true);
+  assert.equal(detail.exchanges[0].turns[0].replyText, 'First reply');
 });
 
 test('standalone Antigravity detail honors the configured root and rejects outside paths', (t) => {

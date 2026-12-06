@@ -4,6 +4,7 @@ const os = require('node:os');
 const { Worker } = require('node:worker_threads');
 
 const { readSessionDetail } = require('./sessionDetail');
+const { resolveSessionFile } = require('./sessionFiles');
 const { priceLocalSessionDetail } = require('./providers/codex/localUsage');
 const { readDshSessionDetail } = require('./providers/dsh/sessionDetail');
 const { wslUsageHomes } = require('./wslUsage');
@@ -16,8 +17,33 @@ const { tokscaleHomeDir } = require('./tokscaleConfig');
 // transcripts directly, not tokscale JSONL). CodeBuddy resolves its transcripts
 // under the scoped home exactly as Claude and Codex do, so it needs the entry
 // and nothing else.
-const WSL_FALLBACK_CLIENTS = new Set(['claude', 'codebuddy', 'codex', 'dsh', 'omp', 'pi', 'senpi', 'workbuddy']);
+const WSL_FALLBACK_CLIENTS = new Set(['antigravity', 'claude', 'codebuddy', 'codex', 'dsh', 'omp', 'pi', 'senpi', 'workbuddy']);
 const SESSION_DETAIL_WORKER_TIMEOUT_MS = 20_000;
+
+async function findAntigravityCliDetails(sessionIds, deps = {}) {
+  if (!Array.isArray(sessionIds)) return [];
+  let homes;
+  const readWslHomes = deps.wslUsageHomes || wslUsageHomes;
+  const options = {
+    ...deps,
+    wslUsageHomes: () => {
+      if (!homes) {
+        try { homes = readWslHomes(); } catch (_) { homes = []; }
+      }
+      return homes;
+    },
+    readSessionDetail: ({ client, sessionId, home, env, useEnvRoots }) => ({
+      found: Boolean(resolveSessionFile(client, sessionId, home, { env, useEnvRoots }))
+    })
+  };
+  const available = [];
+  for (const sessionId of new Set(sessionIds.slice(0, 64))) {
+    if (typeof sessionId !== 'string') continue;
+    const result = await resolveSessionDetailForPlatform({ client: 'antigravity', sessionId }, options);
+    if (result.found) available.push(sessionId);
+  }
+  return available;
+}
 
 async function resolveSessionDetailForPlatform(args = {}, deps = {}) {
   const profileHome = (deps.homedir || os.homedir)();
@@ -129,6 +155,7 @@ async function readSessionDetailForPlatform(args = {}, deps = {}) {
 }
 
 module.exports = {
+  findAntigravityCliDetails,
   readSessionDetailForPlatform,
   resolveSessionDetailForPlatform,
   runSessionDetailWorker

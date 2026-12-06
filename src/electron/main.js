@@ -9502,6 +9502,10 @@ app.whenReady().then(() => {
     if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
     return { ok: true, dir: result.filePaths[0] };
   });
+  ipcMain.handle('session:findAntigravityCliDetails', (event, sessionIds) => {
+    if (event.sender !== mainWindow?.webContents || !Array.isArray(sessionIds) || !sessionIds.length) return [];
+    return runSessionDetailWorker({ action: 'findAntigravityCliDetails', sessionIds: sessionIds.slice(0, 64) });
+  });
   let reasonixSessionRead;
   ipcMain.handle('session:listReasonix', async (event) => {
     if (event.sender !== mainWindow?.webContents || !trackedClientSet(clientsCsvForSetting(settings?.clients)).has('reasonix')) return {};

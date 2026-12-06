@@ -1273,9 +1273,10 @@ test('group sections keep main continuations above children without changing usa
   });
   const els = { sessionToolFilter: node(), breakdown: node(), sessionDetail: node(), sessionDetailHead: node() };
   const render = Function('els', 'document', 't', 'closeSessionDetail', 'bindHoverMarquee',
-    'detailNote', 'formatNumber', 'formatDetailTokens', 'decorateDetailTokenElement', 'formatCost', 'sessionGroupRunNode', 'rendererDom', `${body}\nreturn renderSessionGroupDetail;`)(
+    'detailNote', 'formatNumber', 'formatDetailTokens', 'decorateDetailTokenElement', 'formatCost', 'sessionGroupRunNode', 'rendererDom',
+    'withAntigravityCliDetails', `${body}\nreturn renderSessionGroupDetail;`)(
     els, { createElement: node }, key => ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理' })[key] || key,
-    () => {}, () => {}, node, String, String, () => {}, String, (row, max) => ({ row, max }), rendererDom);
+    () => {}, () => {}, node, String, String, () => {}, String, (row, max) => ({ row, max }), rendererDom, rows => rows);
   const main = { key: 'main-1', groupRole: 'main', value: 40 };
   const continuation = { key: 'main-2', groupRole: 'main', value: 30 };
   const child = { key: 'child-1', groupRole: 'subagent', value: 20 };

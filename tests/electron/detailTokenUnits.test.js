@@ -612,6 +612,7 @@ test('session detail, session group header, sessionRows tooltips, and row animat
   const context = {
     document,
     rendererDom,
+    withAntigravityCliDetails: rows => rows,
     els: {
       sessionToolFilter: document.createElement('div'),
       sessionSearchHost: document.createElement('div'),
@@ -981,7 +982,8 @@ test('open session group toggle refreshes both group total and member model tool
     },
     formatCost: (value) => `$${Number(value || 0).toFixed(2)}`,
     rowTemplate: () => document.createElement('div'),
-    updateRow: (_node, data) => { renderedMembers.push(data); }
+    updateRow: (_node, data) => { renderedMembers.push(data); },
+    withAntigravityCliDetails: rows => rows
   };
   vm.runInNewContext(`
     ${appSource.slice(helpersStart, helpersEnd)}

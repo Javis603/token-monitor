@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   getAllTimeSessions: (snapshotId) => ipcRenderer.invoke('stats:allTimeSessions', snapshotId),
   getArchivedSessionCount: () => ipcRenderer.invoke('stats:archivedSessionCount'),
   listReasonixSessions: () => ipcRenderer.invoke('session:listReasonix'),
+  findAntigravityCliDetails: (sessionIds) => ipcRenderer.invoke('session:findAntigravityCliDetails', sessionIds),
   getSessionDetail: (args) => ipcRenderer.invoke('session:getDetail', args),
   getStreamStatus: () => ipcRenderer.invoke('stream:status'),
   getServiceStatus: (options) => ipcRenderer.invoke('serviceStatus:get', options),
