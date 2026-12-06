@@ -23,7 +23,6 @@ const {
   homeActiveDaysPresentation,
   homeTrendSummary,
   pickHomeHistory,
-  dailyUsageChartDates,
   patchDailyToday,
   historyPreviewKey,
   homeHistorySignature,
@@ -996,6 +995,7 @@ test('pickHomeHistory returns an empty-daily shape when both sources are empty',
 
 test('synced charts preserve reporting dates for one device and a mixed-calendar fleet', () => {
   const charts = require('../../src/electron/renderer/usageCharts');
+  const { dailyUsageChartDates } = charts;
   const now = Date.parse('2026-12-06T17:00:00Z');
   const a = { periodWindows: { today: { key: '2026-12-06', endsAt: '2026-12-07T00:00:00Z' } } };
   const b = { periodWindows: { today: { key: '2026-12-07', endsAt: '2026-12-07T16:00:00Z' } } };
@@ -1008,6 +1008,44 @@ test('synced charts preserve reporting dates for one device and a mixed-calendar
   const fleet = dailyUsageChartDates(daily, { devices: [a, b, badClock] }, '2026-12-06', now);
   assert.deepEqual(fleet, { endDay: '2026-12-07', liveDay: '' });
   assert.deepEqual(charts.patchTodayBar(daily, 1_500, fleet.endDay, fleet.liveDay).slice(-2).map(row => row.tokens), [400, 1_000]);
+});
+
+test('synced charts ignore impossible reporting and history dates', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const now = Date.parse('2026-11-30T17:00:00Z');
+  const today = { key: '2026-11-99', endsAt: '2026-12-01T16:00:00Z' };
+  const daily = [{ date: '2026-11-30', tokens: 100 }, { date: today.key, tokens: 500 }];
+  const dates = charts.dailyUsageChartDates(daily, { devices: [{ periodWindows: { today } }] }, '2026-11-30', now);
+  assert.deepEqual(dates, { endDay: '2026-11-30', liveDay: '' });
+  assert.equal(charts.patchTodayBar(daily, 500, dates.endDay, dates.liveDay).at(-1).tokens, 100);
+  assert.doesNotThrow(() => charts.rollingYearHeatmap(daily, { endDate: dates.endDay }));
+});
+
+test('synced Trends summaries use the live reporting day and keep the fleet fallback', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const start = app.indexOf('function renderTrends()');
+  const end = app.indexOf('  const rangeLabel =', start);
+  const now = Date.parse('2026-12-06T17:00:00Z');
+  const host = { periodWindows: { today: { key: '2026-12-07', endsAt: '2026-12-07T16:00:00Z' } } };
+  let localDay = '2026-12-06';
+  const stats = { devices: [host], periods: { today: { totalTokens: 1_100 } }, historyPreview: { daily: [
+    { date: '2026-12-06', tokens: 400, activeTimeMs: 10 }, { date: '2026-12-07', tokens: 1_000, activeTimeMs: 20 }
+  ] } };
+  const context = vm.createContext({
+    state: { mode: 'sync', period: 'today', stats },
+    window: { TokenMonitorUsageCharts: { ...charts, localDayKey: () => '2026-12-06',
+      dailyUsageChartDates: (daily, source, day) => charts.dailyUsageChartDates(daily, source, day, now) } },
+    homeOverviewApi: { activityStatsForPeriod }, captureTrendBarMotion() {},
+    fixedPeriodRangesApi: { isDerived: () => false }, fixedPeriodTodayKey: () => localDay,
+    trendShortLabel: String, formatCompact: String
+  });
+  vm.runInContext(`${app.slice(start, end)}return summary; }`, context);
+  const result = () => vm.runInContext('renderTrends()', context);
+  assert.deepEqual([result().peakDayTokens, result().activeTimeMs], [1_100, 20]);
+  localDay = '2026-12-07';
+  stats.devices.push({ periodWindows: { today: { key: '2026-12-06', endsAt: '2026-12-07T00:00:00Z' } } });
+  assert.deepEqual([result().peakDayTokens, result().activeTimeMs], [400, 10]);
 });
 
 test('patchDailyToday overwrites the frozen today bucket with the live headline total', () => {

@@ -427,22 +427,6 @@
     return historyHasDays(homeHistory) ? homeHistory : (preview || { daily: [] });
   }
 
-  function dailyUsageChartDates(daily, stats, referenceDay, now = Date.now()) {
-    const windows = (stats?.devices || []).map(device => device.periodWindows?.today);
-    if (!windows.some(Boolean)) return { endDay: referenceDay, liveDay: referenceDay };
-    // Bound reporting dates to the same UTC-12 through UTC+14 range as the Hub.
-    const earliest = new Date(now - 12 * 3600000).toISOString().slice(0, 10);
-    const latest = new Date(now + 14 * 3600000).toISOString().slice(0, 10);
-    const date = windows[0]?.key;
-    const liveDay = date >= earliest && date <= latest
-      && windows.every(window => window?.key === date && Date.parse(window.endsAt) > now) ? date : '';
-    let endDay = referenceDay > latest ? latest : referenceDay;
-    for (const key of [...windows.map(window => window?.key), ...daily.map(row => row?.date)]) {
-      if (key > endDay && key <= latest) endDay = key;
-    }
-    return { endDay, liveDay };
-  }
-
   // The full-year homeHistory is fetched once per session and then frozen, so its today
   // bucket lags the live headline total as usage accrues within the day (the trends
   // sparkline avoids this via patchTodayBar). Overwrite today's tokens, cost and unpriced
@@ -619,7 +603,6 @@
     homeTrendSummary,
     activityStatsForPeriod,
     pickHomeHistory,
-    dailyUsageChartDates,
     patchDailyToday,
     historyPreviewKey,
     historyHasDays,

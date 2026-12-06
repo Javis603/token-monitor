@@ -399,7 +399,7 @@ const {
   usageConfigFingerprint,
   usageConfigFromSettings
 } = require('./runtimeConfig');
-const { normalizeUsageTimeZone, zonedUsageDay } = require('../shared/usageCalendar');
+const { isUsageDayKey, normalizeUsageTimeZone, zonedUsageDay } = require('../shared/usageCalendar');
 const {
   CUSTOM_SCAN_CLIENT_IDS,
   customScanPathLimitError,
@@ -4627,6 +4627,10 @@ function injectLocalDeviceStatus(stats) {
   })) };
   if (mode !== 'local') {
     snapshotLocalDevices.set(stats, { localDevice: lastCollectedDevice });
+    delete stats.localSessionPeriodWindows;
+    if (stats.nativeSessions && lastCollectedDevice?.deviceId === settings?.deviceId && lastCollectedDevice?.periodWindows) {
+      stats.localSessionPeriodWindows = lastCollectedDevice.periodWindows;
+    }
     delete stats.localFixedRangeRevision;
     if (settings?.hubMode === 'client' && ownsUsageRuntime() && lastCollectedDevice?.nativeRanges
       && stats.devices.some(device => device.deviceId === lastCollectedDevice.deviceId
@@ -9517,6 +9521,13 @@ app.whenReady().then(() => {
     const local = stats && snapshotLocalDevices.get(stats)?.localDevice;
     return (preferLocal ? local || device : device || local)?.periodWindows || lastCollectedDevice?.periodWindows || {};
   }
+  function capturedDetailWindows(windows) {
+    const timeZone = normalizeUsageTimeZone(windows?.timeZone);
+    const day = windows?.today?.key;
+    if (!timeZone || !isUsageDayKey(day)) return null;
+    const month = windows.month?.key;
+    return { timeZone, today: { key: day }, month: { key: isUsageDayKey(`${month}-01`) ? month : day.slice(0, 7) } };
+  }
   function reasonixReportingDay(usageTimeZone) {
     return usageTimeZone ? zonedUsageDay(Date.now(), usageTimeZone) : fixedPeriodRangesApi.localDayKey();
   }
@@ -9545,10 +9556,14 @@ app.whenReady().then(() => {
     ]));
   });
   ipcMain.handle('session:getDetail', (_event, args) => {
-    const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshot, snapshotSource, isNativeLocal, resumedFromPriorPeriod } = args || {};
+    const {
+      client, sessionId, period, sessionCost, reasonixSessionRef, snapshot, snapshotSource,
+      isNativeLocal, resumedFromPriorPeriod, reportingWindows
+    } = args || {};
     const source = snapshot?.source ?? snapshotSource;
     if (source != null && source !== hubModeGeneration) return null;
-    const calendar = sessionWindows(snapshot, isNativeLocal || period === 'allTime');
+    const calendar = sessionWindows(snapshot, isNativeLocal || period === 'allTime')
+      || (snapshot?.source === hubModeGeneration ? capturedDetailWindows(reportingWindows) : null);
     if (!calendar) return null;
     const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
     const day = client === 'reasonix' ? reasonixReportingDay(usageTimeZone) : calendar.today?.key;

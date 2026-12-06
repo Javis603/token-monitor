@@ -759,7 +759,7 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
 });
 
-test('session detail does not read live windows for an evicted snapshot', () => {
+test('session detail can read an evicted snapshot using its captured calendar', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf('  function sessionWindows('), main.indexOf("  ipcMain.handle('stream:status'"));
   const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
@@ -771,13 +771,17 @@ test('session detail does not read live windows for an evicted snapshot', () => 
   vm.runInNewContext(source, {
     ipcMain: { handle(name, handler) { handlers[name] = handler; } }, rendererSnapshots,
     hubModeGeneration: 1, snapshotLocalDevices: new WeakMap(), lastCollectedDevice,
-    settings: { deviceId: 'local' }, readSessionDetailForPlatform: args => args, lookupModelPricing: () => null
+    settings: { deviceId: 'local' }, readSessionDetailForPlatform: args => args, lookupModelPricing: () => null,
+    ...require('../../src/shared/usageCalendar')
   });
   const read = handlers['session:getDetail'];
   const args = { client: 'codex', sessionId: 'one', period: 'today' };
   assert.equal(read(null, { ...args, snapshot }).period, 'range:2026-11-30:2026-11-30');
   for (let i = 0; i < 3; i++) rendererSnapshots.stamp({ devices: [lastCollectedDevice] }, {});
   assert.equal(read(null, { ...args, snapshot }), null);
+  assert.equal(read(null, { ...args, snapshot, reportingWindows: oldDevice.periodWindows }).period, 'range:2026-11-30:2026-11-30');
+  assert.equal(read(null, { ...args, snapshot, reportingWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-11-99' } } }), null);
+  assert.equal(read(null, { ...args, snapshot: { ...snapshot, source: 2 }, reportingWindows: oldDevice.periodWindows }), null);
   assert.equal(read(null, args).period, 'range:2026-12-01:2026-12-01');
 });
 
