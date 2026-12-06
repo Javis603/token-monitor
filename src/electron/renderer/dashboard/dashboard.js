@@ -621,7 +621,10 @@ function shortDate(key) {
 }
 
 function axisEvery(list) { return Math.max(1, Math.ceil(list.length / 9)); }
-function todayKey() { return charts.localDayKey(); }
+function todayKey(now = Date.now()) {
+  const local = !isSyncedStatsContext() && state.stats?.devices?.[0];
+  return fixedPeriodRangesApi.deviceDayState(local, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
+}
 
 function daysBetween(a, b) {
   return Math.round((Date.parse(`${String(b).slice(0, 10)}T00:00:00Z`) - Date.parse(`${String(a).slice(0, 10)}T00:00:00Z`)) / 86400000);
@@ -3368,7 +3371,10 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   const fixedRange = fixedPeriodRangesApi?.isDerived?.(periodKey)
     ? (nativeWindow?.start && nativeWindow?.end
       ? nativeWindow
-      : fixedPeriodRangesApi.rangeForSelection?.(periodKey, { locale: state.settings?.locale || state.locale }))
+      : fixedPeriodRangesApi.rangeForSelection?.(periodKey, {
+        todayKey: todayKey(),
+        locale: state.settings?.locale || state.locale
+      }))
     : null;
   const detailPeriod = fixedRange?.start && fixedRange?.end
     ? `range:${fixedRange.start}:${fixedRange.end}`
@@ -3378,7 +3384,10 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
     sessionId: s.sessionId,
     period: detailPeriod,
     sessionCost: s.costUsd,
-    snapshotSource: state.stats?.snapshot?.source
+    snapshotSource: state.stats?.snapshot?.source,
+    snapshot: state.stats?.snapshot,
+    isNativeLocal: s.isNativeLocal,
+    resumedFromPriorPeriod: s.resumedFromPriorPeriod
   }).then((detail) => {
     if (token !== drawerRequestToken || !detail || detail.found !== true) return;
     const anatomy = modelApi?.computeSessionDetailAnatomy?.(detail) || modelApi?.computeTokenAnatomy?.(detail);
@@ -3797,7 +3806,10 @@ function revalidateSyncedPeriodOnRender() {
   let deadline = midnight.getTime();
   const previous = renderedFixedCalendar;
   if (!isSyncedStatsContext(stats)) {
-    const calendarKey = fixedPeriodRangesApi.localDayKey(now);
+    const device = stats?.devices?.[0];
+    const day = fixedPeriodRangesApi.deviceDayState(device, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
+    const calendarKey = JSON.stringify([day, device?.periodWindows?.timeZone]);
+    deadline = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now) || deadline;
     renderedFixedCalendar = { periodKey, calendarKey, local: true };
     if (previous?.local && previous.periodKey === periodKey && previous.calendarKey !== calendarKey
       && (state.drawer?.kind === 'session' || state.drawer?.kind === 'workspace')) {
@@ -4353,7 +4365,7 @@ function renderNow() {
     renderTrendFilter(history);
     const projected = modelApi.filterTrendDaily(history, state.stackBy, selection);
     // Pad after projecting the selected series so missing days keep their meaning.
-    const daily = charts.dailyWindow(projected, { days: state.range === 'all' ? 0 : Number(state.range) });
+    const daily = charts.dailyWindow(projected, { days: state.range === 'all' ? 0 : Number(state.range), todayKey: todayKey() });
     renderTrends(daily);
     const dailyLedger = state.stackBy === 'client' && !selection.size
       ? overview.dailyLedger

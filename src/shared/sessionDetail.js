@@ -1,5 +1,7 @@
 'use strict';
 
+const { zonedUsageDay } = require('./usageCalendar');
+
 const fs = require('node:fs');
 const { isCompressedCodexTranscript, readCompressedCodexTranscript } = require('./providers/codex/transcript');
 const { resolveSessionFile } = require('./sessionFiles');
@@ -535,11 +537,17 @@ function groupEvents(events) {
 // native Yesterday / Week / Last 7 days / Last 30 days a session row was opened from.
 const DAY_RANGE_PERIOD = /^range:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/;
 
-function withinPeriod(timestamp, period, now) {
+function withinPeriod(timestamp, period, now, usageTimeZone) {
   if (period === 'total') return true;
   const date = new Date(timestamp || '');
   if (Number.isNaN(date.getTime())) return false;
   const range = DAY_RANGE_PERIOD.exec(String(period));
+  if (usageTimeZone && (range || period === 'today' || period === 'month')) {
+    const day = zonedUsageDay(date, usageTimeZone);
+    if (range) return day >= range[1] && day <= range[2];
+    const currentDay = zonedUsageDay(now, usageTimeZone);
+    return period === 'today' ? day === currentDay : day.slice(0, 7) === currentDay.slice(0, 7);
+  }
   if (range) {
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     return day >= range[1] && day <= range[2];
@@ -553,10 +561,10 @@ function withinPeriod(timestamp, period, now) {
   return true;
 }
 
-function filterExchangesByPeriod(exchanges, period, now = new Date()) {
+function filterExchangesByPeriod(exchanges, period, now = new Date(), usageTimeZone = '') {
   const result = [];
   for (const ex of exchanges) {
-    const turns = ex.turns.filter((t) => withinPeriod(t.timestamp, period, now));
+    const turns = ex.turns.filter((t) => withinPeriod(t.timestamp, period, now, usageTimeZone));
     if (turns.length === 0) continue;
     const next = newExchange(ex.promptPreview, ex.startedAt);
     next.turns = turns;
@@ -598,16 +606,16 @@ function sumRealCost(exchanges) {
   return exchanges;
 }
 
-function readOpenCodeSessionDetail({ sessionId, period = 'total', deps = {} }) {
+function readOpenCodeSessionDetail({ sessionId, period = 'total', usageTimeZone, deps = {} }) {
   const { found, events, sessionCost } = opencodeSession.readSessionEvents(sessionId, deps);
   if (!found) return { found: false, client: 'opencode', sessionId, period, exchanges: [], totals: totalsOf([], sessionCost) };
   const now = new Date((deps.now || Date.now)());
-  const grouped = sumRealCost(filterExchangesByPeriod(groupEvents(events), period, now));
+  const grouped = sumRealCost(filterExchangesByPeriod(groupEvents(events), period, now, usageTimeZone));
   const filteredCost = grouped.reduce((acc, ex) => acc + num(ex.costEstimate), 0);
   return { found: true, client: 'opencode', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, filteredCost) };
 }
 
-function readReasonixSessionDetail({ sessionId, reasonixSessionRef, period = 'total', home, deps = {} }) {
+function readReasonixSessionDetail({ sessionId, reasonixSessionRef, period = 'total', usageTimeZone, home, deps = {} }) {
   const result = readReasonixSessionEvents({
     sessionId,
     sessionRef: reasonixSessionRef,
@@ -621,7 +629,7 @@ function readReasonixSessionDetail({ sessionId, reasonixSessionRef, period = 'to
   if (!result.found) return { found: false, client: 'reasonix', sessionId, period, exchanges: [], totals: totalsOf([], 0) };
 
   const now = new Date(deps.now || Date.now());
-  const grouped = filterExchangesByPeriod(groupEvents(result.events), period, now);
+  const grouped = filterExchangesByPeriod(groupEvents(result.events), period, now, usageTimeZone);
   // Reasonix's reported session cost belongs to the native-session sidecar.
   // It is intentionally not promoted to the generic Session Detail cost.
   const tokenDataAvailable = grouped.every((exchange) => exchange.tokensAvailable !== false);
@@ -642,7 +650,7 @@ function readReasonixSessionDetail({ sessionId, reasonixSessionRef, period = 'to
 // nothing for them. One reported trace id is one request: its user messages
 // are the exchange's prompts and the request's own usage is its single turn —
 // the client counts the same way (one usage-bearing request, one message).
-function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps = {} }) {
+function readCodebuddyExtensionSessionDetail({ sessionId, period, usageTimeZone, sessionCost, home, env, deps = {} }) {
   const session = codebuddyExtension.findExtensionSession(sessionId, {
     homeDir: home,
     env,
@@ -678,17 +686,17 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
   });
 
   const now = new Date((deps.now || Date.now)());
-  const grouped = filterExchangesByPeriod(groupEvents(events), period, now);
+  const grouped = filterExchangesByPeriod(groupEvents(events), period, now, usageTimeZone);
   distributeCost(grouped, sessionCost);
   return { found: true, client: 'codebuddy', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, sessionCost) };
 }
 
-function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
-  if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
-  if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
+function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', usageTimeZone, sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
+  if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, usageTimeZone, deps });
+  if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, usageTimeZone, home, deps });
   const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, customScanPaths, fs: deps.fs });
   if (!filePath && client === 'codebuddy') {
-    return readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps });
+    return readCodebuddyExtensionSessionDetail({ sessionId, period, usageTimeZone, sessionCost, home, env, deps });
   }
   if (!filePath && client === 'codex') {
     const store = createLocalUsageStore({ homeDir: home, env, ...(deps.codexLocalUsageOptions || {}) });
@@ -699,7 +707,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
           kind: 'turn', type: 'assistant-attempt', timestamp: row.observedAt,
           tokens: makeTokens(row.usage), tools: [], model: row.model, unpricedTokens: row.usage.total
         }));
-        const grouped = filterExchangesByPeriod(groupEvents(events), period, new Date((deps.now || Date.now)()));
+        const grouped = filterExchangesByPeriod(groupEvents(events), period, new Date((deps.now || Date.now)()), usageTimeZone);
         // A session subtotal cannot price unknown requests. The parent process
         // may resolve catalog rates for these per-request models after the
         // worker returns; until then every ledger request is explicitly unpriced.
@@ -733,7 +741,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
     };
   }
   const now = new Date((deps.now || Date.now)());
-  const grouped = filterExchangesByPeriod(groupEvents(events), period, now);
+  const grouped = filterExchangesByPeriod(groupEvents(events), period, now, usageTimeZone);
   // Pi and OMP price replies with `usage.cost.total`, so use the reported
   // per-turn costs instead of splitting the session subtotal. A provider that
   // reports no price (all zeros) falls back to that split.

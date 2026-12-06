@@ -5,8 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { collectUsageOnce, collectionCalendarKey, collectorAnchorTrust, configFingerprint, localTodayKey, startCollector } = require('../../src/shared/collector');
-const { emptyPeriod } = require('../../src/shared/usage');
+const { EventEmitter } = require('node:events');
+const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
+const { collectUsageOnce, collectionCalendarKey, collectorAnchorTrust, computePeriodWindows, configFingerprint, localTodayKey, startCollector } = require('../../src/shared/collector');
+const { normalizeUsageTimeZone, zonedUsageDayStart } = require('../../src/shared/usageCalendar');
+const { aggregateDevices, emptyPeriod } = require('../../src/shared/usage');
 
 function inZone(t, zone) {
   const previous = process.env.TZ;
@@ -25,6 +28,117 @@ function fixture(t) {
 }
 
 const usage = () => ({ entries: [{ client: 'claude', model: 'opus', input: 10 }] });
+
+test('a Shanghai override uses its day and month in one windowed scan on a Los Angeles host', async t => {
+  inZone(t, 'America/Los_Angeles');
+  const scans = [];
+  const graphs = [];
+  const now = new Date('2026-11-30T18:00:00Z');
+  const summary = await collectUsageOnce({
+    ...fixture(t), now, usageTimeZone: 'Asia/Shanghai', includeHistory: true,
+    runTokscaleWindows: async input => {
+      scans.push(input);
+      return { today: usage(), month: usage(), allTime: usage() };
+    },
+    runGraph: async input => { graphs.push(input); return { contributions: [] }; }
+  });
+  assert.equal(scans.length, 1);
+  assert.equal(scans[0].timeZone, 'Asia/Shanghai');
+  assert.deepEqual(scans[0].windows.slice(0, 2), [
+    { name: 'today', since: '2026-12-01', until: '2026-12-01' },
+    { name: 'month', since: '2026-12-01', until: '2026-12-01' }
+  ]);
+  assert.equal(graphs[0].timeZone, 'Asia/Shanghai');
+  assert.deepEqual(summary.periodWindows, {
+    timeZone: 'Asia/Shanghai',
+    today: { key: '2026-12-01', endsAt: '2026-12-01T16:00:00.000Z' },
+    month: { key: '2026-12', endsAt: '2026-12-31T16:00:00.000Z' }
+  });
+  assert.equal(computePeriodWindows(now).today.key, '2026-11-30');
+  assert.equal(process.env.TZ, 'America/Los_Angeles');
+});
+
+test('named calendar windows honor the DST transition of the selected zone', t => {
+  inZone(t, 'UTC');
+  const before = new Date('2026-03-08T05:00:00Z');
+  const after = new Date('2026-03-09T04:00:00Z');
+  const zone = 'America/New_York';
+  assert.equal(computePeriodWindows(before, zone).today.endsAt, after.toISOString());
+  assert.equal(computePeriodWindows(after, zone).today.key, '2026-03-09');
+  assert.equal(collectionCalendarKey(before, zone), 'America/New_York|300');
+  assert.equal(collectionCalendarKey(after, zone), 'America/New_York|240');
+  assert.equal(normalizeUsageTimeZone(' Asia/Shanghai '), 'Asia/Shanghai');
+  assert.equal(normalizeUsageTimeZone('Asia/NoSuchCity'), '');
+  assert.equal(normalizeUsageTimeZone('+08:00'), '');
+});
+
+test('a backward transition just after midnight preserves the first start of the day', () => {
+  const zone = 'America/St_Johns';
+  const start = '2009-11-01T02:30:00.000Z';
+  assert.equal(new Date(zonedUsageDayStart('2009-11-01', zone)).toISOString(), start);
+  assert.equal(computePeriodWindows(new Date('2009-10-31T22:00:00Z'), zone).today.endsAt, start);
+});
+
+test('a scan during the reopened October 31 keeps Today and Month until the second midnight', t => {
+  const zone = 'America/St_Johns';
+  inZone(t, zone);
+  const now = new Date('2009-11-01T03:00:00Z');
+  const periodWindows = computePeriodWindows(now, zone);
+  assert.deepEqual(periodWindows.today, { key: '2009-10-31', endsAt: '2009-11-01T03:30:00.000Z' });
+  assert.deepEqual(periodWindows.month, { key: '2009-10', endsAt: '2009-11-01T03:30:00.000Z' });
+  assert.deepEqual(computePeriodWindows(now), periodWindows);
+  const usage = { totalTokens: 10 };
+  const stats = aggregateDevices([{
+    deviceId: 'reopened-calendar', periodWindows: computePeriodWindows(now),
+    updatedAt: now.toISOString(), today: usage, month: usage
+  }], 0, now.getTime());
+  assert.equal(stats.periods.today.totalTokens, 10);
+  assert.equal(stats.periods.month.totalTokens, 10);
+});
+
+test('Follow system schedules the second midnight while the previous date is reopened', async t => {
+  inZone(t, 'America/St_Johns');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = '2009-11-01T03:29:59Z';
+  const dates = [];
+  const runtime = startCollector({
+    ...fixture(t), now: () => now, allTimeSince: '2009-01-01',
+    historyEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    intervalMs: 600_000, watchEnabled: false, intervalRequiresActivity: true,
+    runTokscale: async () => usage(),
+    onUpdate: summary => { dates.push(summary.periodWindows.today.key); }
+  });
+  t.after(() => runtime.stop());
+  await runtime.whenIdle();
+  assert.deepEqual(dates, ['2009-10-31']);
+
+  now = '2009-11-01T03:30:00Z';
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  assert.deepEqual(dates, ['2009-10-31', '2009-11-01']);
+});
+
+test('an idle collector scans at the selected midnight before its regular interval', async t => {
+  inZone(t, 'America/Los_Angeles');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = new Date('2026-11-07T15:59:59Z');
+  const updates = [];
+  const runtime = startCollector({
+    ...fixture(t), now: () => now, usageTimeZone: 'Asia/Shanghai',
+    historyEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    intervalMs: 600_000, watchEnabled: false, intervalRequiresActivity: true,
+    runTokscale: async () => usage(),
+    onUpdate: summary => { updates.push(summary.periodWindows.today.key); }
+  });
+  t.after(() => runtime.stop());
+  await runtime.whenIdle();
+  assert.deepEqual(updates, ['2026-11-07']);
+
+  now = new Date('2026-11-07T16:00:00Z');
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  assert.deepEqual(updates, ['2026-11-07', '2026-11-08']);
+});
 
 test('usage and graph scans receive one calendar, including explicit WSL home scans', async t => {
   inZone(t, 'Asia/Taipei');
@@ -45,6 +159,56 @@ test('usage and graph scans receive one calendar, including explicit WSL home sc
   assert.equal(graphZone, 'Asia/Taipei');
   assert.equal(summary.periodWindows.today.key, '2026-11-08');
   assert.equal(summary.periodWindows.today.endsAt, '2026-11-08T16:00:00.000Z');
+});
+
+test('serial, WSL and watch reports use the captured calendar when Tokscale starts after midnight', async t => {
+  inZone(t, 'America/Los_Angeles');
+  const calls = [];
+  t.mock.method(require('node:child_process'), 'spawn', withoutWindowedScan((_bin, args) => {
+    calls.push(args);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => {
+      // Relative ranges at process startup include the next day's 80 tokens.
+      const report = usage();
+      if (args[args.indexOf('--until') + 1] !== '2026-11-30') report.entries[0].input = 80;
+      child.stdout.emit('data', JSON.stringify(report));
+      child.emit('close', 0);
+    });
+    return child;
+  }));
+  const collectorPath = require.resolve('../../src/shared/collector');
+  delete require.cache[collectorPath];
+  t.after(() => { delete require.cache[collectorPath]; });
+  const { collectUsageOnce: scan } = require(collectorPath);
+  let anchor;
+  const options = {
+    ...fixture(t), now: '2026-11-30T15:59:59Z', usageTimeZone: 'Asia/Shanghai',
+    commandTimeoutMs: 1000, wslScanEnabled: true,
+    collectWslUsage: async ({ runTokscale, commandTimeoutMs }) => {
+      const report = await runTokscale({ clients: 'claude', flags: ['--today', '--home', '/fixture-wsl-home'], commandTimeoutMs });
+      assert.equal(report.entries[0].input, 10);
+      return { bundle: { today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() }, detected: [] };
+    },
+    onAnchorComputed: result => {
+      anchor = { ...result, ...result.windowsPeriods, dateKey: '2026-11-30' };
+    }
+  };
+  const full = await scan(options);
+  assert.equal(full.periodWindows.today.key, '2026-11-30');
+  assert.equal(full.today.totalTokens, 10);
+  assert.equal(full.month.totalTokens, 10);
+  assert.equal(full.allTime.totalTokens, 80);
+  assert.deepEqual(calls[1].slice(-4), ['--since', '2026-11-01', '--until', '2026-11-30']);
+  assert.deepEqual(calls[3].slice(-6), ['--since', '2026-11-30', '--until', '2026-11-30', '--home', '/fixture-wsl-home']);
+
+  const watch = await scan({ ...options, todayOnlyAnchor: anchor });
+  assert.equal(watch.today.totalTokens, 10);
+  assert.equal(watch.month.totalTokens, 10);
+  assert.equal(calls.length, 5, 'the watch tick uses one captured-day report');
+  assert.deepEqual(calls[4].slice(-4), ['--since', '2026-11-30', '--until', '2026-11-30']);
 });
 
 test('a timezone change during serial scans cannot write a mixed-calendar live archive', async t => {

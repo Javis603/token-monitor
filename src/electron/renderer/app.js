@@ -567,6 +567,7 @@ Object.assign(els, {
   trendCollectionInput: document.getElementById('trendCollectionInput'),
   trendIntervalRow: document.getElementById('trendIntervalRow'),
   trendIntervalSelect: document.getElementById('trendIntervalSelect'),
+  usageTimeZoneInput: document.getElementById('usageTimeZoneInput'),
   sessionUsageArchiveInput: document.getElementById('sessionUsageArchiveInput'),
   sessionUsageArchiveStatus: document.getElementById('sessionUsageArchiveStatus'),
   reduceMotionInputs: Array.from(document.querySelectorAll('input[name="reduceMotionOption"]')),
@@ -3930,6 +3931,11 @@ const sessionRowLabelCache = {};
 
 let reasonixSessionList = null;
 
+function reasonixCalendarKey() {
+  const device = localReportingDevice();
+  return `${device?.periodWindows?.timeZone || state.settings?.usageTimeZone || ''}:${fixedPeriodTodayKey()}`;
+}
+
 function loadReasonixSessionList() {
   if (state.breakdown !== 'session' || !clientRowTracked('reasonix')) {
     reasonixSessionList = null;
@@ -3937,23 +3943,24 @@ function loadReasonixSessionList() {
   }
   // Reuse the list for this visit and local day across ordinary stats repaints.
   if (state.period && fixedPeriodRangesApi.isDerived(state.period)) return;
+  const calendar = reasonixCalendarKey();
   const key = JSON.stringify([
     state.settings?.sessionTitlesEnabled !== false,
     state.settings?.modelAliases,
     state.settings?.modelAliasGrouping,
     state.settings?.allTimeSince,
-    fixedPeriodTodayKey()
+    calendar
   ]);
   if (state.openSession || reasonixSessionList?.key === key
     || !window.tokenMonitor.listReasonixSessions) return;
-  const request = { key, titlesEnabled: state.settings?.sessionTitlesEnabled !== false, periods: {}, failed: false };
+  const request = { key, calendar, titlesEnabled: state.settings?.sessionTitlesEnabled !== false, periods: {}, failed: false };
   reasonixSessionList = request;
-  window.tokenMonitor.listReasonixSessions().then((periods) => {
-    if (reasonixSessionList !== request) return;
+  window.tokenMonitor.listReasonixSessions(state.stats?.snapshot).then((periods) => {
+    if (reasonixSessionList !== request || reasonixCalendarKey() !== calendar) return;
     request.periods = periods;
     statsRenderScheduler.request();
   }, (error) => {
-    if (reasonixSessionList !== request) return;
+    if (reasonixSessionList !== request || reasonixCalendarKey() !== calendar) return;
     console.log(`[reasonix-sessions] ${error?.message || error}`);
     request.failed = true;
     statsRenderScheduler.request();
@@ -3964,7 +3971,8 @@ function sessionRowsForPeriod(period) {
   const options = sessionPresentationOptions();
   if (state.breakdown === 'session') {
     options.rowLabelCache = sessionRowLabelCache;
-    if (reasonixSessionList?.titlesEnabled === (state.settings?.sessionTitlesEnabled !== false)
+    if (reasonixSessionList?.calendar === reasonixCalendarKey()
+      && reasonixSessionList.titlesEnabled === (state.settings?.sessionTitlesEnabled !== false)
       && clientRowTracked('reasonix')) options.reasonixSessions = reasonixSessionList.periods[state.period];
   }
   const rows = rawSessionRowsForPeriod(period, options);
@@ -6010,11 +6018,11 @@ function sessionDetailPeriod() {
   return range ? `range:${range.start}:${range.end}` : state.period;
 }
 
-async function openSessionDetail({ client, sessionId, sessionCost, title, sourceDevice, reasonixSessionRef, returnTo = null, titleFollowsSession = false }) {
+async function openSessionDetail({ client, sessionId, sessionCost, title, sourceDevice, reasonixSessionRef, isNativeLocal, returnTo = null, titleFollowsSession = false }) {
   // A review run is headed by model and time; a named group run (a subagent, a
   // Grok Bot record) is headed by its session title and follows title display.
   const fixedGroupHeading = returnTo?.kind === 'session-group' && titleFollowsSession !== true;
-  const request = { kind: 'session', client, sessionId, sessionCost, reasonixSessionRef,
+  const request = { kind: 'session', client, sessionId, sessionCost, reasonixSessionRef, isNativeLocal,
     title: state.settings?.sessionTitlesEnabled === false && !fixedGroupHeading ? '' : title,
     sourceDevice,
     remote: sourceDevice?.ambiguous === true || Boolean(sourceDevice?.deviceId && sourceDevice.deviceId !== state.settings?.deviceId),
@@ -6035,6 +6043,7 @@ async function openSessionDetail({ client, sessionId, sessionCost, title, source
   try {
     const detail = await window.tokenMonitor.getSessionDetail({
       client, sessionId, period: request.detailPeriod || request.period, sessionCost,
+      snapshot: state.stats?.snapshot, isNativeLocal,
       ...(reasonixSessionRef ? { reasonixSessionRef } : {})
     });
     if (state.openSession === request) {
@@ -6071,9 +6080,11 @@ function sessionDetailLiveSignature() {
   const entry = sessionLiveStatsEntry(state.openSession);
   if (!entry) return '';
   const detailPeriod = openSessionDetailPeriod(state.openSession);
+  const zone = state.stats?.devices?.find(device => device.deviceId === state.settings?.deviceId)?.periodWindows?.timeZone;
   return JSON.stringify([
     Number(entry.totalTokens) || 0,
     Number(entry.costUsd) || 0,
+    ...(zone ? [zone] : []),
     ...(String(detailPeriod || '').startsWith('range:') ? [detailPeriod] : [])
   ]);
 }
@@ -6096,7 +6107,8 @@ async function refreshOpenSessionDetail() {
   let readSucceeded = false;
   try {
     const detail = await window.tokenMonitor.getSessionDetail({
-      client: request.client, sessionId: request.sessionId, period: detailPeriod || request.period, sessionCost
+      client: request.client, sessionId: request.sessionId, period: detailPeriod || request.period, sessionCost,
+      snapshot: state.stats?.snapshot, isNativeLocal: request.isNativeLocal
     });
     if (state.openSession !== request) return;
     // Readers resolve filesystem failures as payloads rather than rejecting.
@@ -6764,7 +6776,9 @@ function renderTrends() {
   // active-time and peak cards below still describe the selected fixed period.
   const selected = charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
-  const finalPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;
+  const today = state.mode === 'local' ? fixedPeriodTodayKey() : charts.localDayKey();
+  const finalPoints = state.period === 'today' && (state.mode !== 'local' || canOverlayCurrentToday())
+    ? charts.patchTodayBar(points, todayTotal, today) : points;
 
   // A loading range would describe its active time and peak from no data.
   if (finalPoints.length === 0 || state.periodLoadingReason) {
@@ -6783,7 +6797,7 @@ function renderTrends() {
     fixedSnapshot: fixed,
     daily: preview.daily,
     historySummary: preview.summary,
-    todayKey: charts.localDayKey()
+    todayKey: today
   });
   const rangeLabel = fixed?.status === 'ready' || state.period === 'allTime'
     ? t('trends.range.year')
@@ -7021,8 +7035,18 @@ async function loadHomeHistory() {
   }
 }
 
+function localReportingDevice() {
+  const devices = state.stats?.devices;
+  return state.mode === 'sync' ? devices?.find(device => device.deviceId === state.settings?.deviceId) : devices?.[0];
+}
+
 function fixedPeriodTodayKey() {
-  return fixedPeriodRangesApi.localDayKey();
+  return fixedPeriodRangesApi.deviceDayState(localReportingDevice())?.currentKey || fixedPeriodRangesApi.localDayKey();
+}
+
+function canOverlayCurrentToday() {
+  const window = localReportingDevice()?.periodWindows?.today;
+  return !window || Date.parse(window.endsAt) > Date.now();
 }
 
 function fixedPeriodHistorySignature() {
@@ -8293,7 +8317,7 @@ function homeGhostRow(kind) {
 // an empty trend plot, so the card is already its populated height.
 function homeTrendGhostParts() {
   const charts = window.TokenMonitorUsageCharts;
-  const today = charts.localDayKey();
+  const today = state.mode === 'local' ? fixedPeriodTodayKey() : charts.localDayKey();
   const signature = JSON.stringify([today, currentLocale()]);
   let heatmap = state.homeActivityGhostHeatmap;
   if (heatmap?.signature !== signature) {
@@ -9104,15 +9128,15 @@ function renderHomeTrendsModule() {
   // patch today's tokens with the live period total (like the trends sparkline's
   // patchTodayBar) so the heatmap and trend line match the number shown above them.
   // The key must be the LOCAL day: the period being patched in is local-day scoped.
-  const today = charts.localDayKey();
+  const today = state.mode === 'local' ? fixedPeriodTodayKey() : charts.localDayKey();
   const todayPeriod = state.stats?.periods?.today;
-  const points = homeOverviewApi.patchDailyToday(
+  const points = state.mode !== 'local' || canOverlayCurrentToday() ? homeOverviewApi.patchDailyToday(
     rawDaily,
     today,
     Number(todayPeriod?.totalTokens || 0),
     Number(todayPeriod?.costUsd || 0),
     Number(todayPeriod?.unpricedTokens || 0)
-  );
+  ) : rawDaily;
   const activityLayout = homeOverviewApi.homeActivityHeatmapLayout();
   const heatMetric = state.settings?.heatmapMetric || 'cost';
   // Stats pushes can carry fresh copies of the same history. Key the heatmap
@@ -12254,6 +12278,19 @@ function syncSettingsForm() {
       : state.settings.collectionMode === 'interval'
         ? String(allowed.includes(value) ? value : 300000)
         : 'live';
+  }
+  if (els.usageTimeZoneInput) {
+    const select = els.usageTimeZoneInput;
+    if (select.options.length === 1) {
+      for (const zone of ['UTC', ...Intl.supportedValuesOf('timeZone')]) {
+        select.add(new Option(zone.replaceAll('_', ' '), zone));
+      }
+    }
+    const zone = state.settings.usageTimeZone || '';
+    if (zone && !Array.from(select.options).some(option => option.value === zone)) {
+      select.add(new Option(zone.replaceAll('_', ' '), zone));
+    }
+    select.value = zone;
   }
   if (els.trendCollectionInput) {
     const enabled = state.settings.historyEnabled !== false;
@@ -16783,6 +16820,8 @@ els.breakdown.addEventListener('click', (event) => {
     sessionId,
     reasonixSessionRef: session?.reasonixSessionRef,
     sessionCost: Number(session?.costUsd || 0),
+    isNativeLocal: !Number(session?.totalTokens) && !Number(session?.costUsd)
+      && Boolean(state.stats?.nativeSessions?.[state.period]?.[`${client}:${sessionId}`]),
     sourceDevice,
     title: sessionDetailHeading || rowEl.querySelector('.row-title')?.textContent || ''
   });
@@ -17134,6 +17173,9 @@ els.collectionCadenceInput?.addEventListener('change', async () => {
         ? Number(state.settings.collectionIntervalMs || 300000)
         : Number(value)
   });
+});
+els.usageTimeZoneInput?.addEventListener('change', () => {
+  void saveSettings({ usageTimeZone: els.usageTimeZoneInput.value });
 });
 els.trendCollectionInput?.addEventListener('change', async () => {
   const enabled = els.trendCollectionInput.checked;

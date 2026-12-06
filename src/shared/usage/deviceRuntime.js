@@ -3,9 +3,16 @@
 const { createDeviceState } = require('./deviceState');
 const { createLimitsRuntime } = require('../limits/runtime');
 const { createUsageRuntime } = require('./usageRuntime');
+const { zonedUsageOffset } = require('../usageCalendar');
 
 let nextRuntimeEpoch = 1;
 const SUPERSEDED_USAGE_DIAGNOSTIC_CODES = new Set(['subprocess-termination-unconfirmed']);
+
+function usageCalendar(summary, configuredTimeZone) {
+  const timeZone = summary?.periodWindows?.timeZone || configuredTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const at = Date.parse(summary?.updatedAt || '');
+  return { timeZone, offset: Number.isFinite(at) ? zonedUsageOffset(new Date(at), timeZone) : null };
+}
 
 function createDeviceRuntime(options = {}, deps = {}) {
   const epoch = nextRuntimeEpoch++;
@@ -15,6 +22,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const sink = options.sink || null;
   let active = true;
   let usageGeneration = 0;
+  let completeUsageCalendar = options.progressive === true
+    ? usageCalendar(null, options.usageOptions?.usageTimeZone) : null;
 
   function forwardDiagnosticEvent(event) {
     if (!active) return;
@@ -73,6 +82,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
 
   function usageRuntimeOptions(nextUsageOptions = {}, runtimeOptions = {}) {
     const generation = ++usageGeneration;
+    const usageTimeZone = nextUsageOptions.usageTimeZone || '';
     const configured = {
       ...nextUsageOptions,
       ...runtimeOptions,
@@ -89,6 +99,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
           ? options.transformUsage(summary, reason, { preview: false })
           : summary;
         deviceState.updateUsage(transformed, reason, { epoch, preview: false, ownsSummary: meta?.ownsSummary === true });
+        if (completeUsageCalendar) completeUsageCalendar = usageCalendar(summary, usageTimeZone);
         return transformed;
       },
       onDiagnosticEvent(event) {
@@ -108,6 +119,12 @@ function createDeviceRuntime(options = {}, deps = {}) {
     if (options.progressive === true) {
       configured.onPreview = (summary, reason = 'progress', meta) => {
         if (!active || generation !== usageGeneration) return;
+        // Warm previews carry unscanned periods from the last full record.
+        // After a timezone change, wait for a full record in the new calendar.
+        const previewCalendar = usageCalendar(summary, usageTimeZone);
+        if (completeUsageCalendar.timeZone !== previewCalendar.timeZone
+          || (completeUsageCalendar.offset !== null && previewCalendar.offset !== null
+            && completeUsageCalendar.offset !== previewCalendar.offset)) return;
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: true })
           : summary;

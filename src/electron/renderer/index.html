@@ -711,6 +711,15 @@
                   <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
                 </select>
               </div>
+              <div class="settings-item">
+                <span class="settings-item-text" data-reset-setting="usageTimeZone">
+                  <label for="usageTimeZoneInput" class="settings-item-title" data-i18n="settings.collection.usageTimeZone">Usage time zone</label>
+                </span>
+                <select id="usageTimeZoneInput" aria-describedby="usageTimeZoneDesc">
+                  <option value="" data-i18n="settings.collection.usageTimeZoneSystem">Follow system</option>
+                </select>
+                <span id="usageTimeZoneDesc" class="settings-item-desc" data-i18n="settings.collection.usageTimeZoneDesc">Sets when desktop usage resets. The headless agent follows the system time zone.</span>
+              </div>
               <div class="collection-settings-block">
                 <div class="checkbox-label settings-item">
                   <span class="settings-item-text">
