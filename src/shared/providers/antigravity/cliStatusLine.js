@@ -7,11 +7,9 @@ const path = require('node:path');
 const { readRegularFileNoFollow, writePrivateJsonAtomic } = require('../../credentialStore');
 const { abortError } = require('../../probeDeadline');
 const { startLinuxStatusLine, startMacStatusLine } = require('./cliPty');
-const { startWindowsStatusLine } = require('./cliWindowsPty');
 
 const startNativeStatusLine = process.platform === 'darwin' ? startMacStatusLine
-  : process.platform === 'linux' ? startLinuxStatusLine
-    : process.platform === 'win32' ? startWindowsStatusLine : null;
+  : process.platform === 'linux' ? startLinuxStatusLine : null;
 
 const STATUS_LINE_TIMEOUT_MS = 6_000;
 const GROUPS = [
@@ -24,6 +22,11 @@ const BUCKET_IDS = GROUPS.flatMap(([id]) => [`${id}-5h`, `${id}-weekly`]);
 /** @typedef {{ remaining_fraction: number | null, reset_time: string | null, disabled: boolean }} Bucket */
 /** @typedef {{ product: 'antigravity', email: string, plan_tier: string, quota: Record<string, Bucket> }} Frame */
 /** @typedef {{ env: NodeJS.ProcessEnv, now?: () => number, signal?: AbortSignal, startAntigravityStatusLine?: typeof startMacStatusLine }} StatusLineDeps */
+
+/** @param {unknown} value */
+function isQuotaFraction(value) {
+  return typeof value === 'number' && value >= 0 && value <= 1;
+}
 
 /** @param {unknown} payload @returns {Frame | null} */
 function normalizeFrame(payload) {
@@ -39,7 +42,7 @@ function normalizeFrame(payload) {
     const bucket = input.quota?.[id];
     const disabled = bucket?.disabled === true;
     const fraction = bucket?.remaining_fraction;
-    const usable = typeof fraction === 'number' && fraction >= 0 && fraction <= 1;
+    const usable = isQuotaFraction(fraction);
     if (!usable && !disabled) continue;
     const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
     quota[id] = {
@@ -58,7 +61,9 @@ function normalizeFrame(payload) {
 function readSnapshot(file, now) {
   let snapshot;
   try {
-    snapshot = normalizeFrame(JSON.parse(readRegularFileNoFollow(file, { maxBytes: 8192 })));
+    const payload = JSON.parse(readRegularFileNoFollow(file, { maxBytes: 8192 }));
+    if (payload?.unsupportedWindows === true) return false;
+    snapshot = normalizeFrame(payload);
   } catch (_) {
     return null;
   }
@@ -102,18 +107,15 @@ async function readStatusLineQuota(command, deps) {
   try {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
     const file = path.join(directory, 'quota.json');
-    const hookArgs = [process.execPath, __filename, file];
-    // cmd expands the quoted command once; embedded percent signs in a path
-    // remain literal because they come from the variable's value.
-    const windows = process.platform === 'win32';
-    const windowsHook = windows ? { TOKEN_MONITOR_AGY_HOOK: hookArgs.map(arg => `"${arg}"`).join(' ') } : {};
-    const hook = windows ? '%TOKEN_MONITOR_AGY_HOOK%' : hookArgs.map(shellQuote).join(' ');
-    const settings = JSON.stringify({ statusLine: { type: 'command', command: hook, enabled: true } });
+    const hook = [process.execPath, __filename, file].map(shellQuote).join(' ');
+    const settings = JSON.stringify({
+      title: { enabled: false },
+      statusLine: { type: 'command', command: hook, enabled: true }
+    });
     const probe = start(command, ['--settings', settings, '--log-file', os.devNull], {
       cwd: directory,
       env: {
         ...deps.env,
-        ...windowsHook,
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
         TERM: 'xterm-256color',
         ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {})
@@ -127,7 +129,7 @@ async function readStatusLineQuota(command, deps) {
     await new Promise(resolve => {
       const interval = setInterval(() => {
         reading = readSnapshot(file, now());
-        if (reading) probe.stop();
+        if (reading !== null) probe.stop();
       }, 75);
       const timeout = setTimeout(probe.stop, STATUS_LINE_TIMEOUT_MS);
       probe.child.once('error', probe.stop);
@@ -142,7 +144,7 @@ async function readStatusLineQuota(command, deps) {
       if (deps.signal?.aborted) probe.stop();
     });
     if (deps.signal?.aborted) throw abortError(deps.signal);
-    return reading || readSnapshot(file, now());
+    return (reading ?? readSnapshot(file, now())) || null;
   } catch (error) {
     if (deps.signal?.aborted) throw error;
     return null;
@@ -156,8 +158,15 @@ if (require.main === module) {
   if (file && path.isAbsolute(file)) {
     // Retry with the next frame if the CLI has no quota yet.
     try {
-      const input = normalizeFrame(JSON.parse(fs.readFileSync(0, 'utf8')));
-      if (input) writePrivateJsonAtomic(file, input);
+      const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const input = normalizeFrame(payload);
+      if (input) {
+        // A snapshot that cannot represent a reported percentage bucket must
+        // yield to the CLI report rather than publish a partial group set.
+        const unsupported = Object.keys(payload.quota).some(id => !BUCKET_IDS.includes(id)
+          && (isQuotaFraction(payload.quota[id]?.remaining_fraction) || payload.quota[id]?.disabled === true));
+        writePrivateJsonAtomic(file, unsupported ? { unsupportedWindows: true } : input);
+      }
     } catch (_) { /* Retry on the next frame. */ }
   }
 }

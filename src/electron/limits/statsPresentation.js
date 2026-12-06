@@ -3,6 +3,7 @@
 const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
+const { cliDeviceKey } = require('../../shared/providers/antigravity/cliDeviceKey');
 
 const OPENCODE_COMPONENT_PROVENANCE_DETAIL = 'managed';
 
@@ -202,7 +203,8 @@ function projectQuotaSources(stats, options) {
 }
 
 function projectLimitStatsForDisplay(stats, options = {}) {
-  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
+  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation,
+    deviceId => cliDeviceKey(deviceId || (options.syncActive !== true ? options.localDeviceId : '')));
 }
 
 module.exports = {

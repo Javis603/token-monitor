@@ -122,15 +122,14 @@ When linked-account collection is enabled, an account-scoped manual refresh fetc
 
 ### Account-aware CLI quota
 
-When CLI collection is allowed, the prototype tries the official [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) on 1.5.22 and newer. A private pseudo-terminal uses a session-only `--settings` override to receive the signed-in email, plan and quota in one event. The process uses a private directory, sends no terminal input, and stops after a usable event or a six-second timeout. The temporary snapshot is removed after the probe exits. The normal refresh schedule controls when it runs.
+When CLI collection is allowed, macOS and Linux try the official [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) on 1.5.22 and newer. A private pseudo-terminal uses a session-only `--settings` override to receive the signed-in email, plan and quota in one event. The process uses a private directory, disables the custom title command, sends no terminal input, and stops after a usable event or a six-second timeout. The temporary snapshot is removed after the probe exits. The normal refresh schedule controls when it runs.
 
 The probe launches only when the platform can protect the user's settings:
 
 - On macOS the probe's sandbox denies writes to the CLI and shared settings files.
 - On Linux x64 and ARM64, Landlock ABI 3 or newer limits filesystem writes to the temporary directory and `/dev/null`.
-- On Windows x64 and ARM64, ConPTY and a Job Object manage the probe and its subprocesses. Both existing settings files must be regular files that can be opened for shared reads while blocking writes and replacement.
 
-Successful snapshots supply the quota directly. The anonymous CLI report remains available when protection is unavailable or a usable snapshot cannot be collected. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
+Successful snapshots supply the quota directly. Windows uses the anonymous CLI report. The same report is used when protection is unavailable or a snapshot cannot represent a reported quota group. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
 
 ### Local RPC
 
@@ -181,7 +180,7 @@ Managed OAuth accounts use a normalized Google email to derive their stable `acc
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
+The anonymous CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Identified CLI readings use an account override when present, including an explicitly cleared label, and otherwise retain any existing label for the reporting device. Labels apply on other desktops connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order.
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 
@@ -216,7 +215,7 @@ Token/session tracking remains dependent on local source data. OAuth does not ma
 | Usage source roots, health and watch mapping | `src/shared/clientSources.js`, `src/shared/clientSourceObservations.js`, `src/shared/collector.js`, `src/shared/clientTracking.js`, `src/shared/clientHealth.js`, `src/shared/usage.js` |
 | Session metadata and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/sessionMetadata.js` |
 | Self-sync and the tokscale sync lock | `src/shared/providers/antigravity/selfSync.js`, `src/shared/selfSyncThrottle.js` |
-| CLI quota report and status line snapshot | `src/shared/providers/antigravity/cliQuota.js`, `src/shared/providers/antigravity/cliStatusLine.js`, `src/shared/providers/antigravity/cliPty.js`, `src/shared/providers/antigravity/cliLandlock.js`, `src/shared/providers/antigravity/cliWindowsPty.js` |
+| CLI quota report and status line snapshot | `src/shared/providers/antigravity/cliQuota.js`, `src/shared/providers/antigravity/cliStatusLine.js`, `src/shared/providers/antigravity/cliPty.js`, `src/shared/providers/antigravity/cliLandlock.js` |
 | Local RPC and remote quota requests | `src/shared/providers/antigravity/probe.js`, `src/shared/providers/antigravity/oauth.js`, `src/shared/providers/antigravity/limits.js` |
 | Browser OAuth lifecycle | `src/electron/providers/antigravity/oauthLogin.js`, `src/electron/main.js`, `src/electron/preload.js` |
 | Account settings and credentials | `src/shared/credentialStore.js`, `src/electron/main.js`, renderer settings files |

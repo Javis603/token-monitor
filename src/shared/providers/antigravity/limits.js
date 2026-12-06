@@ -6,6 +6,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 
 const antigravityOAuth = require('./oauth');
 const { readAntigravityCliQuota } = require('./cliQuota');
+const { cliDeviceKey } = require('./cliDeviceKey');
 const { normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
@@ -50,7 +51,7 @@ function mapAntigravitySnapshot(snapshot, { nowMs, source = 'rpc', account = nul
   const accountEmail = String(snapshot?.accountEmail || account?.accountEmail || '').trim().toLowerCase();
   const accountLabel = snapshot?.accountPlan ? antigravityPlanLabelFromParts(snapshot.accountPlan) : '';
   const accountKey = accountEmail ? antigravityOAuth.accountKey(accountEmail)
-    : source === 'cli' ? hashKey('antigravity', 'agy-cli', deviceId || defaultDeviceId())
+    : source === 'cli' ? cliDeviceKey(deviceId || defaultDeviceId())
       : hashKey('antigravity', snapshot?.accountPlan || account?.id || 'default');
   const legacyPools = source === 'oauth' ? snapshot?.pools || [] : [];
   const windows = Array.isArray(snapshot?.windows)

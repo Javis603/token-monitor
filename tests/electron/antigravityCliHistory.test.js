@@ -12,7 +12,6 @@ const { aggregateLimits } = require('../../src/shared/limits/core');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
 const { startLinuxStatusLine, startMacStatusLine } = require('../../src/shared/providers/antigravity/cliPty');
-const { startWindowsStatusLine } = require('../../src/shared/providers/antigravity/cliWindowsPty');
 
 const FIXTURE_RESET = new Date(2026, 10, 8, 12).toISOString();
 const statusLine = (email, fraction) => ({
@@ -35,7 +34,7 @@ test('Antigravity CLI statusLine hook saves only account and supported quota dat
       ...statusLine('', 0).quota,
       '3p-5h': { disabled: true, remaining_fraction: 1 },
       'gemini-argon-wtu-weekly': { remaining_fraction: 0.75 },
-      'unknown-weekly': { remaining_fraction: 1 }
+      'credit-balance': { remaining_amount: 100 }
     }
   };
   const runHook = frame => spawnSync(process.execPath, [hook, file], {
@@ -58,14 +57,17 @@ test('Antigravity CLI statusLine hook saves only account and supported quota dat
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(runHook({ ...input, email: '' }).status, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved);
+  assert.equal(runHook({ ...input, quota: { ...input.quota, 'extra-weekly': { remaining_fraction: 1 } } }).status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { unsupportedWindows: true });
 });
 
-const startPty = { darwin: startMacStatusLine, linux: startLinuxStatusLine, win32: startWindowsStatusLine }[process.platform];
+const startPty = { darwin: startMacStatusLine, linux: startLinuxStatusLine }[process.platform];
 test(`automatic Antigravity CLI A → B → A resumes A’s persistent history on ${process.platform}`, { skip: !startPty }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-cli-history-'));
   const home = path.join(directory, "settings owner's home");
   const cliSettings = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
   const sharedSettings = path.join(home, '.gemini', 'config', 'config.json');
+  const cliSettingsText = JSON.stringify({ title: { type: 'command', command: '/usr/bin/touch title-ran' } });
   const fixture = path.join(directory, "signed-in CLI owner's fixture.cjs");
   const database = path.join(directory, 'history.sqlite');
   const time = minute => new Date(2026, 10, 3, 9, minute).getTime();
@@ -81,20 +83,21 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
   // Exercise the real native PTY, temporary hook and settings write protection.
   for (const file of [cliSettings, sharedSettings]) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '{"existing":true}\n');
+    fs.writeFileSync(file, file === cliSettings ? cliSettingsText : '{"existing":true}\n');
   }
-  fs.writeFileSync(path.join(directory, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  fs.writeFileSync(path.join(directory, 'agy'), '');
   fs.writeFileSync(fixture, `
     const { spawnSync } = require('node:child_process');
     const fs = require('node:fs');
     const path = require('node:path');
     const { devNull } = require('node:os');
-    const windows = process.platform === 'win32';
     const args = process.argv.slice(2);
     if (args[0] !== '--settings' || args[2] !== '--log-file' || args[3] !== devNull
         || !process.stdin.isTTY || !process.stdout.isTTY) process.exit(30);
     const settings = JSON.parse(args[1]);
-    const home = windows ? process.env.USERPROFILE : process.env.HOME;
+    const home = process.env.HOME;
+    const configuredTitle = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8')).title;
+    if (settings.title?.enabled !== false) spawnSync('/bin/sh', ['-c', configuredTitle.command]);
     const replaced = path.join(process.cwd(), 'replacement');
     fs.writeFileSync(replaced, 'should be denied');
     for (const name of ['antigravity-cli/settings.json', 'config/config.json']) {
@@ -107,9 +110,10 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
         catch (error) { if (!['EPERM', 'EACCES', 'EXDEV', 'EBUSY'].includes(error.code)) throw error; }
       }
     }
-    fs.writeFileSync(path.join(process.cwd(), 'trace.json'), JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
-    const shell = windows ? process.env.ComSpec || 'C:\\\\Windows\\\\System32\\\\cmd.exe' : '/bin/sh';
-    const result = spawnSync(shell, [windows ? '/c' : '-c', settings.statusLine.command], {
+    fs.writeFileSync(path.join(process.cwd(), 'trace.json'), JSON.stringify({
+      cwd: process.cwd(), pid: process.pid, titleRan: fs.existsSync('title-ran')
+    }));
+    const result = spawnSync('/bin/sh', ['-c', settings.statusLine.command], {
       input: process.env.TM_FIXTURE_FRAME
     });
     if (result.status !== 0 || result.stdout.length > 0) process.exit(32);
@@ -143,7 +147,10 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
       const stdout = args[0] === '--version' ? '1.5.22' : JSON.stringify({
         status: 'SUCCESS',
         num_turns: 0,
-        command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] }] } }
+        command: { data: { groups: [
+          { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] },
+          { name: 'Extra', buckets: [{ window: 'weekly', remaining_fraction: 0.25 }] }
+        ] } }
       });
       return execFile(process.execPath, ['-p', JSON.stringify(stdout)], options, callback);
     }
@@ -193,20 +200,23 @@ test(`automatic Antigravity CLI A → B → A resumes A’s persistent history o
   assert.deepEqual(await points(anonymous), [[time(0), 50]]);
   assert.deepEqual(cliCalls, [['--version'], ['usage', '--json'], ['--version'], ['--version'], ['--version']]);
 
-  frame = statusLine('', 1);
+  frame = statusLine('a@example.com', 1);
+  frame.quota['extra-weekly'] = { remaining_fraction: 0.25 };
   now = time(26);
   const fallback = await refresh();
   assert.equal(fallback.accountEmail, '');
   assert.equal(fallback.accountKey, anonymous.accountKey);
   assert.equal(fallback.windows[0].usedPercent, 50);
+  assert.deepEqual(fallback.windows.map(window => window.label), ['Gemini weekly', 'Extra weekly']);
   assert.deepEqual(cliCalls.slice(-2), [['--version'], ['usage', '--json']]);
   assert.deepEqual(await points(nextA), [[time(5), 12.5], [time(15), 25]]);
   assert.equal(new Set(probes.map(probe => probe.cwd)).size, 5);
   for (const probe of probes) {
+    assert.equal(probe.titleRan, false);
     assert.equal(fs.existsSync(probe.cwd), false);
     assert.throws(() => process.kill(probe.pid, 0), { code: 'ESRCH' });
   }
-  assert.equal(fs.readFileSync(cliSettings, 'utf8'), '{"existing":true}\n');
+  assert.equal(fs.readFileSync(cliSettings, 'utf8'), cliSettingsText);
   assert.equal(fs.readFileSync(sharedSettings, 'utf8'), '{"existing":true}\n');
   assert.deepEqual(errors, []);
 });
