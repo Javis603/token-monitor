@@ -72,11 +72,14 @@ function readSnapshot(file, now) {
     displayName,
     buckets: [`${id}-5h`, `${id}-weekly`].flatMap(bucketId => {
       const bucket = snapshot.quota[bucketId];
-      if (!bucket || (bucket.reset_time && Date.parse(bucket.reset_time) <= now)) return [];
+      if (!bucket) return [];
+      const resetElapsed = bucket.reset_time && Date.parse(bucket.reset_time) <= now;
+      // The CLI can report a fully replenished bucket with its previous reset time.
+      if (resetElapsed && bucket.remaining_fraction !== 1) return [];
       return [{
         bucketId,
         remainingFraction: bucket.remaining_fraction,
-        resetTime: bucket.reset_time,
+        resetTime: resetElapsed ? null : bucket.reset_time,
         disabled: bucket.disabled
       }];
     })
@@ -129,7 +132,10 @@ async function readStatusLineQuota(command, deps) {
     await new Promise(resolve => {
       const interval = setInterval(() => {
         reading = readSnapshot(file, now());
-        if (reading !== null) probe.stop();
+        if (reading !== null) {
+          clearInterval(interval);
+          probe.stop();
+        }
       }, 75);
       const timeout = setTimeout(probe.stop, STATUS_LINE_TIMEOUT_MS);
       probe.child.once('error', probe.stop);

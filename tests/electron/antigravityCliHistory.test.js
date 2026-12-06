@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFile, spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,6 +13,7 @@ const { aggregateLimits } = require('../../src/shared/limits/core');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
 const { startLinuxStatusLine, startMacStatusLine } = require('../../src/shared/providers/antigravity/cliPty');
+const { readStatusLineQuota } = require('../../src/shared/providers/antigravity/cliStatusLine');
 
 const FIXTURE_RESET = new Date(2026, 10, 8, 12).toISOString();
 const statusLine = (email, fraction) => ({
@@ -59,6 +61,34 @@ test('Antigravity CLI statusLine hook saves only account and supported quota dat
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved);
   assert.equal(runHook({ ...input, quota: { ...input.quota, 'extra-weekly': { remaining_fraction: 1 } } }).status, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { unsupportedWindows: true });
+});
+
+test('Antigravity CLI retains the captured quota while the probe shuts down', async () => {
+  const elapsed = new Date(2026, 10, 3, 8).toISOString();
+  const frame = statusLine('fixture@example.com', 0.5);
+  frame.quota['3p-5h'] = { remaining_fraction: 1, reset_time: elapsed };
+  frame.quota['3p-weekly'] = { remaining_fraction: 0.75, reset_time: elapsed };
+  const reading = await readStatusLineQuota('agy', {
+    env: {},
+    now: () => new Date(2026, 10, 3, 9).getTime(),
+    startAntigravityStatusLine(_command, _args, { cwd }) {
+      const file = path.join(cwd, 'quota.json');
+      fs.writeFileSync(file, JSON.stringify(frame));
+      const child = new EventEmitter();
+      return {
+        child,
+        stop() {
+          fs.rmSync(file, { force: true });
+          setTimeout(() => child.emit('close'), 225);
+        }
+      };
+    }
+  });
+  assert.equal(reading?.accountEmail, 'fixture@example.com');
+  assert.deepEqual(reading.windows.map(({ name, remainingFraction, resetTime }) => [name, remainingFraction, resetTime]), [
+    ['Gemini weekly', 0.5, FIXTURE_RESET],
+    ['Claude/GPT 5-hour', 1, null]
+  ]);
 });
 
 const startPty = { darwin: startMacStatusLine, linux: startLinuxStatusLine }[process.platform];

@@ -108,7 +108,7 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
-The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The default CLI report is anonymous and appears as a device-scoped reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
+The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The `agy usage --json` and print-mode `/usage` reports are anonymous and appear as device-scoped readings. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -129,7 +129,7 @@ The probe launches only when the platform can protect the user's settings:
 - On macOS the probe's sandbox denies writes to the CLI and shared settings files.
 - On Linux x64 and ARM64, Landlock ABI 3 or newer limits filesystem writes to the temporary directory and `/dev/null`.
 
-Successful snapshots supply the quota directly. Windows uses the anonymous CLI report. The same report is used when protection is unavailable or a snapshot cannot represent a reported quota group. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
+Successful snapshots supply the quota buckets reported by the status line. Windows uses the anonymous CLI report. The same report is used when protection is unavailable, when the probe returns no usable snapshot, or when the snapshot contains an unsupported percentage bucket. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
 
 ### Local RPC
 
