@@ -2199,18 +2199,10 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   min-width: 0;
 }
 
-.dash-bd-name-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
 .dash-bd-name-meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
+  flex: none;
+  margin-inline-start: -1px;
+  font-size: 10.5px;
   color: var(--readable-muted, var(--muted));
   font-variant-numeric: tabular-nums;
 }

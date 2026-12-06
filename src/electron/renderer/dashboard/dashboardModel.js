@@ -1482,29 +1482,22 @@
   /**
    * Counts the rows `buildSessionList` returned. A conversation is a top-level
    * row (subagents already fold into their parent); background-review and Grok
-   * bot groups are automated runs, never conversations, so per-session
-   * averages exclude their tokens too. A conversation whose subagents ran in
-   * another tool counts once under each tool, with only that tool's tokens.
+   * bot groups are automated runs, never conversations. A conversation whose
+   * subagents ran in another tool counts once under each tool.
    *
    * @param {any[]} sessions
    */
   function summarizeSessionRows(sessions) {
     let conversations = 0;
-    /** @type {Record<string, { conversations: number, conversationTokens: number }>} */
+    /** @type {Record<string, { conversations: number }>} */
     const byClient = Object.create(null);
     for (const s of sessions) {
       if (s.backgroundReview || s.grokBot) continue;
       conversations += 1;
-      /** @type {Map<string, number>} */
-      const tokensByClient = new Map();
-      for (const member of s.groupRows || [s]) {
-        const client = String(member.client || '');
-        tokensByClient.set(client, (tokensByClient.get(client) || 0) + Math.max(0, n(member.totalTokens)));
-      }
-      for (const [client, tokens] of tokensByClient) {
-        const bucket = byClient[client] || (byClient[client] = { conversations: 0, conversationTokens: 0 });
+      const clients = new Set((s.groupRows || [s]).map((/** @type {any} */ member) => String(member.client || '')));
+      for (const client of clients) {
+        const bucket = byClient[client] || (byClient[client] = { conversations: 0 });
         bucket.conversations += 1;
-        bucket.conversationTokens += tokens;
       }
     }
     return { conversations, byClient };
@@ -3243,7 +3236,7 @@
       ? tools.map((row) => {
         const bucket = sessionSummary.byClient[row.id];
         return bucket?.conversations > 0
-          ? { ...row, sessionCount: bucket.conversations, tokensPerSession: bucket.conversationTokens / bucket.conversations }
+          ? { ...row, sessionCount: bucket.conversations }
           : row;
       })
       : tools;

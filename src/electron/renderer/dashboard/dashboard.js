@@ -1074,8 +1074,7 @@ function renderTrends(daily) {
 function breakdownSessionMeta(row) {
   if (!(row.sessionCount > 0)) return '';
   return t(row.sessionCount === 1 ? 'dashboard.tools.sessionMetaOne' : 'dashboard.tools.sessionMeta', {
-    count: row.sessionCount.toLocaleString(state.locale),
-    average: formatCompact(row.tokensPerSession)
+    count: row.sessionCount.toLocaleString(state.locale)
   });
 }
 
@@ -1160,9 +1159,8 @@ function renderBreakdown(overview) {
           ? `<span class="dash-bd-icon row-icon ${escapeHtml(row.iconClass)}" aria-hidden="true"></span>`
           : `<span class="dash-bd-swatch" data-c="${color}"></span>`;
         const meta = breakdownSessionMeta(row);
-        const nameHtml = meta
-          ? `<span class="dash-bd-name-stack"><span class="dash-bd-name-text">${escapeHtml(row.label)}</span><span class="dash-bd-name-meta">${escapeHtml(meta)}</span></span>`
-          : `<span class="dash-bd-name-text">${escapeHtml(row.label)}</span>`;
+        const nameHtml = `<span class="dash-bd-name-text">${escapeHtml(row.label)}</span>`
+          + (meta ? `<span class="dash-bd-name-meta">${escapeHtml(meta)}</span>` : '');
         return `<div class="dash-bd-row" data-bd-kind="${g.kind}" data-bd-id="${escapeHtml(row.id)}" tabindex="0" role="button">`
           + `<span class="dash-bd-name">${iconHtml}${nameHtml}</span>`
           + `<div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-motion-key="${motionKey}" data-w="${row.relWidth.toFixed(4)}" data-c="${color}"></div></div>`

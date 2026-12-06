@@ -1756,7 +1756,6 @@ test('buildSessionList folds subagents, background reviews, and Grok Bot runs wh
   assert.deepEqual({ status, conversations }, { status: 'ready', conversations: 1 });
   const antigravity = overview.tools.find((row) => row.id === 'antigravity');
   assert.equal(antigravity.sessionCount, 1);
-  assert.equal(antigravity.tokensPerSession, 4500);
   const codex = overview.tools.find((row) => row.id === 'codex');
   assert.equal(codex.sessionCount, undefined, 'automated runs alone give a tool no conversations');
 });
@@ -1831,7 +1830,7 @@ test('session summary counts only complete session lists', () => {
   assert.equal(carriedOver.sessionSummary.status, 'unavailable', "a carried-over row does not stand in for today's missing detail");
 });
 
-test('tool session averages credit each tool with its own members of a grouped conversation', () => {
+test('a grouped conversation counts once under each tool it ran in', () => {
   const now = Date.now();
   const lastUsedAt = new Date(now).toISOString();
   const overview = model.buildScopedOverview({
@@ -1851,9 +1850,8 @@ test('tool session averages credit each tool with its own members of a grouped c
     nowMs: now
   });
   assert.equal(overview.sessionSummary.conversations, 1);
-  const byId = Object.fromEntries(overview.tools.map((row) => [row.id, [row.sessionCount, row.tokensPerSession]]));
-  assert.deepEqual(byId.claude, [1, 100]);
-  assert.deepEqual(byId.codex, [1, 500]);
+  const byId = Object.fromEntries(overview.tools.map((row) => [row.id, row.sessionCount]));
+  assert.deepEqual(byId, { claude: 1, codex: 1 });
 });
 
 test('running sessions follow live activity rather than the selected period', () => {
