@@ -85,6 +85,24 @@ test('dock account choices show Antigravity plans without the provider prefix', 
   } finally { global.document = previousDocument; }
 });
 
+test('dock account choices fall back to Antigravity legacy plan labels and prefer explicit plans', () => {
+  const previousDocument = global.document;
+  global.document = { createElement: (tag) => new Element(tag), activeElement: null };
+  try {
+    const rows = [
+      { provider: 'antigravity', accountKey: 'legacy', accountName: 'Legacy account', accountLabel: 'Antigravity Starter Quota' },
+      { provider: 'antigravity', accountKey: 'unnamed', planLabel: '', accountLabel: 'Antigravity Pro' },
+      { provider: 'antigravity', accountKey: 'override', accountName: 'Custom account', planLabel: 'Antigravity Ultra', accountLabel: 'Antigravity Starter Quota' }
+    ];
+    const accounts = accountChoices('antigravity', rows, { connectedLimitProviders: () => ['antigravity'] });
+    assert.deepEqual(accounts.names(), ['Legacy account', 'Pro', 'Custom account']);
+    assert.deepEqual(accounts.plans(), ['Starter Quota', 'Ultra']);
+    rows[0].accountLabel = 'Antigravity Team';
+    accounts.composer.render();
+    assert.deepEqual(accounts.plans(), ['Team', 'Ultra']);
+  } finally { global.document = previousDocument; }
+});
+
 test('dock account choices distinguish MiMo products without changing sibling providers', () => {
   const previousDocument = global.document;
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };

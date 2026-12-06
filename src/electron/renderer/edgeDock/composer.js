@@ -14,7 +14,8 @@
 })(typeof window !== 'undefined' ? window : null, function createEdgeDockComposerApi(scope, providerPresentation) {
   const selectionKey = record => scope.accountSelectionKey(record.provider, record.accountKey, record.region);
   const accountPlanLabel = account => account.provider === 'antigravity'
-    ? providerPresentation.limitProviderPlanDisplayLabel(account, account.planLabel)
+    ? providerPresentation.limitProviderPlanDisplayLabel(account,
+        String(account.planLabel || '').trim() || providerPresentation.limitProviderLegacyPlanLabel(account))
     : account.planLabel;
   function createEdgeDockComposer(deps) {
     const {
