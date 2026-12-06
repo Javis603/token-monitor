@@ -1210,8 +1210,9 @@ function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapsho
         );
       }
     } else {
+      // No end keyframe: the fade lands on the row's own CSS opacity (stale, focus dimming).
       row.animate?.(
-        [{ opacity: 0 }, { opacity: 1 }],
+        [{ opacity: 0, offset: 0 }],
         { duration: 160, delay: Math.min(enterIndex++, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
       );
     }
@@ -2726,6 +2727,15 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
 const topologySweepHtml = '<span class="topo-sweep-border" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>'
   + '<span class="topo-sweep-sheen" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>';
 
+const TOPOLOGY_NODE_SELECTOR = '.topo-node[data-key]';
+const topologyNodeKey = (node) => node.dataset.key;
+
+// Only the card slides and fades are script animations; the sweep, pulses and bars are CSS.
+function topologyNodeMotions(root) {
+  return Array.from(root.querySelectorAll(TOPOLOGY_NODE_SELECTOR)).flatMap((node) => node.getAnimations()
+    .filter((animation) => !animation.animationName && !animation.transitionProperty));
+}
+
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!els.topology) return;
   const graph = overview?.topology;
@@ -2857,15 +2867,29 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
 
   // Keep the scroll containers and focused nodes on membership/rank changes.
   // The link layer owns its SVG children and stays mounted through node updates.
+  // Cards slide to a new rank and fade in like the session list (FLIP), and the
+  // links follow the moving ports for the length of that motion.
+  let motionSnapshot = null;
   const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas" data-flow-mode="${flowMode}">`
     + `<svg class="dash-topo-links" data-dom-island aria-hidden="true"></svg>`
     + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${graph.counts.devices}</span></div><div class="dash-topo-col-scroll" data-topo-col="devices">${devicesHtml}</div></div>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${graph.counts.hubs}</span></div><div class="dash-topo-col-scroll" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
-    + `</div>`);
+    + `</div>`, () => {
+    if (!existingCanvas || revealed) return;
+    // Start from where the cards are drawn now, then drop any slide still in
+    // flight so the new one measures untransformed targets.
+    motionSnapshot = captureListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey);
+    for (const animation of topologyNodeMotions(els.topology)) {
+      if (animation.effect?.getKeyframes?.().some((frame) => frame.transform)) animation.cancel();
+    }
+  });
 
   if (changed) applySwatchColors(els.topology);
+  if (motionSnapshot?.rowTops?.size) {
+    animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot);
+  }
   const canvas = els.topology.querySelector('.dash-topo-canvas');
   if ((changed || revealed) && canvas && !prefersReducedMotion()) syncTopologyAnimationClock(canvas);
   if (canvas && canvas !== existingCanvas && typeof ResizeObserver === 'function') {
@@ -2880,11 +2904,17 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   }
 
   if (topologyLayoutFrame) cancelAnimationFrame(topologyLayoutFrame);
-  topologyLayoutFrame = requestAnimationFrame(() => {
+  const layoutFrame = () => {
     topologyLayoutFrame = 0;
     syncTopologyScrollFades(canvas);
     layoutTopologyLinks(graph);
-  });
+    // Ports are measured with their card's transform, so re-laying out each
+    // frame keeps the links attached while the cards slide.
+    if (canvas?.isConnected && topologyNodeMotions(canvas).some((animation) => animation.playState === 'running')) {
+      topologyLayoutFrame = requestAnimationFrame(layoutFrame);
+    }
+  };
+  topologyLayoutFrame = requestAnimationFrame(layoutFrame);
 }
 
 function dismissSkylineHint() {
