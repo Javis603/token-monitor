@@ -3471,10 +3471,14 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
     sessionCost: s.costUsd,
     snapshotSource: state.stats?.snapshot?.source,
     snapshot: state.stats?.snapshot,
+    reportingWindows: s.isNativeLocal && isSyncedStatsContext()
+      ? state.stats?.localSessionPeriodWindows : state.stats?.devices?.find(device => device.deviceId === owner)?.periodWindows,
     isNativeLocal: s.isNativeLocal,
     resumedFromPriorPeriod: s.resumedFromPriorPeriod
   }).then((detail) => {
-    if (token !== drawerRequestToken || !detail || detail.found !== true) return;
+    if (token !== drawerRequestToken) return;
+    if (detail === null) closeDrawer({ restoreFocus: false });
+    if (detail?.found !== true) return;
     const anatomy = modelApi?.computeSessionDetailAnatomy?.(detail) || modelApi?.computeTokenAnatomy?.(detail);
     const segsHtml = (anatomy?.segments || []).map((seg) =>
       `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-name-text">${escapeHtml(t(seg.labelKey))}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${seg.share.toFixed(4)}" data-c="#73bdf5"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(seg.share * 100).toFixed(0)}%</span></div>`

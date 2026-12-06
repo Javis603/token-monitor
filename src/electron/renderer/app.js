@@ -6014,6 +6014,15 @@ function applySessionDetailResult(request, options) {
   renderSessionDetail(options);
 }
 
+function localReportingDevice() {
+  const devices = state.stats?.devices;
+  return state.mode === 'sync' ? devices?.find(device => device.deviceId === state.settings?.deviceId) : devices?.[0];
+}
+
+function detailReportingWindows(isNativeLocal) {
+  return isNativeLocal && state.mode === 'sync' ? state.stats?.localSessionPeriodWindows : localReportingDevice()?.periodWindows;
+}
+
 // A native range's turns are its days; other periods keep their names.
 function sessionDetailPeriod() {
   const range = currentNativeRangeSnapshot()?.range
@@ -6048,12 +6057,13 @@ async function openSessionDetail({ client, sessionId, sessionCost, title, source
     const detail = await window.tokenMonitor.getSessionDetail({
       client, sessionId, period: request.detailPeriod || request.period, sessionCost,
       snapshot: state.stats?.snapshot, isNativeLocal,
+      reportingWindows: detailReportingWindows(isNativeLocal),
       ...(reasonixSessionRef ? { reasonixSessionRef } : {})
     });
     if (state.openSession === request) {
       request.detail = detail;
       request.liveSignature = liveSignature;
-      applySessionDetailResult(request, { detail });
+      applySessionDetailResult(request, detail === null ? { error: true } : { detail });
       // The final push may have arrived while detail was still null. Use the
       // existing guards now; a held/hidden page catches up on leave/visibility.
       if (detail?.found === true && !detail.error) void refreshOpenSessionDetail();
@@ -6112,7 +6122,8 @@ async function refreshOpenSessionDetail() {
   try {
     const detail = await window.tokenMonitor.getSessionDetail({
       client: request.client, sessionId: request.sessionId, period: detailPeriod || request.period, sessionCost,
-      snapshot: state.stats?.snapshot, isNativeLocal: request.isNativeLocal
+      snapshot: state.stats?.snapshot, isNativeLocal: request.isNativeLocal,
+      reportingWindows: detailReportingWindows(request.isNativeLocal)
     });
     if (state.openSession !== request) return;
     // Readers resolve filesystem failures as payloads rather than rejecting.
@@ -6781,7 +6792,7 @@ function renderTrends() {
   const selected = charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
   const today = fixedPeriodTodayKey();
-  const chartDays = state.period === 'today' ? homeOverviewApi.dailyUsageChartDates(points, state.stats, today) : null;
+  const chartDays = state.period === 'today' ? charts.dailyUsageChartDates(points, state.stats, today) : null;
   const finalPoints = chartDays ? charts.patchTodayBar(points, todayTotal, chartDays.endDay, chartDays.liveDay) : points;
 
   // A loading range would describe its active time and peak from no data.
@@ -6799,9 +6810,9 @@ function renderTrends() {
   const summary = homeOverviewApi.activityStatsForPeriod({
     period: state.period,
     fixedSnapshot: fixed,
-    daily: preview.daily,
+    daily: chartDays?.liveDay ? finalPoints : preview.daily,
     historySummary: preview.summary,
-    todayKey: today
+    todayKey: chartDays?.liveDay || (state.mode === 'sync' ? charts.localDayKey() : today)
   });
   const rangeLabel = fixed?.status === 'ready' || state.period === 'allTime'
     ? t('trends.range.year')
@@ -7037,11 +7048,6 @@ async function loadHomeHistory() {
     }
     if (state.breakdown === 'home') render();
   }
-}
-
-function localReportingDevice() {
-  const devices = state.stats?.devices;
-  return state.mode === 'sync' ? devices?.find(device => device.deviceId === state.settings?.deviceId) : devices?.[0];
 }
 
 function fixedPeriodTodayKey() {
@@ -9126,7 +9132,7 @@ function renderHomeTrendsModule() {
   // The snapshot's today bucket lags the live headline total between history ticks;
   // patch today's tokens with the live period total (like the trends sparkline's
   // patchTodayBar) so the heatmap and trend line match the number shown above them.
-  const { endDay, liveDay } = homeOverviewApi.dailyUsageChartDates(
+  const { endDay, liveDay } = charts.dailyUsageChartDates(
     rawDaily, state.stats, state.stats?.devices?.length ? fixedPeriodTodayKey() : charts.localDayKey()
   );
   const todayPeriod = state.stats?.periods?.today;
