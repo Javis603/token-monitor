@@ -32,6 +32,8 @@
   const LAYER = '.tm-overlay-scrollbar-layer';
   const OPT_IN = 'tm-overlay-scroll';
   const AXES = /** @type {const} */ (['y', 'x']);
+  /** @type {WeakMap<Document, Set<(root: Element) => void>>} */
+  const mounted = new WeakMap();
   const TRACK_WIDTH = 10;
   const TRACK_INSET = 1;
   const END_GAP = 3;
@@ -467,9 +469,23 @@
       endDrag();
       setHover(undefined);
     }, { signal: listeners.signal });
+    /** @param {Element} [root] */
+    function sync(root = body) {
+      discover(root);
+      schedule();
+    }
+    let syncers = mounted.get(document);
+    if (!syncers) {
+      syncers = new Set();
+      mounted.set(document, syncers);
+    }
+    syncers.add(sync);
     schedule();
     return {
+      sync,
       destroy() {
+        syncers?.delete(sync);
+        if (syncers && !syncers.size) mounted.delete(document);
         listeners.abort();
         mutations.disconnect();
         if (frame) win.cancelAnimationFrame(frame);
@@ -479,5 +495,13 @@
     };
   }
 
-  return { mount, thumbGeometry, dragPosition, layerHost, toLayerBox };
+  /** Synchronously bind newly inserted scrollers before layout measurement.
+   * @param {Element | null | undefined} root */
+  function sync(root) {
+    const syncers = root?.ownerDocument && mounted.get(root.ownerDocument);
+    if (!syncers) return;
+    for (const run of syncers) run(root);
+  }
+
+  return { mount, sync, thumbGeometry, dragPosition, layerHost, toLayerBox };
 });

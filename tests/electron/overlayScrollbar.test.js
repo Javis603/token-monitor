@@ -58,7 +58,7 @@ function fixture() {
     scrollWidth = 100;
     rect = { left: 0, top: 0, width: 100, height: 100 };
 
-    constructor(tagName = 'div') { this.tagName = tagName; }
+    constructor(tagName = 'div') { this.tagName = tagName; this.ownerDocument = doc; }
     set className(value) { this.classes = new Set(value.split(' ')); }
     get isConnected() { return this === root || this.parentElement?.isConnected === true; }
     setAttribute(name, value) { this.attributes.set(name, value); }
@@ -87,7 +87,12 @@ function fixture() {
           case '[popover]': return this.attributes.has('popover');
           case '[popover]:popover-open': return this.popoverOpen === true;
           case '[popover]:not(:popover-open)': return this.attributes.has('popover') && !this.popoverOpen;
-          default: return part.startsWith('.') && this.classes.has(part.slice(1));
+          case '#spendTooltip .limit-detail-tooltip':
+            return this.classes.has('limit-detail-tooltip') && Boolean(this.parentElement?.closest('#spendTooltip'));
+          default:
+            return part.startsWith('#')
+              ? this.id === part.slice(1)
+              : part.startsWith('.') && this.classes.has(part.slice(1));
         }
       });
     }
@@ -103,8 +108,14 @@ function fixture() {
 
   let mutationCallback;
   const observed = new Set();
+  const doc = {
+    body: null, documentElement: null, createElement: tagName => new Element(tagName),
+    elementFromPoint: () => pointed
+  };
   const root = new Element('html');
   const body = new Element('body');
+  doc.documentElement = root;
+  doc.body = body;
   root.append(body);
   const listeners = new Map();
   const timers = new Map();
@@ -114,10 +125,7 @@ function fixture() {
   let pointed;
   const win = {
     Element, HTMLElement: Element, innerWidth: 500, innerHeight: 500,
-    document: {
-      body, documentElement: root, createElement: tagName => new Element(tagName),
-      elementFromPoint: () => pointed
-    },
+    document: doc,
     getComputedStyle: (element, pseudo) => pseudo ? (element.scrollbarStyle || {}) : ({
       overflowX: 'visible', overflowY: 'visible', direction: 'ltr', pointerEvents: 'auto',
       getPropertyValue: () => '255, 255, 255',
@@ -377,6 +385,33 @@ test('global scrollbar CSS styles the fallback and retains panel-specific hiding
     assert.doesNotMatch(read(file), /scrollbar-width:\s*thin|scrollbar-color\s*:/, file);
   }
   assert.match(css, /^\.fade-overflow::-webkit-scrollbar\s*{\s*display: none;/m);
+});
+
+test('sync opts in newly inserted spend tooltips before synchronous layout measurement', () => {
+  const f = fixture();
+  const host = new f.Element('main');
+  host.id = 'spendTooltip';
+  f.body.append(host);
+  const manager = scrollbar.mount(f.win, 'spend');
+  f.tick();
+
+  const tooltip = addScroller(f, host, 'limit-detail-tooltip');
+  assert.equal(tooltip.classList.contains('tm-overlay-scroll'), false);
+  assert.equal(f.observed.has(tooltip), false);
+
+  scrollbar.sync(host);
+  assert.equal(tooltip.classList.contains('tm-overlay-scroll'), true);
+  assert.equal(f.observed.has(tooltip), true);
+  f.tick();
+  assert.equal(f.body.querySelectorAll(LAYER).length, 1);
+
+  manager.destroy();
+  const afterDestroy = addScroller(f, host, 'limit-detail-tooltip');
+  scrollbar.sync(host);
+  assert.equal(afterDestroy.classList.contains('tm-overlay-scroll'), false);
+
+  const spendJs = read('edgeDock/spendTooltip.js');
+  assert.match(spendJs, /replaceChildren\([\s\S]*TokenMonitorOverlayScrollbar\?\.sync\(root\)[\s\S]*getBoundingClientRect\(\)/);
 });
 
 test('all six windows use the baseline and history keeps its existing hidden scrollbar', () => {
