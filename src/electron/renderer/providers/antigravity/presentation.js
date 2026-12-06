@@ -114,7 +114,10 @@
   }
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
     antigravityQuotaWindow, antigravityQuotaWindowVisible,
-    planLabel: label => label.replace(/^Antigravity\s+/iu, '').trim() || label,
+    planLabel: label => {
+      const display = label.replace(/^Antigravity\s+/iu, '').trim();
+      return display.replace(/^[a-z]/, letter => letter.toUpperCase()) || label;
+    },
     compactWindows: windows => limitProviderCompactWindows(null, windows),
     compactWindowLabel: (window, windows) => limitProviderCompactWindowLabel(null, window, windows),
     compactWindowPeriodLabel: (window, windows) => limitProviderCompactWindowPeriodLabel(null, window, windows),
