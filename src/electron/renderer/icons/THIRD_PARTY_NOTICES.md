@@ -48,6 +48,7 @@ Sources:
   - settings/plugins.svg: puzzle
   - views/home.svg: house
   - views/session.svg: messages-square
+  - views/message.svg: message-square
   - views/trends.svg: chart-no-axes-combined
   - views/model.svg: atom
   - views/tool.svg: bot
