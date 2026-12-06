@@ -7,8 +7,12 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { readJson } = require('../../src/shared/config');
+const { computePeriodWindows } = require('../../src/shared/collector');
+const { emptyPeriod } = require('../../src/shared/usage');
 
 const {
+  applySessionDayArchive,
+  applySessionUsageArchive,
   captureSessionUsageArchive,
   writeSessionUsageArchive
 } = require('../../src/shared/usage/sessionUsageArchive');
@@ -31,6 +35,34 @@ function summary(totalTokens = 100, sessionId = 'one', periodNames = ['today', '
     sessions: { [`codex:${sessionId}`]: { ...session } }
   }]));
 }
+
+test('retained usage replays in the reporting timezone that captured it', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-calendar-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const writer = createSessionUsageArchiveStore(options);
+  const reader = createSessionUsageArchiveStore(options);
+  t.after(() => { writer.close(); reader.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const now = new Date('2026-11-02T18:00:00Z');
+  const day = '2026-11-01';
+  const pacific = computePeriodWindows(now, 'America/Los_Angeles');
+  const eastern = computePeriodWindows(now, 'America/New_York');
+  assert.equal(writer.capture({
+    ...summary(), periodWindows: pacific, nativeRangeDays: { [day]: summary(25).today }
+  }, now).error, null);
+  writer.close();
+
+  const archive = reader.read(now);
+  for (const [periodWindows, rolling, yesterday] of [[pacific, 100, 25], [eastern, 0, 0]]) {
+    const result = applySessionUsageArchive({
+      periodWindows, today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod()
+    }, archive, { now });
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [rolling, rolling, 100]);
+    const days = applySessionDayArchive({
+      periodWindows, nativeRangeWindows: { yesterday: { start: day, end: day } }, nativeRanges: { yesterday: emptyPeriod() }
+    }, archive, { now });
+    assert.equal(days.nativeRanges.yesterday.totalTokens, yesterday);
+  }
+});
 
 function databaseWithExecHook(hook) {
   return class HookedDatabaseSync {

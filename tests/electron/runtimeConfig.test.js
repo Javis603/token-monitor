@@ -160,6 +160,7 @@ test('every usage structural setting maps to an effective fingerprint change', (
       next: { collectionMode: 'fixed', collectionIntervalMs: 15 * 60 * 1000 }
     },
     collectionMode: { collectionMode: 'live' },
+    usageTimeZone: { usageTimeZone: 'Asia/Shanghai' },
     historyEnabled: { historyEnabled: false },
     historyIntervalMs: { historyIntervalMs: 30 * 60 * 1000 },
     sessionUsageArchiveEnabled: { sessionUsageArchiveEnabled: false },

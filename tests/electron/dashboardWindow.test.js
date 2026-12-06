@@ -643,7 +643,7 @@ test('Dashboard Trends renders the selected calendar range and labels unrecorded
   // the calendar window instead, keep the slots hoverable, and say "no record"
   // rather than claiming a measured zero.
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\) \}\)/);
+  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\), todayKey: todayKey\(\) \}\)/);
   assert.doesNotMatch(js, /charts\.clampDaily/);
   assert.match(js, /t\('dashboard\.noRecord'\)/);
 });
@@ -2047,6 +2047,7 @@ test('dashboard guards synced ambiguous transcripts, native activity redaction, 
       body: { classList: { toggle() {} } }
     },
     fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    todayKey: () => '2026-11-26',
     modelApi: dashboardModel,
     sessionTitleDisplayApi: sessionTitleDisplay,
     sessionActivityProjectionApi: sessionActivityProjection,

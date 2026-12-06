@@ -221,7 +221,7 @@ function totalsOf(exchanges, sessionCost) {
   return { totalTokens, costUsd: numberValue(sessionCost), exchangeCount: exchanges.length, turnCount };
 }
 
-async function readDshSessionDetail({ sessionId, period = 'total', sessionCost = 0, home, env, platform, cwdDir, sessionsRoot, deps = {} }) {
+async function readDshSessionDetail({ sessionId, period = 'total', usageTimeZone, sessionCost = 0, home, env, platform, cwdDir, sessionsRoot, deps = {} }) {
   const options = {
     homeDir: home,
     env: env || deps.env || process.env,
@@ -245,7 +245,7 @@ async function readDshSessionDetail({ sessionId, period = 'total', sessionCost =
     return { ...missing, error: error.code === 'SESSION_DETAIL_LINE_TOO_LARGE' ? 'line-too-large' : 'read-failed' };
   }
   const now = new Date((deps.now || Date.now)());
-  const grouped = filterExchangesByPeriod(groupEvents(events), period, now);
+  const grouped = filterExchangesByPeriod(groupEvents(events), period, now, usageTimeZone);
   const distributed = distributeCost(grouped, sessionCost);
   return { found: true, client: 'dsh', sessionId, period, exchanges: distributed, totals: totalsOf(distributed, sessionCost) };
 }

@@ -7,7 +7,9 @@ const { resolveSessionDetailForPlatform } = require('./sessionDetailResolver');
 (async () => {
   try {
     const detail = workerData.action === 'listReasonixSessions'
-      ? require('./providers/reasonix/sessions').readReasonixNativeSessions({ allTimeSince: workerData.allTimeSince })
+      ? require('./providers/reasonix/sessions').readReasonixNativeSessions({
+        allTimeSince: workerData.allTimeSince, usageTimeZone: workerData.usageTimeZone, todayKey: workerData.todayKey
+      })
       : await resolveSessionDetailForPlatform(workerData);
     parentPort.postMessage({ ok: true, detail });
   } catch (error) {

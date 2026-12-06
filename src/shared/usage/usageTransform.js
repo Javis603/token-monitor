@@ -70,7 +70,9 @@ function projectDailySessionPeriods(days, summary, archive, { projectsEnabled, .
   if (!days) return;
   const windows = Object.fromEntries(Object.keys(days).map(day => [day, { start: day, end: day }]));
   const restored = archive
-    ? applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, archiveOptions).nativeRanges
+    ? applySessionDayArchive({
+        nativeRanges: days, nativeRangeWindows: windows, periodWindows: summary.periodWindows
+      }, archive, archiveOptions).nativeRanges
     : days;
   if (dailySessionsCoverSummary(restored, summary)) {
     summary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {

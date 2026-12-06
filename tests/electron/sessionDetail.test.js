@@ -670,6 +670,7 @@ function reasonixSessionListHarness(listReasonixSessions) {
   const context = {
     state, clientRowTracked: () => true,
     fixedPeriodTodayKey: () => calendar.today,
+    localReportingDevice: () => state.stats?.devices?.[0],
     fixedPeriodRangesApi: { isDerived: period => period === 'last7days' },
     console: { log() {} },
     els: { refreshButton: { addEventListener: (_type, handler) => { refresh = handler; } } },
@@ -747,6 +748,7 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   vm.runInNewContext(source, {
     ipcMain: { handle: (_name, handler) => { handle = handler; } },
     settings,
+    sessionWindows: () => ({}),
     readSessionDetailForPlatform: args => args,
     lookupModelPricing: () => null
   });
@@ -771,6 +773,7 @@ test('Reasonix list IPC does not reuse a worker read started before midnight', a
     settings: { clients: ['reasonix'] },
     clientsCsvForSetting: clients => clients,
     trackedClientSet: clients => new Set(clients),
+    sessionWindows: () => ({}),
     fixedPeriodRangesApi: { localDayKey: () => today },
     latestStats: null,
     projectModelAliasSessions: (_stats, rows) => rows,

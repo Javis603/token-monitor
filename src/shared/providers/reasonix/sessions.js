@@ -1,5 +1,7 @@
 'use strict';
 
+const { zonedUsageDay, zonedUsageDayStart } = require('../../usageCalendar');
+
 // Native Reasonix session metadata is deliberately kept outside the Tokscale
 // period/session collections. Tokscale owns the aggregate usage contract:
 // stats/*.jsonl is the aggregate authority. The .jsonl.meta, .events.jsonl and
@@ -293,17 +295,14 @@ function localDayKey(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function localMonthKey(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function localDateBoundary(value) {
+function localDateBoundary(value, usageTimeZone) {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   const text = textValue(value, 128);
   if (!text) return Number.NEGATIVE_INFINITY;
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (dateOnly) {
+    if (usageTimeZone && Number.isFinite(Date.parse(`${text}T00:00:00Z`))) return zonedUsageDayStart(text, usageTimeZone);
     const [, year, month, day] = dateOnly;
     const date = new Date(Number(year), Number(month) - 1, Number(day));
     return Number.isNaN(date.getTime()) ? null : date.getTime();
@@ -312,7 +311,7 @@ function localDateBoundary(value) {
   return Number.isNaN(date.getTime()) ? null : date.getTime();
 }
 
-function sessionPeriodKeys(session, now, allTimeSince) {
+function sessionPeriodKeys(session, today, allTimeSince, usageTimeZone) {
   const createdAt = session?.createdAt ? new Date(session.createdAt) : null;
   if (!createdAt || Number.isNaN(createdAt.getTime())) return { day: '', month: '', allTime: false };
   // A resumed branch keeps its original BranchMeta.created_at. When the
@@ -321,19 +320,20 @@ function sessionPeriodKeys(session, now, allTimeSince) {
   // rename and must not turn an old session into a new day's activity.
   const activityAt = session?.lastMessageAt ? new Date(session.lastMessageAt) : createdAt;
   const activityDate = Number.isNaN(activityAt.getTime()) ? createdAt : activityAt;
-  const day = localDayKey(activityDate);
-  const month = localMonthKey(activityDate);
-  const since = localDateBoundary(allTimeSince);
+  const day = usageTimeZone ? zonedUsageDay(activityDate, usageTimeZone) : localDayKey(activityDate);
+  const month = day.slice(0, 7);
+  const since = localDateBoundary(allTimeSince, usageTimeZone);
   const allTime = since !== null && createdAt.getTime() >= since;
   return {
-    day: day === localDayKey(now) ? day : '',
-    month: month === localMonthKey(now) ? month : '',
+    day: day === today ? day : '',
+    month: month === today.slice(0, 7) ? month : '',
     allTime,
   };
 }
 
 function readReasonixNativeSessions(options = {}) {
   const now = options.now || new Date();
+  const today = options.todayKey || (options.usageTimeZone ? zonedUsageDay(now, options.usageTimeZone) : localDayKey(now));
   const byId = new Map();
   for (const { metaPath, telemetryPath, eventPath } of sidecarCandidates(reasonixSessionDirectories(options), options.pathModule)) {
     if (!metaPath || (!telemetryPath && !eventPath)) continue;
@@ -346,7 +346,7 @@ function readReasonixNativeSessions(options = {}) {
 
   const sessions = { today: {}, month: {}, allTime: {} };
   for (const session of byId.values()) {
-    const periods = sessionPeriodKeys(session, now, options.allTimeSince);
+    const periods = sessionPeriodKeys(session, today, options.allTimeSince, options.usageTimeZone);
     if (periods.day) sessions.today[session.sessionId] = session;
     if (periods.month) sessions.month[session.sessionId] = session;
     if (periods.allTime) sessions.allTime[session.sessionId] = session;

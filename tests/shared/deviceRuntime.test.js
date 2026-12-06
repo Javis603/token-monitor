@@ -164,6 +164,61 @@ test('progressive cold-start previews wait for the first complete usage record',
   assert.equal(records[0].record.allTime.totalTokens, 5);
 });
 
+test('warm previews wait for a complete record when the usage timezone changes twice before publication', () => {
+  const { records, runtime, usageOptions, usageOptionsHistory } = harness({
+    progressive: true, usageOptions: { usageTimeZone: 'America/Los_Angeles' }
+  });
+  const initial = { today: { totalTokens: 10 }, month: { totalTokens: 100 }, allTime: { totalTokens: 1000 } };
+  usageOptions.onUpdate(initial);
+  runtime.reconfigureUsage({ usageTimeZone: 'Asia/Shanghai', intervalMs: 300000 });
+  runtime.reconfigureUsage({ usageTimeZone: 'Asia/Shanghai', intervalMs: 900000 });
+
+  const current = usageOptionsHistory.at(-1);
+  current.onPreview({ today: { totalTokens: 20 } });
+  assert.equal(records.length, 1);
+  current.onUpdate({ ...initial, today: { totalTokens: 20 } });
+  assert.equal(records.length, 2);
+
+  current.onPreview({ today: { totalTokens: 25 } });
+  assert.equal(records.at(-1).record.today.totalTokens, 25);
+});
+
+test('Follow system holds back warm previews after changes in zone and offset', () => {
+  const { records, usageOptions } = harness({ progressive: true });
+  const before = { today: { totalTokens: 10 }, month: { totalTokens: 100 }, allTime: { totalTokens: 1000 },
+    updatedAt: '2026-11-01T08:00:00Z', periodWindows: { timeZone: 'Asia/Shanghai' } };
+  usageOptions.onUpdate(before);
+  const after = { updatedAt: '2026-11-01T08:00:00Z', periodWindows: { timeZone: 'America/Los_Angeles' } };
+  usageOptions.onPreview({ ...after, today: { totalTokens: 20 } });
+  assert.equal(records.length, 1);
+  usageOptions.onUpdate({ ...before, ...after });
+  const afterDst = { ...after, updatedAt: '2026-11-01T10:00:00Z' };
+  usageOptions.onPreview({ ...afterDst, today: { totalTokens: 30 } });
+  assert.equal(records.length, 2);
+  usageOptions.onUpdate({ ...before, ...afterDst });
+  usageOptions.onPreview({ ...afterDst, today: { totalTokens: 40 } });
+  assert.equal(records.length, 4);
+  assert.equal(records.at(-1).record.today.totalTokens, 40);
+});
+
+test('changing the usage timezone before startup completes holds back replacement previews', () => {
+  const cold = [];
+  const { records, runtime, usageOptions, usageOptionsHistory } = harness({
+    progressive: true, usageOptions: { usageTimeZone: 'America/Los_Angeles' },
+    onColdPreview: record => cold.push(record)
+  });
+  usageOptions.onPreview({ today: { totalTokens: 10 }, periodWindows: { timeZone: 'America/Los_Angeles' } });
+  runtime.reconfigureUsage({ usageTimeZone: 'Asia/Shanghai' });
+  const current = usageOptionsHistory.at(-1);
+  const replacement = { today: { totalTokens: 20 }, periodWindows: { timeZone: 'Asia/Shanghai' } };
+  current.onPreview(replacement);
+  assert.equal(cold.length, 1);
+  assert.equal(records.length, 0);
+  current.onUpdate({ ...replacement, month: { totalTokens: 30 }, allTime: { totalTokens: 40 } });
+  assert.equal(records[0].record.periodWindows.timeZone, 'Asia/Shanghai');
+  assert.equal(records[0].record.month.totalTokens, 30);
+});
+
 test('held-back cold previews reach the cold-preview observer, not the record path', () => {
   const cold = [];
   const { records, usageOptions } = harness({
