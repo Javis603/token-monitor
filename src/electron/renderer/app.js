@@ -16813,7 +16813,7 @@ els.breakdown.addEventListener('click', (event) => {
   const session = client === 'reasonix'
     ? reasonixSessionList?.periods[state.period]?.[sessionId]
     : displayedSessions(state.period)?.[`${client}:${sessionId}`];
-  if (client === 'reasonix' && !session?.reasonixSessionRef) return;
+  if (client === 'reasonix' && (!session?.reasonixSessionRef || reasonixSessionList.calendar !== reasonixCalendarKey())) return;
   const { sourceDevice, sessionDetailHeading } = window.TokenMonitorDomReconcile.data(rowEl) || {};
   openSessionDetail({
     client,
