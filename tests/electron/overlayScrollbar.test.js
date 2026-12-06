@@ -275,6 +275,31 @@ test('uses the nearest open dialog or popover, including when the popover itself
   manager.destroy();
 });
 
+test('recreates the manual layer when its host closes and reopens before the next frame', () => {
+  const f = fixture();
+  const picker = addScroller(f, f.body, 'appearance-color-picker');
+  picker.setAttribute('popover', 'auto');
+  picker.popoverOpen = true;
+  const manager = scrollbar.mount(f.win, 'widget');
+  f.tick();
+  const [oldLayer] = f.body.querySelectorAll(LAYER);
+
+  f.emit('beforetoggle', picker, { newState: 'closed' });
+  f.emit('beforetoggle', picker, { newState: 'open' });
+  f.emit('toggle', picker, { newState: 'open' });
+  f.tick();
+
+  const [layer, extraLayer] = f.body.querySelectorAll(LAYER);
+  assert.notEqual(layer, oldLayer);
+  assert.equal(oldLayer.isConnected, false);
+  assert.equal(extraLayer, undefined);
+  assert.equal(layer.popoverOpen, true);
+  f.emit('scroll', picker);
+  f.tick();
+  assert.deepEqual(f.body.querySelectorAll(LAYER), [layer]);
+  manager.destroy();
+});
+
 test('discovers dynamic scrollboxes and removes timers, layers and observers on collapse or teardown', () => {
   const f = fixture();
   const manager = scrollbar.mount(f.win, 'notch');

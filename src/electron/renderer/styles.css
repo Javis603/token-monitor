@@ -184,6 +184,9 @@
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) :is(.tm-overlay-scrollbar-track, .tm-overlay-scrollbar-thumb) { transition: none; }
 }
+@media (forced-colors: active) {
+  .tm-overlay-scrollbar-thumb { border: 1px solid CanvasText; }
+}
 
 html, body {
   width: 100%;

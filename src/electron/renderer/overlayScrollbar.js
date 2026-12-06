@@ -449,6 +449,15 @@
       if (scroller) scroller.scrolled = true;
       schedule();
     }, capture);
+    win.addEventListener('beforetoggle', event => {
+      if (event.newState !== 'closed' || !(event.target instanceof win.HTMLElement)) return;
+      const scroller = scrollers.get(event.target);
+      // A synchronous reopen can keep the same host while raising it above its manual layer.
+      if (scroller?.host === event.target) {
+        scroller.host = undefined;
+        schedule();
+      }
+    }, capture);
     for (const type of ['toggle', 'resize', 'load', 'transitionend']) {
       win.addEventListener(type, event => {
         if (!(event.target instanceof win.Element && event.target.closest(LAYER))) schedule();
