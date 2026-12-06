@@ -1210,8 +1210,9 @@ function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapsho
         );
       }
     } else {
+      // No end keyframe: the fade lands on the row's own CSS opacity (stale, focus dimming).
       row.animate?.(
-        [{ opacity: 0 }, { opacity: 1 }],
+        [{ opacity: 0, offset: 0 }],
         { duration: 160, delay: Math.min(enterIndex++, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
       );
     }
