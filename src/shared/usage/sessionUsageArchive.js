@@ -455,7 +455,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       const entry = periodName === 'allTime' ? root : calendarObservations(root, timeZone, systemTimeZone, true);
       const session = sessionWithRetainedSettings(observation, entry.periods[periodName]);
       const window = entry.periodWindows?.[periodName] || {};
-      const retainedCaptureTime = Date.parse(window.capturedAt || '');
+      const retained = periodName === 'allTime' ? root : rollingObservation(root, entry, periodName, timeZone);
+      const retainedCaptureTime = Date.parse(retained?.periodWindows?.[periodName]?.capturedAt || '');
       // SQLite serializes commits, not collection time. Keep the newest event
       // for each period when two collectors finish in the opposite order.
       if (Number.isFinite(retainedCaptureTime) && retainedCaptureTime > captureTime) continue;

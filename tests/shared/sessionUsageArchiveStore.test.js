@@ -200,9 +200,13 @@ test('an old writer can update All Time without erasing saved reporting calendar
 
   const nextAt = new Date(capturedAt.getTime() + 120_000);
   assert.equal(store.capture({ ...summary(50, 'one', ['today']), periodWindows: systemWindows }, nextAt).error, null);
+  assert.equal(row().calendars?.['Asia/Shanghai']?.periods.today?.totalTokens, 50);
   assert.deepEqual(totals(systemWindows), [50, 100, 500]);
 
   const complete = { ...summary(50), month: emptyPeriod(), periodWindows: systemWindows, sessionUsageArchiveFullScan: true };
+  const delayed = new Date(capturedAt.getTime() - 1000);
+  assert.equal(store.capture(complete, delayed).error, null);
+  assert.deepEqual(totals(systemWindows), [50, 100, 500]);
   assert.equal(store.capture(complete, new Date(nextAt.getTime() + 1000)).error, null);
   assert.equal(row().calendars['Asia/Shanghai'].periods.month?.totalTokens, 0);
   assert.deepEqual(totals(systemWindows), [50, 0, 50]);
