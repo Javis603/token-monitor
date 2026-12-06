@@ -59,6 +59,7 @@ const els = {
   heroCoverage: document.getElementById('dashHeroCoverage'),
   heroActiveTime: document.getElementById('dashHeroActiveTime'),
   heroMessages: document.getElementById('dashHeroMessages'),
+  heroSessions: document.getElementById('dashHeroSessions'),
   heroCacheItem: document.getElementById('dashHeroCacheItem'),
   heroCache: document.getElementById('dashHeroCache'),
   heroRibbon: document.getElementById('dashHeroRibbon'),
@@ -1070,6 +1071,13 @@ function renderTrends(daily) {
   if (animate && (changed || entering)) animateBarGeometry(previousGeometry, { fromZero });
 }
 
+function breakdownSessionMeta(row) {
+  if (!(row.sessionCount > 0)) return '';
+  return t(row.sessionCount === 1 ? 'dashboard.tools.sessionMetaOne' : 'dashboard.tools.sessionMeta', {
+    count: row.sessionCount.toLocaleString(state.locale)
+  });
+}
+
 function renderBreakdown(overview) {
   const elsBreakdown = els.breakdown || document.getElementById('dashBreakdown');
   if (!elsBreakdown) return;
@@ -1102,7 +1110,7 @@ function renderBreakdown(overview) {
   const nextSig = JSON.stringify([
     state.breakdownMode,
     state.locale,
-    groups.map((g) => [g.kind, g.rows.map((r) => r.id)])
+    groups.map((g) => [g.kind, g.rows.map((r) => [r.id, r.sessionCount > 0])])
   ]);
 
   if (nextSig === lastBreakdownStructureSig) {
@@ -1130,6 +1138,8 @@ function renderBreakdown(overview) {
         }
         if (valEl) valEl.textContent = formatCompact(row.tokens);
         if (pctEl) pctEl.textContent = `${(row.share * 100).toFixed(1)}%`;
+        const metaEl = rowEl.querySelector('.dash-bd-name-meta');
+        if (metaEl) metaEl.textContent = breakdownSessionMeta(row);
       }
     }
     return;
@@ -1148,8 +1158,11 @@ function renderBreakdown(overview) {
         const iconHtml = row.iconClass
           ? `<span class="dash-bd-icon row-icon ${escapeHtml(row.iconClass)}" aria-hidden="true"></span>`
           : `<span class="dash-bd-swatch" data-c="${color}"></span>`;
+        const meta = breakdownSessionMeta(row);
+        const nameHtml = `<span class="dash-bd-name-text">${escapeHtml(row.label)}</span>`
+          + (meta ? `<span class="dash-bd-name-meta">${escapeHtml(meta)}</span>` : '');
         return `<div class="dash-bd-row" data-bd-kind="${g.kind}" data-bd-id="${escapeHtml(row.id)}" tabindex="0" role="button">`
-          + `<span class="dash-bd-name">${iconHtml}<span class="dash-bd-name-text">${escapeHtml(row.label)}</span></span>`
+          + `<span class="dash-bd-name">${iconHtml}${nameHtml}</span>`
           + `<div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-motion-key="${motionKey}" data-w="${row.relWidth.toFixed(4)}" data-c="${color}"></div></div>`
           + `<span class="dash-bd-val">${escapeHtml(formatCompact(row.tokens))}</span>`
           + `<span class="dash-bd-pct">${pctGrand}%</span>`
@@ -1477,9 +1490,11 @@ function formatHeroPercent(share) {
 
 function renderHero(overview) {
   if (!overview) return;
-  const { hero, activeMachine, tools, fleet } = overview;
+  const { hero, tools } = overview;
 
-  const activeCount = activeMachine ? activeMachine.activeSessionCount : (fleet?.fleetTotals?.activeSessions || 0);
+  // The Live Velocity card carries the running count; the hero shows it only
+  // while that card is hidden.
+  const activeCount = state.settings?.dashboardShowVelocity !== false ? 0 : overview.runningSessions;
   if (els.heroActive) {
     if (activeCount > 0) {
       els.heroActive.classList.remove('hidden');
@@ -1523,6 +1538,8 @@ function renderHero(overview) {
   const messages = hero.messages == null ? '—' : hero.messages.toLocaleString(state.locale);
   if (els.heroActiveTime && els.heroActiveTime.textContent !== activeTime) els.heroActiveTime.textContent = activeTime;
   if (els.heroMessages && els.heroMessages.textContent !== messages) els.heroMessages.textContent = messages;
+  const sessionCount = formatSessionCount(overview.sessionSummary);
+  if (els.heroSessions && els.heroSessions.textContent !== sessionCount) els.heroSessions.textContent = sessionCount;
   const hasCacheHit = hero.cacheHitRate != null;
   if (els.heroCache) {
     els.heroCache.textContent = hasCacheHit ? formatHeroPercent(hero.cacheHitRate) : '—';
@@ -1586,6 +1603,12 @@ function renderHero(overview) {
   }
 }
 
+// Conversations as the session list counts them; an incomplete list is not a zero.
+function formatSessionCount(summary) {
+  if (!summary || summary.status === 'unavailable') return '—';
+  return summary.conversations.toLocaleString(state.locale);
+}
+
 function renderVelocity(overview) {
   const vel = overview?.velocity;
   if (!els.velocity || !vel) return;
@@ -1594,14 +1617,21 @@ function renderVelocity(overview) {
   const primaryUnit = t(burn ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit') || (burn ? 'TPM' : 'tok/s');
   const otherUnit = t(burn ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit') || (burn ? 'tok/s' : 'TPM');
 
+  // Session activity answers "is anything running"; the rate sample lags behind
+  // it (no tokens while a model thinks or a tool runs), so it only drives the figure.
+  const running = overview.runningSessions;
+  const outputRate = burn ? vel.secondaryValue : vel.primaryValue;
+  const awaitingOutput = running > 0 && !(live && outputRate > 0);
   if (els.velocityStatus) {
-    els.velocityStatus.classList.toggle('is-live', live);
-    els.velocityStatus.classList.toggle('is-idle', !live);
+    els.velocityStatus.classList.toggle('is-live', running > 0 || live);
+    els.velocityStatus.classList.toggle('is-idle', running === 0 && !live);
   }
   if (els.velocityStatusText) {
-    els.velocityStatusText.textContent = !vel.hasSample
-      ? t('dashboard.velocity.noSample')
-      : live ? t('dashboard.velocity.live') : t('dashboard.velocity.idle');
+    els.velocityStatusText.textContent = running > 0
+      ? t('dashboard.fleet.activeAgents', { count: running })
+      : !vel.hasSample
+        ? t('dashboard.velocity.noSample')
+        : live ? t('dashboard.velocity.live') : t('dashboard.velocity.idle');
   }
   if (els.velocityOverview) {
     els.velocityOverview.classList.toggle('is-idle', !live);
@@ -1615,9 +1645,11 @@ function renderVelocity(overview) {
   }
   if (els.velocityUnit) els.velocityUnit.textContent = primaryUnit;
   if (els.velocitySecondary) {
-    els.velocitySecondary.textContent = vel.hasSample && vel.secondaryValue != null
-      ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
-      : '—';
+    els.velocitySecondary.textContent = awaitingOutput
+      ? t('dashboard.velocity.awaitingOutput')
+      : vel.hasSample && vel.secondaryValue != null
+        ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
+        : '—';
   }
 
   if (els.velocitySpark) {
@@ -1675,9 +1707,18 @@ function renderVelocity(overview) {
       const iconHtml = m.iconClass
         ? `<span class="row-icon ${escapeHtml(m.iconClass)}" aria-hidden="true"></span>`
         : `<span class="dash-bd-swatch" data-c="${color}"></span>`;
-      return `<div class="dash-velocity-model">`
+      // With rates from several devices, name where each model runs; a model
+      // on several devices lists their shares on hover.
+      const devices = m.deviceRates || [];
+      const deviceLabel = devices.length === 1
+        ? devices[0].name
+        : devices.length > 1 ? t('edgeDock.rate.devices', { count: devices.length }) : '';
+      const deviceHtml = deviceLabel
+        ? `<span class="dash-velocity-model-device">${escapeHtml(deviceLabel)}</span>`
+        : '';
+      return `<div class="dash-velocity-model" data-model="${escapeHtml(m.id)}">`
         + iconHtml
-        + `<span class="dash-velocity-model-name">${escapeHtml(m.id)}</span>`
+        + `<span class="dash-velocity-model-label"><span class="dash-velocity-model-name">${escapeHtml(m.id)}</span>${deviceHtml}</span>`
         + `<span class="dash-velocity-model-val">${escapeHtml(`${formatRate(m.value)} ${primaryUnit}`)}</span>`
         + `</div>`;
     }).join('');
@@ -1925,6 +1966,10 @@ function sessionGroupBadgeLabel(s) {
   return '';
 }
 
+function isAutomatedSessionGroup(s) {
+  return (s?.groupKind === 'background-review' || s?.groupKind === 'grok-bot') && s.groupCount > 0;
+}
+
 function sessionEffortHtml(effort) {
   const label = escapeHtml(t('session.reasoningEffortLabel', { effort }));
   return `<span class="dash-session-effort" aria-label="${label}">${escapeHtml(effort)}</span>`;
@@ -1935,9 +1980,11 @@ function topologyEndpointSubHtml(ep, isSessionMode) {
     const text = ep.latestModel && ep.latestModel !== ep.title ? ep.latestModel : (ep.clientLabel || '');
     return `<span class="topo-node-sub-text">${escapeHtml(text)}</span>`;
   }
-  const countLabel = sessionGroupBadgeLabel(ep);
+  const automated = isAutomatedSessionGroup(ep);
+  // An automated group's run count takes the right-hand slot instead.
+  const countLabel = automated ? '' : sessionGroupBadgeLabel(ep);
   const rawModel = ep.modelLabel || ep.latestModel;
-  const modelOrClient = (ep.groupKind === 'background-review' || ep.groupKind === 'grok-bot')
+  const modelOrClient = automated
     ? (rawModel && rawModel !== ep.title ? rawModel : '')
     : (rawModel && rawModel !== ep.title ? rawModel : (ep.clientLabel || ''));
   const effort = sessionRowsApi.sessionReasoningEffortForRow(ep);
@@ -2779,9 +2826,13 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
     const stateHtml = isSessionMode ? sessionStateIconHtml(ep.activityState) : '';
     const subLeft = topologyEndpointSubHtml(ep, isSessionMode);
+    // The right-hand slot reports the row's current state: context for a
+    // conversation, the run count for an automated group, cost otherwise.
     const rightMeta = ep.context
       ? `<span class="home-session-context"${ep.context.tone ? ` data-tone="${escapeHtml(ep.context.tone)}"` : ''}><span class="home-session-context-meter"><span class="home-session-context-fill" data-w="${Math.max(0, Math.min(1, Number(ep.context.displayPercent || 0) / 100)).toFixed(3)}"></span></span><span class="home-session-context-value">${ep.context.displayPercent}%</span></span>`
-      : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
+      : isSessionMode && isAutomatedSessionGroup(ep)
+        ? `<span class="topo-node-runs">${escapeHtml(sessionGroupBadgeLabel(ep))}</span>`
+        : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
     return `<div class="${epCls}" data-topo-kind="endpoint" data-topo-id="${escapeHtml(ep.id)}" data-key="endpoint:${escapeHtml(ep.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(ep.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + (!isSessionMode || ep.hubId ? `<span class="topo-port topo-port--in${ep.isActive ? ' is-live' : ''}" data-port="end:${escapeHtml(ep.id)}"></span>` : '')
       + `<div class="topo-node-top">`
@@ -2795,6 +2846,10 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
 
   const hubColTitle = t(isSessionMode ? 'dashboard.topology.colWorkspaces' : 'dashboard.topology.colTools');
   const endColTitle = t(isSessionMode ? 'dashboard.topology.colSessions' : 'dashboard.topology.colModels');
+  // Sessions count conversations like the hero; automated groups are not one.
+  const endColCount = isSessionMode && overview.sessionSummary
+    ? formatSessionCount(overview.sessionSummary)
+    : String(graph.counts.endpoints);
   const emptyFlow = overview.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0
     && graph.hubs.length === 0 && graph.endpoints.length === 0;
   const ghostHub = emptyFlow ? ghostTopologyNodeHtml(true) : '';
@@ -2807,7 +2862,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${graph.counts.devices}</span></div><div class="dash-topo-col-scroll" data-topo-col="devices">${devicesHtml}</div></div>`
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${graph.counts.hubs}</span></div><div class="dash-topo-col-scroll" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${graph.counts.endpoints}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
     + `</div>`);
 
   if (changed) applySwatchColors(els.topology);
@@ -3662,6 +3717,10 @@ function refreshActiveHover() {
       clearTopologyFocus();
       hideTooltip();
     }
+  } else if (activeHover.kind === 'velocity') {
+    const row = findByDataset(els.velocityModels, '.dash-velocity-model[data-model]', (el) => el.dataset.model === activeHover.model);
+    if (row) showVelocityModelTooltip(row);
+    else hideTooltip();
   } else if (activeHover.kind === 'trend' && state.chartKind === activeHover.chartKind) {
     const candles = state.chartKind === 'candle';
     const entries = candles ? state.chartModel?.candles : state.chartModel?.bars;
@@ -4271,6 +4330,7 @@ function renderNow() {
     rateSamples: rateHistory?.getSamples?.() || [],
     rateSamplesByDevice,
     syncedPagesLoaded: isSyncedSessionPagesLoaded(),
+    sessionsPending: hasPendingSyncedOwnership(),
     rateMode: state.rateMode,
     topology: { workspaceFlowOffsets: state.workspaceFlowOffsets },
     sessionLabels: {
@@ -4558,6 +4618,22 @@ function showRibbonTooltip(seg) {
   positionTooltip(seg);
 }
 
+// A model that runs on several devices shows each device's share of its rate.
+function showVelocityModelTooltip(row) {
+  const vel = state.overview?.velocity;
+  const model = vel?.models?.find((m) => m.id === row.dataset.model);
+  if (!model || !(model.deviceRates?.length > 1)) {
+    if (activeHover?.kind === 'velocity') hideTooltip();
+    return;
+  }
+  const unit = t(vel.rateMode === 'burn' ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit');
+  activeHover = { kind: 'velocity', model: model.id };
+  els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(model.id)}</div>`
+    + model.deviceRates.map((d) => `<div class="tt-row"><span class="tt-name">${escapeHtml(d.name)}</span>`
+      + `<span class="tt-val">${escapeHtml(`${formatRate(d.value)} ${unit}`)}</span></div>`).join('');
+  positionTooltip(row);
+}
+
 function showHeroAnatomyTooltip() {
   const items = els.heroAnatomy.querySelectorAll('.dash-anatomy-item');
   if (!items.length) {
@@ -4639,7 +4715,7 @@ function scheduleRateExpiry() {
   collect(deviceRateTracker?.nextExpiryAt?.());
   collect(rateHistory?.nextExpiryAt?.());
   if (typeof sessionLiveApi !== 'undefined' && sessionLiveApi?.nextSessionStatusChangeAt) {
-    const rows = state.overview?.sessions || [];
+    const rows = [...(state.overview?.sessions || []), ...(state.overview?.liveSessions || [])];
     collect(sessionLiveApi.nextSessionStatusChangeAt(rows.flatMap(row => (row.groupRows || [row]).map(member => member.raw))));
   }
   for (const devState of deviceRateTrackers.values()) {
@@ -5575,7 +5651,18 @@ els.topology?.addEventListener('pointerleave', () => {
   if (activeHover?.kind === 'topo') hideTooltip();
 });
 
-els.velocityModels?.addEventListener('scroll', () => syncScrollFades(els.velocityModels), { passive: true });
+els.velocityModels?.addEventListener('scroll', () => {
+  syncScrollFades(els.velocityModels);
+  if (activeHover?.kind === 'velocity') hideTooltip();
+}, { passive: true });
+els.velocityModels?.addEventListener('pointerover', (ev) => {
+  const row = ev.target.closest('.dash-velocity-model[data-model]');
+  if (row) showVelocityModelTooltip(row);
+  else if (activeHover?.kind === 'velocity') hideTooltip();
+});
+els.velocityModels?.addEventListener('pointerleave', () => {
+  if (activeHover?.kind === 'velocity') hideTooltip();
+});
 
 els.topology?.addEventListener('scroll', (ev) => {
   if (!ev.target?.classList?.contains('dash-topo-col-scroll')) return;
