@@ -634,6 +634,9 @@
         liveTokPerSec: Math.max(0, n(liveRatesByDevice[deviceId])),
         activeSessionCount: runningCount,
         sessionCount: devSessions.length,
+        // Rows carried over from an earlier period prove nothing about this
+        // period's session detail.
+        periodSessionCount: devSessions.filter((s) => !s.resumedFromPriorPeriod).length,
         activeWorkspace,
         cardProject: deviceCardProject(devSessions),
         topClients,
@@ -1477,6 +1480,37 @@
   }
 
   /**
+   * Counts the rows `buildSessionList` returned. A conversation is a top-level
+   * row (subagents already fold into their parent); background-review and Grok
+   * bot groups are automated runs, never conversations, so per-session
+   * averages exclude their tokens too. A conversation whose subagents ran in
+   * another tool counts once under each tool, with only that tool's tokens.
+   *
+   * @param {any[]} sessions
+   */
+  function summarizeSessionRows(sessions) {
+    let conversations = 0;
+    /** @type {Record<string, { conversations: number, conversationTokens: number }>} */
+    const byClient = Object.create(null);
+    for (const s of sessions) {
+      if (s.backgroundReview || s.grokBot) continue;
+      conversations += 1;
+      /** @type {Map<string, number>} */
+      const tokensByClient = new Map();
+      for (const member of s.groupRows || [s]) {
+        const client = String(member.client || '');
+        tokensByClient.set(client, (tokensByClient.get(client) || 0) + Math.max(0, n(member.totalTokens)));
+      }
+      for (const [client, tokens] of tokensByClient) {
+        const bucket = byClient[client] || (byClient[client] = { conversations: 0, conversationTokens: 0 });
+        bucket.conversations += 1;
+        bucket.conversationTokens += tokens;
+      }
+    }
+    return { conversations, byClient };
+  }
+
+  /**
    * Builds ranked workspace/project rows for the selected period and machine scope.
    *
    * @param {{
@@ -1688,6 +1722,7 @@
         if (!m?.model || value <= 0) continue;
         rawModels.push({
           id: String(m.model),
+          deviceKey: String(dev?.id || dev?.name || ''),
           deviceName: String(dev?.name || ''),
           value,
           speed: n(m?.speed),
@@ -1697,18 +1732,28 @@
     }
 
     // Fold duplicate models across multiple devices when viewing All Devices.
-    /** @type {Map<string, { id: string, value: number, speed: number, burn: number, deviceName: string }>} */
+    // The model total leads; each device's share stays for the row's device label.
+    /** @type {Map<string, { id: string, value: number, speed: number, burn: number, deviceName: string, deviceRates: Map<string, { name: string, value: number }> }>} */
     const folded = new Map();
     for (const item of rawModels) {
       const existing = folded.get(item.id);
-      if (existing) {
-        existing.value += item.value;
-        existing.speed += item.speed;
-        existing.burn += item.burn;
-      } else {
-        folded.set(item.id, { ...item });
+      const target = existing || { id: item.id, deviceName: item.deviceName, value: 0, speed: 0, burn: 0, deviceRates: new Map() };
+      target.value += item.value;
+      target.speed += item.speed;
+      target.burn += item.burn;
+      if (item.deviceKey) {
+        const device = target.deviceRates.get(item.deviceKey);
+        if (device) device.value += item.value;
+        else target.deviceRates.set(item.deviceKey, { name: item.deviceName, value: item.value });
       }
+      if (!existing) folded.set(item.id, target);
     }
+    // Labels only distinguish rows when more than one device is producing. A
+    // fleet sample lists only devices with a model breakdown; its deviceCount
+    // includes the rest.
+    const producingDevices = matchingDevices.filter((/** @type {any} */ dev) => n(burn ? dev?.burn : dev?.speed) > 0
+      || (dev?.models || []).some((/** @type {any} */ m) => n(burn ? m?.burn : m?.speed) > 0)).length;
+    const multiDevice = Math.max(producingDevices, selectedDeviceId === 'all' ? n(sample?.deviceCount) : 0) > 1;
 
     const models = Array.from(folded.values())
       .sort((a, b) => b.value - a.value || a.id.localeCompare(b.id))
@@ -1716,6 +1761,7 @@
         const vendor = usageCharts?.modelVendorFor?.(entry.id) || '';
         return {
           ...entry,
+          deviceRates: multiDevice ? [...entry.deviceRates.values()].sort((a, b) => b.value - a.value || a.name.localeCompare(b.name)) : [],
           vendor,
           color: modelColor(entry.id),
           iconClass: vendor && hasBrandMask(vendor) ? `row-icon-${vendor} model-icon` : ''
@@ -2930,6 +2976,7 @@
    *   rateSamples?: any[],
    *   rateSamplesByDevice?: Record<string, any[]> | Map<string, any[]>,
    *   syncedPagesLoaded?: boolean,
+   *   sessionsPending?: boolean,
    *   rateMode?: 'speed' | 'burn',
    *   sessionLabels?: any,
    *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger', workspaceFlowOffsets?: Map<string, number> },
@@ -3156,6 +3203,42 @@
       : Math.max(0, n(stats?.sessionDetailsOmitted?.[periodKey]));
     const sessionsIncomplete = (omittedSessionCount > 0 && options.syncedPagesLoaded !== true) || derivedIncomplete;
 
+    // Only a complete list is counted. A device with usage but no rows did not
+    // deliver its session detail (an all-time list still loading, a Hub record
+    // without detail). A synced all-time list joins the Hub's month sessions to
+    // this machine's history, so other devices' older sessions are missing.
+    const scopeMachines = activeMachine ? [activeMachine] : fleet.machines;
+    const sessionSummary = {
+      status: sessionsIncomplete || accountingExpired || options.sessionsPending === true
+        || (synced && periodKey === 'allTime')
+        || (sessions.length === 0 && totalTokens > 0)
+        || scopeMachines.some((m) => m.tokens > 0 && m.periodSessionCount === 0)
+        ? 'unavailable'
+        : 'ready',
+      ...summarizeSessionRows(sessions)
+    };
+    // The live card reports what runs now, whatever period is selected, counted
+    // per device as the fleet does for Today.
+    const runningSessions = periodKey === 'today'
+      ? scopeMachines.reduce((sum, m) => sum + m.activeSessionCount, 0)
+      : scopeMachines.reduce((sum, m) => sum + buildSessionList({
+        stats,
+        periodData: stats?.periods?.today,
+        periodKey: 'today',
+        selectedDeviceId: m.deviceId,
+        settings,
+        statsMode,
+        nowMs
+      }).filter((s) => s.isActive).length, 0);
+    const toolRows = sessionSummary.status === 'ready'
+      ? tools.map((row) => {
+        const bucket = sessionSummary.byClient[row.id];
+        return bucket?.conversations > 0
+          ? { ...row, sessionCount: bucket.conversations, tokensPerSession: bucket.conversationTokens / bucket.conversations }
+          : row;
+      })
+      : tools;
+
     const dailyLedger = buildDailyLedger(scopedHistory.daily);
 
     const baseOverview = {
@@ -3185,9 +3268,11 @@
           : fleet.machines.reduce((sum, m) => sum + n(m.liveTokPerSec), 0)
       },
       velocity,
-      tools,
+      tools: toolRows,
       models,
       sessions,
+      sessionSummary,
+      runningSessions,
       workspaces,
       quotas,
       dailyLedger

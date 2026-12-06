@@ -3364,6 +3364,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   };
 
   const slice = js.slice(js.indexOf('function formatAccountingValue('), js.indexOf('function renderDeviceMenu('))
+    + js.slice(js.indexOf('// Conversations as the session list counts them'), js.indexOf('\nfunction renderVelocity('))
     + js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction dismissSkylineHint('))
     + '\n'
     + js.slice(js.indexOf('function closeDrawer('), js.indexOf('\nfunction renderNow('))
@@ -3399,6 +3400,12 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><span[^>]*> · 1 subagents/);
   assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
   assert.match(topology.innerHTML, /1 background runs/);
+  // An automated group reports its run count where conversations show context,
+  // and the session column counts conversations only.
+  assert.match(topology.innerHTML, /<span class="topo-node-runs">1 background runs<\/span>/);
+  assert.doesNotMatch(topology.innerHTML, /gpt-6\.2-sol · 1 background runs/);
+  assert.equal(overview.sessionSummary.conversations, 1);
+  assert.match(topology.innerHTML, /<span>1<\/span><\/div><div class="dash-topo-col-scroll" data-topo-col="endpoints">/);
   const device = overview.topology.devices[0];
   device.cardProject = 'Token Monitor';
   context.renderTopology(overview, false, { [device.id]: { speed: 150, idle: false } });
@@ -3576,6 +3583,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     lastRenderedTab: 'trends',
     currentLiveRatesByDevice: () => ({}),
     isSyncedSessionPagesLoaded: () => false,
+    hasPendingSyncedOwnership: () => false,
     render: () => context.renderNow(),
     todayKey: () => today,
     shortDate: (d) => d,
