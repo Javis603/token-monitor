@@ -262,7 +262,12 @@ function createSessionUsageArchiveStore(options = {}) {
         AFTER UPDATE OF entry_json ON sessions
         WHEN json_valid(OLD.entry_json) AND json_valid(NEW.entry_json)
           AND json_type(NEW.entry_json, '$.calendars') IS NULL
-          AND (json_type(OLD.entry_json, '$.calendars') = 'object' OR json_type(OLD.entry_json, '$.timeZone') = 'text')
+          AND (
+            json_type(OLD.entry_json, '$.calendars') = 'object'
+            OR json_type(OLD.entry_json, '$.timeZone') = 'text'
+            OR json_type(OLD.entry_json, '$.periodWindows.today.timeZone') = 'text'
+            OR json_type(OLD.entry_json, '$.periodWindows.month.timeZone') = 'text'
+          )
         BEGIN
           UPDATE sessions
           SET entry_json = json_set(
@@ -270,16 +275,15 @@ function createSessionUsageArchiveStore(options = {}) {
             '$.calendars', json_extract(OLD.entry_json, '$.calendars'),
             '$.timeZone', CASE WHEN NOT EXISTS (
               SELECT 1 FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
-              WHERE incoming.key IN ('today', 'month') AND json_extract(incoming.value, '$.capturedAt')
-                IS NOT json_extract(OLD.entry_json, '$.periodWindows.' || incoming.key || '.capturedAt')
+              WHERE incoming.key IN ('today', 'month') AND json_extract(NEW.entry_json, incoming.fullkey || '.capturedAt')
+                IS NOT json_extract(OLD.entry_json, incoming.fullkey || '.capturedAt')
             ) THEN json_extract(OLD.entry_json, '$.timeZone') END,
             '$.periodWindows', json((
               SELECT json_group_object(incoming.key, json(CASE
-                WHEN incoming.key IN ('today', 'month') AND json_extract(incoming.value, '$.capturedAt')
-                  = json_extract(previous.value, '$.capturedAt') THEN previous.value
-                ELSE incoming.value END))
+                WHEN incoming.key IN ('today', 'month') AND json_extract(NEW.entry_json, incoming.fullkey || '.capturedAt')
+                  = json_extract(OLD.entry_json, incoming.fullkey || '.capturedAt') THEN OLD.entry_json -> incoming.fullkey
+                ELSE NEW.entry_json -> incoming.fullkey END))
               FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
-              LEFT JOIN json_each(OLD.entry_json, '$.periodWindows') AS previous USING (key)
             ))
           )
           WHERE session_key = NEW.session_key;

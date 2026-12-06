@@ -186,8 +186,35 @@ test('an old writer can update All Time without erasing saved reporting calendar
   assert.deepEqual(totals(periodWindows), [200, 200, 300]);
   assert.deepEqual(totals(systemWindows), [0, 100, 300]);
 
-  store.read(new Date('2027-01-01T12:00:00Z'));
-  assert.equal(row().calendars?.[zone], undefined);
+  const writeRow = database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?');
+  writeRow.run(JSON.stringify({ ...row(), calendars: null }), sessionKey);
+  assert.equal(row().calendars, null, 'an explicit clear can remove named calendars');
+  delete entry.periodWindows.today;
+  delete entry.periods.today;
+  entry.periods.allTime.totalTokens = 500;
+  writeRow.run(JSON.stringify(entry), sessionKey);
+  store.release();
+  assert.deepEqual(totals(systemWindows), [0, 100, 500]);
+
+  assert.equal(row().periods.today, undefined, 'a legacy writer can remove an expired window');
+});
+
+test('a legacy writer can replace a malformed saved rolling window', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-legacy-window-'));
+  const store = createSessionUsageArchiveStore({ env: { TOKEN_MONITOR_SHARED_DIR: dir } });
+  const database = new DatabaseSync(store.databasePath);
+  t.after(() => { database.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const capturedAt = new Date('2026-11-02T18:00:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(capturedAt) }, capturedAt).error, null);
+  const key = 'codex:one';
+  const read = database.prepare('SELECT entry_json FROM sessions WHERE session_key = ?');
+  const write = database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?');
+  const original = JSON.parse(read.get(key).entry_json);
+  write.run(JSON.stringify({ ...original, periodWindows: { ...original.periodWindows, month: 'broken' } }), key);
+  delete original.calendars;
+  delete original.timeZone;
+  write.run(JSON.stringify(original), key);
+  assert.deepEqual(JSON.parse(read.get(key).entry_json).periodWindows.month, original.periodWindows.month);
 });
 
 function databaseWithExecHook(hook) {
