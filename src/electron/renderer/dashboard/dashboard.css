@@ -670,10 +670,10 @@ html.native-high-contrast .dash-stage {
 .dash-hero-activity > div {
   display: flex;
   flex-direction: column-reverse;
-  align-items: end;
+  align-items: center;
   gap: 3px;
   min-width: 0;
-  text-align: end;
+  text-align: center;
 }
 
 .dash-hero-activity dd {
@@ -703,6 +703,9 @@ html.native-high-contrast .dash-stage {
 .dash-hero-metric-messages { --hero-metric-icon: url("../icons/views/session.svg"); }
 .dash-hero-metric-sessions { --hero-metric-icon: url("../icons/views/tool.svg"); }
 .dash-hero-metric-cache { --hero-metric-icon: url("../icons/actions/zap.svg"); }
+/* These glyphs sit inside padded view boxes; scale them to the clock's visual size. */
+.dash-hero-metric-messages::before { mask-size: 124%; }
+.dash-hero-metric-sessions::before { mask-size: 128%; }
 
 .dash-hero-meta-item {
   display: inline-flex;
