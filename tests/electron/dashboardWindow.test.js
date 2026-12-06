@@ -127,6 +127,13 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
     ready: win => handlers.get('dashboard:ready')({ sender: win.webContents }),
+    runTimers(delay) {
+      for (const [id, timer] of boundsTimers) {
+        if (timer.delay !== delay) continue;
+        boundsTimers.delete(id);
+        timer.fn();
+      }
+    },
     crash(win) {
       const details = { reason: 'crashed' };
       win.webContents.emit('render-process-gone', {}, details);
@@ -160,6 +167,28 @@ test('Dashboard delivers its cached live rate on ready, show and restore', () =>
 
   fixture.ready(win);
   assert.deepEqual(sentRates(), [30, 40, 50, 50], 'a visible Dashboard receives the unchanged reading once after reload');
+});
+
+test('Dashboard rechecks visibility when macOS emits show before the window becomes visible', () => {
+  const fixture = dashboardWindowFixture('darwin');
+  const win = fixture.open();
+  fixture.setLiveRate(30);
+  fixture.ready(win);
+  const sentRates = () => fixture.liveRateSends.map(({ readings }) => readings.all.sample.speed);
+
+  win.hide();
+  fixture.setLiveRate(40);
+  win.emit('show');
+  assert.deepEqual(sentRates(), [30], 'an early native show event leaves delivery pending');
+  win.visible = true;
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'the latest reading is delivered without a new usage update');
+
+  win.hide();
+  fixture.setLiveRate(50);
+  win.emit('show');
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'a deferred check still skips a hidden window');
 });
 
 test('Windows Dashboard uses the widget backdrop on open and when appearance changes', () => {

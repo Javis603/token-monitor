@@ -8312,8 +8312,19 @@ function createDashboardWindow() {
     boundsTimer = setTimeout(() => persistDashboardWindowBounds(win), 400);
   };
   for (const event of ['resize', 'resized', 'move', 'moved']) win.on(event, scheduleBoundsSave);
-  win.on('show', sendDesktopLiveRatesToDashboard);
-  win.on('restore', sendDesktopLiveRatesToDashboard);
+  const sendLiveRatesOnReveal = () => {
+    if (dashboardStatsPushWanted()) {
+      sendDesktopLiveRatesToDashboard();
+      return;
+    }
+    // macOS can emit 'show' before the window reports itself visible.
+    const timer = setTimeout(() => {
+      if (!quitRequested && win === dashboardWindow) sendDesktopLiveRatesToDashboard();
+    }, 50);
+    timer.unref?.();
+  };
+  win.on('show', sendLiveRatesOnReveal);
+  win.on('restore', sendLiveRatesOnReveal);
   win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
     clearTimeout(boundsTimer);
