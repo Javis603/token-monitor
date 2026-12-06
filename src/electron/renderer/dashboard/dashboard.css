@@ -981,6 +981,8 @@ html.native-high-contrast .dash-stage {
 }
 
 .dash-velocity-model-name {
+  flex: 0 0 auto;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -988,10 +990,10 @@ html.native-high-contrast .dash-stage {
   opacity: 0.9;
 }
 
-/* Where the model runs: a quiet secondary label that yields width to the name. */
+/* Where the model runs: a quiet secondary label in whatever width the name
+   leaves, so it truncates only when both cannot fit. */
 .dash-velocity-model-device {
   flex: 0 1 auto;
-  max-width: 40%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
