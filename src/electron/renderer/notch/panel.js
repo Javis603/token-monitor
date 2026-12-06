@@ -667,9 +667,10 @@
         item.append(mark(entry.provider));
         readings.forEach((reading, index) => {
           if (index) item.append(text('notch-fuel-dot', '·'));
-          const value = text('notch-fuel-value', reading.credits
-            ? balance.formatCompactMoney(balance.creditsAmount(reading.record, reading.window), balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale())
-            : percentText(reading.remaining));
+          const creditsAmount = reading.credits ? balance.creditsAmount(reading.record, reading.window) : null;
+          const value = text('notch-fuel-value', creditsAmount !== null
+            ? balance.formatCompactMoney(creditsAmount, balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale())
+            : (String(reading.window.detail || '').toLowerCase() === 'unlimited' ? t('settings.thirdparty.unlimited') : percentText(reading.remaining)));
           const tone = appearance().notchWarnColors === true ? severity(reading.remaining) : '';
           if (tone) value.dataset.tone = tone;
           item.append(value);
@@ -933,9 +934,10 @@
         // no allowance. A grant measured against one reads as its percentage,
         // with the amounts on hover, as the Limits view prints them.
         if (description.detail) value.setAttribute('aria-label', description.detail);
-        if (reading.credits && !description.percentLeads) {
-          const amount = balance.creditsAmount(reading.record, reading.window);
-          value.append(text('notch-limit-money', balance.formatCompactMoney(amount, balance.creditsCurrency(reading.record, reading.window),
+        const creditsAmount = reading.credits && !description.percentLeads
+          ? balance.creditsAmount(reading.record, reading.window) : null;
+        if (creditsAmount !== null) {
+          value.append(text('notch-limit-money', balance.formatCompactMoney(creditsAmount, balance.creditsCurrency(reading.record, reading.window),
             appearance().compactTokenUnits, locale())));
         } else if (note) {
           value.append(text('notch-limit-detail', note));

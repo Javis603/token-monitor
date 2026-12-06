@@ -622,7 +622,8 @@
       if (!tightest || account.summary.headlineRemaining < tightest.summary.headlineRemaining) tightest = account;
     }
     const activeHeadline = id === 'codex' && options.accountMode !== 'lowest'
-      ? projected.find((account) => account.summary.active && account.summary.headlineRemaining !== null) || null
+      ? projected.find((account) => account.summary.active
+        && (account.summary.headlineRemaining !== null || account.summary.headlineIsMoney)) || null
       : null;
     // A fixed third-party headline must not silently switch to a sibling when
     // the selected account is hidden, missing, stale or unable to report.
