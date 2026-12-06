@@ -11655,7 +11655,7 @@
       'dashboard.velocity.idle': '待機',
       'dashboard.velocity.noSample': '待機中',
       'dashboard.velocity.awaitingOutput': '出力待ち',
-      'dashboard.tools.sessionMeta': '{count} セッション · 1 件あたり {average}',
+      'dashboard.tools.sessionMeta': '{count} セッション · 1 セッションあたり {average}',
       'dashboard.trend.title': '45日間の推移',
       'dashboard.quotas.title': 'リアルタイムクォータと消費ペース',
       'dashboard.quotas.empty': 'クォータ監視が設定されていません',

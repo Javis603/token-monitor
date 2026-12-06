@@ -4717,7 +4717,7 @@ function scheduleRateExpiry() {
   collect(deviceRateTracker?.nextExpiryAt?.());
   collect(rateHistory?.nextExpiryAt?.());
   if (typeof sessionLiveApi !== 'undefined' && sessionLiveApi?.nextSessionStatusChangeAt) {
-    const rows = state.overview?.sessions || [];
+    const rows = [...(state.overview?.sessions || []), ...(state.overview?.liveSessions || [])];
     collect(sessionLiveApi.nextSessionStatusChangeAt(rows.flatMap(row => (row.groupRows || [row]).map(member => member.raw))));
   }
   for (const devState of deviceRateTrackers.values()) {

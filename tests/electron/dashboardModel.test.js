@@ -1781,6 +1781,7 @@ test('session summary counts only complete session lists', () => {
   assert.equal(summary({ periods: { today: today(null) } }).status, 'unavailable');
   assert.equal(summary({ periods: { today: today({}) } }).status, 'unavailable', 'a Hub-normalized empty map with usage is not zero');
   assert.equal(summary({ periods: { today: { totalTokens: 0 } } }).status, 'ready', 'no usage is a real zero');
+  assert.equal(summary(null).status, 'unavailable', 'a period not loaded yet is not a zero');
 
   const syncedAllTime = model.buildScopedOverview({
     stats: { mode: 'sync', periods: { allTime: { ...today({ 'claude:a': session('a') }) } } },
@@ -1867,6 +1868,14 @@ test('running sessions follow live activity rather than the selected period', ()
   };
   for (const periodKey of ['today', 'month', 'yesterday']) {
     assert.equal(model.buildScopedOverview({ stats, periodKey, nowMs: now }).runningSessions, 1, periodKey);
+  }
+  const yesterday = model.buildScopedOverview({ stats, periodKey: 'yesterday', nowMs: now });
+  assert.deepEqual(yesterday.liveSessions.map((s) => s.key), ['claude:live'], 'the counted rows are returned for expiry scheduling');
+
+  const noDevices = { periods: stats.periods };
+  for (const periodKey of ['today', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats: noDevices, periodKey, nowMs: now }).runningSessions, 1,
+      `${periodKey} without device metadata`);
   }
 
   const review = (id, deviceId) => ({

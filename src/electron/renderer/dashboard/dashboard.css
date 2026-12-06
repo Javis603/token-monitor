@@ -991,6 +991,7 @@ html.native-high-contrast .dash-stage {
 /* Where the model runs: a quiet secondary label that yields width to the name. */
 .dash-velocity-model-device {
   flex: 0 1 auto;
+  max-width: 40%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

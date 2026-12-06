@@ -3209,7 +3209,7 @@
     // this machine's history, so other devices' older sessions are missing.
     const scopeMachines = activeMachine ? [activeMachine] : fleet.machines;
     const sessionSummary = {
-      status: sessionsIncomplete || accountingExpired || options.sessionsPending === true
+      status: !periodData || sessionsIncomplete || accountingExpired || options.sessionsPending === true
         || (synced && periodKey === 'allTime')
         || (sessions.length === 0 && totalTokens > 0)
         || scopeMachines.some((m) => m.tokens > 0 && m.periodSessionCount === 0)
@@ -3218,18 +3218,27 @@
       ...summarizeSessionRows(sessions)
     };
     // The live card reports what runs now, whatever period is selected, counted
-    // per device as the fleet does for Today.
-    const runningSessions = periodKey === 'today'
-      ? scopeMachines.reduce((sum, m) => sum + m.activeSessionCount, 0)
-      : scopeMachines.reduce((sum, m) => sum + buildSessionList({
+    // per device as the fleet does for Today. Off Today, the rows behind that
+    // count are returned so their status changes can be scheduled too.
+    /** @type {any[]} */
+    let liveSessions = [];
+    let runningSessions;
+    if (periodKey === 'today') {
+      runningSessions = scopeMachines.length
+        ? scopeMachines.reduce((sum, m) => sum + m.activeSessionCount, 0)
+        : sessions.filter((s) => s.isActive).length;
+    } else {
+      liveSessions = (scopeMachines.length ? scopeMachines.map((m) => m.deviceId) : ['all']).flatMap((deviceId) => buildSessionList({
         stats,
         periodData: stats?.periods?.today,
         periodKey: 'today',
-        selectedDeviceId: m.deviceId,
+        selectedDeviceId: deviceId,
         settings,
         statsMode,
         nowMs
-      }).filter((s) => s.isActive).length, 0);
+      }));
+      runningSessions = liveSessions.filter((s) => s.isActive).length;
+    }
     const toolRows = sessionSummary.status === 'ready'
       ? tools.map((row) => {
         const bucket = sessionSummary.byClient[row.id];
@@ -3273,6 +3282,7 @@
       sessions,
       sessionSummary,
       runningSessions,
+      liveSessions,
       workspaces,
       quotas,
       dailyLedger
