@@ -75,6 +75,62 @@ test('switching reporting zones keeps each calendar after reopening the SQLite s
   }
 });
 
+test('a shared archive uses the writer’s midnight when judging another process calendar', t => {
+  const hostZone = process.env.TZ;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-shared-timezone-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const east = createSessionUsageArchiveStore(options);
+  const west = createSessionUsageArchiveStore(options);
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    east.close();
+    west.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  process.env.TZ = 'Asia/Shanghai';
+  const earlier = new Date('2026-12-06T16:01:00Z');
+  assert.equal(east.capture({ ...summary(100, 'east'), periodWindows: computePeriodWindows(earlier) }, earlier).error, null);
+  east.close();
+
+  process.env.TZ = 'America/Los_Angeles';
+  const later = new Date('2026-12-06T16:02:00Z');
+  const periodWindows = computePeriodWindows(later);
+  assert.equal(west.capture({ ...summary(200, 'west'), periodWindows }, later).error, null);
+  assert.equal(west.refresh().sessions['codex:west'].periods.today?.totalTokens, 200);
+
+  const stale = new Date('2026-12-05T16:02:00Z');
+  assert.equal(west.capture({ ...summary(300, 'stale'), periodWindows: computePeriodWindows(stale) }, stale).error, null);
+  assert.equal(west.refresh().sessions['codex:stale'].periods.today, undefined);
+});
+
+test('an old writer can update All Time without erasing saved reporting calendars', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-old-writer-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const store = createSessionUsageArchiveStore(options);
+  const database = new DatabaseSync(store.databasePath);
+  t.after(() => { database.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const capturedAt = new Date('2026-11-02T18:00:00Z');
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone === 'Europe/London' ? 'UTC' : 'Europe/London';
+  const periodWindows = computePeriodWindows(capturedAt, zone);
+  assert.equal(store.capture({ ...summary(), periodWindows }, capturedAt).error, null);
+  const sessionKey = 'codex:one';
+  const row = () => JSON.parse(database.prepare('SELECT entry_json FROM sessions WHERE session_key = ?').get(sessionKey).entry_json);
+  const entry = row();
+  assert.equal(entry.calendars[zone].periods.today.totalTokens, 100);
+
+  delete entry.calendars;
+  entry.periods.allTime.totalTokens = 200;
+  database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?').run(JSON.stringify(entry), sessionKey);
+  assert.equal(row().periods.allTime.totalTokens, 200);
+  assert.equal(row().calendars?.[zone]?.periods.today.totalTokens, 100);
+
+  store.release();
+  store.read(new Date('2027-01-01T12:00:00Z'));
+  assert.equal(row().calendars?.[zone], undefined);
+});
+
 function databaseWithExecHook(hook) {
   return class HookedDatabaseSync {
     constructor(filePath, options) {

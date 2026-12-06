@@ -343,7 +343,14 @@ function pruneExpiredSessionUsagePeriods(archive, capturedAt, changedKeys) {
       changedKeys.add(key);
     }
   }
-  if (pruneDay) archive.prunedDay = day;
+  if (pruneDay) {
+    archive.prunedDay = day;
+    // Keep the writer’s midnight as an instant for a reader with a different TZ.
+    const midnight = new Date(capturedAt);
+    midnight.setHours(0, 0, 0, 0);
+    const boundary = midnight.toISOString();
+    if (!archive.prunedBefore || archive.prunedBefore < boundary) archive.prunedBefore = boundary;
+  }
   if (pruneMonth) archive.prunedMonth = month;
 }
 
@@ -383,7 +390,7 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
   const month = day.slice(0, 7);
   const windows = deviceRecord.periodWindows;
   const systemDay = localDay(captureDate);
-  const systemFrontier = Date.parse(`${archive.prunedDay}T00:00:00`);
+  const systemFrontier = Date.parse(archive.prunedBefore || `${archive.prunedDay}T00:00:00`);
   const sourceArchivedKeys = new Set(deviceRecord.codexLocalSessionKeys || []);
   // This marks completed App report requests, not parser completeness. A
   // Today-only tick and a progressive preview cannot clear other observations.

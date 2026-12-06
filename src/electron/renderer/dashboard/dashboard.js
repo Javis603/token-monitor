@@ -626,7 +626,9 @@ function todayKey(now = Date.now()) {
   const devices = state.stats?.devices || [];
   const selected = state.selectedDeviceId !== 'all'
     && devices.find(device => (device.deviceId || device.id) === state.selectedDeviceId);
-  const device = devices.length === 1 ? devices[0] : selected;
+  const device = devices.length <= 1
+    ? devices[0] || (!isSyncedStatsContext() && state.stats)
+    : selected;
   return fixedPeriodRangesApi.deviceDayState(device, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
 }
 

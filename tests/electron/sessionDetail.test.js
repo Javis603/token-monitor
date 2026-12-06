@@ -777,6 +777,9 @@ test('session detail can read an evicted snapshot using its captured calendar', 
   const read = handlers['session:getDetail'];
   const args = { client: 'codex', sessionId: 'one', period: 'today' };
   assert.equal(read(null, { ...args, snapshot }).period, 'range:2026-11-30:2026-11-30');
+  const native = read(null, { ...args, client: 'claude', snapshot, isNativeLocal: true });
+  assert.equal(native.period, 'today');
+  assert.equal(native.usageTimeZone, 'Asia/Shanghai');
   for (let i = 0; i < 3; i++) rendererSnapshots.stamp({ devices: [lastCollectedDevice] }, {});
   assert.equal(read(null, { ...args, snapshot }), null);
   assert.equal(read(null, { ...args, snapshot, reportingWindows: oldDevice.periodWindows }).period, 'range:2026-11-30:2026-11-30');

@@ -9571,7 +9571,7 @@ app.whenReady().then(() => {
     const day = client === 'reasonix' ? reasonixReportingDay(usageTimeZone) : calendar.today?.key;
     const month = client === 'reasonix' ? day?.slice(0, 7) : calendar.month?.key || day?.slice(0, 7);
     let selectedPeriod = period;
-    if (period === 'today' && day && !resumedFromPriorPeriod) selectedPeriod = `range:${day}:${day}`;
+    if (period === 'today' && day && !isNativeLocal && !resumedFromPriorPeriod) selectedPeriod = `range:${day}:${day}`;
     if (period === 'month' && /^\d{4}-\d{2}$/.test(month)) {
       const start = `${month}-01`;
       const end = new Date(`${start}T00:00:00Z`);

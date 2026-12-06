@@ -710,6 +710,24 @@ test('recapturing Pi carries the merged snapshot residue forward', () => {
   assert.equal(applied.periods.allTime.totalTokens, 100);
 });
 
+test('recapturing Pi in a different reporting zone retains the original rolling usage', () => {
+  const now = new Date('2026-09-01T18:00:00Z');
+  const windows = timeZone => ({ timeZone, today: { key: '2026-09-01' } });
+  const archive = legacyMergedArchive(now);
+  Object.assign(archive.clients.pi, { timeZone: 'UTC', day: '2026-09-01', month: '2026-09' });
+  const record = liveSummary(now, { pi: [['pi1', 60]] });
+  const recaptured = captureArchivedClientUsage(archive, { ...record, periodWindows: windows('America/Los_Angeles') }, 'pi', now);
+  let reloaded = JSON.parse(JSON.stringify(recaptured));
+  const replay = timeZone => Object.values(applyArchivedClientUsage({
+    ...liveSummary(now, {}), periodWindows: windows(timeZone)
+  }, reloaded, { now }).periods).map(period => period.totalTokens);
+  assert.deepEqual(replay('UTC'), [100, 100, 100]);
+  assert.deepEqual(replay('America/Los_Angeles'), [60, 60, 100]);
+  reloaded = captureArchivedClientUsage(reloaded, { ...record, periodWindows: windows('UTC') }, 'pi', now);
+  assert.deepEqual(replay('UTC'), [100, 100, 100]);
+  assert.deepEqual(replay('America/Los_Angeles'), [60, 60, 100]);
+});
+
 test('canonicalSummary replay matches full replay, shares live rows, and preserves between-entry normalization', () => {
   const freeze = (v) => {
     if (v && typeof v === 'object' && !Object.isFrozen(v)) {

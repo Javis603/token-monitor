@@ -663,7 +663,7 @@ test('Synced Dashboard chart ranges follow a single or selected device calendar'
   };
   const state = { selectedDeviceId: 'all', stats: { mode: 'sync', devices: [losAngeles] } };
   const todayKey = dashboardFunction('todayKey', '\nfunction daysBetween', {
-    state, isSyncedStatsContext: () => true,
+    state, isSyncedStatsContext: () => state.stats.mode === 'sync',
     fixedPeriodRangesApi: { ...fixedPeriodRangesApi, localDayKey: () => viewerDay }
   });
   const rows = ['2026-11-30', ...Array.from({ length: 6 }, (_, i) => `2026-12-0${i + 1}`)]
@@ -681,6 +681,8 @@ test('Synced Dashboard chart ranges follow a single or selected device calendar'
   assert.equal(todayKey(now), viewerDay);
   state.selectedDeviceId = 'all';
   assert.equal(todayKey(now), viewerDay);
+  state.stats = { mode: 'local', periodWindows: losAngeles.periodWindows };
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
 });
 
 test('Hero labels partial coverage and distinguishes unavailable totals from zero', () => {
