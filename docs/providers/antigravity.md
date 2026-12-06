@@ -88,6 +88,10 @@ The interactive CLI can share its Context Window through its [status-line comman
 
 If you use a custom status line, have that script pass the same stdin JSON to `cliContext.js` while continuing to render its usual output. The hook stores only the conversation ID, the window capacity, occupancy derived from the CLI's reported percentage, and the observation time. The token count can differ by rounding. Context appears on recent usage rows and follows their existing visibility rules.
 
+### Context Window in Desktop, IDE and unconfigured CLI
+
+For recent conversations that are not owned by T3 Code and have no CLI status-line reading, `src/shared/providers/antigravity/sessionContext.js` reads the conversation's local `conversations/<id>.db` SQLite database read-only (excluding `antigravity-backup`) and caches results per database/WAL fingerprint. Occupancy is the latest generation's API prompt total (`input + cache_write + cache_read`, excluding output tokens) from `gen_metadata`, and the window capacity is mapped from the generation's canonical model ID (1,048,576 for Gemini 2/3/4, 200,000 or 1,000,000 for Claude, 131,072 for GPT-OSS) rather than the database's separate automatic compaction threshold. Continuation turns that omit the response model recover it from `model_enum` or sibling rows sharing the same display label; unrecognized or ambiguous models suppress the gauge rather than guessing a denominator. T3 ACP and CLI status-line readings (including explicit clears) always take precedence, and transient SQLite read failures preserve the previous cached reading until the next tick retries.
+
 ### Boundary with quota collection
 
 Token/session totals are machine-local activity. They are not deduplicated by Google email and do not use the standalone OAuth credentials described below. Changes to quota identity or account aggregation must not alter usage attribution.
@@ -202,7 +206,7 @@ Token/session tracking remains dependent on local source data. OAuth does not ma
 | Concern | Primary files |
 | --- | --- |
 | Usage source roots, health and watch mapping | `src/shared/clientSources.js`, `src/shared/clientSourceObservations.js`, `src/shared/collector.js`, `src/shared/clientTracking.js`, `src/shared/clientHealth.js`, `src/shared/usage.js` |
-| Session metadata and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/sessionMetadata.js` |
+| Session metadata, context and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/providers/antigravity/sessionContext.js`, `src/shared/providers/antigravity/cliContext.js`, `src/shared/sessionMetadata.js` |
 | Self-sync and the tokscale sync lock | `src/shared/providers/antigravity/selfSync.js`, `src/shared/selfSyncThrottle.js` |
 | Local RPC and remote quota requests | `src/shared/providers/antigravity/probe.js`, `src/shared/providers/antigravity/oauth.js`, `src/shared/providers/antigravity/limits.js` |
 | Browser OAuth lifecycle | `src/electron/providers/antigravity/oauthLogin.js`, `src/electron/main.js`, `src/electron/preload.js` |
