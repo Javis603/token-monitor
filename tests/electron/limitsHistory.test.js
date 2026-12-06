@@ -795,12 +795,17 @@ test('shutdown drains queued worker writes without taking over the native quit f
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-shutdown-'));
   const file = path.join(directory, 'history.sqlite');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const store = createLimitsHistoryStore(file, { now: () => at(2, 12) });
+  const errors = [];
+  const store = createLimitsHistoryStore(file, { now: () => at(2, 12), onError: error => errors.push(error) });
+  // Start the worker first: a cold thread and SQLite open on a slow runner can
+  // outlast closeSync()'s shutdown budget, which only has to cover the drain.
+  await store.record('local', { providers: [provider(at(2, 9))] });
   const recording = store.record('local', { providers: [provider(at(2, 10))] });
   store.closeSync();
   await recording;
+  assert.deepEqual(errors, []);
   const db = new DatabaseSync(file, { readOnly: true });
-  try { assert.equal(db.prepare('SELECT SUM(samples) AS samples FROM coverage').get().samples, 1); }
+  try { assert.equal(db.prepare('SELECT SUM(samples) AS samples FROM coverage').get().samples, 2); }
   finally { db.close(); }
 });
 
