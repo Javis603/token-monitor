@@ -9007,6 +9007,12 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .detail-role-user { color: #bda5f5; }
 .detail-role-sep { color: var(--muted); }
 .detail-turn-title { color: var(--muted); }
+.detail-exchange-transcript .detail-ex-title,
+.detail-reply-text { white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.detail-exchange-transcript .bar,
+.detail-exchange-transcript .detail-ex-metrics,
+.detail-exchange-transcript .detail-turn-split,
+.detail-exchange-transcript .detail-turn-metrics { display: none; }
 .session-group-overview { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 0 6px; color: var(--muted); font-size: 0.625rem; }
 .session-group-section-heading { margin: 8px 0 2px; color: var(--muted); font-size: 0.625rem; font-weight: 400; }
 .session-group-section-heading.is-first { margin-top: 0; }

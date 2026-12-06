@@ -3048,8 +3048,8 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   if (kind !== undefined) row.dataset.kind = kind || '';
   if (sessionGroup) row.dataset.sessionGroup = sessionGroup;
   else delete row.dataset.sessionGroup;
-  if (client === 'reasonix' && kind === 'session') row.dataset.reasonixDetail = String(sessionDetailAvailable === true);
-  else delete row.dataset.reasonixDetail;
+  if (kind === 'session' && sessionDetailAvailable === true) row.dataset.sessionDetailAvailable = 'true';
+  else delete row.dataset.sessionDetailAvailable;
   const interactive = Boolean(sessionGroup) || (kind === 'session'
     && sessionRowsApi.sessionRowDetailAvailable({ client, sessionDetailAvailable }));
   const mark = row.querySelector('.row-mark');
@@ -3640,7 +3640,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   state.sessionPage = page.page;
   renderSessionPager(page);
   setSessionSearchStatus(searchQuery, page.total);
-  const visibleRows = page.rows;
+  const visibleRows = state.breakdown === 'session' ? withAntigravityCliDetails(page.rows) : page.rows;
   const max = barScaleMax(rows);
   const signature = JSON.stringify([
     state.breakdown,
@@ -3929,6 +3929,62 @@ function rawSessionRowsForPeriod(period, options = sessionPresentationOptions())
 const sessionRowLabelCache = {};
 
 let reasonixSessionList = null;
+let antigravityCliDetails = null;
+let antigravityCliDetailRead = false;
+
+function antigravityCliSessionId(row) {
+  const prefix = 'session:antigravity:';
+  if (row.client !== 'antigravity' || !row.key?.startsWith(prefix)) return '';
+  const source = row.sourceDevice;
+  if (source?.ambiguous || (source?.deviceId && source.deviceId !== state.settings?.deviceId)) return '';
+  return row.key.slice(prefix.length);
+}
+
+async function loadAntigravityCliDetails() {
+  if (antigravityCliDetailRead || !antigravityCliDetails) return;
+  const request = antigravityCliDetails;
+  antigravityCliDetailRead = true;
+  try {
+    const available = new Set();
+    for (let offset = 0; offset < request.ids.length && antigravityCliDetails === request; offset += 64) {
+      const found = await window.tokenMonitor.findAntigravityCliDetails(request.ids.slice(offset, offset + 64));
+      for (const id of found) available.add(id);
+    }
+    if (antigravityCliDetails !== request) return;
+    const changed = available.size !== request.available.size || [...available].some(id => !request.available.has(id));
+    request.available = available;
+    if (changed) statsRenderScheduler.request();
+  } catch (_) {
+    // A missing or temporarily inaccessible log leaves the row static.
+    if (antigravityCliDetails === request && request.available.size > 0) {
+      request.available = new Set();
+      statsRenderScheduler.request();
+    }
+  } finally {
+    request.checkedAt = Date.now();
+    antigravityCliDetailRead = false;
+    if (antigravityCliDetails !== request && antigravityCliDetails?.checkedAt === null) void loadAntigravityCliDetails();
+  }
+}
+
+function withAntigravityCliDetails(rows) {
+  const ids = [...new Set(rows.map(antigravityCliSessionId).filter(Boolean))].sort();
+  if (!ids.length || !window.tokenMonitor.findAntigravityCliDetails) {
+    antigravityCliDetails = null;
+    return rows;
+  }
+  const key = ids.join(',');
+  const previous = antigravityCliDetails?.key === key ? antigravityCliDetails : null;
+  // Probe only the rows on screen. Retry when the list is repainted after the
+  // cached observation ages, so a newly created log can become available.
+  if (!previous || (previous.checkedAt !== null && Date.now() - previous.checkedAt >= 15_000)) {
+    antigravityCliDetails = { key, ids, checkedAt: null, available: previous?.available || new Set() };
+    void loadAntigravityCliDetails();
+  }
+  return rows.map(row => row.client === 'antigravity'
+    ? { ...row, sessionDetailAvailable: antigravityCliDetails.available.has(antigravityCliSessionId(row)) }
+    : row);
+}
 
 function loadReasonixSessionList() {
   if (state.breakdown !== 'session' || !clientRowTracked('reasonix')) {
@@ -6199,10 +6255,10 @@ function renderSessionDetail({ detail, loading, error, preserveScroll = false } 
   // token sorting can reorder exchanges without changing the total height.
   const previousScroll = preserveScroll ? captureSessionDetailScroll(els.sessionDetail) : null;
   // Preserve expansion presentation while rendering fresh exchange descriptions.
-  const expandedKeys = preserveScroll
-    ? new Set([...els.sessionDetail.children]
-      .filter((node) => node.classList.contains('expanded'))
-      .map((node) => node.dataset.exchangeKey))
+  const previousExpansion = preserveScroll
+    ? new Map([...els.sessionDetail.children]
+      .filter((node) => node.dataset.exchangeKey)
+      .map((node) => [node.dataset.exchangeKey, node.classList.contains('expanded')]))
     : null;
   try {
 
@@ -6236,14 +6292,16 @@ function renderSessionDetail({ detail, loading, error, preserveScroll = false } 
 
   if (detail?.tokenDataUnavailable === true) container.append(detailNote(t('detailTokenDataUnavailable')));
 
-  const sort = document.createElement('button');
-  sort.className = 'detail-sort';
-  sort.textContent = state.detailSort === 'tokens' ? (t('sortMostTokens') || '↕ Most tokens') : (t('sortNewest') || '↕ Newest');
-  sort.addEventListener('click', toggleDetailSort);
-  head.append(sort);
+  if (detail?.client !== 'antigravity') {
+    const sort = document.createElement('button');
+    sort.className = 'detail-sort';
+    sort.textContent = state.detailSort === 'tokens' ? (t('sortMostTokens') || '↕ Most tokens') : (t('sortNewest') || '↕ Newest');
+    sort.addEventListener('click', toggleDetailSort);
+    head.append(sort);
+  }
 
   const max = Math.max(1, ...rows.map((row) => row.value));
-  for (const row of rows) container.append(exchangeNode(row, max, expandedKeys?.has(row.key) === true));
+  for (const row of rows) container.append(exchangeNode(row, max, previousExpansion?.get(row.key) ?? row.transcript === true));
   } finally {
     rendererDom.reconcileChildren(els.sessionDetailHead, [...head.childNodes]);
     rendererDom.reconcileChildren(els.sessionDetail, [...container.childNodes]);
@@ -6471,7 +6529,7 @@ function renderSessionGroupDetail(request) {
   back.append(arrow, heading);
   head.append(back);
 
-  const rows = request?.summary?.groupRows || [];
+  const rows = withAntigravityCliDetails(request?.summary?.groupRows || []);
   if (rows.length === 0) {
     container.append(detailNote(t('detailEmpty') || 'No activity in this period.'));
     return;
@@ -6530,6 +6588,7 @@ function detailNote(text) {
 function exchangeNode(row, max, expanded = false) {
   const wrap = document.createElement('div');
   wrap.className = 'detail-exchange';
+  if (row.transcript) wrap.classList.add('detail-exchange-transcript');
   wrap.innerHTML = '<div class="detail-ex-head"><span class="detail-chev" aria-hidden="true"></span>'
     + '<div class="detail-ex-label"><span class="detail-ex-title"></span><span class="detail-ex-sub"></span></div>'
     + '<div class="detail-ex-metrics"><span class="detail-ex-value"></span><span class="detail-ex-cost"></span></div></div>'
@@ -6546,7 +6605,7 @@ function exchangeNode(row, max, expanded = false) {
     exTitle.append(role, sep);
   }
   exTitle.append(document.createTextNode(row.title));
-  bindHoverMarquee(exTitle);
+  if (!row.transcript) bindHoverMarquee(exTitle);
   wrap.querySelector('.detail-ex-sub').textContent = row.subtitle;
   const tokensAvailable = row.tokensAvailable !== false;
   const exValueEl = wrap.querySelector('.detail-ex-value');
@@ -6569,6 +6628,7 @@ function exchangeNode(row, max, expanded = false) {
   };
   setExpanded(expanded);
   wrap.querySelector('.detail-ex-head').addEventListener('click', () => {
+    if (row.transcript && document.getSelection()?.isCollapsed === false) return;
     setExpanded(turnsEl.classList.contains('hidden'));
   });
   return wrap;
@@ -6589,6 +6649,12 @@ function turnNode(turn) {
   el.innerHTML = '<div class="detail-turn-label"><span class="detail-turn-title"></span><span class="detail-turn-split"></span><span class="detail-turn-tools"></span></div>'
     + '<div class="detail-turn-metrics"><span class="detail-turn-value"></span><span class="detail-turn-cost"></span></div>';
   el.querySelector('.detail-turn-title').textContent = `AI ${turn.label}`;
+  if (turn.replyText) {
+    const reply = document.createElement('span');
+    reply.className = 'detail-reply-text';
+    reply.textContent = turn.replyText;
+    el.querySelector('.detail-turn-label').append(reply);
+  }
   const tokensAvailable = turn.tokensAvailable !== false;
   const splitEl = el.querySelector('.detail-turn-split');
   splitEl.textContent = tokensAvailable
@@ -16769,7 +16835,7 @@ els.breakdown.addEventListener('click', (event) => {
   }
   const key = rowEl.dataset.key || '';            // "session:<client>:<sessionId>"
   const client = rowEl.dataset.client || '';
-  if (!sessionRowsApi.sessionRowDetailAvailable({ client, sessionDetailAvailable: rowEl.dataset.reasonixDetail === 'true' })) return;
+  if (!sessionRowsApi.sessionRowDetailAvailable({ client, sessionDetailAvailable: rowEl.dataset.sessionDetailAvailable === 'true' })) return;
   const match = key.match(/^session:([^:]+):(.+)$/);
   if (!match) return;
   const sessionId = client === 'reasonix' ? `reasonix:${match[2]}` : match[2];

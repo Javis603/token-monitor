@@ -39,6 +39,7 @@
     return {
       key: `turn:${index}`,
       label: Object.hasOwn(nonReplyLabels, turn.type) ? nonReplyLabels[turn.type] : `Reply #${replyIndex + 1}`,
+      ...(turn.replyText ? { replyText: turn.replyText } : {}),
       value: finiteNumber(turn.tokens && turn.tokens.total),
       tokensAvailable: turn.tokensAvailable !== false,
       cost: finiteNumber(turn.costEstimate),
@@ -66,6 +67,7 @@
     const now = options.now || new Date();
     const sortBy = options.sortBy === 'tokens' ? 'tokens' : 'time';
     const exchanges = (detail && detail.exchanges) || [];
+    const transcript = detail?.client === 'antigravity';
     const occurrences = new Map();
     const rows = exchanges.map((ex) => {
       // Appending replies or changing display order must not change identity.
@@ -82,6 +84,7 @@
       ].filter(Boolean);
       return {
         key: `exchange:${identity}:${occurrence}`,
+        ...(transcript ? { transcript: true } : {}),
         isPrompt: Boolean(ex.promptPreview),
         title: ex.promptPreview ? ex.promptPreview : '(session start)',
         subtitle: subtitleParts.join(' · '),
@@ -94,6 +97,7 @@
         turns: turnRows(ex.turns) // usage entries stay chronological; summaries do not consume reply numbers
       };
     });
+    if (transcript) return rows;
     if (sortBy === 'tokens') rows.sort((a, b) => b.value - a.value || b.startTime - a.startTime);
     else rows.sort((a, b) => b.startTime - a.startTime || b.value - a.value);
     return rows;

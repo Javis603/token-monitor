@@ -2,13 +2,18 @@
 
 const { parentPort, workerData } = require('node:worker_threads');
 
-const { resolveSessionDetailForPlatform } = require('./sessionDetailResolver');
+const { findAntigravityCliDetails, resolveSessionDetailForPlatform } = require('./sessionDetailResolver');
 
 (async () => {
   try {
-    const detail = workerData.action === 'listReasonixSessions'
-      ? require('./providers/reasonix/sessions').readReasonixNativeSessions({ allTimeSince: workerData.allTimeSince })
-      : await resolveSessionDetailForPlatform(workerData);
+    let detail;
+    if (workerData.action === 'listReasonixSessions') {
+      detail = require('./providers/reasonix/sessions').readReasonixNativeSessions({ allTimeSince: workerData.allTimeSince });
+    } else if (workerData.action === 'findAntigravityCliDetails') {
+      detail = await findAntigravityCliDetails(workerData.sessionIds);
+    } else {
+      detail = await resolveSessionDetailForPlatform(workerData);
+    }
     parentPort.postMessage({ ok: true, detail });
   } catch (error) {
     parentPort.postMessage({

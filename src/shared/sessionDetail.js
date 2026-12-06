@@ -139,6 +139,28 @@ function codexResponseItemPrompt(payload) {
   return [imageMarker, audioMarker, text].filter(Boolean).join(' ') || null;
 }
 
+function* parseAntigravityTranscriptLines(lines) {
+  for (const line of lines) {
+    let record;
+    try { record = JSON.parse(line); } catch (_) { continue; }
+    if (typeof record?.content !== 'string') continue;
+    const prompt = record.type === 'USER_INPUT' && record.source === 'USER_EXPLICIT';
+    const reply = record.type === 'PLANNER_RESPONSE' && record.source === 'MODEL';
+    if (!prompt && !reply) continue;
+    const content = record.content.trim();
+    // CLI logs append metadata after the wrapper. Only show the human request.
+    const request = prompt && content.startsWith('<USER_REQUEST>')
+      ? /^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>/.exec(content)?.[1] ?? '' : content;
+    const trimmed = request.trim();
+    if (!trimmed) continue;
+    const text = trimmed.length > 8192 ? `${trimmed.slice(0, 8192)}…` : trimmed;
+    const time = typeof record.created_at === 'string' ? Date.parse(record.created_at) : NaN;
+    const timestamp = Number.isFinite(time) ? new Date(time).toISOString() : '';
+    if (prompt) yield { kind: 'prompt', text, timestamp };
+    else yield { kind: 'turn', replyText: text, timestamp, tokens: emptyTokens(), tokensAvailable: false, tools: [] };
+  }
+}
+
 function parseClaudeTranscript(text) {
   return parseClaudeTranscriptLines(String(text || '').split(/\r?\n/));
 }
@@ -500,7 +522,7 @@ function finalizeExchange(ex) {
   return ex;
 }
 
-function groupEvents(events) {
+function groupEvents(events, keepPromptTime = false) {
   const exchanges = [];
   let current = null;
   for (const event of events) {
@@ -513,6 +535,7 @@ function groupEvents(events) {
       // event.cost is set for OpenCode (real per-message cost); claude/codex leave it undefined → 0.
       const turnEntry = {
         ...(event.type ? { type: event.type } : {}),
+        ...(event.replyText ? { replyText: event.replyText } : {}),
         timestamp: event.timestamp,
         tokens: event.tokens,
         tokensAvailable: event.tokensAvailable !== false,
@@ -523,7 +546,8 @@ function groupEvents(events) {
       };
       current.turns.push(turnEntry);
       addTokens(current.tokens, event.tokens);
-      if (event.timestamp && (!current.startedAt || event.timestamp < current.startedAt)) current.startedAt = event.timestamp;
+      if ((!keepPromptTime || !current.promptPreview) && event.timestamp
+        && (!current.startedAt || event.timestamp < current.startedAt)) current.startedAt = event.timestamp;
       if (event.timestamp && event.timestamp > current.endedAt) current.endedAt = event.timestamp;
     }
   }
@@ -553,16 +577,25 @@ function withinPeriod(timestamp, period, now) {
   return true;
 }
 
-function filterExchangesByPeriod(exchanges, period, now = new Date()) {
+function filterExchangesByPeriod(exchanges, period, now = new Date(), includeUnanswered = false) {
   const result = [];
   for (const ex of exchanges) {
     const turns = ex.turns.filter((t) => withinPeriod(t.timestamp, period, now));
-    if (turns.length === 0) continue;
+    if (turns.length === 0) {
+      if (includeUnanswered && ex.promptPreview && withinPeriod(ex.startedAt, period, now)) {
+        result.push({ ...newExchange(ex.promptPreview, ex.startedAt), tokensAvailable: false });
+      }
+      continue;
+    }
     const next = newExchange(ex.promptPreview, ex.startedAt);
     next.turns = turns;
     next.tokensAvailable = turns.every((turn) => turn.tokensAvailable !== false);
     for (const t of turns) addTokens(next.tokens, t.tokens);
-    next.startedAt = turns.reduce((min, t) => (t.timestamp && (!min || t.timestamp < min) ? t.timestamp : min), '');
+    // Text transcripts key the exchange by its prompt, even when the first
+    // visible reply arrives later or falls in a different reporting period.
+    if (!includeUnanswered || !ex.promptPreview) {
+      next.startedAt = turns.reduce((min, t) => (t.timestamp && (!min || t.timestamp < min) ? t.timestamp : min), '');
+    }
     next.endedAt = turns.reduce((max, t) => (t.timestamp > max ? t.timestamp : max), '');
     result.push(finalizeExchange(next));
   }
@@ -714,8 +747,19 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
   if (!filePath) return { found: false, client, sessionId, period, exchanges: [], totals: totalsOf([], sessionCost) };
   let parsed;
   let events;
+  const now = new Date((deps.now || Date.now)());
   try {
     const lines = readTranscriptLines(filePath, deps.fs || fs);
+    if (client === 'antigravity') {
+      // The text log has no per-turn usage or price information.
+      const exchanges = filterExchangesByPeriod(
+        groupEvents(parseAntigravityTranscriptLines(lines), true), period === 'allTime' ? 'total' : period, now, true
+      );
+      return {
+        found: true, client, sessionId, period, exchanges,
+        totals: totalsOf(exchanges, 0), tokenDataUnavailable: true
+      };
+    }
     // The filename is a lookup key, not necessarily Codex's conversation identity.
     parsed = client === 'codex' ? parseCodexTranscriptData(lines) : null;
     // WorkBuddy writes the same transcript family as CodeBuddy Code.
@@ -732,7 +776,6 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
       error: error.code === 'SESSION_DETAIL_LINE_TOO_LARGE' ? 'line-too-large' : 'read-failed'
     };
   }
-  const now = new Date((deps.now || Date.now)());
   const grouped = filterExchangesByPeriod(groupEvents(events), period, now);
   // Pi and OMP price replies with `usage.cost.total`, so use the reported
   // per-turn costs instead of splitting the session subtotal. A provider that

@@ -380,6 +380,7 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     renderSessionToolFilter: data => { calls.tools++; return data; },
     renderSessionToolSubtotal: noop,
     renderSessionPager: noop,
+    withAntigravityCliDetails: rows => rows,
     setSessionSearchStatus: (query, count) => statuses.push({ query, count }),
     currentCurrency: () => 'USD',
     currentLocale: () => 'en',

@@ -24,6 +24,57 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+test('Antigravity detail availability follows the visible page and recovers from probe failure', async () => {
+  const probes = [];
+  let repaints = 0;
+  let now = 0;
+  const context = {
+    Date: { now: () => now },
+    state: { settings: { deviceId: 'local' } },
+    statsRenderScheduler: { request: () => { repaints += 1; } },
+    window: { tokenMonitor: { findAntigravityCliDetails(ids) {
+      const result = deferred();
+      probes.push({ ids: Array.from(ids), result });
+      return result.promise;
+    } } }
+  };
+  const start = rendererSource.indexOf('let antigravityCliDetails = null;');
+  const end = rendererSource.indexOf('\nfunction loadReasonixSessionList(', start);
+  vm.runInNewContext(`${rendererSource.slice(start, end)}\nglobalThis.project = withAntigravityCliDetails;`, context);
+  const first = { client: 'antigravity', key: 'session:antigravity:first' };
+  const second = { client: 'antigravity', key: 'session:antigravity:second' };
+  const remote = { ...second, key: 'session:antigravity:remote', sourceDevice: { deviceId: 'other' } };
+  assert.equal(context.project([first, remote])[0].sessionDetailAvailable, false);
+  assert.deepEqual(probes.map(probe => probe.ids), [['first']]);
+  context.project([second, remote]);
+  assert.equal(probes.length, 1, 'a new visible page waits for the current lookup');
+  probes[0].result.resolve(['first']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(probes.map(probe => probe.ids), [['first'], ['second']]);
+  assert.equal(repaints, 0, 'a stale reply cannot change the new page');
+  probes[1].result.resolve(['second']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(repaints, 1);
+  const [available, otherDevice] = context.project([second, remote]);
+  assert.equal(available.sessionDetailAvailable, true);
+  assert.equal(otherDevice.sessionDetailAvailable, false);
+
+  now += 15_000;
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, true, 'keep availability while rechecking');
+  probes[2].result.reject(new Error('Transcript lookup timed out'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, false, 'a failed lookup clears cached availability');
+  assert.equal(repaints, 2);
+  assert.equal(probes.length, 3, 'the repaint does not retry immediately');
+
+  now += 15_000;
+  context.project([second, remote]);
+  probes[3].result.resolve(['second']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.project([second, remote])[0].sessionDetailAvailable, true, 'a subsequent successful lookup makes the row interactive again');
+  assert.equal(repaints, 3);
+});
+
 test('session detail keeps its group destination only while replacement pages are pending', () => {
   const group = { kind: 'session-group', period: 'month', summary: { key: 'group', name: 'old group' } };
   const request = { kind: 'session', client: 'codex', sessionId: 'child', returnTo: group, headingSignature: 'heading' };
@@ -106,6 +157,7 @@ test('session detail renders its heading before loading, errors and empty result
     sessionDetailGhostNodes: () => [{ textContent: 'Loading…' }],
     sessionDetailApi: { exchangeRows: detail => detail?.exchanges || [] },
     sessionRowsApi: require('../../src/electron/renderer/sessionRows'),
+    withAntigravityCliDetails: rows => rows,
     copyToClipboard: (text) => { state.copied = text; },
     exchangeNode: (row, max, expanded) => {
       state.expands = [...(state.expands || []), expanded === true];
@@ -284,6 +336,15 @@ test('session detail renders its heading before loading, errors and empty result
   state.expands = [];
   render({ detail: state.openSession.detail, preserveScroll: true });
   assert.deepEqual(state.expands, [false], 'an exchange the reader never opened stays collapsed');
+
+  expandedExchange.classList.remove('expanded');
+  els.sessionDetail.children = [expandedExchange];
+  state.expands = [];
+  render({ detail: { client: 'antigravity', exchanges: [
+    { key: 'first', title: 'Earlier prompt', value: 0, transcript: true },
+    { key: 'second', title: 'New prompt', value: 0, transcript: true }
+  ] }, preserveScroll: true });
+  assert.deepEqual(state.expands, [false, true], 'keep the old choice and expand the newly arrived transcript exchange');
 
   state.openSession = { kind: 'session', client: 'codex', sessionId: 'n', period: 'month', title: '' };
   state.stats = { periods: {
