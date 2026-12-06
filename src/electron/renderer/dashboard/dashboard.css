@@ -738,7 +738,7 @@ html.native-high-contrast .dash-stage {
 
 .dash-ribbon {
   display: flex;
-  height: 8px;
+  height: 6.5px;
   width: 100%;
   border-radius: 999px;
   overflow: hidden;
