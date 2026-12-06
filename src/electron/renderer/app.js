@@ -6236,14 +6236,16 @@ function renderSessionDetail({ detail, loading, error, preserveScroll = false } 
 
   if (detail?.tokenDataUnavailable === true) container.append(detailNote(t('detailTokenDataUnavailable')));
 
-  const sort = document.createElement('button');
-  sort.className = 'detail-sort';
-  sort.textContent = state.detailSort === 'tokens' ? (t('sortMostTokens') || '↕ Most tokens') : (t('sortNewest') || '↕ Newest');
-  sort.addEventListener('click', toggleDetailSort);
-  head.append(sort);
+  if (detail?.client !== 'antigravity') {
+    const sort = document.createElement('button');
+    sort.className = 'detail-sort';
+    sort.textContent = state.detailSort === 'tokens' ? (t('sortMostTokens') || '↕ Most tokens') : (t('sortNewest') || '↕ Newest');
+    sort.addEventListener('click', toggleDetailSort);
+    head.append(sort);
+  }
 
   const max = Math.max(1, ...rows.map((row) => row.value));
-  for (const row of rows) container.append(exchangeNode(row, max, expandedKeys?.has(row.key) === true));
+  for (const row of rows) container.append(exchangeNode(row, max, expandedKeys?.has(row.key) ?? row.transcript === true));
   } finally {
     rendererDom.reconcileChildren(els.sessionDetailHead, [...head.childNodes]);
     rendererDom.reconcileChildren(els.sessionDetail, [...container.childNodes]);
@@ -6530,6 +6532,7 @@ function detailNote(text) {
 function exchangeNode(row, max, expanded = false) {
   const wrap = document.createElement('div');
   wrap.className = 'detail-exchange';
+  if (row.transcript) wrap.classList.add('detail-exchange-transcript');
   wrap.innerHTML = '<div class="detail-ex-head"><span class="detail-chev" aria-hidden="true"></span>'
     + '<div class="detail-ex-label"><span class="detail-ex-title"></span><span class="detail-ex-sub"></span></div>'
     + '<div class="detail-ex-metrics"><span class="detail-ex-value"></span><span class="detail-ex-cost"></span></div></div>'
@@ -6546,7 +6549,7 @@ function exchangeNode(row, max, expanded = false) {
     exTitle.append(role, sep);
   }
   exTitle.append(document.createTextNode(row.title));
-  bindHoverMarquee(exTitle);
+  if (!row.transcript) bindHoverMarquee(exTitle);
   wrap.querySelector('.detail-ex-sub').textContent = row.subtitle;
   const tokensAvailable = row.tokensAvailable !== false;
   const exValueEl = wrap.querySelector('.detail-ex-value');
@@ -6589,6 +6592,12 @@ function turnNode(turn) {
   el.innerHTML = '<div class="detail-turn-label"><span class="detail-turn-title"></span><span class="detail-turn-split"></span><span class="detail-turn-tools"></span></div>'
     + '<div class="detail-turn-metrics"><span class="detail-turn-value"></span><span class="detail-turn-cost"></span></div>';
   el.querySelector('.detail-turn-title').textContent = `AI ${turn.label}`;
+  if (turn.replyText) {
+    const reply = document.createElement('span');
+    reply.className = 'detail-reply-text';
+    reply.textContent = turn.replyText;
+    el.querySelector('.detail-turn-label').append(reply);
+  }
   const tokensAvailable = turn.tokensAvailable !== false;
   const splitEl = el.querySelector('.detail-turn-split');
   splitEl.textContent = tokensAvailable

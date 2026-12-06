@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { antigravityCliDataDir } = require('./clientSources');
 const { claudeSessionRoots } = require('./providers/claude/paths');
 const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
@@ -184,6 +185,21 @@ function codexSessionFile(home, sessionId, options = {}) {
 function resolveSessionFile(client, sessionId, home, options = {}) {
   const id = String(sessionId || '');
   if (!isSafeSessionId(id)) return '';
+  if (client === 'antigravity') {
+    // Standalone CLI logs are keyed by the native conversation UUID.
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return '';
+    const fsApi = options.fs || fs;
+    const env = options.useEnvRoots === false ? {} : options.env;
+    const cliDir = path.dirname(antigravityCliDataDir({ homeDir: home, env }));
+    try {
+      const brain = fsApi.realpathSync(path.join(cliDir, 'brain'));
+      const conversation = path.join(brain, id);
+      const file = fsApi.realpathSync(path.join(conversation, '.system_generated', 'logs', 'transcript.jsonl'));
+      return isPathInside(conversation, file) && fsApi.statSync(file).isFile() ? file : '';
+    } catch (_) {
+      return '';
+    }
+  }
   if (client === 'claude') {
     const { projects, transcripts } = claudeSessionRoots({
       homeDir: home,
