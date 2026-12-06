@@ -14,7 +14,7 @@ const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
-const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
+const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch, profileScanRoots } = require('./clientSources');
 const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
 const {
   CLIENT_HEALTH_VERSION,
@@ -240,15 +240,21 @@ function tokscaleEnvWithBlanksDropped(env, platform = process.platform) {
 function tokscaleCommand(options = {}) {
   const resolved = resolvePlatformBinary();
   const useDirect = Boolean(resolved && resolved.source !== 'shim');
+  const platform = options.platform || process.platform;
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
+    {
+      platform,
+      home: options.homeDir,
+      antigravityAcpPaths: options.antigravityAcpPaths,
+      profileScanRoots: profileScanRoots({ homeDir: options.homeDir, platform })
+    }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
     : process.env;
-  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform);
+  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, platform);
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
@@ -2372,8 +2378,13 @@ function antigravityAcpScanPaths(normalizedClients, options) {
 
 function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
   const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
+  // A profile root the scan starts or stops receiving changes month and allTime,
+  // just as an ACP directory does. Empty unless Tokscale's home is redirected.
+  const tracked = new Set(normalizedClients.split(','));
+  const profileRoots = profileScanRoots(options).filter(({ client }) => tracked.has(client)).map(({ dir }) => dir);
   return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
-    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '')
+    + (profileRoots.length ? `|profileRoots:${JSON.stringify(profileRoots)}` : '');
 }
 
 function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {

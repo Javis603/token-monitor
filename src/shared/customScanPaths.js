@@ -1,11 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { LEGACY_CLIENT_ID_ALIASES } = require('./clientTracking');
 const { tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
+const { tokscaleHomeDir } = require('./tokscaleConfig');
 
 const MAX_CUSTOM_SCAN_PATHS = 64;
 const MAX_CUSTOM_SCAN_PATHS_PER_CLIENT = 16;
@@ -149,8 +149,32 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
     ));
     return ids.filter(id => !(covered && id === 'antigravity-cli')).map(id => `${id}:${dir}`);
   });
-  return [String(inherited || '').trim(), ...additions, ...automatic.map(({ dir }) => `antigravity-cli:${dir}`)]
-    .filter(Boolean).join(',');
+  return [
+    String(inherited || '').trim(),
+    ...additions,
+    ...automatic.map(({ dir }) => `antigravity-cli:${dir}`),
+    ...profileScanRootEntries(entries, options)
+  ].filter(Boolean).join(',');
+}
+
+// Source directories under the user profile that Tokscale's own home does not
+// reach (clientSources.js profileScanRoots()). Tokscale dedupes identical roots
+// but walks nested ones twice, so only the outermost of a client's roots is
+// forwarded, and a root overlapping a saved custom root is left to that root.
+function profileScanRootEntries(entries, options) {
+  const mod = platformPath(options.platform || process.platform);
+  const canonical = ({ client, dir }) => ({ client, dir, canonical: canonicalDir(dir, options) });
+  const custom = entries.map(canonical);
+  const roots = (options.profileScanRoots || [])
+    // Same limit as a saved path: the variable has no escaping syntax.
+    .filter(({ dir }) => !/[,\0\r\n]/.test(dir))
+    .map(canonical);
+  return roots.filter((root) => (
+    !roots.some((other) => other.client === root.client && other.canonical !== root.canonical
+      && dirContains(other.canonical, root.canonical, mod))
+    && !custom.some((other) => other.client === root.client
+      && (dirContains(other.canonical, root.canonical, mod) || dirContains(root.canonical, other.canonical, mod)))
+  )).flatMap(({ client, dir }) => suppressedCustomScanIds(client, dir, options).map((id) => `${id}:${dir}`));
 }
 
 function platformPath(platform) {
@@ -184,12 +208,16 @@ function dirContains(root, leaf, mod) {
 // custom one. The reverse containment must keep the leg: a custom root holding
 // the extension directory may also hold databases elsewhere under it, and
 // dropping the leg would silently lose that usage.
+//
+// The built-in root hangs off Tokscale's home, not the profile: on Windows an
+// absolute %HOME% moves it, and the same directory under the profile is then
+// read by nothing unless the CLI leg stays.
 function suppressedCustomScanIds(client, dir, options = {}) {
   const ids = tokscaleCustomScanClientIds(client);
   if (client !== 'antigravity') return ids;
   const platform = options.platform || process.platform;
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const home = options.home || os.homedir();
+  const home = tokscaleHomeDir({ env: options.env, platform, homeDir: options.home });
   const extensionDir = canonicalDir(join(home, '.gemini', 'antigravity', 'conversations'), options);
   const mod = platformPath(platform);
   if (!dirContains(extensionDir, canonicalDir(dir, options), mod)) return ids;
