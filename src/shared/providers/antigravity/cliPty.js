@@ -31,11 +31,8 @@ function settingsPaths(home, directory, file) {
 }
 
 /** @param {string} command @param {string[]} args @param {{ cwd: string, env: NodeJS.ProcessEnv }} options */
-function startMacStatusLine(command, args, options) {
-  const home = options.env.HOME || os.homedir();
-  const [cliPath, cliTarget] = settingsPaths(home, 'antigravity-cli', 'settings.json');
-  const [sharedPath, sharedTarget] = settingsPaths(home, 'config', 'config.json');
-  const openPty = require('koffi').load(null).func(
+function startUnixPty(command, args, options) {
+  const openPty = require('koffi').load(process.platform === 'linux' ? 'libutil.so.1' : null).func(
     'int openpty(_Out_ int *master, _Out_ int *slave, void *name, void *term, void *winsize)');
   const master = [0];
   const slave = [0];
@@ -50,11 +47,7 @@ function startMacStatusLine(command, args, options) {
     stream.resume();
     // Drain terminal output without sending keystrokes or saving it. The
     // separate process group contains the CLI and its status line helper.
-    const child = spawn('/usr/bin/sandbox-exec', [
-      '-D', `CLI_PATH=${cliPath}`, '-D', `CLI_TARGET=${cliTarget}`,
-      '-D', `SHARED_PATH=${sharedPath}`, '-D', `SHARED_TARGET=${sharedTarget}`,
-      '-p', SANDBOX_PROFILE, command, ...args
-    ], { ...options, detached: true, stdio: [slave[0], slave[0], slave[0]] });
+    const child = spawn(command, args, { ...options, detached: true, stdio: [slave[0], slave[0], slave[0]] });
     let stopped = false;
     const stop = () => {
       if (!child.pid || stopped) return;
@@ -73,4 +66,23 @@ function startMacStatusLine(command, args, options) {
   }
 }
 
-module.exports = { startMacStatusLine };
+/** @type {typeof startUnixPty} */
+function startMacStatusLine(command, args, options) {
+  const home = options.env.HOME || os.homedir();
+  const [cliPath, cliTarget] = settingsPaths(home, 'antigravity-cli', 'settings.json');
+  const [sharedPath, sharedTarget] = settingsPaths(home, 'config', 'config.json');
+  return startUnixPty('/usr/bin/sandbox-exec', [
+    '-D', `CLI_PATH=${cliPath}`, '-D', `CLI_TARGET=${cliTarget}`,
+    '-D', `SHARED_PATH=${sharedPath}`, '-D', `SHARED_TARGET=${sharedTarget}`,
+    '-p', SANDBOX_PROFILE, command, ...args
+  ], options);
+}
+
+/** @type {typeof startUnixPty} */
+function startLinuxStatusLine(command, args, options) {
+  return startUnixPty(process.execPath, [require.resolve('./cliLandlock'), command, ...args], {
+    ...options, env: { ...options.env, TMPDIR: options.cwd }
+  });
+}
+
+module.exports = { startLinuxStatusLine, startMacStatusLine };

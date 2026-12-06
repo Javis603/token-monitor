@@ -6,7 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { readRegularFileNoFollow, writePrivateJsonAtomic } = require('../../credentialStore');
 const { abortError } = require('../../probeDeadline');
-const { startMacStatusLine } = require('./cliPty');
+const { startLinuxStatusLine, startMacStatusLine } = require('./cliPty');
+const { startWindowsStatusLine } = require('./cliWindowsPty');
+
+const startNativeStatusLine = process.platform === 'darwin' ? startMacStatusLine
+  : process.platform === 'linux' ? startLinuxStatusLine
+    : process.platform === 'win32' ? startWindowsStatusLine : null;
 
 const STATUS_LINE_TIMEOUT_MS = 6_000;
 const GROUPS = [
@@ -90,19 +95,25 @@ function shellQuote(arg) {
 
 /** @param {string} command @param {StatusLineDeps} deps */
 async function readStatusLineQuota(command, deps) {
-  const start = deps.startAntigravityStatusLine || (process.platform === 'darwin' ? startMacStatusLine : null);
+  const start = deps.startAntigravityStatusLine || startNativeStatusLine;
   if (!start) return null;
   if (deps.signal?.aborted) throw abortError(deps.signal);
   let directory;
   try {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
     const file = path.join(directory, 'quota.json');
-    const hook = [process.execPath, __filename, file].map(shellQuote).join(' ');
+    const hookArgs = [process.execPath, __filename, file];
+    // cmd expands the quoted command once; embedded percent signs in a path
+    // remain literal because they come from the variable's value.
+    const windows = process.platform === 'win32';
+    const windowsHook = windows ? { TOKEN_MONITOR_AGY_HOOK: hookArgs.map(arg => `"${arg}"`).join(' ') } : {};
+    const hook = windows ? '%TOKEN_MONITOR_AGY_HOOK%' : hookArgs.map(shellQuote).join(' ');
     const settings = JSON.stringify({ statusLine: { type: 'command', command: hook, enabled: true } });
     const probe = start(command, ['--settings', settings, '--log-file', os.devNull], {
       cwd: directory,
       env: {
         ...deps.env,
+        ...windowsHook,
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
         TERM: 'xterm-256color',
         ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {})

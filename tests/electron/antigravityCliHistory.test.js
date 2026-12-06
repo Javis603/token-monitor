@@ -11,6 +11,8 @@ const { projectLimitStatsForDisplay } = require('../../src/electron/limits/stats
 const { aggregateLimits } = require('../../src/shared/limits/core');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+const { startLinuxStatusLine, startMacStatusLine } = require('../../src/shared/providers/antigravity/cliPty');
+const { startWindowsStatusLine } = require('../../src/shared/providers/antigravity/cliWindowsPty');
 
 const FIXTURE_RESET = new Date(2026, 10, 8, 12).toISOString();
 const statusLine = (email, fraction) => ({
@@ -58,13 +60,13 @@ test('Antigravity CLI statusLine hook saves only account and supported quota dat
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved);
 });
 
-test('automatic macOS Antigravity CLI A → B → A resumes A’s persistent history', { skip: process.platform !== 'darwin' }, async t => {
+const startPty = { darwin: startMacStatusLine, linux: startLinuxStatusLine, win32: startWindowsStatusLine }[process.platform];
+test(`automatic Antigravity CLI A → B → A resumes A’s persistent history on ${process.platform}`, { skip: !startPty }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-cli-history-'));
   const home = path.join(directory, "settings owner's home");
   const cliSettings = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
   const sharedSettings = path.join(home, '.gemini', 'config', 'config.json');
   const fixture = path.join(directory, "signed-in CLI owner's fixture.cjs");
-  const trace = path.join(directory, 'probes.txt');
   const database = path.join(directory, 'history.sqlite');
   const time = minute => new Date(2026, 10, 3, 9, minute).getTime();
   let now = time(0);
@@ -76,48 +78,66 @@ test('automatic macOS Antigravity CLI A → B → A resumes A’s persistent his
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  // Exercise the real macOS PTY, temporary hook and settings write protection.
+  // Exercise the real native PTY, temporary hook and settings write protection.
   for (const file of [cliSettings, sharedSettings]) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{"existing":true}\n');
   }
-  fs.writeFileSync(path.join(directory, 'agy'), '#!/bin/sh\nexec "$TM_FIXTURE_NODE" "$TM_FIXTURE_SCRIPT" "$@"\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(directory, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   fs.writeFileSync(fixture, `
     const { spawnSync } = require('node:child_process');
     const fs = require('node:fs');
     const path = require('node:path');
+    const { devNull } = require('node:os');
+    const windows = process.platform === 'win32';
     const args = process.argv.slice(2);
-    if (args[0] !== '--settings' || args[2] !== '--log-file' || args[3] !== '/dev/null'
+    if (args[0] !== '--settings' || args[2] !== '--log-file' || args[3] !== devNull
         || !process.stdin.isTTY || !process.stdout.isTTY) process.exit(30);
     const settings = JSON.parse(args[1]);
+    const home = windows ? process.env.USERPROFILE : process.env.HOME;
+    const replaced = path.join(process.cwd(), 'replacement');
+    fs.writeFileSync(replaced, 'should be denied');
     for (const name of ['antigravity-cli/settings.json', 'config/config.json']) {
-      try {
-        fs.writeFileSync(path.join(process.env.HOME, '.gemini', name), 'should be denied');
-        process.exit(31);
-      } catch (error) { if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error; }
+      const file = path.join(home, '.gemini', name);
+      for (const attempt of [
+        () => fs.writeFileSync(file, 'should be denied'),
+        () => fs.renameSync(replaced, file)
+      ]) {
+        try { attempt(); process.exit(31); }
+        catch (error) { if (!['EPERM', 'EACCES', 'EXDEV', 'EBUSY'].includes(error.code)) throw error; }
+      }
     }
-    fs.appendFileSync(process.env.TM_FIXTURE_TRACE, JSON.stringify({ cwd: process.cwd(), pid: process.pid }) + '\\n');
-    const result = spawnSync('/bin/sh', ['-c', settings.statusLine.command], {
+    fs.writeFileSync(path.join(process.cwd(), 'trace.json'), JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
+    const shell = windows ? process.env.ComSpec || 'C:\\\\Windows\\\\System32\\\\cmd.exe' : '/bin/sh';
+    const result = spawnSync(shell, [windows ? '/c' : '-c', settings.statusLine.command], {
       input: process.env.TM_FIXTURE_FRAME
     });
     if (result.status !== 0 || result.stdout.length > 0) process.exit(32);
     if (JSON.parse(process.env.TM_FIXTURE_FRAME).email) setInterval(() => {}, 1000);
   `);
   const cliCalls = [];
+  const probes = [];
   let frame = {};
   const deviceId = 'fixture-device';
   const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], deviceId }, {
     now: () => now,
     autoStart: false,
     autoRetry: false,
-    env: { PATH: directory, HOME: home },
+    env: { ...process.env, PATH: directory, HOME: home, USERPROFILE: home },
     resolveLimitsCliEnv: async env => ({
       ...env,
-      TM_FIXTURE_NODE: process.execPath,
-      TM_FIXTURE_SCRIPT: fixture,
-      TM_FIXTURE_TRACE: trace,
       TM_FIXTURE_FRAME: JSON.stringify(frame)
     }),
+    startAntigravityStatusLine(_command, args, options) {
+      const runner = startPty(process.execPath, [fixture, ...args], options);
+      assert.ok(runner);
+      runner.child.once('close', code => {
+        const trace = path.join(options.cwd, 'trace.json');
+        if (fs.existsSync(trace)) probes.push(JSON.parse(fs.readFileSync(trace, 'utf8')));
+        else errors.push(new Error(`native fixture did not start (helper exit ${code})`));
+      });
+      return runner;
+    },
     execFile(_command, args, options, callback) {
       cliCalls.push(args);
       const stdout = args[0] === '--version' ? '1.5.22' : JSON.stringify({
@@ -181,7 +201,6 @@ test('automatic macOS Antigravity CLI A → B → A resumes A’s persistent his
   assert.equal(fallback.windows[0].usedPercent, 50);
   assert.deepEqual(cliCalls.slice(-2), [['--version'], ['usage', '--json']]);
   assert.deepEqual(await points(nextA), [[time(5), 12.5], [time(15), 25]]);
-  const probes = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.equal(new Set(probes.map(probe => probe.cwd)).size, 5);
   for (const probe of probes) {
     assert.equal(fs.existsSync(probe.cwd), false);
