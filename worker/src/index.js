@@ -3,6 +3,7 @@ import uploadDelta from './shared/uploadDelta.js';
 import fixedRangeUploads from './shared/fixedRangeUploads.js';
 import { FIXED_RANGE_HEADER, FIXED_RANGE_VERSION, legacyFixedRangeView, rangesMatchDeviceDay, redactDailyRangeSnapshot, removedPagedClients, restorePagedClientSessions } from './shared/fixedRangeSync.js';
 import { publicLimits, projectLimitPlanLabels } from './shared/limits/core.js';
+import { cliDeviceKeyParts } from './shared/providers/antigravity/corePolicy.js';
 import subscriptionDisplay from './shared/subscriptionDisplay.js';
 import currency from './shared/currency.js';
 import syncContent from './shared/syncContent.js';
@@ -26,6 +27,21 @@ const CORS_HEADERS = {
 // SQLite Durable Object storage allows 8 MB for the key and its value. Keep
 // headroom for the serializer's per-value overhead.
 const MAX_DEVICE_STORAGE_BYTES = 7 * 1024 * 1024;
+
+async function projectPlanPresentation(snapshot, presentation) {
+  const labels = presentation?.antigravity?.planLabels;
+  if (!labels || Object.keys(labels).length === 0) return snapshot;
+  const encoder = new TextEncoder();
+  const legacyKeys = new Map(await Promise.all((snapshot.devices || [])
+    .filter(device => device.limits?.providers?.some(row => row.provider === 'antigravity'
+      && row.source === 'cli' && row.accountEmail && !Object.hasOwn(labels, row.accountKey)))
+    .map(async ({ deviceId }) => {
+      const input = encoder.encode(cliDeviceKeyParts(deviceId).join('\0') + '\0');
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+      return [deviceId, `sha256:${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`];
+    })));
+  return projectLimitPlanLabels(snapshot, presentation, deviceId => legacyKeys.get(deviceId));
+}
 
 function jsonResponse(status, payload, extra = {}, request = null) {
   const body = JSON.stringify(payload);
@@ -513,7 +529,7 @@ export class HubDO {
     }));
     const syncSettings = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async kind => [kind, await this.getSyncSettings(kind)])));
     stats.syncSettingsRevisions = Object.fromEntries(Object.entries(syncSettings).map(([kind, document]) => [kind, document.revision]));
-    return projectLimitPlanLabels(stats, syncSettings.limitAccountPresentation.value);
+    return projectPlanPresentation(stats, syncSettings.limitAccountPresentation.value);
   }
 
   ensureHeartbeat() {
@@ -750,7 +766,7 @@ export class HubDO {
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/devices') {
       const devices = await this.listDevices();
       const presentation = (await this.getSyncSettings('limitAccountPresentation')).value;
-      return jsonResponse(200, projectLimitPlanLabels({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
+      return jsonResponse(200, await projectPlanPresentation({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/history') {

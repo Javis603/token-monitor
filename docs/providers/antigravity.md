@@ -96,7 +96,7 @@ Token/session totals are machine-local activity. They are not deduplicated by Go
 
 Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared/limits/collector.js`. It supports three sources:
 
-1. the installed Antigravity CLI’s quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions);
+1. the installed Antigravity CLI's account-aware status line snapshot or its quota report (`agy usage --json` on 1.5.22 and newer, print-mode `/usage` on earlier supported versions);
 2. local RPC from a running Antigravity app, CLI, or IDE process;
 3. standalone OAuth for GUI-managed Google accounts, which continues working while Antigravity is closed.
 
@@ -108,7 +108,7 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
-The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
+The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The `agy usage --json` and print-mode `/usage` reports are anonymous and appear as device-scoped readings. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -119,6 +119,17 @@ Local RPC probes try the running sources in this order. A desktop installation c
 In **Auto** with enabled managed accounts, a successful local RPC snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
 When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding Google OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** reads only the signed-in `agy` CLI and pauses local OAuth and RPC polling on this device.
+
+### Account-aware CLI quota
+
+When CLI collection is allowed, macOS and Linux try the official [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) on 1.5.22 and newer. A private pseudo-terminal uses a session-only `--settings` override to receive the signed-in email, plan and quota in one event. The process uses a private directory, disables the custom title command, sends no terminal input, and stops after a usable event or a six-second timeout. The temporary snapshot is removed after the probe exits. The normal refresh schedule controls when it runs.
+
+The probe launches only when the platform can protect the user's settings:
+
+- On macOS the probe's sandbox denies writes to the CLI and shared settings files.
+- On Linux x64 and ARM64, Landlock ABI 3 or newer limits filesystem writes to the temporary directory and `/dev/null`.
+
+Successful snapshots supply the quota buckets reported by the status line. Windows uses the anonymous CLI report. The same report is used when protection is unavailable, when the probe returns no usable snapshot, or when the snapshot cannot represent a reported group or percentage bucket. History uses the Google email-derived account key, so returning to a previously observed account resumes its history. Earlier anonymous readings stay under their original device key. Identified quota uses the existing authenticated Hub sync path if configured.
 
 ### Local RPC
 
@@ -165,11 +176,11 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 
 ### Identity and aggregation
 
-Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. An identified local RPC row uses the same derivation, allowing RPC/OAuth deduplication and cross-device collapse for the same account.
+Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. Identified local RPC and CLI status line rows use the same derivation, allowing account history to follow the same identity across those sources.
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
+The anonymous CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Identified CLI readings use an account override when present, including an explicitly cleared label, and otherwise retain any existing label for the reporting device. Labels apply on other desktops connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order.
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 
@@ -204,6 +215,7 @@ Token/session tracking remains dependent on local source data. OAuth does not ma
 | Usage source roots, health and watch mapping | `src/shared/clientSources.js`, `src/shared/clientSourceObservations.js`, `src/shared/collector.js`, `src/shared/clientTracking.js`, `src/shared/clientHealth.js`, `src/shared/usage.js` |
 | Session metadata and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/sessionMetadata.js` |
 | Self-sync and the tokscale sync lock | `src/shared/providers/antigravity/selfSync.js`, `src/shared/selfSyncThrottle.js` |
+| CLI quota report and status line snapshot | `src/shared/providers/antigravity/cliQuota.js`, `src/shared/providers/antigravity/cliStatusLine.js`, `src/shared/providers/antigravity/cliPty.js`, `src/shared/providers/antigravity/cliLandlock.js` |
 | Local RPC and remote quota requests | `src/shared/providers/antigravity/probe.js`, `src/shared/providers/antigravity/oauth.js`, `src/shared/providers/antigravity/limits.js` |
 | Browser OAuth lifecycle | `src/electron/providers/antigravity/oauthLogin.js`, `src/electron/main.js`, `src/electron/preload.js` |
 | Account settings and credentials | `src/shared/credentialStore.js`, `src/electron/main.js`, renderer settings files |
