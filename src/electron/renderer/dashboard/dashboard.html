@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="../styles.css" />
     <link rel="stylesheet" href="../pluginViews.css" />
     <link rel="stylesheet" href="dashboard.css" />
+    <link rel="stylesheet" href="recap.css" />
     <script src="../../../shared/clientCatalog.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
     <script src="../themePresets.js"></script>
@@ -28,6 +29,7 @@
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
             <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
+            <button id="recapTab" type="button" class="dash-tab" data-tab="recap" data-i18n="dashboard.tab.recap">Recap</button>
             <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
           </nav>
         </div>
@@ -311,6 +313,7 @@
           </section>
 
           <section id="subscriptionsPane" class="dash-pane hidden" data-i18n-aria-label="dashboard.tab.subscriptions" aria-label="Subscriptions"></section>
+          <section id="recapPane" class="dash-pane dash-recap-pane hidden"></section>
         </main>
       </div>
 
@@ -394,6 +397,8 @@
     <script src="../pluginUi.js"></script>
     <script src="../pluginViews.js"></script>
     <script src="dashboardPlugins.js"></script>
+    <script src="recapModel.js"></script>
+    <script src="recapView.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
     <script src="dashboard.js"></script>

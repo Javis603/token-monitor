@@ -8706,6 +8706,38 @@ app.whenReady().then(() => {
     ensureOnboardingController().open({ mode: onboardingDecision.mode });
   }
   ipcMain.handle('dashboard:getHistory', (_event, options) => getDashboardHistory(options));
+  const decodeDashboardRecapPng = (event, dataUrl) => {
+    if (!dashboardWindow || dashboardWindow.isDestroyed()
+      || event.sender !== dashboardWindow.webContents
+      || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('unauthorized-dashboard-sender');
+    }
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 16 * 1024 * 1024) {
+      throw new Error('invalid-recap-png');
+    }
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (!img || img.isEmpty()) throw new Error('empty-recap-png');
+    return img;
+  };
+  ipcMain.handle('dashboard:copyImage', async (event, dataUrl) => {
+    clipboard.writeImage(decodeDashboardRecapPng(event, dataUrl));
+    return { ok: true };
+  });
+  ipcMain.handle('dashboard:saveImage', async (event, payload) => {
+    const img = decodeDashboardRecapPng(event, payload?.dataUrl);
+    const rawName = path.basename(String(payload?.defaultName || '').trim()).replace(/[^a-zA-Z0-9._-]/g, '-');
+    const safeName = rawName && rawName !== '.' && rawName !== '..'
+      ? (rawName.toLowerCase().endsWith('.png') ? rawName : `${rawName}.png`)
+      : 'token-monitor-recap.png';
+    const defaultPath = path.join(app.getPath('downloads'), safeName);
+    const result = await dialog.showSaveDialog(dashboardWindow, {
+      defaultPath,
+      filters: [{ name: 'PNG Image', extensions: ['png'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+    await fs.promises.writeFile(result.filePath, img.toPNG());
+    return { ok: true, canceled: false, filePath: result.filePath };
+  });
   ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);

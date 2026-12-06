@@ -31,6 +31,8 @@ const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectRe
 
 const skylineApi = window.TokenMonitorActivitySkyline3D;
 const topologyBeamsApi = window.TokenMonitorTopologyBeams;
+const recapModelApi = window.TokenMonitorRecapModel;
+const recapViewApi = window.TokenMonitorRecapView;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
 // Canonical brand colours captured before overrides (clientColors is shared by reference).
@@ -52,6 +54,7 @@ const els = {
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
   subscriptionsPane: document.getElementById('subscriptionsPane'),
+  recapPane: document.getElementById('recapPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -231,6 +234,7 @@ const topologyBeamEdgeEls = new Map();
 let skylineController = null;
 let skylineResizeObserver = null;
 let skylineHintDismissed = false;
+let recapController = null;
 let lastRenderedTab = state.tab;
 let activeHover = null;
 let spotlightFrame = 0;
@@ -4636,6 +4640,52 @@ function getDashboardSubscriptions() {
   return dashboardSubscriptionsInstance;
 }
 
+function scopedRecapHistory() {
+  const effectiveDeviceId = state.overview?.fleet
+    ? (state.overview.fleet.isFleetMode && state.overview.activeMachine ? state.overview.activeMachine.deviceId : 'all')
+    : state.selectedDeviceId;
+  const history = effectiveDeviceId === 'all'
+    ? state.history
+    : (state.history?.deviceHistories?.find((d) => String(d?.deviceId || '').trim() === effectiveDeviceId)?.history
+        || state.overview?.scopedHistory
+        || modelApi?.selectScopedHistory?.(state.history, effectiveDeviceId));
+  return { effectiveDeviceId, history };
+}
+
+function renderRecap() {
+  if (!els.recapPane || !recapModelApi || !recapViewApi) return;
+  if (!recapController) {
+    const isLight = themePresetsApi.themePaletteKey(state.settings, nativeMaterialState.colorScheme) === 'light';
+    recapController = recapViewApi.createRecapController({
+      container: els.recapPane,
+      model: recapModelApi,
+      t,
+      getTodayKey: todayKey,
+      formatTokens: formatCompact,
+      formatDuration: formatDurationCompact,
+      formatCost: formatCostCompact,
+      clientLabel: modelApi.clientDisplayLabel,
+      vendorColor: modelApi.clientColor,
+      copyImage: window.tokenMonitor.dashboard?.copyImage,
+      saveImage: window.tokenMonitor.dashboard?.saveImage,
+      defaultFinish: isLight ? 'paper' : 'obsidian',
+      locale: state.locale,
+      currency: state.currency,
+      reduceMotion: prefersReducedMotion()
+    });
+  }
+  const { effectiveDeviceId, history } = scopedRecapHistory();
+  recapController.update({
+    history,
+    deviceId: effectiveDeviceId,
+    locale: state.locale,
+    currency: state.currency,
+    vendorKey: `${effectiveCompactTokenUnits()}:${JSON.stringify(state.settings?.vendorColors || {})}`,
+    reduceMotion: prefersReducedMotion()
+  });
+  recapController.setActive(!document.hidden && state.tab === 'recap');
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4714,9 +4764,10 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = state.tab === 'subscriptions';
+    const periodOff = state.tab === 'subscriptions' || state.tab === 'recap';
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -4732,10 +4783,12 @@ function renderNow() {
   syncSegmentSelection(els.workModeBtns, 'work', state.workMode);
 
   if (state.tab === 'subscriptions') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     getDashboardSubscriptions()?.render(els.subscriptionsPane, { entry: lastRenderedTab !== state.tab });
   } else if (state.tab === 'trends') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     const history = trendHistory();
@@ -4749,8 +4802,15 @@ function renderNow() {
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy);
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
+  } else if (state.tab === 'recap') {
+    heatmapMotionGeneration += 1;
+    els.heatmap.classList.remove('is-motion-pending');
+    if (typeof renderRecap === 'function') renderRecap();
   } else if (state.tab === 'activity') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     renderActivity(overview, cardRateSamples);
+  } else {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
   }
 
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
@@ -4760,6 +4820,8 @@ function renderNow() {
       ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
+        : state.tab === 'recap'
+          ? els.recapPane?.querySelectorAll('.dash-recap-shell') || []
         : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
     if (!state.tab.startsWith('plugin:')) animateSectionReveal(targets);
   }
@@ -4800,6 +4862,7 @@ function handleDashboardVisibilityChange() {
     if (typeof state !== 'undefined' && state.stageView === 'flow' && state.overview?.topology) {
       layoutTopologyLinks(state.overview.topology);
     }
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(typeof state !== 'undefined' && state.tab === 'recap');
     return;
   }
   state.flowTooltipWarmUntil = 0;
@@ -4807,6 +4870,7 @@ function handleDashboardVisibilityChange() {
     clearTopologyFocus();
     hideTooltip();
   }
+  if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
   if (typeof topologyBeams !== 'undefined') topologyBeams?.stop?.(true);
   if (dashboardRefreshFrame) cancelAnimationFrame(dashboardRefreshFrame);
   dashboardRefreshFrame = 0;
@@ -6368,6 +6432,7 @@ window.addEventListener('resize', () => {
   setDeviceMenuOpen(false);
   syncAllSegIndicators({ animate: false });
   skylineController?.resize?.();
+  recapController?.resize?.();
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => { state.motion = 'none'; render(); }, 120);
 });
