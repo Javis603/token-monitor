@@ -112,7 +112,7 @@
    fill: a filter applies after the meter's own rounded clip, which the scaled
    fill's corners need. */
 .edge-dock-cell.is-focused .edge-dock-ring-fill,
-.limit-row[data-limit-history]:is(:hover, :focus-visible, .is-history-active) .limit-meter {
+.limit-row[data-limit-history]:is(:hover:not(:has(.codex-reset-forecast:hover)), :focus-visible, .is-history-active) .limit-meter {
   filter: drop-shadow(0 0 3px var(--mark-glow-color));
 }
 .limit-row[data-limit-history] .limit-meter { transition: filter 180ms ease; }
