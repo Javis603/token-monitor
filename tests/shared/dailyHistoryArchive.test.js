@@ -1435,6 +1435,143 @@ test('later calendar activations cannot change which observation a past date dis
   assert.equal(previousDay('Asia/Taipei', '2026-11-10'), 200);
 });
 
+// A stored day holds one snapshot per model. When an older build stored the
+// same model under another spelling, normalizing must not add the two up.
+function storedDay(date, rows, extra = {}) {
+  const observations = {};
+  for (const row of rows) {
+    observations[JSON.stringify([row.client, row.modelId])] = {
+      cost: 0, messages: 1, ...row
+    };
+  }
+  return { version: 1, days: { [date]: { date, activeTimeMs: 0, ...extra, observations } } };
+}
+
+function onlyObservation(archive, date) {
+  const observations = Object.values(archive.days[date].observations);
+  assert.equal(observations.length, 1);
+  return observations[0];
+}
+
+test('Cursor auto stored beside cursor-auto counts once and drops the stale component summary', () => {
+  const date = '2026-10-30';
+  const archive = normalizeDailyHistoryArchive(storedDay(date, [
+    { client: 'cursor', modelId: 'cursor-auto', tokens: 1200, cost: 0.5, messages: 4, outputTokens: 200, tokenComponentsAvailable: true, cacheReadTokens: 1000 },
+    { client: 'cursor', modelId: 'auto', tokens: 1200, cost: 0.5, messages: 4, outputTokens: 200, tokenComponentsAvailable: true, cacheReadTokens: 1000 }
+  ], {
+    componentSummary: {
+      tokenComponentsAvailable: true,
+      cacheReadTokens: 2000,
+      outputTokens: 400,
+      perClient: { cursor: { cacheReadTokens: 2000, outputTokens: 400 } },
+      perModel: {
+        auto: { cacheReadTokens: 1000, outputTokens: 200 },
+        'cursor-auto': { cacheReadTokens: 1000, outputTokens: 200 }
+      }
+    }
+  }));
+  const observation = onlyObservation(archive, date);
+  assert.equal(observation.modelId, 'cursor-auto');
+  assert.equal(observation.tokens, 1200);
+  assert.equal(observation.cost, 0.5);
+  assert.equal(observation.messages, 4);
+  assert.equal(observation.cacheReadTokens, 1000);
+  assert.equal(observation.outputTokens, 200);
+  assert.equal(archive.days[date].componentSummary, undefined);
+});
+
+test('stored keys that share an identity but disagree still add up', () => {
+  const date = '2026-10-31';
+  // An older build stored part of the day under the previous spelling; the two
+  // figures are different usage, not one snapshot written twice.
+  const small = { client: 'cursor', modelId: 'auto', providerId: 'cursor', tokens: 800, cost: 0.25, messages: 2 };
+  const large = { client: 'cursor', modelId: 'cursor-auto', tokens: 1500, cost: 0.75, messages: 5 };
+  for (const rows of [[small, large], [large, small]]) {
+    const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
+    assert.equal(observation.tokens, 2300);
+    assert.equal(observation.cost, 1);
+    assert.equal(observation.messages, 7);
+    assert.equal(observation.providerId, 'cursor');
+  }
+});
+
+test('a stored day totals the same whatever order its keys sit in', () => {
+  const date = '2026-11-03';
+  // 100 + 50 is 150, the same figure the third snapshot carries. Comparing a
+  // later snapshot with the running total would call it a duplicate when the
+  // smaller snapshot came first, so the same day could read 150 or 300.
+  const auto = { client: 'cursor', modelId: 'auto', tokens: 100, cost: 0, messages: 0 };
+  const short = { client: 'cursor', modelId: 'default', tokens: 50, cost: 0, messages: 0 };
+  const long = { client: 'cursor', modelId: 'cursor-auto', tokens: 150, cost: 0, messages: 0 };
+  const orders = [
+    [auto, short, long], [long, short, auto], [short, long, auto], [auto, long, short]
+  ];
+  for (const rows of orders) {
+    const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
+    assert.equal(observation.tokens, 300, JSON.stringify(rows.map(row => row.modelId)));
+    assert.equal(observation.messages, 0);
+  }
+});
+
+test('a snapshot stored twice under two spellings counts once in either order', () => {
+  const date = '2026-11-04';
+  const auto = { client: 'cursor', modelId: 'auto', tokens: 100, cost: 0, messages: 0 };
+  const again = { client: 'cursor', modelId: 'cursor-auto', tokens: 100, cost: 0, messages: 0 };
+  const short = { client: 'cursor', modelId: 'default', tokens: 50, cost: 0, messages: 0 };
+  for (const rows of [[auto, again, short], [short, again, auto], [again, auto, short]]) {
+    const observation = onlyObservation(normalizeDailyHistoryArchive(storedDay(date, rows)), date);
+    assert.equal(observation.tokens, 150, JSON.stringify(rows.map(row => row.modelId)));
+  }
+});
+
+test('aliased or differently cased stored client spellings count once', () => {
+  const aliasedDate = '2026-10-29';
+  const aliased = normalizeDailyHistoryArchive(storedDay(aliasedDate, [
+    { client: 'micode', modelId: 'mimo-v2', tokens: 300, cost: 0.1, messages: 3 },
+    { client: 'mimo', modelId: 'mimo-v2', tokens: 300, cost: 0.1, messages: 3 }
+  ]));
+  const aliasedObservation = onlyObservation(aliased, aliasedDate);
+  assert.equal(aliasedObservation.client, 'mimo');
+  assert.equal(aliasedObservation.tokens, 300);
+
+  const casedDate = '2026-10-28';
+  const cased = normalizeDailyHistoryArchive(storedDay(casedDate, [
+    { client: 'Claude', modelId: 'claude-sonnet-4-6', tokens: 400, cost: 0.2, messages: 2 },
+    { client: 'claude', modelId: 'claude-sonnet-4-6', tokens: 400, cost: 0.2, messages: 2 }
+  ]));
+  const casedObservation = onlyObservation(cased, casedDate);
+  assert.equal(casedObservation.client, 'claude');
+  assert.equal(casedObservation.tokens, 400);
+});
+
+test('one scan\'s rows for two spellings of the same model still add up', () => {
+  const date = '2026-11-01';
+  const archive = normalizeDailyHistoryArchive({ version: 1, days: { [date]: { date, activeTimeMs: 0, observations: [
+    { client: 'cursor', modelId: 'auto', tokens: 100, cost: 0.1, messages: 1 },
+    { client: 'cursor', modelId: 'cursor-auto', tokens: 50, cost: 0.05, messages: 1 }
+  ] } } });
+  const observation = onlyObservation(archive, date);
+  assert.equal(observation.tokens, 150);
+  assert.equal(observation.messages, 2);
+});
+
+test('a rescan of a day stored under both spellings neither doubles nor lowers it', () => {
+  const date = '2026-11-02';
+  const stored = storedDay(date, [
+    { client: 'cursor', modelId: 'cursor-auto', tokens: 1200, cost: 0.5, messages: 4 },
+    { client: 'cursor', modelId: 'default', tokens: 1200, cost: 0.5, messages: 4 }
+  ]);
+  for (const tokens of [1200, 900]) {
+    const archive = captureDailyHistoryArchive(stored, graph(date, [client('cursor', 'default', tokens, 0.5, 4)]), { todayKey: '2026-11-05' });
+    assert.equal(onlyObservation(archive, date).tokens, 1200);
+    const rows = graphFromDailyHistoryArchive([], archive, { todayKey: '2026-11-05' }).contributions
+      .find(row => row.date === date).clients;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].messages, 4);
+    assert.equal(rows[0].cost, 0.5);
+  }
+});
+
 test('an Antigravity route rename retains one daily baseline across rescans', () => {
   const date = '2026-11-28';
   const oldRoute = 'gemini-pro-orchestrator-neon';
