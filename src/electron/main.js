@@ -9512,6 +9512,7 @@ app.whenReady().then(() => {
   });
   function sessionWindows(snapshot, preferLocal = false) {
     const stats = snapshot && rendererSnapshots.get(snapshot.id, snapshot.source);
+    if (snapshot?.id != null && !stats) return null;
     const device = stats?.devices?.find(device => device.deviceId === settings.deviceId);
     const local = stats && snapshotLocalDevices.get(stats)?.localDevice;
     return (preferLocal ? local || device : device || local)?.periodWindows || lastCollectedDevice?.periodWindows || {};
@@ -9524,6 +9525,7 @@ app.whenReady().then(() => {
     if (event.sender !== mainWindow?.webContents || !trackedClientSet(clientsCsvForSetting(settings?.clients)).has('reasonix')) return {};
     const allTimeSince = settings.allTimeSince;
     const calendar = sessionWindows(snapshot);
+    if (!calendar) return null;
     const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
     const todayKey = reasonixReportingDay(usageTimeZone);
     const key = JSON.stringify([allTimeSince, usageTimeZone, todayKey]);
@@ -9547,6 +9549,7 @@ app.whenReady().then(() => {
     const source = snapshot?.source ?? snapshotSource;
     if (source != null && source !== hubModeGeneration) return null;
     const calendar = sessionWindows(snapshot, isNativeLocal || period === 'allTime');
+    if (!calendar) return null;
     const usageTimeZone = calendar.timeZone || settings.usageTimeZone;
     const day = client === 'reasonix' ? reasonixReportingDay(usageTimeZone) : calendar.today?.key;
     const month = client === 'reasonix' ? day?.slice(0, 7) : calendar.month?.key || day?.slice(0, 7);

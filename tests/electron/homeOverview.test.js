@@ -23,6 +23,7 @@ const {
   homeActiveDaysPresentation,
   homeTrendSummary,
   pickHomeHistory,
+  dailyUsageChartDates,
   patchDailyToday,
   historyPreviewKey,
   homeHistorySignature,
@@ -991,6 +992,22 @@ test('pickHomeHistory falls back to the preview rather than shadowing it with an
 test('pickHomeHistory returns an empty-daily shape when both sources are empty', () => {
   assert.deepEqual(pickHomeHistory(null, null), { daily: [] });
   assert.equal(pickHomeHistory(emptyHistory, emptyHistory), emptyHistory);
+});
+
+test('synced charts preserve reporting dates for one device and a mixed-calendar fleet', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const now = Date.parse('2026-12-06T17:00:00Z');
+  const a = { periodWindows: { today: { key: '2026-12-06', endsAt: '2026-12-07T00:00:00Z' } } };
+  const b = { periodWindows: { today: { key: '2026-12-07', endsAt: '2026-12-07T16:00:00Z' } } };
+  const badClock = { periodWindows: { today: { key: '2099-01-01', endsAt: '2099-01-02T00:00:00Z' } } };
+  const daily = [{ date: '2026-12-06', tokens: 400, cost: 4 }, { date: '2026-12-07', tokens: 1_000, cost: 10 }];
+  const host = dailyUsageChartDates(daily, { devices: [b] }, '2026-12-06', now);
+  assert.deepEqual(host, { endDay: '2026-12-07', liveDay: '2026-12-07' });
+  assert.deepEqual(charts.patchTodayBar(daily, 1_100, host.endDay, host.liveDay).slice(-2).map(row => row.tokens), [400, 1_100]);
+  assert.deepEqual(patchDailyToday(daily, host.liveDay, 1_100, 11).map(row => [row.tokens, row.cost]), [[400, 4], [1_100, 11]]);
+  const fleet = dailyUsageChartDates(daily, { devices: [a, b, badClock] }, '2026-12-06', now);
+  assert.deepEqual(fleet, { endDay: '2026-12-07', liveDay: '' });
+  assert.deepEqual(charts.patchTodayBar(daily, 1_500, fleet.endDay, fleet.liveDay).slice(-2).map(row => row.tokens), [400, 1_000]);
 });
 
 test('patchDailyToday overwrites the frozen today bucket with the live headline total', () => {

@@ -3790,8 +3790,23 @@ let renderedFixedCalendar = null;
 function revalidateSyncedPeriodOnRender() {
   const periodKey = state.periodKey;
   const stats = latestBaseStats;
-  if (!isSyncedDerivedPeriod(periodKey)) {
-    renderedFixedCalendar = null;
+  const derived = isSyncedDerivedPeriod(periodKey);
+  const local = !isSyncedStatsContext(stats);
+  const now = Date.now();
+  const previous = renderedFixedCalendar;
+  const localCalendar = local && (derived || periodKey === 'today' || periodKey === 'month');
+  const device = stats?.devices?.[0];
+  if (localCalendar) {
+    const day = fixedPeriodRangesApi.deviceDayState(device, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
+    const calendarKey = JSON.stringify([periodKey === 'month' ? day.slice(0, 7) : day, device?.periodWindows?.timeZone]);
+    renderedFixedCalendar = { periodKey, calendarKey, local: true };
+    if (previous?.local && previous.periodKey === periodKey && previous.calendarKey !== calendarKey
+      && (state.drawer?.kind === 'session' || state.drawer?.kind === 'workspace')) {
+      closeDrawer({ restoreFocus: false });
+    }
+  }
+  if (!derived) {
+    if (!localCalendar) renderedFixedCalendar = null;
     const entry = syncedSessionPagesByPeriod.get(periodKey);
     if (stats && entry && entry.revisionsKey !== syncedSessionPagesRevisionsKey(stats, periodKey)) {
       const base = allTimeSessions ? allTimeSessions.attach(stats) : stats;
@@ -3800,23 +3815,10 @@ function revalidateSyncedPeriodOnRender() {
     }
     return 0;
   }
-  const now = Date.now();
   const midnight = new Date(now);
   midnight.setHours(24, 0, 0, 0);
   let deadline = midnight.getTime();
-  const previous = renderedFixedCalendar;
-  if (!isSyncedStatsContext(stats)) {
-    const device = stats?.devices?.[0];
-    const day = fixedPeriodRangesApi.deviceDayState(device, { now })?.currentKey || fixedPeriodRangesApi.localDayKey(now);
-    const calendarKey = JSON.stringify([day, device?.periodWindows?.timeZone]);
-    deadline = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now) || deadline;
-    renderedFixedCalendar = { periodKey, calendarKey, local: true };
-    if (previous?.local && previous.periodKey === periodKey && previous.calendarKey !== calendarKey
-      && (state.drawer?.kind === 'session' || state.drawer?.kind === 'workspace')) {
-      closeDrawer({ restoreFocus: false });
-    }
-    return deadline;
-  }
+  if (local) return fixedPeriodRangesApi.nextDeviceDayBoundary(device, now) || deadline;
   const calendarKey = stats ? syncedPeriodCalendarKey(stats, periodKey, now) : '';
   const source = stats?.snapshot?.source;
   renderedFixedCalendar = { periodKey, source, calendarKey };

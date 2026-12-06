@@ -406,11 +406,12 @@
   // calendar dates so sparse history cannot shift today's value onto an older
   // row or make the empty days disappear from the chart.
   const TREND_WINDOW_DAYS = 7;
-  function patchTodayBar(points, todayTotal, todayDate = localDayKey()) {
+  function patchTodayBar(points, todayTotal, todayDate = localDayKey(), liveDate) {
     if (!Array.isArray(points)) return [];
-    const liveTotal = n(todayTotal);
-    if (points.length === 0 && liveTotal === 0) return [];
     const date = String(todayDate || localDayKey()).slice(0, 10);
+    const liveDay = liveDate === undefined ? date : liveDate;
+    const liveTotal = liveDay ? n(todayTotal) : 0;
+    if (points.length === 0 && liveTotal === 0) return [];
     const byDate = new Map();
     for (const point of points) {
       const key = String(point?.date || '').slice(0, 10);
@@ -421,8 +422,8 @@
       const key = addDaysUTC(date, offset);
       const point = byDate.get(key);
       result.push(point
-        ? Object.assign({}, point, { tokens: key === date ? liveTotal : n(point.tokens) })
-        : { date: key, tokens: key === date ? liveTotal : 0 });
+        ? Object.assign({}, point, { tokens: key === liveDay ? liveTotal : n(point.tokens) })
+        : { date: key, tokens: key === liveDay ? liveTotal : 0 });
     }
     return result;
   }
