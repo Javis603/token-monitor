@@ -4502,6 +4502,7 @@ test('Dashboard drops cached iCloud session pages at Today and Month accounting 
   const context = vm.createContext({
     Date: { now: () => now }, modelApi,
     state: { settings: {}, statsMode: 'icloud' },
+    isSyncedStatsContext: () => true,
     sessionTitleDisplayApi: null, sessionActivityProjectionApi: null, allTimeSessionsApi: null,
     window: { tokenMonitor: {} }
   });
@@ -4639,7 +4640,8 @@ test('Local Dashboard repaints Yesterday at local midnight without a Stats push'
   const context = {
     state, Date: Clock, latestBaseStats: stats, renderedFixedCalendar: null, drawerRequestToken: 0,
     els: {}, fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
-    isSyncedDerivedPeriod: () => true, isSyncedStatsContext: () => false
+    isSyncedDerivedPeriod: period => period === 'yesterday', isSyncedStatsContext: () => false,
+    syncedSessionPagesByPeriod: new Map()
   };
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   vm.runInNewContext(js.slice(js.indexOf('function closeDrawer('), js.indexOf('function isRemoteSession('))
@@ -4673,6 +4675,17 @@ test('Local Dashboard repaints Yesterday at local midnight without a Stats push'
   render();
   assert.equal(state.drawer, null);
   assert.equal(context.drawerRequestToken, 2);
+  for (const [period, kind] of [['today', 'session'], ['month', 'workspace']]) {
+    state.periodKey = period;
+    state.drawer = { kind };
+    const today = { key: '2026-11-28', endsAt: new Date(now + 60_000).toISOString() };
+    stats.devices = [{ periodWindows: { timeZone: 'Asia/Shanghai', today } }];
+    revalidate();
+    assert.equal(state.drawer.kind, kind);
+    stats.devices = [{ periodWindows: { timeZone: 'Asia/Hong_Kong', today } }];
+    revalidate();
+    assert.equal(state.drawer, null);
+  }
 });
 
 test('native accounting rollover closes only drawers affected by the displayed period', () => {

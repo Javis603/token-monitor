@@ -759,6 +759,28 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
 });
 
+test('session detail does not read live windows for an evicted snapshot', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('  function sessionWindows('), main.indexOf("  ipcMain.handle('stream:status'"));
+  const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
+  const rendererSnapshots = createRendererSnapshots({ source: () => 1 });
+  const lastCollectedDevice = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-12-01' } } };
+  const oldDevice = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-11-30' } } };
+  const { snapshot } = rendererSnapshots.stamp({ devices: [oldDevice] }, {});
+  const handlers = {};
+  vm.runInNewContext(source, {
+    ipcMain: { handle(name, handler) { handlers[name] = handler; } }, rendererSnapshots,
+    hubModeGeneration: 1, snapshotLocalDevices: new WeakMap(), lastCollectedDevice,
+    settings: { deviceId: 'local' }, readSessionDetailForPlatform: args => args, lookupModelPricing: () => null
+  });
+  const read = handlers['session:getDetail'];
+  const args = { client: 'codex', sessionId: 'one', period: 'today' };
+  assert.equal(read(null, { ...args, snapshot }).period, 'range:2026-11-30:2026-11-30');
+  for (let i = 0; i < 3; i++) rendererSnapshots.stamp({ devices: [lastCollectedDevice] }, {});
+  assert.equal(read(null, { ...args, snapshot }), null);
+  assert.equal(read(null, args).period, 'range:2026-12-01:2026-12-01');
+});
+
 test('Reasonix list and detail advance past a stale snapshot at reporting midnight', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf('  function reasonixReportingDay('),

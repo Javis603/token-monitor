@@ -3957,6 +3957,10 @@ function loadReasonixSessionList() {
   reasonixSessionList = request;
   window.tokenMonitor.listReasonixSessions(state.stats?.snapshot).then((periods) => {
     if (reasonixSessionList !== request || reasonixCalendarKey() !== calendar) return;
+    if (!periods) {
+      reasonixSessionList = null;
+      return;
+    }
     request.periods = periods;
     statsRenderScheduler.request();
   }, (error) => {
@@ -6776,9 +6780,9 @@ function renderTrends() {
   // active-time and peak cards below still describe the selected fixed period.
   const selected = charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
-  const today = state.mode === 'local' ? fixedPeriodTodayKey() : charts.localDayKey();
-  const finalPoints = state.period === 'today' && (state.mode !== 'local' || canOverlayCurrentToday())
-    ? charts.patchTodayBar(points, todayTotal, today) : points;
+  const today = fixedPeriodTodayKey();
+  const chartDays = state.period === 'today' ? homeOverviewApi.dailyUsageChartDates(points, state.stats, today) : null;
+  const finalPoints = chartDays ? charts.patchTodayBar(points, todayTotal, chartDays.endDay, chartDays.liveDay) : points;
 
   // A loading range would describe its active time and peak from no data.
   if (finalPoints.length === 0 || state.periodLoadingReason) {
@@ -7042,11 +7046,6 @@ function localReportingDevice() {
 
 function fixedPeriodTodayKey() {
   return fixedPeriodRangesApi.deviceDayState(localReportingDevice())?.currentKey || fixedPeriodRangesApi.localDayKey();
-}
-
-function canOverlayCurrentToday() {
-  const window = localReportingDevice()?.periodWindows?.today;
-  return !window || Date.parse(window.endsAt) > Date.now();
 }
 
 function fixedPeriodHistorySignature() {
@@ -9127,12 +9126,13 @@ function renderHomeTrendsModule() {
   // The snapshot's today bucket lags the live headline total between history ticks;
   // patch today's tokens with the live period total (like the trends sparkline's
   // patchTodayBar) so the heatmap and trend line match the number shown above them.
-  // The key must be the LOCAL day: the period being patched in is local-day scoped.
-  const today = state.mode === 'local' ? fixedPeriodTodayKey() : charts.localDayKey();
+  const { endDay, liveDay } = homeOverviewApi.dailyUsageChartDates(
+    rawDaily, state.stats, state.stats?.devices?.length ? fixedPeriodTodayKey() : charts.localDayKey()
+  );
   const todayPeriod = state.stats?.periods?.today;
-  const points = state.mode !== 'local' || canOverlayCurrentToday() ? homeOverviewApi.patchDailyToday(
+  const points = liveDay ? homeOverviewApi.patchDailyToday(
     rawDaily,
-    today,
+    liveDay,
     Number(todayPeriod?.totalTokens || 0),
     Number(todayPeriod?.costUsd || 0),
     Number(todayPeriod?.unpricedTokens || 0)
@@ -9142,7 +9142,7 @@ function renderHomeTrendsModule() {
   // Stats pushes can carry fresh copies of the same history. Key the heatmap
   // by what it draws so unrelated changes skip both SVG creation and DOM diffing.
   const signature = JSON.stringify([
-    today, heatMetric, currentLocale(), points.map(row => [row?.date, row?.tokens, row?.cost])
+    endDay, heatMetric, currentLocale(), points.map(row => [row?.date, row?.tokens, row?.cost])
   ]);
   let heatmap = state.homeActivityHeatmap;
   if (heatmap?.signature !== signature) {
@@ -9152,7 +9152,7 @@ function renderHomeTrendsModule() {
       intensity: Number(p[intensityField] ?? p.intensity ?? 0)
     }));
     const activity = charts.rollingYearHeatmap(intensityPoints, {
-      endDate: today,
+      endDate: endDay,
       cell: activityLayout.cell,
       gap: activityLayout.gap
     });
