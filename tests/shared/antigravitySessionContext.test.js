@@ -144,16 +144,19 @@ function createConversationDb(envHome, dbPath, rows = []) {
 }
 
 test('antigravityContextWindow maps verified Antigravity models and rejects unknown, typo, or routing ids', () => {
-  assert.equal(antigravityContextWindow('gemini-4-neon'), 1_048_576);
+  assert.equal(antigravityContextWindow('gemini-4-neon'), 512_000);
+  assert.equal(antigravityContextWindow('gemini-4-neon-xhigh'), 512_000);
+  assert.equal(antigravityContextWindow('MODEL_PLACEHOLDER_M535'), 512_000);
+  assert.equal(antigravityContextWindow('gemini-pro-orchestrator-neon'), 512_000);
+  assert.equal(antigravityContextWindow('google/gemini-4-neon'), 512_000);
+  assert.equal(antigravityContextWindow('google/gemini-pro-orchestrator-neon'), 512_000);
   assert.equal(antigravityContextWindow('gemini-4-argon'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-4-carbon'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-4-hydrogen'), 1_048_576);
-  assert.equal(antigravityContextWindow('MODEL_PLACEHOLDER_M535'), 1_048_576);
-  assert.equal(antigravityContextWindow('gemini-pro-orchestrator-neon'), 1_048_576);
+  assert.equal(antigravityContextWindow('gemini-pro-orchestrator'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-3.1-pro-high'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-3-flash-a'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-2.5-pro'), 1_048_576);
-  assert.equal(antigravityContextWindow('google/gemini-4-neon'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-1.5-pro'), 2_097_152);
   assert.equal(antigravityContextWindow('gemini-1.5-flash'), 1_048_576);
 
@@ -214,13 +217,23 @@ test('parseGenMetadataRow extracts API prompt occupancy and rejects malformed or
 });
 
 test('importing antigravity sessionContext does not eagerly load node:sqlite', () => {
-  const script = `require(${JSON.stringify(require.resolve('../../src/shared/providers/antigravity/sessionContext'))});`;
+  const script = [
+    'const Module = require("node:module");',
+    'const origLoad = Module._load;',
+    'let sqliteLoaded = false;',
+    'Module._load = function (request) {',
+    '  if (request === "node:sqlite") sqliteLoaded = true;',
+    '  return origLoad.apply(this, arguments);',
+    '};',
+    `require(${JSON.stringify(require.resolve('../../src/shared/providers/antigravity/sessionContext'))});`,
+    'if (sqliteLoaded) process.exit(42);'
+  ].join('\n');
   const child = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
-  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.status, 0, child.stderr || `exit status ${child.status}`);
   assert.doesNotMatch(child.stderr, /SQLite is an experimental feature/i);
 });
 
-test('gemini-4-neon and gemini-pro-orchestrator-neon use 1,048,576 on DB fallback (matching agy statusLine rather than the 512K compaction threshold) and yield to statusLine', { skip: !sqlite }, (t) => {
+test('gemini-4-neon and gemini-pro-orchestrator-neon use 512,000 on DB fallback (matching Antigravity docs and Desktop 2.38+) and yield to CLI statusLine', { skip: !sqlite }, (t) => {
   const envHome = makeTempHome(t);
   const { home } = envHome;
   const env = { GEMINI_CLI_HOME: path.join(home, 'gemini-cli') };
@@ -255,22 +268,22 @@ test('gemini-4-neon and gemini-pro-orchestrator-neon use 1,048,576 on DB fallbac
   applySessionMetadata({ today: { sessions } }, home, deps);
 
   assert.equal(sessions[`antigravity:${neonDirectId}`].contextTokens, 100_000);
-  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 512_000);
   assert.equal(sessions[`antigravity:${neonOrchId}`].contextTokens, 100_000);
-  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 512_000);
 
-  // If the CLI statusLine reports a reading (e.g. a different runtime window), it takes precedence.
+  // If the CLI statusLine reports a different runtime capacity (e.g. agy CLI 1,048,576), it takes precedence.
   const cliDbFile = cliContextPath({ homeDir: home, env });
   fs.mkdirSync(path.dirname(cliDbFile), { recursive: true });
   const cliDb = new sqlite.DatabaseSync(cliDbFile);
   envHome.track(() => { try { cliDb.close(); } catch (_) {} });
   cliDb.exec('CREATE TABLE context_readings (session_id TEXT PRIMARY KEY, used INTEGER NOT NULL, capacity INTEGER NOT NULL, observed_at INTEGER NOT NULL)');
-  cliDb.prepare('INSERT INTO context_readings VALUES (?, ?, ?, ?)').run(neonDirectId, 102_400, 512_000, now);
+  cliDb.prepare('INSERT INTO context_readings VALUES (?, ?, ?, ?)').run(neonDirectId, 104_858, 1_048_576, now);
 
   applySessionMetadata({ today: { sessions } }, home, deps);
-  assert.equal(sessions[`antigravity:${neonDirectId}`].contextTokens, 102_400);
-  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 512_000);
-  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextTokens, 104_858);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 512_000);
 });
 
 test('Desktop conversation DB supplies context, updates on WAL append, caches unchanged fingerprints, rejects malformed latest usage, and clears on expiry or unknown model', { skip: !sqlite }, (t) => {
@@ -299,7 +312,7 @@ test('Desktop conversation DB supplies context, updates on WAL append, caches un
 
   applySessionMetadata(periods, home, deps);
   assert.equal(row.contextTokens, 100_000);
-  assert.equal(row.contextWindow, 1_048_576);
+  assert.equal(row.contextWindow, 512_000);
   assert.equal(row.totalTokens, 500);
   assert.equal(opens, 1);
 
@@ -405,7 +418,7 @@ test('continuation turns recover model id via model_enum, sibling display labels
 
   assert.deepEqual(
     { t: sessions[`antigravity:${idEnum}`].contextTokens, w: sessions[`antigravity:${idEnum}`].contextWindow },
-    { t: 50_000, w: 1_048_576 }
+    { t: 50_000, w: 512_000 }
   );
   assert.deepEqual(
     { t: sessions[`antigravity:${idSibling}`].contextTokens, w: sessions[`antigravity:${idSibling}`].contextWindow },
@@ -489,7 +502,7 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
   assert.equal(sessions[`antigravity:${cliCleared}`].contextTokens, 0);
   assert.equal(sessions[`antigravity:${cliCleared}`].contextWindow, 0);
   assert.equal(sessions[`antigravity:${desktopOnly}`].contextTokens, 77_777);
-  assert.equal(sessions[`antigravity:${desktopOnly}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${desktopOnly}`].contextWindow, 512_000);
 
   // Holding an exclusive lock on the CLI status-line DB must not fall through
   // to the local conversation DB and resurrect a cleared CLI reading.
@@ -643,7 +656,7 @@ test('collector watch tick refreshes Desktop Antigravity context across today an
 
   await handle.whenIdle();
   assert.equal(updates[0]?.today.sessions[key]?.contextTokens, 120_000);
-  assert.equal(updates[0]?.today.sessions[key]?.contextWindow, 1_048_576);
+  assert.equal(updates[0]?.today.sessions[key]?.contextWindow, 512_000);
   assert.equal(updates[0]?.month.sessions[key]?.contextTokens, 120_000);
 
   conv.append(1, buildGenMetadataBlob({ input: 15_000, cacheRead: 185_000, model: 'gemini-4-neon' }));

@@ -1,8 +1,30 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { openDb } = require('../../src/shared/sqliteReadOnly');
+const { resolveSqlite, openDb } = require('../../src/shared/sqliteReadOnly');
+
+test('sqliteReadOnly loads node:sqlite lazily when resolveSqlite needs the default module', () => {
+  const script = [
+    'const Module = require("node:module");',
+    'const origLoad = Module._load;',
+    'let sqliteLoaded = false;',
+    'Module._load = function (request) {',
+    '  if (request === "node:sqlite") sqliteLoaded = true;',
+    '  return origLoad.apply(this, arguments);',
+    '};',
+    `const { resolveSqlite } = require(${JSON.stringify(require.resolve('../../src/shared/sqliteReadOnly'))});`,
+    'if (sqliteLoaded) process.exit(41);',
+    'if (resolveSqlite({ sqlite: null }) !== null || sqliteLoaded) process.exit(42);',
+    'const injected = { DatabaseSync: function () {} };',
+    'if (resolveSqlite({ sqlite: injected }) !== injected || sqliteLoaded) process.exit(43);'
+  ].join('\n');
+  const child = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr || `exit status ${child.status}`);
+  assert.doesNotMatch(child.stderr, /SQLite is an experimental feature/i);
+  assert.equal(resolveSqlite({ sqlite: null }), null);
+});
 
 test('read-only SQLite initialization returns an open connection to its caller', () => {
   let connection;

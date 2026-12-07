@@ -49,6 +49,7 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MODEL_VERSION_END = '(?:$|[-@:\\[])';
 
 const GEMINI_ONE_FIVE_PRO = /^gemini-1\.5-pro(?:$|[-@:])/;
+const GEMINI_FOUR_NEON = /^gemini-4-neon(?:$|[-@:])/;
 const GEMINI_ONE_MILLION = /^gemini-(?:1\.5-flash|[2-9](?:\.\d+)?|\d{2,}(?:\.\d+)?|pro|flash|ultra|exp)(?:$|[-@:])/;
 const CLAUDE_NATIVE_ONE_MILLION = new RegExp(
   `^claude-(?:opus-(?:5${MODEL_VERSION_END}|4[.-](?:7|8)${MODEL_VERSION_END})`
@@ -149,13 +150,15 @@ function canonicalAntigravityModel(raw) {
  * @returns {number}
  */
 function antigravityContextWindow(model) {
-  const canonical = canonicalAntigravityModel(model).toLowerCase();
-  if (!canonical) return 0;
-  const stripped = canonical
+  const trimmed = String(model || '').trim().toLowerCase();
+  if (!trimmed || isRoutingModelLabel(trimmed)) return 0;
+  const withoutProvider = trimmed
     .replace(/^(?:(?:global|us|eu|apac|au|jp)\.)?(?:vertex-anthropic|anthropic|google|vertex|openai)\//, '')
     .replace(/^(?:(?:global|us|eu|apac|au|jp)\.)?anthropic\./, '');
+  const stripped = canonicalAntigravityModel(withoutProvider).toLowerCase();
   if (!stripped || isRoutingModelLabel(stripped)) return 0;
   if (GEMINI_ONE_FIVE_PRO.test(stripped)) return 2_097_152;
+  if (GEMINI_FOUR_NEON.test(stripped)) return 512_000;
   if (GEMINI_ONE_MILLION.test(stripped)) return 1_048_576;
   const hasOneMillionModifier = stripped.includes('[1m]');
   const claudeBase = hasOneMillionModifier ? stripped.replace(/\[1m\]/g, '') : stripped;
