@@ -2875,9 +2875,11 @@ function startCollector(options) {
           dateKey: saved.dateKey,
           calendarKey: saved.calendarKey,
           sessionIdentityVersion: saved.sessionIdentityVersion,
-          today: saved.today,
-          month: saved.month,
-          allTime: saved.allTime,
+          // Normalize persisted periods once at the disk boundary so warm ticks
+          // and downstream archive replay never see legacy aliases or missing maps.
+          today: normalizePeriod(saved.today, { projectsEnabled: options.projectsEnabled }),
+          month: normalizePeriod(saved.month, { projectsEnabled: options.projectsEnabled }),
+          allTime: normalizePeriod(saved.allTime, { projectsEnabled: options.projectsEnabled }),
           t3Titles: saved.t3Titles,
           todayT3Titles: saved.todayT3Titles,
           catalogTitleSources: saved.catalogTitleSources,

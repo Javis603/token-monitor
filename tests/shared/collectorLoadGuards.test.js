@@ -3675,7 +3675,10 @@ test('smart collection coalesces watch events into one targeted interval tick', 
   }
 });
 
-test('smart collection keeps events received during a scan pending', async () => {
+test('smart collection keeps events received during a scan pending', async (t) => {
+  // Freeze the calendar (timers stay real): a scan that crosses local midnight
+  // is legitimately promoted to a full rescan.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
   const tmp = withTmpHome([path.join('.claude', 'projects')]);
   const originalHomedir = os.homedir;
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
@@ -4844,7 +4847,9 @@ test('smart collection acknowledges the latest activity revision after tick coal
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  let spawnDelayMs = 0;
+  // A held scan stays in flight until the test releases it, so the watch event
+  // lands mid-tick however slow the runner is.
+  let heldScan = null;
   childProcess.spawn = withoutWindowedScan((_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
@@ -4852,10 +4857,11 @@ test('smart collection acknowledges the latest activity revision after tick coal
     child.stderr = new EventEmitter();
     child.stdin = { end: () => {} };
     child.kill = () => {};
-    setTimeout(() => {
+    const finish = () => {
       child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
       child.emit('close', 0);
-    }, spawnDelayMs);
+    };
+    if (heldScan) heldScan.then(finish); else setTimeout(finish, 0);
     return child;
   });
 
@@ -4881,11 +4887,18 @@ test('smart collection acknowledges the latest activity revision after tick coal
 
     await waitForCondition(() => updates.length === 1);
     await new Promise((resolve) => setImmediate(resolve));
-    spawnDelayMs = 35;
+    let releaseScan;
+    heldScan = new Promise((resolve) => { releaseScan = resolve; });
     const manualTick = handle.tick('manual');
     await waitForCondition(() => calls.length === 4);
+    // Let the 40ms interval come due while the manual scan is held.
     await new Promise((resolve) => setTimeout(resolve, 50));
     watchHandler('change', '/fake/during-manual.jsonl');
+    // The next smart interval check must see that activity while the scan is
+    // still held, so it queues behind the manual tick instead of running alone.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    heldScan = null;
+    releaseScan();
 
     await manualTick;
     await waitForCondition(() => updates.length === 3);

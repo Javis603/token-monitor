@@ -781,7 +781,8 @@ for (const [protocol, executorCommand] of [
   });
 }
 
-test('a live notification drives the real collector debounce and exact warm period update', { timeout: 5000 }, async (t) => {
+// Usually under 1s; overloaded Windows runners have taken over 8s here.
+test('a live notification drives the real collector debounce and exact warm period update', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');
@@ -835,7 +836,7 @@ test('a live notification drives the real collector debounce and exact warm peri
   assert.equal(store.agentObserverRequested(), false);
 });
 
-test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 5000 }, async (t) => {
+test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');

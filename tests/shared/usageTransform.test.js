@@ -297,3 +297,57 @@ test('the transform reads no setting outside the ones a worker is handed', () =>
     { clients: 'codex', projectsEnabled: false, claudeDesktopSplitEnabled: false }
   );
 });
+
+test('only live non-preview transform shares canonical rows while project() and previews stay isolated and normalized', () => {
+  const { captureArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
+  const { deviceRecordFromAnchor } = require('../../src/shared/anchorSeed');
+  const { collectionCalendarKey, configFingerprint } = require('../../src/shared/collector');
+  const { localDay } = require('../../src/shared/archiveHelpers');
+  const now = new Date(AT);
+  const source = summary(42);
+  source.nativeRanges = { last7: normalizePeriod(source.allTime) };
+  source.nativeRangeWindows = { last7: { start: '2026-07-03', end: '2026-07-09' } };
+  const claude = normalizePeriod({ totalTokens: 40, clients: { claude: 40 }, sessions: { 'claude:cl1': { client: 'claude', sessionId: 'cl1', totalTokens: 40 } } });
+  const settings = { clients: 'codex', projectsEnabled: true, archivedClientUsage: captureArchivedClientUsage({}, { today: claude, allTime: claude }, ['claude'], now) };
+  const transform = createUsageTransform({ store: fakeStore(), getSettings: () => settings });
+
+  // Public project() detaches nativeRanges, archived client sessions, and retained session maps, and normalizes legacy disk anchors.
+  const rawAllTime = JSON.parse(JSON.stringify(source.allTime));
+  delete rawAllTime.clientUnclassifiedTokens;
+  rawAllTime.clients['lm-studio'] = 20;
+  rawAllTime.sessions['lm-studio:s1'] = { client: 'lm-studio', sessionId: 's1', totalTokens: 20, models: { qwen: 20 } };
+  const seed = deviceRecordFromAnchor({
+    dateKey: localDay(now), calendarKey: collectionCalendarKey(now),
+    today: source.today, month: source.month, allTime: rawAllTime,
+    configFingerprint: configFingerprint('codex', '2024-01-01', true), fullScanAt: AT
+  }, { clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: true, wslScanEnabled: false, now });
+  seed.nativeRanges = { last7: normalizePeriod(source.allTime) };
+  const retained = captureSessionUsageArchive({}, {
+    updatedAt: AT,
+    allTime: normalizePeriod({ totalTokens: 11, clients: { codex: 11 }, sessions: { 'codex:r1': { client: 'codex', sessionId: 'r1', totalTokens: 11, models: { 'gpt-5': 11 } } } })
+  }, now);
+  const projected = transform.project(seed, retained, now);
+  projected.nativeRanges.last7.sessions['codex:c1'].totalTokens = 999;
+  projected.allTime.sessions['claude:cl1'].totalTokens = 999;
+  projected.allTime.sessions['codex:r1'].models['gpt-5'] = 999;
+  assert.equal(seed.nativeRanges.last7.sessions['codex:c1'].totalTokens, 42);
+  assert.equal(settings.archivedClientUsage.clients.claude.periods.allTime.sessions['claude:cl1'].totalTokens, 40);
+  assert.equal(retained.sessions['codex:r1'].periods.allTime.models['gpt-5'], 11);
+  assert.ok(projected.allTime.sessions['lmstudio:s1'] && !projected.allTime.sessions['lm-studio:s1']);
+
+  // Live non-preview transform() shares nativeRanges without mutating source.
+  const visible = transform.transform(source);
+  assert.equal(visible.allTime.totalTokens, 82);
+  assert.equal(visible.nativeRanges.last7.sessions['codex:c1'], source.nativeRanges.last7.sessions['codex:c1']);
+
+  // Progressive preview with sessionUsageArchiveEnabled: false still normalizes raw titles and detaches nativeRanges.
+  settings.sessionUsageArchiveEnabled = false;
+  const preview = {
+    updatedAt: AT,
+    today: { ...JSON.parse(JSON.stringify(source.today)), sessions: { 'codex:c1': { ...JSON.parse(JSON.stringify(source.today.sessions['codex:c1'])), title: '  hello\nworld  ' } } },
+    nativeRanges: { last7: JSON.parse(JSON.stringify(source.allTime)) }
+  };
+  const previewOut = transform.transform(preview, 'progress', { preview: true });
+  assert.equal(previewOut.today.sessions['codex:c1'].title, 'hello world');
+  assert.notEqual(previewOut.nativeRanges.last7.sessions['codex:c1'], preview.nativeRanges.last7.sessions['codex:c1']);
+});

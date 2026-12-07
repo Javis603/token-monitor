@@ -17,6 +17,7 @@ const {
 } = archiveApi;
 
 const { localDate } = require('../helpers/localTime');
+const { normalizePeriod } = require('../../src/shared/usage');
 
 function deviceRecord() {
   return {
@@ -738,4 +739,67 @@ test('a disabled Claude Desktop split reaches both apply and prune', () => {
   assert.equal(Number(on.periods.allTime.totalTokens || 0), 0, 'split on: tracked claude skips its archived copy');
   const off = applyArchivedClientUsage(live, archive, { activeClients: 'claude', now, claudeDesktopSplitEnabled: false });
   assert.equal(off.periods.allTime.totalTokens, 100, 'split off: the merged remainder is replayed');
+});
+
+test('canonicalSummary replay matches full replay, shares live rows, and preserves between-entry normalization', () => {
+  const freeze = (v) => {
+    if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+      for (const c of Object.values(v)) freeze(c);
+      Object.freeze(v);
+    }
+    return v;
+  };
+  const now = localNoon(2026, 9, 1);
+  const day = localDayKey(now);
+  const month = day.slice(0, 7);
+  const makePeriod = (entries) => normalizePeriod(liveSummary(now, entries).periods.allTime);
+  const live = freeze({
+    updatedAt: now.toISOString(),
+    today: makePeriod({ codex: [['c1', 50]] }),
+    month: makePeriod({ codex: [['c1', 50], ['c2', 75]] }),
+    allTime: makePeriod({ codex: [['c1', 50], ['c2', 75]], omp: [['omp1', 40]] }),
+    nativeRanges: { last7: makePeriod({ codex: [['c1', 50], ['c2', 75]] }) }
+  });
+  const captured = captureArchivedClientUsage(
+    legacyMergedArchive(now),
+    liveSummary(now, { hermes: [['h1', 30]], cline: [['cl1', 20]] }),
+    ['hermes', 'cline'],
+    now
+  );
+  const opts = { activeClients: 'codex,omp', now, shareSessions: true, canonicalSummary: true };
+  const baseline = applyArchivedClientUsage(live, captured, { activeClients: 'codex,omp', now });
+  const fast = applyArchivedClientUsage(live, captured, opts);
+  assert.deepEqual(JSON.parse(JSON.stringify(fast)), JSON.parse(JSON.stringify(baseline)));
+  assert.equal(fast.allTime.sessions['codex:c1'], live.allTime.sessions['codex:c1']);
+  assert.equal(fast.nativeRanges.last7.sessions['codex:c1'], live.nativeRanges.last7.sessions['codex:c1']);
+
+  // Between-entry aggregate normalization: Pi imbalance (total 20, output 100) + uppercase GPT-5 before Cursor/Gemini.
+  const imbalanced = {
+    allTime: normalizePeriod({
+      totalTokens: 80, unclassifiedTokens: 10, capabilities: { tokenComponents: false },
+      clients: { omp: 80 }, clientUnclassifiedTokens: { omp: 10 },
+      models: { 'gpt-5': 80 }, modelUnclassifiedTokens: { 'gpt-5': 10 },
+      clientModels: { omp: { 'gpt-5': 80 } }, sessions: {}
+    })
+  };
+  const multi = {
+    version: 1,
+    clients: {
+      pi: {
+        client: 'pi', capturedAt: now.toISOString(), day, month, clientIdentityGeneration: 2,
+        periods: { allTime: { totalTokens: 20, costUsd: 0.02, models: { 'GPT-5': 20 }, modelCosts: { 'GPT-5': 0.02 }, sessions: { 'pi:s1': { client: 'pi', sessionId: 's1', totalTokens: 100, outputTokens: 100, costUsd: 0.1, models: { 'GPT-5': 100 } } } } }
+      },
+      cursor: {
+        client: 'cursor', capturedAt: now.toISOString(), day, month, clientIdentityGeneration: 2,
+        periods: { allTime: { totalTokens: 110, costUsd: 0.11, models: { 'gpt-5': 110 }, modelCosts: { 'gpt-5': 0.11 }, sessions: { 'cursor:c1': { client: 'cursor', sessionId: 'c1', totalTokens: 10, outputTokens: 10, models: { 'gpt-5': 10 } } } } }
+      }
+    }
+  };
+  const multiFast = applyArchivedClientUsage(imbalanced, multi, { activeClients: 'omp', now, shareSessions: true, canonicalSummary: true });
+  const multiBase = applyArchivedClientUsage(imbalanced, multi, { activeClients: 'omp', now });
+  assert.equal(multiFast.allTime.totalTokens, 210);
+  assert.equal(multiFast.allTime.outputTokens, 110);
+  assert.equal(multiFast.allTime.unclassifiedTokens, 100);
+  assert.deepEqual(multiFast.allTime.models, { 'gpt-5': 210 });
+  assert.deepEqual(JSON.parse(JSON.stringify(multiFast)), JSON.parse(JSON.stringify(multiBase)));
 });

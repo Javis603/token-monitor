@@ -1407,6 +1407,52 @@ test('Home drops the rows unchecked on a provider\'s usage-item list, MiMo\'s sy
   assert.deepEqual(byProvider.mimo, ['Balance']);
 });
 
+test('Home displays Codex credits without inferring a quota percentage and respects hiding credits', () => {
+  const usageItems = require('../../src/shared/limits/usageItems');
+  const codexProvider = {
+    provider: 'codex',
+    windows: [
+      { kind: 'session', label: 'Session', remainingPercent: 85 },
+      { kind: 'weekly', label: 'Weekly', remainingPercent: 60 },
+      { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 0, currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const [shown] = homeLimitAccountsForProviders({
+    providers: [codexProvider],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5
+  });
+  assert.equal(shown.lowestRemaining, 60, 'zero top-up credits must not fabricate an exhausted 0% quota');
+  const credits = shown.windows.find((window) => window.metric === 'credits');
+  assert.equal(credits.remaining, 0);
+  assert.equal(credits.currency, 'CREDITS');
+  assert.equal(credits.remainingPercent, null);
+  assert.equal(credits.showMeter, false);
+
+  const [hidden] = homeLimitAccountsForProviders({
+    providers: [codexProvider],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5,
+    isWindowHidden: (providerId, window) => usageItems.isLimitWindowHidden({ codex: ['credits'] }, providerId, window)
+  });
+  assert.deepEqual(hidden.windows.map((window) => window.label), ['Session', 'Weekly']);
+
+  const [unlimited] = homeLimitAccountsForProviders({
+    providers: [{
+      provider: 'codex',
+      windows: [{ kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }]
+    }],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5
+  });
+  assert.equal(unlimited.windows.length, 1);
+  assert.equal(unlimited.windows[0].detail, 'Unlimited');
+  assert.equal(unlimited.windows[0].remainingPercent, null);
+});
+
 test('Home withholds a year count until full history is available', () => {
   assert.deepEqual(homeActiveDaysPresentation({
     summary: { activeDays: 450, activeDaysComplete: false },

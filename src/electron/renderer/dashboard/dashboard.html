@@ -116,13 +116,17 @@
                     <span id="dashHeroCoverage" class="dash-hero-coverage hidden" role="status"></span>
                   </div>
                   <dl class="dash-hero-activity">
-                    <div>
-                      <dt class="dash-hero-metric-label dash-hero-metric-time" data-i18n="trends.activeTime">Active time</dt>
-                      <dd id="dashHeroActiveTime" class="dash-hero-meta-v">—</dd>
+                    <div hidden>
+                      <dt class="dash-hero-metric-label dash-hero-metric-sessions" data-i18n="dashboard.work.sessions">Sessions</dt>
+                      <dd id="dashHeroSessions" class="dash-hero-meta-v">—</dd>
                     </div>
                     <div>
                       <dt class="dash-hero-metric-label dash-hero-metric-messages" data-i18n="dashboard.stat.messages">Messages</dt>
                       <dd id="dashHeroMessages" class="dash-hero-meta-v">—</dd>
+                    </div>
+                    <div>
+                      <dt class="dash-hero-metric-label dash-hero-metric-time" data-i18n="trends.activeTime">Active time</dt>
+                      <dd id="dashHeroActiveTime" class="dash-hero-meta-v">—</dd>
                     </div>
                   </dl>
                 </div>
@@ -357,6 +361,7 @@
     <script src="../settingsListFilter.js"></script>
     <script src="../../windowsBackdropMode.js"></script>
     <script src="../accountIdentity.js"></script>
+    <script src="../overlayScrollbar.js" data-surfaces="dashboard"></script>
     <script src="dashboardModel.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
