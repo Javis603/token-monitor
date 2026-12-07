@@ -57,10 +57,11 @@ function buildGenMetadataBlob({
   compactionThreshold = 512000,
   estimatedTokens = 0,
   extraConfigSize = 0,
-  includeUsage = true
+  includeUsage = true,
+  rawUsageBuf = null
 } = {}) {
   const usageParts = [];
-  if (includeUsage) {
+  if (includeUsage && !rawUsageBuf) {
     usageParts.push(protoVarint(1, 1535));
     if (input) usageParts.push(protoVarint(2, input));
     if (output) usageParts.push(protoVarint(3, output));
@@ -69,7 +70,8 @@ function buildGenMetadataBlob({
     if (reasoning) usageParts.push(protoVarint(9, reasoning));
   }
   const chatParts = [];
-  if (usageParts.length) chatParts.push(protoBytes(4, Buffer.concat(usageParts)));
+  if (rawUsageBuf) chatParts.push(protoBytes(4, rawUsageBuf));
+  else if (usageParts.length) chatParts.push(protoBytes(4, Buffer.concat(usageParts)));
   if (compactionThreshold || estimatedTokens) {
     // Mirror Antigravity's chatModel.#9: #2 = u64::MAX sentinel, #10 = { #1: estimate, #4: compaction threshold }.
     const budgetParts = [];
@@ -91,14 +93,34 @@ function buildGenMetadataBlob({
   return Buffer.concat(rootParts);
 }
 
+/**
+ * Create a temporary home whose cleanup always stops tracked collectors and
+ * closes tracked SQLite handles (LIFO) before removing the directory, so
+ * Windows never hits EBUSY on still-open SQLite files.
+ */
 function makeTempHome(t, prefix = 'antigravity-context-') {
   const temp = fs.realpathSync.native(os.tmpdir());
   const home = fs.mkdtempSync(path.join(temp, prefix));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  return home;
+  const cleanups = [];
+  t.after(async () => {
+    try {
+      while (cleanups.length > 0) {
+        const fn = cleanups.pop();
+        await fn();
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+  return {
+    home,
+    track(fn) {
+      cleanups.push(fn);
+    }
+  };
 }
 
-function createConversationDb(t, dbPath, rows = []) {
+function createConversationDb(envHome, dbPath, rows = []) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new sqlite.DatabaseSync(dbPath);
   let closed = false;
@@ -107,7 +129,7 @@ function createConversationDb(t, dbPath, rows = []) {
     closed = true;
     try { db.close(); } catch (_) {}
   };
-  t.after(close);
+  envHome.track(close);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0)');
   const insert = db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)');
@@ -121,7 +143,7 @@ function createConversationDb(t, dbPath, rows = []) {
   };
 }
 
-test('antigravityContextWindow maps supported Antigravity models and rejects unknown or routing ids', () => {
+test('antigravityContextWindow maps verified Antigravity models and rejects unknown, typo, or routing ids', () => {
   assert.equal(antigravityContextWindow('gemini-4-neon'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-4-argon'), 1_048_576);
   assert.equal(antigravityContextWindow('gemini-4-carbon'), 1_048_576);
@@ -137,21 +159,27 @@ test('antigravityContextWindow maps supported Antigravity models and rejects unk
 
   assert.equal(antigravityContextWindow('claude-opus-4-6-thinking'), 200_000);
   assert.equal(antigravityContextWindow('claude-sonnet-4-5'), 200_000);
+  assert.equal(antigravityContextWindow('claude-3-5-sonnet-20241022'), 200_000);
   assert.equal(antigravityContextWindow('anthropic/claude-sonnet-4-6'), 200_000);
   assert.equal(antigravityContextWindow('claude-opus-4-7'), 1_000_000);
   assert.equal(antigravityContextWindow('claude-opus-4.8'), 1_000_000);
   assert.equal(antigravityContextWindow('claude-opus-5'), 1_000_000);
+  assert.equal(antigravityContextWindow('claude-opus-5-5-medium'), 1_000_000);
   assert.equal(antigravityContextWindow('claude-sonnet-5'), 1_000_000);
+  assert.equal(antigravityContextWindow('claude-sonnet-5-5-low'), 1_000_000);
   assert.equal(antigravityContextWindow('claude-sonnet-4-6[1m]'), 1_000_000);
 
   assert.equal(antigravityContextWindow('gpt-oss-120b-medium'), 131_072);
 
   assert.equal(antigravityContextWindow('gemini-default'), 0);
+  assert.equal(antigravityContextWindow('claude-typo-99'), 0);
+  assert.equal(antigravityContextWindow('claude-unknown-model'), 0);
+  assert.equal(antigravityContextWindow('unrecognized-private-model[1m]'), 0);
   assert.equal(antigravityContextWindow('unknown-custom-model'), 0);
   assert.equal(antigravityContextWindow(''), 0);
 });
 
-test('parseGenMetadataRow extracts API prompt occupancy and ignores output, compaction threshold, and malformed blobs', () => {
+test('parseGenMetadataRow extracts API prompt occupancy and rejects malformed or overflowing usage blocks', () => {
   const blob = buildGenMetadataBlob({
     input: 8_076,
     output: 2_580,
@@ -176,11 +204,13 @@ test('parseGenMetadataRow extracts API prompt occupancy and ignores output, comp
     displayLabel: 'Gemini 4 Neon (XHigh)'
   });
 
-  // Malformed wire type / truncated payload / overflow varint fail closed.
+  // Malformed wire type / truncated payload / malformed or overflowing usage block fail closed.
   assert.equal(parseGenMetadataRow(Buffer.from([0x0b])), null); // wire type 3 (deprecated start-group)
   assert.equal(parseGenMetadataRow(Buffer.from([0x0a, 0x10, 0x01])), null); // truncated length-delimited
   const overflowUsage = protoBytes(1, protoBytes(4, protoVarint(2, 0xffffffffffffffffn)));
-  assert.equal(parseGenMetadataRow(overflowUsage)?.contextTokens, 0);
+  assert.equal(parseGenMetadataRow(overflowUsage), null);
+  const corruptUsage = buildGenMetadataBlob({ rawUsageBuf: Buffer.from([0x0b]), model: 'gemini-4-neon' });
+  assert.equal(parseGenMetadataRow(corruptUsage), null);
 });
 
 test('importing antigravity sessionContext does not eagerly load node:sqlite', () => {
@@ -190,11 +220,65 @@ test('importing antigravity sessionContext does not eagerly load node:sqlite', (
   assert.doesNotMatch(child.stderr, /SQLite is an experimental feature/i);
 });
 
-test('Desktop conversation DB supplies context, updates on WAL append, caches unchanged fingerprints, and clears on expiry or unknown model', { skip: !sqlite }, (t) => {
-  const home = makeTempHome(t);
+test('gemini-4-neon and gemini-pro-orchestrator-neon use 1,048,576 on DB fallback (matching agy statusLine rather than the 512K compaction threshold) and yield to statusLine', { skip: !sqlite }, (t) => {
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
+  const env = { GEMINI_CLI_HOME: path.join(home, 'gemini-cli') };
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const neonDirectId = '1349661f-2212-4dae-b0b5-000000000061';
+  const neonOrchId = '1349661f-2212-4dae-b0b5-000000000062';
+
+  createConversationDb(envHome, path.join(home, '.gemini', 'antigravity', 'conversations', `${neonDirectId}.db`), [
+    buildGenMetadataBlob({
+      input: 100_000,
+      model: 'gemini-4-neon',
+      displayLabel: 'Gemini 4 Neon (Low)',
+      compactionThreshold: 512_000,
+      estimatedTokens: 112_000
+    })
+  ]);
+  createConversationDb(envHome, path.join(home, '.gemini', 'antigravity', 'conversations', `${neonOrchId}.db`), [
+    buildGenMetadataBlob({
+      input: 100_000,
+      model: 'gemini-pro-orchestrator-neon',
+      displayLabel: 'Orchestrator (Neon)',
+      compactionThreshold: 512_000,
+      estimatedTokens: 112_000
+    })
+  ]);
+
+  const sessions = Object.fromEntries([neonDirectId, neonOrchId].map((sessionId) => [
+    `antigravity:${sessionId}`,
+    { client: 'antigravity', sessionId, lastUsedAt: new Date(now).toISOString(), totalTokens: 100_000 }
+  ]));
+  const deps = { sqlite, env, antigravityTitleCache: new Map(), antigravityContextCache: new Map(), now };
+  applySessionMetadata({ today: { sessions } }, home, deps);
+
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextTokens, 100_000);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 1_048_576);
+  assert.equal(sessions[`antigravity:${neonOrchId}`].contextTokens, 100_000);
+  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 1_048_576);
+
+  // If the CLI statusLine reports a reading (e.g. a different runtime window), it takes precedence.
+  const cliDbFile = cliContextPath({ homeDir: home, env });
+  fs.mkdirSync(path.dirname(cliDbFile), { recursive: true });
+  const cliDb = new sqlite.DatabaseSync(cliDbFile);
+  envHome.track(() => { try { cliDb.close(); } catch (_) {} });
+  cliDb.exec('CREATE TABLE context_readings (session_id TEXT PRIMARY KEY, used INTEGER NOT NULL, capacity INTEGER NOT NULL, observed_at INTEGER NOT NULL)');
+  cliDb.prepare('INSERT INTO context_readings VALUES (?, ?, ?, ?)').run(neonDirectId, 102_400, 512_000, now);
+
+  applySessionMetadata({ today: { sessions } }, home, deps);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextTokens, 102_400);
+  assert.equal(sessions[`antigravity:${neonDirectId}`].contextWindow, 512_000);
+  assert.equal(sessions[`antigravity:${neonOrchId}`].contextWindow, 1_048_576);
+});
+
+test('Desktop conversation DB supplies context, updates on WAL append, caches unchanged fingerprints, rejects malformed latest usage, and clears on expiry or unknown model', { skip: !sqlite }, (t) => {
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
   const id = '1349661f-2212-4dae-b0b5-000000000010';
   const dbPath = path.join(home, '.gemini', 'antigravity', 'conversations', `${id}.db`);
-  const conv = createConversationDb(t, dbPath, [
+  const conv = createConversationDb(envHome, dbPath, [
     buildGenMetadataBlob({ input: 20_000, cacheRead: 80_000, output: 900, model: 'gemini-4-neon' })
   ]);
 
@@ -233,20 +317,26 @@ test('Desktop conversation DB supplies context, updates on WAL append, caches un
   assert.equal(row.contextWindow, 200_000);
   assert.equal(opens, 2);
 
-  // An empty/zero-usage trailing row does not erase the last valid generation.
+  // A well-formed empty/zero-usage trailing row does not erase the last valid generation.
   conv.append(2, buildGenMetadataBlob({ includeUsage: false, model: 'claude-opus-4-6-thinking' }));
   applySessionMetadata(periods, home, deps);
   assert.equal(row.contextTokens, 40_000);
   assert.equal(row.contextWindow, 200_000);
 
+  // A malformed usage block on the newest row fails closed instead of silently reusing an older generation.
+  conv.append(3, buildGenMetadataBlob({ rawUsageBuf: Buffer.from([0x0b]), model: 'claude-opus-4-6-thinking' }));
+  applySessionMetadata(periods, home, deps);
+  assert.equal(row.contextTokens, 0);
+  assert.equal(row.contextWindow, 0);
+
   // Switching to an unrecognized model clears the stale gauge instead of guessing a denominator.
-  conv.append(3, buildGenMetadataBlob({ input: 50_000, model: 'unrecognized-private-model' }));
+  conv.append(4, buildGenMetadataBlob({ input: 50_000, model: 'unrecognized-private-model' }));
   applySessionMetadata(periods, home, deps);
   assert.equal(row.contextTokens, 0);
   assert.equal(row.contextWindow, 0);
 
   // Restoring a recognized model then expiring past 30 minutes clears the gauge without reopening.
-  conv.append(4, buildGenMetadataBlob({ input: 55_000, model: 'gemini-4-argon' }));
+  conv.append(5, buildGenMetadataBlob({ input: 55_000, model: 'gemini-4-argon' }));
   const metadataCache = new Map();
   applySessionMetadata(periods, home, { ...deps, metadataCache });
   assert.equal(row.contextTokens, 55_000);
@@ -268,36 +358,44 @@ test('Desktop conversation DB supplies context, updates on WAL append, caches un
   assert.equal(opens, opensBeforeExpiry);
 });
 
-test('continuation turns recover model id via model_enum, sibling display labels, or verified labels and fail closed on ambiguity', { skip: !sqlite }, (t) => {
-  const home = makeTempHome(t);
+test('continuation turns recover model id via model_enum, sibling display labels, or verified labels and fail closed on ambiguity or missing identity', { skip: !sqlite }, (t) => {
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
   const now = Date.parse('2026-12-06T12:00:00Z');
   const convDir = path.join(home, '.gemini', 'antigravity', 'conversations');
 
   const idEnum = '1349661f-2212-4dae-b0b5-000000000021';
-  createConversationDb(t, path.join(convDir, `${idEnum}.db`), [
+  createConversationDb(envHome, path.join(convDir, `${idEnum}.db`), [
     buildGenMetadataBlob({ input: 12_000, cacheRead: 38_000, model: '', modelEnum: 'MODEL_PLACEHOLDER_M535' })
   ]);
 
   const idSibling = '1349661f-2212-4dae-b0b5-000000000022';
-  createConversationDb(t, path.join(convDir, `${idSibling}.db`), [
+  createConversationDb(envHome, path.join(convDir, `${idSibling}.db`), [
     buildGenMetadataBlob({ input: 10_000, model: 'gemini-pro-default', displayLabel: 'Gemini 3.1 Pro (High)' }),
     buildGenMetadataBlob({ input: 15_000, model: 'gemini-pro-agent', displayLabel: 'Gemini 3.1 Pro (High)' }),
     buildGenMetadataBlob({ input: 2_000, cacheRead: 48_000, model: '', displayLabel: 'Gemini 3.1 Pro (High)' })
   ]);
 
   const idAmbiguous = '1349661f-2212-4dae-b0b5-000000000023';
-  createConversationDb(t, path.join(convDir, `${idAmbiguous}.db`), [
+  createConversationDb(envHome, path.join(convDir, `${idAmbiguous}.db`), [
     buildGenMetadataBlob({ input: 10_000, model: 'claude-opus-4-6-thinking', displayLabel: 'Custom Label' }),
     buildGenMetadataBlob({ input: 12_000, model: 'claude-opus-4-7', displayLabel: 'Custom Label' }),
     buildGenMetadataBlob({ input: 2_000, cacheRead: 40_000, model: 'gemini-default', displayLabel: 'Custom Label' })
   ]);
 
   const idVerified = '1349661f-2212-4dae-b0b5-000000000024';
-  createConversationDb(t, path.join(convDir, `${idVerified}.db`), [
+  createConversationDb(envHome, path.join(convDir, `${idVerified}.db`), [
     buildGenMetadataBlob({ input: 25_000, model: 'gemini-default', displayLabel: 'Gemini 3.5 Flash (High)' })
   ]);
 
-  const sessions = Object.fromEntries([idEnum, idSibling, idAmbiguous, idVerified].map((sessionId) => [
+  const idUnidentified = '1349661f-2212-4dae-b0b5-000000000025';
+  createConversationDb(envHome, path.join(convDir, `${idUnidentified}.db`), [
+    buildGenMetadataBlob({ input: 10_000, model: 'claude-opus-4-6-thinking', displayLabel: 'Claude Opus 4.6' }),
+    buildGenMetadataBlob({ input: 30_000, model: '', modelEnum: '', displayLabel: '' })
+  ]);
+
+  const ids = [idEnum, idSibling, idAmbiguous, idVerified, idUnidentified];
+  const sessions = Object.fromEntries(ids.map((sessionId) => [
     `antigravity:${sessionId}`,
     { client: 'antigravity', sessionId, lastUsedAt: new Date(now).toISOString(), totalTokens: 10 }
   ]));
@@ -318,10 +416,12 @@ test('continuation turns recover model id via model_enum, sibling display labels
     { t: sessions[`antigravity:${idVerified}`].contextTokens, w: sessions[`antigravity:${idVerified}`].contextWindow },
     { t: 25_000, w: 1_048_576 }
   );
+  assert.equal(sessions[`antigravity:${idUnidentified}`].contextWindow, 0);
 });
 
-test('T3 ACP and CLI status-line readings take precedence over local conversation DB, including explicit clears', { skip: !sqlite }, (t) => {
-  const home = makeTempHome(t);
+test('T3 ACP and CLI status-line readings take precedence over local conversation DB, including explicit clears and locked CLI DB writes', { skip: !sqlite }, (t) => {
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
   const env = { GEMINI_CLI_HOME: path.join(home, 'gemini-cli') };
   const now = Date.parse('2026-12-06T12:00:00Z');
   const t3Current = '1349661f-2212-4dae-b0b5-000000000031';
@@ -332,12 +432,12 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
 
   // Write local conversation DBs for every session so fallback precedence is exercised.
   for (const id of [t3Current, t3Historical, desktopOnly]) {
-    createConversationDb(t, path.join(home, '.gemini', 'antigravity', 'conversations', `${id}.db`), [
+    createConversationDb(envHome, path.join(home, '.gemini', 'antigravity', 'conversations', `${id}.db`), [
       buildGenMetadataBlob({ input: 77_777, model: 'gemini-4-neon' })
     ]);
   }
   for (const id of [cliActive, cliCleared]) {
-    createConversationDb(t, path.join(env.GEMINI_CLI_HOME, 'antigravity-cli', 'conversations', `${id}.db`), [
+    createConversationDb(envHome, path.join(env.GEMINI_CLI_HOME, 'antigravity-cli', 'conversations', `${id}.db`), [
       buildGenMetadataBlob({ input: 88_888, model: 'gemini-4-neon' })
     ]);
   }
@@ -346,7 +446,7 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
   const t3Dir = path.join(home, '.t3', 'userdata');
   fs.mkdirSync(t3Dir, { recursive: true });
   const t3Db = new sqlite.DatabaseSync(path.join(t3Dir, 'statev2.sqlite'));
-  t.after(() => { try { t3Db.close(); } catch (_) {} });
+  envHome.track(() => { try { t3Db.close(); } catch (_) {} });
   t3Db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
@@ -369,7 +469,7 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
   const cliDbFile = cliContextPath({ homeDir: home, env });
   fs.mkdirSync(path.dirname(cliDbFile), { recursive: true });
   const cliDb = new sqlite.DatabaseSync(cliDbFile);
-  t.after(() => { try { cliDb.close(); } catch (_) {} });
+  envHome.track(() => { try { cliDb.close(); } catch (_) {} });
   cliDb.exec('CREATE TABLE context_readings (session_id TEXT PRIMARY KEY, used INTEGER NOT NULL, capacity INTEGER NOT NULL, observed_at INTEGER NOT NULL)');
   cliDb.prepare('INSERT INTO context_readings VALUES (?, ?, ?, ?)').run(cliActive, 262_144, 1_048_576, now);
   cliDb.prepare('INSERT INTO context_readings VALUES (?, ?, ?, ?)').run(cliCleared, 0, 0, now);
@@ -378,8 +478,9 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
     `antigravity:${sessionId}`,
     { client: 'antigravity', sessionId, lastUsedAt: new Date(now).toISOString(), totalTokens: 100 }
   ]));
+  const metadataCache = new Map();
   applySessionMetadata({ today: { sessions } }, home, {
-    sqlite, env, antigravityTitleCache: new Map(), antigravityContextCache: new Map(), now
+    sqlite, env, metadataCache, antigravityTitleCache: new Map(), antigravityContextCache: new Map(), now
   });
 
   assert.equal(sessions[`antigravity:${t3Current}`].contextTokens, 12_345);
@@ -389,42 +490,87 @@ test('T3 ACP and CLI status-line readings take precedence over local conversatio
   assert.equal(sessions[`antigravity:${cliCleared}`].contextWindow, 0);
   assert.equal(sessions[`antigravity:${desktopOnly}`].contextTokens, 77_777);
   assert.equal(sessions[`antigravity:${desktopOnly}`].contextWindow, 1_048_576);
+
+  // Holding an exclusive lock on the CLI status-line DB must not fall through
+  // to the local conversation DB and resurrect a cleared CLI reading.
+  cliDb.exec('BEGIN EXCLUSIVE');
+  try {
+    const freshClearedRow = { client: 'antigravity', sessionId: cliCleared, lastUsedAt: new Date(now).toISOString(), totalTokens: 100 };
+    applySessionMetadata({ today: { sessions: { [`antigravity:${cliCleared}`]: freshClearedRow } } }, home, {
+      sqlite, env, antigravityTitleCache: new Map(), antigravityContextCache: new Map(), now
+    });
+    assert.equal(freshClearedRow.contextWindow, undefined);
+
+    // Retained metadataCache preserves both the explicit 0/0 clear and active reading across the lock.
+    applySessionMetadata({ today: { sessions } }, home, {
+      sqlite, env, metadataCache, antigravityTitleCache: new Map(), antigravityContextCache: new Map(), now
+    });
+    assert.equal(sessions[`antigravity:${cliCleared}`].contextTokens, 0);
+    assert.equal(sessions[`antigravity:${cliCleared}`].contextWindow, 0);
+    assert.equal(sessions[`antigravity:${cliActive}`].contextTokens, 262_144);
+  } finally {
+    cliDb.exec('ROLLBACK');
+  }
 });
 
-test('local DB reader skips backup root, rejects unsafe ids, isolates scopedHome, and retains cached reading across transient SQLite errors', { skip: !sqlite }, (t) => {
-  const home = makeTempHome(t);
+test('local DB reader skips backup root, resolves recursive custom roots, rejects unsafe ids, isolates scopedHome, and retains cached reading across transient SQLite errors', { skip: !sqlite }, (t) => {
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
   const overrideHome = path.join(home, 'custom-ag');
+  const customRoot = path.join(home, 'custom-scan-root');
   const idBackup = '1349661f-2212-4dae-b0b5-000000000041';
   const idOverride = '1349661f-2212-4dae-b0b5-000000000042';
   const idRetry = '1349661f-2212-4dae-b0b5-000000000043';
+  const idRecursive = '1349661f-2212-4dae-b0b5-000000000044';
 
-  createConversationDb(t, path.join(home, '.gemini', 'antigravity-backup', 'conversations', `${idBackup}.db`), [
+  createConversationDb(envHome, path.join(home, '.gemini', 'antigravity-backup', 'conversations', `${idBackup}.db`), [
     buildGenMetadataBlob({ input: 50_000, model: 'gemini-4-neon' })
   ]);
-  createConversationDb(t, path.join(overrideHome, 'conversations', `${idOverride}.db`), [
+  createConversationDb(envHome, path.join(overrideHome, 'conversations', `${idOverride}.db`), [
     buildGenMetadataBlob({ input: 60_000, model: 'gemini-4-neon' })
   ]);
   const retryPath = path.join(home, '.gemini', 'antigravity', 'conversations', `${idRetry}.db`);
-  const retryDb = createConversationDb(t, retryPath, [
+  const retryDb = createConversationDb(envHome, retryPath, [
     buildGenMetadataBlob({ input: 70_000, model: 'gemini-4-neon' })
   ]);
+  createConversationDb(envHome, path.join(customRoot, 'profile-a', 'conversations', `${idRecursive}.db`), [
+    buildGenMetadataBlob({ input: 82_000, model: 'gemini-4-neon' })
+  ]);
 
-  const dirs = antigravityConversationDirs({ home, env: { ANTIGRAVITY_HOME: overrideHome } });
+  const dirs = antigravityConversationDirs({
+    home,
+    env: { ANTIGRAVITY_HOME: overrideHome },
+    customScanPaths: { antigravity: [customRoot] }
+  });
   assert.equal(dirs.some((dir) => dir.includes('antigravity-backup')), false);
   assert.equal(dirs[0], path.join(overrideHome, 'conversations'));
+  assert.ok(dirs.includes(path.join(customRoot, 'profile-a', 'conversations')));
 
   const hostReadings = readAntigravitySessionContexts(
-    [idBackup, idOverride, '../escape', 'a/b'],
-    { sqlite, home, env: { ANTIGRAVITY_HOME: overrideHome }, useEnvRoot: true, deps: { antigravityContextCache: new Map() } }
+    [idBackup, idOverride, idRecursive, '../escape', 'a/b'],
+    {
+      sqlite,
+      home,
+      env: { ANTIGRAVITY_HOME: overrideHome },
+      useEnvRoot: true,
+      deps: { antigravityContextCache: new Map(), customScanPaths: { antigravity: [customRoot] } }
+    }
   );
   assert.equal(hostReadings.has(idBackup), false);
   assert.equal(hostReadings.get(idOverride)?.contextTokens, 60_000);
+  assert.equal(hostReadings.get(idRecursive)?.contextTokens, 82_000);
   assert.equal(hostReadings.has('../escape'), false);
 
-  // Scoped lookups (WSL) ignore host ANTIGRAVITY_HOME.
+  // Scoped lookups (WSL) ignore host ANTIGRAVITY_HOME and customScanPaths.
   const scopedReadings = readAntigravitySessionContexts(
-    [idOverride],
-    { sqlite, home, env: { ANTIGRAVITY_HOME: overrideHome }, useEnvRoot: false, deps: { antigravityContextCache: new Map() } }
+    [idOverride, idRecursive],
+    {
+      sqlite,
+      home,
+      env: { ANTIGRAVITY_HOME: overrideHome },
+      useEnvRoot: false,
+      deps: { antigravityContextCache: new Map(), customScanPaths: { antigravity: [customRoot] } }
+    }
   );
   assert.equal(scopedReadings.size, 0);
 
@@ -455,19 +601,19 @@ test('local DB reader skips backup root, rejects unsafe ids, isolates scopedHome
 test('collector watch tick refreshes Desktop Antigravity context across today and month periods', { skip: !sqlite, timeout: 12000 }, async (t) => {
   let handle;
   const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
-  const home = makeTempHome(t);
+  const envHome = makeTempHome(t);
+  const { home } = envHome;
   const id = '1349661f-2212-4dae-b0b5-000000000050';
   const key = `antigravity:${id}`;
   const dbPath = path.join(home, '.gemini', 'antigravity', 'conversations', `${id}.db`);
-  const conv = createConversationDb(t, dbPath, [
+  const conv = createConversationDb(envHome, dbPath, [
     buildGenMetadataBlob({ input: 20_000, cacheRead: 100_000, model: 'gemini-4-neon' })
   ]);
-  t.after(async () => {
+  envHome.track(async () => {
     try {
       handle?.stop();
       await handle?.whenIdle();
     } finally {
-      conv.close();
       if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
       else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
     }

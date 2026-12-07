@@ -10,7 +10,7 @@ const { antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext, shouldReadSessionContext } = require('../../sessionContext');
-const { cliContextPath, readCliContext } = require('./cliContext');
+const { cliContextPath, readCliContextState } = require('./cliContext');
 const { readAntigravitySessionContexts } = require('./sessionContext');
 
 // Deferred like cursor: importing this resolver must not emit Node's
@@ -340,17 +340,24 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     useEnvRoot: !context.deps?.scopedHome
   });
   const now = Number.isFinite(context.now) ? context.now : Date.now();
-  const cliReadings = readCliContext(sqlite, cliContextPath({ homeDir: home, env }), sessionIds, now);
+  const { readings: cliReadings, unavailable: cliUnavailable } = readCliContextState(
+    sqlite,
+    cliContextPath({ homeDir: home, env }),
+    sessionIds,
+    now
+  );
   const liveDbIds = [];
-  for (const sessionId of sessionIds) {
-    const key = `antigravity:${sessionId}`;
-    if (t3Relations.has(key) || ambiguous?.has(key) || cliReadings.has(sessionId)) continue;
-    const turn = turns.get(sessionId);
-    const live = (turn?.inputAt && shouldReadSessionContext(new Date(turn.inputAt).toISOString(), now))
-      || Object.values(context.periods || {}).some((period) => (
-        shouldReadSessionContext(period?.sessions?.[key]?.lastUsedAt, now)
-      ));
-    if (live) liveDbIds.push(sessionId);
+  if (!cliUnavailable) {
+    for (const sessionId of sessionIds) {
+      const key = `antigravity:${sessionId}`;
+      if (t3Relations.has(key) || ambiguous?.has(key) || cliReadings.has(sessionId)) continue;
+      const turn = turns.get(sessionId);
+      const live = (turn?.inputAt && shouldReadSessionContext(new Date(turn.inputAt).toISOString(), now))
+        || Object.values(context.periods || {}).some((period) => (
+          shouldReadSessionContext(period?.sessions?.[key]?.lastUsedAt, now)
+        ));
+      if (live) liveDbIds.push(sessionId);
+    }
   }
   const dbReadings = liveDbIds.length
     ? readAntigravitySessionContexts(liveDbIds, {
@@ -427,7 +434,13 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       contextReading = Number.isSafeInteger(contextTokens) && Number.isSafeInteger(contextWindow)
         ? normalizeSessionContext(match.contextUsage) : null;
     } else if (!match && !ambiguous?.has(key)) {
-      contextReading = cliReadings.has(sessionId) ? cliReadings.get(sessionId) : dbReadings.get(sessionId);
+      if (cliUnavailable) {
+        if (previous && Object.hasOwn(previous, 'contextWindow')) {
+          contextReading = normalizeSessionContext(previous) || { contextTokens: 0, contextWindow: 0 };
+        }
+      } else {
+        contextReading = cliReadings.has(sessionId) ? cliReadings.get(sessionId) : dbReadings.get(sessionId);
+      }
     }
     if (contextReading !== undefined || Object.hasOwn(previous || {}, 'contextWindow')) {
       result.set(sessionId, {

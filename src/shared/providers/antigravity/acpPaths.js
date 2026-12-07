@@ -7,7 +7,7 @@ const { t3HomeDir } = require('../../t3/sessionMetadata');
 
 const ANTIGRAVITY_ACP_SOURCE_ID = 't3-antigravity-acp';
 
-/** @param {{ homeDir?: string, env?: NodeJS.ProcessEnv }} [options] */
+/** @param {{ homeDir?: string, env?: NodeJS.ProcessEnv, useEnvRoot?: boolean }} [options] */
 function discoverAntigravityAcpPaths(options = {}) {
   const profilesDir = path.join(t3HomeDir(options), 'userdata', 'providers', 'antigravity');
   const paths = [];

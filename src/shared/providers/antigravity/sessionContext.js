@@ -41,6 +41,9 @@ const { antigravityDataRoots } = require('./selfSync');
 
 const MAX_CACHE_ENTRIES = 256;
 const MODEL_RECOVERY_LIMIT = 20;
+const MAX_CUSTOM_ROOT_DEPTH = 8;
+const MAX_CUSTOM_ROOT_DIRS = 512;
+const PRUNED_CUSTOM_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', 'antigravity-backup']);
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]+$/;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MODEL_VERSION_END = '(?:$|[-@:\\[])';
@@ -52,6 +55,10 @@ const CLAUDE_NATIVE_ONE_MILLION = new RegExp(
   + `|sonnet-5${MODEL_VERSION_END}`
   + `|fable-5(?:[.-]1)?${MODEL_VERSION_END}`
   + `|mythos-(?:5(?:[.-]1)?${MODEL_VERSION_END}|preview${MODEL_VERSION_END}))`
+);
+const CLAUDE_VERIFIED_200K = new RegExp(
+  `^claude-(?:3(?:[.-][57])?-(?:opus|sonnet|haiku)${MODEL_VERSION_END}`
+  + `|(?:opus|sonnet|haiku)-(?:3(?:[.-][57])?|4(?:[.-][0-6])?)${MODEL_VERSION_END})`
 );
 const GPT_OSS_MODEL = /^gpt-oss(?:$|[-@:])/;
 
@@ -148,11 +155,12 @@ function antigravityContextWindow(model) {
     .replace(/^(?:(?:global|us|eu|apac|au|jp)\.)?(?:vertex-anthropic|anthropic|google|vertex|openai)\//, '')
     .replace(/^(?:(?:global|us|eu|apac|au|jp)\.)?anthropic\./, '');
   if (!stripped || isRoutingModelLabel(stripped)) return 0;
-  if (stripped.includes('[1m]')) return 1_000_000;
   if (GEMINI_ONE_FIVE_PRO.test(stripped)) return 2_097_152;
   if (GEMINI_ONE_MILLION.test(stripped)) return 1_048_576;
-  if (CLAUDE_NATIVE_ONE_MILLION.test(stripped)) return 1_000_000;
-  if (stripped.startsWith('claude-')) return 200_000;
+  const hasOneMillionModifier = stripped.includes('[1m]');
+  const claudeBase = hasOneMillionModifier ? stripped.replace(/\[1m\]/g, '') : stripped;
+  if (CLAUDE_NATIVE_ONE_MILLION.test(claudeBase)) return 1_000_000;
+  if (CLAUDE_VERIFIED_200K.test(claudeBase)) return hasOneMillionModifier ? 1_000_000 : 200_000;
   if (GPT_OSS_MODEL.test(stripped)) return 131_072;
   return 0;
 }
@@ -305,6 +313,7 @@ function parseGenMetadataRow(rawBlob) {
   })) return null;
 
   const usage = usageBuf ? parseUsageStats(usageBuf) : null;
+  if (usageBuf && !usage) return null;
   const inputTokens = usage?.inputTokens ?? 0;
   const cacheWriteTokens = usage?.cacheWriteTokens ?? 0;
   const cacheReadTokens = usage?.cacheReadTokens ?? 0;
@@ -346,50 +355,29 @@ function directCanonicalModel(row) {
 function resolveWindowWithSiblings(target, siblings) {
   const directModel = directCanonicalModel(target);
   if (directModel) return antigravityContextWindow(directModel);
+  if (!target.displayLabel) return 0;
 
   /** @type {Map<string, number | null>} */
   const byDisplay = new Map();
-  /** @type {Set<number>} */
-  const distinctWindows = new Set();
-  /** @type {string[]} */
-  const unresolvedLabels = [];
-  let hasUnrecognizedModel = false;
 
   for (const row of siblings) {
+    if (!row.displayLabel) continue;
     const canonical = directCanonicalModel(row);
-    if (!canonical) {
-      if (row.displayLabel) unresolvedLabels.push(row.displayLabel);
-      continue;
-    }
+    if (!canonical) continue;
     const window = antigravityContextWindow(canonical);
     if (!window) {
-      hasUnrecognizedModel = true;
-      if (row.displayLabel) byDisplay.set(row.displayLabel, null);
+      byDisplay.set(row.displayLabel, null);
       continue;
     }
-    distinctWindows.add(window);
-    if (row.displayLabel) {
-      if (!byDisplay.has(row.displayLabel)) byDisplay.set(row.displayLabel, window);
-      else if (byDisplay.get(row.displayLabel) !== window) byDisplay.set(row.displayLabel, null);
-    }
+    if (!byDisplay.has(row.displayLabel)) byDisplay.set(row.displayLabel, window);
+    else if (byDisplay.get(row.displayLabel) !== window) byDisplay.set(row.displayLabel, null);
   }
 
-  if (target.displayLabel) {
-    const matched = byDisplay.get(target.displayLabel);
-    if (typeof matched === 'number' && matched > 0) return matched;
-    if (byDisplay.has(target.displayLabel)) return 0;
-    const verified = VERIFIED_DISPLAY_LABEL_MODELS.get(target.displayLabel);
-    return verified ? antigravityContextWindow(verified) : 0;
-  }
-
-  const everyLabelIdentified = unresolvedLabels.every((label) => {
-    const value = byDisplay.get(label);
-    return typeof value === 'number' && value > 0;
-  });
-  if (!hasUnrecognizedModel && distinctWindows.size === 1 && everyLabelIdentified) {
-    return distinctWindows.values().next().value || 0;
-  }
-  return 0;
+  const matched = byDisplay.get(target.displayLabel);
+  if (typeof matched === 'number' && matched > 0) return matched;
+  if (byDisplay.has(target.displayLabel)) return 0;
+  const verified = VERIFIED_DISPLAY_LABEL_MODELS.get(target.displayLabel);
+  return verified ? antigravityContextWindow(verified) : 0;
 }
 
 /**
@@ -445,28 +433,32 @@ function readConversationDbContext(dbPath, sqliteMod, cache, initialStamp) {
     if (hasTable) {
       const latestRow = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get();
       const latestParsed = latestRow ? parseGenMetadataRow(latestRow.data) : null;
-      /** @type {ParsedGenMetadata | null} */
-      let target = latestParsed && latestParsed.contextTokens > 0 ? latestParsed : null;
-      /** @type {ParsedGenMetadata[]} */
-      const parsedRows = latestParsed ? [latestParsed] : [];
+      // A malformed latest row (e.g. corrupt or overflowing usage block) fails
+      // closed rather than silently falling back to an older generation.
+      if (latestParsed) {
+        /** @type {ParsedGenMetadata | null} */
+        let target = latestParsed.contextTokens > 0 ? latestParsed : null;
+        /** @type {ParsedGenMetadata[]} */
+        const parsedRows = [latestParsed];
 
-      if (!target || !directCanonicalModel(target)) {
-        const earlier = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT ? OFFSET 1')
-          .all(MODEL_RECOVERY_LIMIT - 1);
-        for (const row of earlier) {
-          const parsed = parseGenMetadataRow(row?.data);
-          if (!parsed) continue;
-          parsedRows.push(parsed);
-          if (!target && parsed.contextTokens > 0) target = parsed;
+        if (!target || !directCanonicalModel(target)) {
+          const earlier = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT ? OFFSET 1')
+            .all(MODEL_RECOVERY_LIMIT - 1);
+          for (const row of earlier) {
+            const parsed = parseGenMetadataRow(row?.data);
+            if (!parsed) continue;
+            parsedRows.push(parsed);
+            if (!target && parsed.contextTokens > 0) target = parsed;
+          }
         }
-      }
 
-      if (target && target.contextTokens > 0) {
-        const contextWindow = resolveWindowWithSiblings(target, parsedRows);
-        context = normalizeSessionContext({
-          contextTokens: target.contextTokens,
-          contextWindow
-        });
+        if (target && target.contextTokens > 0) {
+          const contextWindow = resolveWindowWithSiblings(target, parsedRows);
+          context = normalizeSessionContext({
+            contextTokens: target.contextTokens,
+            contextWindow
+          });
+        }
       }
     }
   } catch (_) {
@@ -485,6 +477,49 @@ function readConversationDbContext(dbPath, sqliteMod, cache, initialStamp) {
     cache.set(dbPath, { stamp, context });
   }
   return { ok: true, context };
+}
+
+/**
+ * Collect a custom scan root and its nested subdirectories so recursive
+ * Antigravity roots (e.g. `<root>/profile/conversations/<id>.db`) resolve just
+ * like `tokscale`'s extra-dir scanner.
+ *
+ * @param {string} rootDir
+ * @param {string[]} out
+ * @param {Set<string>} visitedCanonical
+ */
+function collectCustomScanSubdirs(rootDir, out, visitedCanonical) {
+  /** @type {Array<{ dir: string, depth: number }>} */
+  const queue = [{ dir: rootDir, depth: 0 }];
+  while (queue.length > 0 && visitedCanonical.size < MAX_CUSTOM_ROOT_DIRS) {
+    const current = queue.shift();
+    if (!current) break;
+    let canonical;
+    try {
+      const stat = fs.statSync(current.dir);
+      if (!stat.isDirectory()) continue;
+      canonical = fs.realpathSync(current.dir);
+    } catch (_) {
+      continue;
+    }
+    if (visitedCanonical.has(canonical)) continue;
+    visitedCanonical.add(canonical);
+    out.push(current.dir);
+    if (current.depth >= MAX_CUSTOM_ROOT_DEPTH) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(current.dir, { withFileTypes: true });
+    } catch (_) {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (PRUNED_CUSTOM_DIRS.has(entry.name)) continue;
+      if (entry.isDirectory() || entry.isSymbolicLink()) {
+        queue.push({ dir: path.join(current.dir, entry.name), depth: current.depth + 1 });
+      }
+    }
+  }
 }
 
 /**
@@ -527,8 +562,10 @@ function antigravityConversationDirs({
   dirs.push(...acpDirs);
   if (useEnvRoot && customScanPaths) {
     const normalized = normalizeCustomScanPaths(customScanPaths, { platform }).antigravity || [];
+    /** @type {Set<string>} */
+    const visited = new Set();
     for (const dir of normalized) {
-      dirs.push(dir, path.join(dir, 'conversations'));
+      collectCustomScanSubdirs(dir, dirs, visited);
     }
   }
   return [...new Set(dirs)];
