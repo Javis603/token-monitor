@@ -767,6 +767,16 @@ test('upcoming charges list the next renewals soonest first and flag plans that 
   assert.equal(items[1].ends, true);
   assert.equal(items[1].amountMinor, 0);
   assert.equal(subscriptions.upcomingCharges(list, today, 3).length, 1);
+
+  // A plan switching later still pays before the switch, and one not started
+  // yet lists its first payment, as the calendar does.
+  const switching = subscription({ id: 'switching', provider: 'claude', periods: [
+    { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01' },
+    { planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-04-01' }
+  ] });
+  assert.deepEqual(subscriptions.upcomingCharges([switching], '2026-01-15', 30).map((item) => [item.date, item.amountMinor, item.ends]), [['2026-02-01', 2000, false]]);
+  const scheduled = subscription({ id: 'scheduled', provider: 'claude', amountMinor: 5000, startDate: '2026-12-15' });
+  assert.deepEqual(subscriptions.upcomingCharges([scheduled], '2026-12-07', 30).map((item) => [item.date, item.days, item.amountMinor]), [['2026-12-15', 8, 5000]]);
 });
 
 test('charges between two dates cover billed, projected, ending and top-up events', () => {
@@ -898,6 +908,16 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.deepEqual(chargeDates([moved], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-20', '2026-07-28*', '2026-08-28*']);
   const movedLater = monthly('2026-06-20', { nextRenewalOverride: '2026-07-28' });
   assert.deepEqual(chargeDates([movedLater], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-28*', '2026-08-28*']);
+  // The renewal it replaced stays replaced the next day and on the moved day,
+  // and paid totals and cashflow read the same dates as the calendar.
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-21'), ['2026-06-20', '2026-07-28*', '2026-08-28*']);
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-28'), ['2026-06-20', '2026-07-28', '2026-08-28*']);
+  for (const day of ['2026-07-20', '2026-07-21', '2026-07-27']) assert.equal(subscriptions.paidToDateMinor(movedLater, day), 2000, day);
+  assert.equal(subscriptions.paidToDateMinor(movedLater, '2026-07-28'), 4000);
+  const july = subscriptions.monthlySpendHistory([movedLater], currency, 2, '2026-07-21').find((bucket) => bucket.month === '2026-07');
+  assert.equal(july.cashflowUsd, 0);
+  // Once the moved date has passed the plan's own cadence stands again.
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-20', '2026-08-20*']);
 });
 
 test('a lapsed single plan stops counting months at its end', () => {

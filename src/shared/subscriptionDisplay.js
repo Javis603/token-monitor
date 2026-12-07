@@ -581,49 +581,47 @@
     return target ? daysBetween(today, target) : null;
   }
 
-  // Charge dates actually billed for a single period up through `asOf`.
+  // The renewal a moved date stands in for: the period's own renewal nearest
+  // it (the earlier on a tie), or 0 when no move is in effect. It is read from
+  // the dates alone, not from today, so a payment does not change status from
+  // one day to the next. Once the moved date has passed the period's own
+  // cadence stands again; an override is never rolled forward.
+  function movedRenewalIndex(period, today) {
+    const override = normalizeDateField(period?.nextRenewalOverride);
+    const anchor = parseDate(period?.startDate);
+    if (!override || override < today || period.autoRenew === false || !anchor) return 0;
+    const step = intervalMonths(period);
+    let index = 1;
+    while (index < 1200 && formatDate(addMonthsAnchored(anchor, (index + 1) * step)) <= override) index += 1;
+    const before = formatDate(addMonthsAnchored(anchor, index * step));
+    if (before > override) return index;
+    const after = formatDate(addMonthsAnchored(anchor, (index + 1) * step));
+    return /** @type {number} */ (daysBetween(before, override)) <= /** @type {number} */ (daysBetween(override, after)) ? index : index + 1;
+  }
+
+  // Charge dates a single period has billed up through `asOf`: the one
+  // schedule that paid totals, cashflow and the calendar all read.
   function periodChargeDates(period, asOf = todayString()) {
     if (!period) return [];
     const anchor = parseDate(period.startDate);
-    const asOfParts = parseDate(asOf);
-    if (!anchor || !asOfParts) return [];
-    if (period.startDate > asOf) return [];
-
+    if (!anchor || !parseDate(asOf) || period.startDate > asOf) return [];
     const step = intervalMonths(period);
     const stop = periodCoverageStopDate(period);
+    const replaced = movedRenewalIndex(period, asOf);
     const dates = [];
-    let index = 0;
-    while (index < 1200) {
+    for (let index = 0; index < 1200; index += 1) {
       const charge = formatDate(addMonthsAnchored(anchor, index * step));
-      if (charge > asOf) break;
-      if (stop && charge >= stop) break;
+      if (charge > asOf || (stop && charge >= stop) || (replaced && index >= replaced)) break;
       dates.push(charge);
-      index += 1;
     }
+    // A move still in effect can only fall on `asOf` itself, which bills it.
+    const override = normalizeDateField(period.nextRenewalOverride);
+    if (replaced && override === asOf && (!stop || override < stop)) dates.push(override);
     return dates;
   }
 
   function periodElapsedCharges(period, today = todayString()) {
-    if (!period) return 0;
-    const anchor = parseDate(period.startDate);
-    const todayParts = parseDate(today);
-    if (!anchor || !todayParts) return 0;
-    if (period.startDate > today) return 0;
-
-    const step = intervalMonths(period);
-    const monthsElapsed = ((todayParts.year - anchor.year) * 12) + (todayParts.month - anchor.month);
-    let periods = Math.max(0, Math.floor(monthsElapsed / step));
-    while (formatDate(addMonthsAnchored(anchor, (periods + 1) * step)) <= today) periods += 1;
-    while (periods > 0 && formatDate(addMonthsAnchored(anchor, periods * step)) > today) periods -= 1;
-
-    const end = periodCoverageStopDate(period);
-    // A plan that stops the day it starts (its successor took that day) billed
-    // nothing, as chargesBetween() lists it.
-    if (end && end <= period.startDate) return 0;
-    if (end) {
-      while (periods > 0 && formatDate(addMonthsAnchored(anchor, periods * step)) >= end) periods -= 1;
-    }
-    return periods + 1;
+    return periodChargeDates(period, today).length;
   }
 
   function elapsedPeriods(subscription, today = todayString()) {
@@ -1206,29 +1204,31 @@
       || a.key.localeCompare(b.key));
   }
 
-  // The charges coming due within `horizonDays`, soonest first. A plan that
-  // will not renew is listed on its last day, flagged `ends`, because that date
-  // is just as much something to act on.
+  // The charges coming due within `horizonDays`, soonest first: each record's
+  // next payment, read off the same schedule as the calendar (a plan's first
+  // payment, the renewals before a scheduled switch). A record with no payment
+  // left in that time but a last day in it is listed on that day, flagged
+  // `ends`, because that date is just as much something to act on.
   function upcomingCharges(subscriptions, today = todayString(), horizonDays = 30) {
-    const items = [];
-    for (const subscription of subscriptions || []) {
-      if (isTopUp(subscription)) continue;
-      const status = subscriptionStatus(subscription, today);
-      if (status !== 'active' && status !== 'cancelling') continue;
-      const date = coverageEndDate(subscription, today);
-      const days = date ? daysBetween(today, date) : null;
-      if (days === null || days < 0 || days > horizonDays) continue;
-      const period = activePeriod(subscription, today) || latestPeriod(subscription);
-      items.push({
-        subscription,
-        date,
-        days,
-        ends: status === 'cancelling',
-        amountMinor: status === 'cancelling' ? 0 : normalizeAmountMinor(period?.amountMinor),
-        currency: period?.currency || subscription.currency
-      });
+    const todayParts = parseDate(today);
+    if (!todayParts) return [];
+    const until = formatDate(shiftDays(todayParts, horizonDays));
+    /** @type {Map<any, any>} */
+    const next = new Map();
+    for (const event of chargesBetween((subscriptions || []).filter((record) => !isTopUp(record)), today, until, today)) {
+      if (event.kind !== 'charge' && event.kind !== 'ends') continue;
+      const held = next.get(event.subscription);
+      if (held && (held.kind === 'charge' || event.kind === 'ends')) continue;
+      next.set(event.subscription, event);
     }
-    return items.sort((a, b) => a.days - b.days || serviceGroupKey(a.subscription).localeCompare(serviceGroupKey(b.subscription)));
+    return [...next.values()].map((event) => ({
+      subscription: event.subscription,
+      date: event.date,
+      days: /** @type {number} */ (daysBetween(today, event.date)),
+      ends: event.kind === 'ends',
+      amountMinor: event.kind === 'ends' ? 0 : event.amountMinor,
+      currency: event.currency
+    })).sort((a, b) => a.days - b.days || serviceGroupKey(a.subscription).localeCompare(serviceGroupKey(b.subscription)));
   }
 
   // Every dated money event between `from` and `to` (inclusive), for a calendar
@@ -1261,11 +1261,9 @@
         // replaces, and later cycles follow on from it.
         const override = normalizeDateField(period.nextRenewalOverride);
         const moved = period === active && period.autoRenew !== false && override && override >= today ? parseDate(override) : null;
-        // Billed so far, on the period's own schedule.
-        for (let index = 0; index < 1200; index += 1) {
-          const charge = formatDate(addMonthsAnchored(anchor, index * step));
-          // A moved renewal replaces a renewal, never the first payment.
-          if (charge > to || charge > today || (stop && charge >= stop) || (moved && index > 0 && charge >= today)) break;
+        // Billed so far, on the schedule paid totals read.
+        for (const charge of periodChargeDates(period, today)) {
+          if (charge > to) break;
           if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: false });
         }
         // Still to come, for the running period and one not started yet: whole
@@ -1278,8 +1276,8 @@
         for (let index = 0; index < 1200; index += 1) {
           const charge = formatDate(addMonthsAnchored(base, index * step));
           if (charge > to || (stop && charge >= stop)) break;
-          // Today's scheduled charge is already listed as billed above.
-          if (charge < today || (charge === today && !moved)) continue;
+          // Today's charge is already listed as billed above.
+          if (charge <= today) continue;
           if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: charge > today });
         }
         if (stop && stop > today && stop >= from && stop <= to) {

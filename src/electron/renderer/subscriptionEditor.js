@@ -386,6 +386,9 @@
       openId: '',
       topUps: editing ? subscriptionApi.topUpEntries(editing).map((/** @type {any} */ entry) => ({ ...entry })) : /** @type {any[]} */ ([])
     };
+    // A kind the caller named or the user picked stands; an account only
+    // suggests one while neither has.
+    let kindChosen = Boolean(start.kind);
     // Adding starts at the service picker unless the service is already known;
     // a service reached through the picker can go back to it.
     let picking = !editing && !draft.provider;
@@ -425,6 +428,9 @@
     /** @param {string} labelText @param {...Node} controls */
     const sheetRow = (labelText, ...controls) => {
       const row = el('div', 'subs-sheet-row');
+      // The label beside a field is its name too, not just text near it.
+      const field = /** @type {any} */ (controls[0]);
+      if (labelText && field?.matches?.('input, select, textarea') && !field.hasAttribute('aria-label')) field.setAttribute('aria-label', labelText);
       row.append(el('span', 'subs-sheet-label', labelText), ...controls);
       return row;
     };
@@ -561,6 +567,7 @@
         ],
         onChange: (/** @type {string} */ kind) => {
           draft.kind = kind;
+          kindChosen = true;
           syncKind();
           /** @type {HTMLElement | null} */ (kindHost.querySelector('.subs-seg-btn.is-on'))?.focus({ preventScroll: true });
         }
@@ -979,7 +986,7 @@
     topUpCreditInput.step = '0.01';
     topUpCreditInput.placeholder = t('subscriptions.editor.optional');
     const topUpCreditCurrency = currencySelect(currencyApi.CURRENCY_CODES, 'USD');
-    topUpCreditCurrency.setAttribute('aria-label', t('settings.subscriptions.currency'));
+    topUpCreditCurrency.setAttribute('aria-label', `${t('subscriptions.editor.credited')} · ${t('settings.subscriptions.currency')}`);
     const addTopUp = sheetLink(t('subscriptions.editor.addEntry'), () => {
       const result = topUpEntry({
         date: topUpDateInput.value,
@@ -1113,7 +1120,7 @@
     const applyAccount = () => {
       const account = choices.find((choice) => choice.value === accountChoice)?.provider || null;
       planInput.value = (account && options.suggestedPlan?.(account)) || '';
-      if (!editing) draft.kind = subscriptionApi.isBalanceOnlyAccount(account) ? 'topup' : 'subscription';
+      if (!editing && !kindChosen) draft.kind = subscriptionApi.isBalanceOnlyAccount(account) ? 'topup' : 'subscription';
       syncKind();
     };
 
@@ -1379,7 +1386,7 @@
     if (!editing && start.account) {
       const account = choices.find((choice) => choice.value === accountChoice)?.provider || null;
       planInput.value = (account && options.suggestedPlan?.(account)) || '';
-      if (!start.kind) draft.kind = subscriptionApi.isBalanceOnlyAccount(account) ? 'topup' : 'subscription';
+      if (!kindChosen) draft.kind = subscriptionApi.isBalanceOnlyAccount(account) ? 'topup' : 'subscription';
     }
     syncKind();
     syncStep();

@@ -158,8 +158,9 @@ test('the account seeds the plan name and kind only when chosen, never on a redr
   const apply = source.slice(source.indexOf('const applyAccount = () => {'), source.indexOf('const setProvider'));
   assert.match(apply, /options\.suggestedPlan/);
   // A saved record keeps its kind; a preset kind ("Add top-up") is not overridden.
-  assert.match(apply, /if \(!editing\) draft\.kind = subscriptionApi\.isBalanceOnlyAccount\(account\)/);
-  assert.match(source, /if \(!editing && start\.account\) \{[\s\S]*?if \(!start\.kind\) draft\.kind = /);
+  assert.match(apply, /if \(!editing && !kindChosen\) draft\.kind = subscriptionApi\.isBalanceOnlyAccount\(account\)/);
+  assert.match(source, /let kindChosen = Boolean\(start\.kind\);/);
+  assert.match(source, /if \(!editing && start\.account\) \{[\s\S]*?if \(!kindChosen\) draft\.kind = /);
   const render = source.slice(source.indexOf('const renderAccounts = () => {'), source.indexOf('const applyAccount'));
   assert.doesNotMatch(render, /planInput\.value/);
 });
@@ -264,6 +265,12 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   const appSource = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
   assert.match(appSource, /for \(const node of els\.shell\?\.children \|\| \[\]\) \{\s*if \(node\.inert\) continue;\s*node\.inert = true;\s*subscriptionSheetInert\.add\(node\);/);
   assert.match(appSource, /for \(const node of subscriptionSheetInert\) node\.inert = false;\s*subscriptionSheetInert\.clear\(\);/);
+  // Binding an account never overrides a kind the user picked.
+  assert.match(source, /if \(!editing && !kindChosen\) draft\.kind = subscriptionApi\.isBalanceOnlyAccount\(account\)/);
+  assert.match(source, /draft\.kind = kind;\s*kindChosen = true;/);
+  // Fields are named by their labels, and keyboard focus is visible.
+  assert.match(source, /if \(labelText && field\?\.matches\?\.\('input, select, textarea'\) && !field\.hasAttribute\('aria-label'\)\) field\.setAttribute\('aria-label', labelText\);/);
+  assert.match(styles, /\.subs-editor :is\(button, \[role="radio"\]\):focus-visible \{ outline: 1px solid var\(--accent\);/);
   // Nor does a delete land on the hub it moved to.
   assert.match(drawer, /if \(live && version\(deps\.getSettings\(\)\)\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);\s*const result = await deps\.saveList/);
 });
