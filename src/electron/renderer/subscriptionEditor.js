@@ -816,7 +816,10 @@
       if (position === 'earlier') {
         draft.periods = [created, ...periods];
       } else {
-        const kept = neighbour.endDate && neighbour.endDate < created.startDate ? neighbour.endDate : null;
+        // A plan that had already stopped keeps where it stopped, whether that
+        // was a date set on it or the end of a cycle it chose not to renew.
+        const stop = subscriptionApi.periodCoverageStopDate(neighbour);
+        const kept = stop && stop < created.startDate ? stop : null;
         scheduleBefore.set(created.id, { id: neighbour.id, autoRenew: neighbour.autoRenew, endDate: neighbour.endDate, nextRenewalOverride: neighbour.nextRenewalOverride });
         draft.periods = [...periods.slice(0, -1), { ...neighbour, autoRenew: false, nextRenewalOverride: null, endDate: kept }, created];
       }

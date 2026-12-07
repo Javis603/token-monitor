@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
 const currencyApi = require('../../src/shared/currency');
+const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
 
 const renderer = path.join(__dirname, '../../src/electron/renderer');
 const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
@@ -257,4 +258,8 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   assert.match(source, /startDateInput\.addEventListener\('change', \(\) => \{\s*if \(draft\.periods\.length < 2\) return;/);
   assert.match(source, /scheduleBefore\.set\(created\.id, \{ id: neighbour\.id, autoRenew: neighbour\.autoRenew, endDate: neighbour\.endDate, nextRenewalOverride: neighbour\.nextRenewalOverride \}\);/);
   assert.match(source, /if \(index === periods\.length - 1 && before\?\.id === last\.id\) \{/);
+  // Resubscribing keeps a cancelled plan's implied end, not just an explicit one.
+  assert.match(source, /const stop = subscriptionApi\.periodCoverageStopDate\(neighbour\);\s*const kept = stop && stop < created\.startDate \? stop : null;/);
+  const ended = { id: 'a', startDate: '2026-01-01', autoRenew: false, endDate: '', interval: 'month', intervalCount: 1 };
+  assert.equal(subscriptionDisplay.periodCoverageStopDate(ended), '2026-02-01');
 });
