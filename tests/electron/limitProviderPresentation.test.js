@@ -4685,32 +4685,19 @@ test('a refused write says which problem it was', () => {
 
 test('a hub without the version 2 route is never sent a list it would strip', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
-  const record = {
-    id: 'sub_1', provider: 'codex', kind: 'subscription', bindingMode: 'none',
-    periods: [
-      { id: 'per_a', planName: 'Plus', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-03-01', endDate: '2026-10-01', autoRenew: false },
-      { id: 'per_b', planName: 'Pro', amountMinor: 20000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-10-01', autoRenew: true }
-    ]
-  };
-  const plainRecord = { id: 'sub_2', provider: 'codex', planName: 'Plus', amountMinor: 2000, currency: 'USD', startDate: '2026-03-01' };
-  assert.equal(subscriptionDisplay.usesSubscriptionVersion2([record]), true);
-  assert.equal(subscriptionDisplay.usesSubscriptionVersion2([plainRecord]), false);
-  const write = async (list, v2Status, current = true) => {
+  const write = async (v2Status) => {
     const context = vm.createContext({
       settings: { hubMode: 'client' },
       hubSubscriptions: null,
       hubSubscriptionsHub: '',
-      subscriptionDisplay,
       sent: [],
       subscriptionsDocumentFor: () => null,
       subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
       fetchFromHub: async (url) => {
         context.sent.push(url);
-        const status = url.endsWith('/api/v2/subscriptions') ? v2Status : 200;
-        return { ok: status === 200, status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
+        return { ok: v2Status === 200, status: v2Status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
       },
-      subscriptionOpIsCurrent: () => current,
+      subscriptionOpIsCurrent: () => true,
       cacheSharedSubscriptions: () => true,
       AbortSignal: { timeout: () => null },
       Promise,
@@ -4718,23 +4705,16 @@ test('a hub without the version 2 route is never sent a list it would strip', as
     });
     vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`, context);
     let error = null;
-    await vm.runInContext('writeSharedSubscriptionsNow(list, "hub", "")', Object.assign(context, { list })).catch((caught) => { error = caught; });
+    await vm.runInContext('writeSharedSubscriptionsNow([{ id: "sub_1" }], "hub", "")', context).catch((caught) => { error = caught; });
     return { sent: [...context.sent], error: error?.code || null };
   };
   // A current hub takes the write on the version 2 route.
-  assert.deepEqual(await write([record], 200), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
-  // An older hub has no such route and stores nothing. Its old route would keep
-  // the latest plan only, so a list with plan history is not sent there at all.
-  assert.deepEqual(await write([record], 404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  // A list it can hold whole still goes through.
-  assert.deepEqual(await write([plainRecord], 404), {
-    sent: ['https://hub.example/api/v2/subscriptions', 'https://hub.example/api/subscriptions'],
-    error: null
-  });
+  assert.deepEqual(await write(200), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
+  // An older hub has no such route and stores nothing; its old route is never
+  // tried, because it would keep the latest plan only.
+  assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
   // A refused seed puts back only the document it installed, never another hub's.
   assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
-  // Unless the user moved to another hub while the first request waited.
-  assert.deepEqual(await write([plainRecord], 404, false), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_changed' });
 });
 
 test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {

@@ -30,7 +30,7 @@ async function hubDO(env = { TOKEN_MONITOR_SECRET: 'shh' }) {
   return { hub: new worker.HubDO(state, env), state };
 }
 
-function request(method, body, route = '/api/subscriptions') {
+function request(method, body, route = method === 'PUT' ? '/api/v2/subscriptions' : '/api/subscriptions') {
   return new Request(`https://hub.example${route}`, {
     method,
     headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
@@ -196,23 +196,13 @@ test('the Worker rejects unsupported currencies inside nested periods and top-up
   assert.match((await badCredit.json()).message, /BTC/);
 });
 
-test('a device that predates plan history cannot write a list that uses it', async () => {
-  const { hub, state } = await hubDO();
-  state.map.set('subscriptions', { version: 1, updatedAt: '2026-01-01T00:00:00.000Z', subscriptions: [] });
-  const read = await (await hub.fetch(request('GET'))).json();
-
-  // Nothing in the list an older device would drop: its write goes through.
-  const plainWrite = await (await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: read.updatedAt }))).json();
-  const history = { ...RECORD, bindingMode: 'none', periods: [
-    { planName: 'Plus', amountMinor: 9000, currency: 'HKD', interval: 'month', intervalCount: 1, startDate: '2026-01-31', endDate: '2026-05-31', autoRenew: false },
-    { planName: 'Pro', amountMinor: 90000, currency: 'HKD', interval: 'month', intervalCount: 1, startDate: '2026-05-31', autoRenew: true }
-  ] };
-  const current = await (await hub.fetch(request('PUT', { subscriptions: [history], baseUpdatedAt: plainWrite.updatedAt }, '/api/v2/subscriptions'))).json();
-  assert.equal(current.subscriptions[0].periods.length, 2);
-
-  // Now an older device would write every record back without it.
-  const legacy = await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: current.updatedAt }));
+test('a device that predates plan history cannot write the list at all', async () => {
+  const { hub } = await hubDO();
+  const written = await (await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: '' }))).json();
+  // Its old route would put every record back without plan history, unbinding,
+  // custom services and credits, so it is refused and that device stays read-only.
+  const legacy = await hub.fetch(request('PUT', { subscriptions: [], baseUpdatedAt: written.updatedAt }, '/api/subscriptions'));
   assert.equal(legacy.status, 426);
   assert.equal((await legacy.json()).error, 'client_outdated');
-  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions[0].periods.length, 2);
+  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions.length, 1);
 });

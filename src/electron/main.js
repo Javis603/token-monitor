@@ -3806,7 +3806,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     try {
-      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt, subscriptionDisplay.SUBSCRIPTION_DOCUMENT_VERSION);
+      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
       if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
       return;
     } catch (error) {
@@ -3816,24 +3816,17 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
-  const put = (url) => fetchFromHub(url, {
+  // Written through the version 2 route. A hub built before plan history,
+  // unbinding, custom services and credits does not have it and stores nothing
+  // (its old route would store the list without them and still answer 200), so
+  // it has to be updated before this device can write.
+  const response = await fetchFromHub(endpoint.v2Url, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...endpoint.headers },
     body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),
     signal: AbortSignal.timeout(15_000)
   });
-  // Written through the version 2 route. A hub built before plan history,
-  // unbinding, custom services and credits does not have it and stores nothing;
-  // its old route would store the list without them and still answer 200. Only
-  // a list using none of them falls back to that route.
-  let response = await put(endpoint.v2Url);
-  if (response.status === 404) {
-    if (subscriptionDisplay.usesSubscriptionVersion2(list)) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
-    // The user may have moved to another hub while the first request waited; a
-    // second write to the one they left would report a save that is not theirs.
-    if (!subscriptionOpIsCurrent(hub)) throw Object.assign(new Error('hub_changed'), { code: 'hub_changed' });
-    response = await put(endpoint.url);
-  }
+  if (response.status === 404) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
   // Someone else wrote the list since this device last read it. Overwriting would
   // erase their records silently, and they exist nowhere else.
   if (response.status === 409) throw staleSubscriptionWriteError(await response.json().catch(() => null), hub);

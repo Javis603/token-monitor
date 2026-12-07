@@ -332,8 +332,8 @@
       bindingMode,
       binding,
       periods,
-      // Top-level projections always mirror the latest period for subscriptions
-      // so older Hubs, Workers and mobile clients continue reading them cleanly.
+      // Top-level fields mirror the latest period: the current plan, as the UI
+      // reads it, and the whole record to a reader built before plan history.
       planName: latest ? latest.planName : cleanText(input.planName),
       amountMinor: latest ? latest.amountMinor : normalizeAmountMinor(input.amountMinor),
       currency: latest ? latest.currency : normalizeSubscriptionCurrency(input.currency, options.currencyApi),
@@ -402,21 +402,11 @@
   // is a delete, with no tombstone needed to stop another device resurrecting it.
   // ---------------------------------------------------------------------------
 
-  // The document shape this build reads and writes. Version 2 added fields an
-  // older build drops when it re-normalizes a list: plan history, explicit
-  // unbinding, custom services and credited top-ups. Hubs take version 2
-  // writes on their own route, so each side can refuse a write that would lose them.
+  // The document shape this build writes. Version 2 added plan history,
+  // explicit unbinding, custom services and credited top-ups, which a version 1
+  // build drops when it re-normalizes a list; hubs take version 2 writes on their
+  // own route (see docs/API.md).
   const SUBSCRIPTION_DOCUMENT_VERSION = 2;
-
-  /** Whether a list holds anything a version 1 build would drop. */
-  function usesSubscriptionVersion2(subscriptions) {
-    return (Array.isArray(subscriptions) ? subscriptions : []).some((record) => Boolean(record) && (
-      (Array.isArray(record.periods) && record.periods.length > 1)
-      || record.bindingMode === 'none'
-      || isCustomProvider(record.provider)
-      || (Array.isArray(record.topUps) && record.topUps.some((entry) => entry?.creditAmountMinor != null))
-    ));
-  }
 
   // A hub that has never been written to. The empty `updatedAt` is meaningful:
   // it is what lets the very first write through the staleness check below.
@@ -1480,7 +1470,6 @@
     daysUntilRenewal,
     elapsedPeriods,
     emptySubscriptionDocument,
-    SUBSCRIPTION_DOCUMENT_VERSION,
     findUnsupportedCurrency,
     firstPaidDate,
     firstStartDate,
@@ -1527,7 +1516,6 @@
     subscribedMonths,
     settlePeriodDrafts,
     subscriptionDocument,
-    usesSubscriptionVersion2,
     subscriptionPeriods,
     subscriptionStatus,
     todayString,

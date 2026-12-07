@@ -386,7 +386,7 @@ test('the hub stores one shared subscription list, not one per device', async ()
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const call = (method, body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const call = (method, body) => fetch(`http://127.0.0.1:${port}/api/${method === 'PUT' ? 'v2/' : ''}subscriptions`, {
       method,
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       ...(body ? { body: JSON.stringify(body) } : {})
@@ -469,7 +469,7 @@ test('a malformed subscription write is refused instead of emptying the ledger',
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const put = (body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const put = (body) => fetch(`http://127.0.0.1:${port}/api/v2/subscriptions`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
@@ -556,7 +556,7 @@ test('a currency the app carries no rate for is refused, not rewritten', async (
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const put = (body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const put = (body) => fetch(`http://127.0.0.1:${port}/api/v2/subscriptions`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
@@ -912,19 +912,25 @@ test('SSE skips empty fan-out and isolates a throwing response from later client
   }
 });
 
-test('a device that predates plan history cannot write a list that uses it', () => {
+test('a device that predates plan history cannot write the list at all', async () => {
   const dataFile = tempDataFile();
-  const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
   try {
-    const plain = { id: 'sub_1', provider: 'codex', planName: 'Plus', amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31' };
-    const history = { ...plain, bindingMode: 'none' };
-    // Nothing in the list an older device would drop: its write goes through.
-    const first = hub.setSubscriptions([plain], '');
-    const current = hub.setSubscriptions([history], first.updatedAt, 2);
-    // Now an older device would write the record back bound again.
-    assert.throws(() => hub.setSubscriptions([plain], current.updatedAt), { code: 'client_outdated' });
-    assert.equal(hub.getSubscriptions().subscriptions[0].bindingMode, 'none');
+    const { port } = hub.server.address();
+    const written = hub.setSubscriptions([{ id: 'sub_1', provider: 'codex', planName: 'Plus', amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31' }], '');
+    // Its old route would put every record back without plan history, unbinding,
+    // custom services and credits, so it is refused and that device stays read-only.
+    const legacy = await fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
+      body: JSON.stringify({ subscriptions: [], baseUpdatedAt: written.updatedAt })
+    });
+    assert.equal(legacy.status, 426);
+    assert.equal((await legacy.json()).error, 'client_outdated');
+    assert.equal(hub.getSubscriptions().subscriptions.length, 1);
   } finally {
+    await hub.stop();
     fs.rmSync(dataFile, { force: true });
   }
 });
