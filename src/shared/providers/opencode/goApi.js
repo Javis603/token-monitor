@@ -17,10 +17,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { createOutboundFetch } = require('../../outboundFetch');
-const { resolveDataDir } = require('./goLimits');
+const { resolveDataDir, discoverDbPaths } = require('./goLimits');
 const { cleanSecret } = require('../../limits/providerHelpers');
+const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 
 const GO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
+const GO_CREDENTIAL_SQL =
+  "SELECT value FROM credential WHERE integration_id = 'opencode-go' AND active = 1 ORDER BY time_created DESC LIMIT 1";
 
 // The provider id `opencode` writes for a Go subscription key. The Zen key is
 // stored under `opencode` instead and is deliberately not tried here: this
@@ -88,14 +91,17 @@ function isGoApiCredential(entry) {
     && typeof entry.key === 'string';
 }
 
-function readGoAuthDocument(env) {
+function readInlineAuthDocument(env) {
   const inline = String(env.OPENCODE_AUTH_CONTENT || '').trim();
-  if (inline) {
-    try {
-      return { document: JSON.parse(inline), validated: false };
-    } catch (_) { /* fall through to the file, as upstream does */ }
+  if (!inline) return null;
+  try {
+    return { document: JSON.parse(inline), validated: false };
+  } catch (_) {
+    return null;
   }
+}
 
+function readAuthFileDocument(env) {
   let raw;
   try {
     raw = fs.readFileSync(goAuthPath(env), 'utf8');
@@ -110,12 +116,7 @@ function readGoAuthDocument(env) {
   }
 }
 
-// Returns '' when no key is available — the caller treats that as notConfigured.
-function readGoApiKey(env = process.env) {
-  const explicit = cleanSecret(env.TOKEN_MONITOR_OPENCODE_API_KEY);
-  if (explicit) return explicit;
-
-  const source = readGoAuthDocument(env);
+function extractGoApiKey(source) {
   const parsed = source?.document;
   const entry = parsed && typeof parsed === 'object' ? parsed[GO_AUTH_PROVIDER_ID] : null;
   if (!entry || typeof entry !== 'object') return '';
@@ -123,6 +124,53 @@ function readGoApiKey(env = process.env) {
   const type = String(entry.type || '').toLowerCase();
   if (type && type !== 'api') return '';
   return cleanSecret(entry.key);
+}
+
+// OpenCode 2.x stores provider credentials in SQLite (`credential` table)
+// rather than `auth.json`. Returns null when unavailable or absent so callers
+// can fall back to `auth.json`.
+function readGoApiKeyFromDb(deps = {}) {
+  const safeDeps = deps || {};
+  const env = safeDeps.env || process.env;
+  const sqliteMod = resolveSqlite(safeDeps);
+  if (!sqliteMod) return null;
+
+  const dbPaths = safeDeps.dbPaths || discoverDbPaths(env);
+  for (const dbPath of dbPaths) {
+    let db;
+    try {
+      db = openDb(dbPath, sqliteMod);
+      const row = db.prepare(GO_CREDENTIAL_SQL).get();
+      if (row && typeof row.value === 'string') {
+        const parsed = JSON.parse(row.value);
+        if (parsed && (parsed.type === 'key' || parsed.type === 'api') && typeof parsed.key === 'string' && parsed.key.trim()) {
+          return parsed.key.trim();
+        }
+      }
+    } catch (_) {
+      // Missing DB, missing credential table in v1, locked/corrupt DB, or invalid JSON.
+    } finally {
+      if (db) {
+        try { db.close(); } catch (_) {}
+      }
+    }
+  }
+  return null;
+}
+
+// Returns '' when no key is available — the caller treats that as notConfigured.
+function readGoApiKey(env = process.env, deps = {}) {
+  const explicit = cleanSecret(env.TOKEN_MONITOR_OPENCODE_API_KEY);
+  if (explicit) return explicit;
+
+  const inlineSource = readInlineAuthDocument(env);
+  if (inlineSource) return extractGoApiKey(inlineSource);
+
+  const dbKey = readGoApiKeyFromDb({ ...(deps || {}), env });
+  if (dbKey) return dbKey;
+
+  const fileSource = readAuthFileDocument(env);
+  return extractGoApiKey(fileSource);
 }
 
 // The endpoint returns no workspace id, so the key itself is the identity.
@@ -255,7 +303,7 @@ async function fetchGoApi(apiKey, deps = {}) {
 // which is how a caller says "this account has no API credential of its own".
 async function collectGoApi(deps = {}) {
   const env = deps.env || process.env;
-  const apiKey = deps.apiKey !== undefined ? deps.apiKey : readGoApiKey(env);
+  const apiKey = deps.apiKey !== undefined ? deps.apiKey : readGoApiKey(env, deps);
   if (!apiKey) return { status: 'notConfigured', windows: [], identity: '' };
 
   const result = await fetchGoApi(apiKey, deps);
@@ -270,6 +318,7 @@ module.exports = {
   GO_AUTH_PROVIDER_ID,
   isAbortError,
   goAuthPath,
+  readGoApiKeyFromDb,
   readGoApiKey,
   goApiIdentity,
   parseGoUsage,
