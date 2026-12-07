@@ -570,12 +570,13 @@ function createCodexAccountService(deps) {
         movedToFinal = false;
         throw error;
       }
+      pushSettingsToRenderer?.();
       void queueLimitInvalidation({
         provider: 'codex',
         accountId: account.id,
         accountKey: account.accountKey || ''
       }, 'account-added');
-      return { ok: true, account };
+      return { ok: true, account, accounts: codexAccountsForRenderer() };
     } finally {
       if (!accountCommitted) await removeManagedHomeIfSafe(tempHome).catch(() => {});
     }
