@@ -1241,9 +1241,13 @@ function createIcloudSyncStore(options = {}) {
     const pathToOwnSnapshot = path.join(available.paths.subscriptionsRoot, filename);
     const result = await readJsonFile(fsApi, pathToOwnSnapshot, MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
     const visible = result.ok ? validSubscriptionDocument(result.value, filename) : null;
-    if (visible?.revision.counter >= pending.revision.counter) {
-      if (visible.revision.counter === pending.revision.counter
-        && stableSerialize(visible.subscriptions) !== stableSerialize(validSubscriptionDocument(pending, filename).subscriptions)) {
+    const candidate = validSubscriptionDocument(pending, filename);
+    // Schema version first, as discovery ranks them: a version 1 copy with a
+    // higher counter neither settles a version 2 candidate nor gets replaced by
+    // an older version 1 one.
+    const order = visible ? compareSubscriptionDocuments(visible, candidate) : -1;
+    if (order >= 0) {
+      if (order === 0 && stableSerialize(visible.subscriptions) !== stableSerialize(candidate.subscriptions)) {
         throw Object.assign(new Error('The pending iCloud subscription snapshot differs from the visible copy'), { code: 'subscription-snapshot-unavailable' });
       }
       subscriptionCache.set(filename, visible);
@@ -1254,7 +1258,7 @@ function createIcloudSyncStore(options = {}) {
       throw Object.assign(new Error('The pending iCloud subscription snapshot cannot be verified'), { code: 'subscription-snapshot-unavailable' });
     }
     const cached = subscriptionCache.get(filename);
-    if (cached?.revision.counter > pending.revision.counter) {
+    if (cached && compareSubscriptionDocuments(cached, candidate) > 0) {
       throw Object.assign(new Error('A newer iCloud subscription snapshot was already observed'), { code: 'subscription-snapshot-unavailable' });
     }
     // Re-publish only the exact candidate persisted before the interrupted write.
@@ -1263,7 +1267,7 @@ function createIcloudSyncStore(options = {}) {
     await atomicWriteJson(fsApi, pathToOwnSnapshot, pending, {
       platform, hostPlatform, maxBytes: MAX_ICLOUD_DOCUMENT_BYTES
     });
-    subscriptionCache.set(filename, validSubscriptionDocument(pending, filename));
+    subscriptionCache.set(filename, candidate);
     await markPublishedSubscription(pending.revision.counter);
   }
 
@@ -1318,7 +1322,9 @@ function createIcloudSyncStore(options = {}) {
     if (ownCounter > 0
       && !documents.some((document) => document.writerId === writerId
         && document.revision.counter >= ownCounter)
-      && compareSubscriptionRevision(winner?.revision, { counter: ownCounter, writerId }) < 0) {
+      // Only a current snapshot can stand in for this writer's own: a version 1
+      // one, whatever its counter, may be a list without plan history.
+      && compareSubscriptionDocuments(winner, { schemaVersion: SUBSCRIPTION_SCHEMA_VERSION, revision: { counter: ownCounter, writerId } }) < 0) {
       errors.push({ category: 'subscription-snapshot-unavailable' });
       return { documents, winner: null, revisionToken: '', status: status(), errors };
     }
