@@ -516,6 +516,8 @@ test('restart reuse: anchor file on disk enables todayOnly on first interval tic
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (handle) try { handle.stop(); } catch (_) {}
+    // stop() queues a final anchor write; let it land before removing its dir.
+    await handle?.whenIdle();
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
@@ -576,6 +578,8 @@ test('future fullScanAt forces a full scan on first interval tick', async () => 
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (handle) try { handle.stop(); } catch (_) {}
+    // stop() queues a final anchor write; let it land before removing its dir.
+    await handle?.whenIdle();
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
@@ -637,6 +641,8 @@ test('missing fullScanAt forces a full scan on first interval tick', async () =>
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (handle) try { handle.stop(); } catch (_) {}
+    // stop() queues a final anchor write; let it land before removing its dir.
+    await handle?.whenIdle();
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
@@ -699,6 +705,8 @@ test('unparseable fullScanAt forces a full scan on first interval tick', async (
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (handle) try { handle.stop(); } catch (_) {}
+    // stop() queues a final anchor write; let it land before removing its dir.
+    await handle?.whenIdle();
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }
@@ -771,6 +779,8 @@ test('WSL toggle off: persisted wslAnchor is not merged into warm previews', asy
     if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
     if (handle) try { handle.stop(); } catch (_) {}
+    // stop() queues a final anchor write; let it land before removing its dir.
+    await handle?.whenIdle();
     delete require.cache[collectorPath];
     fs.rmSync(tmpShared, { recursive: true, force: true });
   }

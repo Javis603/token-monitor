@@ -736,7 +736,10 @@ test('generic settings/account refresh waits for new limits without dispatching 
   assert.equal(await request, context.localStats);
 });
 
-for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async () => {
+for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async (t) => {
+  // Freeze the calendar (timers stay real): crossing local midnight between the
+  // startup scan and the manual refresh legitimately promotes it to a full scan.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
   const { startCollector, localTodayKey } = require('../../src/shared/collector');
   const { context } = fixture();
   const calls = [];
