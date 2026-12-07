@@ -15,6 +15,7 @@ const { applyProjectRollups, projectRollupFromSessions } = require('../usage');
 const USAGE_TRANSFORM_SETTING_KEYS = Object.freeze([
   'archivedClientUsage',
   'clients',
+  'claudeDesktopSplitEnabled',
   'projectsEnabled',
   'sessionUsageArchiveEnabled'
 ]);
@@ -146,19 +147,24 @@ function createUsageTransform(options = {}) {
   // argument because capturing into it is a separate decision, see below.
   function projectSummary(summary, archive, now, live = false) {
     const settings = getSettings() || {};
-    const archiveOptions = { now, canonical: true, activeClients: settings.clients };
+    const archiveOptions = {
+      now,
+      canonical: true,
+      activeClients: settings.clients,
+      claudeDesktopSplitEnabled: settings.claudeDesktopSplitEnabled !== false
+    };
     // Past-day sessions are capture input only; dailySessionPeriods is rebuilt below.
     const { nativeRangeDays: _days, dailySessionPeriods: days, ...published } = summary;
     const withArchivedClients = applyArchivedClientUsage(published, settings.archivedClientUsage, {
       activeClients: settings.clients,
-      now,
+      ...archiveOptions,
       shareSessions: true,
       canonicalSummary: live
     });
     const visibleSummary = settings.sessionUsageArchiveEnabled === false
       ? withArchivedClients
       : applySessionDayArchive(applySessionUsageArchive(withArchivedClients, archive, {
-          now,
+          ...archiveOptions,
           canonical: true,
           canonicalSummary: true,
           mutate: true,
