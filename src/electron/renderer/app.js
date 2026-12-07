@@ -9527,7 +9527,10 @@ function renderSubscriptionsPanel() {
     add.addEventListener('click', () => openSubscriptionSheet('add'));
     empty.append(title, body, add);
     frag.append(empty);
+    // Focus on a record that is gone moves to the one thing left to do.
+    const hadFocus = panel.contains(document.activeElement);
     panel.replaceChildren(frag);
+    if (hadFocus) add.focus({ preventScroll: true });
     return;
   }
 
