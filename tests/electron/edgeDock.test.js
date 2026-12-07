@@ -2128,10 +2128,15 @@ test('active Codex credits-only account stays the rail headline in active accoun
   });
   assert.deepEqual(lowest.credits, { amount: 13, currency: 'CREDITS' });
 
+  const zeroWindow = { ...wallet, remaining: 0 };
+  const zero = cellFor(zeroWindow);
+  assert.equal(zero.remainingPercent, null);
+  assert.deepEqual(zero.credits, { amount: 0, currency: 'CREDITS' });
+
   for (const fallback of [
     cellFor(wallet, { hiddenItems: { codex: ['credits'] } }),
     cellFor(unlimitedWindow, { hiddenItems: { codex: ['credits'] } }),
-    cellFor({ ...wallet, remaining: 0 })
+    cellFor(zeroWindow, { hiddenItems: { codex: ['credits'] } })
   ]) {
     assert.equal(fallback.remainingPercent, 80);
     assert.equal(fallback.credits, null);

@@ -1648,9 +1648,11 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
   const zeroCells = buildEdgeDockCells({ limits: { providers: [zero] } }, { items: [{ type: 'limit', provider: 'codex' }] });
   f.panel.selectPage('home');
   f.panel.render({ ...payload(), cells: zeroCells });
-  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%']);
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '0.00']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
   f.panel.selectPage('limits');
-  assert.equal(f.all('notch-limit-money').length, 0);
+  assert.equal(f.find('notch-limit-money').textContent, '0.00');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
 
   const unlimited = {
     provider: 'codex',

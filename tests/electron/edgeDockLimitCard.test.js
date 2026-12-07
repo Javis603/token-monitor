@@ -3838,9 +3838,9 @@ test('Codex credits render as a note row, appear on the visible usage items chec
 
   const zero = { ...record, windows: record.windows.map(window => window.metric === 'credits'
     ? { ...window, remaining: 0 } : window) };
-  assert.deepEqual(windowTitles(dockView().renderProviderWindows(zero, '#10A37F')),
-    ['Session', 'Weekly', 'Monthly', 'Spark', '2 resets']);
-  assert.equal(dockView().limitProviderUsageItems([zero]).some(item => item.id === 'credits'), false);
+  const zeroCard = dockView().renderProviderWindows(zero, '#10A37F');
+  assert.equal(zeroCard.find('limit-spend-summary').textContent, '0.00');
+  assert.equal(dockView().limitProviderUsageItems([zero]).some(item => item.id === 'credits'), true);
 
   const withoutAdditional = dockView({ showCodexAdditionalLimits: false })
     .renderProviderWindows(record, '#10A37F');
