@@ -1005,7 +1005,8 @@ for (const [protocol, executorCommand] of [
   ['legacy', '/app/codex exec-server --environment-id executor-local'],
   ['desktop-config', '/app/codex -c forced_login_method=chatgpt exec-server --environment-id executor-local']
 ]) {
-  test(`reconnect discards its initial snapshot and offline gap, retaining only later observed requests (${protocol})`, { timeout: 15_000 }, async (t) => {
+  // Usually under 1s; overloaded Windows runners have exceeded 15s here.
+  test(`reconnect discards its initial snapshot and offline gap, retaining only later observed requests (${protocol})`, { timeout: 30000 }, async (t) => {
     const { store } = fixture(t);
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
     const sockets = [];
