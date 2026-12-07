@@ -4137,8 +4137,12 @@ function startLocalCollector() {
   mode = 'local';
   sendStatus(false, { reason: 'collecting' });
   // One config object for both, so the fingerprint the seed validates against
-  // cannot drift from the one the collector will compute.
-  const usageOptions = electronUsageConfig('collector');
+  // cannot drift from the one the collector will compute. The daily-session
+  // detail rides that config too: the day windows are scanned for native
+  // ranges anyway, and the renderer's entry controls read the assembled
+  // detail from the local snapshot (attachLocalDailySessions). iCloud mode
+  // keeps its exclusion and falls back to Unknown.
+  const usageOptions = electronUsageConfig('collector', { synced: true });
   primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);
   const runtime = createDesktopDeviceRuntime(usageOptions, {
     progressive: true,
