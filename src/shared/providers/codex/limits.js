@@ -249,10 +249,6 @@ function normalizeCodexCreditsSnapshot(credits) {
   return { hasCredits: hasCredits || balance > 0, unlimited: false, balance };
 }
 
-function codexAlternateCredits(snapshot) {
-  return normalizeCodexCreditsSnapshot(snapshot?.credits);
-}
-
 function codexAlternateResetCredits(snapshot) {
   const resetCredits = snapshot?.rateLimitResetCredits ?? snapshot?.rate_limit_reset_credits;
   return normalizeLimitProvider({ provider: 'codex', resetCredits }).resetCredits;
@@ -260,7 +256,7 @@ function codexAlternateResetCredits(snapshot) {
 
 function unambiguousAlternateCodexRateLimits(rateLimitsById) {
   // Object key order is not a quota-selection contract. Keep agreed window
-  // data, but only carry optional metadata when every alternate agrees too.
+  // data, but only carry window metadata when those same buckets agree too.
   const candidates = Object.entries(rateLimitsById)
     .filter(([id, snapshot]) => id !== 'codex' && hasCodexRateLimitWindows(snapshot))
     .sort(([left], [right]) => left.localeCompare(right));
@@ -277,12 +273,6 @@ function unambiguousAlternateCodexRateLimits(rateLimitsById) {
   const planTypes = snapshots.map(codexAlternatePlanType);
   const normalizedPlanTypes = new Set(planTypes.map((value) => value?.toLowerCase() || null));
   if (normalizedPlanTypes.size === 1 && planTypes[0]) consensus.planType = planTypes[0];
-
-  const creditsList = snapshots.map(codexAlternateCredits);
-  const creditSignatures = new Set(creditsList.map((value) => JSON.stringify(value)));
-  if (creditSignatures.size === 1 && creditsList[0]) {
-    consensus.credits = creditsList[0];
-  }
 
   const resetCredits = snapshots.map(codexAlternateResetCredits);
   const resetCreditSignatures = new Set(resetCredits.map((value) => JSON.stringify(value)));
@@ -309,18 +299,21 @@ function codexRateLimitSnapshot(payload = {}) {
 
 function codexCreditsSnapshot(payload = {}) {
   if (Object.hasOwn(payload, RPC_RETRY_CREDITS)) return payload[RPC_RETRY_CREDITS];
-  const rateLimits = codexRateLimitSnapshot(payload);
-  if (Object.hasOwn(rateLimits, 'credits') && rateLimits.credits !== undefined) {
-    return normalizeCodexCreditsSnapshot(rateLimits.credits);
-  }
-  if (Object.hasOwn(payload, 'credits') && payload.credits !== undefined) {
-    return normalizeCodexCreditsSnapshot(payload.credits);
-  }
+  const rateLimitsById = codexRateLimitsById(payload);
   const direct = codexDirectRateLimits(payload);
-  if (Object.hasOwn(direct, 'credits') && direct.credits !== undefined) {
-    return normalizeCodexCreditsSnapshot(direct.credits);
-  }
-  return null;
+  const hasNamedBucket = Object.hasOwn(rateLimitsById, 'codex');
+  const directHasQuota = hasCodexRateLimitWindows(direct);
+  const primary = hasNamedBucket ? rateLimitsById.codex : (directHasQuota ? direct : null);
+  if (primary?.credits !== undefined) return normalizeCodexCreditsSnapshot(primary.credits);
+  if (payload.credits !== undefined) return normalizeCodexCreditsSnapshot(payload.credits);
+  if (direct?.credits !== undefined) return normalizeCodexCreditsSnapshot(direct.credits);
+  if (hasNamedBucket || directHasQuota) return null;
+
+  // Legacy RPC buckets must agree on the account-wide wallet even when a
+  // bucket has no quota windows, or the windows describe different features.
+  const alternates = Object.values(rateLimitsById).map(snapshot => normalizeCodexCreditsSnapshot(snapshot?.credits));
+  const signatures = new Set(alternates.map(credits => JSON.stringify(credits)));
+  return signatures.size === 1 ? alternates[0] : null;
 }
 
 function codexCreditsWindow(payload = {}) {
@@ -1177,9 +1170,10 @@ async function readCodexRpcWithCommand(command, deps = {}) {
         rateLimitResult = await rpc.send('account/rateLimits/read');
         const retryPayload = codexRpcPayload(rateLimitResult, account, command, deps);
         const retryCredits = codexCreditsSnapshot(retryPayload);
-        if (hasCodexRateLimitWindows(codexRateLimitSnapshot(retryPayload)) || retryCredits) {
+        const retryHasQuota = hasCodexRateLimitWindows(codexRateLimitSnapshot(retryPayload));
+        if (retryHasQuota || retryCredits) {
           payload = {
-            ...retryPayload,
+            ...(retryHasQuota ? retryPayload : payload),
             // The quota windows and wallet are separate readings. An explicit
             // zero from the retry replaces an older balance.
             [RPC_RETRY_CREDITS]: retryCredits ?? codexCreditsSnapshot(payload),

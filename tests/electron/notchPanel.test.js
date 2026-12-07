@@ -1661,10 +1661,16 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
       { kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }
     ]
   };
-  const unlimitedCells = buildEdgeDockCells({ limits: { providers: [unlimited] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  const zed = {
+    provider: 'zed', status: 'ok',
+    windows: [{ kind: 'billing', label: 'Edit Predictions', detail: 'unlimited', showMeter: false }]
+  };
+  const unlimitedCells = buildEdgeDockCells({ limits: { providers: [unlimited, zed] } }, {
+    items: ['codex', 'zed'].map(provider => ({ type: 'limit', provider }))
+  });
   f.panel.selectPage('home');
   f.panel.render({ ...payload(), cells: unlimitedCells });
-  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['Unlimited']);
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['Unlimited', '—']);
   f.panel.selectPage('limits');
   assert.equal(f.find('notch-limit-detail').textContent, 'Unlimited');
   assert.equal(f.all('notch-limit-money').length, 0);

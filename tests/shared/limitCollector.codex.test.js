@@ -1821,15 +1821,17 @@ test('fetchCodexLimits retries empty Codex quota reads without losing either rea
   const { EventEmitter } = require('node:events');
   const credits = { hasCredits: true, balance: '88' };
   const primary = { usedPercent: 4, resetsAt: '2026-06-01T05:00:00Z', windowDurationMins: 300 };
+  const spark = { codex: {}, 'gpt-5.3-codex-spark': { limitName: 'Spark', primary: { ...primary, usedPercent: 20 } } };
   const cases = [
     { name: 'empty then quota', first: {}, retry: { primary }, expected: [96, null] },
     { name: 'empty then credits only', first: {}, retry: { credits }, expected: [null, 88] },
+    { name: 'additional quota then credits only', first: {}, firstBuckets: spark, retry: { credits }, expected: [80, 88] },
     { name: 'credits then quota without credits', first: { credits }, retry: { primary }, expected: [96, 88] },
     { name: 'credits then explicit unfunded zero', first: { credits }, retry: { credits: { hasCredits: false, balance: '0' } }, expected: [null, null] },
     { name: 'credits then retry disconnects', first: { credits }, retry: null, expected: [null, 88] },
     { name: 'credits then account lookup disconnects', first: { credits }, disconnectDuringAccount: true, expected: [null, 88] }
   ];
-  for (const { name, first, retry, disconnectDuringAccount, expected } of cases) {
+  for (const { name, first, firstBuckets, retry, disconnectDuringAccount, expected } of cases) {
     await t.test(name, async () => {
       let spawns = 0;
       let rateLimitReads = 0;
@@ -1856,8 +1858,12 @@ test('fetchCodexLimits retries empty Codex quota reads without losing either rea
               }
               if (message.method === 'account/rateLimits/read') {
                 const snapshot = ++rateLimitReads === 1 ? first : retry;
-                if (snapshot) respond({ rateLimits: { planType: 'plus', ...snapshot } });
-                else disconnect();
+                if (snapshot) {
+                  respond({
+                    rateLimits: { planType: 'plus', ...snapshot },
+                    ...(rateLimitReads === 1 && firstBuckets ? { rateLimitsByLimitId: firstBuckets } : {})
+                  });
+                } else disconnect();
               }
             }
           };
@@ -2364,8 +2370,17 @@ test('Codex alternate rate limit buckets keep credits only when every bucket agr
   const conflicted = mapCodexRateLimitsToProvider({
     rateLimitsByLimitId: {
       'gpt-5.4': { primary: window, credits: { hasCredits: true, unlimited: false, balance: '300.5' } },
-      'gpt-5.4-mini': { primary: { ...window }, credits: { hasCredits: true, unlimited: false, balance: '100' } }
+      'gpt-5.4-mini': { credits: { hasCredits: true, unlimited: false, balance: '100' } }
     }
   }, { source: 'rpc', updatedAt: '2026-06-01T00:00:00Z' });
   assert.equal(conflicted.windows.some((entry) => entry.metric === 'credits'), false);
+  assert.equal(conflicted.windows.find(entry => entry.kind === 'session')?.remainingPercent, 85);
+
+  const walletOnly = mapCodexRateLimitsToProvider({
+    rateLimitsByLimitId: {
+      'gpt-5.4': { credits: { hasCredits: true, balance: '300.5' } },
+      'gpt-5.4-mini': { credits: { has_credits: true, balance: 300.5 } }
+    }
+  }, { source: 'rpc', updatedAt: '2026-06-01T00:00:00Z' });
+  assert.equal(walletOnly.windows.find(entry => entry.metric === 'credits')?.remaining, 300.5);
 });

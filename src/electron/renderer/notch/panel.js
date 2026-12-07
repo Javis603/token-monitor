@@ -669,10 +669,14 @@
         item.append(mark(entry.provider));
         readings.forEach((reading, index) => {
           if (index) item.append(text('notch-fuel-dot', '·'));
-          const creditsAmount = reading.credits ? balance.creditsAmount(reading.record, reading.window) : null;
-          const value = text('notch-fuel-value', creditsAmount !== null
-            ? balance.formatCompactMoney(creditsAmount, balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale())
-            : (String(reading.window.detail || '').toLowerCase() === 'unlimited' ? t('settings.thirdparty.unlimited') : percentText(reading.remaining)));
+          const unlimitedCredits = reading.credits && entry.provider === 'codex'
+            && String(reading.window.detail || '').toLowerCase() === 'unlimited';
+          const readingText = reading.credits
+            ? (unlimitedCredits ? t('settings.thirdparty.unlimited') : balance.formatCompactMoney(
+                balance.creditsAmount(reading.record, reading.window),
+                balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale()))
+            : percentText(reading.remaining);
+          const value = text('notch-fuel-value', readingText);
           const tone = appearance().notchWarnColors === true ? severity(reading.remaining) : '';
           if (tone) value.dataset.tone = tone;
           item.append(value);
