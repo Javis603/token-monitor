@@ -989,6 +989,9 @@ test('two plans starting the same day bill once, and a resumption counts down to
   ] });
   assert.deepEqual(subscriptions.chargesBetween([sameDay], '2026-02-01', '2026-03-31', '2026-03-15')
     .filter((event) => event.kind === 'charge').map((event) => [event.date, event.planName]), [['2026-02-01', 'Max'], ['2026-03-01', 'Max']]);
+  // Paid to date agrees with the calendar: the earlier plan billed nothing.
+  assert.equal(subscriptions.paidToDateMinor(sameDay, '2026-02-01'), 10000);
+  assert.equal(subscriptions.paidToDateUsd(sameDay, currency, '2026-03-15'), 200);
 
   const resumed = subscription({ provider: 'claude', periods: [
     { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01', endDate: '2026-06-01', autoRenew: false },

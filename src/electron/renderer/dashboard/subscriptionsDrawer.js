@@ -57,8 +57,10 @@
         const label = String(account.planLabel || '').trim() || String(account.accountLabel || '').trim();
         return label.includes('@') ? '' : label;
       },
-      // A delete (`live`) pairs the list it read now with the version now.
+      // A delete (`live`) pairs the list it read now with the version now, but
+      // only on the hub the form was opened on.
       save: async (list, { live = false } = {}) => {
+        if (live && version(deps.getSettings()).hub !== formBase.hub) return deps.t('settings.subscriptions.errorHubChanged');
         const result = await deps.saveList(list, live ? version(deps.getSettings()) : formBase);
         if (result === true) return true;
         // Refused, and the list has been read again. The form re-anchors on

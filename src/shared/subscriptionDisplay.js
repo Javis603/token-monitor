@@ -617,6 +617,9 @@
     while (periods > 0 && formatDate(addMonthsAnchored(anchor, periods * step)) > today) periods -= 1;
 
     const end = periodCoverageStopDate(period);
+    // A plan that stops the day it starts (its successor took that day) billed
+    // nothing, as chargesBetween() lists it.
+    if (end && end <= period.startDate) return 0;
     if (end) {
       while (periods > 0 && formatDate(addMonthsAnchored(anchor, periods * step)) >= end) periods -= 1;
     }

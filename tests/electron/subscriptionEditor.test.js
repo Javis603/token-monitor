@@ -252,6 +252,8 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   // would dismiss whatever editor replaced it.
   assert.match(drawer, /if \(now\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);/);
   assert.doesNotMatch(drawer, /deps\.closeDrawer\(\)/);
+  // Nor does a delete land on the hub it moved to.
+  assert.match(drawer, /if \(live && version\(deps\.getSettings\(\)\)\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);\s*const result = await deps\.saveList/);
 });
 
 test('plan roles follow the start dates, and an unsaved switch can be taken back', () => {
