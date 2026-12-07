@@ -11,6 +11,7 @@ const {
   userPromptText
 } = require('./providers/codebuddy/transcript');
 const codebuddyExtension = require('./providers/codebuddy/extension');
+const { readAntigravitySessionEvents } = require('./providers/antigravity/sessionDetail');
 const { readReasonixSessionEvents } = require('./providers/reasonix/sessionDetail');
 const opencodeSession = require('./providers/opencode/session');
 const { createLocalUsageStore } = require('./providers/codex/localUsageStore');
@@ -514,6 +515,7 @@ function groupEvents(events) {
       const turnEntry = {
         ...(event.type ? { type: event.type } : {}),
         timestamp: event.timestamp,
+        ...(event.replyText ? { replyText: event.replyText } : {}),
         tokens: event.tokens,
         tokensAvailable: event.tokensAvailable !== false,
         tools: event.tools,
@@ -553,11 +555,16 @@ function withinPeriod(timestamp, period, now) {
   return true;
 }
 
-function filterExchangesByPeriod(exchanges, period, now = new Date()) {
+function filterExchangesByPeriod(exchanges, period, now = new Date(), { includeUnanswered = false } = {}) {
   const result = [];
   for (const ex of exchanges) {
     const turns = ex.turns.filter((t) => withinPeriod(t.timestamp, period, now));
-    if (turns.length === 0) continue;
+    if (turns.length === 0) {
+      if (includeUnanswered && ex.promptPreview && withinPeriod(ex.startedAt, period, now)) {
+        result.push({ ...newExchange(ex.promptPreview, ex.startedAt), tokensAvailable: false });
+      }
+      continue;
+    }
     const next = newExchange(ex.promptPreview, ex.startedAt);
     next.turns = turns;
     next.tokensAvailable = turns.every((turn) => turn.tokensAvailable !== false);
@@ -686,6 +693,19 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
 function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
+  if (client === 'antigravity') {
+    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots });
+    const now = new Date((deps.now || Date.now)());
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now, { includeUnanswered: true });
+    // Match the existing estimate for providers that report tokens but no actual cost.
+    distributeCost(exchanges, sessionCost);
+    return {
+      found, client, sessionId, period, exchanges,
+      totals: totalsOf(exchanges, exchanges.some(exchange => exchange.tokens.total > 0) ? sessionCost : 0),
+      tokenDataUnavailable: exchanges.length > 0 && exchanges.every(exchange => exchange.tokens.total === 0),
+      ...(error ? { error } : {})
+    };
+  }
   const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, customScanPaths, fs: deps.fs });
   if (!filePath && client === 'codebuddy') {
     return readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps });

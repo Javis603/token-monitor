@@ -51,6 +51,8 @@ The generated `antigravity-cache` directory is deliberately not watched. Token M
 
 ### Session titles, projects and turn state
 
+Local Antigravity rows can open Session Details. The reader opens the selected conversation database read-only under the standalone CLI, Desktop, IDE or a discovered T3 Code ACP profile, including scoped WSL homes on Windows. The details show prompts, model replies and per-generation token usage when the database can match the reply to its usage record. Cost uses the same proportional estimate as other file-based providers. Rows whose local database is unavailable show the standard transcript-unavailable message.
+
 Antigravity session entries are joined against the local `conversation_summaries.db` SQLite database located under the Antigravity configuration roots (`~/.gemini/antigravity`, or paths specified via `ANTIGRAVITY_HOME`/`ANTIGRAVITY_DATA_DIR`), the CLI root beside its `conversations` directory, and each discovered T3 Code `antigravity-acp` profile root beside its `conversations` directory. The CLI root follows the collector's existing `GEMINI_CLI_HOME` path policy, T3 ACP roots follow `T3CODE_HOME` (ignored for WSL lookups), and IDE roots remain under the configured home's `.gemini` directory.
 
 For each conversation ID:
