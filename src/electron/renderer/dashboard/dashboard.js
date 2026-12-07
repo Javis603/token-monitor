@@ -3351,7 +3351,8 @@ function closeDrawer({ restoreFocus = true } = {}) {
   if (restoreFocus && opener && state.tab === 'subscriptions') {
     requestAnimationFrame(() => {
       const matches = els.subscriptionsPane?.querySelectorAll(opener.selector) || [];
-      (matches[opener.index] || matches[0])?.focus({ preventScroll: true });
+      // A deleted record leaves no row of its own; Add is the next useful stop.
+      (matches[opener.index] || matches[0] || els.subscriptionsPane?.querySelector('.dash-subs-overview-head .dash-subs-add, .home-empty-action'))?.focus({ preventScroll: true });
     });
   }
 }

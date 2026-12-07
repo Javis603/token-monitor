@@ -63,12 +63,10 @@
         if (result === true) return true;
         // Refused, and the list has been read again. The form re-anchors on
         // it, as Settings' does, so the user can look and save again instead
-        // of every retry being refused; on another hub it is no form at all.
+        // of every retry being refused. A form opened on another hub keeps that
+        // hub as its base, so it stays open saying so and never writes here.
         const now = version(deps.getSettings());
-        if (now.hub !== formBase.hub) {
-          deps.closeDrawer();
-          return '';
-        }
+        if (now.hub !== formBase.hub) return deps.t('settings.subscriptions.errorHubChanged');
         formBase = now;
         return deps.t(result || 'settings.subscriptions.errorHubWrite');
       },

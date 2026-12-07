@@ -87,8 +87,12 @@ function subscriptionDerivation(record, context, forecast) {
   result.topUpTotalMinor = number(api.topUpTotalMinor(record));
   result.topUpMonthMinor = number(api.topUpMonthMinor(record, date));
   const currency = capturedCurrency(context);
-  if (!currencyCode(record.currency)) result.monthlyAmountUsdReason = 'unsupportedCurrency';
-  else if (currency.rate(record.currency) === null) result.monthlyAmountUsdReason = 'missingRate';
+  // The rate checked is the one monthlyAmountUsd prices: the plan in force,
+  // not a later one, and the ledger's own for a top-up.
+  const priced = api.isTopUp(record) ? record.currency
+    : (api.activePeriod(record, date) || api.latestPeriod(record))?.currency || record.currency;
+  if (!currencyCode(priced)) result.monthlyAmountUsdReason = 'unsupportedCurrency';
+  else if (currency.rate(priced) === null) result.monthlyAmountUsdReason = 'missingRate';
   else {
     result.monthlyAmountUsd = number(api.monthlyAmountUsd(record, currency.api, date));
     if (result.monthlyAmountUsd === null) result.monthlyAmountUsdReason = 'invalidAmount';

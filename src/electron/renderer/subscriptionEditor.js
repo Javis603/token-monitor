@@ -156,8 +156,10 @@
     if (currencyApi.currencyFractionDigits(currency) === 0 && !Number.isInteger(paidAmount)) {
       return { error: 'settings.subscriptions.errorWholeAmount', params: { currency } };
     }
-    if (creditAmount !== null && creditCurrency && currencyApi.currencyFractionDigits(creditCurrency) === 0 && !Number.isInteger(creditAmount)) {
-      return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: creditCurrency } };
+    // A credit with no currency of its own is read in the ledger's.
+    const creditIn = creditCurrency || currency;
+    if (creditAmount !== null && currencyApi.currencyFractionDigits(creditIn) === 0 && !Number.isInteger(creditAmount)) {
+      return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: creditIn } };
     }
     return {
       entry: {
@@ -200,10 +202,11 @@
       if (whole && topUps.some((/** @type {any} */ entry) => entry.amountMinor % 100 !== 0)) {
         return { error: 'settings.subscriptions.errorWholeAmount', params: { currency } };
       }
-      // What a top-up credited is held to its own currency's precision too.
-      const credit = topUps.find((/** @type {any} */ entry) => entry.creditAmountMinor !== null && entry.creditCurrency
-        && currencyApi.currencyFractionDigits(entry.creditCurrency) === 0 && entry.creditAmountMinor % 100 !== 0);
-      if (credit) return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: credit.creditCurrency } };
+      // What a top-up credited is held to its currency's precision too; a
+      // credit with no currency of its own is read in the ledger's.
+      const credit = topUps.find((/** @type {any} */ entry) => entry.creditAmountMinor !== null
+        && currencyApi.currencyFractionDigits(entry.creditCurrency || currency) === 0 && entry.creditAmountMinor % 100 !== 0);
+      if (credit) return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: credit.creditCurrency || currency } };
     } else {
       // A free plan is a real record; only a blank or negative amount is not.
       if (amountMinor === null) return { error: 'settings.subscriptions.errorAmount' };
@@ -1163,10 +1166,6 @@
       deleteButton.dataset.icon = 'trash';
       /** @type {ReturnType<typeof setTimeout> | null} */
       let armed = null;
-      // The record as it stood when the delete was armed. If another device
-      // changes it before the second press, that press is not a confirmation of
-      // what is there now.
-      let armedRecord = '';
       const disarm = () => {
         armed = null;
         deleteButton.textContent = '';
@@ -1176,7 +1175,6 @@
       disarm();
       deleteButton.addEventListener('click', async () => {
         if (!armed) {
-          armedRecord = JSON.stringify(options.getList().find((entry) => entry.id === editing.id) || null);
           const confirm = t('settings.subscriptions.deleteConfirm');
           deleteButton.textContent = confirm;
           deleteButton.setAttribute('aria-label', confirm);
@@ -1191,7 +1189,9 @@
           setError(t('subscriptions.editor.recordGone'));
           return;
         }
-        if (JSON.stringify(current) !== armedRecord) {
+        // The press confirms the record this sheet shows; one another device
+        // changed since is not what the user agreed to delete.
+        if (JSON.stringify(current) !== JSON.stringify(editing)) {
           setError(t('subscriptions.editor.recordChanged'));
           return;
         }

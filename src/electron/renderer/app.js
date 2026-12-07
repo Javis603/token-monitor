@@ -9041,7 +9041,7 @@ function subscriptionRecordDetail(subscription, status, account, today) {
     return { text: parts.join(' · '), urgent: false };
   }
   if (status === 'scheduled') {
-    parts.push(t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(locale, subscriptionApi.firstStartDate(subscription)) }));
+    parts.push(t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(locale, subscriptionApi.scheduledStartDate(subscription, today)) }));
     return { text: parts.join(' · '), urgent: false };
   }
   const endDate = subscriptionApi.coverageEndDate(subscription, today);
@@ -9085,7 +9085,7 @@ function subscriptionCycleRing(subscription, status, today) {
     });
   }
   if (status === 'scheduled') {
-    const start = subscriptionApi.firstStartDate(subscription);
+    const start = subscriptionApi.scheduledStartDate(subscription, today);
     return subscriptionUi.cycleRing({
       scheduled: true,
       label: String(subscriptionApi.daysBetween(today, start)),

@@ -3862,7 +3862,7 @@ test('a subscription row is one edit disclosure, and delete waits in the editor 
   // The row's label is its content; the disclosure state lives in ARIA only.
   assert.doesNotMatch(sync, /textContent/);
   assert.doesNotMatch(rows, /subscription-row-delete|saveSubscriptions/);
-  assert.match(editor, /if \(!armed\) \{\s*armedRecord = JSON\.stringify\([^\n]*\);\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
+  assert.match(editor, /if \(!armed\) \{\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
 });
 
 test('deleting a subscription preserves the settings scroll position and renders once', () => {

@@ -668,7 +668,7 @@
           const stop = subscriptionApi.coverageStopDate(sub);
           if (stop) parts.push(t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(locale, stop) }));
         } else if (status === 'scheduled') {
-          parts.push(t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(locale, subscriptionApi.firstStartDate(sub)) }));
+          parts.push(t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(locale, subscriptionApi.scheduledStartDate(sub, today)) }));
         } else {
           const endDate = subscriptionApi.coverageEndDate(sub, today);
           const days = subscriptionApi.daysUntilRenewal(sub, today);
@@ -709,7 +709,7 @@
         });
       }
       if (status === 'scheduled') {
-        const start = subscriptionApi.firstStartDate(sub);
+        const start = subscriptionApi.scheduledStartDate(sub, today);
         return subscriptionUi.cycleRing({
           scheduled: true,
           label: String(subscriptionApi.daysBetween(today, start)),

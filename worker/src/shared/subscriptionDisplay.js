@@ -252,9 +252,11 @@
     // Plans follow one another: one still open, or running past the start of
     // the next, ends where the next begins — the rule the editor saves by, held
     // here too for a list that arrives from elsewhere. A gap is kept.
+    // Two plans starting the same day leave the earlier-listed one with no time
+    // of its own, rather than both billing that month.
     return out.map((period, index) => {
       const next = out[index + 1];
-      if (!next || next.startDate <= period.startDate) return period;
+      if (!next || next.startDate < period.startDate) return period;
       const stop = periodCoverageStopDate(period);
       if (stop && stop <= next.startDate) return period;
       return { ...period, endDate: next.startDate, autoRenew: false, nextRenewalOverride: null };
@@ -490,6 +492,12 @@
   function firstStartDate(subscription) {
     const periods = subscriptionPeriods(subscription);
     return periods.length > 0 ? periods[0].startDate : '';
+  }
+
+  // When a scheduled record starts: its first plan after today, which for a
+  // resumption is not the record's first plan.
+  function scheduledStartDate(subscription, today = todayString()) {
+    return subscriptionPeriods(subscription).find((period) => period.startDate > today)?.startDate || '';
   }
 
   // The boundary where a single period's charges stop for good, or '' while it
@@ -1256,7 +1264,8 @@
         // Billed so far, on the period's own schedule.
         for (let index = 0; index < 1200; index += 1) {
           const charge = formatDate(addMonthsAnchored(anchor, index * step));
-          if (charge > to || charge > today || (stop && charge >= stop) || (moved && charge >= today)) break;
+          // A moved renewal replaces a renewal, never the first payment.
+          if (charge > to || charge > today || (stop && charge >= stop) || (moved && index > 0 && charge >= today)) break;
           if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: false });
         }
         // Still to come, for the running period and one not started yet: whole
@@ -1476,6 +1485,7 @@
     findUnsupportedCurrency,
     firstPaidDate,
     firstStartDate,
+    scheduledStartDate,
     firstTopUpDate,
     chargesBetween,
     groupSubscriptionsByService,

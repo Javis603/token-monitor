@@ -892,9 +892,12 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   // Raw periods without ids still find the running one.
   const raw = monthly('2026-01-05', { periods: [{ amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-05' }] });
   assert.deepEqual(chargeDates([raw], '2026-12-01', '2027-01-31', '2026-12-07'), ['2026-12-05', '2027-01-05*']);
-  // A moved renewal stands in for the charge it replaces, even on its day.
+  // A moved renewal stands in for the renewal it replaces, even on its day,
+  // and never for the first payment.
   const moved = monthly('2026-07-20', { nextRenewalOverride: '2026-07-28' });
-  assert.deepEqual(chargeDates([moved], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-28*', '2026-08-28*']);
+  assert.deepEqual(chargeDates([moved], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-20', '2026-07-28*', '2026-08-28*']);
+  const movedLater = monthly('2026-06-20', { nextRenewalOverride: '2026-07-28' });
+  assert.deepEqual(chargeDates([movedLater], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-28*', '2026-08-28*']);
 });
 
 test('a lapsed single plan stops counting months at its end', () => {
@@ -977,4 +980,20 @@ test('usage before a mid-month first payment stays out of the value, when daily 
     providerId: 'codex', from: '2026-11-02', today: '2026-11-03', monthClientCosts: { codex: 80 },
     daily: [{ date: '2026-11-01', perClient: { codex: { cost: 30 } } }, { date: '2026-11-02', perClient: { codex: { cost: 20 } } }], providerOf
   }), 50);
+});
+
+test('two plans starting the same day bill once, and a resumption counts down to its own start', () => {
+  const sameDay = subscription({ provider: 'claude', periods: [
+    { id: 'a', planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-02-01' },
+    { id: 'b', planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-02-01' }
+  ] });
+  assert.deepEqual(subscriptions.chargesBetween([sameDay], '2026-02-01', '2026-03-31', '2026-03-15')
+    .filter((event) => event.kind === 'charge').map((event) => [event.date, event.planName]), [['2026-02-01', 'Max'], ['2026-03-01', 'Max']]);
+
+  const resumed = subscription({ provider: 'claude', periods: [
+    { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01', endDate: '2026-06-01', autoRenew: false },
+    { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-12-20' }
+  ] });
+  assert.equal(subscriptions.subscriptionStatus(resumed, '2026-12-07'), 'scheduled');
+  assert.equal(subscriptions.scheduledStartDate(resumed, '2026-12-07'), '2026-12-20');
 });

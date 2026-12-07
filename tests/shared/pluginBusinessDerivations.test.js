@@ -325,3 +325,16 @@ test('repeated subscription matching bounds nested alias traversal', () => {
     { subscriptionContext: context, subscriptions: Array.from({ length: 500 }, (_, index) => ({ ...record, id: `sub-${index}` })) },
     q('subscriptions'), authority(), opaque), { code: 'budgetExceeded' });
 });
+
+test('the rate checked is the one for the plan in force, not a scheduled successor', () => {
+  const record = subscriptions.normalizeSubscription({ id: 'private-subscription', provider: 'openrouter', kind: 'subscription',
+    updatedAt: '2026-03-15T00:00:00Z', binding: { accountKey: 'private-account', accountEmail: 'private@example.test' },
+    periods: [
+      { id: 'hkd', planName: 'Pro', currency: 'HKD', amountMinor: 15600, interval: 'month', intervalCount: 1, startDate: '2026-01-10' },
+      { id: 'usd', planName: 'Max', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-04-10' }
+    ] });
+  const derived = row(record, { extras: { subscriptionContext: { date, rates: { USD: 1 } } } }).derived;
+  assert.equal(derived.monthlyAmountUsd, null);
+  assert.equal(derived.monthlyAmountUsdReason, 'missingRate');
+  assert.equal(row(record).derived.monthlyAmountUsd, 20);
+});

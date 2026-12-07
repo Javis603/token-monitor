@@ -216,6 +216,12 @@ test('what a top-up credited is held to its own currency\'s precision', () => {
   const entry = (credit) => editor.topUpEntry({ date: today, paid: '10', credit, creditCurrency: 'JPY', currency: 'USD', currencyApi, today });
   assert.deepEqual(entry('1500.5'), { error: 'settings.subscriptions.errorWholeAmount', params: { currency: 'JPY' } });
   assert.equal(entry('1500').entry.creditAmountMinor, 150000);
+  // A credit with no currency of its own is read in the ledger's.
+  const plain = (credit) => editor.topUpEntry({ date: today, paid: '1000', credit, currency: 'JPY', currencyApi, today });
+  assert.deepEqual(plain('10.5'), { error: 'settings.subscriptions.errorWholeAmount', params: { currency: 'JPY' } });
+  const stored = build({ provider: 'codex', kind: 'topup', currency: 'JPY',
+    topUps: [{ date: today, amountMinor: 100000, creditAmountMinor: 1050, creditCurrency: '' }] });
+  assert.deepEqual(stored, { error: 'settings.subscriptions.errorWholeAmount', params: { currency: 'JPY' } });
 });
 
 test('every account choice is reachable from the keyboard', () => {
@@ -231,7 +237,7 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   assert.match(source, /if \(editing && !stored\) \{\s*setError\(t\('subscriptions\.editor\.recordGone'\)\);/);
   // A record changed elsewhere is not overwritten with the fields this form opened on.
   assert.match(source, /if \(editing && JSON\.stringify\(stored\) !== JSON\.stringify\(editing\)\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
-  assert.match(source, /if \(JSON\.stringify\(current\) !== armedRecord\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
+  assert.match(source, /if \(JSON\.stringify\(current\) !== JSON\.stringify\(editing\)\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
   for (const key of ['subscriptions.editor.recordGone', 'subscriptions.editor.recordChanged', 'settings.subscriptions.errorHubOutdated']) {
     assert.equal(localeCount(key) + i18n.split(`"${key}":`).length - 1, 7, key);
   }
@@ -241,6 +247,10 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   // After a refusal the drawer's form re-anchors on the list it reloaded.
   assert.match(drawer, /let formBase = version\(settings\);/);
   assert.match(drawer, /formBase = now;\s*return deps\.t\(result \|\| 'settings\.subscriptions\.errorHubWrite'\);/);
+  // A form from another hub stays open saying so; closing the drawer from here
+  // would dismiss whatever editor replaced it.
+  assert.match(drawer, /if \(now\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);/);
+  assert.doesNotMatch(drawer, /deps\.closeDrawer\(\)/);
 });
 
 test('plan roles follow the start dates, and an unsaved switch can be taken back', () => {
