@@ -6314,6 +6314,7 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
     syncActive: syncProvenanceActive(),
     items,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
+    limitProviderHiddenItems: settings?.limitProviderHiddenItems,
     codexManagedAccounts: codexAccountsForRenderer(),
     activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
     limitsEnabled: settings?.limitsEnabled !== false,

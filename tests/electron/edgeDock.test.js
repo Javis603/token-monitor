@@ -2092,6 +2092,57 @@ test('two balance-only accounts leave the one closest to empty on the rail', () 
   assert.equal(mixed.credits, null);
 });
 
+test('active Codex credits-only account stays the rail headline in active account mode', () => {
+  const activeCredits = provider('codex', {
+    accountKey: 'sha256:active',
+    accountEmail: 'cbp@example.com',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Credits', remaining: 320.5, currency: 'CREDITS', showMeter: false }]
+  });
+  const managedQuota = provider('codex', {
+    accountKey: 'sha256:managed',
+    accountEmail: 'plus@example.com',
+    sourceDetail: 'managed',
+    windows: [{ kind: 'session', label: 'Session', remainingPercent: 80 }]
+  });
+  const [wallet] = activeCredits.windows;
+  const cellFor = (window, { hiddenItems, accountMode = 'active', sibling = managedQuota } = {}) => {
+    const active = { ...activeCredits, windows: [window] };
+    return buildEdgeDockCells({ limits: { providers: [active, sibling] } }, {
+      items: normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode }]),
+      limitProviderHiddenItems: hiddenItems
+    })[0];
+  };
+  const funded = cellFor(wallet);
+  assert.equal(funded.status, 'ok');
+  assert.equal(funded.remainingPercent, null);
+  assert.deepEqual(funded.credits, { amount: 320.5, currency: 'CREDITS' });
+
+  const unlimitedWindow = { ...wallet, remaining: null, detail: 'Unlimited' };
+  const unlimited = cellFor(unlimitedWindow);
+  assert.equal(unlimited.creditsUnlimited, true);
+  assert.equal(unlimited.remainingPercent, null);
+
+  const lowest = cellFor(unlimitedWindow, {
+    accountMode: 'lowest',
+    sibling: { ...managedQuota, windows: [{ ...wallet, remaining: 13 }] }
+  });
+  assert.deepEqual(lowest.credits, { amount: 13, currency: 'CREDITS' });
+
+  const zeroWindow = { ...wallet, remaining: 0 };
+  const zero = cellFor(zeroWindow);
+  assert.equal(zero.remainingPercent, null);
+  assert.deepEqual(zero.credits, { amount: 0, currency: 'CREDITS' });
+
+  for (const fallback of [
+    cellFor(wallet, { hiddenItems: { codex: ['credits'] } }),
+    cellFor(unlimitedWindow, { hiddenItems: { codex: ['credits'] } }),
+    cellFor(zeroWindow, { hiddenItems: { codex: ['credits'] } })
+  ]) {
+    assert.equal(fallback.remainingPercent, 80);
+    assert.equal(fallback.credits, null);
+  }
+});
+
 test('a pinned rail window ignores automatic exhaustion and keeps its identity across refreshes', () => {
   const session = { kind: 'session', label: 'Session', remainingPercent: 85 };
   const weekly = { kind: 'weekly', label: 'Weekly', remainingPercent: 0 };

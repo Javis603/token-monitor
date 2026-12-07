@@ -1624,3 +1624,60 @@ test('linked MiniMax API keys keep distinct Notch column labels', t => {
   assert.ok(names[1] && names[2], 'each API column has its own visible label');
   assert.notEqual(names[1], names[2], 'separate keys must remain distinguishable');
 });
+
+test('Notch renders Codex numeric and unlimited credits and hides them when unchecked', t => {
+  const f = panelFixture(t, { notchWarnColors: true });
+  const funded = {
+    provider: 'codex',
+    status: 'ok',
+    balance: { monthSpend: 5000 },
+    windows: [
+      { kind: 'session', remainingPercent: 80 },
+      { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 420.5, currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const cells = buildEdgeDockCells({ limits: { providers: [funded] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  f.panel.render({ ...payload(), cells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '420.50']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-money').textContent, '420.50');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+
+  const zero = { ...funded, windows: [funded.windows[0], { ...funded.windows[1], remaining: 0 }] };
+  const zeroCells = buildEdgeDockCells({ limits: { providers: [zero] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  f.panel.selectPage('home');
+  f.panel.render({ ...payload(), cells: zeroCells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '0.00']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-money').textContent, '0.00');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+
+  const unlimited = {
+    provider: 'codex',
+    status: 'ok',
+    windows: [
+      { kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const zed = {
+    provider: 'zed', status: 'ok',
+    windows: [{ kind: 'billing', label: 'Edit Predictions', detail: 'unlimited', showMeter: false }]
+  };
+  const unlimitedCells = buildEdgeDockCells({ limits: { providers: [unlimited, zed] } }, {
+    items: ['codex', 'zed'].map(provider => ({ type: 'limit', provider }))
+  });
+  f.panel.selectPage('home');
+  f.panel.render({ ...payload(), cells: unlimitedCells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['Unlimited', '—']);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-detail').textContent, 'Unlimited');
+  assert.equal(f.all('notch-limit-money').length, 0);
+
+  f.settings.limitProviderHiddenItems = { codex: ['credits'] };
+  f.state.appearanceKey = 'hide-codex-credits';
+  f.panel.render({ ...payload(), cells });
+  assert.equal(f.all('notch-limit-money').length, 0);
+  assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['80']);
+});
