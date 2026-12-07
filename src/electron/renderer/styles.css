@@ -12429,7 +12429,7 @@ button[data-icon=""]::before { content: none; }
   gap: 12px;
 }
 .subs-editor[data-step="picker"] > :not(.subs-editor-picker),
-.subs-editor[data-step="summary"] > :not(.subs-editor-head, .subs-editor-summary, .subs-editor-footer),
+.subs-editor[data-step="summary"] > :not(.subs-editor-head, .subs-editor-summary, .subs-editor-error, .subs-editor-footer),
 .subs-editor[data-step="form"] > .subs-editor-summary { display: none !important; }
 .subs-editor-picker:empty,
 .subs-editor-head:empty { display: none; }

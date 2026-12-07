@@ -252,6 +252,8 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   // would dismiss whatever editor replaced it.
   assert.match(drawer, /if \(now\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);/);
   assert.doesNotMatch(drawer, /deps\.closeDrawer\(\)/);
+  // A refused delete from the summary step shows its reason there.
+  assert.match(styles, /\.subs-editor\[data-step="summary"\] > :not\([^)]*\.subs-editor-error[^)]*\)/);
   // Nor does a delete land on the hub it moved to.
   assert.match(drawer, /if \(live && version\(deps\.getSettings\(\)\)\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);\s*const result = await deps\.saveList/);
 });
@@ -260,6 +262,10 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   assert.match(source, /startDateInput\.addEventListener\('change', \(\) => \{\s*if \(draft\.periods\.length < 2\) return;/);
   assert.match(source, /scheduleBefore\.set\(created\.id, \{ id: neighbour\.id, autoRenew: neighbour\.autoRenew, endDate: neighbour\.endDate, nextRenewalOverride: neighbour\.nextRenewalOverride \}\);/);
   assert.match(source, /if \(index === periods\.length - 1 && before\?\.id === last\.id\) \{/);
+  // Cancelling on a plan's first day ends it at the next cycle, which save accepts.
+  assert.match(source, /if \(!charge \|\| charge > period\.startDate\) return charge;[\s\S]{0,200}return subscriptionApi\.nextRenewalDate\(period, after\.toISOString\(\)\.slice\(0, 10\)\);/);
+  const first = { startDate: today, interval: 'month', intervalCount: 1, autoRenew: true };
+  assert.equal(subscriptionDisplay.nextRenewalDate(first, '2026-08-02'), '2026-09-01');
   // Resubscribing keeps a cancelled plan's implied end, not just an explicit one.
   assert.match(source, /const stop = subscriptionApi\.periodCoverageStopDate\(neighbour\);\s*const kept = stop && stop < created\.startDate \? stop : null;/);
   const ended = { id: 'a', startDate: '2026-01-01', autoRenew: false, endDate: '', interval: 'month', intervalCount: 1 };

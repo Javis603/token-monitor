@@ -657,7 +657,16 @@
     const dateRow = sheetRow('', dateInput, dateReset);
     // Whether the open plan is an earlier one (see the plans below).
     let earlierOpen = false;
-    const scheduledCharge = () => subscriptionApi.nextRenewalDate(periodFromFields({ autoRenew: true }), today);
+    const scheduledCharge = () => {
+      const period = periodFromFields({ autoRenew: true });
+      const charge = subscriptionApi.nextRenewalDate(period, today);
+      // On a plan's first day that charge is its first payment, not a renewal
+      // it could stop at; the next one is.
+      if (!charge || charge > period.startDate) return charge;
+      const after = new Date(`${charge}T00:00:00Z`);
+      after.setUTCDate(after.getUTCDate() + 1);
+      return subscriptionApi.nextRenewalDate(period, after.toISOString().slice(0, 10));
+    };
     /** @param {boolean} next */
     const setRenewing = (next) => {
       // Cancelling keeps the plan until the charge that will no longer happen,
