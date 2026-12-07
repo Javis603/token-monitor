@@ -87,6 +87,10 @@ test('normalizeInitialRendererViewState restores a persisted last-used view', ()
     normalizeInitialRendererViewState({ period: 'allTime', breakdown: 'project' }),
     { period: 'allTime', breakdown: 'project' }
   );
+  assert.deepEqual(
+    normalizeInitialRendererViewState({ period: 'month', breakdown: 'subscriptions' }),
+    { period: 'month', breakdown: 'subscriptions' }
+  );
   // A bogus saved snapshot collapses onto the provided fallback rather than the
   // hard default, so a partial/corrupt value can't wipe the live state.
   assert.deepEqual(
@@ -431,7 +435,7 @@ test('glass surfaces keep the shared tint without decorative chrome', () => {
   assert.match(boot, /floatingBubbleSide/);
   assert.match(boot, /suppressInitialNumberAnimation/);
   assert.match(boot, /__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__/);
-  assert.match(boot, /\['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends'\]\.includes\(breakdown\)/);
+  assert.match(boot, /\['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends', 'subscriptions'\]\.includes\(breakdown\)/);
   assert.match(boot, /document\.documentElement\.classList\.add/);
   assert.match(css, /html\.floating-bubble-collapsed-left,\s*body\.floating-bubble-collapsed-left/);
   assert.match(css, /html\.floating-bubble-collapsed-right,\s*body\.floating-bubble-collapsed-right/);
