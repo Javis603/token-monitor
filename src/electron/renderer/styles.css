@@ -6106,6 +6106,12 @@ html.is-windows .settings-panel select option {
   padding: 3px 2px;
 }
 .session-tool-filter-items::-webkit-scrollbar { display: none; }
+/* The entry filter hosts its buttons directly — there is no .items wrapper,
+   so the tool strip's scroll container does not apply here. Wrap the row
+   instead of clipping the trailing choices at the narrowest window. */
+#sessionEntryFilter {
+  flex-wrap: wrap;
+}
 .session-tool-scroll {
   display: grid;
   flex: 0 0 20px;
