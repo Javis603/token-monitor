@@ -202,3 +202,57 @@ test('an explicit generation timestamp takes precedence when filtering usage by 
   assert.equal(after.totals.totalTokens, 30);
   assert.equal(after.exchanges[0].turns[0].timestamp, start.toISOString());
 });
+
+test('Antigravity reads nested custom scan roots without using them for scoped homes', (t) => {
+  const home = tempHome(t);
+  const extra = path.join(home, 'extra');
+  sample(path.join(extra, 'nested'), 'From an additional scan directory');
+  const args = { client: 'antigravity', sessionId, home, env: {}, customScanPaths: { antigravity: [extra] }, period: 'allTime' };
+  assert.equal(readSessionDetail(args).exchanges[0].promptPreview, 'From an additional scan directory');
+  assert.equal(readSessionDetail({ ...args, useEnvRoots: false }).found, false);
+});
+
+test('Antigravity reports an oversized prompt instead of attaching its reply to the previous prompt', (t) => {
+  const home = tempHome(t);
+  writeDb(path.join(home, '.gemini', 'antigravity-cli', 'conversations'), (steps, generations) => {
+    steps.run(0, user, metadata(), userStep('First prompt'));
+    steps.run(1, user, metadata(), Buffer.alloc(16 * 1024 * 1024 + 1));
+    steps.run(2, model, metadata('reply', 0), modelStep('Reply to the oversized prompt'));
+    generations.run(0, generation('reply', 30));
+  });
+  const detail = readSessionDetail({ client: 'antigravity', sessionId, home, env: {}, period: 'allTime' });
+  assert.equal(detail.error, 'line-too-large');
+  assert.deepEqual(detail.exchanges, []);
+});
+
+test('undated Antigravity generations use session creation time then database mtime for date filters', (t) => {
+  const home = tempHome(t);
+  const file = writeDb(path.join(home, '.gemini', 'antigravity-ide', 'conversations'), (steps, generations) => {
+    steps.run(0, user, null, userStep('Undated prompt'));
+    steps.run(1, model, null, modelStep('Undated reply'));
+    generations.run(0, Buffer.concat([generation('undated', 30), field(2, 1)]));
+  });
+  const created = new Date(2026, 5, 20, 12);
+  const modified = new Date(2026, 5, 29, 12);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB)');
+    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(message([2, message([1, created.getTime() / 1000])]));
+  } finally {
+    db.close();
+  }
+  fs.utimesSync(file, modified, modified);
+  const args = { client: 'antigravity', sessionId, home, env: {} };
+  const beforeMtime = readSessionDetail({ ...args, period: 'range:2026-06-20:2026-06-20' });
+  assert.equal(beforeMtime.exchanges[0].turns[0].timestamp, created.toISOString());
+
+  const withoutCreated = new DatabaseSync(file);
+  try {
+    withoutCreated.exec('DROP TABLE trajectory_metadata_blob');
+  } finally {
+    withoutCreated.close();
+  }
+  fs.utimesSync(file, modified, modified);
+  const withMtime = readSessionDetail({ ...args, period: 'range:2026-06-29:2026-06-29' });
+  assert.equal(withMtime.exchanges[0].turns[0].timestamp, modified.toISOString());
+});

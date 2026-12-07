@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { antigravityCliDataDir } = require('../../clientSources');
+const { normalizeCustomScanPaths } = require('../../customScanPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
 const { antigravityDataRoots } = require('./selfSync');
@@ -26,8 +27,9 @@ const NO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite:
  * @param {string} sessionId
  * @param {string} home
  * @param {NodeJS.ProcessEnv} env
+ * @param {string[]} customRoots
  */
-function resolveConversationDb(sessionId, home, env) {
+function resolveConversationDb(sessionId, home, env, customRoots) {
   // Native conversation IDs are single UUID path segments.
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return '';
   const filename = sessionId + '.db';
@@ -44,6 +46,32 @@ function resolveConversationDb(sessionId, home, env) {
       if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) return file;
     } catch (_) {
       // A source directory or conversation may be absent.
+    }
+  }
+
+  // Tokscale searches additional user-configured source directories recursively.
+  // Keep discovery bounded and do not traverse directory symlinks.
+  let entriesLeft = 100_000;
+  for (const root of customRoots) {
+    const pending = [{ dir: root, depth: 0 }];
+    while (entriesLeft > 0) {
+      const next = pending.pop();
+      if (!next) break;
+      const { dir, depth } = next;
+      try {
+        const entries = fs.opendirSync(dir);
+        try {
+          for (let entry; entriesLeft > 0 && (entry = entries.readSync());) {
+            entriesLeft--;
+            if (entry.isFile() && entry.name === filename) return path.join(dir, entry.name);
+            if (entry.isDirectory() && depth < 32) pending.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+          }
+        } finally {
+          entries.closeSync();
+        }
+      } catch (_) {
+        // Configured storage may have gone offline.
+      }
     }
   }
   return '';
@@ -162,10 +190,19 @@ function parseGeneration(bytes) {
   return { responseId: text(usage.get(11)), stepIndex, timestamp, tokens: { input, output, cacheRead, cacheWrite, reasoning, total } };
 }
 
-/** @param {import('node:sqlite').DatabaseSync} db @returns {SessionEvent[] | null} */
-function readEvents(db) {
-  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('steps', 'gen_metadata')").all().map(row => row.name));
+/**
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {string} file
+ * @returns {SessionEvent[] | null}
+ */
+function readEvents(db, file) {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('steps', 'gen_metadata', 'trajectory_metadata_blob')").all().map(row => row.name));
   if (!tables.has('steps')) return null;
+  const trajectory = tables.has('trajectory_metadata_blob')
+    ? db.prepare('SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ? LIMIT 1').get(MAX_RECORD_BYTES)?.data
+    : undefined;
+  const sessionTimestamp = isoTimestamp(message(protoFields(trajectory instanceof Uint8Array ? trajectory : undefined), 2))
+    || fs.statSync(file).mtime.toISOString();
 
   /** @type {Map<number, Generation>} */
   const byIndex = new Map();
@@ -195,13 +232,19 @@ function readEvents(db) {
   const assigned = new Map();
   const hasMetadata = db.prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata' COLLATE NOCASE").get();
   const metadataColumn = hasMetadata ? 'metadata' : 'NULL';
-  const steps = db.prepare(`SELECT idx, step_type, ${metadataColumn} AS metadata, step_payload FROM steps
-    WHERE step_type IN (?, ?) AND coalesce(length(step_payload), 0) <= ?
-    AND coalesce(length(${metadataColumn}), 0) <= ? ORDER BY idx`);
-  for (const row of steps.iterate(USER_INPUT, PLANNER_RESPONSE, MAX_RECORD_BYTES, MAX_RECORD_BYTES)) {
+  const steps = db.prepare(`SELECT idx, step_type,
+    CASE WHEN length(${metadataColumn}) <= $limit THEN ${metadataColumn} END AS metadata,
+    CASE WHEN length(step_payload) <= $limit THEN step_payload END AS step_payload,
+    length(step_payload) > $limit OR length(${metadataColumn}) > $limit AS oversized
+    FROM steps WHERE step_type IN (?, ?) ORDER BY idx`);
+  for (const row of steps.iterate({ $limit: MAX_RECORD_BYTES }, USER_INPUT, PLANNER_RESPONSE)) {
+    if (row.oversized) {
+      // Skipping a user step would attach its following reply to the wrong prompt.
+      throw Object.assign(new Error('Session detail record exceeds 16 MiB'), { code: 'SESSION_DETAIL_LINE_TOO_LARGE' });
+    }
     const payload = protoFields(row.step_payload instanceof Uint8Array ? row.step_payload : undefined);
     const metadata = row.metadata instanceof Uint8Array ? protoFields(row.metadata) : message(payload, 5);
-    const timestamp = isoTimestamp(message(metadata, 1));
+    const timestamp = isoTimestamp(message(metadata, 1)) || sessionTimestamp;
     if (row.step_type === USER_INPUT) {
       const prompt = userPrompt(payload);
       if (prompt) events.push({ kind: 'prompt', timestamp, text: preview(prompt) });
@@ -239,11 +282,13 @@ function readEvents(db) {
 }
 
 /**
- * @param {{ sessionId: string, home?: string, env?: NodeJS.ProcessEnv, useEnvRoots?: boolean }} options
- * @returns {{ found: boolean, events: SessionEvent[], error?: 'read-failed' }}
+ * @param {{ sessionId: string, home?: string, env?: NodeJS.ProcessEnv, useEnvRoots?: boolean, customScanPaths?: unknown }} options
+ * @returns {{ found: boolean, events: SessionEvent[], error?: 'read-failed' | 'line-too-large' }}
  */
-function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = process.env, useEnvRoots }) {
-  const file = resolveConversationDb(sessionId, home, useEnvRoots === false ? {} : env);
+function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = process.env, useEnvRoots, customScanPaths }) {
+  const configured = /** @type {Record<string, string[]>} */ (normalizeCustomScanPaths(customScanPaths));
+  const customRoots = useEnvRoots === false ? [] : configured.antigravity ?? [];
+  const file = resolveConversationDb(sessionId, home, useEnvRoots === false ? {} : env, customRoots);
   if (!file) return { found: false, events: [] };
   const sqlite = resolveSqlite({});
   if (!sqlite) return { found: false, events: [], error: 'read-failed' };
@@ -252,14 +297,15 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
     try {
       // Both tables must reflect the same snapshot of the running conversation.
       db.exec('BEGIN');
-      const events = readEvents(db);
+      const events = readEvents(db, file);
       return { found: events !== null, events: events ?? [] };
     } finally {
       db.close();
     }
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { found: false, events: [] };
-    return { found: false, events: [], error: 'read-failed' };
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+    if (code === 'ENOENT') return { found: false, events: [] };
+    return { found: false, events: [], error: code === 'SESSION_DETAIL_LINE_TOO_LARGE' ? 'line-too-large' : 'read-failed' };
   }
 }
 

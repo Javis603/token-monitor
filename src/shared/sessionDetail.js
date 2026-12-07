@@ -694,7 +694,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
   if (client === 'antigravity') {
-    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots });
+    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
     const now = new Date((deps.now || Date.now)());
     const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now, { includeUnanswered: true });
     // Match the existing estimate for providers that report tokens but no actual cost.
