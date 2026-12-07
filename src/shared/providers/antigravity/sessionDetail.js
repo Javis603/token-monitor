@@ -244,7 +244,7 @@ function readEvents(db, file) {
     }
     const payload = protoFields(row.step_payload instanceof Uint8Array ? row.step_payload : undefined);
     const metadata = row.metadata instanceof Uint8Array ? protoFields(row.metadata) : message(payload, 5);
-    const timestamp = isoTimestamp(message(metadata, 1)) || sessionTimestamp;
+    const timestamp = isoTimestamp(message(metadata, 1));
     if (row.step_type === USER_INPUT) {
       const prompt = userPrompt(payload);
       if (prompt) events.push({ kind: 'prompt', timestamp, text: preview(prompt) });
@@ -266,7 +266,7 @@ function readEvents(db, file) {
     if (!replyText && !takesUsage) continue;
     /** @type {Extract<SessionEvent, { kind: 'turn' }>} */
     const turn = {
-      kind: 'turn', timestamp: takesUsage ? match.timestamp || timestamp : timestamp,
+      kind: 'turn', timestamp: takesUsage ? match.timestamp || timestamp || sessionTimestamp : timestamp,
       replyText: preview(replyText), ...(replyText ? {} : { type: 'usage' }),
       tokens: takesUsage ? match.tokens : NO_TOKENS, tokensAvailable: Boolean(takesUsage), tools: []
     };

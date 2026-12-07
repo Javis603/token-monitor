@@ -256,3 +256,32 @@ test('undated Antigravity generations use session creation time then database mt
   const withMtime = readSessionDetail({ ...args, period: 'range:2026-06-29:2026-06-29' });
   assert.equal(withMtime.exchanges[0].turns[0].timestamp, modified.toISOString());
 });
+
+test('an undated Antigravity prompt is not assigned to the session creation day', (t) => {
+  const home = tempHome(t);
+  const created = new Date(2026, 5, 20, 12);
+  const replied = new Date(2026, 5, 22, 12);
+  const clock = value => message([1, value.getTime() / 1000]);
+  const file = writeDb(path.join(home, '.gemini', 'antigravity-cli', 'conversations'), (steps, generations) => {
+    steps.run(0, user, null, userStep('Later prompt'));
+    steps.run(1, model, message([1, clock(replied)]), modelStep('Later reply'));
+    generations.run(0, message([1, message([4, message([2, 30])])], [2, 1]));
+  });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB)');
+    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(message([2, clock(created)]));
+  } finally {
+    db.close();
+  }
+
+  const args = { client: 'antigravity', sessionId, home, env: {} };
+  const creationDay = readSessionDetail({ ...args, period: 'range:2026-06-20:2026-06-20' });
+  assert.equal(creationDay.found, true);
+  assert.deepEqual(creationDay.exchanges, []);
+
+  const replyDay = readSessionDetail({ ...args, period: 'range:2026-06-22:2026-06-22' });
+  assert.equal(replyDay.exchanges[0].promptPreview, 'Later prompt');
+  assert.equal(replyDay.exchanges[0].turns[0].replyText, 'Later reply');
+  assert.equal(replyDay.totals.totalTokens, 30);
+});
