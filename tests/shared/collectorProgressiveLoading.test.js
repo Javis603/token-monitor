@@ -237,6 +237,33 @@ function emptyWslBundle() {
   return { today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() };
 }
 
+test('progressive previews restore held entry attribution', async () => {
+  // A full scan whose evidence read is unavailable must not publish Unknown
+  // over a confirmed entry: each progressive preview applies the same
+  // held-entry fill the final periods get.
+  calls = 0;
+  const partials = [];
+  const summary = await collectUsageOnce({
+    clients: 'claude', allTimeSince: '2025-01-01', deviceId: 'dev1',
+    limitsEnabled: false, historyEnabled: false,
+    runTokscale: async () => ({ entries: [{ client: 'claude', sessionId: 's1', model: 'm', input: 10 }] }),
+    collectWslUsage: async () => ({ bundle: emptyWslBundle(), detected: [] }),
+    sessionMetadataFallback: {
+      today: { sessions: { 'claude:s1': { sessionEntry: 't3' } } },
+      todayT3Titles: {}, catalogProjects: {}
+    },
+    // Snapshot at emit time: consumers (IPC structured clone, stored preview
+    // state) see the payload as it was published, not the later-mutated object.
+    onProgress: (value) => partials.push(JSON.parse(JSON.stringify(value)))
+  });
+  assert.equal(partials[0].today.sessions['claude:s1'].sessionEntry, 't3',
+    'the today preview must carry the held entry instead of Unknown');
+  assert.equal(partials[1].month.sessions['claude:s1'].sessionEntry, 't3',
+    'the month preview must carry the held entry too');
+  assert.equal(summary.today.sessions['claude:s1'].sessionEntry, 't3',
+    'the final summary keeps the held entry');
+});
+
 test('progressive loading onProgress throw does not abort the full scan', async () => {
   calls = 0;
   let onProgressCalled = false;
