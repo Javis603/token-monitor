@@ -18,6 +18,7 @@ const {
   applyWindowsAccentBlur,
   createAccentApi,
   refreshWindowsBackdrop,
+  setWindowsAccentDragSuppressed,
   syncWindowsBackdrop,
   windowsAccentActive,
   windowsBackdropFallback
@@ -130,21 +131,12 @@ test('Accent blur passes the native HWND and configured tint to the native adapt
   assert.equal(applyWindowsAccentBlur({ ...win, isDestroyed: () => true }, { platform: 'win32', api }), false);
 });
 
-test('native Accent adapter enables a full blur region before applying policy and extending the frame', () => {
+test('native Accent adapter applies and clears the composition policy', () => {
   const calls = [];
-  const region = { pointer: 'region' };
-  const fakeFunctions = {
-    CreateRectRgn: (...args) => { calls.push(['region', ...args]); return region; },
-    DwmEnableBlurBehindWindow: (_hwnd, value) => { calls.push(['blur', value]); return 0; },
-    SetWindowCompositionAttribute: (_hwnd, value) => { calls.push(['accent', value]); return true; },
-    DwmExtendFrameIntoClientArea: (_hwnd, value) => { calls.push(['frame', value]); return 0; },
-    DeleteObject: (value) => { calls.push(['delete', value]); return true; }
-  };
   const koffi = {
     load: () => ({
-      func(signature) {
-        const name = signature.match(/([A-Za-z0-9_]+)\(/)?.[1];
-        return fakeFunctions[name];
+      func() {
+        return (_hwnd, value) => { calls.push(['accent', value]); return true; };
       }
     }),
     struct: (name, fields) => ({ name, fields }),
@@ -154,66 +146,34 @@ test('native Accent adapter enables a full blur region before applying policy an
   const api = createAccentApi(koffi);
 
   assert.equal(api.apply(7n, DEFAULT_ACCENT_ARGB), true);
-  assert.deepEqual(calls.map(([name]) => name), ['region', 'blur', 'frame', 'accent', 'delete']);
-  assert.equal(calls[1][1].dwFlags, 7);
-  assert.equal(calls[1][1].hRgnBlur, region);
-  assert.deepEqual(calls[2][1], {
-    cxLeftWidth: -1,
-    cxRightWidth: -1,
-    cyTopHeight: -1,
-    cyBottomHeight: -1
-  });
-  assert.equal(calls[3][1].Attrib, 19);
-  assert.deepEqual(calls[3][1].pvData.value, {
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].Attrib, 19);
+  assert.deepEqual(calls[0][1].pvData.value, {
     AccentState: 4,
     AccentFlags: 0,
     GradientColor: DEFAULT_ACCENT_ARGB,
     AnimationId: 0
   });
+
   calls.length = 0;
   assert.equal(api.clear(7n), true);
-  assert.deepEqual(calls.map(([name]) => name), ['accent', 'blur', 'frame']);
+  assert.equal(calls.length, 1);
   assert.equal(calls[0][1].pvData.value.AccentState, 0);
-  assert.equal(calls[1][1].dwFlags, 1);
-  assert.equal(calls[1][1].fEnable, 0);
-  assert.deepEqual(calls[2][1], { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 });
 });
 
-test('native Accent adapter rejects failed DWM setup before applying the Accent policy', () => {
-  function run({ blurResult = 0, frameResult = 0 }) {
-    const calls = [];
-    const fakeFunctions = {
-      CreateRectRgn: () => { calls.push('region'); return {}; },
-      DwmEnableBlurBehindWindow: () => { calls.push('blur'); return blurResult; },
-      DwmExtendFrameIntoClientArea: () => { calls.push('frame'); return frameResult; },
-      SetWindowCompositionAttribute: () => { calls.push('accent'); return true; },
-      DeleteObject: () => { calls.push('delete'); return true; }
-    };
+test('native Accent adapter reports composition policy failures', () => {
+  function run(result) {
     const koffi = {
-      load: () => ({
-        func(signature) {
-          return fakeFunctions[signature.match(/([A-Za-z0-9_]+)\(/)?.[1]];
-        }
-      }),
+      load: () => ({ func: () => () => result }),
       struct: (name, fields) => ({ name, fields }),
       as: (value, type) => ({ value, type }),
       sizeof: () => 16
     };
-    return { result: createAccentApi(koffi).apply(7n, DEFAULT_ACCENT_ARGB), calls };
+    return createAccentApi(koffi).apply(7n, DEFAULT_ACCENT_ARGB);
   }
 
-  assert.deepEqual(run({ blurResult: -1 }), {
-    result: false,
-    calls: ['region', 'blur', 'delete']
-  });
-  assert.deepEqual(run({ frameResult: -1 }), {
-    result: false,
-    calls: ['region', 'blur', 'frame', 'delete']
-  });
-  assert.deepEqual(run({ blurResult: 1, frameResult: 1 }), {
-    result: true,
-    calls: ['region', 'blur', 'frame', 'accent', 'delete']
-  });
+  assert.equal(run(true), true);
+  assert.equal(run(false), false);
 });
 
 test('Windows material preferences keep transparent document hosts instead of replacing them', () => {
@@ -253,6 +213,41 @@ test('failed Accent cleanup keeps the old transition retryable instead of cachin
   const recovered = f.sync({ mode: 'acrylic' });
   assert.equal(recovered.mode, 'acrylic');
   assert.deepEqual(f.calls, [['clear'], ['clear'], ['material', 'acrylic']]);
+});
+
+test('Accent drag suppression switches only the composition policy while Accent stays active', () => {
+  const f = materialFixture();
+  const policyCalls = [];
+  f.api.setState = (_hwnd, accentState, argb) => {
+    policyCalls.push([accentState, argb]);
+    return true;
+  };
+  f.sync({ mode: 'accent' });
+  f.calls.length = 0;
+
+  assert.equal(setWindowsAccentDragSuppressed(f.win, true, { platform: 'win32', api: f.api }), true);
+  assert.equal(setWindowsAccentDragSuppressed(f.win, true, { platform: 'win32', api: f.api }), true);
+  assert.deepEqual(policyCalls, [[0, 0]]);
+  assert.equal(windowsAccentActive(f.win), true);
+  assert.deepEqual(f.calls, []);
+
+  assert.equal(setWindowsAccentDragSuppressed(f.win, false, { platform: 'win32', api: f.api }), true);
+  assert.deepEqual(policyCalls, [[0, 0], [4, DEFAULT_ACCENT_ARGB]]);
+});
+
+test('Accent drag suppression is unavailable outside an active Accent window or when the native apply fails', () => {
+  const inactive = materialFixture();
+  inactive.api.setState = () => { throw new Error('unexpected'); };
+  inactive.sync({ mode: 'acrylic' });
+  assert.equal(setWindowsAccentDragSuppressed(inactive.win, true, { platform: 'win32', api: inactive.api }), false);
+
+  const f = materialFixture();
+  f.api.setState = () => false;
+  f.sync({ mode: 'accent' });
+  assert.equal(setWindowsAccentDragSuppressed(f.win, true, { platform: 'win32', api: f.api }), false);
+
+  f.api.setState = () => { throw new Error('native unavailable'); };
+  assert.equal(setWindowsAccentDragSuppressed(f.win, true, { platform: 'win32', api: f.api }), false);
 });
 
 test('partial Accent application keeps failed cleanup pending until a later sync succeeds', () => {
