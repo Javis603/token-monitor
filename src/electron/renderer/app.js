@@ -4670,11 +4670,15 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
     : null;
   const editingButton = editingRow?.querySelector('.subscription-row-edit');
   // Opened from the subscriptions page, focus goes back to the page: the
-  // record's row, or the add button (also after the record was deleted). Both
-  // are redrawn after a save, so they are looked up again when focus returns.
+  // record's row, or the add button when the row is gone or folded away (a
+  // deleted record, or one now ended inside a closed fold). Both are redrawn
+  // after a save, so they are looked up again when focus returns.
   const fromPage = !isSettingsPanelOpen();
-  const pageTarget = () => (editingId && subscriptionEditedRow(editingId))
-    || els.subscriptionsPanel?.querySelector('.subs-actions [data-icon="plus"], .home-empty-action');
+  const pageTarget = () => {
+    const row = editingId ? subscriptionEditedRow(editingId) : null;
+    if (row && row.getClientRects?.().length !== 0) return row;
+    return els.subscriptionsPanel?.querySelector('.subs-actions [data-icon="plus"], .home-empty-action');
+  };
   const returnFocusTarget = fromPage ? pageTarget() : editingId ? editingButton : els.subscriptionAddToggle;
   // Keep the focus contract of a disclosure: when the editor closes, keyboard
   // users return to the control that opened it. Do not steal focus from a user

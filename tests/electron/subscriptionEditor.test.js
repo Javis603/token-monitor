@@ -273,7 +273,7 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   assert.match(styles, /\.subs-editor :is\(button, \[role="radio"\]\):focus-visible \{ outline: 1px solid var\(--accent\);/);
   // Back on the page after a delete, focus goes to Add; a background redraw
   // keeps it where it was; one account key counts once.
-  assert.match(appSource, /const pageTarget = \(\) => \(editingId && subscriptionEditedRow\(editingId\)\)\s*\|\| els\.subscriptionsPanel\?\.querySelector\(/);
+  assert.match(appSource, /const row = editingId \? subscriptionEditedRow\(editingId\) : null;\s*if \(row && row\.getClientRects\?\.\(\)\.length !== 0\) return row;\s*return els\.subscriptionsPanel\?\.querySelector\(/);
   assert.match(appSource, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*if \(activeClass\) \{/);
   assert.match(appSource, /return binding\.accountKey \? `key\\0\$\{binding\.accountKey\}` :/);
   // Nor does a delete land on the hub it moved to.
