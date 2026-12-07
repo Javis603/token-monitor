@@ -221,7 +221,8 @@
     const rawEnd = normalizeDateField(input.endDate);
     const endDate = rawEnd && rawEnd > startDate ? rawEnd : null;
     const rawOverride = normalizeDateField(input.nextRenewalOverride);
-    const nextRenewalOverride = rawOverride && rawOverride >= startDate ? rawOverride : null;
+    // A renewal comes after the first payment; one on the start day is not one.
+    const nextRenewalOverride = rawOverride && rawOverride > startDate ? rawOverride : null;
     return {
       id: cleanText(input.id) || `per_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       planName: cleanText(input.planName),
@@ -1004,8 +1005,9 @@
           const stop = periodCoverageStopDate(period);
           if (stop && stop <= monthStart) continue;
           activeInMonth = period;
-          // Exact cashflow charges landing in this month
-          for (const chargeDate of periodChargeDates(period, effectiveEnd)) {
+          // Exact cashflow charges landing in this month, on the schedule as
+          // it stands today, which is the one the calendar shows.
+          for (const chargeDate of periodChargeDates(period, today)) {
             if (chargeDate.slice(0, 7) === ym) {
               cashflowUsd += amountUsd(period, currencyApi);
             }
@@ -1220,6 +1222,8 @@
     const next = new Map();
     for (const event of chargesBetween((subscriptions || []).filter((record) => !isTopUp(record)), today, until, today)) {
       if (event.kind !== 'charge' && event.kind !== 'ends') continue;
+      // A free cycle is not a payment to plan for; the paid one after it is.
+      if (event.kind === 'charge' && !(event.amountMinor > 0)) continue;
       const held = next.get(event.subscription);
       if (held && (held.kind === 'charge' || event.kind === 'ends')) continue;
       next.set(event.subscription, event);
@@ -1275,14 +1279,20 @@
         // A non-renewing period still bills each cycle before its stop date, as
         // the loop above records once those dates pass.
         if (period !== active && !upcoming) continue;
-        const base = moved || anchor;
-        for (let index = 0; index < 1200; index += 1) {
-          const charge = formatDate(addMonthsAnchored(base, index * step));
-          if (charge > to || (stop && charge >= stop)) break;
+        /** @param {string} charge @returns {boolean} whether later charges can still fall in range */
+        const project = (charge) => {
+          if (charge > to || (stop && charge >= stop)) return false;
           // Today's charge is already listed as billed above.
-          if (charge <= today) continue;
-          if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: charge > today });
-        }
+          if (charge > today && charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: true });
+          return true;
+        };
+        // A move replaces one renewal: the period's own renewals before it
+        // still come first, then the moved date and the cycles after it.
+        const replaced = moved ? movedRenewalIndex(period, today) : 0;
+        let open = true;
+        for (let index = 1; open && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
+        const base = moved || anchor;
+        for (let index = 0; open && index < 1200; index += 1) open = project(formatDate(addMonthsAnchored(base, index * step)));
         if (stop && stop > today && stop >= from && stop <= to) {
           events.push({ subscription, date: stop, kind: 'ends', amountMinor: 0, currency: period.currency, planName: period.planName, projected: true });
         }

@@ -4670,12 +4670,11 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
     : null;
   const editingButton = editingRow?.querySelector('.subscription-row-edit');
   // Opened from the subscriptions page, focus goes back to the page: the
-  // record's row, or the add button. Both are redrawn after a save, so they
-  // are looked up again when focus returns.
+  // record's row, or the add button (also after the record was deleted). Both
+  // are redrawn after a save, so they are looked up again when focus returns.
   const fromPage = !isSettingsPanelOpen();
-  const pageTarget = () => (editingId
-    ? subscriptionEditedRow(editingId)
-    : els.subscriptionsPanel?.querySelector('.subs-actions [data-icon="plus"], .home-empty-action'));
+  const pageTarget = () => (editingId && subscriptionEditedRow(editingId))
+    || els.subscriptionsPanel?.querySelector('.subs-actions [data-icon="plus"], .home-empty-action');
   const returnFocusTarget = fromPage ? pageTarget() : editingId ? editingButton : els.subscriptionAddToggle;
   // Keep the focus contract of a disclosure: when the editor closes, keyboard
   // users return to the control that opened it. Do not steal focus from a user
@@ -9223,7 +9222,8 @@ function subscriptionAccountCount(group) {
   return new Set(group.records.map(({ subscription }) => {
     if (!subscriptionApi.isBoundSubscription(subscription)) return subscription.id;
     const binding = subscription.binding || {};
-    return [binding.accountKey, binding.accountEmail, binding.profileName].join('\0');
+    // A key is the account; the email or name it carried can go stale.
+    return binding.accountKey ? `key\0${binding.accountKey}` : ['', binding.accountEmail, binding.profileName].join('\0');
   })).size;
 }
 
@@ -9597,9 +9597,20 @@ function renderSubscriptionsPanel() {
   }
   frag.append(actions);
 
+  // A redraw replaces every control; keyboard focus stays on the same one,
+  // found by the record it belongs to, or by its place among its kind.
+  const active = panel.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+  const activeKey = active?.closest('[data-key]')?.getAttribute('data-key') || '';
+  const activeClass = active?.classList.length ? `.${[...active.classList].map((name) => CSS.escape(name)).join('.')}` : '';
+  const activeIndex = activeClass ? [...panel.querySelectorAll(activeClass)].indexOf(/** @type {HTMLElement} */ (active)) : -1;
   const scrollTop = panel.scrollTop;
   panel.replaceChildren(frag);
   panel.scrollTop = scrollTop;
+  if (activeClass) {
+    const scope = activeKey ? panel.querySelector(`[data-key="${CSS.escape(activeKey)}"]`) : null;
+    const same = scope ? (scope.matches(activeClass) ? scope : scope.querySelector(activeClass)) : panel.querySelectorAll(activeClass)[activeIndex];
+    /** @type {HTMLElement | null | undefined} */ (same)?.focus({ preventScroll: true });
+  }
   playSubscriptionFigures();
 }
 

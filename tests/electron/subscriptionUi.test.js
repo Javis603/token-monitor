@@ -191,7 +191,7 @@ test('the value line follows the scope, and the figures count or roll on a switc
   assert.match(app, /const roi = widgetSubscriptionValue\(list, today, scope\);/);
   assert.doesNotMatch(app, /scope === 'month' \? widgetCombinedSubscriptionRoi/);
   assert.match(app, /subscriptionFigure\(amountValue, 'total', totalUsd\);/);
-  assert.match(app, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*playSubscriptionFigures\(\);/);
+  assert.match(app, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;[\s\S]{0,600}?playSubscriptionFigures\(\);\s*\}/);
   // The year/total value waits for the monthly history rather than reading one month.
   // Year and All ask on every render (the loader skips an unchanged history), so a
   // month that closes while the page is open is counted once History has it.
