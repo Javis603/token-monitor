@@ -29,7 +29,9 @@ const {
   emptySubscriptionDocument,
   findUnsupportedCurrency,
   isStaleSubscriptionWrite,
-  subscriptionDocument
+  SUBSCRIPTION_DOCUMENT_VERSION,
+  subscriptionDocument,
+  usesSubscriptionVersion2
 } = require('../shared/subscriptionDisplay');
 const { CURRENCY_CODES, normalizeCurrency } = require('../shared/currency');
 const { currentHubBuild } = require('../shared/hubBuildIdentity');
@@ -479,7 +481,7 @@ function createHub({
 
   // Transport-agnostic like ingest(), so a host-mode widget writes its own hub
   // in-process instead of looping back over HTTP to itself.
-  function setSubscriptions(subscriptions, baseUpdatedAt) {
+  function setSubscriptions(subscriptions, baseUpdatedAt, version) {
     // A non-array would normalize to an empty list and be stored as a perfectly
     // successful replacement, wiping records that exist nowhere else. An
     // intentional clear still sends [].
@@ -492,6 +494,14 @@ function createHub({
       const error = new Error('stale_write');
       error.code = 'stale_write';
       error.current = store.subscriptions;
+      throw error;
+    }
+    // A device that predates version 2 re-normalizes the list without its plan
+    // history, unbinding, custom services and credits, and would write that
+    // back over every record. Once the list holds any of them, it has to update.
+    if (!(Number(version) >= SUBSCRIPTION_DOCUMENT_VERSION) && usesSubscriptionVersion2(store.subscriptions?.subscriptions)) {
+      const error = new Error('client_outdated');
+      error.code = 'client_outdated';
       throw error;
     }
     // A currency with no exchange rate would be coerced to USD and reported as
@@ -755,10 +765,14 @@ function createHub({
       return sendJson(res, 200, { ok: true, ...getSubscriptions() });
     }
 
-    if (req.method === 'PUT' && url.pathname === '/api/subscriptions') {
+    // The version 2 route exists so a hub without it refuses such a write (404)
+    // instead of storing the list without its version 2 fields.
+    const subscriptionsWrite = url.pathname === '/api/v2/subscriptions' ? SUBSCRIPTION_DOCUMENT_VERSION
+      : url.pathname === '/api/subscriptions' ? 1 : 0;
+    if (req.method === 'PUT' && subscriptionsWrite) {
       try {
         const payload = await readJsonBody(req);
-        const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt);
+        const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt, subscriptionsWrite);
         return sendJson(res, 200, { ok: true, ...stored });
       } catch (error) {
         if (error.code === 'stale_write') {
@@ -766,6 +780,9 @@ function createHub({
         }
         if (error.code === 'bad_subscriptions') {
           return sendJson(res, 400, { error: 'bad_request', message: error.message });
+        }
+        if (error.code === 'client_outdated') {
+          return sendJson(res, 426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
         }
         if (error.code === 'payload_too_large') {
           res.shouldKeepAlive = false;

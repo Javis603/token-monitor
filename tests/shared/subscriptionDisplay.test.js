@@ -470,7 +470,7 @@ test('topUpProjection stays quiet without enough information', () => {
 
 test('the shared document normalizes what it stores and dates every write', () => {
   const empty = subscriptions.emptySubscriptionDocument();
-  assert.deepEqual(empty, { version: 1, updatedAt: '', subscriptions: [] });
+  assert.deepEqual(empty, { version: 2, updatedAt: '', subscriptions: [] });
   // A fresh object each call: both hubs assign it into a mutable store.
   assert.notEqual(subscriptions.emptySubscriptionDocument(), empty);
 
@@ -481,7 +481,7 @@ test('the shared document normalizes what it stores and dates every write', () =
     'nope',
     { id: 'a', provider: 'claude', startDate: '2026-01-01' }
   ]);
-  assert.equal(doc.version, 1);
+  assert.equal(doc.version, 2);
   assert.match(doc.updatedAt, /^\d{4}-\d{2}-\d{2}T/);
   // Malformed records are dropped and duplicate ids collapse: this list arrived
   // over the network from another device.
@@ -623,27 +623,23 @@ test('multi-period subscriptions track cancel-gap-resubscribe and mid-stream pla
   // Period 1: $20/mo Pro from 2026-01-01, cancelled ending 2026-03-01 (2 charges: Jan 1, Feb 1)
   // Gap in March 2026 ($0)
   // Period 2: $100/mo Max from 2026-04-01, auto-renewing (charges: Apr 1, May 1, Jun 1 as of 2026-06-15)
-  const initial = subscription({
+  const pro = { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01' };
+  const cancelled = subscription({
     id: 'claude_multi',
     provider: 'claude',
-    planName: 'Pro',
-    currency: 'USD',
-    amountMinor: 2000,
-    startDate: '2026-01-01'
+    periods: [{ ...pro, autoRenew: false, endDate: '2026-03-01' }]
   });
-  const cancelled = subscriptions.cancelSubscriptionPeriod(initial, '2026-03-01', { currencyApi: currency });
   assert.equal(subscriptions.subscriptionStatus(cancelled, '2026-03-15'), 'ended');
   assert.equal(activeSubscriptions([cancelled], '2026-03-15').length, 0);
 
-  const resumed = subscriptions.resubscribeSubscription(cancelled, {
-    planName: 'Max',
-    currency: 'USD',
-    amountMinor: 10000,
-    interval: 'month',
-    intervalCount: 1,
-    startDate: '2026-04-01',
-    autoRenew: true
-  }, { currencyApi: currency });
+  const resumed = subscription({
+    id: 'claude_multi',
+    provider: 'claude',
+    periods: [
+      { ...pro, autoRenew: false, endDate: '2026-03-01' },
+      { planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-04-01', autoRenew: true }
+    ]
+  });
 
   assert.equal(resumed.periods.length, 2);
   // Top-level projections mirror the latest active period for backward compatibility.
@@ -938,4 +934,47 @@ test('value over a year or the whole span sets paid against usage over the same 
   // live stats, not history's stale copy), September before it left out.
   assert.deepEqual(value('all'), { multiple: 2, usageUsd: 600, paidUsd: 300 });
   assert.deepEqual(value('year'), value('all'));
+});
+
+test('a plan running until a scheduled switch keeps billing each cycle, named for its own plan', () => {
+  const record = subscription({
+    provider: 'claude',
+    periods: [
+      { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01' },
+      { planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-04-01', autoRenew: true }
+    ]
+  });
+  const charges = subscriptions.chargesBetween([record], '2026-01-01', '2026-04-30', '2026-01-15')
+    .filter((event) => event.kind === 'charge')
+    .map((event) => [event.date, event.planName, event.projected]);
+  assert.deepEqual(charges, [
+    ['2026-01-01', 'Pro', false],
+    ['2026-02-01', 'Pro', true],
+    ['2026-03-01', 'Pro', true],
+    ['2026-04-01', 'Max', true]
+  ]);
+});
+
+test('usage before a mid-month first payment stays out of the value, when daily history has it', () => {
+  const providerOf = (client) => client;
+  const monthlyHistory = [{ month: '2026-10', perClient: { codex: { cost: 1000 } } }];
+  const daily = [
+    { date: '2026-10-05', perClient: { codex: { cost: 900 } } },
+    { date: '2026-10-31', perClient: { codex: { cost: 100 } } }
+  ];
+  const usage = (from, rows) => subscriptions.providerUsageUsd({
+    providerId: 'codex', from, today: '2026-11-03', monthClientCosts: { codex: 50 }, monthly: monthlyHistory, daily: rows, providerOf
+  });
+  assert.equal(usage('2026-10-31', daily), 150);
+  // A sub-cent month is still usage, not nothing.
+  assert.equal(subscriptions.providerUsageUsd({
+    providerId: 'codex', from: '2026-11-01', today: '2026-11-03', monthClientCosts: { codex: 0.004 }, providerOf
+  }), 0.004);
+  // Without that month's days, the whole month stands in.
+  assert.equal(usage('2026-10-31', []), 1050);
+  // In the running month, the live total keeps today's latest usage.
+  assert.equal(subscriptions.providerUsageUsd({
+    providerId: 'codex', from: '2026-11-02', today: '2026-11-03', monthClientCosts: { codex: 80 },
+    daily: [{ date: '2026-11-01', perClient: { codex: { cost: 30 } } }, { date: '2026-11-02', perClient: { codex: { cost: 20 } } }], providerOf
+  }), 50);
 });

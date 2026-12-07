@@ -228,7 +228,9 @@ test('every account choice is reachable from the keyboard', () => {
 test('a save shows why it failed, and closes only the form that sent it', () => {
   assert.match(source, /const result = await options\.save\(next, saveOptions\);\s*if \(!form\.isConnected\) return;\s*if \(result === true\) options\.close\(\);\s*else if \(typeof result === 'string' && result\) setError\(result\);/);
   // A record deleted elsewhere is not recreated, and a delete confirms what it armed.
-  assert.match(source, /if \(editing && !current\.some\(\(entry\) => entry\.id === editing\.id\)\) \{\s*setError\(t\('subscriptions\.editor\.recordGone'\)\);/);
+  assert.match(source, /if \(editing && !stored\) \{\s*setError\(t\('subscriptions\.editor\.recordGone'\)\);/);
+  // A record changed elsewhere is not overwritten with the fields this form opened on.
+  assert.match(source, /if \(editing && JSON\.stringify\(stored\) !== JSON\.stringify\(editing\)\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
   assert.match(source, /if \(JSON\.stringify\(current\) !== armedRecord\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
   for (const key of ['subscriptions.editor.recordGone', 'subscriptions.editor.recordChanged', 'settings.subscriptions.errorHubOutdated']) {
     assert.equal(localeCount(key) + i18n.split(`"${key}":`).length - 1, 7, key);

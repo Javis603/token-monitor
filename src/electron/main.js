@@ -3743,8 +3743,10 @@ function hubChangedError() {
 function subscriptionsEndpoint() {
   const { url: hubUrl, secret } = effectiveHubConfig();
   if (!hubUrl) return null;
+  const base = hubUrl.replace(/\/$/, '');
   return {
-    url: `${hubUrl.replace(/\/$/, '')}/api/subscriptions`,
+    url: `${base}/api/subscriptions`,
+    v2Url: `${base}/api/v2/subscriptions`,
     headers: secret ? { authorization: `Bearer ${secret}` } : {}
   };
 }
@@ -3804,7 +3806,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     try {
-      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
+      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt, subscriptionDisplay.SUBSCRIPTION_DOCUMENT_VERSION);
       if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
       return;
     } catch (error) {
@@ -3814,12 +3816,24 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
-  const response = await fetchFromHub(endpoint.url, {
+  const put = (url) => fetchFromHub(url, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...endpoint.headers },
     body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),
     signal: AbortSignal.timeout(15_000)
   });
+  // Written through the version 2 route. A hub built before plan history,
+  // unbinding, custom services and credits does not have it and stores nothing;
+  // its old route would store the list without them and still answer 200. Only
+  // a list using none of them falls back to that route.
+  let response = await put(endpoint.v2Url);
+  if (response.status === 404) {
+    if (subscriptionDisplay.usesSubscriptionVersion2(list)) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
+    // The user may have moved to another hub while the first request waited; a
+    // second write to the one they left would report a save that is not theirs.
+    if (!subscriptionOpIsCurrent(hub)) throw Object.assign(new Error('hub_changed'), { code: 'hub_changed' });
+    response = await put(endpoint.url);
+  }
   // Someone else wrote the list since this device last read it. Overwriting would
   // erase their records silently, and they exist nowhere else.
   if (response.status === 409) throw staleSubscriptionWriteError(await response.json().catch(() => null), hub);
@@ -3837,25 +3851,6 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   // flight this answer no longer describes what is in front of them.
   if (!subscriptionOpIsCurrent(hub)) return;
   cacheSharedSubscriptions(stored, hub);
-  if (subscriptionsLostOnHub(list, stored)) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
-}
-
-// A hub built before plan history answers a write with what it kept: the
-// latest plan's fields, and no plan history, unbound marker, custom-service
-// name or top-up credit. It reports success all the same, so whether the
-// records came through whole is read off its answer. That answer is still
-// cached, because it is what the hub now holds; the editor keeps the draft.
-function subscriptionsLostOnHub(sent, stored) {
-  const options = { currencyApi: { normalizeCurrency } };
-  const shape = (record) => JSON.stringify({
-    periods: record.periods.map(({ id: _id, ...period }) => period),
-    bindingMode: record.bindingMode,
-    customName: record.customName,
-    customColor: record.customColor,
-    credits: record.topUps.map((entry) => [entry.creditAmountMinor, entry.creditCurrency])
-  });
-  const kept = new Map(subscriptionDisplay.normalizeSubscriptions(stored?.subscriptions, options).map((record) => [record.id, shape(record)]));
-  return subscriptionDisplay.normalizeSubscriptions(sent, options).some((record) => kept.get(record.id) !== shape(record));
 }
 
 // Records this device holds that the shared list does not have, or has
@@ -4081,8 +4076,11 @@ async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
         // The seed failed, so the empty document must not stay installed: in
         // shared mode it is what the UI reads, and the user would watch every
         // record they entered vanish with only a console line to explain it.
-        hubSubscriptions = previous;
-        hubSubscriptionsHub = previousHub;
+        // Only that document, though: another hub's may have replaced it since.
+        if (hubSubscriptions === doc) {
+          hubSubscriptions = previous;
+          hubSubscriptionsHub = previousHub;
+        }
         throw error;
       }
     }

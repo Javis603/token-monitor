@@ -474,7 +474,7 @@ Returns the hub's shared subscription list.
 ```json
 {
   "ok": true,
-  "version": 1,
+  "version": 2,
   "updatedAt": "2026-08-02T09:14:11.204Z",
   "subscriptions": [
     {
@@ -507,7 +507,9 @@ Both endpoints sit behind the same `secret` gate as every other data route, and 
 
 `topUps[]` entries are `{ id, date, amountMinor }`, newest first. Amounts are integer hundredths of a unit in the record's own `currency`. Dates are plain `YYYY-MM-DD` calendar days, never timestamps.
 
-## `PUT /api/subscriptions`
+`version` is the shape the document was written in. Version 2 added fields that a version 1 build drops when it re-normalizes a list: plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), custom services (`customName`, `customColor`), and credited top-ups (`creditAmountMinor`, `creditCurrency`).
+
+## `PUT /api/v2/subscriptions` and `PUT /api/subscriptions`
 
 Replaces the shared list.
 
@@ -518,7 +520,11 @@ Replaces the shared list.
 }
 ```
 
+`/api/v2/subscriptions` is the write route for the version 2 shape. A version 1 hub does not have it and responds `404` without storing anything, where its `/api/subscriptions` route would store the list without the version 2 fields and still respond `200`. Desktop clients write through the v2 route and fall back to `/api/subscriptions` after a `404` only when the list uses none of the version 2 fields.
+
 `subscriptions` must be an array; anything else responds `400` and stores nothing. An empty array is a valid clear, but a malformed or truncated body would otherwise normalize to an empty list and be stored as a perfectly successful replacement.
+
+Once the stored list uses any version 2 field, a write to `/api/subscriptions` responds `426` with `{ "error": "client_outdated" }` and stores nothing, because a device built before them would write every record back without them. Such a device has to be updated before it can edit subscriptions; it can still read them.
 
 `baseUpdatedAt` is the `updatedAt` the client last read. If it does not match the stored document the hub responds `409` with the current document and writes nothing: a device showing a stale copy would otherwise erase every record added elsewhere since it last looked, and this data exists nowhere else. An empty `baseUpdatedAt` is accepted only against a hub that has never been written to — a hub whose list is empty but whose `updatedAt` is set has had its records deleted, and re-seeding it from a stale cache would undo that.
 

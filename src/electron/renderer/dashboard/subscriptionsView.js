@@ -52,7 +52,7 @@
     // Nodes kept from one render to the next: the controls, so their indicator
     // slides to a new choice, and the chart, so its bars move between ranges
     // instead of being drawn afresh.
-    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map(), calendarKey: '', calendarFocus: '', hover: null };
+    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map(), calendarMonthShown: '', calendarListKey: '', calendarCardEl: null, calendarFocus: '', hover: null };
     const segHandlers = new WeakMap();
 
     function getList() {
@@ -105,6 +105,7 @@
         today,
         monthClientCosts: deps.getStats()?.periods?.month?.clientCosts || {},
         monthly: deps.getHistory?.()?.monthly,
+        daily: deps.getHistory?.()?.daily,
         providerOf: (client) => limitProviders?.limitProviderForClient?.(client)
       });
     }
@@ -586,7 +587,7 @@
               : event.projected ? t('subscriptions.dashboard.projected') : t('subscriptions.dashboard.charged');
           row.append(
             tile(sub, 'sm'),
-            textRow(subscriptionText.serviceLabel(sub, t), kindText, { tags: planTags(sub) }),
+            textRow(subscriptionText.serviceLabel(sub, t), kindText, { tags: planTags(event.kind === 'topup' ? sub : event) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);
@@ -601,30 +602,36 @@
       }
       card.append(listHead, body);
 
-      // What a press changed eases in: the month slides the way it was stepped,
-      // a picked day settles into place, and the list under it fades up row by row.
-      const key = `${month}|${viewState.calendarDay}`;
-      const previousKey = view.calendarKey;
-      view.calendarKey = key;
-      if (previousKey && previousKey !== key && !deps.chartMotion?.reduced?.()) {
-        const previousMonth = previousKey.split('|')[0];
-        const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
-        if (previousMonth !== month) {
-          const shift = month > previousMonth ? 14 : -14;
+      // Only what a press changed moves, and quietly: a new month's grid slides a
+      // little the way it was stepped, the list under it crossfades when its
+      // content changed, and the card eases to its new height instead of jumping.
+      // The picked day's highlight is a state change and lands at once.
+      const listKey = viewState.calendarDay && byDay.has(viewState.calendarDay) ? viewState.calendarDay : '';
+      const previous = { month: view.calendarMonthShown, list: view.calendarListKey, card: view.calendarCardEl };
+      const fromHeight = previous.card?.isConnected ? previous.card.getBoundingClientRect().height : 0;
+      view.calendarMonthShown = month;
+      view.calendarListKey = listKey;
+      view.calendarCardEl = card;
+      if (previous.card && !deps.chartMotion?.reduced?.()) {
+        if (previous.month !== month) {
+          const shift = month > previous.month ? 8 : -8;
           card.querySelector('.subs-cal-grid')?.animate(
-            [{ opacity: 0, transform: `translateX(${shift}px)` }, { opacity: 1, transform: 'none' }],
-            { duration: 240, easing }
-          );
-        } else {
-          card.querySelector('.subs-cal-cell.is-selected')?.animate(
-            [{ transform: 'scale(0.9)' }, { transform: 'none' }],
-            { duration: 220, easing }
+            [{ opacity: 0.4, transform: `translateX(${shift}px)` }, { opacity: 1, transform: 'none' }],
+            { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
           );
         }
-        [listHead, ...body.children].forEach((node, index) => node.animate(
-          [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
-          { duration: 220, delay: Math.min(index, 5) * 28, easing, fill: 'backwards' }
-        ));
+        if (previous.list !== listKey) {
+          for (const node of [listHead, body]) node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+        }
+        // Measured once the card is in place, before it paints.
+        queueMicrotask(() => {
+          if (!card.isConnected || !fromHeight) return;
+          const toHeight = card.getBoundingClientRect().height;
+          if (Math.abs(toHeight - fromHeight) < 1) return;
+          card.style.overflow = 'hidden';
+          card.animate([{ height: `${fromHeight}px` }, { height: `${toHeight}px` }], { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' })
+            .finished.catch(() => {}).finally(() => { card.style.overflow = ''; });
+        });
       }
       return card;
     }

@@ -8934,9 +8934,10 @@ function widgetSubscriptionUsageCostUsd(providerId) {
 // line is left out rather than set against a single month of usage.
 function widgetSubscriptionValue(list, today, scope) {
   const monthly = state.homeHistory?.monthly;
-  if (scope !== 'month' && !(Array.isArray(monthly) && monthly.length > 0)) {
+  if (scope !== 'month') {
+    // Asks only when the history signature has moved, so it is safe on every render.
     void loadHomeHistory();
-    return null;
+    if (!(Array.isArray(monthly) && monthly.length > 0)) return null;
   }
   const monthClientCosts = state.stats?.periods?.month?.clientCosts || {};
   const providerOf = (client) => window.TokenMonitorLimitProviders.limitProviderForClient(client);
@@ -8944,7 +8945,7 @@ function widgetSubscriptionValue(list, today, scope) {
     scope,
     today,
     currencyApi,
-    usageUsd: (providerId, from) => subscriptionApi.providerUsageUsd({ providerId, from, today, monthClientCosts, monthly, providerOf })
+    usageUsd: (providerId, from) => subscriptionApi.providerUsageUsd({ providerId, from, today, monthClientCosts, monthly, daily: state.homeHistory?.daily, providerOf })
   });
 }
 

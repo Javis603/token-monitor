@@ -911,3 +911,20 @@ test('SSE skips empty fan-out and isolates a throwing response from later client
     fs.rmSync(dataFile, { force: true });
   }
 });
+
+test('a device that predates plan history cannot write a list that uses it', () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
+  try {
+    const plain = { id: 'sub_1', provider: 'codex', planName: 'Plus', amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31' };
+    const history = { ...plain, bindingMode: 'none' };
+    // Nothing in the list an older device would drop: its write goes through.
+    const first = hub.setSubscriptions([plain], '');
+    const current = hub.setSubscriptions([history], first.updatedAt, 2);
+    // Now an older device would write the record back bound again.
+    assert.throws(() => hub.setSubscriptions([plain], current.updatedAt), { code: 'client_outdated' });
+    assert.equal(hub.getSubscriptions().subscriptions[0].bindingMode, 'none');
+  } finally {
+    fs.rmSync(dataFile, { force: true });
+  }
+});

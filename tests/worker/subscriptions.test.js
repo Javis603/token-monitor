@@ -30,8 +30,8 @@ async function hubDO(env = { TOKEN_MONITOR_SECRET: 'shh' }) {
   return { hub: new worker.HubDO(state, env), state };
 }
 
-function request(method, body) {
-  return new Request('https://hub.example/api/subscriptions', {
+function request(method, body, route = '/api/subscriptions') {
+  return new Request(`https://hub.example${route}`, {
     method,
     headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
     ...(body ? { body: JSON.stringify(body) } : {})
@@ -194,4 +194,25 @@ test('the Worker rejects unsupported currencies inside nested periods and top-up
   }));
   assert.equal(badCredit.status, 400);
   assert.match((await badCredit.json()).message, /BTC/);
+});
+
+test('a device that predates plan history cannot write a list that uses it', async () => {
+  const { hub, state } = await hubDO();
+  state.map.set('subscriptions', { version: 1, updatedAt: '2026-01-01T00:00:00.000Z', subscriptions: [] });
+  const read = await (await hub.fetch(request('GET'))).json();
+
+  // Nothing in the list an older device would drop: its write goes through.
+  const plainWrite = await (await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: read.updatedAt }))).json();
+  const history = { ...RECORD, bindingMode: 'none', periods: [
+    { planName: 'Plus', amountMinor: 9000, currency: 'HKD', interval: 'month', intervalCount: 1, startDate: '2026-01-31', endDate: '2026-05-31', autoRenew: false },
+    { planName: 'Pro', amountMinor: 90000, currency: 'HKD', interval: 'month', intervalCount: 1, startDate: '2026-05-31', autoRenew: true }
+  ] };
+  const current = await (await hub.fetch(request('PUT', { subscriptions: [history], baseUpdatedAt: plainWrite.updatedAt }, '/api/v2/subscriptions'))).json();
+  assert.equal(current.subscriptions[0].periods.length, 2);
+
+  // Now an older device would write every record back without it.
+  const legacy = await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: current.updatedAt }));
+  assert.equal(legacy.status, 426);
+  assert.equal((await legacy.json()).error, 'client_outdated');
+  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions[0].periods.length, 2);
 });

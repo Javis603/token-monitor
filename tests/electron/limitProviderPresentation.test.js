@@ -4683,37 +4683,58 @@ test('a refused write says which problem it was', () => {
   }
 });
 
-test('a hub that drops plan history on write is reported, not trusted', () => {
+test('a hub without the version 2 route is never sent a list it would strip', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
-  const lost = (sent, stored) => runViewFixture(
-    `${functionBody(main, 'subscriptionsLostOnHub', 'rememberOrphanedSubscriptions')}\nsubscriptionsLostOnHub(sent, stored);`,
-    { sent, stored, subscriptionDisplay, normalizeCurrency: (code) => String(code || 'USD').toUpperCase(), JSON }
-  );
   const record = {
-    id: 'sub_1',
-    provider: 'codex',
-    kind: 'subscription',
-    bindingMode: 'none',
+    id: 'sub_1', provider: 'codex', kind: 'subscription', bindingMode: 'none',
     periods: [
       { id: 'per_a', planName: 'Plus', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-03-01', endDate: '2026-10-01', autoRenew: false },
       { id: 'per_b', planName: 'Pro', amountMinor: 20000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-10-01', autoRenew: true }
     ]
   };
-  // What a current hub stores is the record itself.
-  const current = subscriptionDisplay.subscriptionDocument([record]);
-  assert.equal(lost([record], current), false);
-  // A hub from before plan history keeps the latest plan's fields only.
-  const latest = subscriptionDisplay.normalizeSubscription(record);
-  const legacy = { subscriptions: [{ id: latest.id, provider: latest.provider, kind: latest.kind, binding: latest.binding, planName: latest.planName, amountMinor: latest.amountMinor, currency: latest.currency, interval: latest.interval, intervalCount: latest.intervalCount, startDate: latest.startDate, topUps: [], autoRenew: true, nextRenewalOverride: null, endDate: null, note: '', updatedAt: latest.updatedAt }] };
-  assert.equal(lost([record], legacy), true);
-  // A plain one-plan record bound to an account survives an older hub whole.
-  const plain = { ...record, bindingMode: 'account', periods: [record.periods[1]] };
-  const plainLegacy = { subscriptions: [{ ...legacy.subscriptions[0] }] };
-  assert.equal(lost([plain], plainLegacy), false);
-  // Cached first (it is what the hub now holds), then refused.
-  assert.match(functionBody(main, 'writeSharedSubscriptionsNow', 'subscriptionsLostOnHub'),
-    /cacheSharedSubscriptions\(stored, hub\);\s*if \(subscriptionsLostOnHub\(list, stored\)\) throw Object\.assign\(new Error\('hub_outdated'\), \{ code: 'hub_outdated' \}\);/);
+  const plainRecord = { id: 'sub_2', provider: 'codex', planName: 'Plus', amountMinor: 2000, currency: 'USD', startDate: '2026-03-01' };
+  assert.equal(subscriptionDisplay.usesSubscriptionVersion2([record]), true);
+  assert.equal(subscriptionDisplay.usesSubscriptionVersion2([plainRecord]), false);
+  const write = async (list, v2Status, current = true) => {
+    const context = vm.createContext({
+      settings: { hubMode: 'client' },
+      hubSubscriptions: null,
+      hubSubscriptionsHub: '',
+      subscriptionDisplay,
+      sent: [],
+      subscriptionsDocumentFor: () => null,
+      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
+      fetchFromHub: async (url) => {
+        context.sent.push(url);
+        const status = url.endsWith('/api/v2/subscriptions') ? v2Status : 200;
+        return { ok: status === 200, status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
+      },
+      subscriptionOpIsCurrent: () => current,
+      cacheSharedSubscriptions: () => true,
+      AbortSignal: { timeout: () => null },
+      Promise,
+      JSON
+    });
+    vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`, context);
+    let error = null;
+    await vm.runInContext('writeSharedSubscriptionsNow(list, "hub", "")', Object.assign(context, { list })).catch((caught) => { error = caught; });
+    return { sent: [...context.sent], error: error?.code || null };
+  };
+  // A current hub takes the write on the version 2 route.
+  assert.deepEqual(await write([record], 200), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
+  // An older hub has no such route and stores nothing. Its old route would keep
+  // the latest plan only, so a list with plan history is not sent there at all.
+  assert.deepEqual(await write([record], 404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  // A list it can hold whole still goes through.
+  assert.deepEqual(await write([plainRecord], 404), {
+    sent: ['https://hub.example/api/v2/subscriptions', 'https://hub.example/api/subscriptions'],
+    error: null
+  });
+  // A refused seed puts back only the document it installed, never another hub's.
+  assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
+  // Unless the user moved to another hub while the first request waited.
+  assert.deepEqual(await write([plainRecord], 404, false), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_changed' });
 });
 
 test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {
@@ -5012,13 +5033,14 @@ test('a rejection from the hub the user just left does not empty the one they ar
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
     settings: { hubMode: 'client' },
     hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
     hub: 'https://a.example',
     currentHubIdentity: () => context.hub,
     embeddedHub: null,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
     // Hub A rejects the write as stale, and the user switches to hub B before the
     // rejection arrives. Its body is hub A's list; caching it would describe hub
     // B with hub A's records — or, as here, with an empty list hub B never had.
@@ -5077,7 +5099,7 @@ test('hub reads and writes run one at a time, in the order they were asked for',
       // The hub's state, so a read really does observe whatever the last write left.
       server: { updatedAt: 'v0', subscriptions: [] },
       log: [],
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
+      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
       // Deliberately slow, so an unserialized read would have every chance to
       // overtake a write and observe the state before it.
       fetchSharedSubscriptions: async () => {
@@ -5172,7 +5194,7 @@ test('a hub that accepts the connection and stops answering does not wedge the l
     embeddedHub: null,
     subscriptionQueues: new Map(),
     currentHubIdentity: () => 'https://hub.example',
-    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
     // Records the deadline each request was given, and stands in for a socket
     // that stays open: the first request ends only because the deadline ends it.
     AbortSignal: { timeout: (ms) => ({ ms }) },
@@ -5216,7 +5238,7 @@ test('a save queued against one hub is not written to the one the user moved to'
     currentHubIdentity: () => context.hub,
     hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
+    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     written: [],
     fetchFromHub: async (url) => {
@@ -5440,7 +5462,7 @@ test('coming back to a hub does not write against the other hub token', async ()
     // in front of the user — and only the document says otherwise.
     hubSubscriptions: { updatedAt: 'b-v9', subscriptions: [{ id: 'b-record' }] },
     hubSubscriptionsHub: 'https://b.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
+    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
     fetchFromHub: async (url, init) => {
@@ -5469,7 +5491,7 @@ test('coming back to a hub does not write against the other hub token', async ()
   context.hubSubscriptions = { updatedAt: 'a-v1', subscriptions: [] };
   context.hubSubscriptionsHub = 'https://a.example';
   await vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context);
-  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/subscriptions', base: 'a-v1' }]);
+  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/v2/subscriptions', base: 'a-v1' }]);
 
   // And an edit built on a version this device has already moved past is stale
   // for the same reason another device's write is, without a round trip to hear it.
@@ -5669,7 +5691,7 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
     hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
     pendingOrphanedSubscriptions: () => context.settings.subscriptionsOrphaned.records,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
     fetchFromHub: async (_url, init) => {

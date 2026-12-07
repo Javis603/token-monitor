@@ -1314,9 +1314,15 @@
       }
       const current = options.getList();
       // Deleted on another device while this was open: saving would bring it
-      // back without anyone deciding to.
-      if (editing && !current.some((entry) => entry.id === editing.id)) {
+      // back without anyone deciding to. Changed there: the form still holds
+      // the fields it opened on, and saving would write them over that change.
+      const stored = editing ? current.find((entry) => entry.id === editing.id) : null;
+      if (editing && !stored) {
         setError(t('subscriptions.editor.recordGone'));
+        return;
+      }
+      if (editing && JSON.stringify(stored) !== JSON.stringify(editing)) {
+        setError(t('subscriptions.editor.recordChanged'));
         return;
       }
       const next = editing

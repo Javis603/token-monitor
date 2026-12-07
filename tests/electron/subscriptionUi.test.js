@@ -174,6 +174,11 @@ test('the Dashboard tab replays its entry, and the calendar eases what a press c
   // The reveal targets what the pane renders.
   assert.match(dashboard, /querySelectorAll\('\.dash-subs-top > \*, \.dash-subs-catalog'\)/);
   assert.match(view, /card\.querySelector\('\.subs-cal-grid'\)\?\.animate\(/);
+  // Only what changed moves: the list when its content changed, the card's height
+  // instead of a jump, and never a pop on the picked day.
+  assert.match(view, /if \(previous\.list !== listKey\) \{/);
+  assert.match(view, /card\.animate\(\[\{ height: `\$\{fromHeight\}px` \}, \{ height: `\$\{toHeight\}px` \}\]/);
+  assert.doesNotMatch(view, /is-selected'\)\?\.animate|scale\(0\.9\)/);
   assert.match(view, /container\.querySelector\(view\.calendarFocus\)\?\.focus\(\{ preventScroll: true \}\);/);
   // A redraw keeps the chart tooltip on the bar under it.
   assert.match(dashboard, /activeHover\.kind === 'subscriptions'\) \{\s*if \(state\.tab !== 'subscriptions' \|\| !getDashboardSubscriptions\(\)\?\.refreshTooltip\(\)\) hideTooltip\(\);/);
@@ -188,7 +193,9 @@ test('the value line follows the scope, and the figures count or roll on a switc
   assert.match(app, /subscriptionFigure\(amountValue, 'total', totalUsd\);/);
   assert.match(app, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*playSubscriptionFigures\(\);/);
   // The year/total value waits for the monthly history rather than reading one month.
-  assert.match(app, /if \(scope !== 'month' && !\(Array\.isArray\(monthly\) && monthly\.length > 0\)\) \{\s*void loadHomeHistory\(\);\s*return null;/);
+  // Year and All ask on every render (the loader skips an unchanged history), so a
+  // month that closes while the page is open is counted once History has it.
+  assert.match(app, /if \(scope !== 'month'\) \{[^}]*void loadHomeHistory\(\);\s*if \(!\(Array\.isArray\(monthly\) && monthly\.length > 0\)\) return null;/);
   const view = read('dashboard/subscriptionsView.js');
   assert.match(view, /const yearRoi = subscriptionValue\(list, today, 'year'\);/);
 });

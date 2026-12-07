@@ -937,7 +937,11 @@ export class HubDO {
       return jsonResponse(200, { ok: true, ...(await this.getSubscriptions()) });
     }
 
-    if (request.method === 'PUT' && url.pathname === '/api/subscriptions') {
+    // The version 2 route exists so a hub without it refuses such a write (404)
+    // instead of storing the list without its version 2 fields. Matches the Node hub.
+    const subscriptionsWrite = url.pathname === '/api/v2/subscriptions' ? subscriptionDisplay.SUBSCRIPTION_DOCUMENT_VERSION
+      : url.pathname === '/api/subscriptions' ? 1 : 0;
+    if (request.method === 'PUT' && subscriptionsWrite) {
       let payload;
       try { payload = await request.json(); }
       catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
@@ -954,6 +958,12 @@ export class HubDO {
         // 400 for a request that is both stale and malformed would withhold it.
         if (subscriptionDisplay.isStaleSubscriptionWrite(stored, payload?.baseUpdatedAt)) {
           return jsonResponse(409, { error: 'stale_write', ...stored });
+        }
+        // A device that predates version 2 would write the list back without its
+        // plan history, unbinding, custom services and credits. Matches the Node hub.
+        if (subscriptionsWrite < subscriptionDisplay.SUBSCRIPTION_DOCUMENT_VERSION
+          && subscriptionDisplay.usesSubscriptionVersion2(stored?.subscriptions)) {
+          return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
         }
         // A currency with no exchange rate would be coerced to USD and reported as
         // an amount the user never entered.
