@@ -9192,9 +9192,6 @@ function subscriptionUpcomingRow(item, { interactive = true } = {}) {
   return row;
 }
 
-function upcomingChargesTotalUsd(items) {
-  return items.reduce((total, item) => total + (item.ends ? 0 : subscriptionApi.amountUsd({ amountMinor: item.amountMinor, currency: item.currency }, currencyApi)), 0);
-}
 
 // The next 30 days as a line: today at the left, a pin per charge day.
 function subscriptionRunway(items, horizonDays = 30) {
@@ -9546,7 +9543,7 @@ function renderSubscriptionsPanel() {
 
   const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
   if (upcoming.length) {
-    frag.append(subscriptionSectionHead(t('subscriptions.upcoming.title'), t('subscriptions.upcoming.next30', { total: subscriptionTotalText(upcomingChargesTotalUsd(upcoming)) })));
+    frag.append(subscriptionSectionHead(t('subscriptions.upcoming.title'), t('subscriptions.upcoming.next30', { total: subscriptionTotalText(subscriptionApi.upcomingChargesUsd(list, currencyApi, today, 30)) })));
     const card = document.createElement('section');
     card.className = 'subs-card subs-upcoming';
     card.append(subscriptionRunway(upcoming));

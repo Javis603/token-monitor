@@ -775,6 +775,10 @@ test('upcoming charges list the next renewals soonest first and flag plans that 
     { planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-04-01' }
   ] });
   assert.deepEqual(subscriptions.upcomingCharges([switching], '2026-01-15', 30).map((item) => [item.date, item.amountMinor, item.ends]), [['2026-02-01', 2000, false]]);
+  // The total counts every payment in the window, not just each record's next.
+  const twice = subscription({ id: 'twice', provider: 'claude', currency: 'USD', amountMinor: 2000, startDate: '2026-01-15' });
+  assert.equal(subscriptions.upcomingCharges([twice], '2026-02-14', 30).length, 1);
+  assert.equal(subscriptions.upcomingChargesUsd([twice], currency, '2026-02-14', 30), 40);
   // A free cycle does not stand in for the paid one after it.
   const freeFirst = subscription({ id: 'free', provider: 'claude', periods: [
     { planName: 'Free', currency: 'USD', amountMinor: 0, interval: 'month', intervalCount: 1, startDate: '2026-07-01' },

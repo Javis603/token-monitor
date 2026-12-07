@@ -1238,6 +1238,16 @@
     })).sort((a, b) => a.days - b.days || serviceGroupKey(a.subscription).localeCompare(serviceGroupKey(b.subscription)));
   }
 
+  // What every charge due within `horizonDays` adds up to, in USD: a plan that
+  // bills twice in that time counts twice, though the list shows its next one.
+  function upcomingChargesUsd(subscriptions, currencyApi, today = todayString(), horizonDays = 30) {
+    const todayParts = parseDate(today);
+    if (!todayParts) return 0;
+    const until = formatDate(shiftDays(todayParts, horizonDays));
+    return chargesBetween((subscriptions || []).filter((record) => !isTopUp(record)), today, until, today)
+      .reduce((total, event) => total + (event.kind === 'charge' ? amountUsd(event, currencyApi) : 0), 0);
+  }
+
   // Every dated money event between `from` and `to` (inclusive), for a calendar
   // or a timeline: charges already billed, charges still to come, the day a plan
   // that will not renew runs out, and top-ups as they were entered. Past charges
@@ -1549,6 +1559,7 @@
     topUpProjection,
     topUpTotalMinor,
     upcomingCharges,
+    upcomingChargesUsd,
     valueMultiple
   };
 });
