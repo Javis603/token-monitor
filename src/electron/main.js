@@ -496,7 +496,6 @@ const {
   normalizeWindowsDockBackdropMode
 } = require('./windowsBackdropMode');
 const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
-const { attachWindowsAccentDrag } = require('./windowsAccentDrag');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
@@ -7983,7 +7982,6 @@ function createWindow(boundsOverride, options = {}) {
   const popoverReveal = options.popoverReveal;
   mainWindowPopoverReveal = popoverReveal || null;
   mainWindowChrome = { collapsedFloatingBubble };
-  if (!collapsedFloatingBubble) attachWindowsAccentDrag(win, screen, () => !settings?.trayMode && windowsAccentActive(win));
   applyMacSpaceBehavior();
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);

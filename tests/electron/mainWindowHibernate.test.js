@@ -109,7 +109,7 @@ function fixture(platform = 'linux') {
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
     createRetainedWindow: (_electron, options) => new Window(options), WebContentsView: {},
-    screen: {}, refreshWindowsBackdrop() {}, attachWindowsAccentDrag() {}, stopFloatingBubbleAutoCollapseTimer() {},
+    refreshWindowsBackdrop() {}, stopFloatingBubbleAutoCollapseTimer() {},
     appWindowIcon: () => ({}), floatingBubbleWindowChrome: () => ({}),
     floatingBubbleInitialRendererQuery: (_state, { viewState }) => ({ breakdown: viewState.breakdown }),
     applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
