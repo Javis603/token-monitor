@@ -33,7 +33,9 @@ function assertEveryCollectorModeUsesUsageConfig() {
     // The local mode opts into the daily-session detail (the renderer entry
     // controls read it from the local snapshot); the wiring must not lose it.
     if (name === 'startLocalCollector') {
-      assert.match(collector, /electronUsageConfig\('collector', \{ synced: true \}\)/);
+      // Daily-session detail on, native Week windows still on the locale's
+      // week start (synced stays false in local mode).
+      assert.match(collector, /electronUsageConfig\('collector', \{ localDailyDetail: true \}\)/);
     }
   }
 }
