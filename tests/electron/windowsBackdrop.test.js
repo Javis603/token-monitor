@@ -109,6 +109,17 @@ test('Widget corners follow applied Accent across a failed Win10 cleanup and ret
   assert.equal(squareCorners(off), false);
 });
 
+test('Widget uses square corners for Windows 10 Acrylic and restores rounded corners for Transparent', () => {
+  const windows10 = { isWindows: true, osRelease: '10.0.19045' };
+  const acrylic = { systemGlass: true, windowsBackdrop: 'acrylic' };
+  const accent = { ...acrylic, windowsBackdrop: 'accent' };
+  assert.equal(appearanceState(acrylic, windows10).squareCorners, true);
+  assert.equal(appearanceState({ ...acrylic, systemGlass: false }, windows10).squareCorners, false);
+  assert.equal(appearanceState(acrylic, { ...windows10, osRelease: '10.0.22631' }).squareCorners, false);
+  assert.equal(appearanceState(accent, { ...windows10, accentFallback: true }).squareCorners, true);
+  assert.equal(appearanceState({ ...acrylic, windowsBackdrop: 'mica' }, windows10).squareCorners, true);
+});
+
 test('Accent blur passes the native HWND and configured tint to the native adapter', () => {
   const calls = [];
   const handle = Buffer.alloc(8);

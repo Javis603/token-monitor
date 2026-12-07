@@ -10498,7 +10498,8 @@ function applyAppearanceSettings(settings) {
   const windowsGlass = windowsGlassApi.appearanceState(settings, {
     isWindows,
     osRelease: state.appInfo?.osRelease,
-    accentActive: (settings?.windowsAccentActive ?? state.settings?.windowsAccentActive) === true
+    accentActive: (settings?.windowsAccentActive ?? state.settings?.windowsAccentActive) === true,
+    accentFallback: (settings?.windowsBackdropFallback ?? state.settings?.windowsBackdropFallback) === true
   });
   const macGlass = macBackdropApi.appearanceState(settings, {
     liquidGlassSupported: nativeMaterialState.liquidGlassSupported
@@ -10587,7 +10588,7 @@ function applyAppearanceSettings(settings) {
   document.body.classList.remove('is-windows-glass');
   
   document.documentElement.classList.toggle('is-windows', isWindows);
-  document.documentElement.classList.toggle('windows-accent-square', windowsGlass.squareCorners);
+  document.documentElement.classList.toggle('windows-glass-square', windowsGlass.squareCorners);
   document.body.classList.toggle('is-windows', isWindows);
   
   document.documentElement.classList.toggle('is-mac-legacy', isMacLegacyRadius);

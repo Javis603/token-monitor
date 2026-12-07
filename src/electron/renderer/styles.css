@@ -302,7 +302,7 @@ html.native-high-contrast .shell { border: 1px solid var(--line-strong); }
 html.is-windows {
   --windows-widget-radius: 8px;
 }
-html.is-windows.windows-accent-square {
+html.is-windows.windows-glass-square {
   --windows-widget-radius: 0px;
 }
 html.is-windows, html.is-windows body {
