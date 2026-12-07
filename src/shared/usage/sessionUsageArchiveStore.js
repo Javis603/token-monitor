@@ -68,7 +68,7 @@ function readMigratedArchiveSnapshot(options = {}) {
     const rows = database.prepare(`
       SELECT key, value
       FROM metadata
-      WHERE key IN ('schema-version', 'legacy-migrated', 'pruned-day', 'pruned-month')
+      WHERE key IN ('schema-version', 'legacy-migrated', 'pruned-day', 'pruned-month', 'pruned-before')
     `).all();
     const metadata = new Map(rows.map((row) => [row.key, row.value]));
     if (options.strict && metadata.has('schema-version')
@@ -81,6 +81,7 @@ function readMigratedArchiveSnapshot(options = {}) {
     const archive = normalizeSessionUsageArchive({});
     if (metadata.get('pruned-day')) archive.prunedDay = metadata.get('pruned-day');
     if (metadata.get('pruned-month')) archive.prunedMonth = metadata.get('pruned-month');
+    if (metadata.get('pruned-before')) archive.prunedBefore = metadata.get('pruned-before');
     for (const row of iterateSessionRows(database.prepare('SELECT session_key, entry_json FROM sessions'))) {
       const entry = parseArchiveRow(row);
       if (entry) archive.sessions[row.session_key] = entry;
@@ -177,7 +178,9 @@ function createSessionUsageArchiveStore(options = {}) {
         revision = excluded.revision
     `);
     for (const key of keys) {
-      upsert.run(key, JSON.stringify(archive.sessions[key]), nextRevision);
+      const entry = archive.sessions[key];
+      // An explicit null distinguishes an intentional clear from an older writer.
+      upsert.run(key, JSON.stringify({ ...entry, calendars: entry.calendars || null }), nextRevision);
     }
   }
 
@@ -252,6 +255,40 @@ function createSessionUsageArchiveStore(options = {}) {
       if (storedVersion && Number(storedVersion) !== SESSION_ARCHIVE_DATABASE_VERSION) {
         throw new Error(`unsupported session archive database version: ${storedVersion}`);
       }
+      // An old writer strips calendar metadata. Use its rolling observations'
+      // capture stamps to restore metadata only for windows it did not replace.
+      database.exec(`
+        CREATE TRIGGER IF NOT EXISTS preserve_session_calendars
+        AFTER UPDATE OF entry_json ON sessions
+        WHEN json_valid(OLD.entry_json) AND json_valid(NEW.entry_json)
+          AND json_type(NEW.entry_json, '$.calendars') IS NULL
+          AND (
+            json_type(OLD.entry_json, '$.calendars') = 'object'
+            OR json_type(OLD.entry_json, '$.timeZone') = 'text'
+            OR json_type(OLD.entry_json, '$.periodWindows.today.timeZone') = 'text'
+            OR json_type(OLD.entry_json, '$.periodWindows.month.timeZone') = 'text'
+          )
+        BEGIN
+          UPDATE sessions
+          SET entry_json = json_set(
+            NEW.entry_json,
+            '$.calendars', json_extract(OLD.entry_json, '$.calendars'),
+            '$.timeZone', CASE WHEN NOT EXISTS (
+              SELECT 1 FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
+              WHERE incoming.key IN ('today', 'month') AND json_extract(NEW.entry_json, incoming.fullkey || '.capturedAt')
+                IS NOT json_extract(OLD.entry_json, incoming.fullkey || '.capturedAt')
+            ) THEN json_extract(OLD.entry_json, '$.timeZone') END,
+            '$.periodWindows', json((
+              SELECT json_group_object(incoming.key, json(CASE
+                WHEN incoming.key IN ('today', 'month') AND json_extract(NEW.entry_json, incoming.fullkey || '.capturedAt')
+                  = json_extract(OLD.entry_json, incoming.fullkey || '.capturedAt') THEN OLD.entry_json -> incoming.fullkey
+                ELSE NEW.entry_json -> incoming.fullkey END))
+              FROM json_each(NEW.entry_json, '$.periodWindows') AS incoming
+            ))
+          )
+          WHERE session_key = NEW.session_key;
+        END;
+      `);
       if (!storedVersion) setMetadataValue('schema-version', SESSION_ARCHIVE_DATABASE_VERSION);
       migrateLegacyArchive();
       database.exec('PRAGMA synchronous = NORMAL');
@@ -276,6 +313,7 @@ function createSessionUsageArchiveStore(options = {}) {
       const loadedRevision = Number(metadataValue('revision') || 0);
       const prunedDay = metadataValue('pruned-day');
       const prunedMonth = metadataValue('pruned-month');
+      const prunedBefore = metadataValue('pruned-before');
       const loadedArchive = normalizeSessionUsageArchive({});
       for (const row of iterateSessionRows(database.prepare('SELECT session_key, entry_json FROM sessions'))) {
         const entry = parseRow(row);
@@ -283,6 +321,7 @@ function createSessionUsageArchiveStore(options = {}) {
       }
       if (prunedDay) loadedArchive.prunedDay = prunedDay;
       if (prunedMonth) loadedArchive.prunedMonth = prunedMonth;
+      if (prunedBefore) loadedArchive.prunedBefore = prunedBefore;
       archive = loadedArchive;
       revision = loadedRevision;
       archiveSource = 'database';
@@ -349,13 +388,13 @@ function createSessionUsageArchiveStore(options = {}) {
     try {
       const storedRevision = Number(metadataValue('revision') || 0);
       if (storedRevision > revision) loadRevisedRows(revision);
-      const storedPrunedDay = metadataValue('pruned-day');
-      const storedPrunedMonth = metadataValue('pruned-month');
-      if (storedPrunedDay && (!archive.prunedDay || archive.prunedDay < storedPrunedDay)) {
-        archive.prunedDay = storedPrunedDay;
-      }
-      if (storedPrunedMonth && (!archive.prunedMonth || archive.prunedMonth < storedPrunedMonth)) {
-        archive.prunedMonth = storedPrunedMonth;
+      const pruningFields = [['pruned-day', 'prunedDay'], ['pruned-month', 'prunedMonth'], ['pruned-before', 'prunedBefore']];
+      const storedPruning = Object.fromEntries(database.prepare(`
+        SELECT key, value FROM metadata WHERE key IN ('pruned-day', 'pruned-month', 'pruned-before')
+      `).all().map(({ key, value }) => [key, value]));
+      for (const [key, field] of pruningFields) {
+        const stored = storedPruning[key];
+        if (stored && (!archive[field] || archive[field] < stored)) archive[field] = stored;
       }
       const result = mutate(archive);
       const keys = [...result.changedKeys].filter((key) => archive?.sessions?.[key]);
@@ -365,11 +404,8 @@ function createSessionUsageArchiveStore(options = {}) {
         upsertEntries(keys, nextRevision);
         setMetadataValue('revision', nextRevision);
       }
-      if (archive.prunedDay && archive.prunedDay !== storedPrunedDay) {
-        setMetadataValue('pruned-day', archive.prunedDay);
-      }
-      if (archive.prunedMonth && archive.prunedMonth !== storedPrunedMonth) {
-        setMetadataValue('pruned-month', archive.prunedMonth);
+      for (const [key, field] of pruningFields) {
+        if (archive[field] && archive[field] !== storedPruning[key]) setMetadataValue(key, archive[field]);
       }
       database.exec('COMMIT');
       revision = nextRevision;

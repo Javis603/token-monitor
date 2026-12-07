@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeUsageTimeZone, zonedUsageDay } = require('../usageCalendar');
+
 const { PERIODS, isPeriodExpired, normalizeClientName, normalizePeriod } = require('../usage');
 const { normalizeTokscaleModelNameForClient } = require('../history');
 const {
@@ -105,11 +107,13 @@ function normalizeArchivedClientUsage(value) {
     const client = normalizeClientId(rawEntry.client || key);
     if (!client) continue;
     const capturedAt = toDate(rawEntry.capturedAt);
+    const timeZone = normalizeUsageTimeZone(rawEntry.timeZone);
     const entry = {
       client,
       capturedAt: capturedAt.toISOString(),
       day: String(rawEntry.day || localDay(capturedAt)),
       month: String(rawEntry.month || localMonth(capturedAt)),
+      ...(timeZone ? { timeZone } : {}),
       // Provenance survives normalization. An entry with no generation predates
       // the split, which is the only thing that lets a merged snapshot be told
       // from a genuinely single-client one written afterwards.
@@ -124,6 +128,17 @@ function normalizeArchivedClientUsage(value) {
       entry.periods[periodName] = period;
       includesUsage = includesUsage || hasUsage(period);
     }
+    for (const [zone, saved] of Object.entries(rawEntry.calendars || {})) {
+      const calendar = normalizeUsageTimeZone(zone);
+      if (!calendar || !saved?.periods) continue;
+      const today = archivedPeriod(saved.periods.today, client);
+      const month = archivedPeriod(saved.periods.month, client);
+      if (!hasUsage(today) && !hasUsage(month)) continue;
+      (entry.calendars ||= Object.create(null))[calendar] = {
+        day: saved.day, month: saved.month, periods: { today, month }
+      };
+      includesUsage = true;
+    }
     if (includesUsage) normalized.clients[client] = entry;
   }
 
@@ -135,6 +150,9 @@ function captureArchivedClientUsage(existingArchive, deviceRecord, clients, capt
   if (!deviceRecord || typeof deviceRecord !== 'object') return archive;
 
   const captureDate = toDate(capturedAt);
+  const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timeZone = deviceRecord.periodWindows?.timeZone || systemTimeZone;
+  const captureDay = deviceRecord.periodWindows?.today?.key || localDay(captureDate);
   const ledgerKeys = new Set(deviceRecord.codexLocalSessionKeys || []);
   for (const client of clientSet(clients)) {
     const periods = {};
@@ -157,8 +175,9 @@ function captureArchivedClientUsage(existingArchive, deviceRecord, clients, capt
     const entry = {
       client,
       capturedAt: captureDate.toISOString(),
-      day: localDay(captureDate),
-      month: localMonth(captureDate),
+      day: captureDay,
+      month: captureDay.slice(0, 7),
+      ...(timeZone ? { timeZone } : {}),
       // Written by this version, so the client id means what it says.
       clientIdentityGeneration: CLIENT_IDENTITY_GENERATION,
       periods
@@ -169,16 +188,32 @@ function captureArchivedClientUsage(existingArchive, deviceRecord, clients, capt
     // carry forward, and an entry still holding two products stays unmarked so
     // net-out keeps reconciling it against the split id on every apply.
     if (previous && mergedSnapshotFor(client, previous)) {
+      const previousZone = previous.timeZone || systemTimeZone;
+      const calendars = { ...previous.calendars };
+      const rolling = previousZone === timeZone ? previous : calendars[timeZone];
+      if (previousZone !== timeZone) {
+        const { today, month } = previous.periods;
+        calendars[previousZone] = { day: previous.day, month: previous.month, periods: { today, month } };
+      }
+      delete calendars[timeZone];
+      for (const [zone, saved] of Object.entries(calendars)) {
+        const currentDay = zonedUsageDay(captureDate, zone);
+        if (saved.day !== currentDay) delete saved.periods.today;
+        if (saved.month !== currentDay.slice(0, 7)) delete saved.periods.month;
+        if (!hasUsage(saved.periods.today) && !hasUsage(saved.periods.month)) delete calendars[zone];
+      }
       let carriesResidue = false;
       for (const periodName of PERIODS) {
-        const oldPeriod = previous.periods?.[periodName];
-        if (!hasUsage(oldPeriod) || !samePeriodWindow(periodName, previous, entry)) continue;
+        const prior = periodName === 'allTime' ? previous : rolling;
+        const oldPeriod = prior?.periods?.[periodName];
+        if (!hasUsage(oldPeriod) || !samePeriodWindow(periodName, prior, entry)) continue;
         const merged = mergeResidueIntoPeriod(oldPeriod, periods[periodName]);
         if (!merged) continue;
         periods[periodName] = merged;
         carriesResidue = true;
       }
-      if (carriesResidue) delete entry.clientIdentityGeneration;
+      if (Object.keys(calendars).length) entry.calendars = calendars;
+      if (carriesResidue || entry.calendars) delete entry.clientIdentityGeneration;
     }
     archive.clients[client] = entry;
   }
@@ -364,10 +399,15 @@ function addSessionBreakdown(period, client, session) {
   }
 }
 
-function shouldApplyPeriod(periodName, entry, getTodayKey, getMonthKey) {
-  if (periodName === 'today') return entry.day === getTodayKey();
-  if (periodName === 'month') return entry.month === getMonthKey();
-  return periodName === 'allTime';
+function retainedPeriod(periodName, entry, getCalendar) {
+  const usage = entry.periods?.[periodName];
+  if (periodName === 'allTime' || (!entry.calendars && !hasUsage(usage))) return usage;
+  const { day, timeZone, systemTimeZone } = getCalendar();
+  const calendar = (entry.timeZone || systemTimeZone) === timeZone ? entry : entry.calendars?.[timeZone];
+  if (calendar && (periodName === 'today' ? calendar.day === day : calendar.month === day.slice(0, 7))) {
+    return calendar.periods?.[periodName];
+  }
+  return null;
 }
 
 // An entry recorded under a merged id on or after the day the two ids began
@@ -532,10 +572,15 @@ function applyArchivedClientUsage(summary, archive, options = {}) {
   const normalizedArchive = normalizeArchivedClientUsage(archive);
   const activeClients = clientSet(options.activeClients);
   const now = toDate(options.now);
-  let todayKey = null;
-  let monthKey = null;
-  const getTodayKey = () => (todayKey ??= localDay(now));
-  const getMonthKey = () => (monthKey ??= localMonth(now));
+  const windows = summary?.periodWindows;
+  let calendar;
+  const getCalendar = () => {
+    if (!calendar) {
+      const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      calendar = { day: windows?.today?.key || localDay(now), timeZone: windows?.timeZone || systemTimeZone, systemTimeZone };
+    }
+    return calendar;
+  };
   const shareSessions = options.shareSessions === true;
   const canonicalSummary = options.canonicalSummary === true;
   const next = shareSessions ? cloneSummaryWithSharedSessions(summary, canonicalSummary) : cloneJson(summary);
@@ -601,8 +646,8 @@ function applyArchivedClientUsage(summary, archive, options = {}) {
     // than a special case.
     if (activeClients.has(client) && !splitDef) continue;
     for (const periodName of PERIODS) {
-      const usage = entry.periods?.[periodName];
-      if (!hasUsage(usage) || !shouldApplyPeriod(periodName, entry, getTodayKey, getMonthKey)) continue;
+      const usage = retainedPeriod(periodName, entry, getCalendar);
+      if (!hasUsage(usage)) continue;
       if (!hasSummaryPeriod(next, periodName)) continue;
       const livePeriod = readPeriod(periodName);
       // Native observations (including explicit zero/lower corrections) win by

@@ -670,6 +670,7 @@ function reasonixSessionListHarness(listReasonixSessions) {
   const context = {
     state, clientRowTracked: () => true,
     fixedPeriodTodayKey: () => calendar.today,
+    localReportingDevice: () => state.stats?.devices?.[0],
     fixedPeriodRangesApi: { isDerived: period => period === 'last7days' },
     console: { log() {} },
     els: { refreshButton: { addEventListener: (_type, handler) => { refresh = handler; } } },
@@ -747,6 +748,7 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   vm.runInNewContext(source, {
     ipcMain: { handle: (_name, handler) => { handle = handler; } },
     settings,
+    sessionWindows: () => ({}),
     readSessionDetailForPlatform: args => args,
     lookupModelPricing: () => null
   });
@@ -757,34 +759,77 @@ test('Codex detail IPC takes custom roots from current main-process settings', (
   assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
 });
 
-test('Reasonix list IPC does not reuse a worker read started before midnight', async () => {
+test('session detail can read an evicted snapshot using its captured calendar', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('  let reasonixSessionRead;'),
-    main.indexOf("  ipcMain.handle('session:getDetail'"));
+  const source = main.slice(main.indexOf('  function sessionWindows('), main.indexOf("  ipcMain.handle('stream:status'"));
+  const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
+  const rendererSnapshots = createRendererSnapshots({ source: () => 1 });
+  const lastCollectedDevice = { deviceId: 'local', periodWindows: { timeZone: 'UTC', today: { key: '2026-12-01' } } };
+  const oldDevice = { deviceId: 'local', periodWindows: { timeZone: 'America/Los_Angeles', today: { key: '2026-11-30' } } };
+  const oldStats = { devices: [oldDevice] };
+  const { snapshot } = rendererSnapshots.stamp(oldStats, {});
+  const capturedLocal = { deviceId: 'local', periodWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-12-01' } } };
+  const snapshotLocalDevices = new WeakMap([[oldStats, { localDevice: capturedLocal }]]);
+  const handlers = {};
+  vm.runInNewContext(source, {
+    ipcMain: { handle(name, handler) { handlers[name] = handler; } }, rendererSnapshots,
+    hubModeGeneration: 1, snapshotLocalDevices, lastCollectedDevice,
+    settings: { deviceId: 'local' }, readSessionDetailForPlatform: args => args, lookupModelPricing: () => null,
+    ...require('../../src/shared/usageCalendar')
+  });
+  const read = handlers['session:getDetail'];
+  const args = { client: 'codex', sessionId: 'one', period: 'today' };
+  assert.equal(read(null, { ...args, snapshot }).period, 'range:2026-11-30:2026-11-30');
+  assert.equal(read(null, { ...args, snapshot }).usageTimeZone, 'America/Los_Angeles');
+  const native = read(null, { ...args, client: 'claude', snapshot, isNativeLocal: true });
+  assert.equal(native.period, 'today');
+  assert.equal(native.usageTimeZone, 'Asia/Shanghai');
+  for (let i = 0; i < 3; i++) rendererSnapshots.stamp({ devices: [lastCollectedDevice] }, {});
+  assert.equal(read(null, { ...args, snapshot }), null);
+  assert.equal(read(null, { ...args, snapshot, reportingWindows: oldDevice.periodWindows }).period, 'range:2026-11-30:2026-11-30');
+  assert.equal(read(null, { ...args, snapshot, reportingWindows: { timeZone: 'Asia/Shanghai', today: { key: '2026-11-99' } } }), null);
+  assert.equal(read(null, { ...args, snapshot: { ...snapshot, source: 2 }, reportingWindows: oldDevice.periodWindows }), null);
+  assert.equal(read(null, args).period, 'range:2026-12-01:2026-12-01');
+});
+
+test('Reasonix list and detail advance past a stale snapshot at reporting midnight', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('  function reasonixReportingDay('),
+    main.indexOf("  ipcMain.handle('stream:status'"));
   const reads = [];
-  let today = '2026-11-30';
+  let now = Date.parse('2026-11-30T15:59:00Z');
+  class Clock extends Date { static now() { return now; } }
   let list;
+  let detail;
   const sender = {};
   vm.runInNewContext(source, {
-    ipcMain: { handle: (_name, handler) => { list = handler; } },
+    ipcMain: { handle: (name, handler) => { if (name === 'session:listReasonix') list = handler; else detail = handler; } },
     mainWindow: { webContents: sender },
     settings: { clients: ['reasonix'] },
     clientsCsvForSetting: clients => clients,
     trackedClientSet: clients => new Set(clients),
-    fixedPeriodRangesApi: { localDayKey: () => today },
+    sessionWindows: () => ({ timeZone: 'Asia/Shanghai', today: { key: '2026-11-30' }, month: { key: '2026-11' } }),
+    Date: Clock,
+    zonedUsageDay: require('../../src/shared/usageCalendar').zonedUsageDay,
+    readSessionDetailForPlatform: args => args,
+    lookupModelPricing: () => null,
     latestStats: null,
     projectModelAliasSessions: (_stats, rows) => rows,
-    runSessionDetailWorker() {
+    runSessionDetailWorker({ todayKey }) {
       const read = deferred();
+      read.todayKey = todayKey;
       reads.push(read);
       return read.promise;
     }
   });
 
   const previous = list({ sender });
-  today = '2026-12-01';
+  now = Date.parse('2026-11-30T16:01:00Z');
   const current = list({ sender });
   assert.equal(reads.length, 2);
+  assert.deepEqual(reads.map(read => read.todayKey), ['2026-11-30', '2026-12-01']);
+  assert.equal(detail(null, { client: 'reasonix', period: 'today' }).period, 'range:2026-12-01:2026-12-01');
+  assert.equal(detail(null, { client: 'reasonix', period: 'month' }).period, 'range:2026-12-01:2026-12-31');
   reads[0].resolve({ today: { previous: {} } });
   assert.deepEqual(Object.keys((await previous).today), ['previous']);
 

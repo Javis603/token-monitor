@@ -643,9 +643,46 @@ test('Dashboard Trends renders the selected calendar range and labels unrecorded
   // the calendar window instead, keep the slots hoverable, and say "no record"
   // rather than claiming a measured zero.
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\) \}\)/);
+  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\), todayKey: todayKey\(\) \}\)/);
   assert.doesNotMatch(js, /charts\.clampDaily/);
   assert.match(js, /t\('dashboard\.noRecord'\)/);
+});
+
+test('Synced Dashboard chart ranges follow a single or selected device calendar', () => {
+  const fixedPeriodRangesApi = require('../../src/electron/renderer/fixedPeriodRanges');
+  const { dailyWindow } = require('../../src/electron/renderer/usageCharts');
+  const now = Date.parse('2026-12-07T04:00:00Z');
+  const viewerDay = '2026-12-07';
+  const losAngeles = {
+    deviceId: 'mac',
+    periodWindows: { timeZone: 'America/Los_Angeles', today: { key: '2026-12-06', endsAt: '2026-12-07T08:00:00Z' } }
+  };
+  const utc = {
+    deviceId: 'remote',
+    periodWindows: { timeZone: 'UTC', today: { key: viewerDay, endsAt: '2026-12-08T00:00:00Z' } }
+  };
+  const state = { selectedDeviceId: 'all', stats: { mode: 'sync', devices: [losAngeles] } };
+  const todayKey = dashboardFunction('todayKey', '\nfunction daysBetween', {
+    state, isSyncedStatsContext: () => state.stats.mode === 'sync',
+    fixedPeriodRangesApi: { ...fixedPeriodRangesApi, localDayKey: () => viewerDay }
+  });
+  const rows = ['2026-11-30', ...Array.from({ length: 6 }, (_, i) => `2026-12-0${i + 1}`)]
+    .map(date => ({ date, tokens: 100 }));
+  function totals() {
+    const window = dailyWindow(rows, { days: 7, todayKey: todayKey(now) });
+    return [window[0].date, window.at(-1).date, window.reduce((sum, row) => sum + row.tokens, 0)];
+  }
+
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
+  state.stats.devices = [losAngeles, utc];
+  state.selectedDeviceId = 'mac';
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
+  state.selectedDeviceId = 'remote';
+  assert.equal(todayKey(now), viewerDay);
+  state.selectedDeviceId = 'all';
+  assert.equal(todayKey(now), viewerDay);
+  state.stats = { mode: 'local', periodWindows: losAngeles.periodWindows };
+  assert.deepEqual(totals(), ['2026-11-30', '2026-12-06', 700]);
 });
 
 test('Hero labels partial coverage and distinguishes unavailable totals from zero', () => {
@@ -2047,6 +2084,7 @@ test('dashboard guards synced ambiguous transcripts, native activity redaction, 
       body: { classList: { toggle() {} } }
     },
     fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    todayKey: () => '2026-11-26',
     modelApi: dashboardModel,
     sessionTitleDisplayApi: sessionTitleDisplay,
     sessionActivityProjectionApi: sessionActivityProjection,
@@ -4501,6 +4539,7 @@ test('Dashboard drops cached iCloud session pages at Today and Month accounting 
   const context = vm.createContext({
     Date: { now: () => now }, modelApi,
     state: { settings: {}, statsMode: 'icloud' },
+    isSyncedStatsContext: () => true,
     sessionTitleDisplayApi: null, sessionActivityProjectionApi: null, allTimeSessionsApi: null,
     window: { tokenMonitor: {} }
   });
@@ -4592,6 +4631,31 @@ test('Dashboard discards synced Yesterday at device midnight without a Stats pus
   assert.equal(context.revalidateSyncedPeriodOnRender(), boundary, 'History-only periods still have a deadline');
 });
 
+test('Local Dashboard uses the reporting day for native ranges with History off', t => {
+  const hostZone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+  });
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const ranges = require('../../src/electron/renderer/fixedPeriodRanges');
+  const nowMs = Date.parse('2026-11-30T17:00:00Z');
+  const todayKey = '2026-12-01';
+  const periodWindows = { timeZone: 'Asia/Shanghai', today: { key: todayKey, endsAt: '2026-12-01T16:00:00Z' } };
+  const session = { client: 'codex', sessionId: 'across-midnight', totalTokens: 100 };
+  const last7 = { totalTokens: 100, sessions: { 'codex:across-midnight': session } };
+  const stats = {
+    mode: 'local', localDeviceId: 'mac', devices: [{ deviceId: 'mac', periodWindows }],
+    nativeRangeWindows: { last7: ranges.rangeForSelection('last7', { todayKey, locale: 'en' }) },
+    periods: { today: { totalTokens: 10 }, last7 }
+  };
+  const overview = model.buildScopedOverview({ stats, nowMs, periodKey: 'last7', settings: { historyEnabled: false } });
+  assert.equal(overview.hero.tokens, 100);
+  assert.equal(overview.fleet.machines[0].tokens, 100);
+  assert.deepEqual(overview.sessions.map(row => row.sessionId), ['across-midnight']);
+});
+
 test('Local Dashboard repaints Yesterday at local midnight without a Stats push', () => {
   const boundary = new Date(2026, 10, 27).getTime();
   let now = boundary - 1000;
@@ -4613,7 +4677,8 @@ test('Local Dashboard repaints Yesterday at local midnight without a Stats push'
   const context = {
     state, Date: Clock, latestBaseStats: stats, renderedFixedCalendar: null, drawerRequestToken: 0,
     els: {}, fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
-    isSyncedDerivedPeriod: () => true, isSyncedStatsContext: () => false
+    isSyncedDerivedPeriod: period => period === 'yesterday', isSyncedStatsContext: () => false,
+    syncedSessionPagesByPeriod: new Map()
   };
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   vm.runInNewContext(js.slice(js.indexOf('function closeDrawer('), js.indexOf('function isRemoteSession('))
@@ -4647,6 +4712,17 @@ test('Local Dashboard repaints Yesterday at local midnight without a Stats push'
   render();
   assert.equal(state.drawer, null);
   assert.equal(context.drawerRequestToken, 2);
+  for (const [period, kind] of [['today', 'session'], ['month', 'workspace']]) {
+    state.periodKey = period;
+    state.drawer = { kind };
+    const today = { key: '2026-11-28', endsAt: new Date(now + 60_000).toISOString() };
+    stats.devices = [{ periodWindows: { timeZone: 'Asia/Shanghai', today } }];
+    revalidate();
+    assert.equal(state.drawer.kind, kind);
+    stats.devices = [{ periodWindows: { timeZone: 'Asia/Hong_Kong', today } }];
+    revalidate();
+    assert.equal(state.drawer, null);
+  }
 });
 
 test('native accounting rollover closes only drawers affected by the displayed period', () => {

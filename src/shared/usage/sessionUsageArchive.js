@@ -17,6 +17,7 @@ const {
   toDate
 } = require('../archiveHelpers');
 const { readJson, sharedDataDir, writeJsonAtomic } = require('../config');
+const { normalizeUsageTimeZone, zonedUsageDay } = require('../usageCalendar');
 const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require('../providers/reasonix/sessionGuard');
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
@@ -37,8 +38,17 @@ function dayKeyAddDays(key, delta) {
   return date.toISOString().slice(0, 10);
 }
 
-function oldestRetainedDay(captureDate) {
-  return dayKeyAddDays(localDay(captureDate), -(SESSION_DAY_RETENTION - 1));
+function oldestRetainedDay(day) {
+  return dayKeyAddDays(day, -(SESSION_DAY_RETENTION - 1));
+}
+
+function reportingCalendar(record, now) {
+  const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return {
+    day: record?.periodWindows?.today?.key || localDay(now),
+    timeZone: record?.periodWindows?.timeZone || systemTimeZone,
+    systemTimeZone
+  };
 }
 
 function sessionUsageArchiveDate(deviceRecord, fallback = new Date()) {
@@ -130,60 +140,85 @@ function sessionWithRetainedSettings(session, previous) {
   return Object.keys(retained).length ? { ...session, ...retained } : session;
 }
 
+function normalizeObservations(rawEntry, rawKey, identity, periodNames = PERIODS) {
+  const rawPeriods = rawEntry.periods && typeof rawEntry.periods === 'object' ? rawEntry.periods : rawEntry;
+  const entry = {
+    capturedAt: toDate(rawEntry.capturedAt).toISOString(),
+    day: String(rawEntry.day || localDay(rawEntry.capturedAt)),
+    month: String(rawEntry.month || localMonth(rawEntry.capturedAt)),
+    ...(typeof rawEntry.timeZone === 'string' && rawEntry.timeZone ? { timeZone: rawEntry.timeZone } : {}),
+    periodWindows: {},
+    periods: {}
+  };
+  for (const [day, rawDay] of Object.entries(rawEntry.days && typeof rawEntry.days === 'object' ? rawEntry.days : {})) {
+    const session = DAY_KEY_RE.test(day) ? normalizedSessionFrom(rawDay?.session, rawKey) : null;
+    if (!session || (!hasSessionUsage(session) && rawDay.session?.totalTokens !== 0) || !sessionKey(session.client, session.sessionId)) continue;
+    delete session.liveActivity;
+    delete session.waitingForInput;
+    identity.client = session.client;
+    identity.sessionId = session.sessionId;
+    (entry.days ||= {})[day] = {
+      capturedAt: toDate(rawDay.capturedAt || rawEntry.capturedAt).toISOString(), session,
+      ...(rawDay.timeZone ? { timeZone: rawDay.timeZone } : {})
+    };
+  }
+
+  for (const periodName of periodNames) {
+    const session = normalizedSessionFrom(rawPeriods?.[periodName], rawKey);
+    if (!session || isReasonixSyntheticSession(session, rawKey)
+      || !hasSessionUsage(session) && rawPeriods?.[periodName]?.totalTokens !== 0) continue;
+    delete session.liveActivity;
+    delete session.waitingForInput;
+    const key = sessionKey(session.client, session.sessionId);
+    if (!key) continue;
+    identity.client = session.client;
+    identity.sessionId = session.sessionId;
+    entry.periods[periodName] = session;
+    const rawWindow = rawEntry.periodWindows?.[periodName] || {};
+    entry.periodWindows[periodName] = {
+      capturedAt: toDate(rawWindow.capturedAt || rawEntry.capturedAt).toISOString(),
+      ...(rawWindow.timeZone ? { timeZone: rawWindow.timeZone, endsAt: rawWindow.endsAt } : {})
+    };
+    if (periodName === 'today') entry.periodWindows[periodName].day = String(rawWindow.day || rawEntry.day || localDay(rawEntry.capturedAt));
+    if (periodName === 'month') entry.periodWindows[periodName].month = String(rawWindow.month || rawEntry.month || localMonth(rawEntry.capturedAt));
+  }
+  return entry;
+}
+
+function mergePeriodObservation(previous, entry, name, preferIncoming) {
+  if (!entry.periods[name]) return;
+  const before = Date.parse(previous.periodWindows[name]?.capturedAt || previous.capturedAt) || 0;
+  const after = Date.parse(entry.periodWindows[name]?.capturedAt || entry.capturedAt) || 0;
+  if (previous.periods[name] && (before > after || before === after && !preferIncoming)) return;
+  previous.periods[name] = entry.periods[name];
+  previous.periodWindows[name] = entry.periodWindows[name];
+}
+
+function mergeCalendarObservations(previous, entry, preferIncoming) {
+  for (const name of ['today', 'month']) mergePeriodObservation(previous, entry, name, preferIncoming);
+  for (const [day, value] of Object.entries(entry.days || {})) {
+    const kept = previous.days?.[day];
+    if (kept && (kept.capturedAt > value.capturedAt || kept.capturedAt === value.capturedAt && !preferIncoming)) continue;
+    (previous.days ||= {})[day] = value;
+  }
+}
+
 function normalizeSessionUsageArchive(value) {
   const source = value?.sessions && typeof value.sessions === 'object' ? value.sessions : value;
   const normalized = { version: 1, sessions: {} };
   if (!source || typeof source !== 'object') return normalized;
-
   for (const [rawKey, rawEntry] of Object.entries(source)) {
-    if (!rawEntry || typeof rawEntry !== 'object') continue;
-    if (isReasonixSyntheticSession(rawEntry, rawKey)) continue;
-    const rawPeriods = rawEntry.periods && typeof rawEntry.periods === 'object'
-      ? rawEntry.periods
-      : rawEntry;
-    const entry = {
-      client: '',
-      sessionId: '',
-      capturedAt: toDate(rawEntry.capturedAt).toISOString(),
-      day: String(rawEntry.day || localDay(rawEntry.capturedAt)),
-      month: String(rawEntry.month || localMonth(rawEntry.capturedAt)),
-      ...(rawEntry.clientIdentityGeneration !== undefined
-        ? { clientIdentityGeneration: numberValue(rawEntry.clientIdentityGeneration) }
-        : {}),
-      periodWindows: {},
-      periods: {}
-    };
-
-    for (const [day, rawDay] of Object.entries(rawEntry.days && typeof rawEntry.days === 'object' ? rawEntry.days : {})) {
-      const session = DAY_KEY_RE.test(day) ? normalizedSessionFrom(rawDay?.session, rawKey) : null;
-      if (!session || !hasSessionUsage(session) || !sessionKey(session.client, session.sessionId)) continue;
-      delete session.liveActivity;
-      delete session.waitingForInput;
-      entry.client = session.client;
-      entry.sessionId = session.sessionId;
-      (entry.days ||= {})[day] = { capturedAt: toDate(rawDay.capturedAt || rawEntry.capturedAt).toISOString(), session };
+    if (!rawEntry || typeof rawEntry !== 'object' || isReasonixSyntheticSession(rawEntry, rawKey)) continue;
+    const entry = { client: '', sessionId: '' };
+    Object.assign(entry, normalizeObservations(rawEntry, rawKey, entry));
+    if (rawEntry.clientIdentityGeneration !== undefined) entry.clientIdentityGeneration = numberValue(rawEntry.clientIdentityGeneration);
+    for (const [zone, rawScope] of Object.entries(rawEntry.calendars || {})) {
+      if (!zone || !rawScope || typeof rawScope !== 'object') continue;
+      const scope = normalizeObservations({ ...rawScope, timeZone: zone }, rawKey, entry, ['today', 'month']);
+      if (!scope.days && !Object.keys(scope.periods).length) continue;
+      (entry.calendars ||= Object.create(null))[zone] = scope;
     }
-
-    for (const periodName of PERIODS) {
-      const session = normalizedSessionFrom(rawPeriods?.[periodName], rawKey);
-      if (!session || isReasonixSyntheticSession(session, rawKey)
-        || !hasSessionUsage(session) && rawPeriods?.[periodName]?.totalTokens !== 0) continue;
-      delete session.liveActivity;
-      delete session.waitingForInput;
-      const key = sessionKey(session.client, session.sessionId);
-      if (!key) continue;
-      entry.client = session.client;
-      entry.sessionId = session.sessionId;
-      entry.periods[periodName] = session;
-      const rawWindow = rawEntry.periodWindows?.[periodName] || {};
-      entry.periodWindows[periodName] = {
-        capturedAt: toDate(rawWindow.capturedAt || rawEntry.capturedAt).toISOString()
-      };
-      if (periodName === 'today') entry.periodWindows[periodName].day = String(rawWindow.day || rawEntry.day || localDay(rawEntry.capturedAt));
-      if (periodName === 'month') entry.periodWindows[periodName].month = String(rawWindow.month || rawEntry.month || localMonth(rawEntry.capturedAt));
-    }
-
-    if (!entry.client || !entry.sessionId || Object.keys(entry.periods).length === 0 && !entry.days) continue;
+    if (!entry.client || !entry.sessionId) continue;
     const supersededBy = sessionKey('cursor', String(rawEntry.supersededBy || '').replace(/^cursor:/, ''));
     if (rawEntry.supersededBy && supersededBy && isLegacyCursorEntry(entry)) entry.supersededBy = supersededBy;
     if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
@@ -193,30 +228,23 @@ function normalizeSessionUsageArchive(value) {
     }
     const key = `${entry.client}:${entry.sessionId}`;
     const previous = normalized.sessions[key];
-    if (!previous) normalized.sessions[key] = entry;
-    else {
-      // A released client alias may share its ID with the renamed client.
-      // Keep whole period observations, including a newer explicit zero.
-      for (const name of Object.keys(entry.periods)) {
-        const before = Date.parse(previous.periodWindows[name]?.capturedAt || previous.capturedAt) || 0;
-        const after = Date.parse(entry.periodWindows[name]?.capturedAt || entry.capturedAt) || 0;
-        if (previous.periods[name] && (before > after || before === after && rawKey !== key)) continue;
-        previous.periods[name] = entry.periods[name];
-        previous.periodWindows[name] = entry.periodWindows[name];
-      }
-      for (const [day, value] of Object.entries(entry.days || {})) {
-        const kept = previous.days?.[day];
-        if (kept && (kept.capturedAt > value.capturedAt || kept.capturedAt === value.capturedAt && rawKey !== key)) continue;
-        (previous.days ||= {})[day] = value;
-      }
-      if (entry.capturedAt > previous.capturedAt) {
-        previous.capturedAt = entry.capturedAt;
-        previous.day = entry.day;
-        previous.month = entry.month;
-      }
+    if (!previous) {
+      normalized.sessions[key] = entry;
+      continue;
     }
+    // Released aliases can share an identity. Resolve timestamps in each calendar.
+    const preferIncoming = rawKey === key;
+    const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    mergePeriodObservation(previous, entry, 'allTime', preferIncoming);
+    if (entry.days || entry.periods.today || entry.periods.month) {
+      const rootZone = entry.timeZone || systemTimeZone;
+      mergeCalendarObservations(calendarObservations(previous, rootZone, systemTimeZone, true), entry, preferIncoming);
+    }
+    for (const [zone, scope] of Object.entries(entry.calendars || {})) {
+      mergeCalendarObservations(calendarObservations(previous, zone, systemTimeZone, true), scope, preferIncoming);
+    }
+    if (entry.capturedAt > previous.capturedAt) previous.capturedAt = entry.capturedAt;
   }
-
   return normalized;
 }
 
@@ -225,21 +253,76 @@ function canonicalSessionUsageArchive(value) {
   return normalizeSessionUsageArchive(value);
 }
 
+// One SQLite row per session. Its original calendar and All Time stay at the
+// root, and a different calendar gets its own rolling periods and dated rows.
+function calendarObservations(entry, timeZone, systemTimeZone, write = false) {
+  if (!entry) return undefined;
+  const scoped = entry.calendars?.[timeZone];
+  if (scoped) return scoped;
+  if (write && !entry.timeZone) entry.timeZone = systemTimeZone;
+  if ((entry.timeZone || systemTimeZone) === timeZone) return entry;
+  if (!write) return undefined;
+  const calendars = entry.calendars ||= Object.create(null);
+  return calendars[timeZone] ||= { timeZone, periods: {}, periodWindows: {} };
+}
+
+function rollingObservation(entry, scoped, periodName, timeZone) {
+  if (scoped?.periods?.[periodName]) return scoped;
+  // A legacy writer can leave a tagged window at the root while a new scope fills in.
+  return entry.periodWindows?.[periodName]?.timeZone === timeZone ? entry : undefined;
+}
+
+function retainEndedToday(entry, oldestDay, systemTimeZone) {
+  const window = entry.periodWindows.today;
+  const day = window?.day || entry.day;
+  if (!day || day < oldestDay || !entry.periods.today) return;
+  const capturedAt = window?.capturedAt || entry.capturedAt;
+  const kept = entry.days?.[day];
+  const fallbackZone = entry.timeZone || systemTimeZone;
+  const sameCalendar = kept && (kept.timeZone || fallbackZone) === (window?.timeZone || fallbackZone);
+  if (sameCalendar && kept.capturedAt >= capturedAt) return;
+  if (kept && !sameCalendar && !hasSessionUsage(entry.periods.today)) return;
+  (entry.days ||= {})[day] = {
+    capturedAt, session: entry.periods.today, ...(window?.timeZone ? { timeZone: window.timeZone } : {})
+  };
+}
+
 function pruneExpiredSessionUsagePeriods(archive, capturedAt, changedKeys) {
   const day = localDay(capturedAt);
-  const month = localMonth(capturedAt);
+  const month = day.slice(0, 7);
+  const midnight = new Date(capturedAt);
+  midnight.setHours(0, 0, 0, 0);
+  const boundary = midnight.toISOString();
+  const advancesDay = !archive.prunedDay || archive.prunedDay < day;
+  const advancesBoundary = !archive.prunedBefore || archive.prunedBefore < boundary;
   // Collector snapshots can finish out of order across processes. A stale
   // snapshot must never move the pruning frontier backwards.
-  const pruneDay = !archive.prunedDay || archive.prunedDay < day;
+  const pruneDay = advancesDay || advancesBoundary;
   const pruneMonth = !archive.prunedMonth || archive.prunedMonth < month;
   if (!pruneDay && !pruneMonth) return;
 
-  const oldestDay = oldestRetainedDay(capturedAt);
-  for (const [key, entry] of Object.entries(archive.sessions)) {
+  const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const days = new Map([[systemTimeZone, day]]);
+  const cutoffs = new Map([[systemTimeZone, oldestRetainedDay(day)]]);
+  const dayFor = (zone) => {
+    // An observation ages out in the same calendar that wrote its date.
+    if (!days.has(zone)) {
+      const valid = normalizeUsageTimeZone(zone);
+      days.set(zone, valid ? zonedUsageDay(capturedAt, valid) : day);
+    }
+    return days.get(zone);
+  };
+  const cutoffFor = (zone) => {
+    if (!cutoffs.has(zone)) cutoffs.set(zone, oldestRetainedDay(dayFor(zone)));
+    return cutoffs.get(zone);
+  };
+  function pruneObservations(entry) {
     let changed = false;
+    const zone = entry.timeZone || systemTimeZone;
+    const calendarDay = dayFor(zone);
     if (pruneDay && entry.days) {
-      for (const day of Object.keys(entry.days)) {
-        if (day >= oldestDay) continue;
+      for (const [day, observation] of Object.entries(entry.days)) {
+        if (day >= cutoffFor(observation.timeZone || zone)) continue;
         delete entry.days[day];
         changed = true;
       }
@@ -248,31 +331,33 @@ function pruneExpiredSessionUsagePeriods(archive, capturedAt, changedKeys) {
     entry.periodWindows = entry.periodWindows || {};
     const todayWindow = entry.periodWindows?.today;
     const retainedDay = todayWindow?.day || entry.day;
-    if (pruneDay && entry.periods?.today && (!retainedDay || retainedDay < day)) {
-      // An ended Today becomes that session's retained day, so a session whose
-      // source was deleted the day it was used stays in the native ranges.
-      // A later full tick's scan of that day still replaces or drops it.
-      if (retainedDay && retainedDay >= oldestDay && hasSessionUsage(entry.periods.today)) {
-        const observedAt = todayWindow?.capturedAt || entry.capturedAt;
-        const kept = entry.days?.[retainedDay];
-        if (!kept || Date.parse(kept.capturedAt) < Date.parse(observedAt)) {
-          (entry.days ||= {})[retainedDay] = { capturedAt: observedAt, session: entry.periods.today };
-        }
-      }
+    if (entry.periods?.today && (todayWindow?.endsAt
+      ? Date.parse(todayWindow.endsAt) <= capturedAt.getTime() : pruneDay && (!retainedDay || retainedDay < calendarDay))) {
+      retainEndedToday(entry, cutoffFor(todayWindow?.timeZone || zone), systemTimeZone);
       delete entry.periods.today;
       delete entry.periodWindows.today;
       changed = true;
     }
     const monthWindow = entry.periodWindows?.month;
     const retainedMonth = monthWindow?.month || entry.month;
-    if (pruneMonth && entry.periods?.month && (!retainedMonth || retainedMonth < month)) {
+    if (entry.periods?.month && (monthWindow?.endsAt
+      ? Date.parse(monthWindow.endsAt) <= capturedAt.getTime() : pruneMonth && (!retainedMonth || retainedMonth < calendarDay.slice(0, 7)))) {
       delete entry.periods.month;
       delete entry.periodWindows.month;
       changed = true;
     }
-    if (changed) changedKeys.add(key);
+    return changed;
   }
-  if (pruneDay) archive.prunedDay = day;
+  for (const [key, entry] of Object.entries(archive.sessions)) {
+    if (pruneObservations(entry)) changedKeys.add(key);
+    for (const [zone, observations] of Object.entries(entry.calendars || {})) {
+      if (!pruneObservations(observations)) continue;
+      if (!observations.days && !Object.keys(observations.periods).length) delete entry.calendars[zone];
+      changedKeys.add(key);
+    }
+  }
+  if (advancesDay) archive.prunedDay = day;
+  if (advancesBoundary) archive.prunedBefore = boundary;
   if (pruneMonth) archive.prunedMonth = month;
 }
 
@@ -308,8 +393,14 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
   if (!deviceRecord || typeof deviceRecord !== 'object') return { archive, changedKeys };
 
   const capturedAtIso = captureDate.toISOString();
-  const day = localDay(captureDate);
-  const month = localMonth(captureDate);
+  const { day, timeZone, systemTimeZone } = reportingCalendar(deviceRecord, captureDate);
+  const month = day.slice(0, 7);
+  const windows = deviceRecord.periodWindows;
+  const systemDay = localDay(captureDate);
+  // Old writers only persist a date. UTC+14 is the earliest possible midnight
+  // for it, so this bound never mistakes an open window for expired usage.
+  const legacyFrontier = Date.parse(`${archive.prunedDay}T00:00:00Z`) - 14 * 60 * 60 * 1000;
+  const systemFrontier = Math.max(Date.parse(archive.prunedBefore) || -Infinity, legacyFrontier || -Infinity);
   const sourceArchivedKeys = new Set(deviceRecord.codexLocalSessionKeys || []);
   // This marks completed App report requests, not parser completeness. A
   // Today-only tick and a progressive preview cannot clear other observations.
@@ -323,19 +414,23 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
   for (const periodName of PERIODS) {
-    if (periodName === 'today' && archive.prunedDay && day < archive.prunedDay) continue;
-    if (periodName === 'month' && archive.prunedMonth && month < archive.prunedMonth) continue;
+    const endsAt = Date.parse(windows?.[periodName]?.endsAt);
+    if (Number.isFinite(endsAt) ? endsAt <= systemFrontier
+      : (periodName === 'today' && systemDay < archive.prunedDay)
+        || (periodName === 'month' && systemDay.slice(0, 7) < archive.prunedMonth)) continue;
     const rawPeriod = deviceRecord?.periods?.[periodName] || deviceRecord?.[periodName];
     const period = options.canonicalSummary === true
       ? (rawPeriod && typeof rawPeriod === 'object' ? rawPeriod : { sessions: {} })
       : periodFor(deviceRecord, periodName);
     const observations = Object.values(period.sessions || {});
     if (liveKeys && periodName !== 'allTime') {
-      for (const [key, entry] of Object.entries(archive.sessions)) {
-        const identity = sessionKey(entry.client, entry.sessionId);
-        if (!entry.periods?.[periodName] || !liveKeys.has(identity)
-          || period.sessions?.[identity] || sourceArchivedKeys.has(key)) continue;
-        observations.push({ client: entry.client, sessionId: entry.sessionId, totalTokens: 0, costUsd: 0 });
+      for (const [key, root] of Object.entries(archive.sessions)) {
+        const scoped = calendarObservations(root, timeZone, systemTimeZone);
+        const entry = rollingObservation(root, scoped, periodName, timeZone);
+        if (!entry?.periods?.[periodName] || (entry.periodWindows?.[periodName]?.timeZone || entry.timeZone || systemTimeZone) !== timeZone) continue;
+        const identity = sessionKey(root.client, root.sessionId);
+        if (!liveKeys.has(identity) || period.sessions?.[identity] || sourceArchivedKeys.has(key)) continue;
+        observations.push({ client: root.client, sessionId: root.sessionId, totalTokens: 0, costUsd: 0 });
       }
     }
     for (const observation of observations) {
@@ -344,13 +439,12 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       const archiveKey = sessionKey(observation.client, observation.sessionId);
       if (!archiveKey) continue;
       if (sourceArchivedKeys.has(archiveKey)) continue;
-      const session = sessionWithRetainedSettings(observation, archive.sessions[archiveKey]?.periods?.[periodName]);
       // An empty Today scan can leave zero rows in broader anchor deltas.
       // Only a still-identified Today row proves a watch zero was observed.
       if (watchToday && periodName !== 'today' && !hasUsage && !watchToday.sessions?.[archiveKey]) continue;
-      const entry = archive.sessions[archiveKey] || {
-        client: session.client,
-        sessionId: session.sessionId,
+      const root = archive.sessions[archiveKey] || {
+        client: observation.client,
+        sessionId: observation.sessionId,
         capturedAt: capturedAtIso,
         day,
         month,
@@ -358,8 +452,11 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         periodWindows: {},
         periods: {}
       };
+      const entry = periodName === 'allTime' ? root : calendarObservations(root, timeZone, systemTimeZone, true);
+      const session = sessionWithRetainedSettings(observation, entry.periods[periodName]);
       const window = entry.periodWindows?.[periodName] || {};
-      const retainedCaptureTime = Date.parse(window.capturedAt || '');
+      const retained = periodName === 'allTime' ? root : rollingObservation(root, entry, periodName, timeZone);
+      const retainedCaptureTime = Date.parse(retained?.periodWindows?.[periodName]?.capturedAt || '');
       // SQLite serializes commits, not collection time. Keep the newest event
       // for each period when two collectors finish in the opposite order.
       if (Number.isFinite(retainedCaptureTime) && retainedCaptureTime > captureTime) continue;
@@ -370,11 +467,12 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         if (entry.supersededBy?.startsWith('omp:')) delete entry.supersededBy;
         changedKeys.add(archiveKey);
       }
-      const sameWindow = periodName === 'today'
+      const sameDate = periodName === 'today'
         ? window.day === day
         : periodName === 'month'
           ? window.month === month
           : true;
+      const sameWindow = sameDate && (periodName === 'allTime' || window.timeZone === windows?.timeZone);
       // Every tick carries every session of all three periods, and nearly all of
       // them are unchanged, so compare before copying. A session equal to the
       // stored copy would also be equal after the round-trip; one that differs
@@ -384,22 +482,30 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       delete nextSession.liveActivity;
       delete nextSession.waitingForInput;
       if (sameWindow && sameJson(entry.periods[periodName], nextSession)) continue;
-      entry.client = session.client;
-      entry.sessionId = session.sessionId;
+      if (periodName === 'today' && Date.parse(window.endsAt) <= captureTime) {
+        const zone = normalizeUsageTimeZone(window.timeZone);
+        retainEndedToday(entry, oldestRetainedDay(zone ? zonedUsageDay(captureDate, zone) : systemDay), systemTimeZone);
+      }
+      root.client = session.client;
+      root.sessionId = session.sessionId;
+      if (root.capturedAt < capturedAtIso) root.capturedAt = capturedAtIso;
       entry.capturedAt = capturedAtIso;
       entry.day = day;
       entry.month = month;
       entry.periods[periodName] = nextSession;
       entry.periodWindows = entry.periodWindows || {};
       entry.periodWindows[periodName] = { capturedAt: capturedAtIso };
+      if (periodName !== 'allTime' && windows?.timeZone) {
+        Object.assign(entry.periodWindows[periodName], { timeZone, endsAt: windows[periodName]?.endsAt });
+      }
       if (periodName === 'today') entry.periodWindows[periodName].day = day;
       if (periodName === 'month') entry.periodWindows[periodName].month = month;
-      archive.sessions[archiveKey] = entry;
+      archive.sessions[archiveKey] = root;
       changedKeys.add(archiveKey);
     }
   }
 
-  captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sourceArchivedKeys, changedKeys });
+  captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sourceArchivedKeys, changedKeys, timeZone, systemTimeZone, today: day });
   if (options.cursorUsageEvents) linkLegacyCursorEvents(archive, changedKeys, options.cursorUsageEvents);
   for (const [id, parent] of legacyPiForkParents(archive, deviceRecord, { ...options, now: captureDate })) {
     const key = sessionKey('pi', id);
@@ -414,13 +520,12 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
 // session whose source files are later deleted still counts on its days. A
 // session the scan still reports, but no longer on that day, has no usage left
 // there. Today stays with the `today` period.
-function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sourceArchivedKeys, changedKeys }) {
+function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sourceArchivedKeys, changedKeys, timeZone, systemTimeZone, today }) {
   const days = deviceRecord?.nativeRangeDays;
   if (!days || typeof days !== 'object') return;
   const capturedAt = captureDate.toISOString();
   const captureTime = captureDate.getTime();
-  const oldestDay = oldestRetainedDay(captureDate);
-  const today = localDay(captureDate);
+  const oldestDay = oldestRetainedDay(today);
   const scannedDays = Object.keys(days).filter((day) => DAY_KEY_RE.test(day) && day >= oldestDay && day < today);
   const seen = new Map(scannedDays.map((day) => [day, new Set()]));
   for (const day of scannedDays) {
@@ -431,36 +536,44 @@ function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sour
       // The source's own ledger owns its rows; a reported day is still seen.
       seen.get(day).add(key);
       if (sourceArchivedKeys.has(key)) continue;
-      const previous = archive.sessions[key]?.days?.[day];
+      const root = archive.sessions[key];
+      const current = calendarObservations(root, timeZone, systemTimeZone);
+      const previous = current?.days?.[day];
       if (previous && Date.parse(previous.capturedAt) > captureTime) continue;
+      const sameCalendar = previous && (previous.timeZone || current.timeZone || systemTimeZone) === timeZone;
       // Nearly every past day is unchanged, so compare before copying, as the
       // period capture does; the second comparison sees what the copy drops.
-      if (previous && sameJson(previous.session, observation)) continue;
+      if (sameCalendar && sameJson(previous.session, observation)) continue;
       const session = cloneJson(observation);
       delete session.liveActivity;
       delete session.waitingForInput;
-      if (previous && sameJson(previous.session, session)) continue;
-      const entry = archive.sessions[key] || {
+      if (sameCalendar && sameJson(previous.session, session)) continue;
+      const owner = root || {
         client: session.client,
         sessionId: session.sessionId,
         capturedAt,
         day: today,
-        month: localMonth(captureDate),
+        month: today.slice(0, 7),
         clientIdentityGeneration: CLIENT_IDENTITY_GENERATION,
         periodWindows: {},
         periods: {}
       };
-      (entry.days ||= {})[day] = { capturedAt, session };
-      archive.sessions[key] = entry;
+      const entry = calendarObservations(owner, timeZone, systemTimeZone, true);
+      entry.capturedAt ??= capturedAt;
+      entry.day ??= today;
+      entry.month ??= today.slice(0, 7);
+      (entry.days ||= {})[day] = { capturedAt, session, ...(deviceRecord.periodWindows?.timeZone ? { timeZone } : {}) };
+      archive.sessions[key] = owner;
       changedKeys.add(key);
     }
   }
   if (!liveKeys) return;
-  for (const [key, entry] of Object.entries(archive.sessions)) {
-    if (!entry.days || !liveKeys.has(sessionKey(entry.client, entry.sessionId))) continue;
+  for (const [key, root] of Object.entries(archive.sessions)) {
+    const entry = calendarObservations(root, timeZone, systemTimeZone);
+    if (!entry?.days || !liveKeys.has(sessionKey(root.client, root.sessionId))) continue;
     for (const day of scannedDays) {
       const kept = entry.days[day];
-      if (!kept || seen.get(day).has(key) || Date.parse(kept.capturedAt) > captureTime) continue;
+      if (!kept || (kept.timeZone || entry.timeZone || systemTimeZone) !== timeZone || seen.get(day).has(key) || Date.parse(kept.capturedAt) > captureTime) continue;
       delete entry.days[day];
       changedKeys.add(key);
     }
@@ -589,11 +702,12 @@ function isLiveUnderSplitId(period, entry, session) {
   return Boolean(period?.sessions?.[`${split}:${sessionId}`]);
 }
 
-function shouldApplyPeriod(periodName, entry, todayKey, monthKey) {
+function shouldApplyPeriod(periodName, entry, { day, timeZone, systemTimeZone }) {
+  if (periodName === 'allTime') return true;
   const window = entry?.periodWindows?.[periodName] || {};
-  if (periodName === 'today') return (window.day || entry.day) === todayKey;
-  if (periodName === 'month') return (window.month || entry.month) === monthKey;
-  return periodName === 'allTime';
+  if ((window.timeZone || entry.timeZone || systemTimeZone) !== timeZone) return false;
+  if (periodName === 'today') return (window.day || entry.day) === day;
+  return (window.month || entry.month) === day.slice(0, 7);
 }
 
 function applySessionUsageArchive(summary, archive, options = {}) {
@@ -601,14 +715,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     ? canonicalSessionUsageArchive(archive)
     : normalizeSessionUsageArchive(archive);
   const forkParents = legacyPiForkParents(normalizedArchive, summary, options);
-  const now = toDate(options.now);
-  let todayKey = null;
-  let monthKey = null;
-  const shouldApply = (periodName, entry) => {
-    if (periodName === 'today') return shouldApplyPeriod(periodName, entry, todayKey ??= localDay(now));
-    if (periodName === 'month') return shouldApplyPeriod(periodName, entry, undefined, monthKey ??= localMonth(now));
-    return periodName === 'allTime';
-  };
+  const calendar = reportingCalendar(summary, toDate(options.now));
   const next = options.mutate === true ? summary : cloneJson(summary);
   const periodContainer = next.periods && typeof next.periods === 'object' ? next.periods : next;
   for (const periodName of PERIODS) {
@@ -635,9 +742,11 @@ function applySessionUsageArchive(summary, archive, options = {}) {
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
     // Retained, not replayed: see providers/proma/sessionGuard.js.
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
+    const scoped = calendarObservations(entry, calendar.timeZone, calendar.systemTimeZone);
     for (const periodName of PERIODS) {
-      const session = entry.periods?.[periodName];
-      if (!session || !shouldApply(periodName, entry)) continue;
+      const observations = periodName === 'allTime' ? entry : rollingObservation(entry, scoped, periodName, calendar.timeZone);
+      const session = observations?.periods?.[periodName];
+      if (!session || !shouldApplyPeriod(periodName, observations, calendar)) continue;
       // Same rule as the client archive: never create a period the summary does
       // not have. A progressive preview is marked partial by the periods it
       // omits, and a partial that looks complete loses the attribution fields
@@ -649,7 +758,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
         period.sessions[key] = sessionWithRetainedSettings(period.sessions[key], session);
         continue;
       }
-      const observedAt = Date.parse(entry.periodWindows?.[periodName]?.capturedAt || entry.capturedAt || '') || 0;
+      const observedAt = Date.parse(observations.periodWindows?.[periodName]?.capturedAt || observations.capturedAt || '') || 0;
       selectRetainedRow(retainedRows, { periodName, period, key, entry, session, observedAt, archiveKey });
     }
   }
@@ -722,16 +831,21 @@ const RANGE_PROJECT_FIELDS = Object.freeze(['projectId', 'projectLabel']);
 // days in that range, plus its retained Today when the range ends today. Its
 // title, project and links come from its All Time row; every count comes from
 // the days themselves.
-function sessionForRange(entry, window, today, key) {
-  const single = window.start === window.end && window.start < today ? entry.days?.[window.start] : null;
+function sessionForRange(entry, scoped, window, { day: today, timeZone, systemTimeZone }, key) {
+  const single = window.start === window.end && window.start < today ? scoped.days?.[window.start] : null;
   const days = window.start === window.end
     ? (single ? [[window.start, single]] : [])
-    : Object.entries(entry.days || {}).filter(([day]) => day >= window.start && day <= window.end && day < today);
-  const rows = days.map(([, value]) => value.session);
-  const captures = days.map(([, value]) => Date.parse(value.capturedAt) || 0);
-  if (window.start <= today && today <= window.end && entry.periods?.today && shouldApplyPeriod('today', entry, today)) {
-    rows.push(entry.periods.today);
-    captures.push(Date.parse(entry.periodWindows?.today?.capturedAt || entry.capturedAt || '') || 0);
+    : Object.entries(scoped.days || {}).filter(([day]) => day >= window.start && day <= window.end && day < today);
+  const fallbackZone = scoped.timeZone || systemTimeZone;
+  const observations = days.filter(([, value]) => (value.timeZone || fallbackZone) === timeZone);
+  const rows = observations.map(([, value]) => value.session);
+  const captures = observations.map(([, value]) => Date.parse(value.capturedAt) || 0);
+  const lastToday = scoped.periodWindows?.today;
+  const day = lastToday?.day || scoped.day;
+  if (window.start <= day && day <= window.end && day <= today && scoped.periods?.today
+    && (lastToday?.timeZone || fallbackZone) === timeZone && !observations.some(([recorded]) => recorded === day)) {
+    rows.push(scoped.periods.today);
+    captures.push(Date.parse(lastToday?.capturedAt || scoped.capturedAt || '') || 0);
   }
   if (!rows.length) return null;
   const usage = Object.values(mergePeriods(...rows.map((row) => ({ sessions: { [key]: row } }))).sessions)[0];
@@ -775,31 +889,32 @@ function applySessionDayArchive(summary, archive, options = {}) {
   const windows = summary?.nativeRangeWindows;
   if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return summary;
   const normalizedArchive = options.canonical === true ? canonicalSessionUsageArchive(archive) : normalizeSessionUsageArchive(archive);
-  const now = toDate(options.now);
-  const today = localDay(now);
+  const calendar = reportingCalendar(summary, toDate(options.now));
+  const today = calendar.day;
   // A client that is no longer tracked keeps its own archive; its retained
   // days never fill the ranges.
   const tracked = new Set(String(options.activeClients || '').split(',').map(normalizeClientName).filter(Boolean));
   // Only entries with retained days or a retained Today can add to a range.
   const candidates = [];
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
-    if (!entry.days && !entry.periods?.today) continue;
+    const scoped = calendarObservations(entry, calendar.timeZone, calendar.systemTimeZone);
+    if (!scoped?.days && !scoped?.periods?.today) continue;
     if (tracked.size && !tracked.has(normalizeClientName(entry.client))) continue;
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
-    candidates.push([sessionKey(entry.client, entry.sessionId) || archiveKey, entry, archiveKey]);
+    candidates.push([sessionKey(entry.client, entry.sessionId) || archiveKey, entry, archiveKey, scoped]);
   }
   if (!candidates.length) return summary;
   const dayCandidates = new Map();
   for (const window of Object.values(windows)) {
-    if (window?.start && window.start === window.end) dayCandidates.set(window.start, []);
+    if (window?.start && window.start === window.end) dayCandidates.set(window.start, new Set());
   }
   if (dayCandidates.size) {
     for (const candidate of candidates) {
-      const [, entry] = candidate;
-      for (const day of Object.keys(entry.days || {})) {
-        if (day < today) dayCandidates.get(day)?.push(candidate);
+      const [, , , scoped] = candidate;
+      for (const day of Object.keys(scoped.days || {})) {
+        if (day < today) dayCandidates.get(day)?.add(candidate);
       }
-      if (entry.periods?.today) dayCandidates.get(today)?.push(candidate);
+      if (scoped.periods?.today) dayCandidates.get(scoped.periodWindows?.today?.day || scoped.day)?.add(candidate);
     }
   }
   const retainedRows = new Map();
@@ -808,9 +923,9 @@ function applySessionDayArchive(summary, archive, options = {}) {
     const window = windows[name];
     if (!range || typeof range !== 'object' || !window?.start || !window?.end) continue;
     const relevant = window.start === window.end ? dayCandidates.get(window.start) : candidates;
-    for (const [key, entry, archiveKey] of relevant) {
+    for (const [key, entry, archiveKey, scoped] of relevant) {
       if (range.sessions?.[key]) continue;
-      const restored = sessionForRange(entry, window, today, key);
+      const restored = sessionForRange(entry, scoped, window, calendar, key);
       if (!restored) continue;
       // Copied only once a row can reach the range, never written in place.
       if (!targets.has(name)) targets.set(name, writablePeriod(range));

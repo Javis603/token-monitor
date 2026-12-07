@@ -7,8 +7,12 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { readJson } = require('../../src/shared/config');
+const { computePeriodWindows } = require('../../src/shared/collector');
+const { emptyPeriod } = require('../../src/shared/usage');
 
 const {
+  applySessionDayArchive,
+  applySessionUsageArchive,
   captureSessionUsageArchive,
   writeSessionUsageArchive
 } = require('../../src/shared/usage/sessionUsageArchive');
@@ -31,6 +35,200 @@ function summary(totalTokens = 100, sessionId = 'one', periodNames = ['today', '
     sessions: { [`codex:${sessionId}`]: { ...session } }
   }]));
 }
+
+test('switching reporting zones keeps each calendar after reopening the SQLite store', t => {
+  const hostZone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-calendar-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const writer = createSessionUsageArchiveStore(options);
+  const reader = createSessionUsageArchiveStore(options);
+  t.after(() => { writer.close(); reader.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const now = new Date('2026-11-02T18:00:00Z');
+  const day = '2026-11-01';
+  const pacific = computePeriodWindows(now);
+  const eastern = computePeriodWindows(now, 'America/New_York');
+  assert.equal(writer.capture({
+    ...summary(), periodWindows: pacific, nativeRangeDays: { [day]: summary(25).today }
+  }, now).error, null);
+  const later = new Date(now.getTime() + 1000);
+  assert.equal(writer.capture({
+    ...summary(200), periodWindows: eastern, nativeRangeDays: { [day]: summary(75).today }
+  }, later).error, null);
+  writer.close();
+
+  const archive = reader.read(later);
+  for (const [periodWindows, rolling, yesterday] of [[pacific, 100, 25], [eastern, 200, 75],
+    [computePeriodWindows(now, 'America/Chicago'), 0, 0]]) {
+    const result = applySessionUsageArchive({
+      periodWindows, today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod()
+    }, archive, { now });
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [rolling, rolling, 200]);
+    const days = applySessionDayArchive({
+      periodWindows, nativeRangeWindows: { yesterday: { start: day, end: day } }, nativeRanges: { yesterday: emptyPeriod() }
+    }, archive, { now });
+    assert.equal(days.nativeRanges.yesterday.totalTokens, yesterday);
+  }
+});
+
+test('a shared archive uses the writer’s midnight when judging another process calendar', t => {
+  const hostZone = process.env.TZ;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-shared-timezone-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const east = createSessionUsageArchiveStore(options);
+  const west = createSessionUsageArchiveStore(options);
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    east.close();
+    west.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  process.env.TZ = 'Asia/Shanghai';
+  const earlier = new Date('2026-12-06T16:01:00Z');
+  assert.equal(east.capture({ ...summary(100, 'east'), periodWindows: computePeriodWindows(earlier) }, earlier).error, null);
+  east.close();
+
+  process.env.TZ = 'America/Los_Angeles';
+  const later = new Date('2026-12-06T16:02:00Z');
+  const periodWindows = computePeriodWindows(later);
+  assert.equal(west.capture({ ...summary(200, 'west'), periodWindows }, later).error, null);
+  assert.equal(west.refresh().sessions['codex:west'].periods.today?.totalTokens, 200);
+
+  const stale = new Date('2026-12-05T16:02:00Z');
+  assert.equal(west.capture({ ...summary(300, 'stale'), periodWindows: computePeriodWindows(stale) }, stale).error, null);
+  assert.equal(west.refresh().sessions['codex:stale'].periods.today, undefined);
+
+  const justBeforeMidnight = new Date('2026-12-07T07:59:00Z');
+  const delayed = { ...summary(300, 'delayed'), periodWindows: computePeriodWindows(justBeforeMidnight) };
+  west.read(new Date('2026-12-07T08:01:00Z'));
+  assert.equal(west.capture(delayed, justBeforeMidnight).error, null);
+  assert.equal(west.refresh().sessions['codex:delayed'].periods.today, undefined);
+});
+
+test('a newer day from an old writer rejects a definitely expired Today capture', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-old-prune-'));
+  const store = createSessionUsageArchiveStore({ env: { TOKEN_MONITOR_SHARED_DIR: dir } });
+  const database = new DatabaseSync(store.databasePath);
+  const hostZone = process.env.TZ;
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    database.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.TZ = 'Asia/Shanghai';
+  store.read(new Date('2026-12-06T16:01:00Z'));
+  database.prepare("UPDATE metadata SET value = '2026-12-08' WHERE key = 'pruned-day'").run();
+  process.env.TZ = 'America/Los_Angeles';
+  const capturedAt = new Date('2026-12-07T07:59:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(capturedAt) }, capturedAt).error, null);
+  assert.equal(store.refresh().sessions['codex:one'].periods.today, undefined);
+  const stillOpen = new Date('2026-12-07T09:00:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(stillOpen) }, stillOpen).error, null);
+  assert.equal(store.refresh().sessions['codex:one'].periods.today?.totalTokens, 100);
+});
+
+test('an old writer can update All Time without erasing saved reporting calendars', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-old-writer-'));
+  const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir } };
+  const store = createSessionUsageArchiveStore(options);
+  const database = new DatabaseSync(store.databasePath);
+  const hostZone = process.env.TZ;
+  t.after(() => {
+    if (hostZone === undefined) delete process.env.TZ;
+    else process.env.TZ = hostZone;
+    database.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const capturedAt = new Date('2026-11-02T18:00:00Z');
+  process.env.TZ = 'Asia/Shanghai';
+  const systemWindows = computePeriodWindows(capturedAt);
+  assert.equal(store.capture({ ...summary(), periodWindows: systemWindows }, capturedAt).error, null);
+  const zone = 'America/Los_Angeles';
+  const periodWindows = computePeriodWindows(capturedAt, zone);
+  assert.equal(store.capture({ ...summary(200), periodWindows }, capturedAt).error, null);
+  const sessionKey = 'codex:one';
+  const row = () => JSON.parse(database.prepare('SELECT entry_json FROM sessions WHERE session_key = ?').get(sessionKey).entry_json);
+  const entry = row();
+  assert.equal(entry.calendars[zone].periods.today.totalTokens, 200);
+
+  delete entry.calendars;
+  delete entry.timeZone;
+  for (const window of Object.values(entry.periodWindows)) {
+    delete window.timeZone;
+    delete window.endsAt;
+  }
+  entry.periods.allTime.totalTokens = 300;
+  database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?').run(JSON.stringify(entry), sessionKey);
+  process.env.TZ = zone;
+  store.release();
+  const totals = (windows) => {
+    const projected = applySessionUsageArchive({
+      periodWindows: windows, today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod()
+    }, store.refresh(), { now: capturedAt });
+    return [projected.today.totalTokens, projected.month.totalTokens, projected.allTime.totalTokens];
+  };
+  assert.deepEqual(totals(periodWindows), [200, 200, 300]);
+  assert.deepEqual(totals(systemWindows), [100, 100, 300]);
+
+  entry.periodWindows.today = { day: periodWindows.today.key, capturedAt: '2026-11-02T18:01:00Z' };
+  entry.periods.today.totalTokens = 400;
+  database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?').run(JSON.stringify(entry), sessionKey);
+  store.release();
+  assert.deepEqual(totals(periodWindows), [200, 200, 300]);
+  assert.deepEqual(totals(systemWindows), [0, 100, 300]);
+
+  const writeRow = database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?');
+  writeRow.run(JSON.stringify({ ...row(), calendars: null }), sessionKey);
+  assert.equal(row().calendars, null, 'an explicit clear can remove named calendars');
+  delete entry.periodWindows.today;
+  delete entry.periods.today;
+  entry.periods.allTime.totalTokens = 500;
+  writeRow.run(JSON.stringify(entry), sessionKey);
+  store.release();
+  assert.deepEqual(totals(systemWindows), [0, 100, 500]);
+
+  assert.equal(row().periods.today, undefined, 'a legacy writer can remove an expired window');
+
+  const nextAt = new Date(capturedAt.getTime() + 120_000);
+  assert.equal(store.capture({ ...summary(50, 'one', ['today']), periodWindows: systemWindows }, nextAt).error, null);
+  assert.equal(row().calendars?.['Asia/Shanghai']?.periods.today?.totalTokens, 50);
+  assert.deepEqual(totals(systemWindows), [50, 100, 500]);
+
+  const complete = { ...summary(50), month: emptyPeriod(), periodWindows: systemWindows, sessionUsageArchiveFullScan: true };
+  const delayed = new Date(capturedAt.getTime() - 1000);
+  assert.equal(store.capture(complete, delayed).error, null);
+  assert.deepEqual(totals(systemWindows), [50, 100, 500]);
+  assert.equal(store.capture(complete, new Date(nextAt.getTime() + 1000)).error, null);
+  assert.equal(row().calendars['Asia/Shanghai'].periods.month?.totalTokens, 0);
+  assert.deepEqual(totals(systemWindows), [50, 0, 50]);
+});
+
+test('a legacy writer can replace a malformed saved rolling window', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-legacy-window-'));
+  const store = createSessionUsageArchiveStore({ env: { TOKEN_MONITOR_SHARED_DIR: dir } });
+  const database = new DatabaseSync(store.databasePath);
+  t.after(() => { database.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const capturedAt = new Date('2026-11-02T18:00:00Z');
+  assert.equal(store.capture({ ...summary(), periodWindows: computePeriodWindows(capturedAt) }, capturedAt).error, null);
+  const key = 'codex:one';
+  const read = database.prepare('SELECT entry_json FROM sessions WHERE session_key = ?');
+  const write = database.prepare('UPDATE sessions SET entry_json = ? WHERE session_key = ?');
+  const original = JSON.parse(read.get(key).entry_json);
+  write.run(JSON.stringify({ ...original, periodWindows: { ...original.periodWindows, month: 'broken' } }), key);
+  delete original.calendars;
+  delete original.timeZone;
+  write.run(JSON.stringify(original), key);
+  assert.deepEqual(JSON.parse(read.get(key).entry_json).periodWindows.month, original.periodWindows.month);
+});
 
 function databaseWithExecHook(hook) {
   return class HookedDatabaseSync {

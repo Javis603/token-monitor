@@ -201,8 +201,10 @@ test('Edge Dock uses all four matching local scan ranges with History off and di
   context.settings.edgeDockItems = selections.map(metric => ({ type: 'stat', metric }));
   context.settings.historyEnabled = false;
   context.getDashboardHistory = () => assert.fail('native ranges do not need History');
-  let todayKey = '2026-10-07';
-  ranges.localDayKey = () => todayKey;
+  const todayKey = '2026-10-07';
+  const midnight = Date.parse('2026-10-07T16:00:00Z');
+  let now = midnight - 1000;
+  context.Date = class extends Date { static now() { return now; } };
   let rollover;
   context.setTimeout = callback => {
     rollover = callback;
@@ -212,12 +214,15 @@ test('Edge Dock uses all four matching local scan ranges with History off and di
   const periods = Object.fromEntries(selections.map((metric, index) => [metric, { totalTokens: index + 1, costUsd: 2.5 }]));
   context.latestStats = {
     periods,
+    devices: [{ periodWindows: {
+      timeZone: 'Asia/Shanghai', today: { key: todayKey, endsAt: new Date(midnight).toISOString() }
+    } }],
     nativeRangeWindows: Object.fromEntries(selections.map(metric => [metric, ranges.rangeForSelection(metric, { todayKey, locale: 'en-GB' })]))
   };
 
   context.repaintDockSurfaces();
   assert.deepEqual({ ...context.dockPeriods }, periods);
-  todayKey = '2026-10-08';
+  now = midnight;
   rollover();
   assert.deepEqual({ ...context.dockPeriods }, {});
 });
@@ -225,9 +230,11 @@ test('Edge Dock uses all four matching local scan ranges with History off and di
 test('Edge Dock prefers synchronized ranges and reads History only for unresolved selections', async () => {
   const { context } = fixture();
   context.mode = 'sync';
+  context.settings.deviceId = 'here';
   context.settings.edgeDockItems = ['yesterday', 'week'].map(metric => ({ type: 'stat', metric }));
-  const device = { deviceId: 'here', totalTokens: 10 };
-  const stats = { fixedRangeRevisions: { here: 'rev1' }, devices: [device] };
+  const device = { deviceId: 'here', totalTokens: 10, periodWindows: { timeZone: 'Asia/Shanghai',
+    today: { key: '2026-10-08', endsAt: '2100-01-01T00:00:00Z' } } };
+  const stats = { fixedRangeRevisions: { here: 'rev1' }, devices: [{ deviceId: 'remote' }, device] };
   context.latestStats = stats;
   context.electronPresentationStats = source => ({ ...source });
   context.resolveSyncedPeriodForStats = async (source, generation, selection) => {
@@ -237,9 +244,10 @@ test('Edge Dock prefers synchronized ranges and reads History only for unresolve
   };
   const fallbackSelections = [];
   context.getDashboardHistory = async () => ({ fixedPeriods: { historyTransportAvailable: true } });
-  context.fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices = (selection, devices) => {
+  context.fixedPeriodRangesApi.fixedPeriodSnapshotFromDevices = (selection, devices, options) => {
     fallbackSelections.push(selection);
-    return { status: 'ready', period: devices[0] };
+    assert.equal(options.todayKey, '2026-10-08');
+    return { status: 'ready', period: devices[1] };
   };
   context.repaintDockSurfaces();
   await new Promise(setImmediate);
