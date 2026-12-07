@@ -867,3 +867,75 @@ test('paid to date counts every billed charge and top-up per service, from the f
   const year = subscriptions.paidBetween(list, currency, '2026-01-01', today, today);
   assert.equal(year.totalUsd, 440 + 5);
 });
+
+const monthly = (startDate, extra = {}) => ({
+  id: 'sub_x', provider: 'codex', kind: 'subscription', planName: 'Plus', amountMinor: 2000, currency: 'USD',
+  interval: 'month', intervalCount: 1, startDate, autoRenew: true, ...extra
+});
+const chargeDates = (list, from, to, today) => subscriptions.chargesBetween(list, from, to, today)
+  .filter((event) => event.kind === 'charge').map((event) => `${event.date}${event.projected ? '*' : ''}`);
+
+test('a plan that has not started is not paid for yet', () => {
+  const later = monthly('2026-12-20');
+  assert.deepEqual(subscriptions.activeSubscriptions([later], '2026-12-07'), []);
+  assert.equal(subscriptions.monthlyTotalUsd([later], currency, '2026-12-07'), 0);
+  // A resubscription after a lapse waits for its own start too.
+  const resumed = monthly('2026-01-01', { periods: [
+    { id: 'a', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-01', endDate: '2026-06-01', autoRenew: false },
+    { id: 'b', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-12-20' }
+  ] });
+  assert.equal(subscriptions.monthlyTotalUsd([resumed], currency, '2026-12-07'), 0);
+  assert.equal(subscriptions.monthlyTotalUsd([resumed], currency, '2026-12-21'), 20);
+});
+
+test('projected charges keep the anchor day and include a plan yet to start', () => {
+  // The 31st comes back after February, as nextRenewalDate has it.
+  assert.deepEqual(chargeDates([monthly('2026-01-31')], '2026-02-01', '2026-04-30', '2026-02-10'), ['2026-02-28*', '2026-03-31*', '2026-04-30*']);
+  // A plan starting later shows its first charge.
+  assert.deepEqual(chargeDates([monthly('2026-12-20')], '2026-12-01', '2026-12-31', '2026-12-07'), ['2026-12-20*']);
+  // Raw periods without ids still find the running one.
+  const raw = monthly('2026-01-05', { periods: [{ amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-05' }] });
+  assert.deepEqual(chargeDates([raw], '2026-12-01', '2027-01-31', '2026-12-07'), ['2026-12-05', '2027-01-05*']);
+  // A moved renewal stands in for the charge it replaces, even on its day.
+  const moved = monthly('2026-07-20', { nextRenewalOverride: '2026-07-28' });
+  assert.deepEqual(chargeDates([moved], '2026-07-01', '2026-08-31', '2026-07-20'), ['2026-07-28*', '2026-08-28*']);
+});
+
+test('a lapsed single plan stops counting months at its end', () => {
+  const lapsed = monthly('2026-01-01', { autoRenew: false });
+  assert.equal(subscriptions.subscribedMonths(lapsed, '2026-12-07'), 1);
+});
+
+test('plans that overlap are settled one after another, gaps kept', () => {
+  const record = subscriptions.normalizeSubscription(monthly('2026-01-01', { periods: [
+    { id: 'a', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-01' },
+    { id: 'b', amountMinor: 10000, currency: 'USD', interval: 'month', startDate: '2026-02-01' }
+  ] }));
+  assert.equal(record.periods[0].endDate, '2026-02-01');
+  assert.equal(record.periods[0].autoRenew, false);
+  assert.equal(subscriptions.paidBetween([record], currency, '2026-02-01', '2026-02-28', '2026-02-10').totalUsd, 100);
+  const gap = subscriptions.normalizeSubscription(monthly('2026-01-01', { periods: [
+    { id: 'a', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-01', endDate: '2026-03-01', autoRenew: false },
+    { id: 'b', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-06-01' }
+  ] }));
+  assert.equal(gap.periods[0].endDate, '2026-03-01');
+});
+
+test('value over a year or the whole span sets paid against usage over the same stretch', () => {
+  const list = [monthly('2026-10-01', { amountMinor: 10000 })];
+  const monthlyHistory = [
+    { month: '2026-09', perClient: { codex: { cost: 999 } } },
+    { month: '2026-10', perClient: { codex: { cost: 300 } } },
+    { month: '2026-11', perClient: { codex: { cost: 200 }, claude: { cost: 50 } } },
+    { month: '2026-12', perClient: { codex: { cost: 1 } } }
+  ];
+  const usageUsd = (providerId, from) => subscriptions.providerUsageUsd({
+    providerId, from, today: '2026-12-07', monthClientCosts: { codex: 100 }, monthly: monthlyHistory, providerOf: (client) => client
+  });
+  const value = (scope) => subscriptions.subscriptionValue(list, { scope, today: '2026-12-07', currencyApi: currency, usageUsd });
+  assert.deepEqual(value('month'), { multiple: 1, usageUsd: 100, paidUsd: 100 });
+  // From the first payment: Oct and Nov from history (the running month from
+  // live stats, not history's stale copy), September before it left out.
+  assert.deepEqual(value('all'), { multiple: 2, usageUsd: 600, paidUsd: 300 });
+  assert.deepEqual(value('year'), value('all'));
+});

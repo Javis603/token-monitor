@@ -7672,7 +7672,6 @@ html.is-windows .limit-live-badge {
 }
 .subscription-row:hover { background-color: rgba(var(--overlay-rgb), 0.03); }
 .subscription-row.is-editing {
-  border-color: var(--settings-row-divider);
   background-color: rgba(var(--overlay-rgb), 0.05);
 }
 .subscription-row-main {
@@ -11419,7 +11418,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .subs-ring,
 .subs-share-seg,
 .subs-bars-seg,
-.subs-history-seg,
 .subs-plans {
   --sub-brand-ink: var(--sub-brand, var(--text));
 }
@@ -11428,7 +11426,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .subs-ring.is-ink,
 .subs-share-seg.is-ink,
 .subs-bars-seg.is-ink,
-.subs-history-seg.is-ink,
 .subs-plans.is-ink {
   --sub-brand: rgba(var(--overlay-rgb), 0.62);
   --sub-brand-ink: var(--text);
@@ -11765,51 +11762,6 @@ button.subs-cal-cell:hover { background: rgba(var(--overlay-rgb), 0.07); }
 .subs-cal-cell.is-today .subs-cal-day { color: var(--text); font-weight: 700; }
 .subs-cal-cell .subs-tile { --subs-tile-size: 16px; }
 .subs-cal.is-compact .subs-cal-cell .subs-tile { --subs-tile-size: 13px; }
-.subs-history { display: grid; gap: 4px; }
-.subs-history-lane {
-  position: relative;
-  height: 18px;
-  border-radius: 4px;
-  background: rgba(var(--line-rgb), 0.05);
-}
-.subs-history-seg,
-.subs-history-gap {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  overflow: hidden;
-  border-radius: 4px;
-  font-size: 0.5625rem;
-  white-space: nowrap;
-}
-.subs-history-seg {
-  padding: 0 6px;
-  background: color-mix(in srgb, var(--sub-brand) 26%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sub-brand) 36%, transparent);
-  color: var(--text);
-}
-.subs-history-seg.is-active {
-  background: color-mix(in srgb, var(--sub-brand) 46%, transparent);
-  font-weight: 600;
-}
-.subs-history-gap {
-  justify-content: center;
-  color: var(--muted);
-  background: repeating-linear-gradient(135deg, transparent 0 4px, rgba(var(--line-rgb), 0.07) 4px 5px);
-}
-.subs-history-text { overflow: hidden; text-overflow: ellipsis; }
-.subs-history-axis {
-  position: relative;
-  height: 11px;
-  color: var(--muted);
-  font-size: 0.5625rem;
-  font-variant-numeric: tabular-nums;
-}
-.subs-history-tick { position: absolute; top: 0; white-space: nowrap; }
-.subs-history-tick.is-end { transform: translateX(-100%); }
 /* A record's plans on a rail, newest first. The open one holds its fields. */
 .subs-plans { display: grid; gap: 6px; }
 .subs-plan {

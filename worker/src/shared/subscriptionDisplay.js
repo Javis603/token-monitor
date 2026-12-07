@@ -248,7 +248,17 @@
       seen.add(period.id);
       out.push(period);
     }
-    return out.sort((a, b) => (a.startDate === b.startDate ? 0 : (a.startDate < b.startDate ? -1 : 1)));
+    out.sort((a, b) => (a.startDate === b.startDate ? 0 : (a.startDate < b.startDate ? -1 : 1)));
+    // Plans follow one another: one still open, or running past the start of
+    // the next, ends where the next begins — the rule the editor saves by, held
+    // here too for a list that arrives from elsewhere. A gap is kept.
+    return out.map((period, index) => {
+      const next = out[index + 1];
+      if (!next || next.startDate <= period.startDate) return period;
+      const stop = periodCoverageStopDate(period);
+      if (stop && stop <= next.startDate) return period;
+      return { ...period, endDate: next.startDate, autoRenew: false, nextRenewalOverride: null };
+    });
   }
 
   function normalizeTopUp(input, options = {}) {
@@ -516,7 +526,12 @@
   }
 
   function activePeriod(subscription, today = todayString()) {
-    const periods = subscriptionPeriods(subscription);
+    return activePeriodOf(subscriptionPeriods(subscription), today);
+  }
+
+  // Takes the periods already in hand: a raw period without an id is given a
+  // fresh one on every normalization, so matching against a second pass fails.
+  function activePeriodOf(periods, today) {
     for (let i = periods.length - 1; i >= 0; i -= 1) {
       const period = periods[i];
       if (period.startDate > today) continue;
@@ -655,7 +670,8 @@
     const periods = subscriptionPeriods(subscription);
     if (periods.length === 0) return 0;
     if (periods.length === 1) {
-      return periodWholeMonths(periods[0], today);
+      const stop = periodCoverageStopDate(periods[0]);
+      return periodWholeMonths(periods[0], stop && stop < today ? stop : today);
     }
     let wholeMonths = 0;
     let leftoverDays = 0;
@@ -970,11 +986,8 @@
   // nothing this month, so it drops out of every total while its record stays on
   // the list as history.
   function activeSubscriptions(subscriptions, today = todayString()) {
-    return (subscriptions || []).filter((subscription) => {
-      if (isTopUp(subscription)) return true;
-      const stop = coverageStopDate(subscription);
-      return !stop || stop > today;
-    });
+    // A plan that has not started yet is not being paid for either.
+    return (subscriptions || []).filter((subscription) => isTopUp(subscription) || activePeriod(subscription, today) !== null);
   }
 
   function monthlyTotalUsd(subscriptions, currencyApi, today = todayString()) {
@@ -1275,30 +1288,37 @@
         continue;
       }
       const periods = subscriptionPeriods(subscription);
-      const active = activePeriod(subscription, today);
+      const active = activePeriodOf(periods, today);
       for (const period of periods) {
         const anchor = parseDate(period.startDate);
         if (!anchor) continue;
         const step = intervalMonths(period);
         const stop = periodCoverageStopDate(period);
         const amount = { amountMinor: normalizeAmountMinor(period.amountMinor), currency: period.currency };
+        const upcoming = period.startDate > today;
+        // A renewal date the user moved stands in for the scheduled charge it
+        // replaces, and later cycles follow on from it.
+        const override = normalizeDateField(period.nextRenewalOverride);
+        const moved = period === active && period.autoRenew !== false && override && override >= today ? parseDate(override) : null;
         // Billed so far, on the period's own schedule.
         for (let index = 0; index < 1200; index += 1) {
           const charge = formatDate(addMonthsAnchored(anchor, index * step));
-          if (charge > to || charge > today || (stop && charge >= stop)) break;
+          if (charge > to || charge > today || (stop && charge >= stop) || (moved && charge >= today)) break;
           if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: false });
         }
-        if (!active || period.id !== active.id) continue;
-        // Still to come: the scheduled renewal, then whole cycles after it.
-        let next = period.autoRenew === false ? '' : periodScheduledRenewalDate(period, today);
-        if (next === today && events.some((event) => event.subscription === subscription && event.date === today)) {
-          next = formatDate(addMonthsAnchored(parseDate(next), step));
-        }
-        const nextParts = parseDate(next);
-        for (let index = 0; nextParts && index < 1200; index += 1) {
-          const charge = formatDate(addMonthsAnchored(nextParts, index * step));
-          if (charge > to || (stop && charge >= stop)) break;
-          if (charge >= from && charge >= today) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: charge > today });
+        // Still to come, for the running period and one not started yet: whole
+        // cycles from the period's own anchor (or the moved date), so a plan
+        // started on the 31st comes back to the 31st after a short month.
+        if (period !== active && !upcoming) continue;
+        if (period.autoRenew !== false || upcoming) {
+          const base = moved || anchor;
+          for (let index = 0; index < 1200; index += 1) {
+            const charge = formatDate(addMonthsAnchored(base, index * step));
+            if (charge > to || (stop && charge >= stop)) break;
+            // Today's scheduled charge is already listed as billed above.
+            if (charge < today || (charge === today && !moved)) continue;
+            if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: charge > today });
+          }
         }
         if (stop && stop > today && stop >= from && stop <= to) {
           events.push({ subscription, date: stop, kind: 'ends', amountMinor: 0, currency: period.currency, projected: true });
@@ -1362,6 +1382,64 @@
     const usage = finiteNumber(usageCostUsd);
     if (paid === null || usage === null || paid <= 0 || usage <= 0) return null;
     return usage / paid;
+  }
+
+  // What a provider's tracked usage would have cost at API prices from `from`
+  // (a date) to now. The running month comes from the live month total, which
+  // the archived history trails; earlier months come from history's monthly
+  // rollup. `providerOf(client)` maps a tool to the provider that bills it.
+  // Returns null when nothing was used, so a service without tracked usage
+  // stays out of a value ratio rather than dragging it to zero.
+  function providerUsageUsd({ providerId, from, today = todayString(), monthClientCosts, monthly, providerOf }) {
+    const id = cleanText(providerId).toLowerCase();
+    if (!id || isCustomProvider(id) || typeof providerOf !== 'function') return null;
+    const current = String(today).slice(0, 7);
+    const start = String(from || today).slice(0, 7);
+    let total = 0;
+    for (const [client, value] of Object.entries(monthClientCosts || {})) {
+      if (providerOf(client) === id) total += finiteNumber(value) || 0;
+    }
+    for (const bucket of Array.isArray(monthly) ? monthly : []) {
+      const month = String(bucket?.month || '');
+      if (month < start || month >= current) continue;
+      for (const [client, usage] of Object.entries(bucket.perClient || {})) {
+        if (providerOf(client) === id) total += finiteNumber(usage?.cost) || 0;
+      }
+    }
+    return total > 0 ? total : null;
+  }
+
+  // Whether the usage behind the subscriptions was worth the money, over the
+  // same window on both sides: this month's run rate against this month's
+  // usage, or what was actually paid this year / since each service's first
+  // payment against the usage over that stretch. Only providers with both a
+  // payment and tracked usage count. `usageUsd(providerId, from)` supplies the
+  // usage side (see providerUsageUsd).
+  function subscriptionValue(subscriptions, { scope = 'month', today = todayString(), currencyApi, usageUsd }) {
+    const list = Array.isArray(subscriptions) ? subscriptions : [];
+    const providers = new Set(list.map((entry) => cleanText(entry?.provider).toLowerCase())
+      .filter((id) => id && !isCustomProvider(id)));
+    let paidUsd = 0;
+    let usageTotal = 0;
+    for (const providerId of providers) {
+      const records = list.filter((entry) => cleanText(entry?.provider).toLowerCase() === providerId);
+      // A year starts at January or the service's first payment, whichever is later.
+      const first = firstPaidDate(records);
+      const yearStart = `${String(today).slice(0, 4)}-01-01`;
+      const from = scope === 'month' ? `${String(today).slice(0, 7)}-01`
+        : scope === 'year' ? (first > yearStart ? first : yearStart)
+          : first;
+      const paid = scope === 'month'
+        ? providerRollup(records, providerId, currencyApi, today).monthlyUsd
+        : from ? paidBetween(records, currencyApi, from, today, today).totalUsd : 0;
+      if (!(paid > 0)) continue;
+      const usage = usageUsd(providerId, from);
+      if (usage === null || !(usage > 0)) continue;
+      paidUsd += paid;
+      usageTotal += usage;
+    }
+    const multiple = valueMultiple(paidUsd, usageTotal);
+    return multiple !== null ? { multiple, usageUsd: usageTotal, paidUsd } : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1462,6 +1540,8 @@
     normalizePeriod,
     normalizePeriods,
     normalizeSubscription,
+    providerUsageUsd,
+    subscriptionValue,
     normalizeSubscriptions,
     normalizeTopUps,
     paidBetween,

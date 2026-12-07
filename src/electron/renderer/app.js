@@ -4514,16 +4514,7 @@ async function saveSubscriptions(list, base, { render = true } = {}) {
 }
 
 function subscriptionWriteErrorKey(error) {
-  const message = error?.message || '';
-  if (/stale_write/.test(message)) return 'settings.subscriptions.errorStaleWrite';
-  if (/icloud_adoption_unconfirmed/.test(message)) return 'settings.subscriptions.errorIcloudAdoptionUnconfirmed';
-  if (/hub_rejected/.test(message)) return 'settings.subscriptions.errorHubRejected';
-  if (/icloud_(?:unavailable|stopped)|icloud_write_failed|root-create-failed|subscription-write-failed/.test(message)) {
-    return 'settings.subscriptions.errorIcloudWrite';
-  }
-  if (/write_failed/.test(message)) return 'settings.subscriptions.errorWriteFailed';
-  if (/hub_changed/.test(message)) return 'settings.subscriptions.errorHubChanged';
-  return 'settings.subscriptions.errorHubWrite';
+  return subscriptionText.writeErrorKey(error?.message || '');
 }
 
 // This device joined a hub that already had a list, so its own records are not
@@ -4777,7 +4768,9 @@ function mountSubscriptionEditor(start = {}) {
     save: async (list, { live = false } = {}) => {
       const saved = await saveSubscriptions(list, live ? subscriptionSettingsVersion() : state.subscriptionFormBase, { render: false });
       if (saved) state.subscriptionSaved = true;
-      return saved;
+      // The reason goes into the sheet: the Settings banner is behind it, and
+      // on the Subscriptions page it is not on screen at all.
+      return saved || t(state.subscriptionSyncError || 'settings.subscriptions.errorHubWrite');
     },
     close: () => {
       if (!state.subscriptionSaved) {
@@ -6712,7 +6705,7 @@ async function loadHomeHistory() {
         void loadHomeHistory();
       }, HOME_HISTORY_RETRY_MS);
     }
-    if (state.breakdown === 'home') render();
+    if (state.breakdown === 'home' || state.breakdown === 'subscriptions') render();
   }
 }
 
@@ -8936,21 +8929,52 @@ function widgetSubscriptionUsageCostUsd(providerId) {
   return total > 0 ? total : null;
 }
 
-function widgetCombinedSubscriptionRoi(list, today) {
-  const active = subscriptionApi.activeSubscriptions(list, today);
-  const providers = new Set(active.map((s) => s.provider).filter((id) => id && !subscriptionApi.isCustomProvider(id)));
-  let paidUsd = 0;
-  let usageUsd = 0;
-  for (const pid of providers) {
-    const usage = widgetSubscriptionUsageCostUsd(pid);
-    if (usage === null) continue;
-    const rollup = subscriptionApi.providerRollup(active, pid, currencyApi, today);
-    if (rollup.monthlyUsd <= 0) continue;
-    paidUsd += rollup.monthlyUsd;
-    usageUsd += usage;
+// Usage at API prices behind the subscriptions, over the window the hero shows.
+// A year or the whole span reads the monthly history; until that has loaded the
+// line is left out rather than set against a single month of usage.
+function widgetSubscriptionValue(list, today, scope) {
+  const monthly = state.homeHistory?.monthly;
+  if (scope !== 'month' && !(Array.isArray(monthly) && monthly.length > 0)) {
+    void loadHomeHistory();
+    return null;
   }
-  const multiple = subscriptionApi.valueMultiple(paidUsd, usageUsd);
-  return multiple !== null ? { multiple, usageUsd, paidUsd } : null;
+  const monthClientCosts = state.stats?.periods?.month?.clientCosts || {};
+  const providerOf = (client) => window.TokenMonitorLimitProviders.limitProviderForClient(client);
+  return subscriptionApi.subscriptionValue(list, {
+    scope,
+    today,
+    currencyApi,
+    usageUsd: (providerId, from) => subscriptionApi.providerUsageUsd({ providerId, from, today, monthClientCosts, monthly, providerOf })
+  });
+}
+
+// The hero's figures follow a scope switch the way the headline follows a
+// period switch: counted or rolled, per the number-animation setting. The page
+// is rebuilt on every render, so what each figure last read is kept by name and
+// the motion starts once the new page is in place.
+const subscriptionFigures = new Map();
+let subscriptionFigurePlays = [];
+function subscriptionFigure(el, key, value, format = subscriptionTotalText) {
+  const text = format(value);
+  const previous = subscriptionFigures.get(key);
+  subscriptionFigures.set(key, { value, text });
+  el.textContent = text;
+  if (!previous || previous.text === text || prefersReducedMotion()) return;
+  subscriptionFigurePlays.push(() => {
+    if (!el.isConnected) return;
+    const settle = tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'count'
+      ? tokenNumberAnimationApi.beginCount(el, previous.value, value, format, { toText: text })
+      : (() => {
+          el.textContent = previous.text;
+          return tokenNumberAnimationApi.beginRoll(el, previous.text, text, value > previous.value, null, null, { period: true });
+        })();
+    setTimeout(settle, tokenNumberAnimationApi.duration);
+  });
+}
+function playSubscriptionFigures() {
+  const plays = subscriptionFigurePlays;
+  subscriptionFigurePlays = [];
+  for (const play of plays) play();
 }
 
 // The editor is a sheet over the whole window, so the page opens it where it
@@ -9301,7 +9325,7 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
 function subscriptionHero(list, groups, today, spend) {
   const scope = ['month', 'year', 'all'].includes(state.subscriptionsHeroScope) ? state.subscriptionsHeroScope : 'month';
   const monthlyUsd = groups.reduce((total, group) => total + group.monthlyUsd, 0);
-  const roi = scope === 'month' ? widgetCombinedSubscriptionRoi(list, today) : null;
+  const roi = widgetSubscriptionValue(list, today, scope);
   const [year, month] = today.split('-').map(Number);
   const paid = scope === 'year' ? spend.year : spend.all;
   const totalUsd = scope === 'month' ? monthlyUsd : paid.totalUsd;
@@ -9325,7 +9349,7 @@ function subscriptionHero(list, groups, today, spend) {
   amount.className = 'subs-amount';
   const amountValue = document.createElement('span');
   amountValue.className = 'subs-amount-value';
-  amountValue.textContent = subscriptionTotalText(totalUsd);
+  subscriptionFigure(amountValue, 'total', totalUsd);
   amount.append(amountValue);
   if (scope === 'month') {
     const amountUnit = document.createElement('span');
@@ -9388,12 +9412,12 @@ function subscriptionHero(list, groups, today, spend) {
     const labelText = document.createElement('span');
     labelText.textContent = t('subscriptions.hero.usageValue');
     const labelValue = document.createElement('strong');
-    labelValue.textContent = subscriptionTotalText(roi.usageUsd);
+    subscriptionFigure(labelValue, 'usage', roi.usageUsd);
     label.append(labelText, labelValue);
     const value = document.createElement('span');
     value.className = `subs-roi-value${roi.multiple >= 1 ? ' is-good' : ''}`;
     const multiple = document.createElement('strong');
-    multiple.textContent = `${roi.multiple.toFixed(1)}×`;
+    subscriptionFigure(multiple, 'multiple', roi.multiple, (current) => `${current.toFixed(1)}×`);
     const caption = document.createElement('span');
     caption.textContent = t('subscriptions.hero.valueMultiple');
     value.append(multiple, caption);
@@ -9565,6 +9589,7 @@ function renderSubscriptionsPanel() {
   const scrollTop = panel.scrollTop;
   panel.replaceChildren(frag);
   panel.scrollTop = scrollTop;
+  playSubscriptionFigures();
 }
 
 function renderHome() {

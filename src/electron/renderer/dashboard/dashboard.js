@@ -3337,6 +3337,7 @@ function drawerStatGrid(pairs) {
 
 function closeDrawer({ restoreFocus = true } = {}) {
   const focusDate = state.drawer?.returnHeatmapDate;
+  const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
   drawerRequestToken += 1;
   state.drawer = null;
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
@@ -3345,6 +3346,13 @@ function closeDrawer({ restoreFocus = true } = {}) {
   els.drawerScrim?.classList.add('hidden');
   if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d') {
     els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)?.focus({ preventScroll: true });
+  }
+  // After a save the pane redraws on the next frame; the control is found then.
+  if (restoreFocus && opener && state.tab === 'subscriptions') {
+    requestAnimationFrame(() => {
+      const matches = els.subscriptionsPane?.querySelectorAll(opener.selector) || [];
+      (matches[opener.index] || matches[0])?.focus({ preventScroll: true });
+    });
   }
 }
 
@@ -3476,7 +3484,23 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   }).catch(() => {});
 }
 
+// A subscription opened from a row (or the add button) hands focus back to
+// that control when its drawer closes, found again in the redrawn pane by
+// what it stands for and where it sat among controls for the same thing.
+function subscriptionDrawerOpener() {
+  const active = document.activeElement;
+  if (!active || !els.subscriptionsPane?.contains(active)) return null;
+  const id = active.closest?.('[data-subscription-id]')?.dataset.subscriptionId;
+  const selector = id ? `[data-subscription-id="${CSS.escape(id)}"]` : active.matches?.('.dash-subs-add, .home-empty-action') ? '.dash-subs-add, .home-empty-action' : '';
+  if (!selector) return null;
+  return { selector, index: Math.max(0, [...els.subscriptionsPane.querySelectorAll(selector)].indexOf(active)) };
+}
+
 function openDrawer(payload) {
+  // Moving to another record inside the drawer keeps the control it came from.
+  if (payload.kind === 'subscription') {
+    payload = { ...payload, opener: subscriptionDrawerOpener() || (state.drawer?.kind === 'subscription' ? state.drawer.opener : null) };
+  }
   state.drawer = payload;
   const token = ++drawerRequestToken;
   if (!els.drawer) return;
@@ -3752,6 +3776,8 @@ function refreshActiveHover() {
     } else hideTooltip();
   } else if (activeHover.kind === 'anatomy') {
     showHeroAnatomyTooltip();
+  } else if (activeHover.kind === 'subscriptions') {
+    if (state.tab !== 'subscriptions' || !getDashboardSubscriptions()?.refreshTooltip()) hideTooltip();
   } else if (activeHover.kind === 'ribbon' && activeHover.id) {
     const seg = findByDataset(els.heroRibbon, '.dash-ribbon-seg[data-tip-id]', (el) => el.getAttribute('data-tip-id') === activeHover.id);
     if (seg) showRibbonTooltip(seg);
@@ -4364,6 +4390,7 @@ function getDashboardSubscriptions() {
     getCurrency: () => state.currency,
     getSettings: () => state.settings,
     getStats: () => state.stats,
+    getHistory: () => state.history,
     applySettings: (next) => {
       state.settings = { ...(state.settings || {}), ...next };
       render();
@@ -4499,7 +4526,7 @@ function renderNow() {
   if (state.tab === 'subscriptions') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
-    getDashboardSubscriptions()?.render(els.subscriptionsPane);
+    getDashboardSubscriptions()?.render(els.subscriptionsPane, { entry: lastRenderedTab !== state.tab });
   } else if (state.tab === 'trends') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
@@ -4522,7 +4549,7 @@ function renderNow() {
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
     const targets = state.tab === 'subscriptions'
-      ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-hero, .dash-subs-chart-card, .dash-subs-catalog') || [])
+      ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
         : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');

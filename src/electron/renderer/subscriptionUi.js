@@ -267,44 +267,6 @@
     return calendar;
   }
 
-  // A record's plans laid end to end, gaps between them included, so a pause or
-  // an upgrade reads as a shape rather than a list of dates.
-  function historyBar({ segments = [], from = '', to = '', axis = [], gapLabel = null } = {}) {
-    const bar = el('div', 'subs-history');
-    const start = Date.parse(`${from}T00:00:00Z`);
-    const end = Date.parse(`${to}T00:00:00Z`);
-    const span = Math.max(1, end - start);
-    const at = (date) => Math.max(0, Math.min(1, (Date.parse(`${date}T00:00:00Z`) - start) / span)) * 100;
-    const lane = el('div', 'subs-history-lane');
-    let cursor = from;
-    for (const segment of segments) {
-      if (gapLabel && segment.start > cursor) {
-        const gap = el('span', 'subs-history-gap', gapLabel(cursor, segment.start) || '');
-        gap.style.left = `${at(cursor)}%`;
-        gap.style.width = `${Math.max(0, at(segment.start) - at(cursor))}%`;
-        lane.append(gap);
-      }
-      const part = el('span', `subs-history-seg${segment.active ? ' is-active' : ''}`);
-      setBrand(part, segment.color);
-      part.style.left = `${at(segment.start)}%`;
-      part.style.width = `${Math.max(1.5, at(segment.stop || to) - at(segment.start))}%`;
-      part.append(el('span', 'subs-history-text', segment.label));
-      if (segment.title) part.setAttribute('aria-label', segment.title);
-      lane.append(part);
-      cursor = segment.stop || to;
-    }
-    const ticks = el('div', 'subs-history-axis');
-    for (const tick of axis) {
-      const node = el('span', 'subs-history-tick', tick.label);
-      const left = at(tick.date);
-      node.style.left = `${left}%`;
-      if (left > 85) node.classList.add('is-end');
-      ticks.append(node);
-    }
-    bar.append(lane, ticks);
-    return bar;
-  }
-
   // A record's plans, newest first, on a rail. The open plan holds `detail`
   // (its fields, moved in rather than rebuilt so typing keeps its focus); the
   // others are one-line summaries that open on press.
@@ -607,7 +569,6 @@
     cycleRing,
     el,
     foldSection,
-    historyBar,
     isoDate,
     monthCalendar,
     monthTitle,

@@ -143,43 +143,6 @@
     }).reverse();
   }
 
-  // The inputs for a plan-history bar: settled plans laid end to end up to
-  // today (or a later stop), named by plan, with dated ticks that never crowd.
-  function periodHistory(t, locale, periods, today) {
-    const segments = periods.map((period, index) => {
-      const next = periods[index + 1];
-      const stop = subscriptionApi.periodCoverageStopDate(period) || (next ? next.startDate : '');
-      return {
-        start: period.startDate,
-        stop: stop && stop < today ? stop : '',
-        label: period.planName || t('subscriptions.plans.untitled'),
-        active: !next && (!stop || stop > today)
-      };
-    });
-    const from = periods[0]?.startDate || today;
-    const lastStop = segments[segments.length - 1]?.stop || '';
-    const to = lastStop && lastStop > today ? lastStop : today;
-    const span = Math.max(1, subscriptionApi.daysBetween(from, to));
-    const room = (a, b) => Math.abs(subscriptionApi.daysBetween(a, b)) / span >= 0.3;
-    const axis = [{ date: from, label: shortDateText(locale, from) }];
-    for (const segment of segments.slice(1)) {
-      if (room(axis[axis.length - 1].date, segment.start) && room(segment.start, to)) {
-        axis.push({ date: segment.start, label: shortDateText(locale, segment.start) });
-      }
-    }
-    axis.push({ date: to, label: to === today ? t('subscriptions.editor.today') : shortDateText(locale, to) });
-    return {
-      segments,
-      from,
-      to,
-      axis,
-      gapLabel: (start, end) => {
-        const days = subscriptionApi.daysBetween(start, end);
-        return days >= 28 ? t('subscriptions.editor.gap', { months: Math.round(days / 30.4) }) : '';
-      }
-    };
-  }
-
   // What a saved record is, read at a glance before anything is edited: rows
   // keyed so each surface can hang its own action on one (switch plan beside
   // the plan, stop renewing beside the next charge).
@@ -312,17 +275,36 @@
       ? t('subscription.tooltip.months', { months })
       : t('subscription.tooltip.daysCount', { days });
 
-    let paidLabel;
+    return `${elapsed} · ${t('subscription.tooltip.paidTotal', { total: paidToDateText(currencyApi, subscription, today, displayCurrency) })}`;
+  }
+
+  // Only the message survives the IPC boundary, so the outcome of a refused
+  // write is read off it: each one needs a different answer from the user.
+  function writeErrorKey(message) {
+    const text = String(message || '');
+    if (/stale_write/.test(text)) return 'settings.subscriptions.errorStaleWrite';
+    if (/icloud_adoption_unconfirmed/.test(text)) return 'settings.subscriptions.errorIcloudAdoptionUnconfirmed';
+    if (/hub_rejected/.test(text)) return 'settings.subscriptions.errorHubRejected';
+    if (/hub_outdated/.test(text)) return 'settings.subscriptions.errorHubOutdated';
+    if (/icloud_(?:unavailable|stopped)|icloud_write_failed|root-create-failed|subscription-write-failed/.test(text)) {
+      return 'settings.subscriptions.errorIcloudWrite';
+    }
+    if (/write_failed/.test(text)) return 'settings.subscriptions.errorWriteFailed';
+    if (/hub_changed/.test(text)) return 'settings.subscriptions.errorHubChanged';
+    return 'settings.subscriptions.errorHubWrite';
+  }
+
+  // What a plan history has cost so far. Plans in different currencies are
+  // each converted before they are added, then shown in `displayCurrency` (or
+  // the latest plan's); a single currency keeps its exact amount.
+  function paidToDateText(currencyApi, subscription, today, displayCurrency = '') {
     if (subscriptionApi.hasMixedPeriodCurrencies(subscription)) {
       const target = displayCurrency || subscription.currency || 'USD';
       const usd = subscriptionApi.paidToDateUsd(subscription, currencyApi, today);
       const converted = target === 'USD' || !currencyApi?.convertUsd ? usd : currencyApi.convertUsd(usd, target);
-      paidLabel = unitsText(currencyApi, target, converted);
-    } else {
-      const paid = subscriptionApi.paidToDateMinor(subscription, today);
-      paidLabel = minorText(currencyApi, subscription.currency, paid);
+      return unitsText(currencyApi, target, converted);
     }
-    return `${elapsed} · ${t('subscription.tooltip.paidTotal', { total: paidLabel })}`;
+    return minorText(currencyApi, subscription.currency, subscriptionApi.paidToDateMinor(subscription, today));
   }
 
   // A top-up is stored in minor units, like every amount the record holds.
@@ -347,11 +329,12 @@
     dayText,
     daysText,
     elapsedText,
+    paidToDateText,
+    writeErrorKey,
     frequencyText,
     localDate,
     minorText,
     periodErrorText,
-    periodHistory,
     periodSummaries,
     priceMinorText,
     priceText,

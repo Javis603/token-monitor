@@ -82,7 +82,8 @@ function subscriptionDerivation(record, context, forecast) {
   result.nextRenewalDate = api.nextRenewalDate(record, date) || null;
   result.coverageEndDate = api.coverageEndDate(record, date) || null;
   result.daysUntilRenewal = number(api.daysUntilRenewal(record, date));
-  result.paidToDateMinor = number(api.paidToDateMinor(record, date));
+  // Minor units of different currencies do not add up to an amount.
+  result.paidToDateMinor = api.hasMixedPeriodCurrencies(record) ? null : number(api.paidToDateMinor(record, date));
   result.topUpTotalMinor = number(api.topUpTotalMinor(record));
   result.topUpMonthMinor = number(api.topUpMonthMinor(record, date));
   const currency = capturedCurrency(context);

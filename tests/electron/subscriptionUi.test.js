@@ -116,7 +116,7 @@ test('the Dashboard spend chart is the Trends chart, with its controls and motio
   const dashboard = read('dashboard/dashboard.js');
   // Keyed `perModel` so service keys are not folded as tool names.
   assert.match(view, /deps\.charts\.dailyBarsChart\(series, \{[^}]*stackBy: 'model', metric: 'cost', labelKey: 'date'/);
-  assert.match(view, /motion\.animate\(previous, \{ fromZero, root: chart\.plot \}\)/);
+  assert.match(view, /if \(play && \(changed \|\| fromZero\)\) motion\.animate\(previous, \{ fromZero, root: chart\.plot \}\)/);
   assert.match(dashboard, /function animateBarGeometry\(previous, \{ fromZero, root = els\.chart \}\)/);
   // The page's own segmented controls, kept across renders so the indicator slides.
   assert.match(view, /seg = el\('div', `seg\$\{small \? ' seg--sm' : ''\}`\);\s*seg\.dataset\.control = name;/);
@@ -164,4 +164,31 @@ test('the sheet resizes to where the blocks easing inside it will end', () => {
   const body = app.slice(start, app.indexOf('\n}\n', start));
   assert.match(body, /animation\.currentTime = animation\.effect\.getComputedTiming\(\)\.endTime;\s*const to = sheet\.getBoundingClientRect\(\)\.height;/);
   assert.doesNotMatch(body, /if \(easing\) return;/);
+});
+
+test('the Dashboard tab replays its entry, and the calendar eases what a press changed', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  const dashboard = read('dashboard/dashboard.js');
+  assert.match(dashboard, /getDashboardSubscriptions\(\)\?\.render\(els\.subscriptionsPane, \{ entry: lastRenderedTab !== state\.tab \}\);/);
+  assert.match(view, /if \(entry && view\.chart\) \{\s*view\.chart\.drawn = false;\s*view\.chartMotion = true;/);
+  // The reveal targets what the pane renders.
+  assert.match(dashboard, /querySelectorAll\('\.dash-subs-top > \*, \.dash-subs-catalog'\)/);
+  assert.match(view, /card\.querySelector\('\.subs-cal-grid'\)\?\.animate\(/);
+  assert.match(view, /container\.querySelector\(view\.calendarFocus\)\?\.focus\(\{ preventScroll: true \}\);/);
+  // A redraw keeps the chart tooltip on the bar under it.
+  assert.match(dashboard, /activeHover\.kind === 'subscriptions'\) \{\s*if \(state\.tab !== 'subscriptions' \|\| !getDashboardSubscriptions\(\)\?\.refreshTooltip\(\)\) hideTooltip\(\);/);
+  // Closing the drawer hands focus back to the row that opened it.
+  assert.match(dashboard, /const opener = state\.drawer\?\.kind === 'subscription' \? state\.drawer\.opener : null;/);
+});
+
+test('the value line follows the scope, and the figures count or roll on a switch', () => {
+  const app = read('app.js');
+  assert.match(app, /const roi = widgetSubscriptionValue\(list, today, scope\);/);
+  assert.doesNotMatch(app, /scope === 'month' \? widgetCombinedSubscriptionRoi/);
+  assert.match(app, /subscriptionFigure\(amountValue, 'total', totalUsd\);/);
+  assert.match(app, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*playSubscriptionFigures\(\);/);
+  // The year/total value waits for the monthly history rather than reading one month.
+  assert.match(app, /if \(scope !== 'month' && !\(Array\.isArray\(monthly\) && monthly\.length > 0\)\) \{\s*void loadHomeHistory\(\);\s*return null;/);
+  const view = read('dashboard/subscriptionsView.js');
+  assert.match(view, /const yearRoi = subscriptionValue\(list, today, 'year'\);/);
 });

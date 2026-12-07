@@ -1665,6 +1665,9 @@
         value: `${subscriptionText.topUpMinorText(currencyApi, subscription, subscriptionApi.topUpTotalMinor(subscription))} · ${t('subscription.tooltip.topUpCount', { count: entries.length })}`
       });
     }
+    if (subscription.note) {
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note });
+    }
 
     const creditsWindow = (provider?.windows || []).find(isCreditsWindow) || null;
     const balance = creditsAmount(provider, creditsWindow);

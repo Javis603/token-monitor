@@ -211,3 +211,38 @@ test('a step settles what it shows before it slides in, so the sheet resizes onc
   assert.match(source, /settled\(\(\) => \{\s*picking = true;\s*setError\(''\);\s*syncStep\(\);\s*\}\);\s*enterStep\(form, -1, reduced\(\)\);/);
   assert.match(source, /const toForm = \(then\) => \(\) => \{\s*settled\(\(\) => \{\s*mode = 'form';\s*syncStep\(\);\s*then\?\.\(\);\s*\}\);\s*enterStep\(form, 1, reduced\(\)\);/);
 });
+
+test('what a top-up credited is held to its own currency\'s precision', () => {
+  const entry = (credit) => editor.topUpEntry({ date: today, paid: '10', credit, creditCurrency: 'JPY', currency: 'USD', currencyApi, today });
+  assert.deepEqual(entry('1500.5'), { error: 'settings.subscriptions.errorWholeAmount', params: { currency: 'JPY' } });
+  assert.equal(entry('1500').entry.creditAmountMinor, 150000);
+});
+
+test('every account choice is reachable from the keyboard', () => {
+  // One Tab stop for the group, the arrow keys between its choices.
+  assert.match(source, /accountList\.addEventListener\('keydown', \(event\) => \{/);
+  assert.match(source, /for \(const radio of radios\) radio\.tabIndex = radio === next \? 0 : -1;\s*next\.focus\(\);/);
+  assert.match(source, /if \(radios\.length && !radios\.some\(\(row\) => row\.tabIndex === 0\)\) radios\[0\]\.tabIndex = 0;/);
+});
+
+test('a save shows why it failed, and closes only the form that sent it', () => {
+  assert.match(source, /const result = await options\.save\(next, saveOptions\);\s*if \(!form\.isConnected\) return;\s*if \(result === true\) options\.close\(\);\s*else if \(typeof result === 'string' && result\) setError\(result\);/);
+  // A record deleted elsewhere is not recreated, and a delete confirms what it armed.
+  assert.match(source, /if \(editing && !current\.some\(\(entry\) => entry\.id === editing\.id\)\) \{\s*setError\(t\('subscriptions\.editor\.recordGone'\)\);/);
+  assert.match(source, /if \(JSON\.stringify\(current\) !== armedRecord\) \{\s*setError\(t\('subscriptions\.editor\.recordChanged'\)\);/);
+  for (const key of ['subscriptions.editor.recordGone', 'subscriptions.editor.recordChanged', 'settings.subscriptions.errorHubOutdated']) {
+    assert.equal(localeCount(key) + i18n.split(`"${key}":`).length - 1, 7, key);
+  }
+  const app = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
+  assert.match(app, /return saved \|\| t\(state\.subscriptionSyncError \|\| 'settings\.subscriptions\.errorHubWrite'\);/);
+  const drawer = fs.readFileSync(path.join(renderer, 'dashboard/subscriptionsDrawer.js'), 'utf8');
+  // After a refusal the drawer's form re-anchors on the list it reloaded.
+  assert.match(drawer, /let formBase = version\(settings\);/);
+  assert.match(drawer, /formBase = now;\s*return deps\.t\(result \|\| 'settings\.subscriptions\.errorHubWrite'\);/);
+});
+
+test('plan roles follow the start dates, and an unsaved switch can be taken back', () => {
+  assert.match(source, /startDateInput\.addEventListener\('change', \(\) => \{\s*if \(draft\.periods\.length < 2\) return;/);
+  assert.match(source, /scheduleBefore\.set\(created\.id, \{ id: neighbour\.id, autoRenew: neighbour\.autoRenew, endDate: neighbour\.endDate, nextRenewalOverride: neighbour\.nextRenewalOverride \}\);/);
+  assert.match(source, /if \(index === periods\.length - 1 && before\?\.id === last\.id\) \{/);
+});

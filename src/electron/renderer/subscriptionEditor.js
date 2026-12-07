@@ -156,6 +156,9 @@
     if (currencyApi.currencyFractionDigits(currency) === 0 && !Number.isInteger(paidAmount)) {
       return { error: 'settings.subscriptions.errorWholeAmount', params: { currency } };
     }
+    if (creditAmount !== null && creditCurrency && currencyApi.currencyFractionDigits(creditCurrency) === 0 && !Number.isInteger(creditAmount)) {
+      return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: creditCurrency } };
+    }
     return {
       entry: {
         date: day,
@@ -197,6 +200,10 @@
       if (whole && topUps.some((/** @type {any} */ entry) => entry.amountMinor % 100 !== 0)) {
         return { error: 'settings.subscriptions.errorWholeAmount', params: { currency } };
       }
+      // What a top-up credited is held to its own currency's precision too.
+      const credit = topUps.find((/** @type {any} */ entry) => entry.creditAmountMinor !== null && entry.creditCurrency
+        && currencyApi.currencyFractionDigits(entry.creditCurrency) === 0 && entry.creditAmountMinor % 100 !== 0);
+      if (credit) return { error: 'settings.subscriptions.errorWholeAmount', params: { currency: credit.creditCurrency } };
     } else {
       // A free plan is a real record; only a blank or negative amount is not.
       if (amountMinor === null) return { error: 'settings.subscriptions.errorAmount' };
@@ -492,7 +499,7 @@
       } else if (editing) {
         const first = subscriptionApi.firstStartDate(editing);
         if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
-        facts.push(t('subscriptions.editor.paid', { total: subscriptionText.priceMinorText(currencyApi, editing.currency, subscriptionApi.paidToDateMinor(editing, today)) }));
+        facts.push(t('subscriptions.editor.paid', { total: subscriptionText.paidToDateText(currencyApi, editing, today) }));
       } else {
         facts.push(t('subscriptions.editor.new'));
       }
@@ -792,6 +799,10 @@
       loadPeriod();
       renderPlans();
     };
+    // A plan added by "Switch plan" → the schedule the plan before it had, so
+    // removing the new plan again before saving gives that schedule back.
+    /** @type {Map<string, any>} */
+    const scheduleBefore = new Map();
     // "Switch plan" ends the latest plan where the new one starts (today, until
     // the user says otherwise); "earlier" slots a plan in before the first.
     /** @param {'later' | 'earlier'} position */
@@ -803,6 +814,7 @@
         draft.periods = [created, ...periods];
       } else {
         const kept = neighbour.endDate && neighbour.endDate < created.startDate ? neighbour.endDate : null;
+        scheduleBefore.set(created.id, { id: neighbour.id, autoRenew: neighbour.autoRenew, endDate: neighbour.endDate, nextRenewalOverride: neighbour.nextRenewalOverride });
         draft.periods = [...periods.slice(0, -1), { ...neighbour, autoRenew: false, nextRenewalOverride: null, endDate: kept }, created];
       }
       draft.openId = created.id;
@@ -817,10 +829,18 @@
       if (periods.length < 2) return;
       const index = periods.findIndex((period) => period.id === draft.openId);
       const rest = periods.filter((_, i) => i !== index);
-      // The plan left at the end is the latest again; one that simply ran into
-      // the removed plan goes back to renewing rather than reading as cancelled.
+      // The plan left at the end is the latest again. Removing a plan this
+      // form just switched to gives the one before it the schedule it had;
+      // otherwise one that simply ran into the removed plan goes back to
+      // renewing rather than reading as cancelled.
       const last = rest[rest.length - 1];
-      if (index === periods.length - 1 && !last.endDate) rest[rest.length - 1] = { ...last, autoRenew: true };
+      const before = scheduleBefore.get(periods[index].id);
+      if (index === periods.length - 1 && before?.id === last.id) {
+        const { id: _id, ...schedule } = before;
+        rest[rest.length - 1] = { ...last, ...schedule };
+      } else if (index === periods.length - 1 && !last.endDate) {
+        rest[rest.length - 1] = { ...last, autoRenew: true };
+      }
       draft.periods = rest;
       draft.openId = rest[Math.min(Math.max(index, 0), rest.length - 1)].id;
       setError('');
@@ -867,6 +887,26 @@
     for (const input of [planInput, amountInput, intervalCountInput]) input.addEventListener('input', refreshPlans);
     for (const input of [intervalInput, startDateInput, dateInput]) input.addEventListener('change', refreshPlans);
     for (const input of [startDateInput, intervalCountInput, intervalInput]) input.addEventListener('change', renderDateFields);
+    // A start date moved past another plan's changes which plan is the latest,
+    // and with it which fields the open plan shows. The plan that becomes the
+    // latest renews unless it was ended on a date of its own; an end it had
+    // only because the next plan began goes with that plan.
+    startDateInput.addEventListener('change', () => {
+      if (draft.periods.length < 2) return;
+      const byStart = (/** @type {any} */ a, /** @type {any} */ b) => (a.startDate === b.startDate ? 0 : (a.startDate < b.startDate ? -1 : 1));
+      const before = [...draft.periods].sort(byStart);
+      const after = livePeriods();
+      const latest = after[after.length - 1].id;
+      if (before[before.length - 1].id === latest) return;
+      const boundary = before[before.findIndex((period) => period.id === latest) + 1]?.startDate || '';
+      draft.periods = after.map((period) => (
+        period.id !== latest || (period.endDate && period.endDate !== boundary)
+          ? period
+          : { ...period, autoRenew: true, endDate: null, nextRenewalOverride: null }
+      ));
+      loadPeriod();
+      renderPlans();
+    });
 
     // The top-up ledger, each entry with what it credited when that differs (#1382).
     const currencyRow = sheetRow(t('settings.subscriptions.currency'));
@@ -977,6 +1017,21 @@
     const accountList = el('div', 'subscription-accounts');
     accountList.setAttribute('role', 'radiogroup');
     accountList.setAttribute('aria-label', t('settings.subscriptions.accountOptional'));
+    // A radio group is one Tab stop; the arrow keys move between its choices
+    // (roving focus), and Space or Enter picks the one focused. Rows that open
+    // an existing record are ordinary buttons with their own Tab stops.
+    accountList.addEventListener('keydown', (event) => {
+      const keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1, Home: -Infinity, End: Infinity };
+      if (!(event.key in keys)) return;
+      const radios = /** @type {HTMLElement[]} */ ([...accountList.querySelectorAll('[role="radio"]')]);
+      const index = radios.indexOf(/** @type {HTMLElement} */ (event.target));
+      if (index < 0) return;
+      event.preventDefault();
+      const delta = keys[/** @type {keyof typeof keys} */ (event.key)];
+      const next = radios[Number.isFinite(delta) ? (index + delta + radios.length) % radios.length : (delta < 0 ? 0 : radios.length - 1)];
+      for (const radio of radios) radio.tabIndex = radio === next ? 0 : -1;
+      next.focus();
+    });
     /** @param {boolean} open */
     const setAccountListOpen = (open) => {
       show(accountList, open);
@@ -1024,6 +1079,9 @@
         return button;
       });
       rows.sort((a, b) => subscriptionUi.accountOptionRank(a) - subscriptionUi.accountOptionRank(b));
+      // With nothing checked the group still needs its one Tab stop.
+      const radios = rows.filter((row) => row.getAttribute('role') === 'radio');
+      if (radios.length && !radios.some((row) => row.tabIndex === 0)) radios[0].tabIndex = 0;
       accountList.replaceChildren(...rows);
       const current = available.find((choice) => choice.value === accountChoice);
       accountCurrent.textContent = current ? current.label : t('subscriptions.summary.unbound');
@@ -1105,6 +1163,10 @@
       deleteButton.dataset.icon = 'trash';
       /** @type {ReturnType<typeof setTimeout> | null} */
       let armed = null;
+      // The record as it stood when the delete was armed. If another device
+      // changes it before the second press, that press is not a confirmation of
+      // what is there now.
+      let armedRecord = '';
       const disarm = () => {
         armed = null;
         deleteButton.textContent = '';
@@ -1114,6 +1176,7 @@
       disarm();
       deleteButton.addEventListener('click', async () => {
         if (!armed) {
+          armedRecord = JSON.stringify(options.getList().find((entry) => entry.id === editing.id) || null);
           const confirm = t('settings.subscriptions.deleteConfirm');
           deleteButton.textContent = confirm;
           deleteButton.setAttribute('aria-label', confirm);
@@ -1123,12 +1186,21 @@
         }
         clearTimeout(armed);
         disarm();
+        const current = options.getList().find((entry) => entry.id === editing.id) || null;
+        if (!current) {
+          setError(t('subscriptions.editor.recordGone'));
+          return;
+        }
+        if (JSON.stringify(current) !== armedRecord) {
+          setError(t('subscriptions.editor.recordChanged'));
+          return;
+        }
         // An edit is sent against the version the form opened on, because it
         // writes back every field it was shown. A delete writes nothing of the
         // record: the list is read now and paired with the version on screen
         // now (`live`), so a change pushed to another record since stays in it
         // and does not refuse the delete.
-        if (await options.save(options.getList().filter((entry) => entry.id !== editing.id), { live: true })) options.close();
+        await finishSave(options.getList().filter((entry) => entry.id !== editing.id), { live: true });
       });
       footer.prepend(deleteButton);
     }
@@ -1241,11 +1313,29 @@
         return;
       }
       const current = options.getList();
+      // Deleted on another device while this was open: saving would bring it
+      // back without anyone deciding to.
+      if (editing && !current.some((entry) => entry.id === editing.id)) {
+        setError(t('subscriptions.editor.recordGone'));
+        return;
+      }
       const next = editing
         ? current.map((entry) => (entry.id === editing.id ? result.record : entry))
         : [...current, result.record];
-      if (await options.save(next)) options.close();
+      await finishSave(next);
     });
+
+    // `options.save` answers true, or the reason it did not save. A refused
+    // write keeps the form open with that reason in it. Closing is for this
+    // form only: if another record was opened while the write was in flight,
+    // that one stays.
+    /** @param {any[]} next @param {{ live?: boolean }} [saveOptions] */
+    async function finishSave(next, saveOptions) {
+      const result = await options.save(next, saveOptions);
+      if (!form.isConnected) return;
+      if (result === true) options.close();
+      else if (typeof result === 'string' && result) setError(result);
+    }
 
     customNameInput.addEventListener('input', renderHead);
     planInput.addEventListener('input', renderHead);

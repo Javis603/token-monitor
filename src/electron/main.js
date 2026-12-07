@@ -3837,6 +3837,25 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   // flight this answer no longer describes what is in front of them.
   if (!subscriptionOpIsCurrent(hub)) return;
   cacheSharedSubscriptions(stored, hub);
+  if (subscriptionsLostOnHub(list, stored)) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
+}
+
+// A hub built before plan history answers a write with what it kept: the
+// latest plan's fields, and no plan history, unbound marker, custom-service
+// name or top-up credit. It reports success all the same, so whether the
+// records came through whole is read off its answer. That answer is still
+// cached, because it is what the hub now holds; the editor keeps the draft.
+function subscriptionsLostOnHub(sent, stored) {
+  const options = { currencyApi: { normalizeCurrency } };
+  const shape = (record) => JSON.stringify({
+    periods: record.periods.map(({ id: _id, ...period }) => period),
+    bindingMode: record.bindingMode,
+    customName: record.customName,
+    customColor: record.customColor,
+    credits: record.topUps.map((entry) => [entry.creditAmountMinor, entry.creditCurrency])
+  });
+  const kept = new Map(subscriptionDisplay.normalizeSubscriptions(stored?.subscriptions, options).map((record) => [record.id, shape(record)]));
+  return subscriptionDisplay.normalizeSubscriptions(sent, options).some((record) => kept.get(record.id) !== shape(record));
 }
 
 // Records this device holds that the shared list does not have, or has
@@ -3959,6 +3978,7 @@ function subscriptionWriteFailureCode(error) {
   if (error?.code === 'rejected') return 'hub_rejected';
   if (error?.code === 'write_failed') return 'write_failed';
   if (error?.code === 'hub_changed') return 'hub_changed';
+  if (error?.code === 'hub_outdated') return 'hub_outdated';
   if (typeof settings !== 'undefined' && settings?.hubMode === 'icloud') {
     return error?.code === 'icloud_unavailable' || error?.code === 'icloud_stopped' || error?.code === 'icloud_adoption_unconfirmed'
       ? error.code

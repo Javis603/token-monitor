@@ -52,7 +52,7 @@
     // Nodes kept from one render to the next: the controls, so their indicator
     // slides to a new choice, and the chart, so its bars move between ranges
     // instead of being drawn afresh.
-    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map() };
+    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map(), calendarKey: '', calendarFocus: '', hover: null };
     const segHandlers = new WeakMap();
 
     function getList() {
@@ -95,38 +95,25 @@
       });
     }
 
-    function monthClientCosts() {
-      return deps.getStats()?.periods?.month?.clientCosts || {};
+    // Usage at API prices for one provider since `from`: the running month from
+    // the live stats, earlier months from the history's monthly rollup.
+    function providerUsageUsd(providerId, from) {
+      const today = subscriptionApi.todayString();
+      return subscriptionApi.providerUsageUsd({
+        providerId,
+        from: from || `${today.slice(0, 7)}-01`,
+        today,
+        monthClientCosts: deps.getStats()?.periods?.month?.clientCosts || {},
+        monthly: deps.getHistory?.()?.monthly,
+        providerOf: (client) => limitProviders?.limitProviderForClient?.(client)
+      });
     }
 
-    function providerUsageCostUsd(providerId) {
-      const id = String(providerId || '').trim().toLowerCase();
-      if (!id || subscriptionApi.isCustomProvider(id)) return null;
-      let cost = 0;
-      for (const [client, value] of Object.entries(monthClientCosts())) {
-        if (limitProviders?.limitProviderForClient?.(client) !== id) continue;
-        cost += Number(value) || 0;
-      }
-      return cost > 0 ? cost : null;
-    }
-
-    function combinedRoi(list, today) {
-      const active = subscriptionApi.activeSubscriptions(list, today);
-      const trackedProviders = new Set(
-        active.map((s) => s.provider).filter((id) => id && !subscriptionApi.isCustomProvider(id))
-      );
-      let paidUsd = 0;
-      let usageUsd = 0;
-      for (const providerId of trackedProviders) {
-        const usage = providerUsageCostUsd(providerId);
-        if (usage === null) continue;
-        const rollup = subscriptionApi.providerRollup(active, providerId, deps.currencyApi, today);
-        if (rollup.monthlyUsd <= 0) continue;
-        paidUsd += rollup.monthlyUsd;
-        usageUsd += usage;
-      }
-      const multiple = subscriptionApi.valueMultiple(paidUsd, usageUsd);
-      return multiple !== null ? { multiple, usageUsd, paidUsd } : null;
+    function subscriptionValue(list, today, scope) {
+      // Until the history has arrived a year would read as this month alone.
+      const monthly = deps.getHistory?.()?.monthly;
+      if (scope !== 'month' && !(Array.isArray(monthly) && monthly.length > 0)) return null;
+      return subscriptionApi.subscriptionValue(list, { scope, today, currencyApi: deps.currencyApi, usageUsd: providerUsageUsd });
     }
 
     function versionBase() {
@@ -134,6 +121,7 @@
       return { hub: s?.subscriptionsHub || '', updatedAt: s?.subscriptionsUpdatedAt || '' };
     }
 
+    // True, or the i18n key of why the write was refused.
     async function saveList(nextList, base = versionBase()) {
       try {
         const nextSettings = await window.tokenMonitor.saveSubscriptions(nextList, base);
@@ -142,14 +130,10 @@
         return true;
       } catch (error) {
         const msg = error?.message || '';
-        viewState.syncError = /stale_write/.test(msg) ? 'settings.subscriptions.errorStaleWrite'
-          : /hub_rejected/.test(msg) ? 'settings.subscriptions.errorHubRejected'
-            : /icloud/.test(msg) ? 'settings.subscriptions.errorIcloudWrite'
-              : /write_failed/.test(msg) ? 'settings.subscriptions.errorWriteFailed'
-                : 'settings.subscriptions.errorHubWrite';
+        viewState.syncError = subscriptionText.writeErrorKey(msg);
         try { deps.applySettings(await window.tokenMonitor.getSettings()); } catch (_) {}
         deps.rerender();
-        return false;
+        return viewState.syncError;
       }
     }
 
@@ -245,7 +229,10 @@
     function renderKpis(list, groups, today, spend) {
       const t = deps.t;
       const monthlyUsd = groups.reduce((total, group) => total + group.monthlyUsd, 0);
-      const roi = combinedRoi(list, today);
+      // The value pair sits beside this year's spend and reads over the same
+      // year; the multiple names the running month's beside it.
+      const monthRoi = subscriptionValue(list, today, 'month');
+      const yearRoi = subscriptionValue(list, today, 'year');
       const strip = el('div', 'dash-subs-kpis');
       const lead = kpi(t('subscriptions.hero.monthlySpend'), money(monthlyUsd), t('subscriptions.hero.annualized', { total: money(monthlyUsd * 12) }), 'is-lead');
       lead.querySelector('.dash-subs-kpi-value').append(el('span', 'dash-subs-kpi-unit', ` / ${t('settings.subscriptions.unitMonth')}`));
@@ -257,9 +244,15 @@
           date: subscriptionUi.monthTitle(deps.getLocale(), year, month)
         })));
       }
+      const roi = yearRoi || monthRoi;
       if (roi) {
-        strip.append(kpi(t('subscriptions.hero.usageValue'), money(roi.usageUsd), t('subscriptions.dashboard.usageValueSub')));
-        strip.append(kpi(t('subscriptions.hero.valueMultiple'), `${roi.multiple.toFixed(1)}×`, '', roi.multiple >= 1 ? 'is-good' : ''));
+        const multipleText = (value) => `${value.toFixed(1)}×`;
+        strip.append(kpi(t('subscriptions.hero.usageValue'), money(roi.usageUsd), yearRoi
+          ? t('subscriptions.dashboard.usageValueSub', { year: today.slice(0, 4) })
+          : t('subscriptions.dashboard.usageValueMonthSub')));
+        strip.append(kpi(t('subscriptions.hero.valueMultiple'), multipleText(roi.multiple),
+          yearRoi && monthRoi ? t('subscriptions.dashboard.valueMultipleSub', { multiple: multipleText(monthRoi.multiple) }) : '',
+          roi.multiple >= 1 ? 'is-good' : ''));
       }
       return strip;
     }
@@ -348,7 +341,7 @@
       wrap.append(head, plot, legend);
       view.chart = { wrap, title, controls, plot, legend, model: null, width: 0, height: 0, drawn: false };
       plot.addEventListener('mousemove', (event) => showChartTooltip(event));
-      plot.addEventListener('mouseleave', () => deps.hideTooltip?.());
+      plot.addEventListener('mouseleave', () => { view.hover = null; deps.hideTooltip?.(); });
       if (typeof ResizeObserver === 'function') {
         new ResizeObserver(() => {
           const chart = view.chart;
@@ -431,7 +424,8 @@
       const changed = motion
         ? motion.patch(chart.plot, html, play && !fromZero ? () => { previous = motion.capture(chart.plot, '.bar-stack[data-motion-key]'); } : undefined)
         : (chart.plot.innerHTML = html, true);
-      if (play && changed) motion.animate(previous, { fromZero, root: chart.plot });
+      // Entering again redraws the same markup; it still grows from the baseline.
+      if (play && (changed || fromZero)) motion.animate(previous, { fromZero, root: chart.plot });
     }
 
     function showChartTooltip(event) {
@@ -439,9 +433,28 @@
       const hit = event.target?.closest?.('.bar-hover');
       const bar = hit && chart?.model ? chart.model.bars[Number(hit.dataset.i)] : null;
       if (!bar || !deps.showTooltip) {
+        view.hover = null;
         deps.hideTooltip?.();
         return;
       }
+      view.hover = { label: bar.label, point: { x: event.clientX, y: event.clientY } };
+      deps.showTooltip(chartTooltip(bar), view.hover.point);
+    }
+
+    // After a redraw the tooltip reads the bar now under it, by month; a month
+    // no longer drawn closes it. False when there is nothing to show.
+    function refreshTooltip() {
+      const bar = view.hover && view.chart?.model?.bars.find((entry) => entry.label === view.hover.label);
+      if (!bar || !deps.showTooltip) {
+        view.hover = null;
+        return false;
+      }
+      deps.showTooltip(chartTooltip(bar), view.hover.point);
+      return true;
+    }
+
+    function chartTooltip(bar) {
+      const chart = view.chart;
       const content = [el('div', 'tt-head', `${monthName(deps.getLocale(), bar.label)} · ${money(bar.total)}`)];
       for (const segment of [...bar.segments].reverse()) {
         if (!(segment.value > 0)) continue;
@@ -454,7 +467,7 @@
       for (const plan of chart.changes.get(bar.label) || []) {
         content.push(el('div', 'tt-sub', deps.t('subscriptions.chart.planChange', { plan })));
       }
-      deps.showTooltip(content, { x: event.clientX, y: event.clientY });
+      return content;
     }
 
     function renderChart(list, groups, today, spend) {
@@ -498,6 +511,7 @@
       const sub = item.subscription;
       const row = el('button', 'subs-row');
       row.type = 'button';
+      row.dataset.subscriptionId = sub.id;
       row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
       const day = subscriptionText.dayText(deps.getLocale(), item.date);
       row.append(
@@ -523,10 +537,16 @@
       for (const event of events) {
         byDay.set(event.date, [...(byDay.get(event.date) || []), { tile: tile(event.subscription, 'xs'), event }]);
       }
+      // The card is redrawn on every press, so the control pressed is found
+      // again afterwards and keeps the focus it had.
+      const keepFocus = (selector) => {
+        if (card.contains(card.ownerDocument?.activeElement)) view.calendarFocus = selector;
+      };
       const step = (delta) => {
         const shifted = new Date(Date.UTC(year, monthNumber - 1 + delta, 1));
         viewState.calendarMonth = shifted.toISOString().slice(0, 7);
         viewState.calendarDay = '';
+        keepFocus(`.subs-cal-step.is-${delta > 0 ? 'next' : 'prev'}`);
         deps.rerender();
       };
       card.append(subscriptionUi.monthCalendar({
@@ -542,6 +562,7 @@
         onNext: () => step(1),
         onSelect: (date) => {
           viewState.calendarDay = viewState.calendarDay === date ? '' : date;
+          keepFocus(`.subs-cal-cell[data-date="${date}"]`);
           deps.rerender();
         }
       }));
@@ -558,6 +579,7 @@
           const sub = event.subscription;
           const row = el('button', 'subs-row');
           row.type = 'button';
+          row.dataset.subscriptionId = sub.id;
           row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
           const kindText = event.kind === 'topup' ? t('settings.subscriptions.kindTopUp')
             : event.kind === 'ends' ? t('subscriptions.upcoming.ends')
@@ -578,6 +600,32 @@
         for (const item of upcoming.slice(0, 4)) body.append(upcomingRow(item));
       }
       card.append(listHead, body);
+
+      // What a press changed eases in: the month slides the way it was stepped,
+      // a picked day settles into place, and the list under it fades up row by row.
+      const key = `${month}|${viewState.calendarDay}`;
+      const previousKey = view.calendarKey;
+      view.calendarKey = key;
+      if (previousKey && previousKey !== key && !deps.chartMotion?.reduced?.()) {
+        const previousMonth = previousKey.split('|')[0];
+        const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
+        if (previousMonth !== month) {
+          const shift = month > previousMonth ? 14 : -14;
+          card.querySelector('.subs-cal-grid')?.animate(
+            [{ opacity: 0, transform: `translateX(${shift}px)` }, { opacity: 1, transform: 'none' }],
+            { duration: 240, easing }
+          );
+        } else {
+          card.querySelector('.subs-cal-cell.is-selected')?.animate(
+            [{ transform: 'scale(0.9)' }, { transform: 'none' }],
+            { duration: 220, easing }
+          );
+        }
+        [listHead, ...body.children].forEach((node, index) => node.animate(
+          [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+          { duration: 220, delay: Math.min(index, 5) * 28, easing, fill: 'backwards' }
+        ));
+      }
       return card;
     }
 
@@ -624,6 +672,7 @@
       if (sub.note) parts.push(sub.note);
       const row = el('button', `subs-row subs-acc is-${status}`);
       row.type = 'button';
+      row.dataset.subscriptionId = sub.id;
       row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
       const main = textRow(name, parts.join(' · '), { tags, nameClass: unbound ? 'is-unbound' : '', urgent });
       if (subscriptionApi.isBoundSubscription(sub) && subscriptionApi.needsRebinding(sub, accounts)) {
@@ -692,7 +741,7 @@
         : el('span'));
       card.append(head);
 
-      const usage = group.ended ? null : providerUsageCostUsd(group.provider);
+      const usage = group.ended ? null : providerUsageUsd(group.provider);
       if (usage !== null && group.monthlyUsd > 0) {
         const multiple = subscriptionApi.valueMultiple(group.monthlyUsd, usage);
         const value = el('div', 'dash-subs-value');
@@ -782,8 +831,14 @@
       });
     }
 
-    function render(container) {
+    // `entry`: the tab was just switched to. The chart then grows in from the
+    // baseline again, as the Trends chart does when its tab is opened.
+    function render(container, { entry = false } = {}) {
       if (!container) return;
+      if (entry && view.chart) {
+        view.chart.drawn = false;
+        view.chartMotion = true;
+      }
       const t = deps.t;
       const today = subscriptionApi.todayString();
       const list = getList();
@@ -883,11 +938,15 @@
       placeChildren(view.catalog, [view.catalogHead, masonry(shown.map((group) => renderServiceCard(group, accounts, today, spend.all.byGroup[group.key])))]);
 
       placeChildren(container, [...nodes, view.top, view.catalog]);
+      if (view.calendarFocus) {
+        container.querySelector(view.calendarFocus)?.focus({ preventScroll: true });
+        view.calendarFocus = '';
+      }
       drawChart({ animate: view.chartMotion });
       view.chartMotion = false;
     }
 
-    return { render, saveList, getAccounts, getAccountChoices, getList };
+    return { render, saveList, getAccounts, getAccountChoices, getList, refreshTooltip };
   }
 
   return { createDashboardSubscriptionsController };

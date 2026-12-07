@@ -3862,7 +3862,7 @@ test('a subscription row is one edit disclosure, and delete waits in the editor 
   // The row's label is its content; the disclosure state lives in ARIA only.
   assert.doesNotMatch(sync, /textContent/);
   assert.doesNotMatch(rows, /subscription-row-delete|saveSubscriptions/);
-  assert.match(editor, /if \(!armed\) \{\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
+  assert.match(editor, /if \(!armed\) \{\s*armedRecord = JSON\.stringify\([^\n]*\);\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
 });
 
 test('deleting a subscription preserves the settings scroll position and renders once', () => {
@@ -3874,7 +3874,8 @@ test('deleting a subscription preserves the settings scroll position and renders
 
   // Delete goes through the same save and close as an edit, so it too renders
   // once, after the sheet has gone, with the panel's scroll kept.
-  assert.match(editor, /if \(await options\.save\(options\.getList\(\)\.filter\(\(entry\) => entry\.id !== editing\.id\), \{ live: true \}\)\) options\.close\(\);/);
+  assert.match(editor, /await finishSave\(options\.getList\(\)\.filter\(\(entry\) => entry\.id !== editing\.id\), \{ live: true \}\);/);
+  assert.match(functionBody(editor, 'finishSave'), /if \(result === true\) options\.close\(\);/);
   assert.match(mount, /\{ render: false \}/);
   assert.match(mount, /preserveSettingsPanelScroll\(renderSubscriptionWrite\)/);
   assert.match(settingsPush, /preserveSettingsPanelScroll\(syncSettingsForm\);/);
@@ -3926,7 +3927,7 @@ test('editing a subscription opens one bottom sheet and marks its row', () => {
   assert.match(app, /details\.getBoundingClientRect\(\);/);
   assert.match(app, /setSubscriptionFormOpen\(false\);\s*unmountSubscriptionEditor\(\);/);
   assert.match(rows, /state\.subscriptionEditingId === subscription\.id[\s\S]*closeSubscriptionEditor\(\);/);
-  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /border-color/);
+  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /background-color/);
   assert.match(styles, /\.subscription-row\.is-editing \.subscription-row-edit/);
   assert.match(styles, /#subscriptionAddDetails\.subscription-sheet\.hidden \{ transform: translateY\(105%\);/);
   const html = readRendererFile('index.html');
@@ -4434,7 +4435,8 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   // A refused write must leave the screen showing what is actually stored.
   const save = functionBody(app, 'saveSubscriptions', 'renderSubscriptionSyncError');
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
-  assert.match(save, /stale_write/);
+  assert.match(save, /subscriptionWriteErrorKey\(error\)/);
+  assert.equal(require('../../src/shared/subscriptionText').writeErrorKey('stale_write'), 'settings.subscriptions.errorStaleWrite');
   for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
@@ -4651,9 +4653,7 @@ test('joining a hub that already has records sets this device aside, never over'
 
 test('a refused write says which problem it was', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const app = readRendererFile('app.js');
   const mapCode = functionBody(main, 'subscriptionWriteFailureCode', 'discardOrphanedSubscriptions');
-  const mapKey = functionBody(app, 'subscriptionWriteErrorKey', 'renderSubscriptionOrphanNotice');
 
   const code = (error) => runViewFixture(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
   // A hub that answered 401 is reachable — telling the user to check their
@@ -4661,15 +4661,19 @@ test('a refused write says which problem it was', () => {
   assert.equal(code({ code: 'rejected', status: 401 }), 'hub_rejected');
   assert.equal(code({ code: 'stale_write' }), 'stale_write');
   assert.equal(code({ code: 'write_failed' }), 'write_failed');
+  assert.equal(code({ code: 'hub_outdated' }), 'hub_outdated');
   assert.equal(code(new TypeError('fetch failed')), 'hub_unreachable');
 
-  const key = (message) => runViewFixture(`${mapKey}\nsubscriptionWriteErrorKey({ message });`, { message });
+  // One mapping for the widget, Settings and the Dashboard.
+  const key = require('../../src/shared/subscriptionText').writeErrorKey;
   assert.match(key("Error invoking remote method 'subscriptions:save': Error: hub_rejected"), /errorHubRejected$/);
   assert.match(key('Error: write_failed'), /errorWriteFailed$/);
   assert.match(key('Error: icloud_write_failed'), /errorIcloudWrite$/);
   assert.match(key('Error: icloud_adoption_unconfirmed'), /errorIcloudAdoptionUnconfirmed$/);
   assert.match(key('Error: stale_write'), /errorStaleWrite$/);
   assert.match(key('Error: hub_unreachable'), /errorHubWrite$/);
+  assert.match(key('Error: hub_outdated'), /errorHubOutdated$/);
+  assert.match(readRendererFile('dashboard/subscriptionsView.js'), /viewState\.syncError = subscriptionText\.writeErrorKey\(msg\);/);
 
   // A local save that was rolled back is not a save.
   const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
@@ -4677,6 +4681,39 @@ test('a refused write says which problem it was', () => {
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
+});
+
+test('a hub that drops plan history on write is reported, not trusted', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
+  const lost = (sent, stored) => runViewFixture(
+    `${functionBody(main, 'subscriptionsLostOnHub', 'rememberOrphanedSubscriptions')}\nsubscriptionsLostOnHub(sent, stored);`,
+    { sent, stored, subscriptionDisplay, normalizeCurrency: (code) => String(code || 'USD').toUpperCase(), JSON }
+  );
+  const record = {
+    id: 'sub_1',
+    provider: 'codex',
+    kind: 'subscription',
+    bindingMode: 'none',
+    periods: [
+      { id: 'per_a', planName: 'Plus', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-03-01', endDate: '2026-10-01', autoRenew: false },
+      { id: 'per_b', planName: 'Pro', amountMinor: 20000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-10-01', autoRenew: true }
+    ]
+  };
+  // What a current hub stores is the record itself.
+  const current = subscriptionDisplay.subscriptionDocument([record]);
+  assert.equal(lost([record], current), false);
+  // A hub from before plan history keeps the latest plan's fields only.
+  const latest = subscriptionDisplay.normalizeSubscription(record);
+  const legacy = { subscriptions: [{ id: latest.id, provider: latest.provider, kind: latest.kind, binding: latest.binding, planName: latest.planName, amountMinor: latest.amountMinor, currency: latest.currency, interval: latest.interval, intervalCount: latest.intervalCount, startDate: latest.startDate, topUps: [], autoRenew: true, nextRenewalOverride: null, endDate: null, note: '', updatedAt: latest.updatedAt }] };
+  assert.equal(lost([record], legacy), true);
+  // A plain one-plan record bound to an account survives an older hub whole.
+  const plain = { ...record, bindingMode: 'account', periods: [record.periods[1]] };
+  const plainLegacy = { subscriptions: [{ ...legacy.subscriptions[0] }] };
+  assert.equal(lost([plain], plainLegacy), false);
+  // Cached first (it is what the hub now holds), then refused.
+  assert.match(functionBody(main, 'writeSharedSubscriptionsNow', 'subscriptionsLostOnHub'),
+    /cacheSharedSubscriptions\(stored, hub\);\s*if \(subscriptionsLostOnHub\(list, stored\)\) throw Object\.assign\(new Error\('hub_outdated'\), \{ code: 'hub_outdated' \}\);/);
 });
 
 test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {
@@ -5022,6 +5059,8 @@ test('hub reads and writes run one at a time, in the order they were asked for',
 
   const build = () => {
     const context = vm.createContext({
+      subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+      normalizeCurrency: (value) => value || 'USD',
       settings: {
         hubMode: 'client',
         subscriptions: [],
@@ -5389,6 +5428,8 @@ test('coming back to a hub does not write against the other hub token', async ()
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+    normalizeCurrency: (value) => value || 'USD',
     settings: { hubMode: 'client' },
     embeddedHub: null,
     subscriptionQueues: new Map(),
@@ -5458,6 +5499,7 @@ test('an edit is saved against the version its form was opened on', async () => 
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionText: require('../../src/shared/subscriptionText'),
     els: {},
     state: { settings: { subscriptionsHub: 'https://a.example', subscriptionsUpdatedAt: 'v1' }, subscriptionFormBase: null },
     hub: 'https://a.example',
@@ -5618,6 +5660,8 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+    normalizeCurrency: (value) => value || 'USD',
     settings: { hubMode: 'client', subscriptionsOrphaned: { hubUrl: 'https://a.example', records: [{ id: 'mine' }] } },
     embeddedHub: null,
     subscriptionQueues: new Map(),
