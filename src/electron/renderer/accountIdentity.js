@@ -208,6 +208,71 @@
     return true;
   }
 
+  // The providers whose own account lists live in settings. Each entry is an
+  // account the user added, paused or not, whether or not a reading has arrived.
+  const MANAGED_ACCOUNT_SETTINGS = [
+    ['claude', 'claudeManagedAccounts'],
+    ['codex', 'codexManagedAccounts'],
+    ['antigravity', 'antigravityManagedAccounts'],
+    ['mimo', 'mimoManagedAccounts'],
+    ['workbuddy', 'workbuddyManagedAccounts']
+  ];
+
+  // Accounts the user has configured, as provider-shaped rows. A paused account
+  // sends no readings, so the observed pool alone cannot offer it — yet it can
+  // still be a plan someone pays for. Generic credential slots report under their
+  // own key while running, so only a paused slot needs naming here.
+  function configuredAccounts(settings, slotLists = {}) {
+    const rows = [];
+    for (const [provider, key] of MANAGED_ACCOUNT_SETTINGS) {
+      for (const account of settings?.[key] || []) {
+        rows.push({
+          provider,
+          accountKey: String(account?.accountKey || '').trim(),
+          accountEmail: accountEmailOf(account),
+          // Codex readings name a workspace by its label; match them.
+          accountName: String((provider === 'codex' ? account?.workspaceLabel : account?.accountName) || '').trim(),
+          paused: account?.enabled === false
+        });
+      }
+    }
+    for (const [provider, slots] of Object.entries(slotLists || {})) {
+      for (const slot of slots || []) {
+        if (slot?.enabled !== false || slot.credentialFor) continue;
+        rows.push({
+          provider,
+          accountKey: String(slot.accountKey || '').trim(),
+          accountKeyAliases: Array.isArray(slot.accountKeyAliases) ? slot.accountKeyAliases : [],
+          accountEmail: accountEmailOf(slot),
+          accountName: String(slot.label || slot.accountName || '').trim(),
+          paused: true
+        });
+      }
+    }
+    return rows
+      .filter((row) => row.accountKey || row.accountEmail)
+      .map((row) => ({ ...row, status: 'notConfigured', windows: [] }));
+  }
+
+  // The observed pool plus every configured account it does not already hold.
+  // An observed copy wins and only borrows a missing name or address.
+  function withConfiguredAccounts(observed, configured) {
+    const known = [...(observed || [])];
+    for (const account of configured || []) {
+      const index = known.findIndex((row) => sameAccount(row, account));
+      if (index < 0) {
+        known.push(account);
+        continue;
+      }
+      const row = known[index];
+      if ((!row.accountName && account.accountName) || (!accountEmailOf(row) && account.accountEmail)) {
+        known[index] = { ...row, accountName: row.accountName || account.accountName,
+          accountEmail: row.accountEmail || account.accountEmail };
+      }
+    }
+    return known;
+  }
+
   // Whether two key families name one account: they are sets, and an account
   // whose key rotated is recorded by both, so an intersection is the test.
   function keyFamiliesIntersect(a, b) {
@@ -417,11 +482,13 @@
     codexAccountIdForProvider,
     codexAccountMatchesProvider,
     codexManagedAccountPlanLabel,
+    configuredAccounts,
     dedupeAccounts,
     isCodexLiveAccount,
     localDeviceLimitsProviders,
     localLiveCodexProvider,
     maskEmailAddress,
-    sameAccount
+    sameAccount,
+    withConfiguredAccounts
   };
 });

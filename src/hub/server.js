@@ -27,6 +27,7 @@ const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const {
   emptySubscriptionDocument,
+  findUnsupportedCurrency,
   isStaleSubscriptionWrite,
   subscriptionDocument
 } = require('../shared/subscriptionDisplay');
@@ -496,11 +497,9 @@ function createHub({
     // A currency with no exchange rate would be coerced to USD and reported as
     // an amount the user never entered. The endpoint says it validates, so it
     // refuses rather than quietly rewriting what somebody pays.
-    const unsupported = subscriptions.find(
-      (entry) => entry?.currency && !CURRENCY_CODES.includes(String(entry.currency).trim().toUpperCase())
-    );
+    const unsupported = findUnsupportedCurrency(subscriptions, CURRENCY_CODES);
     if (unsupported) {
-      const error = new Error(`unsupported currency: ${String(unsupported.currency).trim().toUpperCase()}`);
+      const error = new Error(`unsupported currency: ${unsupported}`);
       error.code = 'bad_subscriptions';
       throw error;
     }

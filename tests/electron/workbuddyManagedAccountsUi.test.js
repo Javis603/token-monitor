@@ -296,9 +296,11 @@ test('multiple pools aggregate by exact semantics, never array order or a partia
   assert.equal(presentation.workbuddyCreditTotals([reading('a', [credits({ used: 1e308, limit: 1e308, remaining: 0 })]), reading('b', [credits({ used: 1e308, limit: 1e308, remaining: 0 })])]), null);
 });
 
+const subscriptionEditorApi = require('../../src/electron/renderer/subscriptionEditor');
+
 function subscriptionHarness(providers, settings = {}) {
-  const context = vm.createContext({ accountIdentityApi, subscriptionApi, limitProviderPresentationApi: presentation,
-    localDeviceLimitsProviders: () => providers,
+  const context = vm.createContext({ accountIdentityApi, subscriptionApi, subscriptionEditorApi, limitProviderPresentationApi: presentation,
+    localDeviceLimitsProviders: () => providers, accountSlotLists: {},
     state: { settings, stats: { limits: { providers: [] } } },
     subscriptionText: { providerLabel: (id) => id }
   });
@@ -325,10 +327,7 @@ test('subscription choices retain named failed accounts and saved bindings but e
 test('nickname changes preserve picker selection and accountKey targeted provenance on the same account', () => {
   const old = { ...account, provider: 'workbuddy', status: 'notConfigured' };
   const renamed = { ...old, accountName: 'Renamed', accountEmail: 'changed@example.com', status: 'unavailable' };
-  const h = subscriptionHarness([old]);
-  h.context.old = old;
-  h.context.renamed = renamed;
-  assert.equal(vm.runInContext('subscriptionAccountValue(old) === subscriptionAccountValue(renamed)', h.context), true);
+  assert.equal(subscriptionEditorApi.accountValue(old), subscriptionEditorApi.accountValue(renamed));
   const provenance = presentation.limitProviderProvenance(renamed, {
     localDeviceId: 'local', devices: [
       { deviceId: 'local', limits: { providers: [old] } },

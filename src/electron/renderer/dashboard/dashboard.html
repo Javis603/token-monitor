@@ -26,6 +26,7 @@
           <nav class="dash-tabs" aria-label="Dashboard views">
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
+            <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
           </nav>
         </div>
 
@@ -294,6 +295,8 @@
               <div id="dashDailyLedger" class="dash-ledger"></div>
             </section>
           </section>
+
+          <section id="subscriptionsPane" class="dash-pane hidden" aria-label="Subscriptions"></section>
         </main>
       </div>
 
@@ -356,12 +359,19 @@
     <script src="../glassRendering.js"></script>
     <script src="../contentBlur.js"></script>
     <script src="../selectControl.js"></script>
+    <script src="../appSelects.js"></script>
     <script src="../verticalDragSort.js"></script>
     <script src="../rowDragController.js"></script>
     <script src="../settingsListFilter.js"></script>
     <script src="../../windowsBackdropMode.js"></script>
     <script src="../accountIdentity.js"></script>
     <script src="../overlayScrollbar.js" data-surfaces="dashboard"></script>
+    <script src="../../../shared/subscriptionDisplay.js"></script>
+    <script src="../../../shared/subscriptionText.js"></script>
+    <script src="../subscriptionUi.js"></script>
+    <script src="../subscriptionEditor.js"></script>
+    <script src="subscriptionsDrawer.js"></script>
+    <script src="subscriptionsView.js"></script>
     <script src="dashboardModel.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>

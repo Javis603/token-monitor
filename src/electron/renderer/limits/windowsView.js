@@ -1506,17 +1506,32 @@
   // Matched against every account the provider has, never against a one-element
   // list of the row being rendered: matchProviderAccount() falls back to "the
   // provider has exactly one account, so there is no ambiguity", and a
-  // single-row universe makes that fallback true for every sibling. That is what
-  // put one Codex subscription's card on all three Codex accounts.
+  // single-row universe makes that fallback true for every sibling.
   function subscriptionForProvider(provider) {
     const id = String(provider?.provider || '').toLowerCase();
     const accounts = subscriptionAccounts();
     for (const subscription of subscriptionList()) {
       if (subscription.provider !== id) continue;
+      if (subscriptionApi.isBoundSubscription && !subscriptionApi.isBoundSubscription(subscription)) continue;
       const account = subscriptionApi.matchProviderAccount(subscription, accounts);
       if (account && subscriptionAccountMatches(account, provider)) return subscription;
     }
     return null;
+  }
+
+  // Returns all bound records on this account (e.g. a recurring plan plus a
+  // top-up credits ledger on the same account), recurring plan first.
+  function subscriptionsForProvider(provider) {
+    const id = String(provider?.provider || '').toLowerCase();
+    const accounts = subscriptionAccounts();
+    const matches = [];
+    for (const subscription of subscriptionList()) {
+      if (subscription.provider !== id) continue;
+      if (subscriptionApi.isBoundSubscription && !subscriptionApi.isBoundSubscription(subscription)) continue;
+      const account = subscriptionApi.matchProviderAccount(subscription, accounts);
+      if (account && subscriptionAccountMatches(account, provider)) matches.push(subscription);
+    }
+    return matches.sort((a, b) => (subscriptionApi.isTopUp(a) === subscriptionApi.isTopUp(b) ? 0 : (subscriptionApi.isTopUp(a) ? 1 : -1)));
   }
 
   // Every subscription recorded against a provider, paired with the account it
@@ -1580,6 +1595,9 @@
       label: t('subscription.tooltip.subscribed'),
       value: subscriptionText.elapsedText(t, currencyApi, subscription, today)
     });
+    if (subscription.note) {
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note });
+    }
 
     // The rollup covers every account of the provider at once, so it belongs on
     // whichever row stands for the provider as a whole. When a group header is
@@ -1625,9 +1643,12 @@
     const rows = [];
     const last = subscriptionApi.lastTopUp(subscription);
     if (last) {
+      const amountLabel = subscriptionText.topUpEntryDetailText
+        ? subscriptionText.topUpEntryDetailText(currencyApi, subscription, last)
+        : subscriptionText.topUpMinorText(currencyApi, subscription, last.amountMinor);
       rows.push({
         label: t('subscription.tooltip.lastTopUp'),
-        value: `${subscriptionText.dateText(currentLocale(), last.date)} · ${subscriptionText.topUpMinorText(currencyApi, subscription, last.amountMinor)}`
+        value: `${subscriptionText.dateText(currentLocale(), last.date)} · ${amountLabel}`
       });
     }
     const monthMinor = subscriptionApi.topUpMonthMinor(subscription, today);
@@ -1776,9 +1797,23 @@
         subscriptionGroupTooltipRows(provider.provider, subscriptionApi.todayString())
       );
     }
-    const subscription = subscriptionForProvider(provider);
-    if (!subscription) return null;
-    return subscriptionCardNode(subscriptionTooltipRows(subscription, provider, includeRollup));
+    const matched = subscriptionsForProvider(provider);
+    if (matched.length === 0) return null;
+    if (matched.length === 1) {
+      return subscriptionCardNode(subscriptionTooltipRows(matched[0], provider, includeRollup));
+    }
+    // Dual-block card: same account holds both a recurring plan and a top-up ledger.
+    const rows = [];
+    matched.forEach((subscription, idx) => {
+      if (idx > 0) rows.push({ separator: true });
+      const sectionLabel = subscriptionApi.isTopUp(subscription)
+        ? t('settings.subscriptions.kindTopUp')
+        : (subscription.planName || t('settings.subscriptions.kindSubscription'));
+      rows.push({ label: sectionLabel, value: '' });
+      const isLast = idx === matched.length - 1;
+      rows.push(...subscriptionTooltipRows(subscription, provider, includeRollup && isLast));
+    });
+    return subscriptionCardNode(rows);
   }
 
   // Wraps a visible plan label so hovering it reveals the subscription card. Reuses the

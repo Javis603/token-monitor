@@ -2671,6 +2671,9 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   bottom: 14px;
   left: auto;
   width: min(410px, calc(100vw - 28px));
+  /* The popover UA sheet sizes to fit-content; let top/bottom set the height
+     so a long form scrolls inside .dash-drawer-body instead of overflowing. */
+  height: auto;
   margin: 0;
   z-index: 45;
   display: flex;
@@ -3051,3 +3054,253 @@ body.flat .dash-drawer {
 .dash-band-single { grid-template-columns: minmax(0, 1fr); }
 
 .dash-skyline-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---------------------------------------------------------------------------
+   Subscriptions tab. The widget's subscription vocabulary (subscriptionUi.js:
+   brand tiles, rings, the calendar, account rows) at dashboard scale: a money
+   overview with the spend history beside a month calendar, then one card per
+   service.
+   --------------------------------------------------------------------------- */
+#subscriptionsPane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dash-card-gap);
+}
+
+.dash-subs-add {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--text);
+  color: rgb(var(--panel-rgb));
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dash-subs-add:hover { opacity: 0.88; }
+.dash-subs-add.is-quiet {
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.18);
+  color: var(--readable-muted, var(--muted));
+}
+
+.dash-subs-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  gap: var(--dash-card-gap);
+  align-items: stretch;
+}
+@media (max-width: 900px) {
+  .dash-subs-top { grid-template-columns: minmax(0, 1fr); }
+}
+.dash-subs-overview { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.dash-subs-overview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.dash-subs-kpis {
+  display: grid;
+  flex: 1 1 auto;
+  /* The monthly figure leads on a line of its own; the figures that qualify
+     it share the line beneath, so none is cut to an ellipsis. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  row-gap: 14px;
+  min-width: 0;
+}
+.dash-subs-kpi:first-child { grid-column: 1 / -1; }
+.dash-subs-kpi:nth-child(2) { padding-left: 0; border-left: 0; }
+.dash-subs-kpi {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 16px;
+  border-left: 1px solid var(--row-divider);
+}
+.dash-subs-kpi:first-child { padding-left: 0; border-left: 0; }
+.dash-subs-kpi-label {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.dash-subs-kpi-value {
+  overflow: hidden;
+  color: var(--text);
+  font-size: clamp(16px, 1.55vw, 22px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-subs-kpi-value.is-lead {
+  color: var(--number, var(--text));
+  font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
+  font-size: clamp(26px, 2.6vw, 34px);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.dash-subs-kpi-value.is-good { color: var(--success); }
+.dash-subs-kpi-unit { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.dash-subs-kpi-sub { overflow: hidden; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+.dash-subs-chart {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: auto minmax(210px, 1fr) auto;
+  gap: 12px;
+  min-width: 0;
+}
+.dash-subs-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dash-subs-chart-title { color: var(--readable-muted, var(--muted)); font-size: 11px; }
+.dash-subs-chart-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* The Trends chart's SVG, sized by the card; figures live on the axis and in
+   the tooltip rather than over each bar. */
+.dash-subs-plot { position: relative; min-width: 0; min-height: 0; }
+.dash-subs-plot > .dash-chart { position: absolute; inset: 0; }
+/* A plan that changed that month, under its bar. */
+.dash-subs-change-dot { fill: rgba(var(--line-rgb), 0.62); pointer-events: none; }
+.dash-subs-chart-legend { gap: 6px 14px; color: var(--readable-muted, var(--muted)); font-size: 10.5px; }
+.dash-subs-chart-legend.is-empty { visibility: hidden; min-height: 14px; }
+.dash-subs-seg-count { margin-left: 4px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+
+.dash-subs-calendar-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dash-subs-calendar-card .subs-cal-title { font-size: 13px; }
+.dash-subs-calendar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--row-divider);
+}
+.dash-subs-calendar-list { display: grid; }
+.dash-subs-calendar-list .subs-row + .subs-row { border-top: 1px solid var(--row-divider); }
+.dash-subs-quiet {
+  margin: 0;
+  color: var(--readable-muted, var(--muted));
+  font-size: 11px;
+}
+
+.dash-subs-catalog { display: flex; flex-direction: column; gap: 12px; }
+.dash-subs-catalog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px 0;
+}
+.dash-subs-catalog-title { display: flex; align-items: baseline; gap: 10px; }
+.dash-subs-catalog-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.dash-subs-grid {
+  columns: 3 320px;
+  column-gap: var(--dash-card-gap);
+}
+.dash-subs-grid > .dash-subs-service {
+  break-inside: avoid;
+  margin-bottom: var(--dash-card-gap);
+}
+#subscriptionsPane .subs-card {
+  background: var(--dash-card-bg, rgba(var(--overlay-rgb), 0.035));
+  box-shadow: inset 0 0 0 1px var(--dash-card-border, rgba(var(--line-rgb), 0.08));
+}
+#subscriptionsPane .subs-service-head { padding: 14px 14px 12px; }
+#subscriptionsPane .subs-service-head .subs-row-name { font-size: 13px; }
+#subscriptionsPane .subs-service-head .subs-row-value { font-size: 16px; }
+#subscriptionsPane .subs-acc { --subs-acc-edge: 14px; padding: 9px var(--subs-acc-edge); }
+#subscriptionsPane .subs-acc .subs-row-value { font-size: 12px; }
+#subscriptionsPane .subs-row-name { font-size: 12px; }
+#subscriptionsPane .subs-row-sub { font-size: 10.5px; }
+#subscriptionsPane .subs-row-value { font-size: 12.5px; }
+/* The fold under a service's live accounts, at the card's reading size; its
+   chevron stays centred over the rings. */
+#subscriptionsPane .subs-acc-fold { padding: 8px 20px 10px 14px; font-size: 10.5px; }
+#subscriptionsPane .subs-acc + .subs-acc-fold::before { right: 14px; left: 14px; }
+#subscriptionsPane .subs-fold-chevron,
+#subscriptionsPane .subs-fold-chevron::before { width: 11px; height: 11px; }
+.dash-subs-value { display: grid; gap: 6px; padding: 0 14px 12px; }
+.dash-subs-value-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(var(--line-rgb), 0.1);
+}
+.dash-subs-value-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--sub-brand, rgba(var(--overlay-rgb), 0.6));
+}
+.dash-subs-value-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.dash-subs-value-caption strong { color: var(--text); font-size: 12px; }
+.dash-subs-value-caption strong.is-good { color: var(--success); }
+.dash-subs-card-add {
+  width: 100%;
+  padding: 9px 14px 11px;
+  border: 0;
+  border-top: 1px solid rgba(var(--line-rgb), 0.06);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.dash-subs-card-add[data-icon] { justify-content: flex-start; }
+.dash-subs-card-add:hover { color: var(--text); }
+.dash-subs-warn { color: var(--yellow); }
+
+.dash-subs-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.dash-subs-banner.is-error { color: var(--red); }
+.dash-subs-banner-actions {
+  display: flex;
+  gap: 8px;
+}
+.dash-subs-empty .home-empty { min-height: 220px; }
+
+/* Drawer: the shared subscription editor (.subs-editor, styles.css) at the
+   Dashboard's larger reading size, framed by the drawer's own borders. */
+.dash-drawer .subs-editor { --row-divider: var(--dash-card-border); }
+.dash-drawer .subs-editor-back { font-size: 12px; }
+.dash-drawer .subs-editor-title > strong { font-size: 14px; }
+.dash-drawer .subs-editor-title > span { font-size: 11px; }
+.dash-drawer .subs-editor-label { font-size: 11px; }
+.dash-drawer .subs-editor .subs-sheet > .subs-sheet-row { min-height: 38px; }
+.dash-drawer .subs-editor :is(.subs-sheet-label, .subs-sheet-value) { font-size: 12px; }
+.dash-drawer .subs-editor .subs-sheet-link { font-size: 11.5px; }
+.dash-drawer .subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger) { height: 30px; font-size: 12.5px; }
+.dash-drawer .subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger):focus-visible,
+.dash-drawer .subs-editor .subs-sheet-row > .subs-editor-input:focus { border-color: var(--dash-card-border); }
+.dash-drawer .subs-editor .subs-seg-btn { font-size: 11px; }
+.dash-drawer .subs-editor-swatch { width: 18px; height: 18px; }
+.dash-drawer .subs-editor-topup { padding: 6px 9px; border-color: var(--dash-card-border); font-size: 12px; }
+.dash-drawer .subs-editor :is(.subs-editor-empty, .subs-editor-error) { font-size: 12px; }
+.dash-drawer .subs-editor :is(.subs-editor-button, .subs-editor-primary) { padding: 5px 11px; font-size: 11.5px; }
+.dash-drawer .subs-editor-button.is-icon-only:not(.is-armed) { padding: 7px; }
+/* Pinned to the drawer's foot, edge to edge across its padding. */
+.dash-drawer .subs-editor-footer {
+  bottom: -14px;
+  margin: auto -16px -14px;
+  padding: 10px 16px 14px;
+  border-top-color: var(--dash-card-border);
+  background: rgba(var(--glass-rgb), 0.45);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}

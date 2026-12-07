@@ -553,8 +553,8 @@ const SMART_COLLECTION_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_COLLECTION_INTERVAL_MS = 5 * 60 * 1000;
 const HUB_DEFAULT_PORT = 17321;
 const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
-const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'status'].map((id) => ({ id }));
-const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends'].map((id) => ({ id }));
+const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'].map((id) => ({ id }));
+const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends', 'subscriptions'].map((id) => ({ id }));
 const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
 
 let mainWindow = null;
@@ -8610,26 +8610,40 @@ app.whenReady().then(() => {
   // The dock alone is re-synced rather than pushing the settings: the renderer
   // already holds what it wrote back, and a push would re-render the form the
   // user is editing.
-  ipcMain.handle('subscriptions:adoptOrphans', async () => {
+  // Notify the other document window (Dashboard <-> Main widget) without
+  // pushing back to the sender, which already holds the saved snapshot and may
+  // still have an editor open.
+  function notifyPeerWindowOfSubscriptions(sender, payload) {
+    const targets = [mainWindow, dashboardWindow];
+    for (const win of targets) {
+      if (!win || win.isDestroyed() || win.webContents === sender) continue;
+      try { win.webContents.send('settings:push', payload); } catch (_) {}
+    }
+  }
+
+  ipcMain.handle('subscriptions:adoptOrphans', async (event) => {
     try {
       const next = await adoptOrphanedSubscriptions();
       syncDockSurfaces();
+      notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
       throw new Error(subscriptionWriteFailureCode(error), { cause: error });
     }
   });
 
-  ipcMain.handle('subscriptions:discardOrphans', () => {
+  ipcMain.handle('subscriptions:discardOrphans', (event) => {
     const next = discardOrphanedSubscriptions();
     syncDockSurfaces();
+    notifyPeerWindowOfSubscriptions(event.sender, next);
     return next;
   });
 
-  ipcMain.handle('subscriptions:save', async (_event, subscriptions, base) => {
+  ipcMain.handle('subscriptions:save', async (event, subscriptions, base) => {
     try {
       const next = await saveSubscriptions(subscriptions, base);
       syncDockSurfaces();
+      notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
       // The renderer has to tell "another device won" apart from "the hub is

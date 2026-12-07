@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 const test = require('node:test');
 const os = require('node:os');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
@@ -15,41 +14,37 @@ const { fetchWorkbuddyLimits, workbuddyAccountKey } = require('../../src/shared/
 const { fetchClineLimits, CLINE_API_BASE, USAGE_LIMITS_PATH, USERS_ME_PATH } = require('../../src/shared/providers/cline/limits');
 test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-12T00:00:00Z') }));
 
-const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+const editorApi = require('../../src/electron/renderer/subscriptionEditor');
+const currencyApi = { CURRENCY_CODES: ['USD'], normalizeCurrency: () => 'USD', currencyFractionDigits: () => 2 };
 
-function functionSource(name) {
-  const index = app.indexOf('function ' + name + '(');
-  const start = app.slice(Math.max(0, index - 6), index) === 'async ' ? index - 6 : index;
-  const next = /\n(?:async )?function \w+\(/.exec(app.slice(index + 1));
-  return app.slice(start, index + 1 + next.index);
-}
-
-class Select {
-  constructor(value = '') { this.value = value; this.options = []; }
-  replaceChildren() { this.options = []; this.value = ''; }
-  append(option) { this.options.push(option); if (this.options.length === 1) this.value = option.value; }
-}
-
-function harness(live, saved, managed = []) {
-  const els = { subscriptionProviderInput: new Select('workbuddy'), subscriptionAccountInput: new Select(), subscriptionCurrencyInput: new Select('USD') };
-  for (const field of ['subscriptionPlanNameInput', 'subscriptionAmountInput', 'subscriptionIntervalCountInput', 'subscriptionIntervalInput', 'subscriptionStartDateInput', 'subscriptionNextRenewalInput', 'subscriptionSubmit']) {
-    els[field] = { value: '', textContent: '' };
-  }
-  els.subscriptionAutoRenewInput = { checked: true };
-  const state = { settings: { subscriptions: saved, workbuddyManagedAccounts: managed }, stats: { limits: { providers: [] } }, subscriptionFormBase: {} };
-  let written;
-  const context = vm.createContext({
-    Date, accountIdentityApi, subscriptionApi, limitProviderPresentationApi, state, els,
-    currencyApi: { CURRENCY_CODES: ['USD'], normalizeCurrency: () => 'USD', currencyFractionDigits: () => 2 }, localDeviceLimitsProviders: () => live,
-    subscriptionText: { providerLabel: (id) => id }, document: { createElement: () => ({}) }, t: (key) => key,
-    setSubscriptionFormKind() {}, setSubscriptionFormMode() {}, syncSubscriptionDateBounds() {}, positionSubscriptionEditor() {}, openSubscriptionEditor() {}, setSubscriptionError() {},
-    subscriptionFormTopUps: () => [], subscriptionFormIsTopUp: () => false,
-    saveSubscriptions: async (list) => { written = list; return true; }, closeSubscriptionEditor() {}, renderSubscriptionSettings() {}
+// The account choices the editor offers, by the rules both hosts share; `live`
+// is the deduped limits readings, `saved` the stored records.
+function harness(live, saved, managed = [], extraSettings = {}, accountSlotLists = {}) {
+  const settings = { subscriptions: saved, workbuddyManagedAccounts: managed, ...extraSettings };
+  const choices = () => editorApi.accountChoices({
+    observed: accountIdentityApi.dedupeAccounts(live),
+    configured: accountIdentityApi.configuredAccounts(settings, accountSlotLists),
+    saved,
+    isPlaceholder: (provider) => limitProviderPresentationApi.isWorkbuddyPlaceholder(provider)
   });
-  for (const name of ['subscriptionList', 'limitProvidersForSubscriptions', 'subscriptionAccountChoices', 'subscriptionAccountValue', 'subscriptionForAccount', 'renderSubscriptionPickers', 'beginSubscriptionEdit', 'submitSubscription']) {
-    vm.runInContext(functionSource(name), context);
-  }
-  return { context, els, written: () => written, run: (code) => vm.runInContext(code, context) };
+  // Opens a saved record and saves it unchanged, as the editor's form would.
+  const resave = (id) => {
+    const record = saved.find((entry) => entry.id === id);
+    const offered = choices();
+    const account = editorApi.boundChoice(record, offered);
+    const result = editorApi.buildRecord({
+      fields: { provider: record.provider, account, kind: record.kind, currency: record.currency, amount: String(record.amountMinor / 100), planName: record.planName, interval: record.interval, intervalCount: record.intervalCount, startDate: record.startDate, autoRenew: record.autoRenew },
+      periods: subscriptionApi.periodDrafts(subscriptionApi.normalizeSubscription(record, { currencyApi })),
+      editing: record,
+      list: saved,
+      choices: offered,
+      currencyApi,
+      today: '2026-10-12'
+    });
+    return { account, result };
+  };
+  const recordFor = (providerId, account) => editorApi.recordForAccount(saved, providerId, account, undefined, undefined, choices().map((choice) => choice.provider));
+  return { choices, resave, recordFor };
 }
 
 const saved = { id: 'saved-sub', provider: 'workbuddy', kind: 'subscription', binding: { accountKey: 'missing-key', profileName: 'Saved C' }, planName: 'Old plan', amountMinor: 1000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-01-01', autoRenew: true };
@@ -75,12 +70,10 @@ test('a healthy anonymous Cline reading remains selectable when its profile read
   assert.equal(provider.status, 'ok');
   assert.equal(provider.accountKey, '');
   assert.equal(provider.accountEmail, '');
-  const h = harness([provider], []);
-  assert.equal(h.run('subscriptionAccountChoices().length'), 1);
-  assert.equal(h.run('subscriptionAccountChoices()[0].provider.provider'), 'cline');
-  h.els.subscriptionProviderInput.value = 'cline';
-  h.run('renderSubscriptionPickers()');
-  assert.equal(h.els.subscriptionAccountInput.options.length, 1);
+  const choices = harness([provider], []).choices();
+  assert.equal(choices.length, 1);
+  assert.equal(choices[0].provider.provider, 'cline');
+  assert.ok(choices[0].value.startsWith('cline\0'));
 });
 
 test('MiniMax subscription choices stay distinct', () => {
@@ -89,8 +82,7 @@ test('MiniMax subscription choices stay distinct', () => {
     { provider: 'minimax', source: 'api', accountKey: `sha256:${'b'.repeat(64)}`, accountLabel: 'Pay-as-you-go', status: 'ok', windows: [] },
     { provider: 'minimax', source: 'api', accountKey: `sha256:${'c'.repeat(64)}`, accountLabel: 'Pay-as-you-go', status: 'ok', windows: [] }
   ];
-  const h = harness(live, []);
-  const choices = h.run('subscriptionAccountChoices().map((choice) => ({ provider: choice.provider.provider, label: choice.label, value: choice.value }))');
+  const choices = harness(live, []).choices();
   assert.equal(choices.length, 3);
   assert.equal(new Set(choices.map(choice => choice.label)).size, 3);
   assert.equal(new Set(choices.map(choice => choice.value)).size, 3);
@@ -99,14 +91,11 @@ test('MiniMax subscription choices stay distinct', () => {
 test('editing and saving a saved-only binding retains its exact account while siblings are live', async () => {
   const live = ['a', 'b'].map((key) => ({ provider: 'workbuddy', accountKey: 'live-' + key, accountName: 'Same nickname', status: 'ok', windows: [] }));
   const h = harness(live, [saved]);
-  h.run("beginSubscriptionEdit('saved-sub')");
-  assert.equal(h.els.subscriptionAccountInput.value, 'workbuddy\0missing-key');
-  await h.run('submitSubscription()');
-  assert.equal(h.written()[0].binding.accountKey, 'missing-key');
-  h.context.target = h.run('subscriptionAccountChoices().at(-1).provider');
-  assert.equal(h.run("subscriptionForAccount(state.settings.subscriptions, 'workbuddy', target)?.id"), 'saved-sub');
-  h.context.target = live[0];
-  assert.equal(h.run("subscriptionForAccount(state.settings.subscriptions, 'workbuddy', target)"), null);
+  const { account, result } = h.resave('saved-sub');
+  assert.equal(account, 'workbuddy\0missing-key');
+  assert.equal(result.record.binding.accountKey, 'missing-key');
+  assert.equal(h.recordFor('workbuddy', h.choices().at(-1).provider)?.id, 'saved-sub');
+  assert.equal(h.recordFor('workbuddy', live[0]), null);
 });
 
 test('other providers heal rotated keys before saved-only choices and still reject duplicate live records', async () => {
@@ -117,31 +106,34 @@ test('other providers heal rotated keys before saved-only choices and still reje
     const record = { ...saved, provider: 'cursor', binding };
     const siblings = kind === 'sole' ? [] : [{ ...account, accountKey: 'other', accountName: 'Other', accountEmail: 'other@example.com' }];
     const h = harness([account, ...siblings], [record]);
-    h.run("beginSubscriptionEdit('saved-sub')");
-    assert.equal(h.els.subscriptionAccountInput.value, 'cursor\0new-key', kind);
-    await h.run('submitSubscription()');
-    assert.equal(h.written()[0].binding.accountKey, 'new-key', kind);
-    h.context.target = account;
-    assert.equal(h.run("subscriptionForAccount(state.settings.subscriptions, 'cursor', target)?.id"), 'saved-sub', kind);
-    assert.equal(h.run("subscriptionAccountChoices().some((choice) => choice.provider.accountKey === 'old-key')"), false, kind);
+    const resaved = h.resave('saved-sub');
+    assert.equal(resaved.account, 'cursor\0new-key', kind);
+    assert.equal(resaved.result.record.binding.accountKey, 'new-key', kind);
+    assert.equal(h.recordFor('cursor', account)?.id, 'saved-sub', kind);
+    assert.equal(h.choices().some((choice) => choice.provider.accountKey === 'old-key'), false, kind);
+    // A second record of the same kind on that account is refused.
+    const duplicate = editorApi.buildRecord({
+      fields: { provider: 'cursor', account: 'cursor\0new-key', kind: 'subscription', currency: 'USD', amount: '5', startDate: '2026-02-01' },
+      list: [record], choices: h.choices(), currencyApi, today: '2026-10-12'
+    });
+    assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate', kind);
   }
   const unavailable = harness([], [{ ...saved, provider: 'cursor' }]);
-  assert.equal(unavailable.run('subscriptionAccountChoices()[0].provider.accountKey'), 'missing-key');
+  assert.equal(unavailable.choices()[0].provider.accountKey, 'missing-key');
 });
 
 test('actual unidentified local discovery rows are not choices, while known encrypted accounts and saved bindings remain', async () => {
   const placeholder = await fetchWorkbuddyLimits({ workbuddyDesktopSessionEnabled: true, workbuddyLocalSessionReason: 'encrypted' }, { env: {} });
-  const h = harness([placeholder], []);
-  assert.equal(h.run('subscriptionAccountChoices().length'), 0);
+  assert.equal(harness([placeholder], []).choices().length, 0);
   for (const realm of ['cn', 'ai']) {
     const key = workbuddyAccountKey('', '', '', '', realm);
     assert.equal(limitProviderPresentationApi.isWorkbuddyPlaceholder({ ...placeholder, region: realm, accountKey: key }), true);
     assert.equal(limitProviderPresentationApi.isWorkbuddyPlaceholder({ ...placeholder, accountKey: workbuddyAccountKey('', 'verified-user', '', '', realm) }), false);
   }
   const bound = harness([placeholder], [{ ...saved, binding: { accountKey: placeholder.accountKey, profileName: 'Previously saved' } }]);
-  assert.equal(bound.run('subscriptionAccountChoices()[0].provider.accountName'), 'Previously saved');
+  assert.equal(bound.choices()[0].provider.accountName, 'Previously saved');
   const known = harness([{ ...placeholder, accountKey: workbuddyAccountKey('', 'known-user'), accountName: 'Known account' }], []);
-  assert.equal(known.run('subscriptionAccountChoices().length'), 1);
+  assert.equal(known.choices().length, 1);
 });
 
 test('malformed discovery retains a known encrypted identity without successful quota until confirmed absence', async (t) => {
@@ -168,9 +160,39 @@ test('malformed discovery retains a known encrypted identity without successful 
   assert.equal(retained.status, 'unavailable');
   assert.equal(retained.accountName, 'Known C');
   assert.deepEqual(retained.windows, []);
-  const h = harness(runtime.getSnapshot().providers, []);
-  assert.equal(h.run(`subscriptionAccountChoices().some((choice) => choice.provider.accountKey === '${key}')`), true);
+  assert.equal(harness(runtime.getSnapshot().providers, []).choices().some((choice) => choice.provider.accountKey === key), true);
   fs.unlinkSync(file);
   await runtime.refresh({ provider: 'workbuddy' }, 'manual');
   assert.equal(runtime.getSnapshot().providers.some((row) => row.accountKey === key), false);
+});
+
+test('one email on two services is not a collision, so neither label grows a hash', () => {
+  const live = [
+    { provider: 'codex', status: 'ok', accountKey: 'sha256:codex-key', accountEmail: 'same@example.com', windows: [] },
+    { provider: 'grok', status: 'ok', accountKey: 'sha256:grok-key', accountEmail: 'same@example.com', windows: [] },
+    { provider: 'codex', status: 'ok', accountKey: 'sha256:other-key', accountEmail: 'other@example.com', windows: [] }
+  ];
+  const labels = harness(live, []).choices().map((choice) => choice.label);
+  assert.deepEqual(labels, ['same@example.com', 'same@example.com', 'other@example.com']);
+});
+
+test('paused accounts stay bindable: a managed Codex login and a paused credential slot', () => {
+  const live = [{ provider: 'codex', status: 'ok', accountKey: 'sha256:active', accountEmail: 'active@example.com', windows: [] }];
+  const codexManagedAccounts = [
+    { id: 'a', accountKey: 'sha256:active', email: 'active@example.com', enabled: true },
+    { id: 'p', accountKey: 'sha256:paused', email: 'paused@example.com', enabled: false }
+  ];
+  const slots = { openrouter: [
+    { id: 's1', enabled: true, accountKey: 'sha256:running', label: 'Running' },
+    { id: 's2', enabled: false, accountKey: 'sha256:resting', label: 'Resting' }
+  ] };
+  const choices = harness(live, [], [], { codexManagedAccounts }, slots).choices()
+    .map((choice) => [choice.provider.provider, choice.label, choice.provider.paused === true]);
+  // The live Codex reading is not duplicated by its managed entry; a running
+  // slot reports through the collector, so only the paused one is added.
+  assert.deepEqual(JSON.parse(JSON.stringify(choices)), [
+    ['codex', 'active@example.com', false],
+    ['codex', 'paused@example.com', true],
+    ['openrouter', 'Resting', true]
+  ]);
 });

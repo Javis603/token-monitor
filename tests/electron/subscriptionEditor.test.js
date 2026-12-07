@@ -1,0 +1,213 @@
+'use strict';
+
+// The subscription editor both Settings and the Dashboard open. Its rules are
+// checked through the plain functions it exports; what only exists as page
+// behaviour is checked against its source, as the rest of the renderer is.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const editor = require('../../src/electron/renderer/subscriptionEditor');
+const currencyApi = require('../../src/shared/currency');
+
+const renderer = path.join(__dirname, '../../src/electron/renderer');
+const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
+const styles = fs.readFileSync(path.join(renderer, 'styles.css'), 'utf8');
+const i18n = fs.readFileSync(path.join(renderer, 'i18n.js'), 'utf8');
+const today = '2026-08-01';
+const localeCount = (key) => i18n.split(`'${key}':`).length - 1;
+
+function cssBlock(css, selector) {
+  const start = css.indexOf(`${selector} {`);
+  assert.notEqual(start, -1, `${selector} rule should exist`);
+  return css.slice(start, css.indexOf('}', start) + 1);
+}
+
+const accounts = [
+  { provider: 'codex', accountKey: 'k1', accountEmail: 'a@example.com', status: 'ok', windows: [] },
+  { provider: 'codex', accountKey: 'k2', accountEmail: 'b@example.com', status: 'ok', windows: [] }
+];
+const choices = accounts.map((provider) => ({ provider, value: editor.accountValue(provider), label: provider.accountEmail }));
+
+function plan(fields = {}) {
+  return {
+    provider: 'codex',
+    account: '',
+    kind: 'subscription',
+    currency: 'USD',
+    amount: '20',
+    planName: 'Plus',
+    interval: 'month',
+    intervalCount: 1,
+    startDate: '2026-07-08',
+    autoRenew: true,
+    ...fields
+  };
+}
+
+const build = (fields, extra = {}) => editor.buildRecord({ fields, list: [], choices, currencyApi, today, ...extra });
+
+test('the account picker tells two address-only accounts apart', () => {
+  const value = editor.accountValue;
+  // Choices are compared by these strings, so two accounts a provider reports
+  // by address alone have to differ here or picking one records the other.
+  assert.notEqual(value({ provider: 'codex', accountEmail: 'a@example.com' }), value({ provider: 'codex', accountEmail: 'b@example.com' }));
+  // One record keeps one value, so reopening lands back on the saved choice.
+  assert.equal(value({ provider: 'codex', accountKey: 'k' }), value({ provider: 'codex', accountKey: 'k' }));
+  // Keys are only unique within a provider, and one address on two providers
+  // is two accounts.
+  assert.notEqual(value({ provider: 'codex', accountEmail: 'a@example.com' }), value({ provider: 'claude', accountEmail: 'a@example.com' }));
+  // `email` is the field the matcher reads, so it counts here too.
+  assert.notEqual(value({ provider: 'codex', email: 'a@example.com' }), value({ provider: 'codex', accountEmail: 'b@example.com' }));
+});
+
+test('one account holds one record of each kind', () => {
+  const existing = [{ id: 's1', provider: 'codex', kind: 'subscription', binding: { accountEmail: 'b@example.com' } }];
+  const clash = (target, excludeId, kind) => editor.recordForAccount(existing, 'codex', target, excludeId, kind, accounts)?.id || null;
+
+  assert.equal(clash(accounts[1]), 's1');
+  // A sibling account is free, and editing the record does not clash with itself.
+  assert.equal(clash(accounts[0]), null);
+  assert.equal(clash(accounts[1], 's1'), null);
+  // The aggregate's copy of the account can read under another display name.
+  assert.equal(clash({ ...accounts[1], accountName: 'work' }), 's1');
+  // A plan and a top-up ledger on one account are two different things.
+  assert.equal(clash(accounts[1], undefined, 'topup'), null);
+
+  const duplicate = build(plan({ account: choices[1].value }), { list: existing });
+  assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate');
+  assert.equal(localeCount('settings.subscriptions.errorDuplicate'), 6);
+});
+
+test('a saved binding reopens on the account it resolves to now', () => {
+  const record = { id: 's1', provider: 'codex', kind: 'subscription', bindingMode: 'account', binding: { accountKey: 'k2' } };
+  assert.equal(editor.boundChoice(record, choices), choices[1].value);
+  // Not bound, or bound to nothing on offer: the form starts unbound.
+  assert.equal(editor.boundChoice({ ...record, bindingMode: 'none', binding: {} }, choices), '');
+  assert.equal(editor.boundChoice({ ...record, binding: { accountKey: 'gone' } }, []), '');
+});
+
+test('a first charge or ledger entry cannot be dated in the future', () => {
+  // `max` on a date input only marks a typed value invalid; it still submits.
+  assert.equal(build(plan({ startDate: '2026-08-02' })).error, 'settings.subscriptions.errorFutureDate');
+  assert.equal(editor.topUpEntry({ date: '2026-08-02', paid: '10', currency: 'USD', currencyApi, today }).error, 'settings.subscriptions.errorFutureDate');
+  assert.equal(localeCount('settings.subscriptions.errorFutureDate'), 6);
+});
+
+test('a plan that does not auto-renew asks when it ends, and stores it there', () => {
+  // A record never carries both dates: a stale override left by the toggle
+  // would keep scheduling charges on a cancelled plan.
+  const renews = build(plan({ date: '2026-09-01' })).record;
+  assert.equal(renews.nextRenewalOverride, '2026-09-01');
+  assert.equal(renews.endDate, null);
+  const ends = build(plan({ autoRenew: false, date: '2026-09-01' })).record;
+  assert.equal(ends.nextRenewalOverride, null);
+  assert.equal(ends.endDate, '2026-09-01');
+  assert.equal(build(plan({ date: '2026-07-08' })).error, 'settings.subscriptions.errorRenewalDate');
+  // The field's label follows what it means.
+  assert.match(source, /renews \? 'settings\.subscriptions\.nextRenewal' : 'settings\.subscriptions\.coverageEnd'/);
+  for (const key of ['coverageEnd', 'errorRenewalDate']) assert.equal(localeCount(`settings.subscriptions.${key}`), 6);
+});
+
+test('an unbound record says so, and a top-up ledger needs an entry to save', () => {
+  const unbound = build(plan()).record;
+  assert.equal(unbound.bindingMode, 'none');
+  assert.equal(build(plan({ kind: 'topup' })).error, 'settings.subscriptions.errorTopUpEntries');
+  const ledger = build(plan({ kind: 'topup', topUps: [{ date: '2026-07-20', amountMinor: 1000 }] })).record;
+  assert.equal(ledger.kind, 'topup');
+  assert.equal(ledger.topUps.length, 1);
+});
+
+for (const whole of ['JPY', 'KRW']) {
+  test(`${whole} rejects fractional plans, new ledger entries and existing ones after a currency switch`, () => {
+    const wholeAmount = 'settings.subscriptions.errorWholeAmount';
+    assert.equal(build(plan({ currency: whole, amount: '0.49' })).error, wholeAmount);
+    const entry = (currency, paid) => editor.topUpEntry({ date: '2026-07-08', paid, currency, currencyApi, today });
+    assert.equal(entry(whole, '0.49').error, wholeAmount);
+    // Added while the record was in dollars, then the currency switched.
+    const cents = entry('USD', '0.49').entry;
+    assert.equal(cents.amountMinor, 49);
+    assert.equal(build(plan({ kind: 'topup', currency: whole, topUps: [cents] })).error, wholeAmount);
+    assert.equal(entry(whole, '15000').entry.amountMinor, 1500000);
+  });
+}
+
+test('a date bound is only written when it actually changes', () => {
+  // Rewriting min/max rebuilds Chromium's date editor and drops the segment
+  // being typed, and this runs on the input's own change event.
+  assert.match(source, /if \(input\.getAttribute\(attribute\) !== value\) input\.setAttribute\(attribute, value\);/);
+  assert.match(source, /setBound\(startDateInput, 'max', today\);/);
+  assert.doesNotMatch(source, /startDateInput\.max = /);
+});
+
+test('removing a ledger entry has to be confirmed, like deleting the record', () => {
+  // A mis-click rewrites the month total the ledger exists to report.
+  assert.match(source, /if \(!armed\) \{\s*remove\.dataset\.icon = 'check';/);
+  assert.match(source, /settings\.subscriptions\.topUpRemoveConfirm/);
+  assert.equal(localeCount('settings.subscriptions.topUpRemoveConfirm'), 6);
+  assert.ok(cssBlock(styles, '.subs-editor-topup-remove.is-armed'));
+});
+
+test('the account seeds the plan name and kind only when chosen, never on a redraw', () => {
+  // Two places put a suggestion in the plan field: an explicit account choice,
+  // and a new record opened already on an account. A redraw of the list only
+  // shows the suggestion as a hint.
+  const seeds = source.match(/planInput\.value = \(account && options\.suggestedPlan\?\.\(account\)\) \|\| '';/g) || [];
+  assert.equal(seeds.length, 2);
+  const apply = source.slice(source.indexOf('const applyAccount = () => {'), source.indexOf('const setProvider'));
+  assert.match(apply, /options\.suggestedPlan/);
+  // A saved record keeps its kind; a preset kind ("Add top-up") is not overridden.
+  assert.match(apply, /if \(!editing\) draft\.kind = subscriptionApi\.isBalanceOnlyAccount\(account\)/);
+  assert.match(source, /if \(!editing && start\.account\) \{[\s\S]*?if \(!start\.kind\) draft\.kind = /);
+  const render = source.slice(source.indexOf('const renderAccounts = () => {'), source.indexOf('const applyAccount'));
+  assert.doesNotMatch(render, /planInput\.value/);
+});
+
+test('the record kind swaps whole field groups, and one currency select serves both', () => {
+  const sync = source.slice(source.indexOf('const syncKind = () => {'), source.indexOf('const summaryHost'));
+  assert.match(sync, /show\(plansSection, !topUp\);/);
+  assert.match(sync, /show\(topUpSection, topUp\);/);
+  // Moved between the two money rows rather than duplicated.
+  assert.match(sync, /const moneySlot = topUp \? currencyRow : amountRow;/);
+  assert.equal((source.match(/const currencyInput = /g) || []).length, 1);
+  // Every account is offered; the kind says which shape is being recorded.
+  assert.doesNotMatch(source, /isCreditsProvider|showAllAccounts/);
+  for (const key of ['topUpInterval', 'topUpRecurring', 'topUpNext', 'topUpNextNote', 'topsUpOn', 'startDateNote', 'nextRenewalNote', 'coverageEndNote', 'topUpEntriesNote', 'showAllAccounts']) {
+    assert.doesNotMatch(i18n, new RegExp(`settings\\.subscriptions\\.${key}'`), `${key} should be gone`);
+  }
+});
+
+test('validation errors are announced inside the editor, above its actions', () => {
+  assert.match(source, /const errorBanner = el\('p', 'subs-editor-error hidden'\);\s*errorBanner\.setAttribute\('role', 'alert'\);/);
+  assert.match(source, /form\.append\([^)]*errorBanner, footer\);/);
+});
+
+test('the editor\'s rows stay shrinkable so a long value cannot widen the sheet', () => {
+  const block = cssBlock(styles, '.subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger)');
+  assert.match(block, /flex: 1 1 0;/);
+  assert.match(block, /min-width: 0;/);
+  const section = cssBlock(styles, '.subs-editor-section');
+  assert.match(section, /flex-direction: column;/);
+  assert.match(section, /gap: 8px;/);
+});
+
+test('both hosts load the one editor', () => {
+  const html = fs.readFileSync(path.join(renderer, 'index.html'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(renderer, 'dashboard/dashboard.html'), 'utf8');
+  for (const [page, script] of [[html, 'subscriptionEditor.js'], [dashboard, '../subscriptionEditor.js']]) {
+    const at = page.indexOf(`<script src="${script}"></script>`);
+    assert.ok(at > page.indexOf('subscriptionUi.js'), `${script} loads after subscriptionUi.js`);
+  }
+  assert.ok(dashboard.indexOf('../subscriptionEditor.js') < dashboard.indexOf('subscriptionsDrawer.js'));
+  const drawer = fs.readFileSync(path.join(renderer, 'dashboard/subscriptionsDrawer.js'), 'utf8');
+  assert.match(drawer, /editorApi\.mount\(container, \{/);
+});
+
+test('a step settles what it shows before it slides in, so the sheet resizes once', () => {
+  // Easing the custom service's fields or the account list open after the step
+  // has arrived grew the sheet a second time.
+  assert.match(source, /const settled = \(change\) => \{\s*const was = live;\s*live = false;\s*try \{ change\(\); \} finally \{ live = was; \}/);
+  assert.match(source, /onPick: [^\n]*\n\s*settled\(\(\) => \{\s*picking = false;\s*setProvider\(id\);\s*syncStep\(\);\s*\}\);\s*enterStep\(form, 1, reduced\(\)\);/);
+  assert.match(source, /settled\(\(\) => \{\s*picking = true;\s*setError\(''\);\s*syncStep\(\);\s*\}\);\s*enterStep\(form, -1, reduced\(\)\);/);
+  assert.match(source, /const toForm = \(then\) => \(\) => \{\s*settled\(\(\) => \{\s*mode = 'form';\s*syncStep\(\);\s*then\?\.\(\);\s*\}\);\s*enterStep\(form, 1, reduced\(\)\);/);
+});

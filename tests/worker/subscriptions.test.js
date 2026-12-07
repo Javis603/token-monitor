@@ -169,3 +169,29 @@ test('the Worker matches the Node hub on tokens and currencies', async () => {
     revision = written.updatedAt;
   }
 });
+
+test('the Worker rejects unsupported currencies inside nested periods and top-up credit conversions', async () => {
+  const { hub } = await hubDO();
+  const badPeriod = await hub.fetch(request('PUT', {
+    subscriptions: [{
+      ...RECORD,
+      periods: [{ startDate: '2026-05-31', amountMinor: 1000, currency: 'ZAR' }]
+    }],
+    baseUpdatedAt: ''
+  }));
+  assert.equal(badPeriod.status, 400);
+  assert.match((await badPeriod.json()).message, /ZAR/);
+
+  const badCredit = await hub.fetch(request('PUT', {
+    subscriptions: [{
+      id: 'top_1',
+      provider: 'openrouter',
+      kind: 'topup',
+      currency: 'CNY',
+      topUps: [{ date: '2026-05-31', amountMinor: 10000, creditAmountMinor: 5000, creditCurrency: 'BTC' }]
+    }],
+    baseUpdatedAt: ''
+  }));
+  assert.equal(badCredit.status, 400);
+  assert.match((await badCredit.json()).message, /BTC/);
+});

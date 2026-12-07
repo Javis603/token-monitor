@@ -1,0 +1,167 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+class FakeElement {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.className = '';
+    this.textContent = '';
+    this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.style = { setProperty() {} };
+    this.classList = {
+      contains: (name) => this.className.split(/\s+/).includes(name),
+      add: (name) => { if (!this.classList.contains(name)) this.className = `${this.className} ${name}`.trim(); },
+      remove: (name) => { this.classList.toggle(name, false); },
+      toggle: (name, on) => {
+        const names = this.className.split(/\s+/).filter((entry) => entry && entry !== name);
+        if (on) names.push(name);
+        this.className = names.join(' ');
+      }
+    };
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  addEventListener(type, listener) { this.listeners.set(type, listener); }
+  click() { this.listeners.get('click')?.(); }
+}
+
+global.document = { createElement: (tag) => new FakeElement(tag), createElementNS: (_, tag) => new FakeElement(tag) };
+const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
+
+test('an account that already holds a record leads to it instead of being a choice', () => {
+  const calls = [];
+  const options = {
+    tile: new FakeElement('span'),
+    name: 'me@example.com',
+    onSelect: () => calls.push('select'),
+    onOpen: () => calls.push('open')
+  };
+  const free = subscriptionUi.accountOption({ ...options, hint: 'Paused', checked: true });
+  const taken = subscriptionUi.accountOption({ ...options, hint: 'Already recorded', record: true, openLabel: 'Edit me@example.com' });
+  const none = subscriptionUi.accountOption({ ...options, tile: null, name: 'Not now' });
+
+  assert.equal(free.getAttribute('role'), 'radio');
+  assert.equal(free.getAttribute('aria-checked'), 'true');
+  // Not a radio that refuses on save: a button to the record, saying so.
+  assert.equal(taken.getAttribute('role'), null);
+  assert.equal(taken.getAttribute('aria-label'), 'Edit me@example.com · Already recorded');
+  assert.ok(taken.children.some((child) => child.className === 'subscription-account-go'));
+
+  free.click();
+  taken.click();
+  assert.deepEqual(calls, ['select', 'open']);
+
+  const ordered = [none, taken, free].sort((a, b) => subscriptionUi.accountOptionRank(a) - subscriptionUi.accountOptionRank(b));
+  assert.deepEqual(ordered, [free, taken, none]);
+});
+
+const renderer = path.join(__dirname, '../../src/electron/renderer');
+const read = (file) => fs.readFileSync(path.join(renderer, file), 'utf8');
+
+test('finished and future records keep their state in the ring, not a tag', () => {
+  const arc = (ring) => ring.children[0].children[1];
+  const ended = subscriptionUi.cycleRing({ ended: true, fraction: 0.8, title: 'Ended 4 Sep' });
+  assert.ok(ended.classList.contains('is-ended'));
+  assert.equal(ended.getAttribute('aria-label'), 'Ended 4 Sep');
+  // No progress is drawn around a stop mark or a countdown to a start.
+  assert.equal(arc(ended).getAttribute('stroke-dashoffset'), arc(ended).getAttribute('stroke-dasharray'));
+  const scheduled = subscriptionUi.cycleRing({ scheduled: true, label: '12', fraction: 0.5 });
+  assert.ok(scheduled.classList.contains('is-scheduled'));
+  assert.equal(scheduled.children[1].textContent, '12');
+  assert.equal(arc(scheduled).getAttribute('stroke-dashoffset'), arc(scheduled).getAttribute('stroke-dasharray'));
+  for (const source of [read('app.js'), read('dashboard/subscriptionsView.js')]) {
+    assert.doesNotMatch(source, /planTag\(t\(`subscriptions\.status\.\$\{status\}`\), 'ended'\)\);\n\s+if \(unbound\)/);
+  }
+});
+
+test('a fold turns its chevron and keeps its open state with the caller', () => {
+  const states = [];
+  const { toggle, body } = subscriptionUi.foldSection({ label: '1 ended', onToggle: (open) => states.push(open) });
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(body.classList.contains('hidden'));
+  assert.ok(toggle.children.some((child) => child.className.includes('cursor-disclosure-icon')));
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.ok(!body.classList.contains('hidden'));
+  toggle.click();
+  assert.deepEqual(states, [true, false]);
+  assert.ok(!subscriptionUi.foldSection({ open: true }).body.classList.contains('hidden'));
+  // Both pages fold a live service's finished records instead of redrawing.
+  const app = read('app.js');
+  assert.match(app, /className: 'subs-acc-fold'/);
+  assert.match(app, /className: 'subs-services-fold'/);
+  assert.doesNotMatch(app, /state\.subscriptionsShowEnded = state\.subscriptionsShowEnded !== true;\s*renderSubscriptionsPanel\(\);/);
+  assert.match(read('dashboard/subscriptionsView.js'), /className: 'subs-acc-fold'/);
+});
+
+test('plan tags read as written and name the plan beside its service', () => {
+  const styles = read('styles.css');
+  const start = styles.indexOf('.subs-tag {');
+  const block = styles.slice(start, styles.indexOf('}', start));
+  assert.doesNotMatch(block, /text-transform|letter-spacing/);
+  for (const source of [read('app.js'), read('dashboard/subscriptionsView.js')]) {
+    assert.doesNotMatch(source, /\[subscriptionText\.serviceLabel\((?:subscription|sub), t\), (?:subscription|sub)\.planName\]\.filter\(Boolean\)\.join\(' · '\)/);
+  }
+});
+
+test('the Dashboard spend chart is the Trends chart, with its controls and motion', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  const dashboard = read('dashboard/dashboard.js');
+  // Keyed `perModel` so service keys are not folded as tool names.
+  assert.match(view, /deps\.charts\.dailyBarsChart\(series, \{[^}]*stackBy: 'model', metric: 'cost', labelKey: 'date'/);
+  assert.match(view, /motion\.animate\(previous, \{ fromZero, root: chart\.plot \}\)/);
+  assert.match(dashboard, /function animateBarGeometry\(previous, \{ fromZero, root = els\.chart \}\)/);
+  // The page's own segmented controls, kept across renders so the indicator slides.
+  assert.match(view, /seg = el\('div', `seg\$\{small \? ' seg--sm' : ''\}`\);\s*seg\.dataset\.control = name;/);
+  assert.doesNotMatch(view, /subscriptionUi\.segmented\(/);
+  assert.doesNotMatch(view, /dash-subs-bar-(?:top|val|mark)/);
+  const i18n = read('i18n.js');
+  assert.equal(i18n.split(/['"]subscriptions\.chart\.planChange['"]:/).length - 1, 7);
+});
+
+test('a block is measured after the change it opens with, and folds the gap it leads', async () => {
+  const style = { opacity: '1', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px', display: 'flex', rowGap: '8px' };
+  const window = { getComputedStyle: () => style };
+  const parent = new FakeElement('div');
+  const block = new FakeElement('div');
+  const below = new FakeElement('div');
+  let height = 20;
+  const calls = [];
+  Object.assign(block, {
+    className: 'hidden',
+    isConnected: true,
+    ownerDocument: { defaultView: window },
+    parentElement: parent,
+    previousElementSibling: null,
+    nextElementSibling: below,
+    getBoundingClientRect: () => ({ height }),
+    animate: (frames) => { calls.push(frames); return { cancel() {} }; }
+  });
+  below.getClientRects = () => [{}];
+  subscriptionUi.reveal(block, true);
+  assert.ok(!block.classList.contains('hidden'));
+  // Rows the caller moves in after asking count towards the open height.
+  height = 56;
+  assert.equal(calls.length, 0);
+  await Promise.resolve();
+  const [closed, open] = calls[0];
+  assert.equal(open.height, '56px');
+  // Leading its group, it takes the gap below it away as it closes.
+  assert.equal(closed.marginTop, '0px');
+  assert.equal(closed.marginBottom, '-8px');
+});
+
+test('the sheet resizes to where the blocks easing inside it will end', () => {
+  const app = read('app.js');
+  const start = app.indexOf('function morphSubscriptionSheet()');
+  const body = app.slice(start, app.indexOf('\n}\n', start));
+  assert.match(body, /animation\.currentTime = animation\.effect\.getComputedTiming\(\)\.endTime;\s*const to = sheet\.getBoundingClientRect\(\)\.height;/);
+  assert.doesNotMatch(body, /if \(easing\) return;/);
+});

@@ -588,3 +588,282 @@ test('a currency with no exchange rate is not silently reinterpreted as USD', ()
     'HKD'
   );
 });
+
+test('explicitly unbound subscriptions and custom services never hijack a sole provider account', () => {
+  const unbound = subscription({
+    provider: 'qoder',
+    bindingMode: 'none',
+    binding: { accountKey: 'sha256:ignored', profileName: 'ignored' }
+  });
+  assert.equal(unbound.bindingMode, 'none');
+  assert.deepEqual(unbound.binding, { profileName: '', accountKey: '', accountEmail: '' });
+  assert.equal(subscriptions.isBoundSubscription(unbound), false);
+  const sole = [{ provider: 'qoder', accountKey: 'sha256:fresh' }];
+  assert.equal(matchProviderAccount(unbound, sole), null);
+  assert.equal(needsRebinding(unbound, [sole[0], { provider: 'qoder', accountKey: 'sha256:other' }]), false);
+
+  const custom = normalizeSubscription({
+    provider: 'custom',
+    customName: 'Midjourney',
+    customColor: '#10B981',
+    planName: 'Standard',
+    amountMinor: 3000,
+    currency: 'USD',
+    startDate: '2026-03-01'
+  }, { currencyApi: currency });
+  assert.equal(custom.provider, 'custom');
+  assert.equal(custom.customName, 'Midjourney');
+  assert.equal(custom.customColor, '#10b981');
+  assert.equal(custom.bindingMode, 'none');
+  assert.equal(subscriptions.isCustomProvider(custom.provider), true);
+  assert.equal(matchProviderAccount(custom, [{ provider: 'custom', accountKey: 'k' }]), null);
+});
+
+test('multi-period subscriptions track cancel-gap-resubscribe and mid-stream plan upgrades accurately', () => {
+  // Period 1: $20/mo Pro from 2026-01-01, cancelled ending 2026-03-01 (2 charges: Jan 1, Feb 1)
+  // Gap in March 2026 ($0)
+  // Period 2: $100/mo Max from 2026-04-01, auto-renewing (charges: Apr 1, May 1, Jun 1 as of 2026-06-15)
+  const initial = subscription({
+    id: 'claude_multi',
+    provider: 'claude',
+    planName: 'Pro',
+    currency: 'USD',
+    amountMinor: 2000,
+    startDate: '2026-01-01'
+  });
+  const cancelled = subscriptions.cancelSubscriptionPeriod(initial, '2026-03-01', { currencyApi: currency });
+  assert.equal(subscriptions.subscriptionStatus(cancelled, '2026-03-15'), 'ended');
+  assert.equal(activeSubscriptions([cancelled], '2026-03-15').length, 0);
+
+  const resumed = subscriptions.resubscribeSubscription(cancelled, {
+    planName: 'Max',
+    currency: 'USD',
+    amountMinor: 10000,
+    interval: 'month',
+    intervalCount: 1,
+    startDate: '2026-04-01',
+    autoRenew: true
+  }, { currencyApi: currency });
+
+  assert.equal(resumed.periods.length, 2);
+  // Top-level projections mirror the latest active period for backward compatibility.
+  assert.equal(resumed.planName, 'Max');
+  assert.equal(resumed.amountMinor, 10000);
+  assert.equal(resumed.startDate, '2026-04-01');
+  assert.equal(resumed.autoRenew, true);
+
+  assert.equal(subscriptions.subscriptionStatus(resumed, '2026-06-15'), 'active');
+  assert.equal(elapsedPeriods(resumed, '2026-06-15'), 5);
+  assert.equal(paidToDateMinor(resumed, '2026-06-15'), (2 * 2000) + (3 * 10000));
+  assert.equal(subscriptions.paidToDateUsd(resumed, currency, '2026-06-15'), 340);
+  // Active coverage excludes the March gap: 2 months (Jan-Feb) + 2 months (Apr-Jun 15) = 4 whole months.
+  assert.equal(subscribedMonths(resumed, '2026-06-15'), 4);
+
+  // Monthly spend history reflects Jan=$20, Feb=$20, Mar=$0 (gap!), Apr=$100, May=$100, Jun=$100.
+  const history = subscriptions.monthlySpendHistory([resumed], currency, 6, '2026-06-15');
+  assert.deepEqual(
+    history.map((b) => [b.month, b.totalUsd]),
+    [
+      ['2026-01', 20],
+      ['2026-02', 20],
+      ['2026-03', 0],
+      ['2026-04', 100],
+      ['2026-05', 100],
+      ['2026-06', 100]
+    ]
+  );
+
+  // Current billing cycle progress on 2026-06-16 (halfway through 30-day June cycle).
+  const progress = subscriptions.currentCycleProgress(resumed, '2026-06-16');
+  assert.equal(progress.cycleStart, '2026-06-01');
+  assert.equal(progress.cycleEnd, '2026-07-01');
+  assert.equal(progress.elapsedDays, 15);
+  assert.equal(progress.totalDays, 30);
+  assert.equal(progress.percent, 50);
+});
+
+test('top-up credit conversion separates actual paid spend from credited balance forecasts (#1382)', () => {
+  // User paid ¥100 CNY on a relay and received $50 USD credit on 2026-08-01.
+  const relay = topUp({
+    currency: 'CNY',
+    topUps: [{
+      date: '2026-08-01',
+      amountMinor: 10000,
+      creditAmountMinor: 5000,
+      creditCurrency: 'USD'
+    }]
+  });
+  assert.equal(subscriptions.hasCreditConversion(relay), true);
+  // Actual spend is ¥100 CNY (not $50 USD!).
+  assert.equal(topUpTotalMinor(relay), 10000);
+  assert.ok(monthlyAmountUsd(relay, currency, '2026-08-11') < 20);
+
+  // Against a $30 USD live balance after 10 days: $50 credited - $30 left = $20 burned -> $2/day, 15 days left.
+  const proj = topUpProjection(relay, 30, '2026-08-11', {
+    currencyApi: currency,
+    balanceCurrency: 'USD'
+  });
+  assert.equal(proj.dailyBurn, 2);
+  assert.equal(proj.daysRemaining, 15);
+  assert.equal(proj.exhaustDate, '2026-08-26');
+});
+
+test('findUnsupportedCurrency catches invalid currencies in top-level, nested periods and top-up credits', () => {
+  assert.equal(subscriptions.findUnsupportedCurrency([
+    { currency: 'USD', periods: [{ currency: 'EUR' }], topUps: [{ creditCurrency: 'CNY' }] }
+  ], currency.CURRENCY_CODES), '');
+  assert.equal(subscriptions.findUnsupportedCurrency([
+    { currency: 'USD', periods: [{ currency: 'ZAR' }] }
+  ], currency.CURRENCY_CODES), 'ZAR');
+  assert.equal(subscriptions.findUnsupportedCurrency([
+    { currency: 'USD', topUps: [{ creditCurrency: 'BTC' }] }
+  ], currency.CURRENCY_CODES), 'BTC');
+});
+
+test('records group by service: accounts of one provider together, ended services last', () => {
+  const today = '2026-07-20';
+  const list = [
+    subscription({ id: 'codex_plus', provider: 'codex', amountMinor: 15600, startDate: '2026-07-09' }),
+    subscription({ id: 'codex_pro', provider: 'codex', amountMinor: 78800, startDate: '2026-07-06' }),
+    subscription({ id: 'claude_pro', provider: 'claude', amountMinor: 14500, startDate: '2026-06-19' }),
+    subscription({ id: 'zed_old', provider: 'zed', amountMinor: 4000, startDate: '2026-01-01', autoRenew: false, endDate: '2026-03-01' }),
+    topUp({ id: 'or_ledger' }),
+    subscription({ id: 'mj_a', provider: 'custom', customName: 'Midjourney', amountMinor: 8000 }),
+    subscription({ id: 'mj_b', provider: 'custom', customName: 'midjourney ', amountMinor: 8000 })
+  ];
+  const groups = subscriptions.groupSubscriptionsByService(list, currency, today);
+
+  assert.deepEqual(groups.map((group) => group.key), ['codex', 'custom:midjourney', 'claude', 'openrouter', 'zed']);
+  const codex = groups[0];
+  // Within a service the dearer plan leads.
+  assert.deepEqual(codex.records.map((record) => record.subscription.id), ['codex_pro', 'codex_plus']);
+  assert.equal(codex.activeCount, 2);
+  const expected = list.slice(0, 2).reduce((sum, entry) => sum + monthlyAmountUsd(entry, currency, today), 0);
+  assert.ok(expected > 0 && Math.abs(codex.monthlyUsd - expected) < 1e-9);
+  // A custom service groups by name, whatever its case or padding.
+  assert.equal(groups[1].records.length, 2);
+  assert.equal(groups[3].topUpCount, 1);
+  assert.equal(groups[3].ended, false);
+  const zed = groups[4];
+  assert.equal(zed.ended, true);
+  assert.equal(zed.monthlyUsd, 0);
+});
+
+test('upcoming charges list the next renewals soonest first and flag plans that end', () => {
+  const today = '2026-07-20';
+  const list = [
+    subscription({ id: 'later', provider: 'claude', amountMinor: 14500, startDate: '2026-06-15' }),
+    subscription({ id: 'soon', provider: 'codex', amountMinor: 15600, startDate: '2026-06-22' }),
+    subscription({ id: 'ending', provider: 'grok', amountMinor: 138900, interval: 'month', startDate: '2026-06-25', autoRenew: false, endDate: '2026-07-25' }),
+    subscription({ id: 'yearly', provider: 'zed', amountMinor: 4000, interval: 'year', startDate: '2026-01-01' }),
+    topUp({ id: 'ledger' })
+  ];
+  const items = subscriptions.upcomingCharges(list, today, 30);
+
+  assert.deepEqual(items.map((item) => [item.subscription.id, item.date, item.days]), [
+    ['soon', '2026-07-22', 2],
+    ['ending', '2026-07-25', 5],
+    ['later', '2026-08-15', 26]
+  ]);
+  assert.equal(items[0].amountMinor, 15600);
+  assert.equal(items[0].currency, 'HKD');
+  // A plan that ends charges nothing more; it is listed for its last day.
+  assert.equal(items[1].ends, true);
+  assert.equal(items[1].amountMinor, 0);
+  assert.equal(subscriptions.upcomingCharges(list, today, 3).length, 1);
+});
+
+test('charges between two dates cover billed, projected, ending and top-up events', () => {
+  const today = '2026-07-20';
+  const list = [
+    subscription({ id: 'monthly', amountMinor: 15600, startDate: '2026-06-09' }),
+    subscription({ id: 'stopping', provider: 'grok', amountMinor: 1000, startDate: '2026-06-25', autoRenew: false }),
+    subscription({ id: 'moved', provider: 'claude', amountMinor: 14500, startDate: '2026-05-03', nextRenewalOverride: '2026-07-28' }),
+    topUp({ id: 'ledger' })
+  ];
+  const events = subscriptions.chargesBetween(list, '2026-07-01', '2026-08-31', today);
+
+  assert.deepEqual(events.map((event) => [event.subscription.id, event.date, event.kind, event.projected]), [
+    ['moved', '2026-07-03', 'charge', false],
+    ['ledger', '2026-07-08', 'topup', false],
+    ['monthly', '2026-07-09', 'charge', false],
+    ['stopping', '2026-07-25', 'ends', true],
+    // The manual next-charge date wins, and later cycles step from it.
+    ['moved', '2026-07-28', 'charge', true],
+    ['monthly', '2026-08-09', 'charge', true],
+    ['moved', '2026-08-28', 'charge', true]
+  ]);
+  assert.equal(events[1].amountMinor, 10000);
+  assert.equal(events[3].amountMinor, 0);
+  // A charge due today is counted once.
+  const due = subscriptions.chargesBetween([list[0]], '2026-07-01', '2026-07-31', '2026-07-09');
+  assert.deepEqual(due.map((event) => [event.date, event.projected]), [['2026-07-09', false]]);
+  assert.deepEqual(subscriptions.chargesBetween(list, '2026-08-01', '2026-07-01', today), []);
+});
+
+test('a plan history edits as drafts: earlier plans run into the next unless they stopped first', () => {
+  const currencyApi = currency;
+  const record = subscriptions.normalizeSubscription({
+    provider: 'codex',
+    periods: [
+      { id: 'plus', planName: 'Plus', amountMinor: 15600, currency: 'HKD', startDate: '2026-03-06', endDate: '2026-10-06', autoRenew: false },
+      { id: 'pro', planName: 'Pro', amountMinor: 78800, currency: 'HKD', startDate: '2026-10-06' }
+    ]
+  });
+  const drafts = subscriptions.periodDrafts(record);
+  // Plus ran into Pro, so its draft keeps no end of its own.
+  assert.deepEqual(drafts.map((period) => [period.id, period.endDate]), [['plus', null], ['pro', null]]);
+  assert.equal(subscriptions.periodDraftError(drafts, { today: '2026-12-07', currencyApi }), null);
+
+  // Moving Pro's start moves where Plus stops.
+  const moved = drafts.map((period) => (period.id === 'pro' ? { ...period, startDate: '2026-10-20' } : period));
+  const settled = subscriptions.settlePeriodDrafts(moved);
+  assert.deepEqual(settled.map((period) => [period.id, period.endDate, period.autoRenew]), [['plus', '2026-10-20', false], ['pro', null, true]]);
+
+  // An earlier plan slots in a cycle before the first, ending where it begins.
+  const earlier = subscriptions.newPeriodDraft(drafts[0], 'earlier', '2026-12-07');
+  assert.equal(earlier.startDate, '2026-02-06');
+  assert.equal(earlier.endDate, null);
+  assert.equal(subscriptions.periodDraftError([earlier, ...drafts], { today: '2026-12-07', currencyApi })?.code, 'amount');
+
+  // A free plan is written as 0 on purpose; only a blank or negative amount is missing.
+  assert.equal(subscriptions.periodDraftError([{ ...earlier, amountMinor: 0 }, ...drafts], { today: '2026-12-07', currencyApi }), null);
+  assert.equal(subscriptions.periodDraftError([{ ...earlier, amountMinor: -100 }, ...drafts], { today: '2026-12-07', currencyApi })?.code, 'amount');
+  assert.deepEqual(['', '  ', '0', '0.00', '12.5', '-1', 'abc'].map(subscriptions.amountMinorFromField), [null, null, 0, 0, 1250, null, null]);
+
+  const check = (periods) => subscriptions.periodDraftError(periods, { today: '2026-12-07', currencyApi })?.code || null;
+  assert.equal(check([{ ...drafts[0], endDate: '2026-11-01' }, drafts[1]]), 'overlap');
+  assert.equal(check([{ ...drafts[0], endDate: '2026-03-01' }, drafts[1]]), 'endDate');
+  assert.equal(check([drafts[0], { ...drafts[1], startDate: '2026-03-06' }]), 'sameStart');
+  assert.equal(check([drafts[0], { ...drafts[1], startDate: '2027-01-01' }]), 'futureDate');
+  assert.equal(check([drafts[0], { ...drafts[1], currency: 'JPY', amountMinor: 150050 }]), 'wholeAmount');
+  // A gap is allowed: Plus stopped in June, Pro began in October.
+  const gap = subscriptions.settlePeriodDrafts([{ ...drafts[0], endDate: '2026-06-06' }, drafts[1]]);
+  assert.equal(gap[0].endDate, '2026-06-06');
+  assert.equal(check([{ ...drafts[0], endDate: '2026-06-06' }, drafts[1]]), null);
+});
+
+test('paid to date counts every billed charge and top-up per service, from the first real payment', () => {
+  const list = [
+    // Plus from March, Pro from October: two plans, one service.
+    { id: 'codex', provider: 'codex', kind: 'subscription', currency: 'USD', periods: [
+      { id: 'p1', planName: 'Plus', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-03-06', autoRenew: false, endDate: '2026-10-06' },
+      { id: 'p2', planName: 'Pro', amountMinor: 10000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-10-06', autoRenew: true }
+    ] },
+    // A free seat started earlier is not where spending starts.
+    { id: 'zed', provider: 'zed', kind: 'subscription', amountMinor: 0, currency: 'USD', interval: 'year', intervalCount: 1, startDate: '2025-09-01', autoRenew: true },
+    { id: 'ds', provider: 'deepseek', kind: 'topup', currency: 'USD', topUps: [{ date: '2026-05-09', amountMinor: 500 }, { date: '2025-12-20', amountMinor: 300 }] }
+  ].map((entry) => subscriptions.normalizeSubscription(entry, { currencyApi: currency }));
+  const today = '2026-12-07';
+
+  assert.equal(subscriptions.firstPaidDate(list), '2025-12-20');
+  const all = subscriptions.paidBetween(list, currency, subscriptions.firstPaidDate(list), today, today);
+  // Plus: Mar–Sep is seven charges; Pro: Oct, Nov, Dec is three.
+  assert.equal(all.byGroup.codex, (7 * 20) + (3 * 100));
+  assert.equal(all.byGroup.deepseek, 8);
+  assert.equal(all.byGroup.zed, undefined);
+  assert.equal(all.totalUsd, 440 + 8);
+  assert.equal(all.count, 12);
+  const year = subscriptions.paidBetween(list, currency, '2026-01-01', today, today);
+  assert.equal(year.totalUsd, 440 + 5);
+});
