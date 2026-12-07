@@ -365,6 +365,7 @@ const { createCodexResetForecastClient } = require('./providers/codex/resetForec
 const { createUpdateInstallQuitGuard, observeUpdateInstallHandoff } = require('./updateInstallQuit');
 const { classifyStreamFailure } = require('./syncConnection');
 const {
+  attachLocalDailySessions,
   attachLocalNativeRanges,
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
@@ -5311,6 +5312,7 @@ function startLocalCollector() {
         withHistoryPreview(stats, [localDevice]);
         attachLocalNativeViews(stats, localDevice);
         attachLocalNativeRanges(stats, localDevice);
+        attachLocalDailySessions(stats, localDevice);
         return stats;
       });
       updateDiscordRpcDisplay(localStats);

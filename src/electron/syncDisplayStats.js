@@ -18,6 +18,27 @@ function nonNegativeNumber(value) {
 // periods of the same stats, so every presentation step and the session deltas
 // treat them like Today and Month. A Hub aggregate spans devices, so ranges
 // there keep coming from History.
+// Retained daily session detail rides the device record but Hub aggregates
+// discard it, so the local display snapshot carries the current device's copy
+// forward for the renderer's entry controls. Only well-formed day entries
+// survive; when detail is genuinely unavailable the field stays absent and
+// the renderer keeps its Unknown fallback.
+function attachLocalDailySessions(stats, localDevice) {
+  if (!stats || typeof stats !== 'object') return stats;
+  delete stats.dailySessionPeriods;
+  const days = localDevice?.dailySessionPeriods;
+  if (!days || typeof days !== 'object' || Array.isArray(days)) return stats;
+  const carried = {};
+  for (const [key, period] of Object.entries(days)) {
+    if (typeof key === 'string' && period && typeof period === 'object'
+      && period.sessions && typeof period.sessions === 'object' && !Array.isArray(period.sessions)) {
+      carried[key] = period;
+    }
+  }
+  if (Object.keys(carried).length) stats.dailySessionPeriods = carried;
+  return stats;
+}
+
 function attachLocalNativeRanges(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   const ranges = localDevice?.nativeRanges;
@@ -305,6 +326,7 @@ function completeLocalSyncStats(stats) {
 }
 
 module.exports = {
+  attachLocalDailySessions,
   attachLocalNativeRanges,
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
