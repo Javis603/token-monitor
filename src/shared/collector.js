@@ -1523,6 +1523,47 @@ async function collectUsageOnce(options) {
     if (typeof options.onProgress !== 'function') return;
     try { options.onProgress({ ...periods, periodWindows, updatedAt: new Date().toISOString() }); } catch (_) {}
   };
+  // Held launch-entry attribution survives an inconclusive read: fill the
+  // served rows from the trusted prior state so an unavailable catalog
+  // cannot erase a confirmed value that no verified revocation removed.
+  // The fresh scan rebuilds every row, so "no evidence this pass" would
+  // otherwise read as "never attributed" — and that is exactly what a
+  // periodic full scan does to rows the frozen anchor previously served.
+  // Sources: the frozen windows, the saved broader periods (a session can
+  // be past-only), and the watch-first map. Driven by the held keys, not
+  // by walking every historical row of the served periods. Progressive
+  // previews apply the same fill before each emit, so a preview never
+  // publishes Unknown over a confirmed entry.
+  const restoreHeldEntriesFor = (periods) => {
+    const trustedPriorState = sessionMetadataFallback || anchor;
+    if (!trustedPriorState && !options.entryAttributionFallback) return;
+    const priorIndex = trustedPriorState
+      ? (trustedPriorState === anchor
+        ? (options.sessionEntryIndex || rebuildSessionEntryIndex(trustedPriorState))
+        : rebuildSessionEntryIndex(trustedPriorState))
+      : Object.keys(options.entryAttributionFallback);
+    const heldFor = trustedPriorState
+      ? (key) => trustedPriorState.today?.sessions?.[key]?.sessionEntry
+        ?? trustedPriorState.month?.sessions?.[key]?.sessionEntry
+        ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
+        ?? trustedPriorState.sessionEntries?.[key]
+      : (key) => options.entryAttributionFallback[key];
+    const restoreHeldEntry = (row, key, held) => {
+      if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
+      if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
+        || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
+      // Fill-or-upgrade, mirroring the anchor fill loop: a held `t3`
+      // outranks a fresh native label the binding check derived on its own,
+      // because only a verified revocation removes a held entry.
+      if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
+    };
+    for (const period of periods) {
+      for (const key of priorIndex) {
+        const held = heldFor(key);
+        if (held) restoreHeldEntry(period.sessions?.[key], key, held);
+      }
+    }
+  };
   if (normalizedClients) {
     const selectedSyncClients = targetRequested ? targetClientsCsv : normalizedClients;
     const syncClients = cursorSnapshot ? withoutCursor(selectedSyncClients) : selectedSyncClients;
@@ -1635,6 +1676,7 @@ async function collectUsageOnce(options) {
         todayPartitions = todayBundle.byClient;
         month = extractScanBundle(windowed.month, { partitions: false }).period;
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        restoreHeldEntriesFor([today, month]);
         emitProgress({ today, month });
         allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
         if (windowed.daysComplete) {
@@ -1652,11 +1694,13 @@ async function collectUsageOnce(options) {
         today = todayBundle.period;
         todayPartitions = todayBundle.byClient;
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
+        restoreHeldEntriesFor([today]);
         emitProgress({ today });
         const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
         month = extractScanBundle(monthJson, { partitions: false }).period;
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        restoreHeldEntriesFor([today, month]);
         emitProgress({ today, month });
         const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
@@ -1766,59 +1810,9 @@ async function collectUsageOnce(options) {
     } else {
       sessionIdentitiesComplete = decorateLocalPeriods({ today, month, allTime }, { retryMisses: true });
     }
-    // Held launch-entry attribution survives an inconclusive read: fill the
-    // served rows from the trusted prior state so an unavailable catalog
-    // cannot erase a confirmed value that no verified revocation removed.
-    // The fresh scan rebuilds every row, so "no evidence this pass" would
-    // otherwise read as "never attributed" — and that is exactly what a
-    // periodic full scan does to rows the frozen anchor previously served.
-    // Sources: the frozen windows, the saved broader periods (a session can
-    // be past-only), and the watch-first map. Driven by the held keys, not
-    // by walking every historical row of the served periods.
-    const trustedPriorState = sessionMetadataFallback || anchor;
-    if (trustedPriorState) {
-      // The caller's attributed-key index (see rebuildSessionEntryIndex) rides
-      // the same anchor object; a bare collectUsageOnce rebuilds it locally.
-      const priorIndex = trustedPriorState === anchor
-        ? (options.sessionEntryIndex || rebuildSessionEntryIndex(trustedPriorState))
-        : rebuildSessionEntryIndex(trustedPriorState);
-      const restoreHeldEntry = (row, key, held) => {
-        if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
-        if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
-          || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
-        // Fill-or-upgrade, mirroring the anchor fill loop: a held `t3`
-        // outranks a fresh native label the binding check derived on its own,
-        // because only a verified revocation removes a held entry.
-        if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
-      };
-      const heldKeys = priorIndex;
-      for (const period of [today, month, allTime]) {
-        for (const key of heldKeys) {
-          const held = trustedPriorState.today?.sessions?.[key]?.sessionEntry
-            ?? trustedPriorState.month?.sessions?.[key]?.sessionEntry
-            ?? trustedPriorState.allTime?.sessions?.[key]?.sessionEntry
-            ?? trustedPriorState.sessionEntries?.[key];
-          if (held) restoreHeldEntry(period.sessions?.[key], key, held);
-        }
-      }
-    } else if (options.entryAttributionFallback) {
-      // The trusted prior state was lost (a failed repricing scan cleared the
-      // anchor). The display-only copy from the last trusted tick still holds
-      // every confirmed attribution, so the served rows keep them instead of
-      // publishing Unknown; verified revocations still exclude their keys.
-      const heldKeys = Object.keys(options.entryAttributionFallback);
-      const restoreHeldEntry = (row, key, held) => {
-        if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
-        if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
-          || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
-        if (held && (!row.sessionEntry || held === SESSION_ENTRY_T3)) row.sessionEntry = held;
-      };
-      for (const period of [today, month, allTime]) {
-        for (const key of heldKeys) {
-          restoreHeldEntry(period.sessions?.[key], key, options.entryAttributionFallback[key]);
-        }
-      }
-    }
+    // Final periods: the same held-entry fill the previews applied, now over
+    // every period including allTime (see restoreHeldEntriesFor).
+    restoreHeldEntriesFor([today, month, allTime]);
     todayPartitions = completeTodayPartitions(todayPartitions, normalizedClients);
     // Partition metadata is internal but must remain as complete as the public
     // period: a later targeted tick re-merges these sessions into `today`.
