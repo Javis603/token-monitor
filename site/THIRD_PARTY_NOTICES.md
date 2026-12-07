@@ -2,8 +2,9 @@
 
 ## React Bits Side Rays
 
-The Side Rays WebGL effect in `scripts/components/SideRays.jsx` is adapted
-from the React Bits component:
+The homepage lighting images `assets/hero-rays.webp` and
+`assets/hero-rays-mobile.webp` are rendered from a shader adapted from the
+React Bits Side Rays component:
 
 - Copyright (c) 2026 David Haz
 - Source: https://github.com/DavidHDev/react-bits
@@ -49,8 +50,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-## OGL
-
-OGL 1.0.11 is by Nathan Gordon and is released into the public domain under
-the Unlicense. Source: https://github.com/oframe/ogl

@@ -4,15 +4,15 @@ import { Marked, Renderer } from "marked";
 
 // Canonical Markdown stays in docs/plugins; only this build imports Marked.
 export const references = [
-  { source: "docs/plugins/README.md", page: "plugin-reference", title: "Plugin API reference" },
-  { source: "docs/plugins/author-ui-options.md", page: "plugin-ui-reference", title: "UI integration reference" },
-  { source: "docs/plugins/distribution-design.md", page: "plugin-distribution-reference", title: "Package and catalog reference" },
-  { source: "docs/plugins/author-data-settings.md", page: "plugin-data-reference", title: "Data and settings reference" },
-  { source: "docs/plugins/author-data-resources.md", page: "plugin-resources-reference", title: "Resource fields and measurement coverage" },
-  { source: "docs/plugins/author-limits.md", page: "plugin-limits-reference", title: "Native quota modules and credentials" },
-  { source: "docs/plugins/author-presentation.md", page: "plugin-presentation-reference", title: "Native icons and quota colors" },
-  { source: "docs/plugins/publishing.md", page: "plugin-publishing-reference", title: "Publishing guide" },
-  { source: "docs/plugins/validation.md", page: "plugin-testing-reference", title: "Author testing and platform acceptance" }
+  { source: "docs/plugins/README.md", page: "plugin-reference", title: "Plugin API reference", description: "Experimental tmApi 1 plugin contract: manifest, lifecycle, trust boundaries, and linked API references." },
+  { source: "docs/plugins/author-ui-options.md", page: "plugin-ui-reference", title: "UI integration reference", description: "Build same-page Token Monitor plugin UI across Home, Page, Notch, Edge Dock, menu bar, and floating bubble surfaces." },
+  { source: "docs/plugins/distribution-design.md", page: "plugin-distribution-reference", title: "Package and catalog reference", description: "Package format (.tmplugin), SHA-256 verification, HTTPS catalogs, Ed25519 signing, and rollback recovery." },
+  { source: "docs/plugins/author-data-settings.md", page: "plugin-data-reference", title: "Data and settings reference", description: "Read captured usage and limit data via ctx.data queries, live subscriptions, and host-managed plugin settings." },
+  { source: "docs/plugins/author-data-resources.md", page: "plugin-resources-reference", title: "Resource fields and measurement coverage", description: "Schema fields, availability flags, pagination coverage, and liveRate semantics for plugin data resources." },
+  { source: "docs/plugins/author-limits.md", page: "plugin-limits-reference", title: "Native quota modules and credentials", description: "Declare native plugin quota modules and host-managed manual credentials in a Token Monitor backend." },
+  { source: "docs/plugins/author-presentation.md", page: "plugin-presentation-reference", title: "Native icons and quota colors", description: "Configure static native icons and quota color palettes in plugin manifests before UI loads." },
+  { source: "docs/plugins/publishing.md", page: "plugin-publishing-reference", title: "Publishing guide", description: "Release naming, packaging, README conventions, and distribution checklist for Token Monitor plugins." },
+  { source: "docs/plugins/validation.md", page: "plugin-testing-reference", title: "Author testing and platform acceptance", description: "Author self-check and platform validation checklist for testing Token Monitor plugins before release." }
 ];
 const repository = "https://github.com/Javis603/token-monitor/blob/main/";
 const escape = value => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -65,9 +65,15 @@ export function referencePage(template, reference, body) {
   if (first < 0 || last < first) throw new Error("Documentation shell has no language articles");
   const notice = `<p data-i18n="docs.referenceLanguage">This reference is generated from the canonical English repository document. Navigation and guides follow your selected language.</p><p><a href="https://raw.githubusercontent.com/Javis603/token-monitor/main/${reference.source}" data-i18n="docs.referenceMarkdown">Read Markdown for agents</a> · <a href="${repository + reference.source}" data-i18n="docs.referenceSource">Repository source</a></p>`;
   const content = body.replace(/(<\/h1>)/, "$1" + notice);
+  const canonicalUrl = `https://javis-ai.com/token-monitor/docs/${reference.page}.html`;
+  const pageTitle = `${reference.title} · Token Monitor Docs`;
   let html = template.slice(0, first) + `<article class="docs-article" data-docs-shared lang="en">${content}</article>` + template.slice(last);
-  html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${escape(reference.title)} · Token Monitor Docs</title>`)
-    .replace(/(<meta (?:name="description"|property="og:description"|property="og:title") content=")[^"]*(">)/g, "$1" + escape(reference.title) + "$2")
+  html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${escape(pageTitle)}</title>`)
+    .replace(/(<meta name="description" content=")[^"]*(">)/g, "$1" + escape(reference.description) + "$2")
+    .replace(/(<meta (?:property="og:title"|name="twitter:title") content=")[^"]*(">)/g, "$1" + escape(pageTitle) + "$2")
+    .replace(/(<meta (?:property="og:description"|name="twitter:description") content=")[^"]*(">)/g, "$1" + escape(reference.description) + "$2")
+    .replace(/(<meta property="og:url" content=")[^"]*(">)/g, "$1" + escape(canonicalUrl) + "$2")
+    .replace(/(<link rel="canonical" href=")[^"]*(">)/g, "$1" + escape(canonicalUrl) + "$2")
     .replace(/<ol class="docs-crumbs">[\s\S]*?<\/ol>/, `<ol class="docs-crumbs"><li><a href="./" data-i18n="docs.crumb">Docs</a></li><li aria-current="page">${escape(reference.title)}</li></ol>`)
     .replace(/<nav class="docs-pager"[\s\S]*?<\/nav>/, "");
   // Active navigation belongs to the generated route, not the borrowed shell.

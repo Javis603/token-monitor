@@ -31,7 +31,7 @@ function historyBounds(owner, rect, workArea, zoom = 1) {
   };
 }
 
-function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner, read, logger = console.log, setTimer = setTimeout, clearTimer = clearTimeout, getOpenMode = () => 'hover', getMaterialOptions = () => ({ enabled: false }), now = Date.now, setFrameTimer = setInterval, clearFrameTimer = clearInterval, setFadeTimer = setInterval, clearFadeTimer = clearInterval, setPointerTimer = setInterval, clearPointerTimer = clearInterval, platform = process.platform, osRelease = os.release(), syncWindowsMaterial = syncWindowsBackdrop, applyShapeMask = maskCardMaterial, readPrimaryButton = () => primaryButtonDown(platform) }) {
+function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner, read, logger = console.log, setTimer = setTimeout, clearTimer = clearTimeout, getOpenMode = () => 'hover', getMaterialOptions = () => ({ enabled: false }), rememberWindow = () => {}, now = Date.now, setFrameTimer = setInterval, clearFrameTimer = clearInterval, setFadeTimer = setInterval, clearFadeTimer = clearInterval, setPointerTimer = setInterval, clearPointerTimer = clearInterval, platform = process.platform, osRelease = os.release(), syncWindowsMaterial = syncWindowsBackdrop, applyShapeMask = maskCardMaterial, readPrimaryButton = () => primaryButtonDown(platform) }) {
   let win = null;
   let owner = null;
   let key = '';
@@ -331,6 +331,11 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
 
   function register() {
     ipcMain.handle('limitsHistory:open', (event, request) => open(event.sender, request));
+    // Only the preview renderer can report a quota selection made in its card.
+    ipcMain.on('limitsHistory:rememberWindow', (event, provider, windowKey) => {
+      if (event.sender !== win?.webContents) return;
+      rememberWindow(provider, windowKey);
+    });
     ipcMain.on('limitsHistory:leave', (event, leavingKey) => {
       if (event.sender === pendingOpen?.parent.webContents && leavingKey === pendingOpen.key && !pendingOpen.interactive) {
         pendingOpen = null;

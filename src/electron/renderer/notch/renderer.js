@@ -183,7 +183,7 @@
         if (target.classList.contains('notch-text-run')) fitNotchTypeface(target);
       }
       const head = contentLayer.querySelector('.notch-summary');
-      if (head) { reportNotchSlots(head); animateNotchNumbers(); }
+      if (head) { reportNotchSlots(head); animateNotchNumbers(); if (typeof syncNativeWave === 'function') syncNativeWave(state.payload?.motion); }
     });
 
     function notchText(item, row, key, used) {
@@ -542,7 +542,41 @@
       shapeLayer.querySelector('.notch-glass-rim').setAttribute('d', frame.shape.d);
     }
 
-    function applyNotchMotion(frame) {
+    let lastNativeWaveKey = JSON.stringify([0, []]);
+    function syncNativeWave(frame) {
+      const epoch = frame?.nativeWaveEpoch ?? 0;
+      const eligible = state.payload?.nativeWave === true && Boolean(frame?.shape)
+        && !(frame.progress > 0) && state.payload?.expanded !== true && frame.moving !== true
+        && state.payload?.summaryMeasurement?.measuring !== true
+        && root.classList?.contains?.('is-notch-resting') !== false
+        && !(typeof prefersReducedMotion === 'function' && prefersReducedMotion() === true);
+      const waves = eligible ? [...(contentLayer.querySelectorAll?.('.notch-summary .notch-wave') || [])] : [];
+      const bars = [];
+      if (waves.length) {
+        root.classList?.toggle('has-native-notch-wave', true);
+        for (const wave of waves) {
+          const nodes = [...(wave.querySelectorAll?.('i') || [])];
+          const color = nodes.length ? (window.getComputedStyle?.(nodes[0])?.backgroundColor || 'rgb(255,255,255)') : 'rgb(255,255,255)';
+          const measured = nodes.map(n => n.getBoundingClientRect?.()).filter(r => r && r.width > 0 && r.height > 0);
+          if (measured.length === nodes.length) {
+            for (const r of measured) {
+              bars.push({
+                x: notchLogicalPoint(r.left),
+                y: notchLogicalPoint(r.top),
+                width: notchLogicalPoint(r.width),
+                height: notchLogicalPoint(r.height),
+                color
+              });
+            }
+          }
+        }
+      }
+      if (!bars.length) root.classList?.toggle('has-native-notch-wave', false);
+      const key = JSON.stringify([epoch, bars]);
+      if (key !== lastNativeWaveKey) { lastNativeWaveKey = key; bridge.setNativeWave?.({ epoch, bars }); }
+    }
+
+    function applyNotchMotion(frame, { syncWave = true } = {}) {
       if (!frame?.shape) return;
       const shape = frame.shape;
       if (!shapeLayer.firstChild) updateShape({ shape });
@@ -579,6 +613,9 @@
         left.style.transform = `translateX(${((frame.summaryEdges?.left ?? restingLeft) - restingLeft + (frame.summaryIconInset || 0) - (Number(header.dataset.notchIconInset) || 0)) / summaryZoom}px) scale(${summaryScale})`;
         right.style.transform = `translateX(${((frame.summaryEdges?.right ?? restingRight) - restingRight) / summaryZoom}px) scale(${summaryScale})`;
       }
+      const resting = !(frame.progress > 0) && state.payload?.expanded !== true;
+      root.classList?.toggle('is-notch-resting', resting);
+      if (syncWave && typeof syncNativeWave === 'function') syncNativeWave(frame);
       const body = contentLayer.querySelector('.notch-body');
       if (body) {
         body.inert = frame.progress < 1;
@@ -616,6 +653,7 @@
       }
       paintRefreshButton();
       root.classList.toggle('is-notch-open', payload.expanded === true);
+      if (payload.expanded === true) root.classList?.toggle('is-notch-resting', false);
       root.classList.toggle('is-notch-attached', payload.geometry.notched === true);
       root.style.setProperty('--notch-zoom', Number(payload.appearance.zoomFactor) || 1);
       const headerActivity = (payload.summary?.items || []).map((item) => item.providerCell ? [
@@ -698,7 +736,11 @@
     });
 
 
+    const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onReducedMotionChange = () => { if (state.payload?.motion) syncNativeWave(state.payload.motion); };
+    reducedMotionMedia?.addEventListener?.('change', onReducedMotionChange);
     window.addEventListener('pagehide', () => {
+      reducedMotionMedia?.removeEventListener?.('change', onReducedMotionChange);
       for (const held of notchNumbers.values()) stopNotchNumber(held);
     }, { once: true });
 

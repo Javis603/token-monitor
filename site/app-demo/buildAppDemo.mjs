@@ -20,7 +20,7 @@ const PAGES = [
 // Bundles sit beside rowIconMasks.js and pluginViews.js, which resolve the
 // shared icon directory from document.currentScript.
 const BUNDLE_DIR = "src/electron/renderer";
-export const SCRIPT_TAG = /[ \t]*<script src="([^"]+)">[\s\S]*?<\/script(?=[\t\n\f\r />])[^>]*>\n?/gi;
+export const SCRIPT_TAG = /[ \t]*<script src="([^"]+)"(?: defer)?>[\s\S]*?<\/script(?=[\t\n\f\r />])[^>]*>\n?/gi;
 
 function bundleName(page) {
   return page.replace(/^src\/electron\/renderer\//, "").replace(/\.html$/, "").replace(/\//g, "-");
@@ -72,7 +72,6 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     // its main process; only that page carries those builders.
     const bridgeFile = page.includes("/edgeDock/") ? "bridge-dock.js" : "bridge.js";
     const relBridge = path.relative(path.dirname(path.join(appRoot, page)), path.join(appRoot, bridgeFile));
-    await writeFile(path.join(bundleDir, `${name}.head.js`), await concatScripts(repoRoot, pageDir, headScripts));
     const i18nIndex = bodyScripts.findIndex(src => path.resolve(pageDir, src) === path.join(rendererDir, "i18n.js"));
     if (i18nIndex < 0) throw new Error("Missing renderer translations in " + page);
     async function writePart(suffix, sources) {
@@ -81,16 +80,21 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
       await writeFile(path.join(bundleDir, file), await concatScripts(repoRoot, pageDir, sources));
       return file;
     }
+    const headBoot = await writePart("head", headScripts);
     const scripts = [
       await writePart("before-i18n", bodyScripts.slice(0, i18nIndex)),
       "i18n.js",
       await writePart("body", bodyScripts.slice(i18nIndex + 1))
     ].filter(Boolean);
+    // Head bootstrap sets appearance classes before the stylesheets load.
+    // The bridge and body bundles defer in order and share the same globals.
+    const script = (file, deferred = true) => `    <script src="${file}?v=${assetVersion}"${deferred ? " defer" : ""}></script>\n`;
     const firstBodyScript = body.search(SCRIPT_TAG);
     const rewrittenBody = body.slice(0, firstBodyScript)
-      + scripts.map(file => `    <script src="${relBundle}/${file}?v=${assetVersion}"></script>\n`).join("")
+      + scripts.map(file => script(`${relBundle}/${file}`)).join("")
       + body.slice(firstBodyScript).replace(SCRIPT_TAG, "");
-    const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "").replace(/(<head>\n?)/, `$1    <script src="${relBridge}?v=${assetVersion}"></script>\n    <script src="${relBundle}/${name}.head.js?v=${assetVersion}"></script>\n`);
+    const rewrittenHead = head.replace(/(<link rel="stylesheet" href="[^"]+\.css)"/g, '$1?v=' + assetVersion + '"').replace(SCRIPT_TAG, "")
+      .replace(/(<head>\n?)/, `$1    <meta name="robots" content="noindex, nofollow">\n    <meta name="color-scheme" content="dark">\n${script(relBridge)}${headBoot ? script(`${relBundle}/${headBoot}`, false) : ""}`);
     await mkdir(path.dirname(path.join(appRoot, page)), { recursive: true });
     await writeFile(path.join(appRoot, page), `${rewrittenHead}</head>${rewrittenBody}`);
   }

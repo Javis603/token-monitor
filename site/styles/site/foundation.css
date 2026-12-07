@@ -133,10 +133,8 @@ code { font-family: var(--mono); }
   inset: 0;
   z-index: -1;
   opacity: 0;
-  background: rgba(6, 7, 10, 0.62);
+  background: rgba(6, 7, 10, 0.94);
   border-bottom: 1px solid var(--hair);
-  -webkit-backdrop-filter: saturate(1.6) blur(22px);
-  backdrop-filter: saturate(1.6) blur(22px);
   transition: opacity 0.4s var(--ease-out);
 }
 .site-header.is-scrolled { padding: 8px 0; }
@@ -227,16 +225,32 @@ code { font-family: var(--mono); }
   .nav { gap: 10px; }
   .brand { gap: 8px; }
   .nav-actions { gap: 4px; }
-  .nav-docs-link, .nav-github-label { display: none; }
-  .nav-github-link, .nav-icon-btn { padding: 0 8px; }
-  .nav-cta { padding: 0 12px; margin-left: 0; }
+  .nav-github-label { display: none; }
+  .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 8px; }
+  .nav-cta { display: none; }
 }
 
-@media (max-width: 370px) {
+@media (max-width: 520px) {
   .nav .brand span { display: none; }
+}
+
+@media (max-width: 390px) {
+  .nav-docs-link { font-size: 12.5px; }
   .nav { position: relative; }
   .lang-menu { position: static; }
 }
+
+.noscript-note {
+  margin-top: 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+.noscript-note a { color: var(--mint); text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -382,13 +396,13 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 .section-tight::before,
 .closing::before { display: none; }
 
-/* Reveal: sections rise once as they enter. */
-.will-reveal > .shell {
+/* Reveal section headings and the download panel. */
+.will-reveal :is(.section-head, .closing-inner) {
   opacity: 0;
-  transform: translateY(28px);
-  transition: opacity 0.9s var(--ease-out), transform 1.1s var(--ease-out);
+  transform: translateY(12px);
+  transition: opacity 0.35s var(--ease-out), transform 0.35s var(--ease-out);
 }
-.will-reveal.is-revealed > .shell { opacity: 1; transform: none; }
+.will-reveal.is-revealed :is(.section-head, .closing-inner) { opacity: 1; transform: none; }
 
 /* ---------- Shared small controls used by several replicas ---------- */
 .seg {
@@ -543,5 +557,5 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
-  .will-reveal > .shell { opacity: 1; transform: none; }
+  .will-reveal :is(.section-head, .closing-inner) { opacity: 1; transform: none; }
 }

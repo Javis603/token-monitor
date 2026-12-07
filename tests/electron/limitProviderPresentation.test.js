@@ -2027,6 +2027,49 @@ test('a saved credential folds its panel only once a fresh record confirms the a
   assert.equal(typeof limitProviderEntry('ollama').limits.rememberOllamaValidation, 'function');
 });
 
+test('the Volcengine settings pill shows the local arkcli setup hint when there are no accounts', () => {
+  const app = readRendererFile('app.js');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const attrs = new Map();
+  const pill = {
+    textContent: '',
+    getAttribute: key => attrs.get(key),
+    setAttribute: (key, value) => attrs.set(key, value)
+  };
+  const localCli = { provider: 'volcengine', source: 'cli', status: 'notConfigured' };
+  const context = vm.createContext({
+    state: { settings: { deviceId: 'desktop' } },
+    document: { getElementById: id => id === 'volcengineAccountStatus' ? pill : null },
+    limitAccountForm: () => ({ accountSlots: true, emptyKey: 'settings.volcengine.statusNotSet' }),
+    accountSlotPanels: new Map([['volcengine', { summary: () => context.summary }]]),
+    limitProviderEnabled: () => context.enabled,
+    settingsLocalDeviceLimitsProviders: () => context.localRows,
+    limitProviderPresentationApi: { limitProviderStatusLabel },
+    t: (key, params) => translate('zh-TW', key, params)
+  });
+  const [tagKeys] = app.match(/const LIMIT_CAPABILITY_TAG_KEYS = \{[\s\S]*?\n\};/);
+  const names = ['translatedLimitCapabilityTag', 'translatedLimitProviderTag', 'setCursorStatusText',
+    'strictLocalProviderStatuses', 'renderExternalProviderStatus'];
+  vm.runInContext([tagKeys, ...names.map(name => functionBody(app, name))].join('\n'), context);
+
+  function render(localRows, summary = { total: 0, linked: 0 }, enabled = true) {
+    Object.assign(context, { localRows, summary, enabled });
+    vm.runInContext("renderExternalProviderStatus('volcengine')", context);
+    assert.equal(attrs.get('aria-label'), pill.textContent);
+    return pill.textContent;
+  }
+
+  const empty = translate('zh-TW', 'settings.volcengine.statusNotSet');
+  assert.equal(render([localCli]), '檢查 arkcli 登入和套餐');
+  assert.equal(render([]), empty);
+  assert.equal(render([{ ...localCli, source: 'api' }]), empty);
+  assert.equal(render([{ ...localCli, stale: true }]), empty);
+  assert.equal(render([{ ...localCli, sourceDeviceId: 'office-pc' }]), empty);
+  assert.equal(render([localCli], undefined, false), empty);
+  const summary = { total: 1, linked: 1 };
+  assert.equal(render([localCli], summary), translate('zh-TW', 'settings.slots.connectedCount', summary));
+});
+
 test('account validation reads the local device raw limits, not the collapsed aggregate', () => {
   const app = readRendererFile('app.js');
   const rawHelper = functionBody(app, 'localDeviceLimitsProviders', 'localProviderStatus');
@@ -3206,6 +3249,14 @@ test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama so
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'volcengine', status: 'unauthorized' }),
     { label: 'Update API key', tone: 'setup' }
+  );
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'cli', status: 'notConfigured' }),
+    { label: 'Check arkcli login and plan', tone: 'setup' }
+  );
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'api', status: 'notConfigured' }),
+    { label: 'Add API key', tone: 'setup' }
   );
   assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'qoder', status: 'notConfigured' }),
@@ -5607,8 +5658,8 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)\);/);
-  assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
+  const statsRead = main.slice(main.indexOf("ipcMain.handle('stats:get',"), main.indexOf("ipcMain.handle('devices:delete',"));
+  assert.match(statsRead, /maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.

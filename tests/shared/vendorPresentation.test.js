@@ -125,6 +125,26 @@ test('Mistral Vibe uses the existing Mistral mark and brand colour', () => {
   assert.equal(trayIconFile('mistral'), 'mistral');
 });
 
+test('ERNIE models use the Wenxin mark and brand colour', () => {
+  const { modelColor, modelVendorFor } = require('../../src/electron/renderer/usageCharts');
+  for (const model of [
+    'ERNIE-4.5-300B-A47B',
+    'ERNIE-X1-Turbo-32K',
+    'ERNIE-Speed-8K',
+    'baidu/ernie-5.5-flash-preview:free',
+    ' ERNIE 5.0 '
+  ]) {
+    assert.equal(modelVendorFor(model), 'ernie', model);
+    assert.equal(modelColor(model), '#167ADF', model);
+  }
+  assert.equal(modelVendorFor('baidu/deepseek-v3'), 'deepseek');
+  assert.equal(modelVendorFor('qianfan-agent-speed-8k'), null);
+  assert.equal(modelVendorFor('ernie-proxy/other-model'), null);
+  assert.equal(modelVendorFor('erniest'), null);
+  assert.equal(ROW_ICON_MASKS.ernie, 'ernie');
+  assert.deepEqual(widgetVendorPalette().ernie, { color: '#167ADF' });
+});
+
 
 test('Gemini CLI overrides leave model branding, identity and stored vendor colours independent', () => {
   const charts = require('../../src/electron/renderer/usageCharts');

@@ -448,6 +448,7 @@
   function modelVendorFor(model) {
     const name = String(model || '').toLowerCase();
     if (/^(cursor-)?auto$/.test(name)) return 'cursor';
+    if (/(?:^\s*|[/])ernie(?:[-_.:\s][^/]*)?$/.test(name)) return 'ernie';
     if (/claude|anthropic|sonnet|opus|haiku/.test(name)) return 'claude';
     if (/gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt/.test(name)) return 'codex';
     if (/gemini|gemma|google/.test(name)) return 'gemini';
@@ -742,7 +743,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow,
+    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

@@ -2842,6 +2842,78 @@
   }
 
   /**
+   * @param {any} row
+   * @param {'client' | 'model'} axis
+   * @returns {Record<string, any>}
+   */
+  function trendSeriesMap(row, axis) {
+    return (axis === 'model' ? row?.perModel : usageCharts.foldClientMap(row?.perClient)) || {};
+  }
+
+  /**
+   * Project accounting before padding the calendar so an absent day stays
+   * distinct from a recorded day with zero usage for the selected series.
+   * @param {any[]} daily
+   * @param {'client' | 'model'} axis
+   * @param {Set<string>} selected
+   */
+  function filterTrendDaily(daily, axis, selected) {
+    if (!selected.size) return daily;
+    const field = axis === 'model' ? 'perModel' : 'perClient';
+    return daily.map(row => {
+      const entries = Object.entries(trendSeriesMap(row, axis)).filter(([id]) => selected.has(id));
+      let tokens = 0;
+      let cost = 0;
+      let unpricedTokens = 0;
+      for (const [, value] of entries) {
+        tokens += n(value?.tokens);
+        cost += n(value?.cost);
+        unpricedTokens += n(value?.unpricedTokens);
+      }
+      return { date: row.date, tokens, cost, unpricedTokens, [field]: Object.fromEntries(entries) };
+    });
+  }
+
+  /**
+   * @param {any[]} daily
+   * @param {'client' | 'model'} [axis]
+   */
+  function buildDailyLedger(daily, axis = 'client') {
+    return daily
+      .slice()
+      .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
+      .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
+        const curDate = String(row?.date || '').slice(0, 10);
+        const prev = list[index + 1];
+        const prevDate = String(prev?.date || '').slice(0, 10);
+        const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
+        const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
+        const prevTokens = n(prev?.tokens);
+        const curTokens = n(row?.tokens);
+        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
+        const tokensBySeries = Object.fromEntries(Object.entries(axis === 'model' ? row?.perModel || {} : row?.perClient || {})
+          .map(([id, value]) => [id, n(/** @type {any} */ (value)?.tokens)]));
+        const topEntry = Object.entries(axis === 'model' ? tokensBySeries : foldClientNumbers(tokensBySeries))
+          .sort(([, a], [, b]) => b - a)[0];
+        const topId = topEntry && topEntry[1] > 0 ? topEntry[0] : '';
+        const topClient = topId ? {
+          id: topId,
+          label: axis === 'model' ? topId : clientDisplayLabel(topId),
+          color: axis === 'model' ? modelColor(topId) : clientColor(topId)
+        } : null;
+        return {
+          date: curDate,
+          tokens: curTokens,
+          cost: n(row?.cost),
+          unpricedTokens: n(row?.unpricedTokens),
+          topClient,
+          deltaPercent,
+          raw: row
+        };
+      });
+  }
+
+  /**
    * Builds the full overview projection for the selected machine & period.
    *
    * @param {{
@@ -2852,6 +2924,7 @@
    *   settings?: any,
    *   statsMode?: string,
    *   liveRatesByDevice?: Record<string, number>,
+   *   desktopLiveRates?: { all: { sample: any, history: any[] } | null, devices: Record<string, { sample: any, history: any[] }> } | null,
    *   rateSample?: any,
    *   deviceRateSamples?: Record<string, any> | Map<string, any>,
    *   rateSamples?: any[],
@@ -3048,13 +3121,30 @@
     });
     const quotas = buildQuotaAccounts(stats, settings, nowMs);
 
+    const desktopLiveRates = options.desktopLiveRates;
+    // With only the local machine visible, the device picker is unavailable
+    // and the local and fleet scopes cover the same live usage.
+    const [firstMachine] = fleet.machines;
+    const singleLocalScope = !fleet.isFleetMode && firstMachine?.isLocal && firstMachine.online
+      && settings.liveTokenRateScope === 'device';
+    const rateDeviceId = activeMachine?.deviceId || (singleLocalScope ? firstMachine.deviceId : null);
+    let scopedRate = desktopLiveRates?.all;
+    if (desktopLiveRates && rateDeviceId) {
+      const { devices } = desktopLiveRates;
+      scopedRate = Object.hasOwn(devices, rateDeviceId) ? devices[rateDeviceId] : null;
+    }
     const velocity = buildLiveVelocityModel({
-      sample: options.rateSample || null,
-      deviceRateSamples: options.deviceRateSamples,
-      rateSamples: options.rateSamples || [],
-      rateSamplesByDevice: options.rateSamplesByDevice,
+      ...(desktopLiveRates ? {
+        sample: scopedRate?.sample,
+        rateSamples: scopedRate?.history
+      } : {
+        sample: options.rateSample,
+        deviceRateSamples: options.deviceRateSamples,
+        rateSamples: options.rateSamples,
+        rateSamplesByDevice: options.rateSamplesByDevice,
+        selectedDeviceId: activeMachine?.deviceId
+      }),
       rateMode: options.rateMode === 'burn' ? 'burn' : 'speed',
-      selectedDeviceId: activeMachine ? activeMachine.deviceId : 'all',
       now: nowMs
     });
 
@@ -3066,31 +3156,7 @@
       : Math.max(0, n(stats?.sessionDetailsOmitted?.[periodKey]));
     const sessionsIncomplete = (omittedSessionCount > 0 && options.syncedPagesLoaded !== true) || derivedIncomplete;
 
-    const dailyLedger = (scopedHistory.daily || [])
-      .slice()
-      .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
-      .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
-        const curDate = String(row?.date || '').slice(0, 10);
-        const prev = list[index + 1];
-        const prevDate = String(prev?.date || '').slice(0, 10);
-        const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
-        const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
-        const prevTokens = n(prev?.tokens);
-        const curTokens = n(row?.tokens);
-        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
-        const topClientEntry = Object.entries(foldClientNumbers(
-          Object.fromEntries(Object.entries(row?.perClient || {}).map(([k, v]) => [k, /** @type {any} */ (v)?.tokens]))
-        )).sort((a, b) => b[1] - a[1])[0];
-        return {
-          date: curDate,
-          tokens: curTokens,
-          cost: n(row?.cost),
-          unpricedTokens: n(row?.unpricedTokens),
-          topClient: topClientEntry ? { id: topClientEntry[0], label: clientDisplayLabel(topClientEntry[0]), color: clientColor(topClientEntry[0]) } : null,
-          deltaPercent,
-          raw: row
-        };
-      });
+    const dailyLedger = buildDailyLedger(scopedHistory.daily);
 
     const baseOverview = {
       fleet: { ...fleet, aggregateAccounting },
@@ -3155,6 +3221,10 @@
     buildTopologyGraph,
     isometricHeatmapSvg,
     buildActivityInsights,
+    buildDailyLedger,
+    clientDisplayLabel,
+    filterTrendDaily,
+    trendSeriesMap,
     buildScopedOverview
   };
 });

@@ -812,7 +812,7 @@ test('incremental replay treats fully pruned session rows as tombstones', (t) =>
   const refreshed = createSessionUsageArchiveStore(options);
   const rebased = createSessionUsageArchiveStore(options);
   const oldDate = new Date(2026, 8, 15, 8, 0);
-  // Past the native ranges' 30 retained days, so the ended Today is not kept
+  // Past the daily ranges' retained days, so the ended Today is not kept
   // as a day and the row is pruned completely.
   const newDate = new Date(2026, 9, 20, 8, 0);
 

@@ -3527,6 +3527,40 @@ test('history hover is automatic by default and optional without adding a separa
   } finally { global.setTimeout = nativeSetTimeout; global.clearTimeout = nativeClearTimeout; }
 });
 
+test('Reset forecast blocks new history hover while the rest of the account still opens it', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = [];
+  let activeKey = 'previous-account';
+  const history = { key: () => 'codex', activeKey: () => activeKey, open: async key => opened.push(key), enter() {}, leave() {} };
+  const row = dockView({ codexResetForecastEnabled: true }, { history }).renderLimitProviderRow('codex', 'Codex', {
+    provider: 'codex', status: 'ok', windows: [{ kind: 'weekly', usedPercent: 20 }]
+  }, '#123456');
+  row.isConnected = true;
+  row.getBoundingClientRect = () => ({ x: 0, y: 0, width: 300, height: 100 });
+  const forecast = row.find('codex-reset-forecast');
+  const title = row.find('limit-name-title');
+  forecast.closest = selector => selector === '.codex-reset-forecast' ? forecast : null;
+  title.closest = () => null;
+  row.contains = node => [...row.walk()].includes(node);
+  let overForecast = true;
+  const query = row.querySelector.bind(row);
+  row.querySelector = selector => selector === '.codex-reset-forecast:hover' ? (overForecast ? forecast : null) : query(selector);
+
+  row.listeners.pointerenter();
+  assert.deepEqual(opened, [], 'entering through the forecast cannot switch a visible preview');
+  overForecast = false;
+  row.listeners.pointerover({ target: title, relatedTarget: forecast });
+  t.mock.timers.tick(160);
+  assert.deepEqual(opened, ['codex'], 'moving from the forecast to the title restores hover');
+
+  activeKey = '';
+  row.listeners.pointerenter();
+  overForecast = true;
+  row.listeners.pointerover({ target: forecast, relatedTarget: title });
+  t.mock.timers.tick(160);
+  assert.deepEqual(opened, ['codex'], 'moving through the account to the forecast cancels the timer');
+});
+
 test('a spend-only account can open history without inventing a percentage or adding an icon', () => {
   const opened = [];
   const history = { key: () => 'spend-account', open: async (...args) => opened.push(args), enter() {}, leave() {} };

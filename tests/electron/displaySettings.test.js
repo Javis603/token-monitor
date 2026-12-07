@@ -152,14 +152,17 @@ function createWindowSettingsFixture({ platform = 'darwin', prefs = {} } = {}) {
   edgeMoreDetails.append(
     reg('label', 'edgeDockWindowsBackdropRow', 'settings-item'),
     reg('label', 'edgeDockMacBackdropRow', 'settings-item'),
-    itemWith(reg('input', 'edgeDockWarnColorsInput')),
-    itemWith(reg('input', 'edgeDockRunningIndicatorInput')),
     reg('label', 'edgeDockHapticRow', 'settings-item')
   );
   edgeMore.append(edgeMoreDetails);
   edgeDockOptions.append(edgeMore);
   const edgeComposerRow = reg('div', 'edgeDockComposerRow');
-  edgeComposerRow.append(reg('div', 'edgeDockComposer'));
+  edgeComposerRow.append(
+    reg('div', 'edgeDockComposer'),
+    itemWith(reg('select', 'edgeDockHistoryOpenModeInput')),
+    itemWith(reg('input', 'edgeDockWarnColorsInput')),
+    itemWith(reg('input', 'edgeDockRunningIndicatorInput'))
+  );
   presenceGroup.append(edgeDockLabel, edgeDockOptions, edgeComposerRow);
 
   // Notch
@@ -278,6 +281,12 @@ test('display switcher defaults to main, adapts tiles per OS, and stops shortcut
   const visibilityRow = edgePage.querySelector('#edgeDockModeLabel').closest('.settings-item');
   const placementRows = visibilityRow.parent.children;
   assert.equal(placementRows[placementRows.indexOf(visibilityRow) + 1].id, 'edgeDockTriggerRangeRow');
+  const composer = edgePage.querySelector('#edgeDockComposer');
+  const itemRows = composer.parent.children;
+  const afterComposer = itemRows.indexOf(composer) + 1;
+  assert.deepEqual(itemRows.slice(afterComposer, afterComposer + 3).map((row) => row.children[0].id), [
+    'edgeDockHistoryOpenModeInput', 'edgeDockWarnColorsInput', 'edgeDockRunningIndicatorInput'
+  ]);
 
   f.controller.open('main');
   assert.equal(f.controller.active, 'main');

@@ -18,11 +18,15 @@ test('read-only SQLite initialization returns an open connection to its caller',
     close() { closes++; }
   } };
   assert.equal(openDb('fixture.sqlite', sqlite), connection);
-  assert.deepEqual(statements, ['PRAGMA busy_timeout = 250', 'PRAGMA query_only = ON']);
+  assert.deepEqual(statements, [
+    'PRAGMA busy_timeout = 250',
+    'PRAGMA query_only = ON',
+    'PRAGMA temp_store = MEMORY'
+  ]);
   assert.equal(closes, 0);
 });
 
-for (const failingStatement of ['PRAGMA busy_timeout = 250', 'PRAGMA query_only = ON']) {
+for (const failingStatement of ['PRAGMA busy_timeout = 250', 'PRAGMA query_only = ON', 'PRAGMA temp_store = MEMORY']) {
   test(`read-only SQLite closes its connection when ${failingStatement} fails`, () => {
     for (const closeThrows of [false, true]) {
       const initializationError = new Error('initialization failed');

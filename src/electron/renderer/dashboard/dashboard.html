@@ -6,6 +6,10 @@
     <title>Usage Dashboard</title>
     <link rel="stylesheet" href="../styles.css" />
     <link rel="stylesheet" href="dashboard.css" />
+    <script src="../../../shared/clientCatalog.js"></script>
+    <script src="../../../shared/vendorPresentation.js"></script>
+    <script src="../themePresets.js"></script>
+    <script src="../appearanceBoot.js"></script>
   </head>
   <body>
     <div id="dashShell" class="dash-shell">
@@ -48,6 +52,13 @@
               <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="home.limits">Limits</span><input type="checkbox" id="dashShowQuotas"></label>
               <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="settings.home.showLimitBars">Highlight low limits</span><input type="checkbox" id="dashHighlightLowLimits"></label>
               <button type="button" id="dashQuotaOrderOpen" class="main-view-link" aria-controls="dashQuotaOrder" data-i18n="dashboard.settings.quotaOrder">Limit provider order</button>
+              <div class="settings-item">
+                <label for="dashRibbonMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.ribbonMode">Usage bar grouping</label>
+                <select id="dashRibbonMode">
+                  <option value="tools" data-i18n="dashboard.settings.ribbonTools">AI tools</option>
+                  <option value="tokens" data-i18n="dashboard.settings.ribbonTokens">Token types</option>
+                </select>
+              </div>
               <div class="settings-item">
                 <label for="dashFlowMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.flowMode">Live Flow animation</label>
                 <select id="dashFlowMode">
@@ -118,7 +129,7 @@
                 <div class="dash-hero-tracks">
                   <div id="dashHeroRibbon" class="dash-ribbon" aria-hidden="true"></div>
                   <div class="dash-hero-legend">
-                    <div id="dashHeroAnatomy" class="dash-anatomy"></div>
+                    <div id="dashHeroAnatomy" class="dash-anatomy" role="group"></div>
                     <span id="dashHeroCacheItem" class="dash-hero-meta-item hidden">
                       <span class="dash-hero-metric-label dash-hero-metric-cache" data-i18n="dashboard.hero.cacheHit">Cache hit</span>
                       <strong id="dashHeroCache" class="dash-hero-meta-v">—</strong>
@@ -249,9 +260,20 @@
                     <button type="button" class="seg-btn active" data-tmetric="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
                     <button type="button" class="seg-btn" data-tmetric="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
                   </div>
-                  <div class="seg" data-control="stack">
-                    <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
-                    <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                  <div class="dash-trend-series-controls">
+                    <div class="seg" data-control="stack">
+                      <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
+                      <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                    </div>
+                    <button id="dashTrendFilterTrigger" type="button" class="dash-trend-filter-trigger" popovertarget="dashTrendFilter" aria-expanded="false" aria-haspopup="dialog"><span></span></button>
+                  </div>
+                  <div id="dashTrendFilter" class="settings-help-popover dash-trend-filter" popover="auto" role="dialog" aria-label="Filter trends">
+                    <input id="dashTrendFilterSearch" type="search" autocomplete="off" autofocus>
+                    <div id="dashTrendFilterOptions" class="dash-trend-filter-options"></div>
+                    <div class="dash-trend-filter-actions">
+                      <button id="dashTrendFilterClear" type="button" class="seg-btn" data-i18n="dashboard.filter.clear">Clear selection</button>
+                      <button type="button" class="seg-btn" popovertarget="dashTrendFilter" popovertargetaction="hide" data-i18n="dashboard.filter.done">Done</button>
+                    </div>
                   </div>
                   <div id="rangeSelect" class="dash-range-group"></div>
                 </div>
@@ -291,8 +313,6 @@
     </aside>
     <div id="dashTooltip" class="dash-tooltip" popover="manual" role="tooltip" aria-hidden="true"></div>
 
-    <script src="../../../shared/clientCatalog.js"></script>
-    <script src="../../../shared/vendorPresentation.js"></script>
     <script src="../rowIconMasks.js"></script>
     <script src="../../../shared/limits/providers.js"></script>
     <script src="../../../shared/limits/windowLabels.js"></script>
@@ -322,7 +342,7 @@
     <script src="../tokenRatePresentation.js"></script>
     <script src="../../tokenNumberAnimation.js"></script>
     <script src="../usageCharts.js"></script>
-    <script src="../themePresets.js"></script>
+    <script src="../liveRateCard.js"></script>
     <script src="../i18n.js"></script>
     <script src="../../../shared/currency.js"></script>
     <script src="../../../shared/compactMoney.js"></script>

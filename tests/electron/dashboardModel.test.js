@@ -2547,3 +2547,52 @@ test('workspace and Flow hub client marks use canonical ids ordered by tokens', 
   const unpriced = model.buildTopologyGraph({ sessions: [{ ...session('u', 'codex', 10), unpricedTokens: 10 }] });
   assert.equal(unpriced.hubs[0].unpricedTokens, 10);
 });
+
+test('Trends tool selection folds legacy aliases and projects the same accounting for charts and ledger', () => {
+  const history = [
+    { date: '2026-11-26', tokens: 40, cost: 1, perClient: { codex: { tokens: 40, cost: 1 } } },
+    {
+      date: '2026-11-28', tokens: 200, cost: 7, unpricedTokens: 21,
+      perClient: {
+        antigravity: { tokens: 20, cost: 1, unpricedTokens: 4 },
+        'antigravity-cli': { tokens: 10, cost: 2, unpricedTokens: 6 },
+        codex: { tokens: 30, cost: 1, unpricedTokens: 3 },
+        claude: { tokens: 140, cost: 3, unpricedTokens: 8 }
+      }
+    }
+  ];
+  const selected = model.filterTrendDaily(history, 'client', new Set(['antigravity', 'codex']));
+  const daily = usageCharts.dailyWindow(selected, { todayKey: '2026-11-28' });
+  const bars = usageCharts.dailyBarsChart(daily);
+  const candles = usageCharts.candleChart(daily, { metric: 'cost', bucketDays: 3 });
+  const ledger = model.buildDailyLedger(selected);
+  assert.deepEqual(bars.bars.map(row => [row.total, row.hasRecord]), [[40, true], [0, false], [60, true]]);
+  assert.deepEqual(bars.keys, ['codex', 'antigravity']);
+  assert.equal(candles.candles[0].close, 4);
+  assert.equal(ledger[0].tokens, 60);
+  assert.equal(ledger[0].cost, 4);
+  assert.equal(ledger[0].unpricedTokens, 13);
+  assert.equal(ledger[0].deltaPercent, null);
+  assert.equal(history[1].tokens, 200);
+  assert.strictEqual(model.filterTrendDaily(history, 'client', new Set()), history);
+});
+
+test('Trends model selection uses model accounting and recalculates the ledger day change', () => {
+  const history = [
+    { date: '2026-11-27', tokens: 20, cost: 1, perModel: { 'gpt-5': { tokens: 20, cost: 1 } } },
+    {
+      date: '2026-11-28', tokens: 100, cost: 4,
+      perClient: { codex: { tokens: 100, cost: 4 } },
+      perModel: { 'gpt-5': { tokens: 30, cost: 2 }, 'gpt-5-mini': { tokens: 70, cost: 2 } }
+    },
+    { date: '2026-11-29', tokens: 80, cost: 3, perModel: { 'gpt-5-mini': { tokens: 80, cost: 3 } } }
+  ];
+  const selected = model.filterTrendDaily(history, 'model', new Set(['gpt-5']));
+  const ledger = model.buildDailyLedger(selected, 'model');
+  assert.deepEqual(ledger.map(row => row.tokens), [0, 30, 20]);
+  assert.deepEqual(ledger.map(row => row.deltaPercent), [-100, 50, null]);
+  assert.equal(ledger[0].topClient, null);
+  assert.equal(ledger[1].topClient.label, 'gpt-5');
+  assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
+  assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
+});

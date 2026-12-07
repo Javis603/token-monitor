@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   setLimitsDemand: (active) => ipcRenderer.send('topNotch:limitsDemand', active),
   reportNotchSize: (height, slots, summaryMeasurement) => ipcRenderer.send('topNotch:size', { height, slots, summaryMeasurement }),
   reportMotionFrame: (id, elapsed) => ipcRenderer.send('topNotch:frame', { id, elapsed }),
+  setNativeWave: (payload) => ipcRenderer.send('topNotch:nativeWave', payload),
   onAnimate: (callback) => subscribe('topNotch:animate', callback),
   onMotion: (callback) => subscribe('topNotch:motion', callback),
   dismiss: () => ipcRenderer.send('topNotch:dismiss'),
@@ -23,6 +24,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   toggleRateMode: () => ipcRenderer.send('topNotch:toggleRateMode'),
   switchCodexAccount: (accountId) => ipcRenderer.invoke('topNotch:switchCodexAccount', { accountId }),
   onRender: (callback) => subscribe('topNotch:render', callback),
+  onVisibility: (callback) => subscribe('topNotch:visibility', callback),
   // Plugin pages: which views the open panel shows, and their content.
   setPluginDemand: (refs) => ipcRenderer.send('topNotch:pluginDemand', { refs }),
   onPluginViews: (callback) => subscribe('plugins:views', callback),

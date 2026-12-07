@@ -129,10 +129,12 @@ test('Muse polls only usage JSON with closed stdin, bounded output and auto-upda
   let ended = false;
   await runMuseUsageCli('/bin/muse', {
     env: { PATH: '/bin', MUSE_NO_AUTO_UPDATE: '0' },
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
     execFile(command, args, options, callback) {
       assert.equal(command, '/bin/muse');
       assert.deepEqual(args, ['usage', '--json']);
       assert.equal(options.env.MUSE_NO_AUTO_UPDATE, '1');
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
       assert.equal(options.timeout, 15000);
       assert.equal(options.killSignal, 'SIGKILL');
       assert.equal(options.maxBuffer, 256 * 1024);

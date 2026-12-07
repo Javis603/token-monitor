@@ -112,7 +112,7 @@
    fill: a filter applies after the meter's own rounded clip, which the scaled
    fill's corners need. */
 .edge-dock-cell.is-focused .edge-dock-ring-fill,
-.limit-row[data-limit-history]:is(:hover, :focus-visible, .is-history-active) .limit-meter {
+.limit-row[data-limit-history]:is(:hover:not(:has(.codex-reset-forecast:hover)), :focus-visible, .is-history-active) .limit-meter {
   filter: drop-shadow(0 0 3px var(--mark-glow-color));
 }
 .limit-row[data-limit-history] .limit-meter { transition: filter 180ms ease; }
@@ -4352,7 +4352,7 @@ html.is-windows .settings-panel select option {
   box-shadow: inset 0 1px 0 rgba(var(--overlay-rgb), 0.075);
   pointer-events: none;
   transform: translate3d(calc(var(--period-index) * (100% + 2px)), 0, 0);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 220ms cubic-bezier(0.32, 1.18, 0.48, 1);
 }
 .tab {
   position: relative;
@@ -7288,8 +7288,7 @@ html.is-windows .limit-live-badge {
 .edge-dock-session-cache.limit-detail-tooltip-wrap,
 .session-models.limit-detail-tooltip-wrap,
 .row-title.limit-detail-tooltip-wrap,
-.detail-ex-title.limit-detail-tooltip-wrap,
-.live-token-rate.limit-detail-tooltip-wrap {
+.detail-ex-title.limit-detail-tooltip-wrap {
   display: inline-flex;
   width: auto;
   height: auto;
@@ -7942,6 +7941,7 @@ html.is-windows .limit-live-badge {
 }
 .live-token-rate {
   position: absolute;
+  anchor-name: --footer-live-rate;
   left: 50%;
   display: inline-flex;
   height: 30px;
@@ -7960,44 +7960,158 @@ html.is-windows .limit-live-badge {
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
   transition: color 140ms ease, background-color 140ms ease, opacity 180ms ease;
 }
-.live-token-rate.limit-detail-tooltip-wrap {
-  position: absolute;
-  height: 30px;
-}
-.live-token-rate .limit-detail-tooltip {
-  right: auto;
-  left: anchor(center);
-  translate: -50% 0;
-  max-width: min(360px, calc(100vw - 24px));
-  grid-template-columns: minmax(0, 1fr) max-content;
-  column-gap: 16px;
-  row-gap: 6px;
-  padding: 10px 12px;
-  font-size: 0.6875rem;
+.live-rate-card {
+  --live-rate-card-padding: 12px 14px 10px;
+  gap: 10px;
+  font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  font-size: 11px;
   font-weight: 400;
-  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   text-align: left;
 }
-.live-token-rate .limit-detail-tooltip::after {
+.live-rate-card-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+.live-rate-card-title { color: var(--muted); letter-spacing: 0.02em; }
+.live-rate-card-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 55%;
+  color: var(--muted);
+  font-size: 10px;
+}
+.live-rate-card-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-rate-card-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.5;
+}
+.live-rate-card-status.is-live .live-rate-card-dot { background: var(--success); opacity: 1; }
+.live-rate-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42%;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0;
+}
+.live-rate-headline { display: flex; flex-direction: column; gap: 6px; margin: -2px 0 2px; }
+.live-rate-figure {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: fit-content;
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.live-rate-figure { cursor: pointer; transition: background-color 140ms ease; }
+button.live-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
+button.live-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.live-rate-swap {
+  position: absolute;
+  right: -12px;
+  top: 0;
+  color: var(--muted);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1; }
+.live-rate-figure strong {
+  font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.live-rate-unit { color: var(--muted); font-size: 13px; font-weight: 600; line-height: 1.2; }
+.live-rate-secondary { color: var(--muted); line-height: 1.2; }
+.live-rate-overview.is-burn .live-rate-figure strong { font-size: 24px; }
+.live-rate-overview.is-burn .live-rate-unit { font-size: 11px; }
+.live-rate-overview.is-idle .live-rate-headline { color: var(--muted); }
+.live-rate-overview.is-idle .live-rate-chart { opacity: 0.7; }
+.live-rate-chart { min-width: 0; color: color-mix(in srgb, var(--text) 65%, var(--accent)); }
+.live-rate-chart svg { display: block; width: 100%; height: 52px; overflow: visible; }
+.live-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.live-rate-chart .live-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
+.live-rate-chart circle { fill: currentColor; }
+.live-rate-models { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.live-rate-device { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.live-rate-device.is-separated { margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--row-divider); }
+.live-rate-model {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: 7px;
+}
+.live-rate-model .row-icon { width: 12px; height: 12px; }
+.live-rate-model-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.live-rate-model-value { color: var(--muted); text-align: right; white-space: nowrap; }
+
+.live-token-rate-card {
+  --live-rate-card-gap: 5px;
+  --live-rate-card-border: 1px;
+  position-anchor: --footer-live-rate;
+  /* The area above the anchor caps long lists without stretching short cards. */
+  position-area: top center;
+  inset: auto;
+  align-self: end;
+  margin-bottom: var(--live-rate-card-gap);
+  width: calc(280px + 2 * var(--live-rate-card-border));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100% - var(--live-rate-card-gap) - 8px);
+  box-sizing: border-box;
+  border-width: var(--live-rate-card-border);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+}
+.live-token-rate-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  padding: var(--live-rate-card-padding);
+  border-radius: inherit;
+  color: var(--text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-app-region: no-drag;
+}
+.live-token-rate-card:popover-open .live-token-rate-card-body { pointer-events: auto; }
+/* Bridge the gap so the card stays open while the pointer moves up to scroll. */
+.live-token-rate-card:popover-open::before {
+  position: absolute;
+  inset: auto 0 calc(-1 * (var(--live-rate-card-gap) + var(--live-rate-card-border)));
+  height: calc(var(--live-rate-card-gap) + var(--live-rate-card-border));
+  pointer-events: auto;
+  content: '';
+}
+.live-token-rate-card::after {
   right: auto;
   left: calc(50% - 4px);
-}
-.live-token-rate .limit-detail-tooltip-row span:first-child {
-  text-align: left;
-}
-.live-token-rate .live-token-rate-model-name { display: flex; align-items: center; gap: 7px; }
-.live-token-rate .live-token-rate-model-name .row-icon { width: 12px; height: 12px; flex: 0 0 12px; }
-.live-token-rate .live-token-rate-model-name .live-token-rate-model-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: inherit;
-  opacity: 1;
-  text-align: left;
 }
 
 .live-token-rate:hover {
@@ -8035,11 +8149,11 @@ html.is-windows .limit-live-badge {
 .footer.live-token-rate-enabled {
   --view-switcher-max-width: min(112px, max(0px, calc(50% - 66px)));
 }
-.footer.live-token-rate-obscured .live-token-rate,
-.footer:has(.utility-actions:hover) .live-token-rate,
-.footer:has(.utility-actions :focus-visible) .live-token-rate,
-.footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .live-token-rate,
-.shell.settings-open .footer .live-token-rate {
+.footer.live-token-rate-obscured :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.utility-actions:hover) :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.utility-actions :focus-visible) :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) :is(.live-token-rate, .live-token-rate-card),
+.shell.settings-open .footer :is(.live-token-rate, .live-token-rate-card) {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
@@ -11029,7 +11143,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .view-icon-plugin { -webkit-mask-image: url("icons/settings/plugins.svg"); mask-image: url("icons/settings/plugins.svg"); }
 .shell.plugin-page-mode > .total-panel,
 .shell.plugin-page-mode .title-controls > .tabs,
-.shell.plugin-page-mode #liveTokenRate { display: none; }
+.shell.plugin-page-mode :is(.live-token-rate, .live-token-rate-card) { display: none; }
 
 .plugin-main-panel { flex: 1; min-height: 0; overflow: hidden; }
 .plugin-main-page:focus { outline: none; }

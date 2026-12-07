@@ -67,6 +67,22 @@ function dailySessionsCoverSummary(days, summary) {
   return true;
 }
 
+function projectDailySessionPeriods(days, summary, archive, { projectsEnabled, ...archiveOptions }) {
+  if (!days) return;
+  const windows = Object.fromEntries(Object.keys(days).map(day => [day, { start: day, end: day }]));
+  const restored = archive
+    ? applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, archiveOptions).nativeRanges
+    : days;
+  if (dailySessionsCoverSummary(restored, summary)) {
+    summary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {
+      ...period,
+      projects: projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions)
+    }]));
+  } else {
+    delete summary.dailySessionPeriods;
+  }
+}
+
 // The widget's usage transform: every collected summary passes through here on
 // its way to DeviceState. It owns the in-memory session archive and reads the
 // settings it depends on through `getSettings()` at call time, so it holds no
@@ -133,6 +149,8 @@ function createUsageTransform(options = {}) {
     const settings = getSettings() || {};
     const archiveOptions = {
       now,
+      canonical: true,
+      activeClients: settings.clients,
       claudeDesktopSplitEnabled: settings.claudeDesktopSplitEnabled !== false
     };
     // Past-day sessions are capture input only; no record carries them.
@@ -149,24 +167,11 @@ function createUsageTransform(options = {}) {
           canonical: true,
           canonicalSummary: true,
           mutate: true
-        }), archive, { ...archiveOptions, canonical: true, activeClients: settings.clients });
+        }), archive, archiveOptions);
     delete visibleSummary.sessionUsageArchiveFullScan;
-    const days = summary.dailySessionPeriods;
-    if (days) {
-      const windows = Object.fromEntries(Object.keys(days).map(day => [day, { start: day, end: day }]));
-      const restored = settings.sessionUsageArchiveEnabled === false ? days
-        : applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, {
-          now, canonical: true, activeClients: settings.clients
-        }).nativeRanges;
-      if (dailySessionsCoverSummary(restored, visibleSummary)) {
-        visibleSummary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {
-          ...period,
-          projects: settings.projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions)
-        }]));
-      } else {
-        delete visibleSummary.dailySessionPeriods;
-      }
-    }
+    projectDailySessionPeriods(summary.dailySessionPeriods, visibleSummary,
+      settings.sessionUsageArchiveEnabled === false ? null : archive,
+      { ...archiveOptions, projectsEnabled: settings.projectsEnabled });
     return settings.projectsEnabled === false ? visibleSummary : applyProjectRollups(visibleSummary);
   }
 
@@ -217,5 +222,6 @@ function createUsageTransform(options = {}) {
 module.exports = {
   USAGE_TRANSFORM_SETTING_KEYS,
   createUsageTransform,
+  projectDailySessionPeriods,
   usageTransformSettings
 };

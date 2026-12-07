@@ -88,7 +88,7 @@ function useRailMotion(x, floating) {
 // `embedded` places the dock on a desktop the caller draws (LiveDesktop.jsx):
 // no wallpaper or controls, and the work area is the caller's size below its
 // menu bar.
-export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen }) {
+export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen, onFirstRender }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var railRef = useRef(null);
@@ -110,16 +110,21 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   var [kinds, setKinds] = useState(null);
   var [cells, setCells] = useState([]);
   var [focus, setFocus] = useState(null);
+  var [loadBubble, setLoadBubble] = useState(false);
   var [measured, setMeasured] = useState(null);
   var reveal = useRef(0);
   var activeCell = useRef(null);
   function selectCell(index) {
-    if (activeCell.current === null && index !== null) reveal.current++;
+    if (activeCell.current === null && index !== null) {
+      reveal.current++;
+      setLoadBubble(true);
+    }
     activeCell.current = index;
     if (index === null) setMeasured(null);
     setFocus(index);
   }
   var [ready, setReady] = useState({ rail: false, bubble: false });
+  var reportedFirstRender = useRef(false);
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
     return { rail: PAGE + "?surface=rail&lang=" + language, bubble: PAGE + "?surface=bubble&lang=" + language };
@@ -156,7 +161,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   }, []);
 
   // Rail render: silhouette, cell layout and the focused cell.
-  useEffect(function renderRail() {
+  useLayoutEffect(function renderRail() {
     if (!ready.rail) return;
     post(railRef.current, {
       side: side,
@@ -262,6 +267,10 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
         var nextKinds = message.cells.map(function (cell) { return cell.kind; });
         setKinds(function (previous) { return previous && previous.join() === nextKinds.join() ? previous : nextKinds; });
         setCells(function (previous) { return JSON.stringify(previous) === JSON.stringify(message.cells) ? previous : message.cells; });
+        if (onFirstRender && message.cells.length && !reportedFirstRender.current) {
+          reportedFirstRender.current = true;
+          onFirstRender();
+        }
       } else if (fromRail && message.event === "dragStart") {
         cancelClose();
         selectCell(null);
@@ -303,7 +312,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly]);
+  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly, onFirstRender]);
 
   useEffect(function disposeCloseTimer() {
     return () => window.clearTimeout(closeTimer.current);
@@ -330,7 +339,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
           src={src.rail}
         />
       </div>
-      <div
+      {loadBubble && <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}
         style={{ "--dock-bubble-width": cardWidth + M.bubbleTail + "px" }}
       >
@@ -341,7 +350,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
           src={src.bubble}
           tabIndex={bubble ? 0 : -1}
         />
-      </div>
+      </div>}
     </>
   );
 

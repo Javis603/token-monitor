@@ -7,30 +7,44 @@
 // dock host (scripts/components/RealEdgeDock.jsx) plays the main process: it
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
-import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats } from "./demoFleet.js";
+import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats, homepageDemoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
+import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
 
 var params = new URLSearchParams(window.location.search);
 var surface = params.get("surface") || "";
+var embed = params.get("embed");
+var heroPreview = embed === "hero" || embed === "hero-widget";
+var hostedHero = heroPreview && window.frameElement?.closest("[data-hero-preview]");
+var trayPreview = params.get("presentation") === "tray";
 var listeners = Object.create(null);
-var demoHost;
-try {
-  if (window.parent !== window) demoHost = window.parent.tokenMonitorSiteDemo;
-} catch {
-  // The standalone preview can also be framed by a different origin.
+function getDemoHost() {
+  try {
+    if (window.parent !== window) return window.parent.tokenMonitorSiteDemo;
+  } catch {
+    // The standalone preview can also be framed by a different origin.
+  }
 }
-var current = demoHost?.read() ?? demoStats(new Date());
+var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
+var widgetRateHistory = tokenRate.createLiveTokenRateHistory();
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
+// The website presents the App in dark appearance, including standalone demo pages.
+var demoColorScheme = "dark";
+var siteVendorColors = Object.fromEntries(vendors.VENDOR_PRESENTATION
+  .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
+  .map(entry => [entry.id, "#ffffff"]));
 var settings = demoSettings();
 var hostLayout = null;
-var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
 // The hero's dashboard is a product preview fixed at its top; leaving any of
 // its overflow regions scrollable would capture the page's wheel gestures.
-if (params.get("embed") === "hero") {
+if (embed === "hero") {
+  // The poster already shows the initial readings at rest. Suppress the
+  // Dashboard's entrance motion until the first populated frame is visible.
+  settings.reduceMotion = "on";
   var heroEmbedStyle = document.createElement("style");
   heroEmbedStyle.textContent = ".dash-stage,.dash-topo-col-scroll,.dash-quotas-list,.dash-legend,.dash-ledger{overflow:hidden!important;}";
   document.head.appendChild(heroEmbedStyle);
@@ -43,16 +57,8 @@ if (params.get("embed") === "hero") {
   document.addEventListener("keydown", enableDashboardScroll, true);
 }
 
-// The visitor's appearance stands in for macOS's. With the default "follow
-// system" appearance the App picks its Dark or Light palette from this, the
-// same way main.js does from nativeTheme; Classic only applies when a user
-// has saved their own colours.
-function systemScheme() {
-  return !schemeQuery || schemeQuery.matches ? "dark" : "light";
-}
-
 function nativeMaterialState() {
-  return { type: "vibrancy", colorScheme: systemScheme(), reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
+  return { type: "vibrancy", colorScheme: demoColorScheme, reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
 }
 
 // A fresh install's settings (injected at build time from main.js's
@@ -61,16 +67,14 @@ function demoSettings() {
   var lang = params.get("lang");
   var demoLimitProviders = DEMO_LIMIT_PROVIDERS.join(",");
   return Object.assign({}, __TM_DEFAULT_SETTINGS__, {
-    vendorColors: Object.fromEntries(vendors.VENDOR_PRESENTATION
-      .filter(entry => ["#000000", "#16191e", "#1c1c1c"].includes(entry.color?.toLowerCase()))
-      .map(entry => [entry.id, "#ffffff"])),
+    vendorColors: siteVendorColors,
     limitProviders: demoLimitProviders,
     limitProviderOrder: demoLimitProviders,
     homeLimitProviderOrder: demoLimitProviders,
     homeLimitAccountCount: DEMO_LIMIT_PROVIDERS.length,
     dashboardQuotaProviderOrder: demoLimitProviders,
     dashboardFlowMode: "stagger"
-  }, params.get("presentation") === "tray" ? { trayMode: true } : {}, lang ? { language: lang } : {});
+  }, trayPreview ? { trayMode: true } : {}, lang ? { language: lang } : {});
 }
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
@@ -130,7 +134,7 @@ function dockItems() {
 
 function dockAppearance() {
   var presets = window.TokenMonitorThemePresets;
-  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, systemScheme())) : settings.themeColors;
+  var themeColors = presets ? presets.themePalette(settings, presets.themePaletteKey(settings, demoColorScheme)) : settings.themeColors;
   // macOS has no font context (main.js windowsFontContext() is Windows-only).
   var appearance = Object.assign({}, settings, { themeColors: themeColors });
   delete appearance.fontContext;
@@ -382,7 +386,7 @@ function seedDashboardRates() {
   // The dashboard's classic script shares this page scope. Seed its reading
   // baseline and chart directly, leaving the stream for real demo snapshots.
   var now = Date.parse(current.records[0].updatedAt);
-  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt));
+  observeStatsRates(demoStatsWithThroughputAt(current.stats, current.rateBaselineAt, current.activityDay));
   rateHistory.reset();
   var replayTime;
   function replayTracker() {
@@ -400,7 +404,7 @@ function seedDashboardRates() {
   }
   for (var offset = 32; offset > 0; offset--) {
     replayTime = now - offset * DEMO_UPDATE_MS;
-    var frame = demoStatsWithThroughputAt(current.stats, replayTime);
+    var frame = demoStatsWithThroughputAt(current.stats, current.sampleAt - offset * DEMO_UPDATE_MS, current.activityDay);
     var entries = frame.devices.map(device => ({
       id: device.deviceId, period: device.periods.today
     }));
@@ -411,17 +415,58 @@ function seedDashboardRates() {
   }
 }
 
+function heroReady() {
+  toHost({ event: "heroReady" });
+  if (!hostedHero) startHeroUpdates();
+}
+
+function widgetRateScope() {
+  return tokenRate.isSharedSyncMode(settings.hubMode) && settings.liveTokenRateScope !== "device" ? "all" : "device";
+}
+
+function publishWidgetLiveRate() {
+  if (settings.showLiveTokenRate !== true) {
+    widgetRateHistory.reset();
+    return;
+  }
+  // The demo derives each reading from a pair of snapshots. Its timestamp
+  // identifies the tick when the temporary tracker starts at revision one.
+  var rate = widgetRateScope() === "device" ? current.localLiveRate : current.liveRate;
+  var sample = rate ? { ...rate, revision: rate.sampledAt } : null;
+  if (sample) widgetRateHistory.observe(sample);
+  emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
+}
+
+function updateDemoSettings(patch) {
+  var rateWasEnabled = settings.showLiveTokenRate;
+  var previousRateScope = widgetRateScope();
+  settings = Object.assign({}, settings, patch);
+  emit("onSettingsPush", clone(settings));
+  var scopeChanged = previousRateScope !== widgetRateScope();
+  if (scopeChanged) widgetRateHistory.reset();
+  if (rateWasEnabled !== settings.showLiveTokenRate || scopeChanged) publishWidgetLiveRate();
+  if (surface) renderDock();
+  return settings;
+}
+
 var handlers = {
   "getSettings": function () { return settings; },
   "updateSettings": function (patch) {
-    settings = Object.assign({}, settings, patch || {});
-    emit("onSettingsPush", clone(settings));
-    if (surface) renderDock();
-    return settings;
+    if (patch && Object.hasOwn(patch, "vendorColors")) {
+      patch = { ...patch, vendorColors: { ...siteVendorColors, ...patch.vendorColors } };
+    }
+    return updateDemoSettings(patch);
   },
   "getStats": function () {
     seedDashboardRates();
     return current.stats;
+  },
+  "dashboard.ready": function () {
+    if (embed === "hero") requestAnimationFrame(() => requestAnimationFrame(heroReady));
+  },
+  "signalContentReady": function () {
+    if (embed === "hero-widget") heroReady();
+    else if (trayPreview) toHost({ event: "trayReady" });
   },
   "openDashboard": function () {
     var url = new URL("dashboard/dashboard.html", window.location.href);
@@ -430,7 +475,7 @@ var handlers = {
   },
   "getDashboardHistory": function () { return current.history; },
   "getStreamStatus": function () { return { connected: true, mode: "client" }; },
-  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: systemScheme() === "dark" }; },
+  "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: true }; },
   "getNativeMaterialState": function () { return nativeMaterialState(); },
   "getAllTimeSessions": function () { return { sessions: [] }; },
   "getArchivedSessionCount": function () { return 0; },
@@ -482,7 +527,8 @@ function api(path) {
   return new Proxy(function () {}, {
     get: function (_target, key) {
       if (key === "then" || typeof key === "symbol") return undefined;
-      if (path === "limits" && key === "openHistory" && params.get("embed") === "hero-widget") return undefined;
+      if (path === "limits" && key === "openHistory" && embed === "hero-widget") return undefined;
+      if (key === "onDashboardLiveRates") return undefined;
       if (/^on[A-Z]/.test(key)) return subscribe(key);
       return api(path ? path + "." + key : key);
     },
@@ -511,31 +557,61 @@ function refreshDemo(snapshot) {
   if (snapshot === current) return;
   current = snapshot;
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
+  publishWidgetLiveRate();
   if (surface) renderDock();
 }
-if (demoHost) {
-  var section = window.frameElement?.closest("[data-react-island]");
-  var unsubscribe = demoHost.subscribe(refreshDemo, section);
-  window.addEventListener("pagehide", function () { unsubscribe(); });
-  window.addEventListener("pageshow", function (event) {
-    if (!event.persisted) return;
-    unsubscribe = demoHost.subscribe(refreshDemo, section);
-  });
-} else {
-  window.setInterval(function () {
-    if (!document.hidden) refreshDemo(demoStats(new Date(), current));
+var unsubscribeDemo;
+var localDemoTimer;
+var heroVisibleAt;
+var heroFirstTick;
+function startHeroUpdates() {
+  if (!heroPreview || heroVisibleAt !== undefined) return;
+  heroVisibleAt = performance.now();
+  if (embed === "hero") updateDemoSettings({ reduceMotion: __TM_DEFAULT_SETTINGS__.reduceMotion });
+  // Give the matched first frame one normal tick before changing its numbers.
+  heroFirstTick = window.setTimeout(function () {
+    heroFirstTick = undefined;
+    startDemoUpdates();
   }, DEMO_UPDATE_MS);
 }
-
-if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", function () {
-  emit("onNativeMaterialState", nativeMaterialState());
-  emit("onSystemUiThemePush", { dark: systemScheme() === "dark" });
-  if (surface) renderDock();
+function tickLocalDemo() {
+  if (document.hidden) return;
+  var now = new Date();
+  refreshDemo(heroPreview
+    ? homepageDemoStats(now, performance.now() - heroVisibleAt, current)
+    : demoStats(now, current));
+}
+function startDemoUpdates() {
+  if (unsubscribeDemo || (heroPreview && (heroVisibleAt === undefined || heroFirstTick !== undefined))) return;
+  var host = getDemoHost();
+  if (host) {
+    window.clearInterval(localDemoTimer);
+    localDemoTimer = undefined;
+    var section = window.frameElement?.closest("[data-react-island], [data-hero-preview]");
+    unsubscribeDemo = host.subscribe(refreshDemo, section);
+  } else if (localDemoTimer === undefined) {
+    if (heroPreview) tickLocalDemo();
+    localDemoTimer = window.setInterval(tickLocalDemo, DEMO_UPDATE_MS);
+  }
+}
+startDemoUpdates();
+window.addEventListener("pagehide", function () {
+  unsubscribeDemo?.();
+  unsubscribeDemo = undefined;
+  window.clearInterval(localDemoTimer);
+  localDemoTimer = undefined;
+  window.clearTimeout(heroFirstTick);
+  heroFirstTick = undefined;
 });
+window.addEventListener("pageshow", function (event) { if (event.persisted) startDemoUpdates(); });
 
 window.addEventListener("message", function (event) {
   if (event.origin !== window.location.origin || !event.data) return;
-  if (event.data.type === "token-monitor-demo-language") {
+  if (event.data.type === "tm-demo-host-ready" && event.source === window.parent) {
+    startDemoUpdates();
+  } else if (event.data.type === "tm-demo-hero-visible" && event.source === window.parent) {
+    startHeroUpdates();
+  } else if (event.data.type === "token-monitor-demo-language") {
     handlers.updateSettings({ language: String(event.data.language || "auto") });
   } else if (event.data.type === "tm-demo-history-close") {
     closeDemoHistory();

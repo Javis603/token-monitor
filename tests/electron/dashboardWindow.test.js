@@ -26,6 +26,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const handlers = new Map();
   const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
   const boundsTimers = new Map();
+  const liveRateSends = [];
   class Window extends EventEmitter {
     constructor({ x = 40, y = 50, width, height }) {
       super();
@@ -37,6 +38,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       this.webContents.isDestroyed = () => this.isDestroyed();
       this.webContents.id = windows.length + 1;
       this.webContents.draft = { tab: 'activity', range: 'month' };
+      this.webContents.send = (channel, readings) => {
+        if (channel === 'dashboard:liveRates') liveRateSends.push({ readings, visible: this.isVisible() });
+      };
       windows.push(this);
     }
     isDestroyed() { return this.destroyed === true; }
@@ -49,13 +53,19 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     setPosition(x, y) { Object.assign(this.bounds, { x, y }); }
     hide() { this.visible = false; this.calls.push('hide'); }
     show() {
+      const wasVisible = this.isVisible();
       this.visible = true;
       if (this.shiftOnShow) this.bounds.x += 80;
       this.calls.push('show');
+      if (!wasVisible) this.emit('show');
     }
     focus() { this.calls.push('focus'); }
     setBackgroundColor(color) { this.calls.push(['background', color]); }
-    restore() { this.minimized = false; this.calls.push('restore'); }
+    restore() {
+      this.minimized = false;
+      this.calls.push('restore');
+      this.emit('restore');
+    }
     setAlwaysOnTop(value) { this.alwaysOnTop = value; }
     setMovable(value) { this.movable = value; }
     setResizable(value) { this.resizable = value; }
@@ -75,6 +85,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     canPositionWindow: () => true,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
+    updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
@@ -98,7 +109,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function normalizeDashboardBackdrop('), main.indexOf('function withHistoryPreview(')), context);
-  vm.runInContext(main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
+  vm.runInContext(main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
+    + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
+    + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
   const app = new EventEmitter();
   Object.assign(context, {
@@ -108,11 +121,19 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, open: () => context.createDashboardWindow(),
+    windows, backdrops, displays, liveRateSends, open: () => context.createDashboardWindow(),
+    setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
     ready: win => handlers.get('dashboard:ready')({ sender: win.webContents }),
+    runTimers(delay) {
+      for (const [id, timer] of boundsTimers) {
+        if (timer.delay !== delay) continue;
+        boundsTimers.delete(id);
+        timer.fn();
+      }
+    },
     crash(win) {
       const details = { reason: 'crashed' };
       win.webContents.emit('render-process-gone', {}, details);
@@ -124,6 +145,51 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     }
   };
 }
+
+test('Dashboard delivers its cached live rate on ready, show and restore', () => {
+  const fixture = dashboardWindowFixture();
+  const win = fixture.open();
+  const sentRates = () => fixture.liveRateSends.map(({ readings }) => readings.all.sample.speed);
+  fixture.setLiveRate(30);
+  fixture.ready(win);
+  assert.deepEqual(sentRates(), [30]);
+  assert.equal(fixture.liveRateSends[0].visible, true);
+
+  win.hide();
+  fixture.setLiveRate(40);
+  win.show();
+  assert.deepEqual(sentRates(), [30, 40]);
+
+  win.minimized = true;
+  fixture.setLiveRate(50);
+  win.restore();
+  assert.deepEqual(sentRates(), [30, 40, 50]);
+
+  fixture.ready(win);
+  assert.deepEqual(sentRates(), [30, 40, 50, 50], 'a visible Dashboard receives the unchanged reading once after reload');
+});
+
+test('Dashboard rechecks visibility when macOS emits show before the window becomes visible', () => {
+  const fixture = dashboardWindowFixture('darwin');
+  const win = fixture.open();
+  fixture.setLiveRate(30);
+  fixture.ready(win);
+  const sentRates = () => fixture.liveRateSends.map(({ readings }) => readings.all.sample.speed);
+
+  win.hide();
+  fixture.setLiveRate(40);
+  win.emit('show');
+  assert.deepEqual(sentRates(), [30], 'an early native show event leaves delivery pending');
+  win.visible = true;
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'the latest reading is delivered without a new usage update');
+
+  win.hide();
+  fixture.setLiveRate(50);
+  win.emit('show');
+  fixture.runTimers(50);
+  assert.deepEqual(sentRates(), [30, 40], 'a deferred check still skips a hidden window');
+});
 
 test('Windows Dashboard uses the widget backdrop on open and when appearance changes', () => {
   const settings = { systemGlass: true, windowsBackdrop: 'mica-alt' };
@@ -430,6 +496,37 @@ test('dashboard.html wires the shared modules and the two panels', () => {
   assert.match(html, /id="rangeSelect"/);
 });
 
+test('dashboard trend range buttons expose and update their pressed state', () => {
+  const state = { range: '30' };
+  const ranges = ['7', '30'];
+  const buttons = ranges.map((value) => ({
+    dataset: { val: value },
+    classList: { toggle: (_name, active) => { activeByRange[value] = active; } },
+    addEventListener(_event, listener) { this.click = () => listener({ target: this }); },
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const activeByRange = {};
+  const rangeSelect = { querySelectorAll: () => buttons };
+  const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', {
+    RANGES: ranges,
+    state,
+    els: { rangeSelect },
+    escapeHtml: (value) => value,
+    t: (key) => key,
+    hideTooltip() {},
+    syncSegIndicator() {},
+    render() {}
+  });
+
+  populate();
+  assert.match(rangeSelect.innerHTML, /class="range-btn" data-val="7" aria-pressed="false"/);
+  assert.match(rangeSelect.innerHTML, /class="range-btn active" data-val="30" aria-pressed="true"/);
+  buttons[0].click();
+  assert.equal(state.range, '7');
+  assert.deepEqual(activeByRange, { 7: true, 30: false });
+  assert.deepEqual(buttons.map((button) => button['aria-pressed']), ['true', 'false']);
+});
+
 test('dashboard.css declares chart classes and a flat theme override', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.candle-up/);
@@ -546,9 +643,7 @@ test('Dashboard Trends renders the selected calendar range and labels unrecorded
   // the calendar window instead, keep the slots hoverable, and say "no record"
   // rather than claiming a measured zero.
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  const trends = /function renderTrends\(\) \{([\s\S]*?)\n\}\n\nfunction renderBreakdown/.exec(js);
-  assert.ok(trends, 'renderTrends exists');
-  assert.match(trends[1], /charts\.dailyWindow\(state\.history\?\.daily \|\| \[\],\s*\{\s*days: state\.range === 'all' \? 0 : Number\(state\.range\)\s*\}\)/);
+  assert.match(js, /charts\.dailyWindow\(projected, \{ days: state\.range === 'all' \? 0 : Number\(state\.range\) \}\)/);
   assert.doesNotMatch(js, /charts\.clampDaily/);
   assert.match(js, /t\('dashboard\.noRecord'\)/);
 });
@@ -582,27 +677,69 @@ test('Hero labels partial coverage and distinguishes unavailable totals from zer
   assert.equal(cost.textContent, '0');
 });
 
-test('Dashboard hero shows token counts and displays the cache hit rate separately', () => {
-  let markup;
+test('Dashboard hero defaults to a tool bar and can show the token breakdown instead', () => {
+  const { computeTokenAnatomy } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const anatomyAttributes = new Map();
+  const heroAnatomy = { innerHTML: '', setAttribute: (name, value) => anatomyAttributes.set(name, value) };
+  const heroRibbon = { children: [], innerHTML: '' };
   const heroCache = { textContent: '' };
   const context = {
-    els: { heroAnatomy: {}, heroCache },
-    state: { selectedDeviceId: 'all', periodKey: 'today' },
+    els: { heroAnatomy, heroCache, heroRibbon },
+    state: { selectedDeviceId: 'all', periodKey: 'today', locale: 'en' },
     lastHeroRender: {}, t: String, escapeHtml: String, formatExactTokens: String,
-    formatCompact: String, updateHeroTokens() {}, heroCacheMissDetails: () => [],
-    patchDashboardMarkup(_target, html) { markup = html; }
+    displayColor: String, formatCompact: String, updateHeroTokens() {},
+    applySwatchColors() {},
+    patchDashboardMarkup(target, html) { target.innerHTML = html; return true; }
   };
   context.formatHeroPercent = dashboardFunction('formatHeroPercent', '\nfunction renderHero', context);
   const render = dashboardFunction('renderHero', '\nfunction renderVelocity', context);
-  const segments = [
-    { key: 'cacheRead', labelKey: 'Cached input', tokens: 970, share: 0.97 },
-    { key: 'cacheMiss', labelKey: 'Uncached input', tokens: 29, share: 0.029 },
-    { key: 'output', labelKey: 'Output', tokens: 1, share: 0.001 }
-  ];
-  render({ hero: { tokens: 1000, cacheHitRate: 0.97, anatomy: { cacheWrite: 0, cacheMiss: 29, segments } } });
-  assert.deepEqual(Array.from(markup.matchAll(/<strong>(\d+)<\/strong>/g), match => match[1]), ['970', '29', '1']);
-  assert.doesNotMatch(markup, /%/);
-  assert.equal(heroCache.textContent, '97%');
+  const items = () => Array.from(
+    heroAnatomy.innerHTML.matchAll(/data-kind="([^"]+)"[^>]*>.*?<strong>(\d+)<\/strong>/g),
+    match => [match[1], Number(match[2])]
+  );
+  const bar = () => Array.from(
+    heroRibbon.innerHTML.matchAll(/data-weight="(\d+)"[^>]*data-tip-id="([^"]+)"/g),
+    match => [match[2], Number(match[1])]
+  );
+  const show = (period) => {
+    const anatomy = computeTokenAnatomy(period);
+    render({
+      hero: { tokens: anatomy.totalTokens, cacheHitRate: anatomy.cacheHitRate, anatomy },
+      tools: [{ id: 'codex', label: 'Codex', color: '#fff', tokens: anatomy.totalTokens, share: 1 }]
+    });
+  };
+
+  const period = { totalTokens: 1010, cacheReadTokens: 950, cacheWriteTokens: 20, outputTokens: 10 };
+  show(period);
+  assert.deepEqual(items(), [['cacheMiss', 30], ['cacheRead', 950], ['cacheWrite', 20], ['output', 10]]);
+  assert.match(heroAnatomy.innerHTML, /dashboard\.anatomy\.input/);
+  assert.match(heroAnatomy.innerHTML, /dashboard\.anatomy\.cacheRead/);
+  assert.doesNotMatch(heroAnatomy.innerHTML, /%/);
+  assert.equal(heroCache.textContent, '95%');
+  assert.deepEqual(bar(), [['codex', 1000]]);
+  assert.match(heroRibbon.innerHTML, /data-c="#fff"/);
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
+  const description = anatomyAttributes.get('aria-description');
+  assert.match(description, /dashboard\.anatomy\.input: 30/);
+  assert.match(description, /dashboard\.anatomy\.cacheWrite: 20/);
+  assert.equal(heroAnatomy.tabIndex, 0);
+
+  context.state.settings = { dashboardRibbonMode: 'tokens' };
+  show(period);
+  assert.deepEqual(bar(), items());
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
+  assert.match(heroRibbon.innerHTML, /dash-ribbon-seg.*kind-cacheRead/);
+  assert.equal(heroAnatomy.tabIndex, 0);
+  assert.equal(anatomyAttributes.get('aria-description'), description);
+
+  show({ totalTokens: 100, cacheReadTokens: 50, outputTokens: 10, unclassifiedTokens: 40 });
+  assert.deepEqual(items(), [['cacheRead', 50], ['output', 10], ['unclassified', 40]]);
+  assert.deepEqual(bar(), items());
+
+  context.state.settings.dashboardRibbonMode = 'tools';
+  show(period);
+  assert.deepEqual(bar(), [['codex', 1000]]);
+  assert.match(heroAnatomy.innerHTML, /dash-anatomy-dot.*kind-cacheRead/);
 });
 
 test('Dashboard tooltips distinguish unrecorded days and buckets from recorded zeros', () => {
@@ -1437,7 +1574,7 @@ test('remote sessions never read local transcripts, delayed Hub A history is fen
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -1798,6 +1935,20 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   uiContext.document.activeElement = legendRow;
   uiContext.renderLegend({ keys: ['codex'], bars: [{ segments: [{ key: 'codex', value: 10 }] }] });
   assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
+
+  uiContext.renderDailyLedger({
+    dailyLedger: [
+      { date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: -100 },
+      { date: '2026-11-25', tokens: 100, cost: 0.5, deltaPercent: null }
+    ]
+  }, 'model', new Set(['gpt-5']));
+  assert.match(ledgerEl.innerHTML, /data-day="2026-11-26"/);
+  assert.match(ledgerEl.innerHTML, /-100%/);
+
+  uiContext.renderDailyLedger({
+    dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
+  }, 'model', new Set(['gpt-5']));
+  assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -1885,7 +2036,7 @@ test('dashboard guards synced ambiguous transcripts, native activity redaction, 
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -2334,7 +2485,7 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
       locale: 'en'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3129,7 +3280,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3376,6 +3527,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       breakdownMode: 'both',
       workMode: 'sessions',
       soloKey: null,
+      trendSelection: { client: new Set(), model: new Set() },
       locale: 'en',
       currency: 'USD',
       settings: {},
@@ -3398,6 +3550,9 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       heatmap: makeEl(),
       chart: chartEl,
       legend: makeEl(),
+      trendFilterTrigger: { ...makeEl(), firstElementChild: makeEl() },
+      trendFilterClear: makeEl(),
+      trendFilter: { matches: () => false },
       dailyLedger: dailyLedgerEl,
       ledgerMeta: makeEl(),
       modeBtns: [],
@@ -3414,6 +3569,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     charts,
     deviceRateTracker: { getSample: () => null },
     rateHistory: { getSamples: () => [] },
+    desktopLiveRates: null,
     deviceRateTrackers: new Map(),
     activeHover: null,
     heatmapMotionGeneration: 0,
@@ -3591,7 +3747,7 @@ test('dashboard open group drawer revalidates member ownership on click and pres
       statsMode: 'sync'
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle,
@@ -3930,7 +4086,7 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
       drawer: null
     },
     els: {
-      drawer: { showPopover() {}, matches() { return false; } },
+      drawer: { dataset: {}, showPopover() {}, matches() { return false; } },
       drawerScrim: { classList: { remove() {}, add() {} } },
       drawerIcon: { className: '', style: {} },
       drawerTitle: { textContent: '' },

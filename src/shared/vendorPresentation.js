@@ -85,6 +85,7 @@
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
     { id: 'deepseek', label: 'DeepSeek', color: '#4d6bfe' },
+    { id: 'ernie', label: 'ERNIE', color: '#167ADF' },
     { id: 'xai', label: 'xAI', color: '#000000', mask: 'grok', widgetInk: true },
     { id: 'meta', label: 'Meta', color: '#1d65c1', widgetColor: '#4385DB' },
     { id: 'moonshot', label: 'Moonshot', color: '#16191e', widgetInk: true },
