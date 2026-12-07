@@ -63,7 +63,17 @@ function resolveConversationDb(sessionId, home, env, customRoots) {
         try {
           for (let entry; entriesLeft > 0 && (entry = entries.readSync());) {
             entriesLeft--;
-            if (entry.isFile() && entry.name === filename) return path.join(dir, entry.name);
+            if (entry.name === filename) {
+              const file = path.join(dir, entry.name);
+              if (entry.isFile()) return file;
+              if (entry.isSymbolicLink()) {
+                try {
+                  if (fs.statSync(file).isFile()) return file;
+                } catch (_) {
+                  // A broken or inaccessible link must not hide other matches.
+                }
+              }
+            }
             if (entry.isDirectory() && depth < 32) pending.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
           }
         } finally {

@@ -212,6 +212,28 @@ test('Antigravity reads nested custom scan roots without using them for scoped h
   assert.equal(readSessionDetail({ ...args, useEnvRoots: false }).found, false);
 });
 
+test('Antigravity custom scan roots follow database file symlinks without traversing directory links', (t) => {
+  const home = tempHome(t);
+  const extra = path.join(home, 'extra');
+  const outside = path.join(home, 'outside');
+  sample(outside, 'From a linked database');
+  fs.mkdirSync(extra);
+  const link = path.join(extra, sessionId + '.db');
+  const args = { client: 'antigravity', sessionId, home, env: {}, customScanPaths: { antigravity: [extra] }, period: 'allTime' };
+  try {
+    fs.symlinkSync(outside, link, 'dir');
+    assert.equal(readSessionDetail(args).found, false);
+    assert.equal(readSessionDetail(args).error, undefined);
+    fs.unlinkSync(link);
+    fs.symlinkSync(path.join(outside, sessionId + '.db'), link, 'file');
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('Windows symlink privilege unavailable');
+    throw error;
+  }
+  assert.equal(readSessionDetail(args).exchanges[0]?.promptPreview, 'From a linked database');
+  assert.equal(readSessionDetail({ ...args, useEnvRoots: false }).found, false);
+});
+
 test('Antigravity reports an oversized prompt instead of attaching its reply to the previous prompt', (t) => {
   const home = tempHome(t);
   writeDb(path.join(home, '.gemini', 'antigravity-cli', 'conversations'), (steps, generations) => {
