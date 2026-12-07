@@ -3922,7 +3922,7 @@ test('editing a subscription opens one bottom sheet and marks its row', () => {
   assert.doesNotMatch(app, /editingRow\.after\((details|form)\)/);
   const sheet = functionBody(app, 'setSubscriptionSheetOpen', 'setSubscriptionFormOpen');
   // Settings, or the subscriptions page it was opened over, is inert behind it.
-  assert.match(sheet, /for \(const node of \[els\.settingsPanel, els\.subscriptionsPanel, els\.shell\?\.querySelector\(':scope > \.footer'\)\]\) \{\s*if \(node\) node\.inert = open;/);
+  assert.match(sheet, /for \(const node of els\.shell\?\.children \|\| \[\]\) \{\s*if \(node\.inert\) continue;\s*node\.inert = true;/);
   assert.match(sheet, /details\.inert = !open;/);
   assert.match(app, /details\.getBoundingClientRect\(\);/);
   assert.match(app, /setSubscriptionFormOpen\(false\);\s*unmountSubscriptionEditor\(\);/);

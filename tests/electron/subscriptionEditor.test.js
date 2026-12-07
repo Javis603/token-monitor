@@ -254,6 +254,16 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   assert.doesNotMatch(drawer, /deps\.closeDrawer\(\)/);
   // A refused delete from the summary step shows its reason there.
   assert.match(styles, /\.subs-editor\[data-step="summary"\] > :not\([^)]*\.subs-editor-error[^)]*\)/);
+  // Adopting or discarding set-aside records says why it was refused.
+  const view = fs.readFileSync(path.join(renderer, 'dashboard/subscriptionsView.js'), 'utf8');
+  assert.match(view, /adopt\.addEventListener\('click', \(\) => orphanAction\(/);
+  assert.match(view, /async function orphanAction\(call\) \{[\s\S]*?viewState\.syncError = subscriptionText\.writeErrorKey\(error\?\.message \|\| ''\);\s*try \{ deps\.applySettings\(await window\.tokenMonitor\.getSettings\(\)\); \} catch \(_\) \{\}\s*deps\.rerender\(\);/);
+  assert.doesNotMatch(view, /OrphanedSubscriptions\(\)\);\s*\} catch \(_\) \{\}/);
+  // The modal sheet takes the whole window under it out of the tab order, and
+  // gives back only what it took.
+  const appSource = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
+  assert.match(appSource, /for \(const node of els\.shell\?\.children \|\| \[\]\) \{\s*if \(node\.inert\) continue;\s*node\.inert = true;\s*subscriptionSheetInert\.add\(node\);/);
+  assert.match(appSource, /for \(const node of subscriptionSheetInert\) node\.inert = false;\s*subscriptionSheetInert\.clear\(\);/);
   // Nor does a delete land on the hub it moved to.
   assert.match(drawer, /if \(live && version\(deps\.getSettings\(\)\)\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);\s*const result = await deps\.saveList/);
 });

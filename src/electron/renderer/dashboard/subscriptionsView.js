@@ -138,6 +138,21 @@
       }
     }
 
+    // Adopting or discarding set-aside records is a write like any other: a
+    // refusal says why, as saveList() does, and the list is read again.
+    /** @param {() => Promise<any>} call */
+    async function orphanAction(call) {
+      try {
+        const nextSettings = await call();
+        viewState.syncError = '';
+        deps.applySettings(nextSettings);
+      } catch (error) {
+        viewState.syncError = subscriptionText.writeErrorKey(error?.message || '');
+        try { deps.applySettings(await window.tokenMonitor.getSettings()); } catch (_) {}
+        deps.rerender();
+      }
+    }
+
     function money(usd) {
       return subscriptionText.usdText(deps.currencyApi, deps.getCurrency(), usd, { whole: true });
     }
@@ -864,19 +879,11 @@
         const adopt = el('button', 'dash-subs-add', t('settings.subscriptions.orphanAdopt'));
         adopt.dataset.icon = 'plus';
         adopt.type = 'button';
-        adopt.addEventListener('click', async () => {
-          try {
-            deps.applySettings(await window.tokenMonitor.adoptOrphanedSubscriptions());
-          } catch (_) {}
-        });
+        adopt.addEventListener('click', () => orphanAction(() => window.tokenMonitor.adoptOrphanedSubscriptions()));
         const discard = el('button', 'dash-subs-add is-quiet', t('settings.subscriptions.orphanDiscard'));
         discard.dataset.icon = 'trash';
         discard.type = 'button';
-        discard.addEventListener('click', async () => {
-          try {
-            deps.applySettings(await window.tokenMonitor.discardOrphanedSubscriptions());
-          } catch (_) {}
-        });
+        discard.addEventListener('click', () => orphanAction(() => window.tokenMonitor.discardOrphanedSubscriptions()));
         btns.append(adopt, discard);
         notice.append(btns);
         nodes.push(notice);

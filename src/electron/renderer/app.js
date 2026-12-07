@@ -4554,6 +4554,8 @@ function renderSubscriptionNote() {
   el.textContent = t(key);
 }
 
+/** @type {Set<Element & { inert: boolean }>} */
+const subscriptionSheetInert = new Set();
 // The sheet's modal half: the scrim, and the settings behind it taken out of
 // the tab order and the accessibility tree while it is up. Focus moves into the
 // sheet unless a caller already put it on a field there.
@@ -4563,10 +4565,18 @@ function setSubscriptionSheetOpen(open) {
   if (!host || !details) return;
   host.classList.toggle('is-open', open);
   details.inert = !open;
-  // Whatever the sheet covers — Settings, or the subscriptions page it was
-  // opened from and the footer under it — is out of reach while it is up.
-  for (const node of [els.settingsPanel, els.subscriptionsPanel, els.shell?.querySelector(':scope > .footer')]) {
-    if (node) node.inert = open;
+  // Whatever the sheet covers — the whole window under it, title bar and
+  // footer included — is out of reach while it is up, so Tab cannot walk out of
+  // a dialog that says it is modal. Only what this made inert is given back.
+  if (open) {
+    for (const node of els.shell?.children || []) {
+      if (node.inert) continue;
+      node.inert = true;
+      subscriptionSheetInert.add(node);
+    }
+  } else {
+    for (const node of subscriptionSheetInert) node.inert = false;
+    subscriptionSheetInert.clear();
   }
   details.style.transform = '';
   // A top-layer popover like the app's other menus, so the shared content blur
