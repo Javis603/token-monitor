@@ -1607,23 +1607,25 @@ test('a Windows handle without its region falls back to passing the pointer thro
   assert.equal(took, true, 'the cursor poll still hands it the pointer on the handle');
 });
 
-test('the cursor poll speeds up in the approach zone so the handle takes the pointer sooner', async (t) => {
+test('the cursor poll speeds up in the approach zone so the handle takes the pointer sooner', (t) => {
+  // A mocked clock keeps the poll counts independent of runner load.
+  const advance = mockDockClock(t);
   const fixture = createFixture({ settings: { edgeDockMode: 'autoHide' } });
   t.after(() => fixture.controller.stop());
   const peek = fixture.windowFor('peek');
   const read = fixture.screen.getCursorScreenPoint;
   let polls = 0;
   fixture.screen.getCursorScreenPoint = function () { polls += 1; return read.call(this); };
-  const pollsOver = async (ms) => {
+  const pollsOver = (ms) => {
     polls = 0;
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    advance(ms);
     return polls;
   };
 
-  const far = await pollsOver(450);
+  const far = pollsOver(450);
   fixture.screen.point = { x: peek.bounds.x + peek.bounds.width - EDGE_DOCK_METRICS.approachDepth + 4, y: peek.bounds.y + peek.bounds.height / 2 };
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  const near = await pollsOver(450);
+  advance(100);
+  const near = pollsOver(450);
   assert.ok(near >= far + 3, `polls in 450ms: ${far} away from the edge, ${near} in the approach zone`);
 });
 

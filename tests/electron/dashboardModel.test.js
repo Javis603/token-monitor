@@ -655,6 +655,65 @@ test('buildLiveVelocityModel projects Edge Dock speed/burn telemetry and scopes 
   assert.equal(scopedBurn.primaryValue, 3600);
   assert.equal(scopedBurn.secondaryValue, 60);
   assert.deepEqual(scopedBurn.models.map((m) => m.id), ['gpt-5']);
+  assert.deepEqual(scopedBurn.models[0].deviceRates, [], 'one device needs no device label');
+});
+
+test('buildLiveVelocityModel keeps one row per model and names the devices it runs on', () => {
+  const now = 1_760_000_000_000;
+  const sample = {
+    speed: 56,
+    burn: 3360,
+    deviceCount: 2,
+    idle: false,
+    devices: [
+      { id: 'mac', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 30, burn: 1800 }, { model: 'codex-auto-review', speed: 4, burn: 240 }] },
+      { id: 'imac', name: 'imac-m1', models: [{ model: 'gpt-6.2-sol', speed: 22, burn: 1320 }] }
+    ]
+  };
+  const vel = model.buildLiveVelocityModel({ sample, rateMode: 'speed', selectedDeviceId: 'all', now });
+  assert.deepEqual(vel.models.map((m) => [m.id, m.value, m.deviceRates]), [
+    ['gpt-6.2-sol', 52, [{ name: 'macbook-m5', value: 30 }, { name: 'imac-m1', value: 22 }]],
+    ['codex-auto-review', 4, [{ name: 'macbook-m5', value: 4 }]]
+  ]);
+
+  const sameNames = model.buildLiveVelocityModel({
+    sample: {
+      speed: 30,
+      devices: [
+        { id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.2-sol', speed: 20 }] },
+        { id: 'b', name: 'MacBook', models: [{ model: 'gpt-6.2-sol', speed: 10 }] }
+      ]
+    },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(sameNames.models[0].deviceRates, [{ name: 'MacBook', value: 20 }, { name: 'MacBook', value: 10 }],
+    'devices sharing a display name stay separate');
+
+  const unattributed = model.buildLiveVelocityModel({
+    sample: {
+      speed: 30,
+      devices: [
+        { id: 'a', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 20 }] },
+        { id: 'b', name: 'imac-m1', speed: 10, models: [] }
+      ]
+    },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(unattributed.models[0].deviceRates, [{ name: 'macbook-m5', value: 20 }],
+    'a second producing device without a model breakdown still labels the row');
+
+  // The rate tracker lists only devices with a model breakdown and counts the rest.
+  const trackerShape = model.buildLiveVelocityModel({
+    sample: { speed: 30, deviceCount: 2, devices: [{ id: 'a', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 20 }] }] },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(trackerShape.models[0].deviceRates, [{ name: 'macbook-m5', value: 20 }]);
 });
 
 test('isometricHeatmapSvg renders a CSP-safe 3D skyline sorted back-to-front with gradients and month labels', () => {
@@ -1552,6 +1611,7 @@ test('buildSessionList folds subagents, background reviews, and Grok Bot runs wh
       today: {
         totalTokens: 6400,
         costUsd: 3.2,
+        clients: { antigravity: 4500, codex: 1400, cursor: 500 },
         sessions: {
           'antigravity:parent-1': {
             client: 'antigravity',
@@ -1690,6 +1750,150 @@ test('buildSessionList folds subagents, background reviews, and Grok Bot runs wh
   assert.ok(ep);
   assert.equal(ep.subagentCount, 2);
   assert.equal(ep.modelLabel, 'gemini-3-pro +2');
+
+  // Conversations are the list's top-level rows; automated groups are not conversations.
+  const { status, conversations } = overview.sessionSummary;
+  assert.deepEqual({ status, conversations }, { status: 'ready', conversations: 1 });
+  const antigravity = overview.tools.find((row) => row.id === 'antigravity');
+  assert.equal(antigravity.sessionCount, 1);
+  const codex = overview.tools.find((row) => row.id === 'codex');
+  assert.equal(codex.sessionCount, undefined, 'automated runs alone give a tool no conversations');
+});
+
+test('session summary counts only complete session lists', () => {
+  const now = Date.now();
+  const lastUsedAt = new Date(now).toISOString();
+  const session = (id) => ({ client: 'claude', sessionId: id, totalTokens: 10, lastUsedAt, title: id });
+  const today = (sessions) => ({ totalTokens: 20, clients: { claude: 20 }, ...(sessions ? { sessions } : {}) });
+  const summary = (stats) => model.buildScopedOverview({ stats, periodKey: 'today', nowMs: now }).sessionSummary;
+
+  const complete = summary({ periods: { today: today({ 'claude:a': session('a'), 'claude:b': session('b') }) } });
+  assert.equal(complete.status, 'ready');
+  assert.equal(complete.conversations, 2);
+
+  const truncated = summary({
+    periods: { today: today({ 'claude:a': session('a') }) },
+    sessionDetailsOmitted: { today: 4 }
+  });
+  assert.equal(truncated.status, 'unavailable', 'a truncated list is not a floor: orphaned subagents can fold later');
+
+  assert.equal(summary({ periods: { today: today(null) } }).status, 'unavailable');
+  assert.equal(summary({ periods: { today: today({}) } }).status, 'unavailable', 'a Hub-normalized empty map with usage is not zero');
+  assert.equal(summary({ periods: { today: { totalTokens: 0 } } }).status, 'ready', 'no usage is a real zero');
+  assert.equal(summary(null).status, 'unavailable', 'a period not loaded yet is not a zero');
+  assert.equal(summary({ periods: { today: { totalTokens: 0, costUsd: 2.5, sessions: {} } } }).status, 'unavailable',
+    'cost-only usage without session rows is not a zero');
+
+  const syncedAllTime = model.buildScopedOverview({
+    stats: { mode: 'sync', periods: { allTime: { ...today({ 'claude:a': session('a') }) } } },
+    periodKey: 'allTime',
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(syncedAllTime.status, 'unavailable', "synced all-time lists lack other devices' older sessions");
+
+  const pending = model.buildScopedOverview({
+    stats: { periods: { today: today({ 'claude:a': session('a') }) } },
+    periodKey: 'today',
+    sessionsPending: true,
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(pending.status, 'unavailable', 'a list still being pulled is not counted');
+
+  const detailMissing = model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: [
+        { deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } },
+        { deviceId: 'pc', displayName: 'PC', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }
+      ],
+      periods: { today: today({ 'claude:a': { ...session('a'), sourceDevice: { deviceId: 'mac', name: 'Mac' } } }) }
+    },
+    periodKey: 'today',
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(detailMissing.status, 'unavailable', 'a device with usage but no session rows leaves the count incomplete');
+
+  const carriedOver = model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: [{ deviceId: 'pc', displayName: 'PC', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }],
+      periods: {
+        today: { totalTokens: 10, clients: { claude: 10 }, sessions: {} },
+        month: { totalTokens: 50, sessions: { 'claude:old': { ...session('old'), totalTokens: 40, turnEnded: false, sourceDevice: { deviceId: 'pc', name: 'PC' } } } }
+      }
+    },
+    periodKey: 'today',
+    selectedDeviceId: 'pc',
+    nowMs: now
+  });
+  assert.equal(carriedOver.sessions.length, 1, 'the still-running month session is carried into today');
+  assert.equal(carriedOver.sessionSummary.status, 'unavailable', "a carried-over row does not stand in for today's missing detail");
+});
+
+test('a grouped conversation counts once under each tool it ran in', () => {
+  const now = Date.now();
+  const lastUsedAt = new Date(now).toISOString();
+  const overview = model.buildScopedOverview({
+    stats: {
+      periods: {
+        today: {
+          totalTokens: 600,
+          clients: { claude: 100, codex: 500 },
+          sessions: {
+            'claude:p': { client: 'claude', sessionId: 'p', totalTokens: 100, lastUsedAt, turnEnded: true, title: 'parent' },
+            'codex:c': { client: 'codex', sessionId: 'c', parentClient: 'claude', parentSessionId: 'p', totalTokens: 500, lastUsedAt, turnEnded: true, title: 'child' }
+          }
+        }
+      }
+    },
+    periodKey: 'today',
+    nowMs: now
+  });
+  assert.equal(overview.sessionSummary.conversations, 1);
+  const byId = Object.fromEntries(overview.tools.map((row) => [row.id, row.sessionCount]));
+  assert.deepEqual(byId, { claude: 1, codex: 1 });
+});
+
+test('running sessions follow live activity rather than the selected period', () => {
+  const now = Date.now();
+  const running = { client: 'claude', sessionId: 'live', totalTokens: 10, lastUsedAt: new Date(now).toISOString(), turnEnded: false, title: 'live' };
+  const stats = {
+    localDeviceId: 'mac',
+    devices: [{ deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }],
+    periods: {
+      today: { totalTokens: 10, clients: { claude: 10 }, sessions: { 'claude:live': running } },
+      month: { totalTokens: 10, clients: { claude: 10 }, sessions: { 'claude:live': running } },
+      yesterday: { totalTokens: 0, sessions: {} }
+    }
+  };
+  for (const periodKey of ['today', 'month', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats, periodKey, nowMs: now }).runningSessions, 1, periodKey);
+  }
+  const yesterday = model.buildScopedOverview({ stats, periodKey: 'yesterday', nowMs: now });
+  assert.deepEqual(yesterday.liveSessions.map((s) => s.key), ['claude:live'], 'the counted rows are returned for expiry scheduling');
+
+  const noDevices = { periods: stats.periods };
+  for (const periodKey of ['today', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats: noDevices, periodKey, nowMs: now }).runningSessions, 1,
+      `${periodKey} without device metadata`);
+  }
+
+  const review = (id, deviceId) => ({
+    client: 'codex', sessionId: id, sessionKind: 'background-review', totalTokens: 10,
+    lastUsedAt: new Date(now).toISOString(), turnEnded: false, sourceDevice: { deviceId, name: deviceId }
+  });
+  const twoDevices = {
+    localDeviceId: 'mac',
+    devices: ['mac', 'pc'].map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10, clients: { codex: 10 } } } })),
+    periods: {
+      today: { totalTokens: 20, clients: { codex: 20 }, sessions: { 'codex:r1': review('r1', 'mac'), 'codex:r2': review('r2', 'pc') } },
+      yesterday: { totalTokens: 0, sessions: {} }
+    }
+  };
+  const todayRunning = model.buildScopedOverview({ stats: twoDevices, periodKey: 'today', nowMs: now }).runningSessions;
+  assert.equal(todayRunning, 2);
+  assert.equal(model.buildScopedOverview({ stats: twoDevices, periodKey: 'yesterday', nowMs: now }).runningSessions, todayRunning,
+    'background runs on two devices count per device on every period');
 });
 
 test('buildScopedOverview keeps mixed-device subagent group unowned and splits Live Flow edges by member device', () => {

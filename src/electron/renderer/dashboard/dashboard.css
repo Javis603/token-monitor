@@ -670,10 +670,10 @@ html.native-high-contrast .dash-stage {
 .dash-hero-activity > div {
   display: flex;
   flex-direction: column-reverse;
-  align-items: end;
+  align-items: center;
   gap: 3px;
   min-width: 0;
-  text-align: end;
+  text-align: center;
 }
 
 .dash-hero-activity dd {
@@ -700,8 +700,12 @@ html.native-high-contrast .dash-stage {
 }
 
 .dash-hero-metric-time { --hero-metric-icon: url("../icons/actions/clock.svg"); }
-.dash-hero-metric-messages { --hero-metric-icon: url("../icons/views/session.svg"); }
+.dash-hero-metric-messages { --hero-metric-icon: url("../icons/views/message.svg"); }
+.dash-hero-metric-sessions { --hero-metric-icon: url("../icons/views/session.svg"); }
 .dash-hero-metric-cache { --hero-metric-icon: url("../icons/actions/zap.svg"); }
+/* These glyphs sit inside padded view boxes; scale them to the clock's visual size. */
+.dash-hero-metric-messages::before,
+.dash-hero-metric-sessions::before { mask-size: 124%; }
 
 .dash-hero-meta-item {
   display: inline-flex;
@@ -972,12 +976,33 @@ html.native-high-contrast .dash-stage {
   line-height: 1.3;
 }
 
+.dash-velocity-model-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
 .dash-velocity-model-name {
+  flex: 0 0 auto;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
   opacity: 0.9;
+}
+
+/* Where the model runs: a quiet secondary label in whatever width the name
+   leaves, so it truncates only when both cannot fit. */
+.dash-velocity-model-device {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--readable-muted, var(--muted));
 }
 
 .dash-velocity-model-val {
@@ -1330,6 +1355,13 @@ html.native-high-contrast .dash-stage {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.topo-node-runs {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text);
+  opacity: 0.82;
 }
 
 .topo-session-meta {
@@ -2165,6 +2197,14 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.dash-bd-name-meta {
+  flex: none;
+  margin-inline-start: -1px;
+  font-size: 10.5px;
+  color: var(--readable-muted, var(--muted));
+  font-variant-numeric: tabular-nums;
 }
 
 .dash-bd-swatch {

@@ -279,6 +279,8 @@ function runtimeFixture(t, { overlappingRoot = false } = {}) {
     intervalMs: 60 * 60 * 1000, watchEnabled: true, watchUsePolling: false,
     watchTriggersCollection: true, watchDebounceMs: 10,
     limitsEnabled: false, historyEnabled: false, anchorPersistenceEnabled: false,
+    // Pin the collection day: a real clock crossing local midnight forces a full rescan.
+    now: new Date(new Date(startedAt).setHours(12, 0, 0, 0)),
     runTokscale: async (input) => {
       operations.push({ kind: 'scan', clients: input.clients, flags: input.flags });
       return { entries: input.clients.split(',').map((client) => ({
