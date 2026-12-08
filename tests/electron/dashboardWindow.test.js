@@ -1979,10 +1979,18 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   }, 'model', new Set(['gpt-5']));
   assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
 
+  // Pending history load renders ghost rows without claiming no history yet.
+  uiContext.state.history = null;
   uiContext.renderDailyLedger({ dailyLedger: [] });
   assert.equal(uiContext.els.ledgerMeta.textContent, '');
   assert.match(ledgerEl.innerHTML, /dash-ledger-row is-head/);
   assert.match(ledgerEl.innerHTML, /dash-ghost-list--ledger/);
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+
+  // Confirmed empty history shows the quiet empty status in the ledger head beside the ghosts.
+  uiContext.state.history = { daily: [] };
+  uiContext.renderDailyLedger({ dailyLedger: [] });
+  assert.equal(uiContext.els.ledgerMeta.textContent, 'dashboard.empty');
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
 
   // History outside the selected 7-day window also renders the ghost ledger without falsely claiming no history.

@@ -901,7 +901,10 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     }
   }
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
-  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : '';
+  // Only confirmed empty history claims "no usage history yet"; pending loads,
+  // active filters, and ranges outside older history leave the head blank.
+  const confirmedEmpty = rows.length === 0 && !selection?.size && allRows.length === 0 && Boolean(state.history);
+  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : (confirmedEmpty ? t('dashboard.empty') : '');
   const head = `<div class="dash-ledger-row is-head">`
     + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
     + `<span>${escapeHtml(t(axis === 'model' ? 'dashboard.filter.topModel' : 'dashboard.ledger.topTool'))}</span>`
