@@ -591,11 +591,14 @@
     const todayParts = parseDate(today);
     const periods = subscriptionPeriods(subscription);
     if (!todayParts || periods.length === 0) return '';
-    // One more month than the record's longest cycle always reaches a renewal,
-    // and a plan that starts later than that bills on its start.
+    // One more month than the record's longest cycle always reaches a renewal;
+    // a plan that starts later bills on its start, and a moved renewal on its
+    // moved date.
     let until = formatDate(addMonthsAnchored(todayParts, Math.max(...periods.map(intervalMonths)) + 1));
-    const lastStart = periods[periods.length - 1].startDate;
-    if (lastStart > until) until = lastStart;
+    for (const period of periods) {
+      const override = normalizeDateField(period.nextRenewalOverride);
+      for (const date of [period.startDate, override]) if (date && date > until) until = date;
+    }
     return chargesBetween([subscription], today, until, today)
       .find((event) => event.kind === 'charge' && event.amountMinor > 0)?.date || '';
   }

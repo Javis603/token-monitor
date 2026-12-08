@@ -991,6 +991,9 @@ test('the next payment reads the billed schedule, and points are not money', () 
     { id: 'b', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2030-06-01' }
   ] });
   assert.equal(subscriptions.nextChargeDate(resumed, '2026-12-08'), '2030-06-01');
+  // A move can stand in for a renewal beyond one cycle out.
+  const movedYearly = monthly('2026-12-01', { interval: 'year', nextRenewalOverride: '2028-05-01' });
+  assert.equal(subscriptions.nextChargeDate(movedYearly, '2026-12-08'), '2028-05-01');
   // A ledger is never set against a balance in provider points.
   const ledger = { id: 't', provider: 'trae', kind: 'topup', currency: 'USD', topUps: [{ date: '2026-11-01', amountMinor: 10000 }] };
   assert.equal(subscriptions.isMoneyCurrency('CREDITS', currency), false);
