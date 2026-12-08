@@ -157,30 +157,82 @@
       return subscriptionText.usdText(deps.currencyApi, deps.getCurrency(), usd, { whole: true });
     }
 
-    function accountLabel(sub, account) {
-      if (!subscriptionApi.isBoundSubscription(sub)) return '';
-      const identity = account || {
-        provider: sub.provider,
-        accountName: sub.binding?.profileName,
-        accountEmail: sub.binding?.accountEmail
+    function accountSlotKey(sub) {
+      const binding = sub.binding || {};
+      return binding.accountKey
+        ? `key\0${binding.accountKey}`
+        : ['', binding.accountEmail, binding.profileName].join('\0');
+    }
+
+    function accountIdentityFor(sub, account) {
+      return {
+        ...(account || {}),
+        provider: account?.provider || sub.provider,
+        accountKey: account?.accountKey || sub.binding?.accountKey || '',
+        accountName: account?.accountName || sub.binding?.profileName || '',
+        accountEmail: account?.accountEmail || sub.binding?.accountEmail || ''
       };
-      return accountIdentityApi?.accountTitleLabel?.(identity, [identity], {
-        maskEmail: deps.getSettings()?.maskLimitAccountEmails === true
-      }) || sub.binding?.profileName || sub.binding?.accountEmail || '';
+    }
+
+    function groupAccountPeers(group, accounts) {
+      const bySlot = new Map();
+      for (const { subscription } of group.records) {
+        if (!subscriptionApi.isBoundSubscription(subscription)) continue;
+        const slot = accountSlotKey(subscription);
+        const matched = subscriptionApi.matchProviderAccount(subscription, accounts);
+        const next = accountIdentityFor(subscription, matched);
+        const prev = bySlot.get(slot);
+        bySlot.set(slot, prev ? {
+          ...next,
+          ...prev,
+          provider: prev.provider || next.provider,
+          accountKey: prev.accountKey || next.accountKey,
+          accountName: prev.accountName || next.accountName,
+          accountEmail: prev.accountEmail || next.accountEmail
+        } : next);
+      }
+      const peers = [...bySlot.values()];
+      const indexBySlot = new Map([...bySlot.keys()].map((slot, index) => [slot, index]));
+      return { bySlot, peers, indexBySlot };
+    }
+
+    function accountLabel(sub, account, peerGroup = null) {
+      if (!subscriptionApi.isBoundSubscription(sub)) return '';
+      const slot = accountSlotKey(sub);
+      const identity = peerGroup?.bySlot?.get(slot) || accountIdentityFor(sub, account);
+      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
+      const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
+      const index = peerGroup?.indexBySlot?.get(slot);
+      if (accountIdentityApi?.accountTitleLabel) {
+        return accountIdentityApi.accountTitleLabel(identity, resolvedPeers, { maskEmail, index }) || '';
+      }
+      return String(identity.accountName || (maskEmail ? '' : identity.accountEmail) || '').trim();
+    }
+
+    function topUpBalance(sub, account, today) {
+      const creditsWin = (account?.windows || []).find((w) => balanceDisplayApi?.isCreditsWindow?.(w));
+      const balance = creditsWin ? balanceDisplayApi.creditsAmount(account, creditsWin) : null;
+      if (balance === null || balance === undefined) return null;
+      const currency = String(creditsWin.currency || account?.balance?.currency || sub.currency);
+      const poured = subscriptionApi.topUpCreditTotalInCurrency(sub, currency, deps.currencyApi);
+      const projection = subscriptionApi.topUpProjection(sub, balance, today, { currencyApi: deps.currencyApi, balanceCurrency: currency });
+      return {
+        text: balanceDisplayApi.formatMoney(balance, currency),
+        fraction: poured > 0 && subscriptionApi.isMoneyCurrency(currency, deps.currencyApi) ? Math.max(0, Math.min(1, balance / poured)) : null,
+        days: projection?.daysRemaining ?? null,
+        exhaustDate: projection && projection.dailyBurn > 0 ? projection.exhaustDate : ''
+      };
     }
 
     // A ledger bound to an account that reports a balance can say how long
     // that balance lasts at this month's pace.
-    function topUpForecast(sub, account, today) {
+    function topUpForecast(sub, account, today, reading = null) {
       const t = deps.t;
-      const creditsWin = (account?.windows || []).find((w) => balanceDisplayApi?.isCreditsWindow?.(w));
-      const balance = creditsWin ? balanceDisplayApi.creditsAmount(account, creditsWin) : null;
-      if (balance === null || balance === undefined) return '';
-      const currency = String(creditsWin.currency || account?.balance?.currency || sub.currency);
-      const parts = [`${t('subscription.tooltip.balance')} ${balanceDisplayApi.formatMoney(balance, currency)}`];
-      const projection = subscriptionApi.topUpProjection(sub, balance, today, { currencyApi: deps.currencyApi, balanceCurrency: currency });
-      if (projection && projection.dailyBurn > 0 && projection.exhaustDate) {
-        parts.push(`${t('subscription.tooltip.exhausts')} ${subscriptionText.shortDateText(deps.getLocale(), projection.exhaustDate)}`);
+      const balance = reading || topUpBalance(sub, account, today);
+      if (!balance) return '';
+      const parts = [`${t('subscription.tooltip.balance')} ${balance.text}`];
+      if (balance.exhaustDate) {
+        parts.push(`${t('subscription.tooltip.exhausts')} ${subscriptionText.shortDateText(deps.getLocale(), balance.exhaustDate)}`);
       }
       return parts.join(' · ');
     }
@@ -569,6 +621,30 @@
       return planName ? [subscriptionUi.planTag(planName)] : [];
     }
 
+    function multiAccountIds(groups) {
+      const ids = new Set();
+      for (const group of groups) {
+        if (accountCount(group) <= 1) continue;
+        for (const { subscription } of group.records) ids.add(subscription.id);
+      }
+      return ids;
+    }
+
+    // When a service has several accounts, upcoming and calendar rows name the
+    // account on the primary line and keep the service in the subtitle so each
+    // charge is distinguishable at a glance.
+    function chargeRowLabels(sub, baseSub) {
+      const t = deps.t;
+      const service = subscriptionText.serviceLabel(sub, t);
+      if (!view.multiAccountIds?.has(sub.id)) return { title: service, sub: baseSub };
+      const accounts = view.accounts || [];
+      const account = subscriptionApi.isBoundSubscription(sub) ? subscriptionApi.matchProviderAccount(sub, accounts) : null;
+      const peers = view.peersBySubId?.get(sub.id) || null;
+      const label = accountLabel(sub, account, peers) || String(sub.note || '').trim();
+      if (!label || label === service) return { title: service, sub: baseSub };
+      return { title: label, sub: [service, baseSub].filter(Boolean).join(' · ') };
+    }
+
     function upcomingRow(item) {
       const t = deps.t;
       const sub = item.subscription;
@@ -577,9 +653,10 @@
       row.dataset.subscriptionId = sub.id;
       row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
       const day = subscriptionText.dayText(deps.getLocale(), item.date);
+      const { title, sub: subtitle } = chargeRowLabels(sub, day);
       row.append(
         tile(sub, 'sm'),
-        textRow(subscriptionText.serviceLabel(sub, t), item.ends ? t('subscriptions.upcoming.endsOn', { date: day }) : day, { tags: planTags(item.planName) }),
+        textRow(title, subtitle, { tags: planTags(item.planName) }),
         reading(item.ends ? t('subscriptions.upcoming.ends') : price(item.currency, item.amountMinor), subscriptionText.daysText(t, item.days), item.days <= 3)
       );
       return row;
@@ -642,9 +719,10 @@
           const kindText = event.kind === 'topup' ? t('settings.subscriptions.kindTopUp')
             : event.kind === 'ends' ? t('subscriptions.upcoming.ends')
               : event.projected ? t('subscriptions.dashboard.projected') : t('subscriptions.dashboard.charged');
+          const { title, sub: subtitle } = chargeRowLabels(sub, kindText);
           row.append(
             tile(sub, 'sm'),
-            textRow(subscriptionText.serviceLabel(sub, t), kindText, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
+            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);
@@ -697,19 +775,17 @@
     }
 
     function accountCount(group) {
-      return new Set(group.records.map(({ subscription }) => {
-        if (!subscriptionApi.isBoundSubscription(subscription)) return subscription.id;
-        const binding = subscription.binding || {};
-        return [binding.accountKey, binding.accountEmail, binding.profileName].join('\0');
-      })).size;
+      return new Set(group.records.map(({ subscription }) => (
+        subscriptionApi.isBoundSubscription(subscription) ? accountSlotKey(subscription) : subscription.id
+      ))).size;
     }
 
-    function recordRow(record, accounts, today) {
+    function recordRow(record, accounts, today, peers = null) {
       const t = deps.t;
       const { subscription: sub, status } = record;
       const locale = deps.getLocale();
       const account = subscriptionApi.isBoundSubscription(sub) ? subscriptionApi.matchProviderAccount(sub, accounts) : null;
-      const label = accountLabel(sub, account);
+      const label = accountLabel(sub, account, peers);
       const unbound = !subscriptionApi.isBoundSubscription(sub) && !subscriptionApi.isCustomProvider(sub.provider);
       // The plan it is on today, not a switch still to come.
       const plan = subscriptionApi.currentPeriod(sub, today) || sub;
@@ -720,9 +796,10 @@
       if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
       const parts = [];
       let urgent = false;
+      const balance = status === 'topup' ? topUpBalance(sub, account, today) : null;
       if (status === 'topup') {
         parts.push(t('settings.subscriptions.topUpMonthMeta', { total: price(sub.currency, subscriptionApi.topUpMonthMinor(sub, today)) }));
-        const forecast = topUpForecast(sub, account, today);
+        const forecast = topUpForecast(sub, account, today, balance);
         if (forecast) parts.push(forecast);
       } else {
         parts.push(subscriptionText.frequencyText(t, plan));
@@ -751,17 +828,36 @@
       end.append(status === 'topup'
         ? reading(price(sub.currency, subscriptionApi.topUpTotalMinor(sub)), t('subscriptions.record.topUpTotal'))
         : reading(price(plan.currency, plan.amountMinor), `/ ${subscriptionText.cadenceText(t, plan)}`));
-      end.append(recordRing(sub, status, today) || el('span', 'subs-ring-spacer'));
+      end.append(recordRing(sub, status, today, balance) || el('span', 'subs-ring-spacer'));
       row.append(main, end);
       return row;
     }
 
     // The record's state where its cycle ring sits: days left in the cycle,
-    // days until a plan starts, or a stop mark once it has ended.
-    function recordRing(sub, status, today) {
+    // remaining share of a top-up ledger, days until a plan starts, or a stop
+    // mark once it has ended.
+    function recordRing(sub, status, today, balance = null) {
       const t = deps.t;
       const locale = deps.getLocale();
       const color = subscriptionText.serviceColor(sub, deps.brandColors);
+      if (status === 'topup') {
+        if (balance?.fraction !== null && balance?.fraction !== undefined) {
+          return subscriptionUi.cycleRing({
+            fraction: balance.fraction,
+            label: `${Math.round(balance.fraction * 100)}%`,
+            urgent: balance.fraction < 0.2,
+            color,
+            title: t('subscriptions.record.balance', { balance: balance.text })
+          });
+        }
+        return subscriptionUi.cycleRing({
+          fraction: 0,
+          label: '—',
+          quiet: true,
+          color,
+          title: balance?.text ? t('subscriptions.record.balance', { balance: balance.text }) : t('settings.subscriptions.kindTopUp')
+        });
+      }
       if (status === 'ended') {
         const stop = subscriptionApi.coverageStopDate(sub);
         return subscriptionUi.cycleRing({
@@ -830,9 +926,10 @@
       }
       // Finished records of a live service fold under a count, as on the
       // widget page; the Ended filter opens them.
+      const peers = groupAccountPeers(group, accounts);
       const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
       for (const record of group.records) {
-        if (!ended.includes(record)) card.append(recordRow(record, accounts, today));
+        if (!ended.includes(record)) card.append(recordRow(record, accounts, today, peers));
       }
       if (ended.length) {
         const { toggle, body } = subscriptionUi.foldSection({
@@ -845,7 +942,7 @@
             else viewState.endedOpen.delete(group.key);
           }
         });
-        for (const record of ended) body.append(recordRow(record, accounts, today));
+        for (const record of ended) body.append(recordRow(record, accounts, today, peers));
         card.append(toggle, body);
       }
       return card;
@@ -959,6 +1056,13 @@
       const groups = subscriptionApi.groupSubscriptionsByService(list, deps.currencyApi, today);
       const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
       const spend = spendTotals(list, today);
+      view.accounts = accounts;
+      view.multiAccountIds = multiAccountIds(groups);
+      view.peersBySubId = new Map();
+      for (const group of groups) {
+        const peers = groupAccountPeers(group, accounts);
+        for (const { subscription } of group.records) view.peersBySubId.set(subscription.id, peers);
+      }
 
       // The top row, the chart in it and the catalogue's head stay; what they
       // hold is refreshed. Keeping the real overview and calendar in the empty
