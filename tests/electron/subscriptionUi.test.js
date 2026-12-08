@@ -302,3 +302,13 @@ test('rows show the plan a record is on and each payment its own plan', () => {
   assert.match(windows, /subscriptionText\.priceText\(t, currencyApi, plan\)/);
   for (const source of [view, app]) assert.doesNotMatch(source, /price(MinorText)?\([^)]*subscription\.amountMinor|sub\.amountMinor\)/);
 });
+
+test('Dashboard tags name the plan, and a filter with nothing left stops applying', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  // planTags takes a plan name; every caller passes one.
+  for (const [, arg] of view.matchAll(/planTags\(([^)]*)\)/g)) {
+    if (arg === 'planName') continue;
+    assert.match(arg, /planName$/, arg);
+  }
+  assert.match(view, /if \(viewState\.filter !== 'all' && !\(counts\[viewState\.filter\] > 0\)\) viewState\.filter = 'all';\s*placeChildren\(view\.catalogTools/);
+});

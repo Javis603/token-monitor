@@ -602,7 +602,7 @@
               : event.projected ? t('subscriptions.dashboard.projected') : t('subscriptions.dashboard.charged');
           row.append(
             tile(sub, 'sm'),
-            textRow(subscriptionText.serviceLabel(sub, t), kindText, { tags: planTags(event.kind === 'topup' ? sub : event) }),
+            textRow(subscriptionText.serviceLabel(sub, t), kindText, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);
@@ -934,6 +934,9 @@
         el('span', 'dash-surface-sub', t('subscriptions.view.servicesMeta', { services: live.length, records: list.length }))
       );
       const counts = Object.fromEntries(FILTERS.map((filter) => [filter, groups.filter((group) => groupMatches(group, filter)).length]));
+      // A filter whose last match went away loses its control, so it stops
+      // applying too rather than hiding everything with nothing selected.
+      if (viewState.filter !== 'all' && !(counts[viewState.filter] > 0)) viewState.filter = 'all';
       placeChildren(view.catalogTools, [
         segControl('subscriptionFilter', t('subscriptions.dashboard.filter'), FILTERS.filter((filter) => filter === 'all' || counts[filter] > 0).map((filter) => (
           filter === 'all'
