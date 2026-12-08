@@ -372,6 +372,15 @@ test('entry trend splits add back up to the untouched total curve', () => {
   assert.equal(t3[0].tokens + 30 + partialUnknown[0].tokens, points[0].tokens);
 });
 
+test('trend entry chips reconcile by entry so focus survives a re-sort', () => {
+  // The chip buttons share one class and no reconciliation key, so the
+  // matcher pairs them positionally: a new entry changing the sorted order
+  // moves focus onto a different entry's button.
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  assert.match(app, /trend-entry-chip" data-key="entry:\$\{choice\}"/,
+    'the chip buttons must key their reconciliation on the entry choice');
+});
+
 
 test('monthly trend points resolve through the retained daily detail of their days', () => {
   const days = {
