@@ -4766,7 +4766,9 @@ function mountSubscriptionEditor(start = {}) {
   if (!host) return null;
   state.subscriptionEditingId = start.id || '';
   state.subscriptionSaved = false;
-  state.subscriptionEditor = subscriptionEditorApi.mount(host, {
+  /** @type {any} */
+  let mounted = null;
+  mounted = state.subscriptionEditor = subscriptionEditorApi.mount(host, {
     t,
     currencyApi,
     locale: currentLocale(),
@@ -4783,7 +4785,10 @@ function mountSubscriptionEditor(start = {}) {
     // change. A delete reads the list now and names the version on screen now.
     save: async (list, { live = false } = {}) => {
       const saved = await saveSubscriptions(list, live ? subscriptionSettingsVersion() : state.subscriptionFormBase, { render: false });
-      if (saved) state.subscriptionSaved = true;
+      // Closing the sheet shows what was saved. If it was dismissed while the
+      // write was in flight, nothing will close it again, so show it now.
+      if (saved && state.subscriptionEditor === mounted) state.subscriptionSaved = true;
+      else if (saved) preserveSettingsPanelScroll(renderSubscriptionWrite);
       // The reason goes into the sheet: the Settings banner is behind it, and
       // on the Subscriptions page it is not on screen at all.
       return saved || t(state.subscriptionSyncError || 'settings.subscriptions.errorHubWrite');

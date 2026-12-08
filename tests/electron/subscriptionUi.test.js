@@ -232,7 +232,9 @@ test('the Dashboard tab replays its entry, and the calendar eases what a press c
   assert.match(view, /if \(previous\.list !== listKey\) \{/);
   assert.match(view, /card\.animate\(\[\{ height: `\$\{fromHeight\}px` \}, \{ height: `\$\{toHeight\}px` \}\]/);
   assert.doesNotMatch(view, /is-selected'\)\?\.animate|scale\(0\.9\)/);
-  assert.match(view, /container\.querySelector\(view\.calendarFocus\)\?\.focus\(\{ preventScroll: true \}\);/);
+  // Any redraw hands the keyboard back to the control it was on, found again by identity.
+  assert.match(view, /const focus = focusedControl\(container\);/);
+  assert.match(view, /if \(focus && !container\.contains\(container\.ownerDocument\.activeElement\)\) \{/);
   // A redraw keeps the chart tooltip on the bar under it.
   assert.match(dashboard, /activeHover\.kind === 'subscriptions'\) \{\s*if \(state\.tab !== 'subscriptions' \|\| !getDashboardSubscriptions\(\)\?\.refreshTooltip\(\)\) hideTooltip\(\);/);
   // Closing the drawer hands focus back to the row that opened it.
@@ -311,4 +313,14 @@ test('Dashboard tags name the plan, and a filter with nothing left stops applyin
     assert.match(arg, /planName$/, arg);
   }
   assert.match(view, /if \(viewState\.filter !== 'all' && !\(counts\[viewState\.filter\] > 0\)\) viewState\.filter = 'all';\s*placeChildren\(view\.catalogTools/);
+});
+
+test('a save that lands after the sheet closed still shows, and tooltip notes wrap', () => {
+  const app = read('app.js');
+  assert.match(app, /if \(saved && state\.subscriptionEditor === mounted\) state\.subscriptionSaved = true;\s*else if \(saved\) preserveSettingsPanelScroll\(renderSubscriptionWrite\);/);
+  const windows = read('limits/windowsView.js');
+  assert.equal(windows.match(/value: subscription\.note, wrap: true \}/g)?.length, 2);
+  assert.match(windows, /if \(row\.wrap\) value\.classList\.add\('subscription-tooltip-note'\);/);
+  const styles = read('styles.css');
+  assert.match(styles, /\.limit-detail-tooltip-row span\.subscription-tooltip-note \{[^}]*max-width: 210px;[^}]*white-space: normal;/);
 });

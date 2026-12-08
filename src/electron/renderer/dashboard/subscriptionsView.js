@@ -52,7 +52,7 @@
     // Nodes kept from one render to the next: the controls, so their indicator
     // slides to a new choice, and the chart, so its bars move between ranges
     // instead of being drawn afresh.
-    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map(), calendarMonthShown: '', calendarListKey: '', calendarCardEl: null, calendarFocus: '', hover: null };
+    const view = { chart: null, chartInput: null, chartMotion: false, controls: new Map(), calendarMonthShown: '', calendarListKey: '', calendarCardEl: null, hover: null };
     const segHandlers = new WeakMap();
 
     function getList() {
@@ -553,16 +553,12 @@
       for (const event of events) {
         byDay.set(event.date, [...(byDay.get(event.date) || []), { tile: tile(event.subscription, 'xs'), event }]);
       }
-      // The card is redrawn on every press, so the control pressed is found
-      // again afterwards and keeps the focus it had.
-      const keepFocus = (selector) => {
-        if (card.contains(card.ownerDocument?.activeElement)) view.calendarFocus = selector;
-      };
+      // The card is redrawn on every press; render() hands focus back to the
+      // control pressed.
       const step = (delta) => {
         const shifted = new Date(Date.UTC(year, monthNumber - 1 + delta, 1));
         viewState.calendarMonth = shifted.toISOString().slice(0, 7);
         viewState.calendarDay = '';
-        keepFocus(`.subs-cal-step.is-${delta > 0 ? 'next' : 'prev'}`);
         deps.rerender();
       };
       card.append(subscriptionUi.monthCalendar({
@@ -578,7 +574,6 @@
         onNext: () => step(1),
         onSelect: (date) => {
           viewState.calendarDay = viewState.calendarDay === date ? '' : date;
-          keepFocus(`.subs-cal-cell[data-date="${date}"]`);
           deps.rerender();
         }
       }));
@@ -851,10 +846,29 @@
       });
     }
 
+    // The control that has the keyboard, by what it stands for and where it sits
+    // among controls for the same thing, so a redraw can find it again.
+    /** @param {Element} container */
+    function focusedControl(container) {
+      const active = /** @type {HTMLElement | null} */ (container.ownerDocument?.activeElement || null);
+      if (!active || active === container || !container.contains(active)) return null;
+      const selector = active.dataset.subscriptionId
+        ? `.${active.classList[0]}[data-subscription-id="${CSS.escape(active.dataset.subscriptionId)}"]`
+        : active.dataset.date
+          ? `.subs-cal-cell[data-date="${CSS.escape(active.dataset.date)}"]`
+          : ['subs-cal-step', 'subs-fold', 'dash-subs-add', 'home-empty-action']
+            .filter((name) => active.classList.contains(name)).map((name) => `.${name}`)[0] || '';
+      if (!selector) return null;
+      return { selector, index: Math.max(0, [...container.querySelectorAll(selector)].indexOf(active)) };
+    }
+
     // `entry`: the tab was just switched to. The chart then grows in from the
     // baseline again, as the Trends chart does when its tab is opened.
     function render(container, { entry = false } = {}) {
       if (!container) return;
+      // Most controls are rebuilt, and pushes redraw the pane every few seconds
+      // while tokens are being used; the keyboard stays where it was.
+      const focus = focusedControl(container);
       if (entry && view.chart) {
         view.chart.drawn = false;
         view.chartMotion = true;
@@ -953,9 +967,9 @@
       placeChildren(view.catalog, [view.catalogHead, masonry(shown.map((group) => renderServiceCard(group, accounts, today, spend.all.byGroup[group.key])))]);
 
       placeChildren(container, [...nodes, view.top, view.catalog]);
-      if (view.calendarFocus) {
-        container.querySelector(view.calendarFocus)?.focus({ preventScroll: true });
-        view.calendarFocus = '';
+      if (focus && !container.contains(container.ownerDocument.activeElement)) {
+        const matches = container.querySelectorAll(focus.selector);
+        /** @type {HTMLElement | undefined} */ (matches[focus.index] || matches[0])?.focus({ preventScroll: true });
       }
       drawChart({ animate: view.chartMotion });
       view.chartMotion = false;

@@ -7779,6 +7779,12 @@ html.is-windows .limit-live-badge {
   color: var(--red);
   opacity: 1;
 }
+.limit-detail-tooltip-row span.subscription-tooltip-note {
+  max-width: 210px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
 
 .limit-window-note .limit-reset {
   min-height: 0;

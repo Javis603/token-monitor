@@ -1598,7 +1598,7 @@
       value: subscriptionText.elapsedText(t, currencyApi, subscription, today)
     });
     if (subscription.note) {
-      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note });
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note, wrap: true });
     }
 
     // The rollup covers every account of the provider at once, so it belongs on
@@ -1668,7 +1668,7 @@
       });
     }
     if (subscription.note) {
-      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note });
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note, wrap: true });
     }
 
     const creditsWindow = (provider?.windows || []).find(isCreditsWindow) || null;
@@ -1773,6 +1773,8 @@
       label.textContent = row.label;
       const value = document.createElement('span');
       if (row.warn) value.className = 'subscription-tooltip-warn';
+      // Free text wraps in place; a long note would push the popover past the window.
+      if (row.wrap) value.classList.add('subscription-tooltip-note');
       value.textContent = row.value;
       if (row.title) notes.add(row.title);
       line.append(label, value);
