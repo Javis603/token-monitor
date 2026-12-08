@@ -877,6 +877,9 @@ test('an entry-only upgrade syncs the saved Yesterday range and survives an unav
     'the held attribution survives the unavailable read on Today too');
   assert.equal(unavailable.nativeRanges?.yesterday?.sessions['antigravity:acp-conv']?.sessionEntry, 't3',
     'yesterday keeps the upgraded label instead of resurfacing the CLI one');
+  // The final anchor write is async: wait for the drain before cleanup, or
+  // an in-flight write holds the directory and rmSync fails with ENOTEMPTY.
+  await handle.whenIdle();
 });
 
 test('a first Unknown-to-t3 confirmation on a frozen row persists and survives an unavailable read', async t => {
