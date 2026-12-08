@@ -107,6 +107,17 @@ test('a subagent group carries one entry label across its members', () => {
     'the production options render the mixed label on the group row');
   assert.equal(mixedFromProduction.sessionEntry, '',
     'the production-driven group filters like the unattributed remainder');
+
+  // The background-review summary reads the same map through its own
+  // options object; the production wiring must supply it there too.
+  const reviewRow = { ...base, key: 'session:review-1', client: 'codex', clientLabel: 'Codex',
+    sessionEntry: 't3', backgroundReview: true, titled: false, name: 'Review' };
+  const reviewRow2 = { ...reviewRow, key: 'session:review-2', sessionEntry: 'codex-cli' };
+  const reviewOptions = buildFromApp({ breakdown: 'session', sessionEntryFilter: 't3', stats: {}, settings: {} });
+  const reviewGroup = groupSessionRows([reviewRow, reviewRow2], reviewOptions)
+    .find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.match(reviewGroup.subtitle, /混合入口/,
+    'the production wiring supplies the mixed label to background-review groups');
 });
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{

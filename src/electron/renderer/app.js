@@ -4020,7 +4020,12 @@ function sessionPresentationOptions() {
       summaryLabel: ({ latestTime, latestValue }) => [
         latestTime ? t('sessions.backgroundReviewLatest', { time: latestTime }) : '',
         latestValue > 0 ? formatReviewTokens(latestValue) : ''
-      ].filter(Boolean).join(' · ')
+      ].filter(Boolean).join(' · '),
+      // The summary row must explain itself like its member rows when an
+      // entry filter keeps the group.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: entryFilterLabels() }
+        : {})
     },
     grokBot: {
       label: t('sessions.grokBot'),
