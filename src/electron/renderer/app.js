@@ -8070,10 +8070,21 @@ function homeGhostModule(kind, title, viewId, { reason, pending = false, count =
 
 // A cold start publishes each scan window as it lands, so until the full
 // record is in, an empty usage module may only be waiting for its window.
-function homeUsageGhostModule(kind, title, emptyKey) {
+function homeEmptyUsageModule(kind, title, emptyKey) {
   const pending = state.stats?.nativeRangesPending === true;
+  const reason = t(pending ? 'home.usageCollecting' : emptyKey);
+  if (!pending && (kind === 'tool' || kind === 'model')) {
+    const { module, body } = homeModuleShell(kind, title, kind);
+    module.classList.add('home-module-compact-empty');
+    const empty = document.createElement('div');
+    empty.className = 'home-module-subtitle';
+    empty.textContent = reason;
+    body.append(empty);
+    module.setAttribute('aria-description', reason);
+    return module;
+  }
   return homeGhostModule(kind, title, kind, {
-    reason: t(pending ? 'home.usageCollecting' : emptyKey),
+    reason,
     pending,
     count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, kind))
   });
@@ -8102,7 +8113,7 @@ function homeSplitRow(className, row, iconKind) {
 
 function renderHomeModelModule(period) {
   const rows = homeOverviewApi.homeModelRows(modelRowsForPeriod(period, 'tokens'), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'model'));
-  if (rows.length === 0) return homeUsageGhostModule('model', t('home.models'), 'home.noModels');
+  if (rows.length === 0) return homeEmptyUsageModule('model', t('home.models'), 'home.noModels');
   const { module, body } = homeModuleShell('model', t('home.models'), 'model');
   for (const row of rows) {
     body.append(homeSplitRow('home-model-row', row, iconKindFor({ key: row.key || row.name, modelSource: row.modelSource }, 'model')));
@@ -8121,7 +8132,7 @@ function homeToolSourceRows(period) {
 
 function renderHomeToolModule(period) {
   const rows = homeOverviewApi.homeToolRows(homeToolSourceRows(period), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'tool'));
-  if (rows.length === 0) return homeUsageGhostModule('tool', t('home.tools'), 'home.noTools');
+  if (rows.length === 0) return homeEmptyUsageModule('tool', t('home.tools'), 'home.noTools');
   const { module, body } = homeModuleShell('tool', t('home.tools'), 'tool');
   for (const row of rows) {
     body.append(homeSplitRow('home-tool-row', row, iconKindFor({ key: row.key }, 'tool')));
@@ -8192,7 +8203,7 @@ function scheduleSessionStatusRepaint(period, incompleteHint = '') {
 
 function renderHomeSessionModule(rows) {
   rows ||= window.TokenMonitorEdgeDockPresentation.recentSessionRows(state.stats, homeModulePreferencesApi.homeModuleCount(state.settings, 'session'), { ...sessionPresentationOptions(), includeRunningBeyondCap: true });
-  if (rows.length === 0) return homeUsageGhostModule('session', t('home.sessions'), 'home.noSessions');
+  if (rows.length === 0) return homeEmptyUsageModule('session', t('home.sessions'), 'home.noSessions');
   const runningCount = window.TokenMonitorEdgeDockPresentation.runningSessionSummary(rows).count;
   const meta = runningCount > 0 ? t('home.runningSessions', { count: runningCount }) : '';
   const { module, body } = homeModuleShell('session', t('home.sessions'), 'session', meta);
@@ -8324,7 +8335,7 @@ function renderHomeDeviceModule() {
     limit: Infinity
   });
   const rows = allRows.slice(0, homeModulePreferencesApi.homeModuleCount(state.settings, 'device'));
-  if (rows.length === 0) return homeUsageGhostModule('device', t('home.devices'), 'home.noDevices');
+  if (rows.length === 0) return homeEmptyUsageModule('device', t('home.devices'), 'home.noDevices');
   const { module, body } = homeModuleShell('device', t('home.devices'), 'device');
   // Devices take the same rows as Tools and Models, with the local device
   // badged and offline ones muted. A lone device owns 100%, which says
@@ -9701,9 +9712,21 @@ function renderHome() {
     else node = renderHomeTrendsModule();
     if (node) renderedModules.push({ id, node });
   }
-  const nodes = renderedModules.map(({ id, node }) => {
+  const usageHeightChanges = [];
+  const nodes = renderedModules.map(({ id, node }, index) => {
     if (node.dataset.pluginRef) return node;
     const current = [...els.homePanel.children].find((candidate) => candidate.classList.contains(`home-module-${id}`));
+    if (current && (id === 'tool' || id === 'model') && !prefersReducedMotion()) {
+      const changed = current.classList.contains('home-module-compact-empty') !== node.classList.contains('home-module-compact-empty');
+      const running = current.getAnimations().find(animation => animation.id === 'home-usage-height');
+      if (changed || running) {
+        // Rows can arrive during expansion. Retarget from the measured height
+        // and keep the original deadline unless the empty state changes again.
+        const duration = changed ? 180 : Number(running.effect.getTiming().duration) - Number(running.currentTime);
+        usageHeightChanges.push({ index, from: current.getBoundingClientRect().height, duration });
+        running?.cancel();
+      }
+    }
     return rendererDom.reconcile(current, node);
   });
   // Reconcile siblings without detaching retained plugin controls. Collector
@@ -9721,6 +9744,16 @@ function renderHome() {
   // must never observe the page with its retained content/scroll range missing.
   for (const child of [...els.homePanel.children]) {
     if (!ordered.includes(child)) child.remove();
+  }
+  // Animate the layout itself so following modules move with it and rows stay clipped.
+  for (const { index, from, duration } of usageHeightChanges) {
+    const module = nodes[index];
+    const to = module.getBoundingClientRect().height;
+    if (duration <= 0 || Math.abs(to - from) < 1) continue;
+    const frame = (height) => ({ height: `${height}px`, minHeight: '0px', overflow: 'clip', alignContent: 'start' });
+    module.animate([frame(from), frame(to)], {
+      id: 'home-usage-height', duration, easing: 'cubic-bezier(.25,.6,.3,1)'
+    });
   }
   // Attached now, so meters and readings can measure and animate. Page entry
   // grows the meters from zero like the other breakdowns' bars.
