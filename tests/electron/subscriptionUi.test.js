@@ -277,9 +277,9 @@ test('the Dashboard view tabs hold still when Subscriptions hides the period con
   const html = read('dashboard/dashboard.html');
   const css = read('dashboard/dashboard.css');
   const dashboard = read('dashboard/dashboard.js');
-  // The tabs own the middle column; the period control lives beside the brand.
-  assert.match(html, /<div class="dash-header-lead">[\s\S]*?<div id="periodSelect"[^>]*><\/div>\s*<\/div>\s*<div class="dash-header-center">\s*<nav class="dash-tabs"/);
-  assert.match(css, /\.dash-header \{[^}]*display: grid;\s*grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\);/);
+  // Both controls share the centred middle column.
+  assert.match(html, /<div class="dash-header-center">\s*<div id="periodSelect"[^>]*><\/div>\s*<nav class="dash-tabs"/);
+  assert.match(css, /\.dash-header \{[^}]*display: grid;\s*grid-template-columns: minmax\(max-content, 1fr\) minmax\(0, max-content\) minmax\(max-content, 1fr\);/);
   // Hidden by fading in place, never by collapsing the space it held.
   assert.match(css, /\.dash-period-seg\.is-off \{[^}]*visibility: hidden;/);
   assert.match(dashboard, /els\.periodSelect\.classList\.toggle\('is-off', periodOff\);\s*els\.periodSelect\.inert = periodOff;/);

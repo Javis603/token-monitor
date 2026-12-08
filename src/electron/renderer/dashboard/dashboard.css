@@ -60,13 +60,13 @@ html.native-high-contrast .dash-drawer {
 }
 
 /* Header */
-/* The view tabs sit in the middle column so they hold still when a view hides
-   the period control beside them. */
+/* The middle column centres the period and view controls. A view that has no
+   period fades it out in place, so the tabs beside it hold still. */
 .dash-header {
   -webkit-app-region: drag;
   flex: none;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr);
   align-items: center;
   gap: 10px;
   padding-block: var(--dash-header-padding-block);
@@ -75,14 +75,6 @@ html.native-high-contrast .dash-drawer {
 }
 
 body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
-
-.dash-header-lead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
 
 .dash-header-brand {
   display: flex;
@@ -282,9 +274,11 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .dash-header-center {
   -webkit-app-region: no-drag;
   display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 .dash-period-seg {
-  -webkit-app-region: no-drag;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
