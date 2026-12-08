@@ -495,8 +495,8 @@ const {
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
 } = require('./windowsBackdropMode');
-const { refreshWindowsBackdrop, setWindowsAccentDragSuppressed, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
-const { attachWindowsAccentDragMaterial } = require('./windowsAccentDragMaterial');
+const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
+const { attachWindowsAccentDragFollow } = require('./windowsAccentDragFollow');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
@@ -8014,13 +8014,7 @@ function createWindow(boundsOverride, options = {}) {
   const popoverReveal = options.popoverReveal;
   mainWindowPopoverReveal = popoverReveal || null;
   mainWindowChrome = { collapsedFloatingBubble };
-  if (!collapsedFloatingBubble) {
-    attachWindowsAccentDragMaterial(
-      win,
-      () => windowsAccentActive(win),
-      suppressed => setWindowsAccentDragSuppressed(win, suppressed)
-    );
-  }
+  if (!collapsedFloatingBubble) attachWindowsAccentDragFollow(win, screen, () => windowsAccentActive(win));
   applyMacSpaceBehavior();
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);
@@ -8321,11 +8315,7 @@ function createDashboardWindow() {
   suppressLinuxSystemContextMenu(win);
   applyDashboardWindowBehavior(win);
   syncDashboardWindowsBackdrop(win);
-  attachWindowsAccentDragMaterial(
-    win,
-    () => windowsAccentActive(win),
-    suppressed => setWindowsAccentDragSuppressed(win, suppressed)
-  );
+  attachWindowsAccentDragFollow(win, screen, () => windowsAccentActive(win));
   attachNativeMaterialVisibility(win, () => nativeMaterialOptions(settings, true));
   syncNativeMaterialVisibility(win, nativeMaterialOptions(settings, true));
   win.webContents.setWindowOpenHandler(({ url }) => {
