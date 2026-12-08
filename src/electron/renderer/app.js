@@ -4164,13 +4164,17 @@ function subscriptionRowMeta(subscription, account) {
   }
   // The amount stands at the row's right edge, so the line says how often.
   parts.push(subscriptionText.frequencyText(t, plan));
-  const endDate = subscriptionApi.coverageEndDate(subscription, today);
-  if (endDate) {
-    const date = subscriptionText.shortDateText(currentLocale(), endDate);
-    // A plan handing over to the next one renews into it; only a real stop ends.
-    const status = subscriptionApi.subscriptionStatus(subscription, today);
-    const key = status === 'ended' ? 'subscriptions.record.endedOn'
-      : status === 'cancelling' ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn';
+  // A plan not yet started reads its start; one handing over to the next renews
+  // into it; only a real stop ends.
+  const status = subscriptionApi.subscriptionStatus(subscription, today);
+  const shownDate = status === 'scheduled'
+    ? subscriptionApi.scheduledStartDate(subscription, today)
+    : subscriptionApi.coverageEndDate(subscription, today);
+  if (shownDate) {
+    const date = subscriptionText.shortDateText(currentLocale(), shownDate);
+    const key = status === 'scheduled' ? 'subscriptions.record.startsOn'
+      : status === 'ended' ? 'subscriptions.record.endedOn'
+        : status === 'cancelling' ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn';
     parts.push(t(key, { date }));
   }
   return parts.join(' · ');

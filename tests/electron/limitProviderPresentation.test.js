@@ -4083,6 +4083,7 @@ test('the settings row is titled by account and carries the plan name in its met
   assert.match(metaFor(named, null), /settings\.subscriptions\.renewsOn\(/);
   assert.match(metaFor({ ...named, startDate: today, autoRenew: false }, null), /settings\.subscriptions\.endsOn\(/);
   assert.match(metaFor({ ...named, startDate: '2025-01-01', autoRenew: false }, null), /subscriptions\.record\.endedOn\(2025-02-01\)/);
+  assert.match(metaFor({ ...named, startDate: '2099-12-20', autoRenew: false }, null), /subscriptions\.record\.startsOn\(2099-12-20\)/);
 });
 
 test('a subscription card belongs to one account, and a group header summarises', () => {
