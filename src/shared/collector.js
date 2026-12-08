@@ -1221,6 +1221,8 @@ async function collectHistoryOnce(options) {
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
+      const reconcileQoderHistory = !failureCode && (options.qoderHistoryChanged
+        || (clients.split(',').includes('qoder') && qoderMigrationWatchSources(options).some(({ file }) => fs.existsSync(file))));
       const retainedGraph = retainDailyHistory(rawGraphs, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: options.dailyHistoryLiveDays,
@@ -1229,6 +1231,7 @@ async function collectHistoryOnce(options) {
         customPricingActive: options.customPricingActive,
         todayKey,
         capDays,
+        reconcileQoderHistory,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
@@ -2062,6 +2065,10 @@ async function collectUsageOnce(options) {
       dailyHistoryArchiveWriteEnabled: options.dailyHistoryArchiveWriteEnabled,
       dailyHistoryArchiveOptions: options.dailyHistoryArchiveOptions,
       dailyHistoryLiveDays,
+      homeDir: options.homeDir,
+      env: options.env || options.sessionMetadataDeps?.env,
+      platform: options.platform,
+      qoderHistoryChanged: options.qoderHistoryChanged,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
@@ -3080,6 +3087,7 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        qoderHistoryChanged,
         historyBaseline: refreshTodayHistory ? baseline : null,
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,

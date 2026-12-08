@@ -72,6 +72,18 @@ for (const [client, relative] of sources) {
     let graphScans = 0;
     let failNextScan = false;
     let failNextGraph = false;
+    let qoderModel = 'gpt-5';
+    let qoderTokens = 9;
+    const historyDate = '2026-01-03';
+    const archivePath = path.join(home, 'history.json');
+    let latestHistory;
+    if (qoder) {
+      const { retainDailyHistory } = require('../../src/shared/dailyHistoryArchive');
+      retainDailyHistory({ contributions: [
+        { date: '2026-01-02', clients: [{ client: 'qoder', modelId: 'retained', tokens: { input: 7 }, messages: 1 }] },
+        { date: historyDate, clients: [{ client: 'claude', modelId: 'opus', tokens: { input: 13 }, messages: 1 }] }
+      ] }, { path: archivePath, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, todayKey: '2026-01-04' });
+    }
     const updates = [];
     const overlap = client === 'hermes';
     const runtime = startCollector({
@@ -80,7 +92,8 @@ for (const [client, relative] of sources) {
       ...(qoder ? qoderDiscovery : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
       intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
-      historyEnabled: client === 'qoder', dailyHistoryArchiveEnabled: false,
+      historyEnabled: qoder, dailyHistoryArchiveEnabled: qoder,
+      dailyHistoryArchiveOptions: { path: archivePath },
       anchorPersistenceEnabled: false, projectsEnabled: false,
       wslScanEnabled: false, sessionActivityPolling: false,
       async runTokscale() {
@@ -103,9 +116,14 @@ for (const [client, relative] of sources) {
           failNextGraph = false;
           throw new Error('transient History failure');
         }
-        return { contributions: [] };
+        return { contributions: qoder ? [{ date: historyDate, clients: [
+          { client: 'qoder', modelId: qoderModel, tokens: { input: qoderTokens - 2, output: 2 }, messages: 1 }
+        ] }] : [] };
       },
-      onUpdate(_summary, reason) { updates.push(reason); }
+      onUpdate(summary, reason) {
+        updates.push(reason);
+        if (summary.history) latestHistory = summary.history;
+      }
     });
     t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
     await runtime.whenIdle();
@@ -140,6 +158,16 @@ for (const [client, relative] of sources) {
       assert.equal(scans, expected, 'the resulting scan cannot trigger itself');
     }
     if (client === 'qoder') {
+      const assertHistory = (tokens, models) => {
+        const { daily } = latestHistory;
+        assert.equal(daily.find(day => day.date === '2026-01-02').perClient.qoder.tokens, 7);
+        const day = daily.find(day => day.date === historyDate);
+        assert.equal(day.perClient.claude.tokens, 13);
+        assert.equal(day.perClient.qoder.tokens, tokens);
+        assert.deepEqual(Object.fromEntries(Object.entries(day.perModel).map(([id, row]) => [id, row.tokens])),
+          { opus: 13, ...models });
+      };
+      qoderModel = 'auto';
       failNextScan = true;
       onEvent('change', database);
       await delay(40);
@@ -153,8 +181,13 @@ for (const [client, relative] of sources) {
       assert.equal(await runtime.refreshClient('qoder'), true);
       assert.equal(scans, afterFailure + 6, 'retry all windows after a failed History refresh');
       assert.equal(graphScans, historyBeforeRetry + 2, 'retry History after a graph failure');
+      assertHistory(9, { auto: 9 });
       assert.equal(await runtime.refreshClient('qoder'), true);
       assert.equal(scans, afterFailure + 7, 'return to a Today scan after successful reconciliation');
+      qoderModel = 'gpt-5';
+      qoderTokens = 5;
+      await runtime.tick('manual', { forceHistory: true });
+      assertHistory(9, { auto: 9 });
     }
   });
 }
