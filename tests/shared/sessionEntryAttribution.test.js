@@ -1722,7 +1722,12 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
     intervalMs: 3600000, allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    // The replacement collector must count its own window scans too, or a
+    // full-window scan on restart would slip past the count assertion.
+    runTokscaleWindows: async ({ windows }) => {
+      pastDayScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => sink.push(value)
   });
   for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
