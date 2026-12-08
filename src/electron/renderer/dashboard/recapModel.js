@@ -69,6 +69,34 @@
     return Math.round(value * 10) / 10;
   }
 
+  /** @param {number} value */
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  /** @param {unknown} rawTs @param {unknown} sortTime */
+  function parseSessionLocalTime(rawTs, sortTime) {
+    const str = String(rawTs || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      return { dayKey: str, hasTime: false, hour: 0, minute: 0, ms: 0 };
+    }
+    const parsed = str ? Date.parse(str) : NaN;
+    const ms = Number.isFinite(parsed) && parsed > 0 ? parsed : num(sortTime);
+    if (ms > 0) {
+      const dt = new Date(ms);
+      if (Number.isFinite(dt.getTime())) {
+        return {
+          dayKey: `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`,
+          hasTime: true,
+          hour: dt.getHours(),
+          minute: dt.getMinutes(),
+          ms
+        };
+      }
+    }
+    return { dayKey: '', hasTime: false, hour: 0, minute: 0, ms: 0 };
+  }
+
   /** @param {string} rawId */
   function shortModelLabel(rawId) {
     let s = String(rawId || '').trim();
@@ -400,7 +428,54 @@
     }
     return { phases, evolutionKind };
   }
-  /** @param {any} history @param {{ todayKey?: string, rangeId?: string, clientLabel?: (id: string) => string, vendorColor?: (id: string) => string }} [options] */
+  /** @param {any} snap */
+  function buildFinaleTileSlots(snap) {
+    if (!snap?.hasData) return [];
+    const s1 = snap.hasActiveTime ? 'agentHours' : 'activeDays';
+    const s2 = snap.messages > 0 ? 'turns' : (snap.sessionCount > 0 ? 'sessions' : 'tools');
+    const s3 = snap.longestStreak >= 2 ? 'streak' : 'daysPerWeek';
+    const s4 = snap.hasCost ? 'apiValue' : (snap.hasCache ? 'cacheHit' : 'models');
+    const used = new Set([s1, s2, s3, s4]);
+    const pool = ['busiestMonth', 'peakDay', 'streak', 'daysPerWeek', 'tools', 'models', 'activeDays'];
+    /** @param {(string | null)[]} cands */
+    const pick = (cands) => {
+      for (const c of cands) {
+        if (c && !used.has(c)) {
+          used.add(c);
+          return c;
+        }
+      }
+      for (const p of pool) {
+        if (!used.has(p)) {
+          used.add(p);
+          return p;
+        }
+      }
+      return 'activeDays';
+    };
+    const s5 = pick([
+      snap.maxConcurrentSessions >= 2 ? 'parallel' : null,
+      snap.longestContinuousMs >= 60_000 ? 'longestRun' : null,
+      snap.hasHourly ? 'peakHour' : null,
+      snap.tokensPerMessage > 0 ? 'tokensPerTurn' : null,
+      snap.hasCache ? 'cacheHit' : null,
+      snap.busiestMonth ? 'busiestMonth' : null,
+      snap.peak ? 'peakDay' : null,
+      'streak',
+      'tools',
+      'activeDays',
+      'models'
+    ]);
+    const s6 = pick([
+      snap.peak ? 'peakDay' : null,
+      snap.busiestMonth ? 'busiestMonth' : null,
+      snap.modelCount > 0 ? 'models' : null,
+      'activeDays',
+      'tools'
+    ]);
+    return [s1, s2, s3, s4, s5, s6];
+  }
+  /** @param {any} history @param {{ todayKey?: string, rangeId?: string, clientLabel?: (id: string) => string, vendorColor?: (id: string) => string, sessions?: any[], projects?: any[], devices?: any[], deviceNames?: Record<string, string> }} [options] */
   function buildRecapSnapshot(history, options = {}) {
     const todayKey = defaultTodayKey(options.todayKey);
     const getClientLabel = (/** @type {string} */ id) => clientLabelFor(id, options.clientLabel);
@@ -434,19 +509,35 @@
     /** @type {Map<string, number>} */
     const totalByModel = new Map();
     /** @type {Map<string, number>} */
+    const costByModel = new Map();
+    /** @type {Map<string, number>} */
     const workweekByClient = new Map();
     /** @type {Map<string, number>} */
     const weekendByClient = new Map();
-    /** @type {Map<string, { month: string, tokens: number, activeDays: number, perClient: Map<string, number>, perModel: Map<string, number> }>} */
+    /** @type {Map<string, string>} */
+    const clientFirstDate = new Map();
+    /** @type {Map<string, string>} */
+    const clientLastDate = new Map();
+    /** @type {Map<string, number>} */
+    const clientActiveDays = new Map();
+    /** @type {Map<string, { month: string, tokens: number, messages: number, activeTimeMs: number, activeDays: number, perClient: Map<string, number>, perModel: Map<string, number> }>} */
     const monthBucketMap = new Map();
     const weekdayTokens = new Array(7).fill(0);
     const weekdayActive = new Array(7).fill(0);
     const weekdaySlots = new Array(7).fill(0);
 
     let peakRow = null;
+    let firstDayRow = null;
+    let lastDayRow = null;
     for (const d of inScopeDays) {
-      if (!firstActiveDate || d.date < firstActiveDate) firstActiveDate = d.date;
-      if (!lastActiveDate || d.date > lastActiveDate) lastActiveDate = d.date;
+      if (!firstActiveDate || d.date < firstActiveDate) {
+        firstActiveDate = d.date;
+        firstDayRow = d;
+      }
+      if (!lastActiveDate || d.date >= lastActiveDate) {
+        lastActiveDate = d.date;
+        lastDayRow = d;
+      }
       totalTokens += d.tokens;
       totalCost += d.cost;
       unpricedTokens += d.unpricedTokens;
@@ -461,11 +552,15 @@
       const mBucket = monthBucketMap.get(monthKey) || {
         month: monthKey,
         tokens: 0,
+        messages: 0,
+        activeTimeMs: 0,
         activeDays: 0,
         perClient: new Map(),
         perModel: new Map()
       };
       mBucket.tokens += d.tokens;
+      mBucket.messages += d.messages;
+      mBucket.activeTimeMs += d.activeTimeMs;
       mBucket.activeDays += 1;
 
       const wd = utcWeekday(d.date);
@@ -480,6 +575,11 @@
           mBucket.perClient.set(cid, (mBucket.perClient.get(cid) || 0) + cv.tokens);
           const splitMap = isWeekendDay ? weekendByClient : workweekByClient;
           splitMap.set(cid, (splitMap.get(cid) || 0) + cv.tokens);
+          const prevFirst = clientFirstDate.get(cid);
+          if (!prevFirst || d.date < prevFirst) clientFirstDate.set(cid, d.date);
+          const prevLast = clientLastDate.get(cid);
+          if (!prevLast || d.date > prevLast) clientLastDate.set(cid, d.date);
+          clientActiveDays.set(cid, (clientActiveDays.get(cid) || 0) + 1);
         }
         if (cv.cost > 0) {
           costByClient.set(cid, (costByClient.get(cid) || 0) + cv.cost);
@@ -491,6 +591,9 @@
         if (mv.tokens > 0) {
           totalByModel.set(mid, (totalByModel.get(mid) || 0) + mv.tokens);
           mBucket.perModel.set(mid, (mBucket.perModel.get(mid) || 0) + mv.tokens);
+        }
+        if (mv.cost > 0) {
+          costByModel.set(mid, (costByModel.get(mid) || 0) + mv.cost);
         }
       }
 
@@ -509,6 +612,7 @@
       const needClients = totalByClient.size === 0;
       const needCosts = costByClient.size === 0;
       const needModels = totalByModel.size === 0;
+      const needModelCosts = costByModel.size === 0;
       for (const m of history.monthly) {
         const mk = String(m?.month || '').slice(0, 7);
         if (!mk || mk < startMonth || mk > endMonth) continue;
@@ -527,6 +631,7 @@
             if (needModels) totalByModel.set(mid, (totalByModel.get(mid) || 0) + mv.tokens);
             if (mBucket && mBucket.perModel.size === 0) mBucket.perModel.set(mid, (mBucket.perModel.get(mid) || 0) + mv.tokens);
           }
+          if (needModelCosts && mv.cost > 0) costByModel.set(mid, (costByModel.get(mid) || 0) + mv.cost);
         }
       }
     }
@@ -641,7 +746,37 @@
     else if (activeDays >= 28 && daysPerWeek >= 5.2) trajectoryKind = 'relentless';
     else if (activeDays >= 7) trajectoryKind = 'steady';
 
-    const monthlyPace = activeMonths.map((m) => ({ month: m.month, tokens: m.tokens, activeDays: m.activeDays }));
+    const monthlyPace = activeMonths.map((m) => ({
+      month: m.month,
+      tokens: m.tokens,
+      activeDays: m.activeDays,
+      messages: m.messages,
+      activeTimeMs: m.activeTimeMs
+    }));
+    const monthlyMessages = activeMonths.map((m) => {
+      const topC = [...m.perClient.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
+      return {
+        month: m.month,
+        messages: m.messages,
+        tokens: m.tokens,
+        activeTimeMs: m.activeTimeMs,
+        topClientId: topC,
+        topClientColor: topC ? getClientColor(topC) : '#9ca3af'
+      };
+    });
+
+    // Real ratio quantifications across agent time, turns, throughput & value
+    const hasCost = totalCost > 0 && !(unpricedTokens > 0 && totalCost <= 0);
+    const hasActiveTime = activeTimeMs > 0;
+    const agentHours = hasActiveTime ? round1(activeTimeMs / 3_600_000) : 0;
+    const agentWorkYears = hasActiveTime ? round1(activeTimeMs / (2080 * 3_600_000)) : 0;
+    const agentWorkDays = hasActiveTime ? round1(activeTimeMs / (8 * 3_600_000)) : 0;
+    const agentHoursPerActiveDay = activeDays > 0 && hasActiveTime ? round1((activeTimeMs / 3_600_000) / activeDays) : 0;
+    const tokensPerActiveSecond = activeTimeMs >= 1000 ? Math.round(totalTokens / (activeTimeMs / 1000)) : 0;
+    const messagesPerActiveDay = activeDays > 0 && messages > 0 ? Math.round(messages / activeDays) : 0;
+    const secondsPerTurn = messages > 0 && activeTimeMs > 0 ? round1((activeTimeMs / 1000) / messages) : 0;
+    const costPerActiveDay = hasCost && activeDays > 0 ? totalCost / activeDays : 0;
+    const costPerAgentHour = hasCost && activeTimeMs >= 3_600_000 ? totalCost / (activeTimeMs / 3_600_000) : 0;
 
     // Prompt cache & session DNA (Ch 2)
     const hasCache = cacheReadTokens > 0 && totalTokens > 0;
@@ -739,12 +874,14 @@
       .filter(([, tokens]) => tokens > 0)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const modelCount = sortedModels.length;
-    const models = sortedModels.slice(0, 5).map(([id, tokens]) => ({
+    const modelShowcase = sortedModels.slice(0, 18).map(([id, tokens]) => ({
       id,
       label: shortModelLabel(id),
       tokens,
-      pct: totalTokens > 0 ? Math.round((tokens / totalTokens) * 100) : 0
+      pct: totalTokens > 0 ? Math.round((tokens / totalTokens) * 100) : 0,
+      cost: costByModel.get(id) || 0
     }));
+    const models = modelShowcase.slice(0, 5);
     const topModel = models[0] || null;
 
     let toolTakeover = null;
@@ -898,6 +1035,17 @@
     else if (streak.length >= 10 && peak?.inStreak) peakAngle = 'streakPeak';
     else if (streak.length >= 7) peakAngle = 'streak';
 
+    const peakSharePct = peak && totalTokens > 0 ? round1((peak.tokens / totalTokens) * 100) : 0;
+    const sortedDayTokAsc = inScopeDays.map((d) => d.tokens).filter((t) => t > 0).sort((a, b) => a - b);
+    let medianActiveDayTokens = 0;
+    if (sortedDayTokAsc.length > 0) {
+      const mid = Math.floor(sortedDayTokAsc.length / 2);
+      medianActiveDayTokens = sortedDayTokAsc.length % 2 === 1
+        ? sortedDayTokAsc[mid]
+        : Math.round((sortedDayTokAsc[mid - 1] + sortedDayTokAsc[mid]) / 2);
+    }
+    const peakVsMedianRatio = medianActiveDayTokens > 0 && peak ? round1(peak.tokens / medianActiveDayTokens) : 0;
+
     // Weekly rhythm & weekend shift (Ch 5)
     const avgWeekdayTokens = weekdayTokens.reduce((a, b) => a + b, 0) / 7;
     const maxWeekdayTokens = Math.max(1, ...weekdayTokens);
@@ -950,6 +1098,457 @@
     else if ((tools[0]?.pct || 0) >= 80) archetypeId = 'purist';
     else if (activeClientCount >= 2) archetypeId = 'polyglot';
 
+    // In-scope top-level sessions (Projects, 24h Clock, Boss Thread, Reasoning)
+    const rawSessions = Array.isArray(options.sessions) ? options.sessions : [];
+    /** @type {any[]} */
+    const topSessions = [];
+    for (const s of rawSessions) {
+      if (!s || s.isSubagent === true) continue;
+      const tokens = Math.max(0, num(s.totalTokens ?? s.tokens));
+      if (tokens <= 0) continue;
+      const timing = parseSessionLocalTime(s.lastUsedAt || s.updatedAt || s.raw?.startedAt || s.startedAt, s.sortTime);
+      if (!timing.dayKey || timing.dayKey < range.windowStartDate || timing.dayKey > range.windowEndDate) continue;
+      const rawStart = Date.parse(String(s.raw?.startedAt || s.startedAt || ''));
+      const rawEnd = Date.parse(String(s.lastUsedAt || s.updatedAt || ''));
+      const rawDiff = Number.isFinite(rawStart) && Number.isFinite(rawEnd) && rawEnd > rawStart ? rawEnd - rawStart : 0;
+      const durationMs = rawDiff >= 60_000 && rawDiff <= 48 * 3600_000 ? rawDiff : 0;
+      const rawClient = canonicalClientId(String(s.client || ''));
+      const client = rawClient && rawClient !== 'synthetic' && rawClient !== 'unknown' ? rawClient : '';
+      const rawModel = String(s.latestModel || Object.keys(s.models || {})[0] || '').trim();
+      const modelLabel = String(s.modelLabel || (rawModel ? shortModelLabel(rawModel) : '')).trim();
+      topSessions.push({
+        tokens,
+        costUsd: Math.max(0, num(s.costUsd ?? s.cost)),
+        dayKey: timing.dayKey,
+        hasTime: timing.hasTime,
+        hour: timing.hour,
+        minute: timing.minute,
+        client,
+        clientLabel: client ? getClientLabel(client) : String(s.clientLabel || '').trim(),
+        modelLabel,
+        models: s.models && typeof s.models === 'object' ? s.models : null,
+        projectLabel: String(s.projectLabel || '').trim(),
+        subagentCount: Math.max(0, num(s.subagentCount)),
+        reasoningTokens: Math.max(0, num(s.raw?.reasoningTokens ?? s.reasoningTokens)),
+        durationMs
+      });
+    }
+
+    // Ch 2: Projects Treemap
+    /** @type {Map<string, { name: string, tokens: number, days: Set<string>, clients: Map<string, number>, models: Map<string, number> }>} */
+    const projectMap = new Map();
+    /** @param {string} name @param {number} tok @param {string} day @param {Record<string, number> | null} clMap @param {Record<string, number> | null} mdMap */
+    const addProjectEntry = (name, tok, day, clMap, mdMap) => {
+      const cleanName = String(name || '').trim();
+      if (!cleanName || tok <= 0) return;
+      const pk = cleanName.toLowerCase();
+      const bucket = projectMap.get(pk) || { name: cleanName, tokens: 0, days: new Set(), clients: new Map(), models: new Map() };
+      bucket.tokens += tok;
+      if (day) bucket.days.add(day);
+      if (clMap) {
+        for (const [rcid, cv] of Object.entries(clMap)) {
+          const cid = canonicalClientId(rcid);
+          const ct = Math.max(0, num(cv));
+          if (cid && cid !== 'synthetic' && cid !== 'unknown' && ct > 0) {
+            bucket.clients.set(cid, (bucket.clients.get(cid) || 0) + ct);
+          }
+        }
+      }
+      if (mdMap) {
+        for (const [mid, mv] of Object.entries(mdMap)) {
+          const mt = Math.max(0, num(mv));
+          if (mid && mid.toLowerCase() !== 'unknown' && mid.toLowerCase() !== 'synthetic' && mt > 0) {
+            bucket.models.set(mid, (bucket.models.get(mid) || 0) + mt);
+          }
+        }
+      }
+      projectMap.set(pk, bucket);
+    };
+
+    for (const s of topSessions) {
+      if (!s.projectLabel) continue;
+      const clMap = s.client ? { [s.client]: s.tokens } : null;
+      const mdMap = s.models || (s.modelLabel ? { [s.modelLabel]: s.tokens } : null);
+      addProjectEntry(s.projectLabel, s.tokens, s.dayKey, clMap, mdMap);
+    }
+
+    if (projectMap.size === 0 && Array.isArray(options.projects) && options.projects.length > 0
+      && (!summaryTokens || totalTokens >= summaryTokens * 0.80)) {
+      for (const p of options.projects) {
+        const pTok = Math.max(0, num(p?.tokens ?? p?.value));
+        if (pTok <= 0) continue;
+        /** @type {Record<string, number> | null} */
+        let clMap = p?.clientTokens && typeof p.clientTokens === 'object' ? p.clientTokens : null;
+        if (!clMap && Array.isArray(p?.clientMarks)) {
+          clMap = {};
+          for (const mk of p.clientMarks) {
+            if (mk?.id) clMap[mk.id] = Math.max(0, num(mk.share) * pTok);
+          }
+        }
+        const mdMap = p?.modelTokens && typeof p.modelTokens === 'object'
+          ? p.modelTokens
+          : (p?.models && typeof p.models === 'object' ? p.models : null);
+        addProjectEntry(p?.name || p?.label || '', pTok, '', clMap, mdMap);
+      }
+    }
+
+    const sortedProjects = [...projectMap.values()].sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+    const top4Projects = sortedProjects.slice(0, 4);
+    const otherProjList = sortedProjects.slice(4);
+    const otherProjTokens = otherProjList.reduce((acc, p) => acc + p.tokens, 0);
+    const rawProjBuckets = otherProjTokens > 0
+      ? [...top4Projects.map((p, idx) => ({ id: `p${idx}`, isOther: false, otherCount: 0, bucket: p })), {
+          id: '__other__',
+          isOther: true,
+          otherCount: otherProjList.length,
+          bucket: (() => {
+            const merged = { name: '', tokens: otherProjTokens, days: new Set(), clients: new Map(), models: new Map() };
+            for (const op of otherProjList) {
+              for (const d of op.days) merged.days.add(d);
+              for (const [k, v] of op.clients.entries()) merged.clients.set(k, (merged.clients.get(k) || 0) + v);
+              for (const [k, v] of op.models.entries()) merged.models.set(k, (merged.models.get(k) || 0) + v);
+            }
+            return merged;
+          })()
+        }]
+      : top4Projects.map((p, idx) => ({ id: `p${idx}`, isOther: false, otherCount: 0, bucket: p }));
+    const projPcts = largestRemainderPct(rawProjBuckets.map((x) => x.bucket.tokens), 100);
+    const projects = rawProjBuckets.map((item, idx) => {
+      const sc = [...item.bucket.clients.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const sm = [...item.bucket.models.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const topClientsSlice = sc.slice(0, 3);
+      const mixPcts = largestRemainderPct(topClientsSlice.map((x) => x[1]), 100);
+      return {
+        id: item.id,
+        name: item.bucket.name,
+        isOther: item.isOther,
+        otherCount: item.otherCount,
+        tokens: item.bucket.tokens,
+        pct: projPcts[idx],
+        days: item.bucket.days.size,
+        topClientLabel: sc[0]?.[0] ? getClientLabel(sc[0][0]) : '',
+        topModelLabel: sm[0]?.[0] ? shortModelLabel(sm[0][0]) : '',
+        toolMix: topClientsSlice.map(([cid], ci) => ({ id: cid, label: getClientLabel(cid), pct: mixPcts[ci] }))
+      };
+    });
+
+    // Ch 3: 24-Hour Local Coding Clock
+    const hourTokens = new Array(24).fill(0);
+    const hourSessions = new Array(24).fill(0);
+    let timestampedCount = 0;
+    let hourlyTotalTokens = 0;
+    let latestAfterMidnight = /** @type {any} */ (null);
+    let latestBeforeMidnight = /** @type {any} */ (null);
+    for (const s of topSessions) {
+      if (!s.hasTime) continue;
+      timestampedCount += 1;
+      hourlyTotalTokens += s.tokens;
+      hourTokens[s.hour] += s.tokens;
+      hourSessions[s.hour] += 1;
+      const minOfDay = s.hour * 60 + s.minute;
+      if (minOfDay < 330) {
+        if (!latestAfterMidnight || minOfDay > latestAfterMidnight.minOfDay || (minOfDay === latestAfterMidnight.minOfDay && s.tokens > latestAfterMidnight.tokens)) {
+          latestAfterMidnight = { minOfDay, hour: s.hour, minute: s.minute, date: s.dayKey, projectLabel: s.projectLabel, tokens: s.tokens };
+        }
+      } else if (minOfDay >= 1320) {
+        if (!latestBeforeMidnight || minOfDay > latestBeforeMidnight.minOfDay || (minOfDay === latestBeforeMidnight.minOfDay && s.tokens > latestBeforeMidnight.tokens)) {
+          latestBeforeMidnight = { minOfDay, hour: s.hour, minute: s.minute, date: s.dayKey, projectLabel: s.projectLabel, tokens: s.tokens };
+        }
+      }
+    }
+    const hasHourly = timestampedCount >= 5 && hourlyTotalTokens > 0;
+    const hours = hourTokens.map((tokens, h) => ({
+      h,
+      tokens,
+      sessions: hourSessions[h],
+      pct: hourlyTotalTokens > 0 ? round1((tokens / hourlyTotalTokens) * 100) : 0
+    }));
+    const peakHourObj = hours.slice().sort((a, b) => b.tokens - a.tokens || b.sessions - a.sessions || a.h - b.h)[0];
+    const peakHour = peakHourObj ? peakHourObj.h : 0;
+    const sumHours = (/** @type {number[]} */ list) => list.reduce((acc, idx) => acc + hourTokens[idx], 0);
+    const nightTok = sumHours([22, 23, 0, 1, 2, 3]);
+    const morningTok = sumHours([6, 7, 8, 9, 10, 11]);
+    const afternoonTok = sumHours([12, 13, 14, 15, 16, 17]);
+    const eveningTok = sumHours([18, 19, 20, 21]);
+    const nightSharePct = hourlyTotalTokens > 0 ? Math.round((nightTok / hourlyTotalTokens) * 100) : 0;
+    const morningSharePct = hourlyTotalTokens > 0 ? Math.round((morningTok / hourlyTotalTokens) * 100) : 0;
+    const afternoonSharePct = hourlyTotalTokens > 0 ? Math.round((afternoonTok / hourlyTotalTokens) * 100) : 0;
+    const eveningSharePct = hourlyTotalTokens > 0 ? Math.round((eveningTok / hourlyTotalTokens) * 100) : 0;
+    const nightVsMorningRatio = morningTok > 0 ? round1(nightTok / morningTok) : 0;
+    let chronotype = 'evening';
+    if (nightSharePct >= 30 || peakHour >= 22 || peakHour <= 3) chronotype = 'nightOwl';
+    else if (morningSharePct >= 32 || (peakHour >= 5 && peakHour <= 10)) chronotype = 'earlyBird';
+    else if (afternoonSharePct >= 38) chronotype = 'afternoon';
+    const pickedNight = latestAfterMidnight || latestBeforeMidnight;
+    const latestNightSession = pickedNight ? {
+      hour: pickedNight.hour,
+      minute: pickedNight.minute,
+      timeText: `${pad2(pickedNight.hour)}:${pad2(pickedNight.minute)}`,
+      date: pickedNight.date,
+      projectLabel: pickedNight.projectLabel,
+      tokens: pickedNight.tokens
+    } : null;
+
+    // Ch 4 & 5: Boss Thread + Reasoning Tokens
+    const topSessionRow = topSessions.slice().sort((a, b) => b.tokens - a.tokens || b.dayKey.localeCompare(a.dayKey))[0] || null;
+    const bossThread = topSessionRow ? {
+      tokens: topSessionRow.tokens,
+      costUsd: topSessionRow.costUsd,
+      date: topSessionRow.dayKey,
+      clientLabel: topSessionRow.clientLabel,
+      modelLabel: topSessionRow.modelLabel,
+      projectLabel: topSessionRow.projectLabel,
+      subagentCount: topSessionRow.subagentCount,
+      durationMs: topSessionRow.durationMs
+    } : null;
+    const reasoningTokens = topSessions.reduce((acc, s) => acc + s.reasoningTokens, 0);
+
+    // Ch 5: 12-Month Tool River
+    const riverTools = tools.filter((x) => !x.isOther).slice(0, 4).map((x) => ({
+      id: x.id,
+      label: x.label,
+      color: x.color,
+      pct: x.pct
+    }));
+    const riverMonths = activeMonths.map((m) => {
+      const rawVec = riverTools.map((rt) => m.perClient.get(rt.id) || 0);
+      const vecSum = rawVec.reduce((acc, v) => acc + v, 0);
+      const shares = vecSum > 0 ? largestRemainderPct(rawVec, 100) : riverTools.map(() => 0);
+      const topMod = [...m.perModel.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
+      return {
+        month: m.month,
+        tokens: m.tokens,
+        shares,
+        topModelLabel: topMod ? shortModelLabel(topMod) : '',
+        isCrossover: Boolean(toolTakeover && m.month === toolTakeover.month)
+      };
+    });
+    const crossoverIndex = riverMonths.findIndex((m) => m.isCrossover);
+    const monthlyRiver = {
+      hasRiver: riverMonths.length >= 2 && riverTools.length >= 1,
+      tools: riverTools,
+      months: riverMonths,
+      crossoverIndex
+    };
+
+    // Ch 5: Chronological origin & tool debut timeline
+    /** @param {any} row */
+    const rowTopClient = (row) => {
+      if (!row) return '';
+      const sorted = [...normalizedClientsMap(row).entries()]
+        .filter(([, v]) => v.tokens > 0)
+        .sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]));
+      return sorted[0]?.[0] || '';
+    };
+    /** @param {any} row */
+    const rowTopModel = (row) => {
+      if (!row) return '';
+      const sorted = [...normalizedModelsMap(row).entries()]
+        .filter(([, v]) => v.tokens > 0)
+        .sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]));
+      return sorted[0]?.[0] || '';
+    };
+    const earliestSessionWithClient = topSessions
+      .filter((s) => Boolean(s.client))
+      .slice()
+      .sort((a, b) => a.dayKey.localeCompare(b.dayKey) || b.tokens - a.tokens)[0] || null;
+    const firstToolId = rowTopClient(firstDayRow)
+      || earliestSessionWithClient?.client
+      || phases[0]?.topClient
+      || sortedClients[0]?.[0]
+      || '';
+    const firstModelRaw = rowTopModel(firstDayRow)
+      || phases[0]?.topModel
+      || sortedModels[0]?.[0]
+      || '';
+    const firstModelLabel = firstModelRaw ? shortModelLabel(firstModelRaw) : '';
+    const latestToolId = rowTopClient(lastDayRow)
+      || phases[phases.length - 1]?.topClient
+      || sortedClients[0]?.[0]
+      || '';
+    const latestModelRaw = rowTopModel(lastDayRow)
+      || phases[phases.length - 1]?.topModel
+      || sortedModels[0]?.[0]
+      || '';
+    const latestModelLabel = latestModelRaw ? shortModelLabel(latestModelRaw) : '';
+
+    const toolTimeline = sortedClients.slice(0, 4)
+      .map(([cid, tok]) => {
+        const earliestMonthEntry = activeMonths.find((m) => (m.perClient.get(cid) || 0) > 0);
+        const firstDate = clientFirstDate.get(cid)
+          || (earliestMonthEntry ? `${earliestMonthEntry.month}-01` : '')
+          || firstActiveDate;
+        const lastDate = clientLastDate.get(cid) || lastActiveDate;
+        return {
+          id: cid,
+          label: getClientLabel(cid),
+          color: getClientColor(cid),
+          firstDate,
+          lastDate,
+          activeDays: clientActiveDays.get(cid) || 0,
+          tokens: tok,
+          pct: totalTokens > 0 ? Math.round((tok / totalTokens) * 100) : 0
+        };
+      })
+      .sort((a, b) => a.firstDate.localeCompare(b.firstDate)
+        || ((b.id === firstToolId ? 1 : 0) - (a.id === firstToolId ? 1 : 0))
+        || b.tokens - a.tokens
+        || a.id.localeCompare(b.id))
+      .map((item, idx) => ({
+        ...item,
+        isOrigin: idx === 0,
+        isTakeoverWinner: Boolean(toolTakeover && item.id === toolTakeover.toId),
+        takeoverMonth: toolTakeover && item.id === toolTakeover.toId ? toolTakeover.month : ''
+      }));
+
+    const hasData = activeDays > 0 && totalTokens > 0;
+    const avgSessionDurationMs = sessionCount > 0 && hasActiveTime ? Math.round(activeTimeMs / sessionCount) : 0;
+
+    // Multi-device fleet share
+    /** @type {Map<string, { id: string, name: string, tokens: number }>} */
+    const deviceTokenMap = new Map();
+    if (Array.isArray(options.devices) && options.devices.length > 0) {
+      for (const d of options.devices) {
+        const id = String(d?.deviceId || d?.id || '').trim();
+        const tok = Math.max(0, num(d?.tokens));
+        if (!id || tok <= 0) continue;
+        const name = String(options.deviceNames?.[id] || d?.deviceName || d?.name || id).trim();
+        const cur = deviceTokenMap.get(id) || { id, name, tokens: 0 };
+        cur.tokens += tok;
+        if (name) cur.name = name;
+        deviceTokenMap.set(id, cur);
+      }
+    } else if (Array.isArray(history?.deviceHistories) && history.deviceHistories.length > 0) {
+      for (const entry of history.deviceHistories) {
+        const id = String(entry?.deviceId || entry?.id || '').trim();
+        if (!id) continue;
+        const devDays = mergeHistoryDays(entry.history);
+        let tok = 0;
+        for (const dd of devDays) {
+          if (dd.date >= range.windowStartDate && dd.date <= range.windowEndDate) tok += dd.tokens;
+        }
+        if (tok <= 0) continue;
+        const name = String(options.deviceNames?.[id] || entry?.deviceName || entry?.name || id).trim();
+        const cur = deviceTokenMap.get(id) || { id, name, tokens: 0 };
+        cur.tokens += tok;
+        if (name) cur.name = name;
+        deviceTokenMap.set(id, cur);
+      }
+    }
+    const sortedDevices = [...deviceTokenMap.values()].sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+    const deviceCount = sortedDevices.length;
+    const topDevices = sortedDevices.slice(0, 4);
+    const devPcts = largestRemainderPct(topDevices.map((d) => d.tokens), 100);
+    const deviceShares = topDevices.map((d, idx) => ({ id: d.id, name: d.name, tokens: d.tokens, pct: devPcts[idx] }));
+
+    const journey = hasData ? {
+      startDate: firstActiveDate,
+      endDate: lastActiveDate,
+      firstToolId,
+      firstToolLabel: firstToolId ? getClientLabel(firstToolId) : '',
+      firstToolColor: firstToolId ? getClientColor(firstToolId) : '',
+      firstModelLabel,
+      latestToolId,
+      latestToolLabel: latestToolId ? getClientLabel(latestToolId) : '',
+      latestModelLabel,
+      toolTimeline
+    } : null;
+
+    // Dynamic story sequence (never emits 0-data chapters; light/new users still get a cohesive arc)
+    /** @type {string[]} */
+    const chapterIds = [];
+    if (hasData) {
+      chapterIds.push('prologue');
+      if (hasActiveTime) chapterIds.push('agentTime');
+      if (messages > 0) chapterIds.push('conversation');
+      chapterIds.push('rhythm');
+      if (journey && (activeClientCount >= 1 || activeMonths.length >= 2)) chapterIds.push('journey');
+      if (modelCount >= 2) chapterIds.push('models');
+      if (hasHourly) chapterIds.push('clock');
+      if (activeDays >= 3 && peak) chapterIds.push('bossFight');
+      if (hasAnatomy || hasCost) chapterIds.push('engineRoom');
+      if (projects.length > 0 || deviceCount > 1) chapterIds.push('territory');
+      chapterIds.push('finale');
+    }
+
+    // Scored deterministic bestHighlight across casual and power AI users
+    /** @type {{ kind: string, value: number }} */
+    let bestHighlight = { kind: 'activeDays', value: activeDays };
+    if (hasData) {
+      const scored = [
+        { kind: 'workYears', value: agentWorkYears, score: agentWorkYears >= 0.5 ? agentWorkYears / 0.5 : 0 },
+        { kind: 'agentHoursPerDay', value: agentHoursPerActiveDay, score: agentHoursPerActiveDay >= 8 ? agentHoursPerActiveDay / 8 : 0 },
+        { kind: 'contextPerTurn', value: tokensPerMessage, score: tokensPerMessage >= 50_000 ? tokensPerMessage / 50_000 : 0 },
+        { kind: 'readToWrite', value: readToWriteRatio, score: (hasAnatomy && readToWriteRatio >= 10) ? readToWriteRatio / 10 : 0 },
+        { kind: 'peakShare', value: peakSharePct, score: (activeDays >= 7 && peakSharePct >= 2) ? peakSharePct / 2 : 0 }
+      ].filter((c) => c.score > 0);
+      if (scored.length > 0) {
+        scored.sort((a, b) => b.score - a.score);
+        bestHighlight = { kind: scored[0].kind, value: scored[0].value };
+      } else if (agentWorkDays >= 1) {
+        bestHighlight = { kind: 'workDays', value: agentWorkDays };
+      } else if (messages >= 50) {
+        bestHighlight = { kind: 'messages', value: messages };
+      } else if (hasCache && cacheHitPct >= 50) {
+        bestHighlight = { kind: 'cacheHit', value: cacheHitPct };
+      }
+    }
+
+    // Tiered collector stamps (capped at 4; scales for both casual & power users)
+    /** @type {Array<{ id: string, acc?: boolean, value?: number, label?: string }>} */
+    const earnedStamps = [];
+    if (hasData) {
+      if (streak.length >= 200) earnedStamps.push({ id: 'streak200', acc: true });
+      else if (streak.length >= 100) earnedStamps.push({ id: 'streak100', acc: true });
+      else if (streak.length >= 30) earnedStamps.push({ id: 'streak30', acc: true });
+      else if (streak.length >= 7) earnedStamps.push({ id: 'streak7', acc: true });
+
+      if (maxConcurrentSessions >= 3) earnedStamps.push({ id: 'parallelAgents', acc: true, value: maxConcurrentSessions });
+
+      if (peak && peak.tokens >= 1_000_000_000) earnedStamps.push({ id: 'billionDay', acc: true });
+      else if (peak && peak.tokens >= 100_000_000) earnedStamps.push({ id: 'hundredMDay' });
+      else if (peak && peak.tokens >= 10_000_000) earnedStamps.push({ id: 'tenMDay' });
+
+      if (hasHourly && chronotype === 'nightOwl') earnedStamps.push({ id: 'nightOwl' });
+      else if (hasHourly && chronotype === 'earlyBird') earnedStamps.push({ id: 'earlyBird' });
+
+      if (hasCache && cacheHitPct >= 90) earnedStamps.push({ id: 'cache90', value: cacheHitPct });
+      else if (hasCache && cacheHitPct >= 70) earnedStamps.push({ id: 'cache70', value: cacheHitPct });
+
+      if (activeClientCount >= 3) earnedStamps.push({ id: 'polyglotTools', value: activeClientCount });
+      if (deviceCount >= 2) earnedStamps.push({ id: 'multiMachine', value: deviceCount });
+
+      const finalStamps = earnedStamps.slice(0, 4);
+      if (finalStamps.length < 2) {
+        if (spanCalendarDays >= 14) finalStamps.push({ id: 'cadence', value: daysPerWeek });
+        else finalStamps.push({ id: 'activeDays', value: activeDays });
+      }
+      if (finalStamps.length < 2 && topModel) {
+        finalStamps.push({ id: 'topModel', label: topModel.label, value: topModel.pct });
+      }
+      if (finalStamps.length > 0 && !finalStamps.some((x) => x.acc)) {
+        finalStamps[0].acc = true;
+      }
+      earnedStamps.splice(0, earnedStamps.length, ...finalStamps.slice(0, 4));
+    }
+
+    const finaleTileIds = buildFinaleTileSlots({
+      hasData,
+      hasActiveTime,
+      messages,
+      sessionCount,
+      longestStreak: streak.length,
+      hasCost,
+      hasCache,
+      maxConcurrentSessions,
+      longestContinuousMs,
+      hasHourly,
+      tokensPerMessage,
+      peak,
+      busiestMonth,
+      modelCount
+    });
+
     const cleanCells = cells.map(({ rawClients: _rc, rawModels: _rm, ...rest }) => rest);
     const startMonth = firstActiveDate ? Number(firstActiveDate.slice(5, 7)) - 1 : 0;
     const endMonth = lastActiveDate ? Number(lastActiveDate.slice(5, 7)) - 1 : 11;
@@ -958,7 +1557,7 @@
       : 0;
 
     return {
-      hasData: activeDays > 0 && totalTokens > 0,
+      hasData,
       rangeId: range.rangeId,
       isYear: range.isYear,
       availableRanges: range.availableRanges,
@@ -972,13 +1571,23 @@
       totalTokens,
       totalCost,
       unpricedTokens,
-      hasCost: totalCost > 0 && !(unpricedTokens > 0 && totalCost <= 0),
+      hasCost,
+      costPerActiveDay,
+      costPerAgentHour,
       outputTokens,
       hasOutput: outputTokens > 0,
       messages,
+      messagesPerActiveDay,
+      secondsPerTurn,
       activeDays,
       activeTimeMs,
-      hasActiveTime: activeTimeMs > 0,
+      hasActiveTime,
+      agentHours,
+      agentWorkYears,
+      agentWorkDays,
+      agentHoursPerActiveDay,
+      tokensPerActiveSecond,
+      avgSessionDurationMs,
       activeDayAvgTokens,
       spanCalendarDays,
       daysPerWeek,
@@ -989,6 +1598,7 @@
       decelerationRatio,
       trajectoryKind,
       monthlyPace,
+      monthlyMessages,
       sessionCount,
       maxConcurrentSessions,
       longestContinuousMs,
@@ -1019,9 +1629,13 @@
       peakBeatsMonth,
       peakAngle,
       peakFocusPanX,
+      peakSharePct,
+      medianActiveDayTokens,
+      peakVsMedianRatio,
       phases,
       evolutionKind,
       models,
+      modelShowcase,
       modelCount,
       topModel,
       toolTakeover,
@@ -1047,6 +1661,30 @@
       tools,
       activeClientCount,
       archetypeId,
+      projects,
+      hasProjects: projects.length > 0,
+      projectCount: sortedProjects.length,
+      topProject: projects[0] || null,
+      deviceCount,
+      deviceShares,
+      hasHourly,
+      hours,
+      peakHour,
+      nightSharePct,
+      morningSharePct,
+      afternoonSharePct,
+      eveningSharePct,
+      nightVsMorningRatio,
+      chronotype,
+      latestNightSession,
+      bossThread,
+      reasoningTokens,
+      monthlyRiver,
+      journey,
+      chapterIds,
+      bestHighlight,
+      earnedStamps,
+      finaleTileIds,
       weeks: GRID_WEEKS,
       cells: cleanCells,
       monthLabels
@@ -1056,6 +1694,7 @@
   return {
     GRID_WEEKS,
     shortModelLabel,
+    buildFinaleTileSlots,
     buildRecapSnapshot
   };
 });

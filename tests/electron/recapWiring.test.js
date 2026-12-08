@@ -44,6 +44,11 @@ test('every bundled locale defines all dashboard.recap.* keys with matching plac
   for (const viewKey of viewKeys) {
     assert.ok(keys.includes(viewKey), `en missing view key ${viewKey}`);
   }
+  for (const enKey of keys) {
+    if (enKey.startsWith('dashboard.recap.')) {
+      assert.ok(viewKeys.includes(enKey), `unused recap translation key in en: ${enKey}`);
+    }
+  }
   const placeholderSig = (str) => [...String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
   for (const locale of Object.keys(MESSAGES)) {
     for (const key of keys) {
@@ -54,10 +59,50 @@ test('every bundled locale defines all dashboard.recap.* keys with matching plac
         `${locale} placeholder mismatch for ${key}`
       );
       if (locale === 'ko') {
-        assert.doesNotMatch(MESSAGES[locale][key], /\{(?:day|quietDay)\}요일/, `ko duplicate weekday suffix in ${key}`);
+        assert.doesNotMatch(MESSAGES[locale][key], /\{(?:day|quietDay|topDay)\}요일/, `ko duplicate weekday suffix in ${key}`);
+      }
+      if (locale === 'zh-TW') {
+        assert.doesNotMatch(MESSAGES[locale][key], /[喺嘅咗係唔嗰啲嚟]/, `zh-TW colloquial particle in ${key}`);
       }
     }
   }
+});
+
+test('dashboard.js and recapView.js enforce Recap 3.0 contracts and pure stage layout', () => {
+  const dash = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const viewJs = read('src', 'electron', 'renderer', 'dashboard', 'recapView.js');
+  const i18nJs = read('src', 'electron', 'renderer', 'i18n.js');
+
+  assert.doesNotMatch(viewJs, /hideCost/);
+  assert.doesNotMatch(i18nJs, /dashboard\.recap\.hideCost/);
+  assert.match(viewJs, /data-role="fxCv"/);
+  assert.match(viewJs, /function drawBrandIconCanvas/);
+  assert.match(viewJs, /function drawStageFx/);
+  assert.match(viewJs, /function createBrandOrb/);
+  assert.match(viewJs, /function buildIconBurstLayer/);
+  assert.match(viewJs, /Number\.isFinite\(st\.cam\.yaw\)/);
+  assert.doesNotMatch(viewJs, /snap\.peakAngle/);
+  assert.match(viewJs, /rolling365/);
+  assert.match(viewJs, /data-drum-val/);
+  assert.match(viewJs, /buildFinaleContent\(snap\)/);
+  assert.match(viewJs, /function buildFinaleDom[\s\S]*buildFinaleContent\(snap\)/);
+  assert.match(viewJs, /function exportDataUrl[\s\S]*buildFinaleContent\(snap\)/);
+
+  const shellSlice = viewJs.slice(viewJs.indexOf('function buildDomShell'), viewJs.indexOf('function createRecapController'));
+  const bottomIdx = shellSlice.indexOf('recap-bottom');
+  assert.ok(bottomIdx > 0);
+  const aboveBottom = shellSlice.slice(0, bottomIdx);
+  assert.doesNotMatch(aboveBottom, /data-role="stBars"|data-act="pause"|data-act="prev"|data-act="next"|data-act="replay"/);
+
+  assert.match(dash, /els\.periodSelect[\s\S]*recap|recap[\s\S]*els\.periodSelect/);
+  assert.match(dash, /needed:\s*\(\)\s*=>\s*\(state\.periodKey\s*===\s*'allTime'\s*\|\|\s*state\.tab\s*===\s*'recap'/);
+  assert.match(dash, /function renderRecap\(\)[\s\S]*allTimeSessions\?\.ensure\?\.\(\)/);
+  assert.match(dash, /function renderRecap\(\)[\s\S]*ensureSyncedSessionPages\?\.\('allTime'\)/);
+  const updateBlock = dash.match(/recapController\.update\(\{[\s\S]*?\}\)/);
+  assert.ok(updateBlock);
+  assert.match(updateBlock[0], /sessions:\s*recapSessions[\s\S]*projects:\s*recapProjects[\s\S]*deviceNames[\s\S]*detailKey:/);
+  assert.doesNotMatch(updateBlock[0], /snapshot\?\.id/);
+  assert.doesNotMatch(viewJs, /\(\s*st\.chap\s*\+\s*1\s*\)\s*%\s*6/);
 });
 
 test('main.js enforces sender, PNG, size, and filename validation for dashboard:copyImage and dashboard:saveImage', async () => {

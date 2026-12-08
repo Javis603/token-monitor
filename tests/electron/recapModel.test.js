@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { GRID_WEEKS, shortModelLabel, buildRecapSnapshot } = require('../../src/electron/renderer/dashboard/recapModel');
+const { GRID_WEEKS, shortModelLabel, buildFinaleTileSlots, buildRecapSnapshot } = require('../../src/electron/renderer/dashboard/recapModel');
 
 function isoDay(year, month1, day) {
   return `${year}-${String(month1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -17,6 +17,7 @@ function addDayIso(iso, delta) {
 test('recapModel handles empty and invalid histories safely', () => {
   const empty = buildRecapSnapshot(null, { todayKey: '2026-12-06' });
   assert.equal(empty.hasData, false);
+  assert.equal(empty.journey, null);
   assert.equal(empty.stackAngle, 'none');
   assert.equal(empty.archetypeId, 'explorer');
   assert.equal(empty.cells.length, GRID_WEEKS * 7);
@@ -206,7 +207,8 @@ test('recapModel derives chronological phases, toolTakeover, modelShift, costVol
       perModel: { 'gemini-3.1-pro': { tokens: 10_000_000 } }
     }
   ];
-  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06' });
+  const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.phases.length, 3);
   assert.equal(snap.evolutionKind, 'expanded');
   assert.equal(snap.stackAngle, 'takeover');
@@ -288,7 +290,8 @@ test('recapModel filters partial/current months out of peakBeatsMonth and comput
     { date: '2026-12-04', tokens: 1_000_000 },
     { date: '2026-12-05', tokens: 1_000_000 }
   ];
-  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06' });
+  const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.peakBeatsMonth?.month, '2026-07');
   assert.equal(snap.peakAngle, 'beatMonth');
 
@@ -341,7 +344,8 @@ test('recapModel aggregates top-4 tools + other, weekday cadence, and prompt cac
       perClient: { claude: { tokens: 40_000_000 } }
     }
   ];
-  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06' });
+  const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.hasCost, false);
   assert.equal(snap.hasCache, true);
   assert.equal(snap.cacheHitPct, 80);
@@ -416,4 +420,298 @@ test('recapModel gates timeMetrics cleanly and distinguishes all 7 behavioral ar
     daily: [{ date: '2026-04-03', tokens: 1_000_000 }]
   }, { todayKey: '2026-12-06' });
   assert.equal(explorer.archetypeId, 'explorer');
+});
+
+test('recapModel translates physical scale and aggregates in-scope session projects & fallback gates', () => {
+  const daily = [
+    { date: '2026-05-01', tokens: 50_000_000, outputTokens: 16_000_000, cost: 25 },
+    { date: '2026-05-02', tokens: 50_000_000, outputTokens: 16_000_000, cost: 25 }
+  ];
+  const mkLocalTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0).toISOString();
+  const sessions = [
+    { totalTokens: 40_000_000, lastUsedAt: mkLocalTs(2026, 5, 1, 10, 0), client: 'claude', latestModel: 'anthropic/claude-sonnet-4-6-20250929', projectLabel: 'Alpha' },
+    { totalTokens: 10_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 11, 0), client: 'codex', latestModel: 'gpt-5', projectLabel: 'Alpha' },
+    { totalTokens: 20_000_000, lastUsedAt: mkLocalTs(2026, 5, 1, 14, 0), client: 'codex', projectLabel: 'Beta' },
+    { totalTokens: 12_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 15, 0), client: 'claude', projectLabel: 'Gamma' },
+    { totalTokens: 8_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 16, 0), client: 'claude', projectLabel: 'Delta' },
+    { totalTokens: 6_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 17, 0), client: 'cursor', projectLabel: 'Epsilon' },
+    { totalTokens: 4_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 18, 0), client: 'hermes', projectLabel: 'Zeta' },
+    // Subagent and out-of-window sessions must be excluded from project totals
+    { isSubagent: true, totalTokens: 99_000_000, lastUsedAt: mkLocalTs(2026, 5, 2, 19, 0), client: 'claude', projectLabel: 'SubProject' },
+    { totalTokens: 99_000_000, lastUsedAt: mkLocalTs(2025, 1, 1, 12, 0), client: 'claude', projectLabel: 'OldProject' }
+  ];
+
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
+  assert.equal(snap.booksCount, undefined);
+  assert.equal(snap.estCodeLines, undefined);
+  assert.equal(snap.reactMultiples, undefined);
+  assert.equal(snap.hasProjects, true);
+  assert.equal(snap.projectCount, 6);
+  assert.equal(snap.projects.length, 5);
+  assert.equal(snap.topProject.name, 'Alpha');
+  assert.equal(snap.topProject.days, 2);
+  assert.equal(snap.topProject.topModelLabel, 'claude-sonnet-4-6');
+  assert.deepEqual(snap.topProject.toolMix.map((t) => t.pct), [80, 20]);
+  assert.equal(snap.projects[4].isOther, true);
+  assert.equal(snap.projects[4].otherCount, 2);
+  assert.equal(snap.projects.reduce((s, p) => s + p.pct, 0), 100);
+
+  // Fallback to options.projects only when period covers >= 80% of all-time summary
+  const fallbackProjects = [{ name: 'FallbackRepo', tokens: 80_000_000, clientTokens: { claude: 80_000_000 } }];
+  const withFallback = buildRecapSnapshot({ daily, summary: { totalTokens: 100_000_000 } }, {
+    todayKey: '2026-12-06',
+    projects: fallbackProjects
+  });
+  assert.equal(withFallback.hasProjects, true);
+  assert.equal(withFallback.topProject.name, 'FallbackRepo');
+
+  const gatedOutFallback = buildRecapSnapshot({ daily, summary: { totalTokens: 500_000_000 } }, {
+    todayKey: '2026-12-06',
+    projects: fallbackProjects
+  });
+  assert.equal(gatedOutFallback.hasProjects, false);
+});
+
+test('recapModel gates 24h local clock at 5 sessions, bounds bossThread duration, and maps monthly river', () => {
+  const daily = [
+    {
+      date: '2026-06-10',
+      tokens: 30_000_000,
+      cost: 12,
+      perClient: { claude: { tokens: 24_000_000 }, codex: { tokens: 6_000_000 } },
+      perModel: { 'claude-sonnet-4-6': { tokens: 24_000_000 } }
+    },
+    {
+      date: '2026-07-10',
+      tokens: 30_000_000,
+      cost: 15,
+      perClient: { claude: { tokens: 9_000_000 }, codex: { tokens: 21_000_000 } },
+      perModel: { 'gpt-5': { tokens: 21_000_000 } }
+    }
+  ];
+  const mkLocalTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0).toISOString();
+
+  // < 5 timestamped sessions -> hasHourly remains false
+  const underThreshold = buildRecapSnapshot({ daily }, {
+    todayKey: '2026-12-06',
+    sessions: [
+      { totalTokens: 5_000_000, lastUsedAt: mkLocalTs(2026, 6, 10, 23, 0), client: 'claude' },
+      { totalTokens: 5_000_000, lastUsedAt: '2026-06-10', client: 'claude' }
+    ]
+  });
+  assert.equal(underThreshold.hasHourly, false);
+
+  const sessions = [
+    // Night-heavy sessions + latest post-midnight wrap (02:15) should beat late evening (23:45)
+    {
+      totalTokens: 12_000_000,
+      lastUsedAt: mkLocalTs(2026, 6, 10, 23, 45),
+      raw: { startedAt: mkLocalTs(2026, 6, 10, 22, 0), reasoningTokens: 400_000 },
+      client: 'claude',
+      projectLabel: 'MidnightApp',
+      subagentCount: 4
+    },
+    {
+      totalTokens: 8_000_000,
+      lastUsedAt: mkLocalTs(2026, 6, 11, 2, 15),
+      client: 'claude',
+      projectLabel: 'PostMidnight'
+    },
+    // Heaviest overall is subagent -> bossThread must ignore it and pick the 18M main thread with out-of-range duration zeroed
+    {
+      isSubagent: true,
+      totalTokens: 50_000_000,
+      lastUsedAt: mkLocalTs(2026, 7, 10, 1, 0),
+      client: 'codex'
+    },
+    {
+      totalTokens: 18_000_000,
+      lastUsedAt: mkLocalTs(2026, 7, 10, 0, 30),
+      raw: { startedAt: mkLocalTs(2026, 6, 1, 0, 0), reasoningTokens: 1_200_000 },
+      client: 'codex',
+      latestModel: 'openai/gpt-5:latest',
+      projectLabel: 'Core',
+      subagentCount: 3
+    },
+    {
+      totalTokens: 2_000_000,
+      lastUsedAt: mkLocalTs(2026, 7, 10, 9, 0),
+      client: 'claude'
+    },
+    {
+      totalTokens: 3_000_000,
+      lastUsedAt: mkLocalTs(2026, 7, 10, 22, 30),
+      client: 'claude'
+    }
+  ];
+
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
+  assert.equal(snap.hasHourly, true);
+  assert.equal(snap.chronotype, 'nightOwl');
+  assert.ok(snap.nightSharePct >= 80);
+  assert.ok(snap.nightVsMorningRatio >= 10);
+  assert.equal(snap.latestNightSession.timeText, '02:15');
+  assert.equal(snap.latestNightSession.projectLabel, 'PostMidnight');
+
+  assert.equal(snap.bossThread.tokens, 18_000_000);
+  assert.equal(snap.bossThread.subagentCount, 3);
+  assert.equal(snap.bossThread.modelLabel, 'gpt-5');
+  assert.equal(snap.bossThread.durationMs, 0); // > 48h clamped to 0
+  assert.equal(snap.reasoningTokens, 1_600_000);
+
+  assert.equal(snap.monthlyRiver.hasRiver, true);
+  assert.equal(snap.monthlyRiver.months.length, 2);
+  assert.equal(snap.monthlyRiver.crossoverIndex, 1);
+  assert.equal(snap.monthlyRiver.months[1].shares.reduce((s, x) => s + x, 0), 100);
+});
+
+test('recapModel derives chronological origin journey, tool debut timeline, and no-client fallback', () => {
+  const daily = [
+    { date: '2026-02-04', tokens: 20_000_000, perClient: { claude: { tokens: 20_000_000 } }, perModel: { 'anthropic/claude-sonnet-4-5': { tokens: 20_000_000 } } },
+    { date: '2026-03-15', tokens: 25_000_000, perClient: { claude: { tokens: 25_000_000 } } },
+    { date: '2026-04-20', tokens: 30_000_000, perClient: { claude: { tokens: 20_000_000 }, codex: { tokens: 10_000_000 } } },
+    { date: '2026-05-12', tokens: 45_000_000, perClient: { claude: { tokens: 10_000_000 }, codex: { tokens: 35_000_000 } } },
+    { date: '2026-06-18', tokens: 50_000_000, perClient: { codex: { tokens: 40_000_000 }, gemini: { tokens: 10_000_000 } }, perModel: { 'openai/gpt-5': { tokens: 40_000_000 } } }
+  ];
+  const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
+  assert.ok(snap.journey);
+  assert.equal(snap.journey.startDate, '2026-02-04');
+  assert.equal(snap.journey.endDate, '2026-06-18');
+  assert.equal(snap.journey.firstToolId, 'claude');
+  assert.equal(snap.journey.firstToolLabel, 'Claude Code');
+  assert.equal(snap.journey.firstModelLabel, 'claude-sonnet-4-5');
+  assert.equal(snap.journey.latestToolId, 'codex');
+  assert.equal(snap.journey.latestModelLabel, 'gpt-5');
+
+  const tl = snap.journey.toolTimeline;
+  assert.deepEqual(tl.map((n) => n.id), ['claude', 'codex', 'gemini']);
+  assert.equal(tl[0].firstDate, '2026-02-04');
+  assert.equal(tl[0].isOrigin, true);
+  assert.equal(tl[1].firstDate, '2026-04-20');
+  assert.equal(tl[1].isTakeoverWinner, true);
+  assert.equal(tl[1].takeoverMonth, '2026-05');
+  assert.equal(tl[2].firstDate, '2026-06-18');
+
+  const noClientSnap = buildRecapSnapshot({
+    daily: [{ date: '2026-03-01', tokens: 5_000_000 }]
+  }, { todayKey: '2026-12-06' });
+  assert.equal(noClientSnap.journey.startDate, '2026-03-01');
+  assert.equal(noClientSnap.journey.firstToolId, '');
+  assert.deepEqual(noClientSnap.journey.toolTimeline, []);
+});
+
+test('recapModel computes telemetry, per-model costs, multi-device shares, dynamic chapters, highlights, and 6 finale slots', () => {
+  const daily = [
+    {
+      date: '2026-03-01',
+      tokens: 100_000_000,
+      inputTokens: 20_000_000,
+      outputTokens: 10_000_000,
+      cacheReadTokens: 70_000_000,
+      messages: 400,
+      activeTimeMs: 4 * 3_600_000,
+      cost: 120,
+      perClient: { claude: { tokens: 80_000_000 }, codex: { tokens: 20_000_000 } },
+      perModel: {
+        'anthropic/claude-opus-4-6': { tokens: 80_000_000, cost: 100 },
+        'openai/gpt-5': { tokens: 20_000_000, cost: 20 }
+      }
+    },
+    {
+      date: '2026-04-02',
+      tokens: 200_000_000,
+      inputTokens: 40_000_000,
+      outputTokens: 20_000_000,
+      cacheReadTokens: 140_000_000,
+      messages: 600,
+      activeTimeMs: 8 * 3_600_000,
+      cost: 240,
+      perClient: { claude: { tokens: 150_000_000 }, codex: { tokens: 50_000_000 } },
+      perModel: {
+        'anthropic/claude-opus-4-6': { tokens: 150_000_000, cost: 190 },
+        'openai/gpt-5': { tokens: 50_000_000, cost: 50 }
+      }
+    },
+    {
+      date: '2026-05-03',
+      tokens: 600_000_000,
+      inputTokens: 100_000_000,
+      outputTokens: 50_000_000,
+      cacheReadTokens: 450_000_000,
+      messages: 1000,
+      activeTimeMs: 12 * 3_600_000,
+      cost: 600,
+      perClient: { claude: { tokens: 400_000_000 }, codex: { tokens: 200_000_000 } },
+      perModel: {
+        'anthropic/claude-opus-4-6': { tokens: 400_000_000, cost: 480 },
+        'openai/gpt-5': { tokens: 200_000_000, cost: 120 }
+      }
+    }
+  ];
+  const mkTs = (m, d, h) => new Date(2026, m - 1, d, h, 30, 0).toISOString();
+  const sessions = [
+    { totalTokens: 300_000_000, lastUsedAt: mkTs(5, 3, 23), client: 'claude', latestModel: 'anthropic/claude-opus-4-6', projectLabel: 'TokenMonitor', durationMs: 3_600_000 },
+    { totalTokens: 150_000_000, lastUsedAt: mkTs(5, 3, 14), client: 'codex', latestModel: 'openai/gpt-5', projectLabel: 'TokenMonitor', durationMs: 2_400_000 },
+    { totalTokens: 80_000_000, lastUsedAt: mkTs(4, 2, 10), client: 'claude', latestModel: 'anthropic/claude-opus-4-6', projectLabel: 'TokenMonitor', durationMs: 1_800_000 },
+    { totalTokens: 60_000_000, lastUsedAt: mkTs(3, 1, 9), client: 'claude', latestModel: 'anthropic/claude-opus-4-6', projectLabel: 'TokenMonitor', durationMs: 1_200_000 },
+    { totalTokens: 40_000_000, lastUsedAt: mkTs(4, 2, 19), client: 'codex', latestModel: 'openai/gpt-5', projectLabel: 'Alpha', durationMs: 900_000 }
+  ];
+  const deviceHistories = [
+    { deviceId: 'dev-a', history: { daily: [{ date: '2026-05-03', tokens: 600_000_000 }] } },
+    { deviceId: 'dev-b', history: { daily: [{ date: '2026-04-02', tokens: 300_000_000 }] } }
+  ];
+
+  const summary = {
+    totalTokens: 900_000_000,
+    timeMetrics: {
+      sessionCount: 6,
+      maxConcurrentSessions: 3,
+      longestContinuousMs: 7_200_000
+    }
+  };
+
+  const heavy = buildRecapSnapshot({ daily, deviceHistories, summary }, {
+    todayKey: '2026-12-06',
+    sessions,
+    deviceNames: { 'dev-a': 'MacBook Pro', 'dev-b': 'Linux Box' }
+  });
+  assert.equal(heavy.hasActiveTime, true);
+  assert.equal(heavy.agentHours, 24);
+  assert.equal(heavy.agentWorkDays, 3);
+  assert.equal(heavy.agentHoursPerActiveDay, 8);
+  assert.ok(heavy.tokensPerActiveSecond > 10_000);
+  assert.equal(heavy.avgSessionDurationMs, Math.round((24 * 3_600_000) / 6));
+  assert.equal(heavy.messagesPerActiveDay, Math.round(2000 / 3));
+  assert.ok(heavy.secondsPerTurn > 40);
+  assert.equal(heavy.monthlyMessages.find((m) => m.month === '2026-05')?.messages, 1000);
+  assert.equal(heavy.models[0].cost, 770);
+  assert.equal(heavy.models[1].cost, 190);
+  assert.ok(Array.isArray(heavy.modelShowcase) && heavy.modelShowcase.length === 2);
+  assert.equal(heavy.medianActiveDayTokens, 200_000_000);
+  assert.equal(heavy.peakVsMedianRatio, 3);
+  assert.equal(heavy.peakSharePct, Math.round((600 / 900) * 1000) / 10);
+  assert.equal(heavy.costPerActiveDay, 320);
+  assert.equal(heavy.costPerAgentHour, 40);
+  assert.equal(heavy.deviceCount, 2);
+  assert.equal(heavy.deviceShares[0].name, 'MacBook Pro');
+  assert.equal(heavy.deviceShares[1].name, 'Linux Box');
+  assert.deepEqual(
+    heavy.chapterIds,
+    ['prologue', 'agentTime', 'conversation', 'rhythm', 'journey', 'models', 'clock', 'bossFight', 'engineRoom', 'territory', 'finale']
+  );
+  assert.ok(heavy.bestHighlight && typeof heavy.bestHighlight.kind === 'string');
+  assert.ok(heavy.earnedStamps.length >= 1 && heavy.earnedStamps.length <= 4);
+  assert.equal(heavy.finaleTileIds.length, 6);
+  assert.equal(new Set(heavy.finaleTileIds).size, 6);
+
+  // Light single-day user: omits zero-data chapters, keeps cohesive arc and 6 unique tiles
+  const light = buildRecapSnapshot({
+    daily: [{ date: '2026-06-10', tokens: 25_000, perClient: { claude: { tokens: 25_000 } } }]
+  }, { todayKey: '2026-12-06' });
+  assert.deepEqual(light.chapterIds, ['prologue', 'rhythm', 'journey', 'finale']);
+  assert.ok(light.earnedStamps.length >= 1 && light.earnedStamps.length <= 4);
+  const lightTiles = buildFinaleTileSlots(light);
+  assert.equal(lightTiles.length, 6);
+  assert.equal(new Set(lightTiles).size, 6);
 });

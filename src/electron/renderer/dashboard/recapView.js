@@ -125,6 +125,11 @@
     }
   }
 
+  /** @param {number} hour */
+  function formatHour24(hour) {
+    return `${String(((hour % 24) + 24) % 24).padStart(2, '0')}:00`;
+  }
+
   /** @param {string} ym @param {string} locale @param {'long' | 'short'} [style] */
   function localizedMonthName(ym, locale, style = 'long') {
     const parts = /^(\d{4})-(\d{2})/.exec(String(ym || ''));
@@ -188,37 +193,45 @@
     return { x: x1 * p, y: -y2 * p, d };
   }
 
-  /** @param {number} W @param {number} H @param {number} w @param {any} cam @param {boolean} isExport */
-  function fitBox(W, H, w, cam, isExport) {
+  /** @param {number} W @param {number} H @param {number} w @param {any} cam @param {boolean} isExport @param {{ x: number, y: number, w: number, h: number }} [artRect] */
+  function fitBox(W, H, w, cam, isExport, artRect) {
     const bx0 = -w / 2 - 0.5;
     const bx1 = w / 2 + 0.5;
     const pts = [
       [bx0, 0, -4], [bx1, 0, -4], [bx1, 0, 4.9], [bx0, 0, 4.9],
       [bx0, 3.65, -4], [bx1, 3.65, -4], [bx1, 3.65, 4.9], [bx0, 3.65, 4.9]
     ];
+    const refCam = {
+      yaw: cam?.yaw ?? ISO_CAM.yaw,
+      pitch: clamp(cam?.pitch ?? ISO_CAM.pitch, 0.22, 1.30)
+    };
     let x0 = 1e9;
     let x1 = -1e9;
     let y0 = 1e9;
     let y1 = -1e9;
     for (const [x, y, z] of pts) {
-      const p = projU(x, y, z, ISO_CAM, w);
+      const p = projU(x, y, z, refCam, w);
       if (p.x < x0) x0 = p.x;
       if (p.x > x1) x1 = p.x;
       if (p.y < y0) y0 = p.y;
       if (p.y > y1) y1 = p.y;
     }
-    const px = Math.min(26, W * 0.05);
-    const nomH = isExport ? H * 0.90 : Math.min(265, H * 0.54);
-    const aw = Math.max(40, W - px * 2);
-    const ah = Math.max(40, nomH);
-    const scale = Math.min(
-      (aw * 0.5) / Math.max(1e-6, Math.max(Math.abs(x0), Math.abs(x1))),
-      (ah * 0.5) / Math.max(1e-6, Math.max(Math.abs(y0), Math.abs(y1)))
-    );
-    const sc = W / 728;
+    const rect = artRect || (isExport
+      ? { x: 0.04, y: 0.05, w: 0.92, h: 0.90 }
+      : { x: 0.04, y: 0.22, w: 0.92, h: 0.56 });
+    const rw = Math.max(40, rect.w * W);
+    const rh = Math.max(40, rect.h * H);
+    const rx = (rect.x || 0) * W;
+    const ry = (rect.y || 0) * H;
+    const spanX = Math.max(1e-6, x1 - x0);
+    const spanY = Math.max(1e-6, y1 - y0);
+    const scale = Math.min((rw * 0.92) / spanX, (rh * 0.88) / spanY);
+    const zoom = cam?.zoom || 1;
+    const midX = (x0 + x1) * 0.5;
+    const midY = (y0 + y1) * 0.5;
     return {
-      cx: W * 0.5 + (cam.panX || 0) * sc,
-      cy: H * 0.5 + (cam.panY || 0) * sc,
+      cx: rx + rw * 0.5 - midX * scale * zoom + (cam.panX || 0) * (W / 960),
+      cy: ry + rh * 0.5 - midY * scale * zoom + (cam.panY || 0) * (H / 540),
       s: scale
     };
   }
@@ -313,7 +326,7 @@
     if (!isExport) ctx.clearRect(0, 0, W, H);
     if (!snap?.hasData || !Array.isArray(snap.cells) || snap.cells.length === 0) return [];
     const w = snap.weeks || 52;
-    const fit = fitBox(W, H, w, cam, isExport);
+    const fit = fitBox(W, H, w, cam, isExport, opt.artRect);
     const bx0 = -w / 2 - 0.5;
     const bx1 = w / 2 + 0.5;
     const deck = [
@@ -487,24 +500,216 @@
     });
   }
 
-  /** @param {any} snap @param {string} ratio @param {any} opts */
-  function renderPosterPng(snap, ratio, opts) {
-    /** @type {Record<string, [number, number]>} */
-    const dims = { '16:9': [2400, 1350], '1:1': [1800, 1800], '4:5': [1600, 2000] };
-    const [W, H] = dims[ratio] || dims['16:9'];
+  const STORY_CHAPTER_MS = 8500;
+  const SEEN_STORAGE_PREFIX = 'tm.recapSeen:';
+  const HINT_STORAGE_KEY = 'tm.recapHintSeen';
+  const CHAPTER_TITLES = {
+    prologue: 'dashboard.recap.chap.prologue',
+    agentTime: 'dashboard.recap.chap.agentTime',
+    conversation: 'dashboard.recap.chap.conversation',
+    rhythm: 'dashboard.recap.chap.rhythm',
+    journey: 'dashboard.recap.chap.journey',
+    models: 'dashboard.recap.chap.models',
+    clock: 'dashboard.recap.chap.clock',
+    bossFight: 'dashboard.recap.chap.bossFight',
+    engineRoom: 'dashboard.recap.chap.engineRoom',
+    territory: 'dashboard.recap.chap.territory',
+    finale: 'dashboard.recap.chap.finale'
+  };
+
+  /** @param {string} key */
+  function readStorage(key) {
+    try { return window.localStorage?.getItem(key) || ''; } catch (_) { return ''; }
+  }
+
+  /** @param {string} key @param {string} val */
+  function writeStorage(key, val) {
+    try { window.localStorage?.setItem(key, val); } catch (_) {}
+  }
+
+  function vendorPres() {
+    return typeof window !== 'undefined' ? /** @type {any} */ (window).TokenMonitorVendorPresentation : null;
+  }
+
+  function usageChartsApi() {
+    return typeof window !== 'undefined' ? /** @type {any} */ (window).TokenMonitorUsageCharts : null;
+  }
+
+  /** @param {string} id @param {boolean} [asModel] */
+  function resolveIconMeta(id, asModel = false) {
+    const vp = vendorPres();
+    const clean = String(id || '').toLowerCase().trim();
+    if (!clean || !vp?.ROW_ICON_MASKS) return { id: '', file: '', fullColor: false };
+    if (!Object.prototype.hasOwnProperty.call(vp.ROW_ICON_MASKS, clean)) {
+      return { id: '', file: '', fullColor: false };
+    }
+    const client = vp.CLIENT_PRESENTATION?.[clean];
+    if (client?.fullColor && !asModel) {
+      return { id: clean, file: client.icon || vp.ROW_ICON_MASKS[clean], fullColor: true };
+    }
+    return { id: clean, file: vp.ROW_ICON_MASKS[clean], fullColor: false };
+  }
+
+  /** @param {string} modelId */
+  function resolveModelVendor(modelId) {
+    const raw = String(modelId || '').trim();
+    if (!raw) return '';
+    const v = usageChartsApi()?.modelVendorFor?.(raw);
+    if (v) return String(v).toLowerCase();
+    const low = raw.toLowerCase();
+    if (low.includes('claude') || low.includes('anthropic')) return 'claude';
+    if (low.includes('gpt') || low.includes('o1') || low.includes('o3') || low.includes('o4') || low.includes('codex') || low.includes('openai')) return 'codex';
+    if (low.includes('gemini') || low.includes('google')) return 'gemini';
+    if (low.includes('deepseek')) return 'deepseek';
+    if (low.includes('qwen')) return 'qwen';
+    if (low.includes('kimi') || low.includes('moonshot')) return 'kimi';
+    if (low.includes('grok') || low.includes('xai')) return 'xai';
+    if (low.includes('mistral')) return 'mistral';
+    if (low.includes('llama') || low.includes('meta')) return 'meta';
+    if (low.includes('glm') || low.includes('zai')) return 'zai';
+    if (low.includes('minimax')) return 'minimax';
+    return '';
+  }
+
+  function iconsBaseUrl() {
+    try {
+      if (typeof window !== 'undefined' && window.location?.href) {
+        return new URL('../../../../assets/icons/', window.location.href).href;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  /** @type {Map<string, HTMLImageElement | null>} */
+  const rawIconImgCache = new Map();
+  /** @type {Map<string, HTMLCanvasElement>} */
+  const tintedIconCache = new Map();
+
+  /** @param {string} file @param {() => void} [onLoad] */
+  function getIconImage(file, onLoad) {
+    if (!file || typeof Image === 'undefined') return null;
+    if (rawIconImgCache.has(file)) return rawIconImgCache.get(file) || null;
+    const base = iconsBaseUrl();
+    if (!base) return null;
+    const img = new Image();
+    rawIconImgCache.set(file, img);
+    img.onload = () => { if (onLoad) onLoad(); };
+    img.onerror = () => { rawIconImgCache.set(file, null); };
+    img.src = `${base}${file}.svg`;
+    return img;
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx @param {string} id @param {boolean} asModel @param {number} cx @param {number} cy @param {number} size @param {string} tint @param {number} alpha @param {() => void} [onLoad] */
+  function drawBrandIconCanvas(ctx, id, asModel, cx, cy, size, tint, alpha, onLoad) {
+    const meta = resolveIconMeta(id, asModel);
+    if (!meta.file || alpha <= 0.01) return false;
+    const img = getIconImage(meta.file, onLoad);
+    if (!img || !img.complete || img.naturalWidth <= 0) return false;
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    const half = size * 0.5;
+    if (meta.fullColor) {
+      ctx.drawImage(img, cx - half, cy - half, size, size);
+      ctx.restore();
+      return true;
+    }
+    const cacheKey = `${meta.file}|${tint}`;
+    let off = tintedIconCache.get(cacheKey);
+    if (!off) {
+      off = document.createElement('canvas');
+      off.width = 64;
+      off.height = 64;
+      const octx = off.getContext('2d');
+      if (octx) {
+        octx.clearRect(0, 0, 64, 64);
+        octx.drawImage(img, 4, 4, 56, 56);
+        octx.globalCompositeOperation = 'source-in';
+        octx.fillStyle = tint;
+        octx.fillRect(0, 0, 64, 64);
+      }
+      tintedIconCache.set(cacheKey, off);
+    }
+    ctx.drawImage(off, cx - half, cy - half, size, size);
+    ctx.restore();
+    return true;
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx @param {number} x @param {number} y @param {number} r @param {string} color @param {number} alpha */
+  function drawTwinkleStar(ctx, x, y, r, color, alpha) {
+    if (alpha <= 0.02 || r <= 0.5) return;
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.quadraticCurveTo(x + r * 0.16, y - r * 0.16, x + r, y);
+    ctx.quadraticCurveTo(x + r * 0.16, y + r * 0.16, x, y + r);
+    ctx.quadraticCurveTo(x - r * 0.16, y + r * 0.16, x - r, y);
+    ctx.quadraticCurveTo(x - r * 0.16, y - r * 0.16, x, y - r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** @param {string} ratio */
+  function finaleArtRect(ratio) {
+    if (ratio === '1:1') return { x: 0.04, y: 0.54, w: 0.92, h: 0.35 };
+    if (ratio === '4:5') return { x: 0.04, y: 0.52, w: 0.92, h: 0.37 };
+    return { x: 0.38, y: 0.13, w: 0.59, h: 0.72 };
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx @param {number} x @param {number} y @param {number} w @param {number} h @param {number} r */
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx @param {string} text @param {number} x @param {number} y @param {number} maxW */
+  function drawTextTruncated(ctx, text, x, y, maxW) {
+    const str = String(text || '');
+    if (maxW <= 12 || ctx.measureText(str).width <= maxW) {
+      ctx.fillText(str, x, y);
+      return;
+    }
+    let lo = 0;
+    let hi = str.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(`${str.slice(0, mid)}…`).width <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    ctx.fillText(`${str.slice(0, Math.max(0, lo))}…`, x, y);
+  }
+  /** @param {any} snap @param {string} ratio @param {any} content @param {any} opts */
+  function renderFinalePng(snap, ratio, content, opts) {
+    const isSq = ratio === '1:1';
+    const isPort = ratio === '4:5';
+    const W = isSq ? 1800 : (isPort ? 1600 : 2400);
+    const H = isSq ? 1800 : (isPort ? 2000 : 1350);
+    const pad = isPort ? 76 : (isSq ? 82 : 96);
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
     const f = FINISHES[opts.finish === 'paper' ? 'paper' : 'obsidian'];
-    const pad = 110;
-    const sans = '-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang HK",sans-serif';
+    const sans = '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
     const mono = 'ui-monospace,"SF Mono",Menlo,monospace';
+    const accRgb = hexToRgb(ACCENT_PEAK_HEX);
+
     ctx.fillStyle = f.bg;
     ctx.fillRect(0, 0, W, H);
-    drawSilkBg(ctx, W, H, f, performance.now(), opts.spotColor || '', true);
-    ctx.strokeStyle = rgba(f.lr, f.light ? 0.12 : 0.09);
+    const leadColor = content.tools?.[0]?.color ? visibleVendorColor(content.tools[0].color, f) : '';
+    drawSilkBg(ctx, W, H, f, performance.now(), opts.spotColor || leadColor, true);
+
+    // Subtle studio vignette / corner hairline frame
+    ctx.strokeStyle = rgba(f.lr, f.light ? 0.14 : 0.10);
     ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, W - 2, H - 2);
     if (f.light) {
@@ -516,71 +721,120 @@
       ctx.fillText('+', W - 42, H - 22);
     }
 
+    // Top brand header
     ctx.fillStyle = f.fg;
-    ctx.font = `700 36px ${mono}`;
-    ctx.fillText('Σ', pad, pad + 14);
-    ctx.font = `600 34px ${sans}`;
-    ctx.fillText('Token Monitor', pad + 42, pad + 13);
+    ctx.font = `700 34px ${mono}`;
+    ctx.fillText('Σ', pad, pad + 12);
+    ctx.font = `600 32px ${sans}`;
+    ctx.fillText('Token Monitor', pad + 40, pad + 11);
     ctx.fillStyle = f.mu;
-    ctx.font = `400 24px ${mono}`;
+    ctx.font = `500 23px ${mono}`;
     ctx.textAlign = 'right';
-    ctx.fillText(opts.stamp || '', W - pad, pad + 12);
+    ctx.fillText(content.periodStamp || '', W - pad, pad + 10);
     ctx.textAlign = 'left';
 
-    const yH = pad + 150;
-    ctx.fillStyle = f.fg;
-    ctx.font = `600 144px ${sans}`;
-    ctx.fillText(opts.heroTokensText, pad, yH);
-    const tw = ctx.measureText(opts.heroTokensText).width;
-    ctx.fillStyle = f.mu;
-    ctx.font = `500 28px ${mono}`;
-    ctx.fillText(opts.tokensUnit, pad + tw + 22, yH - 8);
-    ctx.font = `400 26px ${sans}`;
-    ctx.fillText(opts.posterSub, pad, yH + 52);
+    const colW = isSq || isPort ? W - pad * 2 : Math.round(W * 0.34);
+    const yTop = pad + 82;
+    ctx.fillStyle = ACCENT_PEAK_HEX;
+    ctx.font = `600 23px ${mono}`;
+    drawTextTruncated(ctx, content.archetypeTitle.toUpperCase(), pad, yTop, colW);
 
-    const stats = opts.posterStats || [];
-    const statW = W >= 1900 ? 640 : 540;
-    const gap = statW / Math.max(1, stats.length);
-    if (W >= 1800) {
-      stats.forEach((/** @type {any} */ s, /** @type {number} */ i) => {
-        const sx = W - pad - statW + i * gap;
-        ctx.strokeStyle = rgba(f.lr, 0.12);
-        ctx.lineWidth = 2;
+    const yHero = yTop + (isPort ? 116 : (isSq ? 112 : 122));
+    ctx.fillStyle = f.fg;
+    ctx.font = `700 ${isSq || isPort ? 132 : 126}px ${sans}`;
+    ctx.fillText(content.heroValue, pad, yHero);
+    const hw = ctx.measureText(content.heroValue).width;
+    ctx.fillStyle = f.mu;
+    ctx.font = `600 25px ${mono}`;
+    ctx.fillText(content.heroUnit, Math.min(pad + colW - 110, pad + hw + 18), yHero - 10);
+
+    ctx.fillStyle = f.mu;
+    ctx.font = `400 24px ${sans}`;
+    drawTextTruncated(ctx, content.archetypeSummary, pad, yHero + 44, colW);
+
+    // Floating Real Brand Icon Constellation row (zero clunky boxes!)
+    const iconTools = (content.tools || []).filter((/** @type {any} */ x) => !x.isOther).slice(0, 5);
+    const iconRowY = yHero + 98;
+    iconTools.forEach((/** @type {any} */ tl, /** @type {number} */ i) => {
+      const cx = pad + 28 + i * 74;
+      const col = visibleVendorColor(tl.color, f);
+      const rgb = hexToRgb(col);
+      const g = ctx.createRadialGradient(cx, iconRowY, 4, cx, iconRowY, 34);
+      g.addColorStop(0, rgba(rgb, f.light ? 0.20 : 0.30));
+      g.addColorStop(1, rgba(rgb, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, iconRowY, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = rgba(rgb, f.light ? 0.40 : 0.45);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, iconRowY, 24, 0, Math.PI * 2);
+      ctx.stroke();
+      const drawn = drawBrandIconCanvas(ctx, tl.id, false, cx, iconRowY, 26, col, 0.96);
+      if (!drawn) {
+        ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.moveTo(sx, yH - 78);
-        ctx.lineTo(sx, yH + 6);
-        ctx.stroke();
-        ctx.fillStyle = f.fg;
-        ctx.font = `500 42px ${sans}`;
-        ctx.fillText(s.v, sx + 26, yH - 36);
-        ctx.fillStyle = f.mu;
-        ctx.font = `400 23px ${sans}`;
-        ctx.fillText(s.k, sx + 26, yH + 6);
-      });
-    } else {
-      const sy2 = yH + 120;
-      stats.forEach((/** @type {any} */ s, /** @type {number} */ i) => {
-        const sx = pad + i * 440;
-        if (i > 0) {
-          ctx.strokeStyle = rgba(f.lr, 0.12);
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(sx - 28, sy2 - 46);
-          ctx.lineTo(sx - 28, sy2 + 12);
-          ctx.stroke();
-        }
-        ctx.fillStyle = f.fg;
-        ctx.font = `500 42px ${sans}`;
-        ctx.fillText(s.v, sx, sy2 - 12);
-        ctx.fillStyle = f.mu;
-        ctx.font = `400 23px ${sans}`;
-        ctx.fillText(s.k, sx, sy2 + 24);
-      });
+        ctx.arc(cx, iconRowY, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (i === 0) drawTwinkleStar(ctx, cx + 22, iconRowY - 20, 9, ACCENT_PEAK_HEX, 0.9);
+    });
+
+    // Borderless Swiss Hairline Plaque (6 metrics separated ONLY by 1.5px top hairlines)
+    const tiles = content.tiles || [];
+    const cols = isSq || isPort ? 3 : 2;
+    const rows = Math.ceil(tiles.length / cols);
+    const tileGap = isSq || isPort ? 28 : 22;
+    const gridY = iconRowY + (iconTools.length ? 54 : 8);
+    const tileW = (colW - (cols - 1) * tileGap) / cols;
+    const tileH = isSq || isPort ? 104 : 96;
+    tiles.forEach((/** @type {any} */ tile, /** @type {number} */ i) => {
+      const c = i % cols;
+      const r = Math.floor(i / cols);
+      const tx = pad + c * (tileW + tileGap);
+      const ty = gridY + r * (tileH + 14);
+      ctx.strokeStyle = rgba(f.lr, f.light ? 0.18 : 0.14);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + tileW, ty);
+      ctx.stroke();
+      ctx.fillStyle = f.fg;
+      ctx.font = `600 ${isSq || isPort ? 38 : 34}px ${sans}`;
+      drawTextTruncated(ctx, tile.value, tx, ty + 48, tileW);
+      ctx.fillStyle = f.mu;
+      ctx.font = `500 20px ${mono}`;
+      drawTextTruncated(ctx, tile.label.toUpperCase(), tx, ty + 82, tileW);
+    });
+
+    // Hairline Left-Accent Highlight Line
+    const afterGridY = gridY + rows * (tileH + 14) + 18;
+    if (content.highlightText) {
+      ctx.fillStyle = ACCENT_PEAK_HEX;
+      ctx.fillRect(pad, afterGridY, 4, 42);
+      ctx.fillStyle = f.fg;
+      ctx.font = `500 22px ${sans}`;
+      drawTextTruncated(ctx, `★  ${content.highlightText}`, pad + 20, afterGridY + 29, colW - 24);
     }
 
-    const ay = W >= 1800 ? yH + 90 : yH + 175;
-    const aH = H - ay - pad - 115;
-    const aW = W - pad * 2;
+    // Minimal Embossed Hairline Stamps
+    const stampY = afterGridY + (content.highlightText ? 68 : 4);
+    let sx = pad;
+    (content.stamps || []).forEach((/** @type {any} */ stItem) => {
+      ctx.font = `600 19px ${mono}`;
+      const tw = Math.min(colW, ctx.measureText(stItem.label).width + 30);
+      if (sx + tw > pad + colW + 4) return;
+      roundRectPath(ctx, sx, stampY, tw, 40, 999);
+      ctx.strokeStyle = stItem.acc ? rgba(accRgb, 0.55) : rgba(f.lr, 0.20);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = stItem.acc ? ACCENT_PEAK_HEX : f.mu;
+      ctx.fillText(stItem.label, sx + 15, stampY + 27);
+      sx += tw + 12;
+    });
+
+    // Grand 3D Skyline Centerpiece
     const exCam = {
       yaw: ISO_CAM.yaw + (opts.orbitYaw || 0),
       pitch: clamp(ISO_CAM.pitch + (opts.orbitPitch || 0), 0.22, 1.30),
@@ -588,155 +842,136 @@
       panX: 0,
       panY: 0
     };
-    ctx.save();
-    ctx.translate(pad, ay);
-    drawSkyline(ctx, aW, aH, f, snap, exCam, 1, {
+    const artRect = finaleArtRect(ratio);
+    drawSkyline(ctx, W, H, f, snap, exCam, 1, {
       mode: 'poster',
       spotTool: opts.spotTool || '',
       spotColor: opts.spotColor || '',
       pkLabel: opts.pkLabel || '',
+      artRect,
       rm: true
     }, 0, true, new Map());
-    ctx.restore();
 
-    const tools = opts.tools || [];
-    const by = H - pad - 62;
+    // Subtle collector starlight accents around the 3D skyline
+    drawTwinkleStar(ctx, W * (artRect.x + artRect.w * 0.84), H * (artRect.y + artRect.h * 0.18), 11, ACCENT_PEAK_HEX, 0.72);
+    drawTwinkleStar(ctx, W * (artRect.x + artRect.w * 0.16), H * (artRect.y + artRect.h * 0.26), 7, f.fg, 0.45);
+
+    // Bottom edge-to-edge tool spectrum bar + icons + colophon
+    const tools = content.tools || [];
+    const by = H - pad - 54;
     let bx = pad;
     const bw = W - pad * 2 - Math.max(0, tools.length - 1) * 4;
     tools.forEach((/** @type {any} */ tItem) => {
       const sw = (bw * tItem.pct) / 100;
       ctx.fillStyle = visibleVendorColor(tItem.color, f);
-      ctx.fillRect(bx, by, sw, 5);
+      ctx.fillRect(bx, by, sw, 4);
       bx += sw + 4;
     });
     let lx = pad;
-    const ly = by + 48;
-    ctx.font = `500 24px ${sans}`;
+    const ly = by + 44;
+    ctx.font = `500 22px ${sans}`;
     tools.forEach((/** @type {any} */ tItem) => {
       const col = visibleVendorColor(tItem.color, f);
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(lx + 7, ly - 8, 7, 0, Math.PI * 2);
-      ctx.fill();
+      const hasIco = !tItem.isOther && drawBrandIconCanvas(ctx, tItem.id, false, lx + 10, ly - 7, 20, col, 0.92);
+      if (!hasIco) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(lx + 7, ly - 7, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.fillStyle = f.mu;
-      const label = `${tItem.displayLabel} ${tItem.pct}%`;
-      ctx.fillText(label, lx + 24, ly);
-      lx += ctx.measureText(label).width + 44;
+      const lbl = `${tItem.displayLabel} ${tItem.pct}%`;
+      ctx.fillText(lbl, lx + 26, ly);
+      lx += ctx.measureText(lbl).width + 42;
     });
+    if (content.territoryNote) {
+      ctx.fillStyle = f.mu;
+      ctx.font = `400 20px ${mono}`;
+      ctx.fillText(content.territoryNote, lx + 8, ly - 1);
+    }
     ctx.fillStyle = f.mu;
-    ctx.font = `400 22px ${mono}`;
+    ctx.font = `600 21px ${mono}`;
     ctx.textAlign = 'right';
-    ctx.fillText(opts.colophon || 'TOKEN MONITOR', W - pad, ly);
+    ctx.fillText(`TOKEN MONITOR · ${content.colophonRight}`, W - pad, ly);
     ctx.textAlign = 'left';
     return canvas.toDataURL('image/png');
   }
+
   /** @param {HTMLElement} root */
   function buildDomShell(root) {
     root.innerHTML = `
-      <div class="dash-recap-shell">
+      <div class="dash-recap-shell" data-role="shell" data-finish="obsidian">
         <div class="recap-bar" data-role="topBar">
-          <div class="recap-cg">
-            <div class="recap-seg" data-seg="mode" role="group">
-              <span class="recap-seg-thumb" aria-hidden="true"></span>
-              <button class="recap-sb" data-mode="story" type="button" aria-pressed="true"></button>
-              <button class="recap-sb" data-mode="poster" type="button" aria-pressed="false"></button>
-            </div>
-            <div class="recap-seg" data-seg="range" role="group"></div>
+          <div class="recap-bar-grp">
+            <div class="recap-seg" data-seg="range"><span class="recap-seg-thumb" aria-hidden="true"></span></div>
           </div>
-          <div class="recap-cg">
-            <div class="recap-seg" data-seg="finish" role="group">
+          <div class="recap-top-prog" data-role="topProgress"></div>
+          <div class="recap-bar-grp">
+            <div class="recap-seg" data-seg="finish">
               <span class="recap-seg-thumb" aria-hidden="true"></span>
-              <button class="recap-sb" data-finish="obsidian" type="button" aria-pressed="true"></button>
-              <button class="recap-sb" data-finish="paper" type="button" aria-pressed="false"></button>
+              <button type="button" data-finish="obsidian" aria-pressed="true"></button>
+              <button type="button" data-finish="paper" aria-pressed="false"></button>
             </div>
-            <button class="recap-pill" data-act="hideCost" type="button" aria-pressed="false"></button>
-            <button class="recap-bsec" data-act="replay" type="button"></button>
+            <button type="button" class="recap-toggle" data-act="hideProj" aria-pressed="false"></button>
           </div>
         </div>
 
-        <div class="recap-empty hidden" data-role="empty">
-          <h2 data-role="emptyTitle"></h2>
+        <div class="recap-empty is-off" data-role="empty">
+          <h3 data-role="emptyTitle"></h3>
           <p data-role="emptyBody"></p>
         </div>
 
         <div class="recap-stage-wrap" data-role="stageWrap">
-          <section class="recap-stage" data-role="stage" data-finish="obsidian">
-            <canvas class="recap-bg-cv" data-role="bgCv" aria-hidden="true"></canvas>
-            <canvas class="recap-sky-cv" data-role="skyCv" aria-hidden="true"></canvas>
-            <div class="recap-scrim" data-role="scrim" data-scrim="top" aria-hidden="true"></div>
-            <div class="recap-sheen" aria-hidden="true"></div>
-            <span class="recap-xm recap-xm1" aria-hidden="true">+</span>
-            <span class="recap-xm recap-xm2" aria-hidden="true">+</span>
-            <span class="recap-xm recap-xm3" aria-hidden="true">+</span>
-            <span class="recap-xm recap-xm4" aria-hidden="true">+</span>
-
-            <div class="recap-view is-inactive" data-role="posterView" aria-hidden="true">
-              <header class="recap-p-head">
-                <div class="recap-p-brand">
-                  <svg fill="currentColor" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><text x="12" y="12.57" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="700" font-size="28">&#931;</text></svg>
-                  <span>Token Monitor</span>
-                </div>
-                <span class="recap-p-stamp" data-role="posterStamp"></span>
-              </header>
-              <div class="recap-p-metrics">
-                <div class="recap-p-hero">
-                  <div class="recap-p-val">
-                    <div class="recap-drum" data-role="heroDrum"></div>
-                    <span class="recap-p-unit" data-role="posterUnit"></span>
-                  </div>
-                  <div class="recap-p-sub" data-role="posterSub"></div>
-                </div>
-                <div class="recap-p-stats" data-role="posterStats"></div>
+          <section class="recap-stage" data-role="stage" data-ratio="16:9" data-finish="obsidian">
+            <canvas class="recap-bg-cv" data-role="bgCv"></canvas>
+            <canvas class="recap-sky-cv" data-role="skyCv"></canvas>
+            <canvas class="recap-fx-cv" data-role="fxCv"></canvas>
+            <div class="recap-scrim" data-role="scrim" data-scrim="none"></div>
+            <div class="recap-sheen"></div>
+            <span class="recap-pmark recap-pmark-tl" aria-hidden="true">+</span>
+            <span class="recap-pmark recap-pmark-tr" aria-hidden="true">+</span>
+            <span class="recap-pmark recap-pmark-bl" aria-hidden="true">+</span>
+            <span class="recap-pmark recap-pmark-br" aria-hidden="true">+</span>
+            <div class="recap-view" data-role="artView">
+              <div class="recap-brand">
+                <div class="recap-mark"><span class="recap-sig" aria-hidden="true">Σ</span><span>Token Monitor</span></div>
+                <span class="recap-chap-tag" data-role="stTag"></span>
               </div>
-              <div class="recap-art-box"><div class="recap-art-note" data-role="artNote"></div></div>
-              <footer class="recap-p-foot">
-                <div class="recap-sbar" data-role="sBar" aria-hidden="true"></div>
-                <div class="recap-pfm">
-                  <div class="recap-leg" data-role="sLeg"></div>
-                  <span class="recap-p-mark" data-role="footHint"></span>
-                </div>
-              </footer>
-            </div>
-
-            <div class="recap-view" data-role="storyView" aria-hidden="false">
-              <div class="recap-st-top">
-                <div class="recap-st-bars" data-role="stBars"></div>
-                <div class="recap-p-head">
-                  <div class="recap-p-brand">
-                    <svg fill="currentColor" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><text x="12" y="12.57" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="700" font-size="28">&#931;</text></svg>
-                    <span>Token Monitor</span>
-                  </div>
-                  <span class="recap-p-stamp" data-role="stTag"></span>
-                </div>
-              </div>
-              <div class="recap-st-chapters" data-role="chapters"></div>
-              <div class="recap-st-foot">
-                <span data-role="stHint"></span>
-                <div class="recap-cg">
-                  <button class="recap-st-btn" data-act="pause" type="button"></button>
-                  <button class="recap-st-btn" data-act="prev" type="button"></button>
-                  <button class="recap-st-btn" data-act="next" type="button"></button>
-                </div>
-              </div>
+              <div class="recap-chaps" data-role="chapters"></div>
+              <div class="recap-art-note" data-role="artNote" data-show="0"></div>
             </div>
           </section>
         </div>
 
-        <footer class="recap-abar" data-role="actionBar">
-          <div class="recap-pnote">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.3-2.1 5.8-5 7-2.9-1.2-5-3.7-5-7v-4l5-2z"/><path d="M5.8 8.2l1.5 1.5 3-3.2"/></svg>
-            <span data-role="privacyNote"></span>
-          </div>
-          <div class="recap-cg">
-            <div class="recap-seg" data-seg="ratio" role="group">
-              <span class="recap-seg-thumb" aria-hidden="true"></span>
-              <button class="recap-sb" data-ratio="16:9" type="button" aria-pressed="true">16:9</button>
-              <button class="recap-sb" data-ratio="1:1" type="button" aria-pressed="false">1:1</button>
-              <button class="recap-sb" data-ratio="4:5" type="button" aria-pressed="false">4:5</button>
+        <footer class="recap-bottom" data-role="bottomBar">
+          <div class="recap-rail is-active" data-role="storyRail">
+            <div class="recap-nav-cluster">
+              <button type="button" class="recap-ctl" data-act="prev"></button>
+              <button type="button" class="recap-ctl is-primary" data-act="pause"></button>
+              <button type="button" class="recap-ctl" data-act="next"></button>
             </div>
-            <span class="recap-stat" data-role="exportStatus" aria-live="polite"></span>
-            <button class="recap-bsec" data-act="copyPng" type="button"></button>
-            <button class="recap-bpri" data-act="savePng" type="button"></button>
+            <div class="recap-scrubber-col">
+              <div class="recap-scrubber" data-role="stBars"></div>
+              <div class="recap-key-hint" data-role="keyHint"></div>
+            </div>
+            <button type="button" class="recap-ctl is-skip" data-act="skipFinale"></button>
+          </div>
+          <div class="recap-rail" data-role="finaleRail">
+            <div class="recap-frail-left">
+              <button type="button" class="recap-ctl" data-act="replay"></button>
+              <span class="recap-priv" data-role="privBadge"></span>
+            </div>
+            <div class="recap-actions">
+              <div class="recap-seg" data-seg="ratio">
+                <span class="recap-seg-thumb" aria-hidden="true"></span>
+                <button type="button" data-ratio="16:9" aria-pressed="true">16:9</button>
+                <button type="button" data-ratio="1:1" aria-pressed="false">1:1</button>
+                <button type="button" data-ratio="4:5" aria-pressed="false">4:5</button>
+              </div>
+              <button type="button" class="recap-ctl" data-act="copy"></button>
+              <button type="button" class="recap-ctl is-primary" data-act="save"></button>
+              <span class="recap-export-status" data-role="exportStatus"></span>
+            </div>
           </div>
         </footer>
       </div>
@@ -751,79 +986,99 @@
     /** @param {string} role @returns {any} */
     const roleEl = (role) => container.querySelector(`[data-role="${role}"]`);
     const els = {
+      shell: roleEl('shell'),
       topBar: roleEl('topBar'),
+      topProgress: roleEl('topProgress'),
       empty: roleEl('empty'),
       emptyTitle: roleEl('emptyTitle'),
       emptyBody: roleEl('emptyBody'),
       stageWrap: roleEl('stageWrap'),
-      actionBar: roleEl('actionBar'),
+      bottomBar: roleEl('bottomBar'),
+      storyRail: roleEl('storyRail'),
+      finaleRail: roleEl('finaleRail'),
       stage: roleEl('stage'),
       bgCv: roleEl('bgCv'),
       skyCv: roleEl('skyCv'),
+      fxCv: roleEl('fxCv'),
       scrim: roleEl('scrim'),
-      posterView: roleEl('posterView'),
-      storyView: roleEl('storyView'),
-      posterStamp: roleEl('posterStamp'),
-      heroDrum: roleEl('heroDrum'),
-      posterUnit: roleEl('posterUnit'),
-      posterSub: roleEl('posterSub'),
-      posterStats: roleEl('posterStats'),
       artNote: roleEl('artNote'),
-      sBar: roleEl('sBar'),
-      sLeg: roleEl('sLeg'),
-      footHint: roleEl('footHint'),
       stBars: roleEl('stBars'),
       stTag: roleEl('stTag'),
       chapters: roleEl('chapters'),
-      stHint: roleEl('stHint'),
-      privacyNote: roleEl('privacyNote'),
+      keyHint: roleEl('keyHint'),
+      privBadge: roleEl('privBadge'),
       exportStatus: roleEl('exportStatus'),
-      modeSeg: container.querySelector('[data-seg="mode"]'),
       rangeSeg: container.querySelector('[data-seg="range"]'),
       finishSeg: container.querySelector('[data-seg="finish"]'),
       ratioSeg: container.querySelector('[data-seg="ratio"]'),
-      hideBtn: container.querySelector('[data-act="hideCost"]'),
+      hideProjBtn: container.querySelector('[data-act="hideProj"]'),
       replayBtn: container.querySelector('[data-act="replay"]'),
       pauseBtn: container.querySelector('[data-act="pause"]'),
       prevBtn: container.querySelector('[data-act="prev"]'),
       nextBtn: container.querySelector('[data-act="next"]'),
-      copyBtn: container.querySelector('[data-act="copyPng"]'),
-      saveBtn: container.querySelector('[data-act="savePng"]')
+      skipFinaleBtn: container.querySelector('[data-act="skipFinale"]'),
+      copyBtn: container.querySelector('[data-act="copy"]'),
+      saveBtn: container.querySelector('[data-act="save"]')
     };
 
     const st = {
-      mode: 'story',
       finish: options.defaultFinish === 'paper' ? 'paper' : 'obsidian',
-      hideCost: false,
+      hideProjects: false,
       ratio: '16:9',
       requestedRangeId: '',
       chap: 0,
+      chapId: 'prologue',
+      chapElapsedMs: 0,
+      chapEnterAt: performance.now(),
       paused: false,
+      stageHover: false,
       hovInteract: false,
+      ptrNx: 0.5,
+      ptrNy: 0.5,
       activeEra: -1,
       lockEra: -1,
       activeWd: 2,
+      dialHour: -1,
+      dialProg: 1,
+      riverIdx: -1,
+      riverProg: 1,
+      journeyToolId: '',
+      journeyLockId: '',
       spotTool: '',
       lockSpot: '',
       hovDate: '',
-      cam: { yaw: -0.16, pitch: 0.29, zoom: 0.98, panX: 0, panY: 96 },
+      cam: { yaw: -0.14, pitch: 0.28, zoom: 0.98, panX: 0, panY: 0 },
       orbitYaw: 0,
       orbitPitch: 0,
       dragging: false,
       dragMoved: false,
+      downAt: 0,
       vy: 0,
       vp: 0,
       wv: 1,
       active: false,
       rafId: 0,
       t0: performance.now(),
-      cT0: performance.now(),
+      lastTickNow: performance.now(),
       reduceMotion: Boolean(options.reduceMotion),
       locale: options.locale || 'en',
       currency: options.currency || 'USD',
       deviceId: 'all',
       historyRef: null,
+      sessionsRef: /** @type {any[] | null} */ (null),
+      projectsRef: /** @type {any[] | null} */ (null),
+      deviceNamesRef: /** @type {Record<string, string> | undefined} */ (undefined),
+      hasSessions: false,
+      hasProjects: false,
+      pendingRefresh: false,
+      latestHistory: /** @type {any} */ (null),
+      latestSessions: /** @type {any[] | null} */ (null),
+      latestProjects: /** @type {any[] | null} */ (null),
+      latestDeviceNames: /** @type {Record<string, string> | undefined} */ (undefined),
+      detailKey: '',
       settingsKey: '',
+      coldInitialized: false,
+      hintDismissed: readStorage(HINT_STORAGE_KEY) === '1',
       snapshot: /** @type {any} */ (null)
     };
 
@@ -837,7 +1092,75 @@
     const fmtTok = (/** @type {number} */ v) => options.formatTokens(v);
     const fmtDur = (/** @type {number} */ ms) => (options.formatDuration ? options.formatDuration(ms) : defaultDuration(ms));
     const fmtCost = (/** @type {number} */ usd, /** @type {number} */ unp) => options.formatCost(usd, unp);
+    const fmtNum = (/** @type {number} */ v, maxFrac = 0) =>
+      new Intl.NumberFormat(st.locale || 'en-US', { maximumFractionDigits: maxFrac }).format(Number(v) || 0);
     const isReducedMotion = () => Boolean(st.reduceMotion || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+
+    const dismissHint = () => {
+      if (st.hintDismissed) return;
+      st.hintDismissed = true;
+      writeStorage(HINT_STORAGE_KEY, '1');
+      els.keyHint?.classList.add('is-gone');
+    };
+    /** @param {string} rangeId */
+    const hasSeenRange = (rangeId) => Boolean(rangeId && readStorage(`${SEEN_STORAGE_PREFIX}${rangeId}`) === '1');
+    /** @param {string} rangeId */
+    const markRangeSeen = (rangeId) => { if (rangeId) writeStorage(`${SEEN_STORAGE_PREFIX}${rangeId}`, '1'); };
+
+    /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string} [text] @returns {HTMLElementTagNameMap[K]} */
+    function el(tag, cls, text) {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    /** @template {HTMLElement} T @param {T} node @param {number} step @returns {T} */
+    function setStagger(node, step) {
+      node.style.setProperty('--stagger', String(step));
+      return node;
+    }
+
+    /** @param {string} rawId @param {boolean} asModel @param {string} rawColor @param {any} f @param {string} [sizeCls] @param {number} [stagger] */
+    function createBrandOrb(rawId, asModel, rawColor, f, sizeCls = '', stagger = 0) {
+      const meta = resolveIconMeta(rawId, asModel);
+      const col = visibleVendorColor(rawColor || ACCENT_PEAK_HEX, f);
+      const orb = el('span', `recap-icon-orb${sizeCls ? ` ${sizeCls}` : ''}`);
+      orb.style.setProperty('--vc', col);
+      orb.style.setProperty('--stagger', String(stagger));
+      if (meta.id) {
+        const mark = el('span', `recap-orb-mark row-icon row-icon-${meta.id}${asModel ? ' model-icon' : ''}`);
+        mark.setAttribute('aria-hidden', 'true');
+        orb.appendChild(mark);
+      } else {
+        orb.appendChild(el('span', 'recap-orb-fallback', (rawId || 'AI').slice(0, 2).toUpperCase()));
+      }
+      orb.appendChild(el('span', 'recap-orb-glint', '✦'));
+      return orb;
+    }
+
+    /** @param {string} rawId @param {boolean} asModel @param {string} rawColor @param {any} f */
+    function createInlineBrandMark(rawId, asModel, rawColor, f) {
+      const meta = resolveIconMeta(rawId, asModel);
+      const col = visibleVendorColor(rawColor || ACCENT_PEAK_HEX, f);
+      if (meta.id) {
+        const mark = el('span', `recap-mini-icon row-icon row-icon-${meta.id}${asModel ? ' model-icon' : ''}`);
+        mark.style.setProperty('--vc', col);
+        mark.setAttribute('aria-hidden', 'true');
+        return mark;
+      }
+      const dot = el('span', 'recap-mini-dot');
+      dot.style.backgroundColor = col;
+      return dot;
+    }
+
+    /** @param {HTMLElement} parent @param {string} value @param {string} label @param {number} [stagger] */
+    function addHairlineStat(parent, value, label, stagger = 0) {
+      const item = setStagger(el('div', 'recap-hstat'), stagger);
+      item.append(el('div', 'recap-hstat-v', value), el('div', 'recap-hstat-k', label));
+      parent.appendChild(item);
+      return item;
+    }
 
     /** @param {HTMLElement | null} seg */
     function moveThumb(seg) {
@@ -850,7 +1173,6 @@
     }
 
     function moveAllThumbs() {
-      moveThumb(els.modeSeg);
       moveThumb(els.rangeSeg);
       moveThumb(els.finishSeg);
       moveThumb(els.ratioSeg);
@@ -858,8 +1180,9 @@
 
     function applyFinish() {
       const f = FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
-      const s = els.stage.style;
+      if (els.shell) els.shell.setAttribute('data-finish', f.id);
       els.stage.setAttribute('data-finish', f.id);
+      const s = els.stage.style;
       s.setProperty('--p-bg', f.bg);
       s.setProperty('--p-fg', f.fg);
       s.setProperty('--p-mu', f.mu);
@@ -868,49 +1191,82 @@
       s.setProperty('--p-scrim-a', f.scrimA);
       s.setProperty('--p-scrim-b', f.scrimB);
     }
-    /** @param {number} idx */
-    function chapterSpec(idx) {
-      const snap = st.snapshot;
-      const pkPan = snap ? snap.peakFocusPanX : -80;
-      const specs = [
-        { tag: t('dashboard.recap.ch1Tag'), scrim: 'top', mode: 'wave', cam: { yaw: -0.16, pitch: 0.29, zoom: 0.98, panX: 0, panY: 96 } },
-        { tag: t('dashboard.recap.ch2Tag'), scrim: 'top', mode: 'parallel', cam: { yaw: 0.44, pitch: 0.42, zoom: 1.08, panX: -24, panY: 112 } },
-        { tag: t('dashboard.recap.ch3Tag'), scrim: 'top', mode: 'eras', cam: { yaw: 0.04, pitch: 0.54, zoom: 1.02, panX: 0, panY: 106 } },
-        { tag: t('dashboard.recap.ch4Tag'), scrim: 'left', mode: 'streak', cam: { yaw: -0.34, pitch: 0.43, zoom: 1.44, panX: pkPan, panY: 54 } },
-        { tag: t('dashboard.recap.ch5Tag'), scrim: 'top', mode: 'weekday', cam: { yaw: 0.12, pitch: 0.86, zoom: 1.04, panX: 0, panY: 108 } },
-        { tag: t('dashboard.recap.ch6Tag'), scrim: 'top', mode: 'hero', cam: { yaw: 0.24, pitch: 0.50, zoom: 1.0, panX: 0, panY: 96 } }
-      ];
-      return specs[idx] || specs[0];
+    /** @param {string} id */
+    function vendorColorForId(id) {
+      if (typeof options.vendorColor === 'function') {
+        const c = options.vendorColor(id);
+        if (c) return c;
+      }
+      const cols = vendorPres()?.vendorColors?.();
+      return cols?.[id] || ACCENT_PEAK_HEX;
     }
 
-    /** @param {any} snap */
-    function posterStatsList(snap) {
-      const out = [
-        { v: String(snap.activeDays), k: t('dashboard.recap.longestStreakShort', { days: snap.longestStreak }) }
-      ];
-      if (snap.hasActiveTime) {
-        out.push({
-          v: fmtDur(snap.activeTimeMs),
-          k: snap.longestContinuousMs >= 60_000
-            ? fmtDur(snap.longestContinuousMs)
-            : t('dashboard.recap.activeTime')
-        });
-      } else if (snap.hasOutput) {
-        out.push({ v: fmtTok(snap.outputTokens), k: t('dashboard.tooltip.output') });
-      } else if (snap.busiestMonth) {
-        out.push({
-          v: localizedMonthName(snap.busiestMonth.month, st.locale, 'short'),
-          k: t('dashboard.recap.peakMonthShort', { share: snap.busiestMonth.sharePct })
-        });
+    /** @param {string} chapId @param {any} snap */
+    function chapterSpec(chapId, snap) {
+      const pkPan = Number.isFinite(snap?.peakFocusPanX) ? snap.peakFocusPanX : 0;
+      if (chapId === 'prologue') {
+        return {
+          sky: true,
+          mode: 'wave',
+          hidePin: true,
+          scrim: 'top',
+          artRect: { x: 0.04, y: 0.46, w: 0.92, h: 0.50 },
+          cam: { yaw: -0.14, pitch: 0.28, zoom: 0.98, panX: 0, panY: 0 }
+        };
       }
-      if (!st.hideCost && snap.hasCost) {
-        out.push({ v: fmtCost(snap.totalCost, snap.unpricedTokens), k: t('dashboard.recap.totalCost') });
-      } else if (snap.hasCache) {
-        out.push({ v: `${snap.cacheHitPct}%`, k: t('dashboard.recap.cacheHit') });
-      } else {
-        out.push({ v: `${snap.activeClientCount}`, k: t('dashboard.topology.colTools') });
+      if (chapId === 'rhythm') {
+        return {
+          sky: true,
+          mode: 'weekday',
+          hidePin: true,
+          scrim: 'left',
+          artRect: { x: 0.39, y: 0.13, w: 0.58, h: 0.80 },
+          cam: { yaw: 0.08, pitch: 1.28, zoom: 1.04, panX: 0, panY: 0 }
+        };
       }
-      return out;
+      if (chapId === 'bossFight') {
+        return {
+          sky: true,
+          mode: 'streak',
+          hidePin: false,
+          scrim: 'left',
+          artRect: { x: 0.41, y: 0.11, w: 0.56, h: 0.82 },
+          cam: { yaw: -0.34, pitch: 0.40, zoom: 1.42, panX: pkPan, panY: 0 }
+        };
+      }
+      if (chapId === 'finale') {
+        return {
+          sky: true,
+          mode: 'poster',
+          hidePin: false,
+          scrim: st.ratio === '16:9' ? 'left' : 'top',
+          artRect: finaleArtRect(st.ratio),
+          cam: ISO_CAM
+        };
+      }
+      return {
+        sky: false,
+        mode: 'poster',
+        hidePin: true,
+        scrim: 'none',
+        artRect: { x: 0.04, y: 0.22, w: 0.92, h: 0.56 },
+        cam: ISO_CAM
+      };
+    }
+
+    /** @param {any} p @param {number} idx */
+    function projectDisplayName(p, idx) {
+      if (!p) return '';
+      if (p.isOther) return t('dashboard.recap.otherProjectsLabel', { count: p.otherCount });
+      if (st.hideProjects) return t('dashboard.recap.maskedProject', { letter: String.fromCharCode(65 + (idx % 26)) });
+      return p.name;
+    }
+
+    /** @param {any} d @param {number} idx */
+    function deviceDisplayName(d, idx) {
+      if (!d) return '';
+      if (st.hideProjects) return t('dashboard.recap.maskedMachine', { num: idx + 1 });
+      return d.name;
     }
 
     /** @param {any} snap */
@@ -978,936 +1334,1643 @@
           });
         default: {
           const topValue = snap.topModel?.label || topTool?.label || fmtTok(snap.totalTokens);
-          return t('dashboard.recap.archExplorerSummary', {
-            days: snap.activeDays,
-            topValue
-          });
+          return t('dashboard.recap.archExplorerSummary', { days: snap.activeDays, topValue });
         }
+      }
+    }
+
+    /** @param {string} id @param {any} snap */
+    function finaleTileEntry(id, snap) {
+      switch (id) {
+        case 'agentHours': return { id, label: t('dashboard.recap.tile.agentHours'), value: `${fmtNum(snap.agentHours)}h` };
+        case 'turns': return { id, label: t('dashboard.recap.tile.turns'), value: fmtNum(snap.messages) };
+        case 'sessions': return { id, label: t('dashboard.recap.tile.sessions'), value: fmtNum(snap.sessionCount) };
+        case 'tools': return { id, label: t('dashboard.recap.tile.tools'), value: String(Math.max(1, snap.activeClientCount)) };
+        case 'streak': return { id, label: t('dashboard.recap.tile.streak'), value: `${snap.longestStreak}d` };
+        case 'daysPerWeek': return { id, label: t('dashboard.recap.tile.daysPerWeek'), value: String(snap.daysPerWeek) };
+        case 'apiValue': return { id, label: t('dashboard.recap.tile.apiValue'), value: fmtCost(snap.totalCost, snap.unpricedTokens) };
+        case 'cacheHit': return { id, label: t('dashboard.recap.tile.cacheHit'), value: `${snap.cacheHitPct}%` };
+        case 'models': return { id, label: t('dashboard.recap.tile.models'), value: String(snap.modelCount) };
+        case 'parallel': return { id, label: t('dashboard.recap.tile.parallel'), value: `×${snap.maxConcurrentSessions}` };
+        case 'longestRun': return { id, label: t('dashboard.recap.tile.longestRun'), value: fmtDur(snap.longestContinuousMs) };
+        case 'peakHour': return { id, label: t('dashboard.recap.tile.peakHour'), value: formatHour24(snap.peakHour) };
+        case 'tokensPerTurn': return { id, label: t('dashboard.recap.tile.tokensPerTurn'), value: fmtTok(snap.tokensPerMessage) };
+        case 'peakDay': return { id, label: t('dashboard.recap.tile.peakDay'), value: snap.peak ? fmtTok(snap.peak.tokens) : '—' };
+        case 'busiestMonth':
+          return {
+            id,
+            label: t('dashboard.recap.tile.busiestMonth'),
+            value: snap.busiestMonth ? localizedMonthName(snap.busiestMonth.month, st.locale, 'short') : '—'
+          };
+        default: return { id: 'activeDays', label: t('dashboard.recap.tile.activeDays'), value: String(snap.activeDays) };
       }
     }
 
     /** @param {any} snap */
-    function posterSubtitleText(snap) {
-      const arch = archetypeTitle(snap);
-      const topTool = snap.tools.find((/** @type {any} */ x) => !x.isOther);
-      const topLabel = snap.topModel?.label || topTool?.label || '';
-      let highlight;
-      if (snap.trajectoryKind === 'accelerated') {
-        highlight = t('dashboard.recap.posterHLAccel', { ratio: snap.accelerationRatio });
-      } else if (snap.activeDays >= 15 && snap.daysToHalfPct <= 22) {
-        highlight = t('dashboard.recap.posterHLConc', { days: snap.daysToHalf });
-      } else if (snap.hasCache && snap.cacheHitPct >= 50) {
-        highlight = t('dashboard.recap.posterHLCache', { pct: snap.cacheHitPct });
-      } else if (snap.spanCalendarDays >= 14) {
-        highlight = t('dashboard.recap.daysPerWeekValue', { rate: snap.daysPerWeek });
-      } else {
-        highlight = t('dashboard.recap.posterHLDays', { days: snap.activeDays });
-      }
-      return topLabel ? `${arch} · ${topLabel} · ${highlight}` : `${arch} · ${highlight}`;
+    function buildHighlightText(snap) {
+      const hl = snap.bestHighlight;
+      if (!hl) return '';
+      /** @type {Record<string, () => string>} */
+      const map = {
+        workYears: () => t('dashboard.recap.hl.workYears', { val: fmtNum(hl.value, 1) }),
+        agentHoursPerDay: () => t('dashboard.recap.hl.agentHoursPerDay', { val: fmtNum(hl.value, 1) }),
+        contextPerTurn: () => t('dashboard.recap.hl.contextPerTurn', { val: fmtTok(hl.value) }),
+        readToWrite: () => t('dashboard.recap.hl.readToWrite', { val: fmtNum(hl.value, 1) }),
+        peakShare: () => t('dashboard.recap.hl.peakShare', { val: fmtNum(hl.value, 1) }),
+        workDays: () => t('dashboard.recap.hl.workDays', { val: fmtNum(hl.value) }),
+        messages: () => t('dashboard.recap.hl.messages', { val: fmtNum(hl.value) }),
+        cacheHit: () => t('dashboard.recap.hl.cacheHit', { val: fmtNum(hl.value) }),
+        activeDays: () => t('dashboard.recap.hl.activeDays', { val: fmtNum(hl.value) })
+      };
+      return (map[hl.kind] || map.activeDays)();
     }
 
-    function syncBarLabels() {
-      const storyBtn = container.querySelector('[data-mode="story"]');
-      const posterBtn = container.querySelector('[data-mode="poster"]');
-      const obsBtn = container.querySelector('[data-finish="obsidian"]');
-      const papBtn = container.querySelector('[data-finish="paper"]');
-      if (storyBtn) storyBtn.textContent = t('dashboard.recap.modeStory');
-      if (posterBtn) posterBtn.textContent = t('dashboard.recap.modePoster');
-      if (obsBtn) obsBtn.textContent = t('dashboard.recap.finishObsidian');
-      if (papBtn) papBtn.textContent = t('dashboard.recap.finishPaper');
-      els.hideBtn.textContent = t('dashboard.recap.hideCost');
-      els.replayBtn.textContent = t('dashboard.recap.replay');
-      els.privacyNote.textContent = t('dashboard.recap.privacyNote');
-      els.copyBtn.textContent = t('dashboard.recap.copyPng');
-      els.saveBtn.textContent = t('dashboard.recap.savePng');
-      els.emptyTitle.textContent = t('dashboard.recap.emptyTitle');
-      els.emptyBody.textContent = t('dashboard.recap.emptyBody');
+    /** @param {any} item */
+    function formatStampLabel(item) {
+      const val = item.value;
+      /** @type {Record<string, () => string>} */
+      const map = {
+        streak200: () => t('dashboard.recap.stamp.streak200'),
+        streak100: () => t('dashboard.recap.stamp.streak100'),
+        streak30: () => t('dashboard.recap.stamp.streak30'),
+        streak7: () => t('dashboard.recap.stamp.streak7'),
+        parallelAgents: () => t('dashboard.recap.stamp.parallelAgents', { val }),
+        billionDay: () => t('dashboard.recap.stamp.billionDay'),
+        hundredMDay: () => t('dashboard.recap.stamp.hundredMDay'),
+        tenMDay: () => t('dashboard.recap.stamp.tenMDay'),
+        nightOwl: () => t('dashboard.recap.stamp.nightOwl'),
+        earlyBird: () => t('dashboard.recap.stamp.earlyBird'),
+        cache90: () => t('dashboard.recap.stamp.cache90', { val }),
+        cache70: () => t('dashboard.recap.stamp.cache70', { val }),
+        polyglotTools: () => t('dashboard.recap.stamp.polyglotTools', { val }),
+        multiMachine: () => t('dashboard.recap.stamp.multiMachine', { val }),
+        cadence: () => t('dashboard.recap.stamp.cadence', { val }),
+        activeDays: () => t('dashboard.recap.stamp.activeDays', { val }),
+        topModel: () => t('dashboard.recap.stamp.topModel', { val, model: item.label || '' })
+      };
+      return (map[item.id] || (() => item.id))();
     }
 
-    function renderRangeSeg() {
-      const snap = st.snapshot;
-      const seg = els.rangeSeg;
-      if (!seg) return;
-      const ranges = snap?.availableRanges || [];
-      seg.classList.toggle('hidden', ranges.length <= 1);
-      if (ranges.length <= 1) return;
-      seg.innerHTML = '';
-      const thumb = document.createElement('span');
-      thumb.className = 'recap-seg-thumb';
-      thumb.setAttribute('aria-hidden', 'true');
-      seg.appendChild(thumb);
-      for (const r of ranges) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'recap-sb';
-        b.dataset.range = r.id;
-        b.setAttribute('aria-pressed', String(snap.rangeId === r.id));
-        b.textContent = r.kind === 'year' ? r.label : t('dashboard.recap.rolling365');
-        b.onclick = () => {
-          if (st.requestedRangeId === r.id) return;
-          st.requestedRangeId = r.id;
-          st.lockSpot = '';
-          st.lockEra = -1;
-          st.activeEra = -1;
-          rebuildSnapshot(true);
-        };
-        seg.appendChild(b);
+    /** @param {any} snap */
+    function buildFinaleContent(snap) {
+      const slotIds = Array.isArray(snap.finaleTileIds) && snap.finaleTileIds.length
+        ? snap.finaleTileIds
+        : model.buildFinaleTileSlots(snap);
+      const tiles = slotIds.slice(0, 6).map((/** @type {string} */ id) => finaleTileEntry(id, snap));
+      const stamps = (snap.earnedStamps || []).slice(0, 4).map((/** @type {any} */ item) => ({
+        id: item.id,
+        label: formatStampLabel(item),
+        acc: Boolean(item.acc)
+      }));
+      const tools = (snap.tools || []).map((/** @type {any} */ item) => ({
+        ...item,
+        displayLabel: item.isOther ? t('dashboard.recap.otherTools') : item.label
+      }));
+      let territoryNote = '';
+      if (snap.deviceCount > 1 && snap.projectCount > 0) {
+        territoryNote = t('dashboard.recap.finaleFleetSummary', { devices: snap.deviceCount, projects: snap.projectCount });
+      } else if (snap.projectCount > 0) {
+        territoryNote = t('dashboard.recap.finaleProjSummary', { projects: snap.projectCount });
       }
-    }
-
-    function renderFooter() {
-      const snap = st.snapshot;
-      if (!snap?.hasData) return;
-      const f = FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
-      const activeSpot = st.spotTool || st.lockSpot;
-      els.sBar.innerHTML = '';
-      els.sLeg.innerHTML = '';
-      for (const item of snap.tools) {
-        const seg = document.createElement('div');
-        seg.className = 'recap-sseg';
-        seg.style.width = `${item.pct}%`;
-        seg.style.backgroundColor = visibleVendorColor(item.color, f);
-        seg.style.opacity = activeSpot && activeSpot !== item.id ? '0.2' : (activeSpot === item.id ? '1' : '0.72');
-        els.sBar.appendChild(seg);
-
-        if (!item.isOther) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = activeSpot === item.id ? 'recap-tbtn is-spot' : (activeSpot ? 'recap-tbtn is-dim' : 'recap-tbtn');
-          const dot = document.createElement('span');
-          dot.className = 'recap-ld';
-          dot.style.backgroundColor = visibleVendorColor(item.color, f);
-          const lbl = document.createElement('span');
-          lbl.textContent = `${item.label} ${item.pct}%`;
-          btn.append(dot, lbl);
-          btn.onpointerenter = () => { st.spotTool = item.id; renderFooter(); };
-          btn.onpointerleave = () => { st.spotTool = ''; renderFooter(); };
-          btn.onclick = () => { st.lockSpot = st.lockSpot === item.id ? '' : item.id; renderFooter(); };
-          els.sLeg.appendChild(btn);
-        } else {
-          const tag = document.createElement('span');
-          tag.className = 'recap-tbtn is-dim';
-          const dot = document.createElement('span');
-          dot.className = 'recap-ld';
-          dot.style.backgroundColor = visibleVendorColor(item.color, f);
-          const lbl = document.createElement('span');
-          lbl.textContent = `${t('dashboard.recap.otherTools')} ${item.pct}%`;
-          tag.append(dot, lbl);
-          els.sLeg.appendChild(tag);
-        }
-      }
-      const spotObj = activeSpot ? snap.tools.find((/** @type {any} */ x) => x.id === activeSpot) : null;
-      els.footHint.textContent = spotObj
-        ? t('dashboard.recap.spotlightHint', { tool: spotObj.label, pct: spotObj.pct })
-        : 'TOKEN MONITOR';
-    }
-    /** @param {any} parent @param {Array<{ value: string, label: string }>} items */
-    function appendMetricsRow(parent, items) {
-      const row = document.createElement('div');
-      row.className = 'recap-st-row';
-      for (const item of items) {
-        const cell = document.createElement('div');
-        cell.className = 'recap-st-cell';
-        const m = document.createElement('div');
-        m.className = 'recap-st-metric';
-        m.textContent = item.value;
-        const l = document.createElement('div');
-        l.className = 'recap-st-label';
-        l.textContent = item.label;
-        cell.append(m, l);
-        row.appendChild(cell);
-      }
-      parent.appendChild(row);
+      return {
+        periodStamp: posterPeriodStamp(snap),
+        archetypeTitle: archetypeTitle(snap),
+        archetypeSummary: archetypeSummaryText(snap),
+        heroValue: fmtTok(snap.totalTokens),
+        heroUnit: t('dashboard.recap.tokensUnit'),
+        tiles,
+        highlightText: buildHighlightText(snap),
+        stamps,
+        tools,
+        territoryNote,
+        colophonRight: t('dashboard.recap.colophonRight')
+      };
     }
 
     function syncErasUi() {
-      const cur = st.activeEra;
-      container.querySelectorAll('.recap-era-btn').forEach((/** @type {any} */ b, /** @type {number} */ i) => {
-        b.classList.toggle('is-act', cur < 0 || cur === i);
+      container.querySelectorAll('.recap-era-btn').forEach((/** @type {any} */ btn) => {
+        const idx = Number(btn.dataset.era);
+        btn.classList.toggle('is-act', idx === st.activeEra);
+        btn.setAttribute('aria-pressed', String(idx === st.lockEra));
       });
     }
 
     function syncWeekdaysUi() {
-      const snap = st.snapshot;
-      if (!snap) return;
-      const wd = snap.weekdays[st.activeWd] || snap.weekdays[0];
-      container.querySelectorAll('.recap-wd-btn').forEach((/** @type {any} */ b, /** @type {number} */ i) => {
-        b.classList.toggle('is-act', i === st.activeWd);
-        b.setAttribute('aria-pressed', String(i === st.activeWd));
+      container.querySelectorAll('.recap-wd-btn').forEach((/** @type {any} */ btn) => {
+        const wd = Number(btn.dataset.wd);
+        btn.classList.toggle('is-act', wd === st.activeWd);
+        btn.setAttribute('aria-pressed', String(wd === st.activeWd));
       });
-      const wdNote = roleEl('wdNote');
-      if (wdNote && wd) {
-        const sign = wd.deltaPct >= 0 ? '+' : '';
-        wdNote.textContent = `${localizedWeekdayName(wd.row, st.locale)} ${sign}${wd.deltaPct}% ${t('dashboard.recap.vsDailyAvg')} · ${t('dashboard.recap.activeDaysCount', { days: wd.activeDays })}`;
+      const note = roleEl('wdNote');
+      if (note && st.snapshot?.weekdays?.[st.activeWd]) {
+        const row = st.snapshot.weekdays[st.activeWd];
+        const deltaStr = `${row.deltaPct >= 0 ? '+' : ''}${row.deltaPct}%`;
+        note.textContent = `${localizedWeekdayName(row.row, st.locale)} · ${fmtTok(row.tokens)} (${deltaStr})`;
       }
     }
 
-    /** @param {any} snap */
-    function buildCh1(snap) {
-      const ch1 = document.createElement('section');
-      ch1.className = 'recap-chap';
-      ch1.dataset.c = '0';
-      const valRow = document.createElement('div');
-      valRow.className = 'recap-p-val';
-      const stDrum = document.createElement('div');
-      stDrum.className = 'recap-drum recap-drum-lg';
-      stDrum.dataset.role = 'stDrum';
-      stDrum.textContent = fmtTok(snap.totalTokens);
-      const u1 = document.createElement('span');
-      u1.className = 'recap-p-unit';
-      u1.textContent = t('dashboard.recap.tokensUnit');
-      valRow.append(stDrum, u1);
+    /** @param {number} count */
+    function pickMatrixScale(count) {
+      const steps = [1, 5, 10, 50, 100, 500, 1000, 5000, 10000];
+      for (const s of steps) {
+        if (Math.round(count / s) <= 320) return s;
+      }
+      return 10000;
+    }
+    /** @param {CanvasRenderingContext2D} ctx @param {number} w @param {number} h @param {any} f @param {any} snap @param {number} prog @param {number} scrubHour @param {number} now @param {boolean} rm */
+    function drawClockDial(ctx, w, h, f, snap, prog, scrubHour, now, rm) {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const R = Math.min(w, h) * 0.37;
+      const innerR = R * 0.52;
+      const p = clamp(prog, 0, 1);
+      const activeH = scrubHour >= 0 ? scrubHour : snap.peakHour;
+      const maxPct = Math.max(0.1, ...(snap.hours || []).map((/** @type {any} */ x) => x.pct));
+      const accRgb = hexToRgb(ACCENT_PEAK_HEX);
 
-      const lead1 = document.createElement('p');
-      lead1.className = 'recap-st-lead';
-      const peakMonthLong = snap.busiestMonth ? localizedMonthName(snap.busiestMonth.month, st.locale, 'long') : '';
-      const peakMonthShare = snap.busiestMonth?.sharePct || 0;
-      const firstDateFmt = shortMonthDay(snap.firstActiveDate, st.locale);
-      const dailyAvgTxt = fmtTok(snap.activeDayAvgTokens);
-      if (snap.trajectoryKind === 'accelerated') {
-        lead1.textContent = t('dashboard.recap.ch1LeadAccelerated', {
-          ratio: snap.accelerationRatio,
-          month: peakMonthLong,
-          share: peakMonthShare
-        });
-      } else if (snap.trajectoryKind === 'concentrated') {
-        lead1.textContent = t('dashboard.recap.ch1LeadConcentrated', {
-          days: snap.daysToHalf,
-          month: peakMonthLong,
-          share: peakMonthShare
-        });
-      } else if (snap.trajectoryKind === 'frontloaded') {
-        lead1.textContent = t('dashboard.recap.ch1LeadFrontloaded', {
-          month: peakMonthLong,
-          share: peakMonthShare,
-          ratio: snap.decelerationRatio
-        });
-      } else if (snap.trajectoryKind === 'relentless') {
-        lead1.textContent = t('dashboard.recap.ch1LeadRelentless', {
-          perWeek: snap.daysPerWeek,
-          activeDays: snap.activeDays,
-          month: peakMonthLong,
-          dailyAvg: dailyAvgTxt
-        });
-      } else if (snap.trajectoryKind === 'steady') {
-        lead1.textContent = t('dashboard.recap.ch1LeadSteady', {
-          activeDays: snap.activeDays,
-          firstDate: firstDateFmt,
-          dailyAvg: dailyAvgTxt
-        });
-      } else {
-        lead1.textContent = t('dashboard.recap.ch1LeadEarly', {
-          activeDays: snap.activeDays,
-          firstDate: firstDateFmt,
-          dailyAvg: dailyAvgTxt
-        });
+      // Continuous sweeping astrolabe radar cone
+      const sweepAng = rm
+        ? ((snap.peakHour / 24) * Math.PI * 2 - Math.PI / 2)
+        : (((now * 0.00055) % (Math.PI * 2)) - Math.PI / 2);
+      if (!rm && p > 0.4) {
+        for (let k = 0; k < 14; k += 1) {
+          const a0 = sweepAng - k * 0.042;
+          const a1 = sweepAng - (k + 1) * 0.042;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, R + 12, a1, a0);
+          ctx.closePath();
+          ctx.fillStyle = rgba(accRgb, (1 - k / 14) * (f.light ? 0.075 : 0.095));
+          ctx.fill();
+        }
       }
-      ch1.append(valRow, lead1);
 
-      const c1Stats = [];
-      if (snap.busiestMonth) {
-        c1Stats.push({
-          value: fmtTok(snap.busiestMonth.tokens),
-          label: t('dashboard.recap.peakMonthMeta', {
-            month: localizedMonthName(snap.busiestMonth.month, st.locale, 'short'),
-            share: snap.busiestMonth.sharePct
-          })
-        });
+      // Outer hairlines & 4-hour peak arc
+      ctx.strokeStyle = rgba(f.lr, 0.12);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, innerR - 4, 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(f.lr, 0.08);
+      ctx.stroke();
+
+      const arcA0 = ((snap.peakHour - 2) / 24) * Math.PI * 2 - Math.PI / 2;
+      const arcA1 = ((snap.peakHour + 2) / 24) * Math.PI * 2 - Math.PI / 2;
+      ctx.strokeStyle = rgba(accRgb, 0.85 * p);
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 12, arcA0, arcA1);
+      ctx.stroke();
+
+      for (let i = 0; i < 24; i += 1) {
+        const ang = (i / 24) * Math.PI * 2 - Math.PI / 2;
+        const lp = clamp((p - (i / 24) * 0.32) / 0.68, 0, 1);
+        const ease = 1 - Math.pow(1 - lp, 3);
+        const hr = snap.hours[i] || { h: i, pct: 0, sessions: 0 };
+        const val = hr.pct / maxPct;
+        let diffSweep = Math.abs(((ang - sweepAng + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+        const sweepBoost = !rm && diffSweep < 0.35 ? (1 - diffSweep / 0.35) * 0.45 : 0;
+        const spokeLen = (7 + Math.pow(val, 0.78) * (R - innerR - 7)) * ease;
+        const dist = Math.min(Math.abs(i - snap.peakHour), 24 - Math.abs(i - snap.peakHour));
+        const inPeakBand = dist <= 2 && hr.pct > 0;
+        const isAct = i === activeH;
+        const x0 = cx + Math.cos(ang) * innerR;
+        const y0 = cy + Math.sin(ang) * innerR;
+        const x1 = cx + Math.cos(ang) * (innerR + spokeLen);
+        const y1 = cy + Math.sin(ang) * (innerR + spokeLen);
+
+        ctx.strokeStyle = isAct
+          ? ACCENT_PEAK_HEX
+          : (inPeakBand ? rgba(accRgb, clamp(0.75 + sweepBoost * 0.25, 0, 1)) : rgba(f.lr, clamp((f.light ? 0.28 : 0.26) + sweepBoost * 0.5, 0, 0.92)));
+        ctx.lineWidth = isAct ? 4.5 : (2.6 + sweepBoost * 1.4);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+
+        if (i % 6 === 0) {
+          ctx.fillStyle = i === 0 ? ACCENT_PEAK_HEX : f.mu;
+          ctx.font = '600 10px ui-monospace,SFMono-Regular,Menlo,monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(i).padStart(2, '0'), cx + Math.cos(ang) * (R + 23), cy + Math.sin(ang) * (R + 23));
+        }
       }
-      if (snap.activeDays >= 6) {
-        c1Stats.push({
-          value: t('dashboard.recap.daysValue', { days: snap.daysToHalf }),
-          label: t('dashboard.recap.halfTotalIn')
-        });
-      } else {
-        c1Stats.push({
-          value: dailyAvgTxt,
-          label: t('dashboard.recap.dailyAvgLabel')
-        });
-      }
-      if (snap.spanCalendarDays >= 14) {
-        c1Stats.push({
-          value: t('dashboard.recap.daysPerWeekValue', { rate: snap.daysPerWeek }),
-          label: t('dashboard.recap.weeklyPresence')
-        });
-      } else if (snap.hasActiveTime) {
-        c1Stats.push({ value: fmtDur(snap.activeTimeMs), label: t('dashboard.recap.activeTime') });
-      } else {
-        c1Stats.push({ value: String(snap.activeDays), label: t('dashboard.recap.activeDays') });
-      }
-      appendMetricsRow(ch1, c1Stats);
-      return ch1;
+
+      const cur = snap.hours[activeH] || { h: activeH, pct: 0, sessions: 0 };
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = f.fg;
+      ctx.font = '600 24px -apple-system,sans-serif';
+      ctx.fillText(formatHour24(cur.h), cx, cy - 2);
+      ctx.fillStyle = ACCENT_PEAK_HEX;
+      ctx.font = '600 10.5px ui-monospace,Menlo,monospace';
+      ctx.fillText(t('dashboard.recap.dialCenterMeta', { pct: cur.pct, sessions: cur.sessions }), cx, cy + 17);
+      ctx.textAlign = 'left';
     }
 
-    /** @param {any} snap */
-    function buildCh2(snap) {
-      const ch2 = document.createElement('section');
-      ch2.className = 'recap-chap';
-      ch2.dataset.c = '1';
-      const h2 = document.createElement('h2');
-      h2.className = 'recap-st-h';
-      const lead2 = document.createElement('p');
-      lead2.className = 'recap-st-lead';
+    /** @param {CanvasRenderingContext2D} ctx @param {number} w @param {number} h @param {any} f @param {any} snap @param {number} prog @param {number} scrubIdx @param {string} [spotToolId] */
+    function drawRiverCanvas(ctx, w, h, f, snap, prog, scrubIdx, spotToolId = '') {
+      ctx.clearRect(0, 0, w, h);
+      const river = snap.monthlyRiver;
+      if (!river?.hasRiver) return;
+      const months = river.months;
+      const tools = river.tools;
+      const nM = months.length;
+      const padL = 12;
+      const padR = 12;
+      const padT = 22;
+      const padB = 20;
+      const cw = w - padL - padR;
+      const ch = h - padT - padB;
+      const ease = 1 - Math.pow(1 - clamp(prog, 0, 1), 2.5);
 
-      if (snap.depthAngle === 'deeperTurns') {
-        h2.textContent = t('dashboard.recap.ch2TitleDeeperTurns', { ratio: snap.turnDepthGrowth });
-        lead2.textContent = t('dashboard.recap.ch2LeadDeeperTurns', {
-          early: fmtTok(snap.earlyTokensPerMsg),
-          earlyMonth: localizedMonthName(snap.earlyMsgMonth, st.locale, 'short'),
-          late: fmtTok(snap.lateTokensPerMsg),
-          lateMonth: localizedMonthName(snap.lateMsgMonth, st.locale, 'short')
-        });
-      } else if (snap.depthAngle === 'contextLeverage') {
-        h2.textContent = t('dashboard.recap.ch2TitleContextLeverage', { ratio: snap.readToWriteRatio });
-        lead2.textContent = t('dashboard.recap.ch2LeadContextLeverage', {
-          cachePct: snap.cacheHitPct,
-          reuse: snap.cacheReuseFactor
-        });
-      } else if (snap.depthAngle === 'parallel') {
-        h2.textContent = t('dashboard.recap.ch2TitleParallel', { count: snap.maxConcurrentSessions });
-        lead2.textContent = t('dashboard.recap.ch2LeadParallel', {
-          count: snap.maxConcurrentSessions,
-          days: snap.activeDays
-        });
-      } else if (snap.depthAngle === 'marathon') {
-        h2.textContent = t('dashboard.recap.ch2TitleMarathon', { duration: fmtDur(snap.longestContinuousMs) });
-        if (snap.tokensPerActiveHour > 0 && snap.hasActiveTime) {
-          lead2.textContent = t('dashboard.recap.ch2LeadMarathon', {
-            rate: fmtTok(snap.tokensPerActiveHour),
-            hours: fmtDur(snap.activeTimeMs)
-          });
-        } else {
-          lead2.textContent = t('dashboard.recap.ch2LeadMarathonSimple', {
-            duration: fmtDur(snap.longestContinuousMs),
-            days: snap.activeDays
-          });
+      const layers = tools.map((/** @type {any} */ tool, /** @type {number} */ ti) => ({
+        id: tool.id,
+        color: visibleVendorColor(tool.color, f),
+        pts: months.map((/** @type {any} */ row, /** @type {number} */ mi) => {
+          const x = padL + (mi / Math.max(1, nM - 1)) * cw;
+          let y0Pct = 0;
+          for (let k = 0; k < ti; k += 1) y0Pct += row.shares[k] || 0;
+          const y1Pct = y0Pct + (row.shares[ti] || 0);
+          return { x, y0: padT + ch * (1 - y0Pct / 100), y1: padT + ch * (1 - y1Pct / 100) };
+        })
+      }));
+
+      const hasSpot = Boolean(spotToolId && layers.some((/** @type {any} */ l) => l.id === spotToolId));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, 0, cw * ease + 2, h);
+      ctx.clip();
+      layers.forEach((/** @type {any} */ layer, /** @type {number} */ li) => {
+        ctx.beginPath();
+        ctx.moveTo(layer.pts[0].x, layer.pts[0].y1);
+        for (let i = 0; i < nM - 1; i += 1) {
+          const mx = (layer.pts[i].x + layer.pts[i + 1].x) * 0.5;
+          ctx.bezierCurveTo(mx, layer.pts[i].y1, mx, layer.pts[i + 1].y1, layer.pts[i + 1].x, layer.pts[i + 1].y1);
         }
-      } else if (snap.depthAngle === 'heavyTurns') {
-        h2.textContent = t('dashboard.recap.ch2TitleHeavyTurns', { perMsg: fmtTok(snap.tokensPerMessage) });
-        lead2.textContent = t('dashboard.recap.ch2LeadHeavyTurns', {
-          messages: snap.messages.toLocaleString()
-        });
-      } else {
-        const weekRange = snap.busiestWeek.startDate && snap.busiestWeek.endDate
-          ? `${shortMonthDay(snap.busiestWeek.startDate, st.locale)} – ${shortMonthDay(snap.busiestWeek.endDate, st.locale)}`
-          : '';
-        h2.textContent = t('dashboard.recap.ch2TitleBusiestWeek', { ratio: snap.busiestWeekRatio });
-        lead2.textContent = t('dashboard.recap.ch2LeadBusiestWeek', {
-          weekTokens: fmtTok(snap.busiestWeek.tokens),
-          weekRange,
-          days: snap.activeDays
-        });
-      }
-      ch2.append(h2, lead2);
-
-      if (snap.hasAnatomy && Array.isArray(snap.anatomySegments) && snap.anatomySegments.length > 0) {
-        const anatBox = document.createElement('div');
-        anatBox.className = 'recap-anatomy';
-        const bar = document.createElement('div');
-        bar.className = 'recap-anat-bar';
-        bar.setAttribute('aria-hidden', 'true');
-        const leg = document.createElement('div');
-        leg.className = 'recap-anat-leg';
-        /** @type {Record<string, [string, string]>} */
-        const segMeta = {
-          cacheRead: ['is-cache-read', 'dashboard.recap.anatCacheRead'],
-          cacheWrite: ['is-cache-write', 'dashboard.recap.anatCacheWrite'],
-          freshInput: ['is-fresh', 'dashboard.recap.anatFreshInput'],
-          output: ['is-output', 'dashboard.recap.anatOutput']
-        };
-        for (const seg of snap.anatomySegments) {
-          const [cls, labelKey] = segMeta[seg.key] || ['is-fresh', 'dashboard.recap.anatFreshInput'];
-          const piece = document.createElement('div');
-          piece.className = `recap-anat-seg ${cls}`;
-          piece.style.width = `${Math.max(2, seg.pct)}%`;
-          bar.appendChild(piece);
-
-          const item = document.createElement('span');
-          item.className = 'recap-anat-item';
-          const dot = document.createElement('span');
-          dot.className = `recap-anat-dot ${cls}`;
-          const txt = document.createElement('span');
-          txt.textContent = `${t(labelKey)} ${seg.pct}%`;
-          item.append(dot, txt);
-          leg.appendChild(item);
+        ctx.lineTo(layer.pts[nM - 1].x, layer.pts[nM - 1].y0);
+        for (let i = nM - 1; i > 0; i -= 1) {
+          const mx = (layer.pts[i].x + layer.pts[i - 1].x) * 0.5;
+          ctx.bezierCurveTo(mx, layer.pts[i].y0, mx, layer.pts[i - 1].y0, layer.pts[i - 1].x, layer.pts[i - 1].y0);
         }
-        anatBox.append(bar, leg);
-        ch2.appendChild(anatBox);
-      } else if (Array.isArray(snap.monthlyPace) && snap.monthlyPace.length >= 2) {
-        const paceSlice = snap.monthlyPace.slice(-12);
-        const maxM = Math.max(1, ...paceSlice.map((/** @type {any} */ m) => m.tokens));
-        const paceBox = document.createElement('div');
-        paceBox.className = 'recap-mpace';
-        paceBox.setAttribute('aria-hidden', 'true');
-        for (const m of paceSlice) {
-          const col = document.createElement('div');
-          col.className = `recap-mpace-col${snap.busiestMonth && m.month === snap.busiestMonth.month ? ' is-peak' : ''}`;
-          const colWrap = document.createElement('div');
-          colWrap.className = 'recap-mpace-track';
-          const bar = document.createElement('div');
-          bar.className = 'recap-mpace-bar';
-          bar.style.height = `${Math.max(12, Math.round((m.tokens / maxM) * 100))}%`;
-          colWrap.appendChild(bar);
-          const lbl = document.createElement('span');
-          lbl.className = 'recap-mpace-lbl';
-          lbl.textContent = localizedMonthName(m.month, st.locale, 'short');
-          col.append(colWrap, lbl);
-          paceBox.appendChild(col);
-        }
-        ch2.appendChild(paceBox);
-      }
+        ctx.closePath();
+        const rgb = hexToRgb(layer.color);
+        let alpha = li <= 1 ? (f.light ? 0.72 : 0.64) : (f.light ? 0.48 : 0.38);
+        if (hasSpot) alpha = layer.id === spotToolId ? (f.light ? 0.88 : 0.86) : alpha * 0.2;
+        ctx.fillStyle = rgba(rgb, alpha);
+        ctx.fill();
+        ctx.strokeStyle = rgba(rgb, hasSpot && layer.id === spotToolId ? 0.95 : 0.45);
+        ctx.lineWidth = hasSpot && layer.id === spotToolId ? 1.8 : 1;
+        ctx.stroke();
+      });
+      ctx.restore();
 
-      const c2Stats = [];
-      if (snap.hasCache) {
-        c2Stats.push({
-          value: `${snap.cacheHitPct}%`,
-          label: t('dashboard.recap.cacheMetricLabel', { factor: snap.cacheReuseFactor })
-        });
+      const crossIdx = river.crossoverIndex;
+      if (crossIdx >= 0 && crossIdx < nM) {
+        const cxPos = padL + (crossIdx / Math.max(1, nM - 1)) * cw;
+        ctx.strokeStyle = rgba(f.lr, 0.55);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cxPos, padT - 4);
+        ctx.lineTo(cxPos, padT + ch);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = f.fg;
+        ctx.font = '600 9.5px ui-monospace,Menlo,monospace';
+        ctx.textAlign = 'center';
+        const mShort = localizedMonthName(months[crossIdx].month, st.locale, 'short').toUpperCase();
+        ctx.fillText(t('dashboard.recap.riverPin', { month: mShort }), clamp(cxPos, 54, w - 54), padT - 9);
       }
-      if (snap.readToWriteRatio > 0) {
-        c2Stats.push({
-          value: `${snap.readToWriteRatio}:1`,
-          label: t('dashboard.recap.contextOutputRatio')
-        });
+      if (scrubIdx >= 0 && scrubIdx < nM && scrubIdx !== crossIdx) {
+        const sx = padL + (scrubIdx / Math.max(1, nM - 1)) * cw;
+        ctx.strokeStyle = f.fg;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(sx, padT);
+        ctx.lineTo(sx, padT + ch);
+        ctx.stroke();
       }
-      if (snap.maxConcurrentSessions >= 2) {
-        c2Stats.push({ value: String(snap.maxConcurrentSessions), label: t('dashboard.recap.peakParallel') });
-      } else if (snap.longestContinuousMs >= 60_000) {
-        c2Stats.push({ value: fmtDur(snap.longestContinuousMs), label: t('dashboard.recap.longestSession') });
-      } else if (snap.tokensPerMessage > 0) {
-        c2Stats.push({ value: fmtTok(snap.tokensPerMessage), label: t('dashboard.recap.perTurn') });
-      } else if (snap.busiestWeek.tokens > 0) {
-        c2Stats.push({ value: fmtTok(snap.busiestWeek.tokens), label: t('dashboard.recap.busiestWeek') });
-      }
-      if (c2Stats.length) appendMetricsRow(ch2, c2Stats.slice(0, 3));
-      return ch2;
+      ctx.font = '500 9.5px ui-monospace,Menlo,monospace';
+      ctx.textAlign = 'center';
+      months.forEach((/** @type {any} */ row, /** @type {number} */ idx) => {
+        if (nM > 8 && idx % 2 === 1 && idx !== nM - 1 && idx !== scrubIdx && idx !== crossIdx) return;
+        const x = padL + (idx / Math.max(1, nM - 1)) * cw;
+        ctx.fillStyle = idx === (scrubIdx >= 0 ? scrubIdx : crossIdx) ? f.fg : f.mu;
+        ctx.fillText(MONTH_EN[clamp(Number(row.month.slice(5, 7)) - 1, 0, 11)], x, h - 5);
+      });
+      ctx.textAlign = 'left';
     }
 
-    /** @param {any} snap @param {any} f */
-    function buildCh3(snap, f) {
-      const ch3 = document.createElement('section');
-      ch3.className = 'recap-chap';
-      ch3.dataset.c = '2';
-      const h3 = document.createElement('h2');
-      h3.className = 'recap-st-h';
-      const namedTools = snap.tools.filter((/** @type {any} */ x) => !x.isOther);
-      const firstPhase = snap.phases[0];
-      if (snap.stackAngle === 'takeover' && snap.toolTakeover) {
-        h3.textContent = t('dashboard.recap.ch3TitleTakeover', {
-          toTool: snap.toolTakeover.toLabel,
-          fromTool: snap.toolTakeover.fromLabel,
-          month: localizedMonthName(snap.toolTakeover.month, st.locale, 'short')
-        });
-      } else if (snap.stackAngle === 'expanded') {
-        h3.textContent = t('dashboard.recap.ch3TitleExpanded', {
-          firstTool: firstPhase?.topClientLabel || namedTools[0]?.label || '',
-          count: Math.max(1, snap.activeClientCount)
-        });
-      } else if (snap.stackAngle === 'modelUpgrade' && snap.modelShift) {
-        h3.textContent = t('dashboard.recap.ch3TitleModelUpgrade', {
-          fromModel: snap.modelShift.fromLabel,
-          toModel: snap.modelShift.toLabel
-        });
-      } else if (snap.stackAngle === 'loyalist' && namedTools[0]) {
-        h3.textContent = t('dashboard.recap.ch3TitleLoyalist', {
-          tool: namedTools[0].label,
-          pct: namedTools[0].pct
-        });
-      } else if (snap.stackAngle === 'duo' && namedTools.length >= 2) {
-        h3.textContent = t('dashboard.recap.ch3TitleDuo', {
-          tool1: namedTools[0].label,
-          pct1: namedTools[0].pct,
-          tool2: namedTools[1].label,
-          pct2: namedTools[1].pct
-        });
-      } else if (snap.stackAngle === 'single' && namedTools[0]) {
-        h3.textContent = t('dashboard.recap.ch3TitleSingle', { tool: namedTools[0].label });
-      } else {
-        h3.textContent = t('dashboard.recap.ch3TitleNone');
-      }
-      ch3.appendChild(h3);
-
-      const lead3 = document.createElement('p');
-      lead3.className = 'recap-st-lead';
-      if (!st.hideCost && snap.costVolumeSplit) {
-        lead3.textContent = t('dashboard.recap.ch3LeadCostSplit', {
-          volTool: snap.costVolumeSplit.volLabel,
-          volPct: snap.costVolumeSplit.volPct,
-          costTool: snap.costVolumeSplit.costLabel,
-          costPct: snap.costVolumeSplit.costPct
-        });
-      } else if (snap.topModel && snap.modelCount >= 2) {
-        lead3.textContent = t('dashboard.recap.ch3LeadModels', {
-          count: snap.modelCount,
-          topModel: snap.topModel.label,
-          pct: snap.topModel.pct
-        });
-      } else if (snap.topModel) {
-        lead3.textContent = t('dashboard.recap.ch3LeadSingleModel', {
-          topModel: snap.topModel.label,
-          pct: snap.topModel.pct,
-          days: snap.activeDays
-        });
-      } else if (snap.breakoutTool) {
-        lead3.textContent = t('dashboard.recap.ch3LeadBreakout', {
-          tool: snap.breakoutTool.label,
-          pct: snap.breakoutTool.pct
-        });
-      } else {
-        lead3.textContent = t('dashboard.recap.ch3LeadPlain', {
-          count: Math.max(1, snap.activeClientCount),
-          days: snap.activeDays
-        });
-      }
-      ch3.appendChild(lead3);
-
-      const erasBox = document.createElement('div');
-      erasBox.className = 'recap-eras';
-      for (const ph of snap.phases) {
-        const eb = document.createElement('button');
-        eb.type = 'button';
-        eb.className = 'recap-era-btn';
-        eb.dataset.era = String(ph.index);
-        const per = document.createElement('span');
-        per.className = 'recap-era-period';
-        const dot = document.createElement('span');
-        dot.className = 'recap-era-dot';
-        dot.style.backgroundColor = visibleVendorColor(ph.color, f);
-        const m0 = ph.startDate ? MONTH_EN[Number(ph.startDate.slice(5, 7)) - 1] : '';
-        const m1 = ph.endDate ? MONTH_EN[Number(ph.endDate.slice(5, 7)) - 1] : '';
-        per.append(dot, document.createTextNode(m0 && m1 && m0 !== m1 ? `${m0} — ${m1}` : (m0 || m1 || '')));
-        const title = document.createElement('span');
-        title.className = 'recap-era-title';
-        title.textContent = ph.topClientLabel || fmtTok(ph.tokens);
-        const sub = document.createElement('span');
-        sub.className = 'recap-era-sub';
-        sub.textContent = ph.topClient
-          ? `${t('dashboard.recap.phaseMeta', { count: Math.max(1, ph.clientsCount), tool: ph.topClientLabel, share: ph.sharePct })}${ph.topModelLabel ? ` · ${ph.topModelLabel}` : ''}`
-          : fmtTok(ph.tokens);
-        eb.append(per, title, sub);
-        eb.onpointerenter = () => { st.activeEra = ph.index; st.hovInteract = true; syncErasUi(); };
-        eb.onpointerleave = () => { st.activeEra = st.lockEra; st.hovInteract = false; syncErasUi(); };
-        eb.onclick = () => { st.lockEra = st.lockEra === ph.index ? -1 : ph.index; st.activeEra = st.lockEra; syncErasUi(); };
-        erasBox.appendChild(eb);
-      }
-      ch3.appendChild(erasBox);
-      return ch3;
+    /** @param {CanvasRenderingContext2D} ctx @param {number} cx @param {number} cy @param {number} progress @param {number} maxR @param {string} color */
+    function drawShockwave(ctx, cx, cy, progress, maxR, color) {
+      if (progress <= 0 || progress >= 1) return;
+      const ease = 1 - Math.pow(1 - progress, 3);
+      const r = 18 + ease * maxR;
+      const alpha = (1 - progress) * 0.55;
+      ctx.save();
+      ctx.strokeStyle = rgba(hexToRgb(color), alpha);
+      ctx.lineWidth = Math.max(1, (1 - progress) * 3.2);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
-    /** @param {any} snap */
-    function buildCh4(snap) {
-      const ch4 = document.createElement('section');
-      ch4.className = 'recap-chap recap-chap-side';
-      ch4.dataset.c = '3';
-      const h4 = document.createElement('h2');
-      h4.className = 'recap-st-h';
-      const pkDateFmt = snap.peak ? shortMonthDay(snap.peak.date, st.locale) : '';
-      if (snap.peakAngle === 'beatMonth' && snap.peakBeatsMonth) {
-        h4.textContent = t('dashboard.recap.ch4TitleBeatMonth', {
-          date: pkDateFmt,
-          month: localizedMonthName(snap.peakBeatsMonth.month, st.locale, 'long')
-        });
-      } else if (snap.peakAngle === 'streakPeak') {
-        h4.textContent = t('dashboard.recap.ch4TitleStreakPeak', {
-          days: snap.longestStreak,
-          date: pkDateFmt
-        });
-      } else if (snap.peakAngle === 'streak') {
-        h4.textContent = t('dashboard.recap.ch4TitleStreak', { days: snap.longestStreak });
-      } else {
-        h4.textContent = t('dashboard.recap.ch4TitleSpike', {
-          date: pkDateFmt,
-          ratio: snap.peak?.multiplier || 1
-        });
-      }
-      ch4.appendChild(h4);
+    /** @param {CanvasRenderingContext2D} ctx @param {number} w @param {number} h @param {any} f @param {any} snap @param {string} cid @param {number} now @param {boolean} rm */
+    function drawStageFx(ctx, w, h, f, snap, cid, now, rm) {
+      ctx.clearRect(0, 0, w, h);
+      if (!snap?.hasData) return;
+      const elapsed = rm ? 10 : Math.max(0, (now - st.chapEnterAt) * 0.001);
+      const tSec = rm ? 1.5 : (now - st.t0) * 0.001;
+      const accRgb = hexToRgb(ACCENT_PEAK_HEX);
+      const pxShift = rm ? 0 : (st.ptrNx - 0.5) * 22;
+      const pyShift = rm ? 0 : (st.ptrNy - 0.5) * 14;
 
-      if (snap.peak) {
-        const lead4 = document.createElement('p');
-        lead4.className = 'recap-st-lead';
-        const pkWeekday = localizedWeekdayName(snap.peak.row, st.locale);
-        if (snap.peak.clientLabel && snap.peak.topModelLabel) {
-          lead4.textContent = t('dashboard.recap.ch4LeadFull', {
-            weekday: pkWeekday,
-            tokens: fmtTok(snap.peak.tokens),
-            ratio: snap.peak.multiplier,
-            tool: snap.peak.clientLabel,
-            model: snap.peak.topModelLabel
-          });
-        } else if (snap.peak.clientLabel) {
-          lead4.textContent = t('dashboard.recap.ch4LeadTool', {
-            weekday: pkWeekday,
-            tokens: fmtTok(snap.peak.tokens),
-            ratio: snap.peak.multiplier,
-            tool: snap.peak.clientLabel
-          });
-        } else {
-          lead4.textContent = t('dashboard.recap.ch4LeadPlain', {
-            weekday: pkWeekday,
-            tokens: fmtTok(snap.peak.tokens),
-            ratio: snap.peak.multiplier
-          });
+      // 1. Prologue: Radial supernova shockwaves + radiating starlight rays behind hero & burst orbs
+      if (cid === 'prologue') {
+        const cx = w * 0.5;
+        const cy = h * 0.28;
+        if (!rm) {
+          drawShockwave(ctx, cx, cy, clamp(elapsed / 1.15, 0, 1), w * 0.34, ACCENT_PEAK_HEX);
+          drawShockwave(ctx, cx, cy, clamp((elapsed - 0.18) / 1.25, 0, 1), w * 0.44, f.fg);
         }
-        ch4.appendChild(lead4);
+        const tools = (snap.tools || []).filter((/** @type {any} */ x) => !x.isOther);
+        for (let i = 0; i < 14; i += 1) {
+          const ang = (i / 14) * Math.PI * 2 + (rm ? 0 : tSec * 0.14);
+          const dist = w * (0.16 + (i % 3) * 0.12) + Math.sin(tSec * 1.4 + i) * 10;
+          const sx = cx + Math.cos(ang) * dist + pxShift * 0.5;
+          const sy = cy + Math.sin(ang) * dist * 0.48 + pyShift * 0.5;
+          const col = tools.length ? visibleVendorColor(tools[i % tools.length].color, f) : ACCENT_PEAK_HEX;
+          const tw = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(tSec * 2.8 + i * 1.7), 3);
+          drawTwinkleStar(ctx, sx, sy, 3.8 + (i % 3) * 1.6, col, tw * clamp(elapsed / 0.6, 0, 1));
+        }
+        return;
+      }
 
-        const c4Stats = [
-          {
-            value: fmtTok(snap.peak.tokens),
-            label: snap.peak.shareOfMonthPct >= 10
-              ? t('dashboard.recap.peakMonthShare', { pct: snap.peak.shareOfMonthPct })
-              : t('dashboard.recap.peakRatioValue', { ratio: snap.peak.multiplier })
+      // 2. Agent Time: High-speed hyperspace parallel comet streams + racing icons + flying sparks
+      if (cid === 'agentTime') {
+        const lanes = clamp(Math.max(3, snap.maxConcurrentSessions || 3), 3, 6);
+        const tools = (snap.tools || []).filter((/** @type {any} */ x) => !x.isOther);
+        const leftBound = w * 0.43;
+        const rightBound = w * 0.96;
+        const spanW = rightBound - leftBound;
+        const dailyH = Math.max(0.4, snap.agentHoursPerActiveDay || 1);
+        const maxScale = Math.max(24, dailyH * 1.14);
+        const wallX = leftBound + (24 / maxScale) * spanW;
+
+        ctx.strokeStyle = rgba(f.lr, 0.28);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 5]);
+        ctx.beginPath();
+        ctx.moveTo(wallX, h * 0.14);
+        ctx.lineTo(wallX, h * 0.86);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = f.mu;
+        ctx.font = '600 10px ui-monospace,Menlo,monospace';
+        ctx.textAlign = wallX > w * 0.78 ? 'right' : 'left';
+        ctx.fillText(t('dashboard.recap.lanesWallRef'), wallX > w * 0.78 ? wallX - 8 : wallX + 8, h * 0.13);
+        ctx.textAlign = 'left';
+
+        for (let i = 0; i < lanes; i += 1) {
+          const y = h * (0.22 + (i / Math.max(1, lanes - 1)) * 0.56);
+          const tl = tools.length ? tools[i % tools.length] : null;
+          const col = tl ? visibleVendorColor(tl.color, f) : ACCENT_PEAK_HEX;
+          const rgb = hexToRgb(col);
+          const p = clamp((elapsed - i * 0.09) / 0.85, 0, 1);
+          const ease = 1 - Math.pow(1 - p, 3);
+          const reach = clamp((dailyH / maxScale) * (1 - i * 0.05), 0.34, 0.96);
+          const drift = rm ? 0 : Math.sin(tSec * 1.7 + i * 1.6) * 14;
+          const headX = leftBound + spanW * reach * ease + drift;
+
+          ctx.strokeStyle = rgba(f.lr, 0.07);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(leftBound, y);
+          ctx.lineTo(rightBound, y);
+          ctx.stroke();
+
+          const grad = ctx.createLinearGradient(leftBound, y, headX, y);
+          grad.addColorStop(0, rgba(rgb, 0.05));
+          grad.addColorStop(0.65, rgba(rgb, f.light ? 0.56 : 0.64));
+          grad.addColorStop(1, rgba(rgb, 1));
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = i === 0 ? 5.2 : 3.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(leftBound, y);
+          ctx.lineTo(headX, y);
+          ctx.stroke();
+
+          // Trailing sparks along comet wake
+          if (!rm) {
+            for (let s = 0; s < 3; s += 1) {
+              const u = ((tSec * 1.3 + i * 0.37 + s * 0.33) % 1);
+              const sx = headX - u * Math.min(180, headX - leftBound);
+              const sy = y + Math.sin(u * 9 + i + s) * 8;
+              drawTwinkleStar(ctx, sx, sy, 3.6 * (1 - u), col, (1 - u) * 0.85 * p);
+            }
           }
-        ];
-        if (snap.longestStreak >= 2) {
-          c4Stats.push({
-            value: t('dashboard.recap.daysValue', { days: snap.longestStreak }),
-            label: `${shortMonthDay(snap.streakStartDate, st.locale)} – ${shortMonthDay(snap.streakEndDate, st.locale)}`
-          });
+
+          const glow = ctx.createRadialGradient(headX, y, 2, headX, y, 30);
+          glow.addColorStop(0, rgba(rgb, f.light ? 0.34 : 0.52));
+          glow.addColorStop(1, rgba(rgb, 0));
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(headX, y, 30, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = rgba(rgb, 0.72 * p);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(headX, y, 16, 0, Math.PI * 2);
+          ctx.stroke();
+          if (tl) drawBrandIconCanvas(ctx, tl.id, false, headX, y, 22, col, 0.98 * p);
+          const tw = 0.4 + 0.6 * Math.abs(Math.sin(tSec * 3.4 + i * 1.9));
+          drawTwinkleStar(ctx, headX + 18, y - 13, 6, col, tw * p);
         }
-        if (snap.activeDays >= 14) {
-          c4Stats.push({
-            value: t('dashboard.recap.daysValue', { days: snap.longestBreakDays }),
-            label: t('dashboard.recap.longestPause')
-          });
-        } else if (snap.peak.outputTokens > 0) {
-          c4Stats.push({ value: fmtTok(snap.peak.outputTokens), label: t('dashboard.recap.peakDayOutput') });
-        } else if (snap.busiestWeek.tokens > 0) {
-          c4Stats.push({ value: fmtTok(snap.busiestWeek.tokens), label: t('dashboard.recap.busiestWeek') });
-        }
-        appendMetricsRow(ch4, c4Stats);
+        ctx.fillStyle = f.mu;
+        ctx.font = '600 10.5px ui-monospace,Menlo,monospace';
+        ctx.fillText(t('dashboard.recap.lanesDailyPace', { hours: fmtNum(dailyH, 1) }), leftBound, h * 0.90);
+        return;
       }
-      return ch4;
+
+      // 3. Conversation: Radial Supernova Shockwave + 240 Cursor-Reactive Starfield
+      if (cid === 'conversation') {
+        if (!rm) {
+          drawShockwave(ctx, w * 0.5, h * 0.44, clamp(elapsed / 1.1, 0, 1), w * 0.38, ACCENT_PEAK_HEX);
+          drawShockwave(ctx, w * 0.5, h * 0.44, clamp((elapsed - 0.2) / 1.2, 0, 1), w * 0.48, f.fg);
+        }
+        const scale = pickMatrixScale(Math.max(1, snap.messages || 1));
+        const count = clamp(Math.round(Math.max(1, snap.messages) / scale), 64, 240);
+        const p = clamp(elapsed / 0.95, 0, 1);
+        const mx = w * st.ptrNx;
+        const my = h * st.ptrNy;
+        for (let i = 0; i < count; i += 1) {
+          const a = i * 2.3999632;
+          const rad = Math.sqrt((i + 0.5) / count);
+          const burst = 0.25 + 0.75 * (1 - Math.pow(1 - clamp((p - (i / count) * 0.35) / 0.65, 0, 1), 3));
+          const rx = w * 0.47 * rad * burst;
+          const ry = h * 0.43 * rad * burst;
+          const orbit = rm ? 0 : tSec * (0.06 + (i % 5) * 0.01);
+          let x = w * 0.5 + Math.cos(a + orbit) * rx;
+          let y = h * 0.5 + Math.sin(a + orbit) * ry;
+          const dx = x - mx;
+          const dy = y - my;
+          const d2 = dx * dx + dy * dy;
+          if (!rm && d2 < 28000 && d2 > 1) {
+            const push = (1 - Math.sqrt(d2) / 168) * 20;
+            x += (dx / Math.sqrt(d2)) * push;
+            y += (dy / Math.sqrt(d2)) * push;
+          }
+          const isHot = i % 9 === 0;
+          const twinkle = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(tSec * 2.8 + i * 0.9), 2);
+          if (isHot) {
+            drawTwinkleStar(ctx, x, y, 4.8 * burst, ACCENT_PEAK_HEX, twinkle * 0.9);
+          } else {
+            ctx.fillStyle = rgba(f.lr, (f.light ? 0.25 : 0.28) * twinkle * burst);
+            ctx.beginPath();
+            ctx.arc(x, y, 1.8 + (i % 3) * 0.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        return;
+      }
+
+      // 4. Models: Explosive Shockwave + Multi-Brand Orbital Starburst Galaxy
+      if (cid === 'models') {
+        const topM = snap.topModel || snap.models?.[0];
+        const vendor = topM ? resolveModelVendor(topM.id) : '';
+        const col = visibleVendorColor(vendorColorForId(vendor || 'claude'), f);
+        const rgb = hexToRgb(col);
+        const cx = w * 0.24 + pxShift * 0.5;
+        const cy = h * 0.46 + pyShift * 0.5;
+        const p = clamp(elapsed / 0.75, 0, 1);
+        if (!rm) {
+          drawShockwave(ctx, cx, cy, clamp(elapsed / 1.0, 0, 1), 240, col);
+          drawShockwave(ctx, cx, cy, clamp((elapsed - 0.16) / 1.15, 0, 1), 320, ACCENT_PEAK_HEX);
+          drawShockwave(ctx, cx, cy, ((tSec * 0.32) % 1), 190, col);
+        }
+        const aura = ctx.createRadialGradient(cx, cy, 14, cx, cy, 220);
+        aura.addColorStop(0, rgba(rgb, (f.light ? 0.22 : 0.36) * p));
+        aura.addColorStop(0.5, rgba(rgb, (f.light ? 0.08 : 0.12) * p));
+        aura.addColorStop(1, rgba(rgb, 0));
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 220, 0, Math.PI * 2);
+        ctx.fill();
+        for (let i = 0; i < 14; i += 1) {
+          const ang = (i / 14) * Math.PI * 2 + (rm ? 0 : tSec * 0.32);
+          const rad = 82 + (i % 3) * 44;
+          const tw = 0.3 + 0.7 * Math.pow(0.5 + 0.5 * Math.sin(tSec * 3.4 + i * 1.4), 2);
+          drawTwinkleStar(ctx, cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, 4.5 + (i % 2) * 2, i % 3 === 0 ? ACCENT_PEAK_HEX : col, tw * 0.9 * p);
+        }
+        return;
+      }
+
+      // 5. Journey: Timed Brand-Colored Docking Shockwave Ripples along Timeline Beam
+      if (cid === 'journey') {
+        const tl = (snap.journey?.toolTimeline || []).slice(0, 6);
+        if (!rm && tl.length) {
+          tl.forEach((/** @type {any} */ node, /** @type {number} */ i) => {
+            const nx = w * (0.12 + ((i + 0.5) / tl.length) * 0.76);
+            const ny = h * 0.44;
+            const ringP = clamp((elapsed - (0.18 + i * 0.11)) / 0.85, 0, 1);
+            drawShockwave(ctx, nx, ny, ringP, 76, visibleVendorColor(node.color, f));
+          });
+        }
+        return;
+      }
+
+      // 6. Boss Fight: Volumetric Peak Light Pillar + Shockwave + 28 Rising Embers
+      if (cid === 'bossFight') {
+        const p = clamp(elapsed / 0.85, 0, 1);
+        const bx = w * 0.69;
+        if (!rm) {
+          drawShockwave(ctx, bx, h * 0.52, clamp(elapsed / 1.1, 0, 1), 220, ACCENT_PEAK_HEX);
+          drawShockwave(ctx, bx, h * 0.52, ((tSec * 0.28) % 1), 160, ACCENT_PEAK_HEX);
+        }
+        const beam = ctx.createLinearGradient(bx, h * 0.05, bx, h * 0.92);
+        beam.addColorStop(0, rgba(accRgb, 0));
+        beam.addColorStop(0.45, rgba(accRgb, (f.light ? 0.10 : 0.16) * p));
+        beam.addColorStop(1, rgba(accRgb, 0));
+        ctx.fillStyle = beam;
+        ctx.fillRect(bx - 88, h * 0.05, 176, h * 0.87);
+        for (let i = 0; i < 28; i += 1) {
+          const seed = (i * 0.371) % 1;
+          const life = rm ? seed : ((tSec * 0.20 + seed) % 1);
+          const ex = w * (0.45 + ((i * 0.193) % 0.48)) + Math.sin(tSec * 1.8 + i) * 14;
+          const ey = h * (0.88 - life * 0.78);
+          const alpha = Math.sin(life * Math.PI) * 0.88 * p;
+          drawTwinkleStar(ctx, ex, ey, 3.8 + (i % 3) * 1.4, ACCENT_PEAK_HEX, alpha);
+        }
+        return;
+      }
+
+      // 7. Engine Room: Vibrant Surging Energy Prism Bezier Ribbons
+      if (cid === 'engineRoom') {
+        const segs = snap.anatomySegments?.length ? snap.anatomySegments : [{ key: 'freshInput', pct: 100 }];
+        /** @type {Record<string, string>} */
+        const segColors = { cacheRead: '#38bdf8', freshInput: '#a78bfa', cacheWrite: '#fbbf24', output: '#f56e3d' };
+        const p = clamp(elapsed / 0.85, 0, 1);
+        segs.forEach((/** @type {any} */ seg, /** @type {number} */ i) => {
+          const col = segColors[seg.key] || '#38bdf8';
+          const rgb = hexToRgb(col);
+          const y0 = h * (0.22 + i * 0.17);
+          const y1 = h * (0.32 + i * 0.11);
+          ctx.strokeStyle = rgba(rgb, (f.light ? 0.24 : 0.30) * p);
+          ctx.lineWidth = Math.max(2.5, (seg.pct / 100) * 22);
+          ctx.beginPath();
+          ctx.moveTo(0, y0);
+          ctx.bezierCurveTo(w * 0.38, y0 - 28, w * 0.62, y1 + 28, w, y1);
+          ctx.stroke();
+          for (let k = 0; k < 2; k += 1) {
+            const u = rm ? (0.35 + k * 0.3) : ((tSec * (0.34 + i * 0.06) + i * 0.25 + k * 0.5) % 1);
+            const inv = 1 - u;
+            const px = 3 * inv * inv * u * (w * 0.38) + 3 * inv * u * u * (w * 0.62) + u * u * u * w;
+            const py = inv * inv * inv * y0 + 3 * inv * inv * u * (y0 - 28) + 3 * inv * u * u * (y1 + 28) + u * u * u * y1;
+            drawTwinkleStar(ctx, px, py, 6.5, col, 0.94 * p);
+          }
+        });
+        return;
+      }
+
+      // 8. Finale / Rhythm / Clock / Territory: Refined Collector Starlight
+      const starPos = cid === 'finale'
+        ? [[0.92, 0.20, 7.5], [0.46, 0.24, 5.0], [0.84, 0.72, 5.5], [0.64, 0.16, 4.2]]
+        : [[0.90, 0.22, 5.5], [0.54, 0.18, 4.5]];
+      starPos.forEach(([rx, ry, r], i) => {
+        const tw = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(tSec * 2.4 + i * 2.3), 3);
+        drawTwinkleStar(ctx, w * rx, h * ry, r, i === 0 ? ACCENT_PEAK_HEX : f.fg, tw * 0.82);
+      });
+    }
+    /** @param {Array<{ id: string, asModel: boolean, color: string, label?: string }>} items @param {any} f @param {'prologue' | 'models' | 'conversation'} variant */
+    function buildIconBurstLayer(items, f, variant) {
+      const layer = el('div', `recap-burst-layer is-${variant}`);
+      layer.setAttribute('aria-hidden', 'true');
+      const prologueSlots = [
+        { x: -37, y: -22, sz: 'is-lg', depth: 1.3 }, { x: 37, y: -24, sz: 'is-lg', depth: 1.3 },
+        { x: -43, y: 2, sz: 'is-md', depth: 1.0 }, { x: 43, y: 0, sz: 'is-md', depth: 1.0 },
+        { x: -27, y: -34, sz: 'is-sm', depth: 0.7 }, { x: 27, y: -35, sz: 'is-sm', depth: 0.7 },
+        { x: -33, y: 14, sz: 'is-sm', depth: 0.8 }, { x: 33, y: 12, sz: 'is-sm', depth: 0.8 },
+        { x: -16, y: -37, sz: 'is-xs', depth: 0.5 }, { x: 17, y: -37, sz: 'is-xs', depth: 0.5 }
+      ];
+      const modelSlots = [
+        { x: -42, y: -33, sz: 'is-md', depth: 1.2 }, { x: -8, y: -38, sz: 'is-md', depth: 1.1 },
+        { x: -44, y: 27, sz: 'is-md', depth: 1.2 }, { x: -12, y: 34, sz: 'is-sm', depth: 0.9 },
+        { x: -29, y: -40, sz: 'is-sm', depth: 0.8 }, { x: -45, y: -4, sz: 'is-sm', depth: 1.0 },
+        { x: -26, y: 37, sz: 'is-sm', depth: 0.8 }, { x: -3, y: -26, sz: 'is-xs', depth: 0.6 },
+        { x: -4, y: 24, sz: 'is-xs', depth: 0.6 }, { x: -38, y: -19, sz: 'is-xs', depth: 0.7 },
+        { x: -37, y: 14, sz: 'is-xs', depth: 0.7 }, { x: -18, y: -36, sz: 'is-xs', depth: 0.5 },
+        { x: -17, y: 36, sz: 'is-xs', depth: 0.5 }, { x: 4, y: -39, sz: 'is-xs', depth: 0.5 }
+      ];
+      const convSlots = [
+        { x: -38, y: -28, sz: 'is-sm', depth: 1.0 }, { x: 38, y: -26, sz: 'is-sm', depth: 1.0 },
+        { x: -41, y: 22, sz: 'is-sm', depth: 0.9 }, { x: 40, y: 24, sz: 'is-sm', depth: 0.9 },
+        { x: -24, y: -36, sz: 'is-xs', depth: 0.6 }, { x: 25, y: -35, sz: 'is-xs', depth: 0.6 }
+      ];
+      const slots = variant === 'models' ? modelSlots : (variant === 'conversation' ? convSlots : prologueSlots);
+      items.slice(0, slots.length).forEach((item, i) => {
+        const s = slots[i];
+        const col = visibleVendorColor(item.color || ACCENT_PEAK_HEX, f);
+        const node = el('div', `recap-burst-node ${s.sz}`);
+        node.style.setProperty('--bx', `${s.x}%`);
+        node.style.setProperty('--by', `${s.y}%`);
+        node.style.setProperty('--rot', `${((i % 2 === 0 ? -1 : 1) * (8 + (i % 5) * 4))}deg`);
+        node.style.setProperty('--depth', String(s.depth));
+        node.style.setProperty('--delay', `${(0.06 + i * 0.055).toFixed(3)}s`);
+        node.style.setProperty('--vc', col);
+        const orb = createBrandOrb(item.id, item.asModel, col, f, s.sz === 'is-lg' ? 'is-md' : (s.sz === 'is-md' ? '' : 'is-sm'), i);
+        node.appendChild(orb);
+        if (variant === 'models' && item.label && i < 6) {
+          node.appendChild(el('span', 'recap-burst-tag', item.label));
+        }
+        layer.appendChild(node);
+      });
+      return layer;
+    }
+
+    /** @param {any} snap @param {any} f @param {boolean} animate */
+    function buildPrologue(snap, f, animate) {
+      const ch = el('article', 'recap-chap recap-chap-prologue');
+      ch.dataset.chap = 'prologue';
+      /** @type {Array<{ id: string, asModel: boolean, color: string }>} */
+      const burstItems = [];
+      const seen = new Set();
+      for (const tl of (snap.tools || [])) {
+        if (!tl?.isOther && tl?.id && !seen.has(`t:${tl.id}`)) {
+          seen.add(`t:${tl.id}`);
+          burstItems.push({ id: tl.id, asModel: false, color: tl.color });
+        }
+      }
+      for (const mod of (snap.modelShowcase || snap.models || [])) {
+        const v = resolveModelVendor(mod?.id || '');
+        if (v && !seen.has(`m:${v}`)) {
+          seen.add(`m:${v}`);
+          burstItems.push({ id: v, asModel: true, color: vendorColorForId(v) });
+        }
+      }
+      if (burstItems.length) ch.appendChild(buildIconBurstLayer(burstItems, f, 'prologue'));
+
+      ch.appendChild(setStagger(el('p', 'recap-eyebrow', t(
+        snap.isYear ? 'dashboard.recap.prologueEyebrowYear' : 'dashboard.recap.prologueEyebrowPeriod',
+        { days: fmtNum(snap.activeDays) }
+      )), 0));
+
+      const heroRow = setStagger(el('div', 'recap-hero-line is-slam'), 1);
+      const hero = el('div', 'recap-hero-num is-shimmer');
+      hero.dataset.role = 'prologueHero';
+      const tokStr = fmtTok(snap.totalTokens);
+      hero.dataset.drumVal = tokStr;
+      renderDrum(hero, tokStr, animate);
+      heroRow.append(hero, el('span', 'recap-hero-unit', t('dashboard.recap.tokensUnit')));
+      ch.appendChild(heroRow);
+
+      ch.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.prologueSub', {
+        avg: fmtTok(snap.activeDayAvgTokens),
+        tools: Math.max(1, snap.activeClientCount)
+      })), 2));
+
+      // Borderless museum plaque hairline strip (zero boxes!)
+      const strip = el('div', 'recap-plaque-strip');
+      /** @type {Array<{ v: string, k: string }>} */
+      const pills = [];
+      if (snap.hasCost) pills.push({ v: fmtCost(snap.totalCost, snap.unpricedTokens), k: t('dashboard.recap.stat.cost') });
+      if (snap.hasActiveTime) pills.push({ v: fmtDur(snap.activeTimeMs), k: t('dashboard.recap.stat.agentTime') });
+      if (snap.messages > 0) pills.push({ v: fmtNum(snap.messages), k: t('dashboard.recap.stat.messages') });
+      if (snap.sessionCount > 0) pills.push({ v: fmtNum(snap.sessionCount), k: t('dashboard.recap.stat.sessions') });
+      if (pills.length < 4) pills.push({ v: fmtTok(snap.activeDayAvgTokens), k: t('dashboard.recap.stat.dailyAvg') });
+      if (pills.length < 4) pills.push({ v: fmtNum(snap.activeDays), k: t('dashboard.recap.stat.activeDays') });
+      pills.slice(0, 4).forEach((p, idx) => addHairlineStat(strip, p.v, p.k, 3 + idx));
+      ch.appendChild(strip);
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} _f @param {boolean} animate */
+    function buildAgentTime(snap, _f, animate) {
+      const ch = el('article', 'recap-chap recap-chap-left');
+      ch.dataset.chap = 'agentTime';
+      const col = el('div', 'recap-editorial-col');
+      col.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.chap.agentTime')), 0));
+
+      const hero = setStagger(el('div', 'recap-hero-num is-med is-shimmer is-slam'), 1);
+      const durStr = fmtDur(snap.activeTimeMs);
+      hero.dataset.drumVal = durStr;
+      renderDrum(hero, durStr, animate);
+      col.appendChild(hero);
+
+      col.appendChild(setStagger(el('p', 'recap-lead', snap.agentWorkYears >= 0.5
+        ? t('dashboard.recap.agentTimeSubYear', { years: fmtNum(snap.agentWorkYears, 1) })
+        : t('dashboard.recap.agentTimeSubDays', { days: fmtNum(Math.max(1, snap.agentWorkDays)) })), 2));
+
+      const grid = el('div', 'recap-hairline-grid');
+      addHairlineStat(grid, `${fmtNum(snap.agentHoursPerActiveDay, 1)}h`, t('dashboard.recap.agentTimePerDay'), 3);
+      addHairlineStat(grid, fmtDur(snap.avgSessionDurationMs), t('dashboard.recap.agentTimeAvgSession'), 4);
+      addHairlineStat(grid, t('dashboard.recap.agentTimePerSecUnit', { tokens: fmtTok(snap.tokensPerActiveSecond) }), t('dashboard.recap.agentTimeThroughput'), 5);
+      if (snap.maxConcurrentSessions >= 2) {
+        addHairlineStat(grid, t('dashboard.recap.agentTimeParallelVal', { count: snap.maxConcurrentSessions }), t('dashboard.recap.agentTimeMaxParallel'), 6);
+      } else if (snap.longestContinuousMs >= 60_000) {
+        addHairlineStat(grid, fmtDur(snap.longestContinuousMs), t('dashboard.recap.agentTimeLongestRun'), 6);
+      }
+      col.appendChild(grid);
+
+      if (snap.longestContinuousMs >= 60_000) {
+        col.appendChild(setStagger(el('p', 'recap-meta-line', `${t('dashboard.recap.lanesTitle')} · ${t('dashboard.recap.agentTimeLongestRun')}: ${fmtDur(snap.longestContinuousMs)}`), 7));
+      } else {
+        col.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.lanesTitle')), 7));
+      }
+      if (snap.agentHoursPerActiveDay > 6 || snap.maxConcurrentSessions >= 2) {
+        col.appendChild(setStagger(el('p', 'recap-footnote', t('dashboard.recap.agentTimeParallelFootnote')), 8));
+      }
+      ch.appendChild(col);
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} f @param {boolean} animate */
+    function buildConversation(snap, f, animate) {
+      const ch = el('article', 'recap-chap recap-chap-center');
+      ch.dataset.chap = 'conversation';
+      const convOrbs = (snap.tools || [])
+        .filter((/** @type {any} */ tl) => !tl?.isOther && tl?.id)
+        .slice(0, 6)
+        .map((/** @type {any} */ tl) => ({ id: tl.id, asModel: false, color: tl.color }));
+      if (convOrbs.length) ch.appendChild(buildIconBurstLayer(convOrbs, f, 'conversation'));
+
+      ch.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.convEyebrow')), 0));
+
+      const heroRow = setStagger(el('div', 'recap-hero-line is-slam'), 1);
+      const hero = el('div', 'recap-hero-num is-shimmer');
+      const msgStr = fmtNum(snap.messages);
+      hero.dataset.drumVal = msgStr;
+      renderDrum(hero, msgStr, animate);
+      heroRow.append(hero, el('span', 'recap-hero-unit', t('dashboard.recap.convUnit')));
+      ch.appendChild(heroRow);
+
+      ch.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.convSub', {
+        perDay: fmtNum(snap.messagesPerActiveDay, 1),
+        sessions: fmtNum(Math.max(1, snap.sessionCount))
+      })), 2));
+
+      const strip = el('div', 'recap-plaque-strip');
+      addHairlineStat(strip, fmtTok(snap.tokensPerMessage), t('dashboard.recap.convPerTurn'), 3);
+      if (snap.hasActiveTime && snap.secondsPerTurn > 0) {
+        addHairlineStat(strip, `${fmtNum(snap.secondsPerTurn, 1)}s`, t('dashboard.recap.convSecPerTurn'), 4);
+      }
+      if (snap.turnDepthGrowth >= 1.25) {
+        addHairlineStat(strip, t('dashboard.recap.convDepthMultiplier', { ratio: fmtNum(snap.turnDepthGrowth, 1) }), t('dashboard.recap.convDepthGrowth'), 5);
+      }
+      if (snap.reasoningTokens > 0) {
+        addHairlineStat(strip, fmtTok(snap.reasoningTokens), t('dashboard.recap.convReasoning'), 6);
+      }
+      ch.appendChild(strip);
+
+      const scale = pickMatrixScale(Math.max(1, snap.messages || 1));
+      const dots = clamp(Math.round(Math.max(1, snap.messages) / scale), 48, 220);
+      ch.appendChild(setStagger(el('p', 'recap-footnote is-center', `${t('dashboard.recap.matrixTitle')} · ${t('dashboard.recap.matrixLegend', { scale: fmtNum(scale) })} · ${t('dashboard.recap.matrixCount', { dots: fmtNum(dots) })}`), 7));
+      return ch;
     }
 
     /** @param {any} snap */
-    function buildCh5(snap) {
-      const ch5 = document.createElement('section');
-      ch5.className = 'recap-chap';
-      ch5.dataset.c = '4';
-      const topDayName = localizedWeekdayName(snap.topWeekday, st.locale);
-      const quietDayName = localizedWeekdayName(snap.quietWeekday, st.locale);
-      const h5 = document.createElement('h2');
-      h5.className = 'recap-st-h';
-      if (snap.rhythmAngle === 'weekendHeavy') {
-        h5.textContent = t('dashboard.recap.ch5TitleWeekendHeavy', { pct: snap.weekendSharePct });
-      } else if (snap.rhythmAngle === 'weekdayStrict') {
-        h5.textContent = t('dashboard.recap.ch5TitleWeekdayStrict', { pct: snap.weekdaySharePct });
-      } else if (snap.rhythmAngle === 'alwaysOn') {
-        h5.textContent = t('dashboard.recap.ch5TitleAlwaysOn', { day: topDayName, weekendPct: snap.weekendActivePct });
-      } else if (snap.rhythmAngle === 'peakDay') {
-        h5.textContent = t('dashboard.recap.ch5TitlePeakDay', {
-          day: topDayName,
-          ratio: snap.topVsQuietRatio,
-          quietDay: quietDayName
-        });
-      } else {
-        h5.textContent = t('dashboard.recap.ch5TitleEven', { day: topDayName });
-      }
-      ch5.appendChild(h5);
+    function buildRhythm(snap) {
+      const ch = el('article', 'recap-chap recap-chap-left');
+      ch.dataset.chap = 'rhythm';
+      const col = el('div', 'recap-editorial-col');
+      col.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.chap.rhythm')), 0));
+      col.appendChild(setStagger(el('h2', 'recap-title-lg', t('dashboard.recap.rhythmStreakHero', { days: fmtNum(snap.longestStreak) })), 1));
+      col.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.rhythmSub', {
+        perWeek: fmtNum(snap.daysPerWeek, 1),
+        month: snap.busiestMonth ? localizedMonthName(snap.busiestMonth.month, st.locale, 'short') : '—'
+      })), 2));
 
-      const split = document.createElement('div');
-      split.className = 'recap-ch5-split';
-      const wdWrap = document.createElement('div');
-      const wdGrid = document.createElement('div');
-      wdGrid.className = 'recap-wd-grid';
+      // Bare luminous 7-day vertical equalizer pillars (zero boxes!)
+      const wdGrid = setStagger(el('div', 'recap-wd-eq recap-izone'), 3);
       wdGrid.setAttribute('role', 'group');
       for (const wd of snap.weekdays) {
-        const wb = document.createElement('button');
+        const wb = el('button', `recap-wd-btn${wd.row === st.activeWd ? ' is-act' : ''}`);
         wb.type = 'button';
-        wb.className = `recap-wd-btn${wd.row === st.activeWd ? ' is-act' : ''}`;
         wb.dataset.wd = String(wd.row);
         wb.setAttribute('aria-pressed', String(wd.row === st.activeWd));
-        const colWrap = document.createElement('span');
-        colWrap.className = 'recap-wd-col';
-        const bar = document.createElement('span');
-        bar.className = 'recap-wd-bar';
+        const colWrap = el('span', 'recap-wd-col');
+        const bar = el('span', 'recap-wd-bar');
         bar.style.height = `${Math.max(14, wd.pctH)}%`;
         colWrap.appendChild(bar);
-        const lbl = document.createElement('span');
-        lbl.className = 'recap-wd-lbl';
-        lbl.textContent = WD_CODES[wd.row];
-        wb.append(colWrap, lbl);
+        wb.append(colWrap, el('span', 'recap-wd-lbl', WD_CODES[wd.row]));
         wb.onpointerenter = () => { st.activeWd = wd.row; st.hovInteract = true; syncWeekdaysUi(); };
         wb.onpointerleave = () => { st.hovInteract = false; };
         wb.onclick = () => { st.activeWd = wd.row; syncWeekdaysUi(); };
         wdGrid.appendChild(wb);
       }
-      const wdNote = document.createElement('div');
-      wdNote.className = 'recap-st-label';
+      const wdNote = setStagger(el('div', 'recap-st-label'), 4);
       wdNote.dataset.role = 'wdNote';
-      wdWrap.append(wdGrid, wdNote);
-      split.appendChild(wdWrap);
+      col.append(wdGrid, wdNote);
 
-      const div = document.createElement('div');
-      div.className = 'recap-ch5-div';
-      div.setAttribute('aria-hidden', 'true');
-      const cadenceCol = document.createElement('div');
-      cadenceCol.className = 'recap-cadence-panel';
-      const cv = document.createElement('div');
-      cv.className = 'recap-st-metric';
-      cv.textContent = `${snap.weekdaySharePct}% / ${snap.weekendSharePct}%`;
-      const cl = document.createElement('div');
-      cl.className = 'recap-st-label';
-      cl.textContent = t('dashboard.recap.workweekVsWeekend');
-      const splitBar = document.createElement('div');
-      splitBar.className = 'recap-split-bar';
-      splitBar.setAttribute('aria-hidden', 'true');
-      const wdBar = document.createElement('div');
-      wdBar.className = 'recap-split-wd';
+      const splitBar = setStagger(el('div', 'recap-split-bar'), 5);
+      const wdBar = el('div', 'recap-split-wd');
       wdBar.style.width = `${snap.weekdaySharePct}%`;
-      const weBar = document.createElement('div');
-      weBar.className = 'recap-split-we';
+      const weBar = el('div', 'recap-split-we');
       weBar.style.width = `${snap.weekendSharePct}%`;
       splitBar.append(wdBar, weBar);
+      col.appendChild(splitBar);
 
-      const cNote = document.createElement('p');
-      cNote.className = 'recap-st-lead';
-      if (snap.weekendToolShift) {
-        cNote.textContent = t('dashboard.recap.ch5WeekendToolShift', {
-          weekdayTool: snap.weekendToolShift.weekdayLabel,
-          weekendTool: snap.weekendToolShift.weekendLabel
+      col.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.rhythmWeekdaySplit', {
+        weekday: snap.weekdaySharePct,
+        weekend: snap.weekendSharePct
+      })), 5));
+      col.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.rhythmTopVsQuiet', {
+        topDay: localizedWeekdayName(snap.topWeekday, st.locale),
+        ratio: fmtNum(snap.topVsQuietRatio, 1),
+        quietDay: localizedWeekdayName(snap.quietWeekday, st.locale)
+      })), 6));
+
+      const notes = [];
+      if (snap.daysToHalf > 0) notes.push(t('dashboard.recap.rhythmDaysToHalf', { days: snap.daysToHalf }));
+      if (snap.longestBreakDays > 0) notes.push(t('dashboard.recap.rhythmLongestBreak', { days: snap.longestBreakDays }));
+      if (notes.length) col.appendChild(setStagger(el('p', 'recap-mono-note', notes.join('  ·  ')), 7));
+      ch.appendChild(col);
+      queueMicrotask(syncWeekdaysUi);
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} f */
+    function buildJourney(snap, f) {
+      const ch = el('article', 'recap-chap recap-chap-wide');
+      ch.dataset.chap = 'journey';
+      const j = snap.journey;
+      const topRow = el('div', 'recap-journey-head');
+      const titleCol = el('div', 'recap-col');
+      titleCol.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.chap.journey')), 0));
+      titleCol.appendChild(setStagger(el('h2', 'recap-title-lg', t('dashboard.recap.journeyOrigin', {
+        date: j?.startDate ? shortMonthDay(j.startDate, st.locale) : '—',
+        tool: j?.firstToolLabel || snap.tools[0]?.label || t('dashboard.recap.otherTools')
+      })), 1));
+      titleCol.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.journeySub', {
+        tools: Math.max(1, snap.activeClientCount),
+        multiDays: fmtNum(snap.multiToolDays)
+      })), 2));
+
+      let trajText = t('dashboard.recap.trajectory.steady');
+      if (snap.trajectoryKind === 'accel') trajText = t('dashboard.recap.trajectory.accel', { ratio: fmtNum(snap.accelerationRatio, 1) });
+      else if (snap.trajectoryKind === 'decel') trajText = t('dashboard.recap.trajectory.decel');
+      topRow.append(titleCol, setStagger(el('span', 'recap-traj-tag', trajText), 2));
+      ch.appendChild(topRow);
+
+      // Borderless Luminous Timeline Beam with Real Flying Brand Icon Orbs!
+      const timeline = j?.toolTimeline || [];
+      const syncJourneyNodes = () => {
+        ch.querySelectorAll('.recap-jorb-btn').forEach((/** @type {any} */ node) => {
+          const isSpot = Boolean(st.journeyToolId) && node.dataset.cid === st.journeyToolId;
+          const isDim = Boolean(st.journeyToolId) && node.dataset.cid !== st.journeyToolId;
+          node.classList.toggle('is-spot', isSpot);
+          node.classList.toggle('is-dim', isDim);
         });
-      } else if (snap.activeDays >= 14 && snap.longestBreakDays <= 4) {
-        cNote.textContent = t('dashboard.recap.ch5AlwaysShipping', {
-          weekendPct: snap.weekendActivePct,
-          gap: snap.longestBreakDays
+      };
+
+      if (timeline.length > 0) {
+        const beam = el('div', 'recap-icon-beam recap-izone');
+        timeline.slice(0, 6).forEach((/** @type {any} */ node, /** @type {number} */ idx) => {
+          const btn = setStagger(el('button', `recap-jorb-btn${node.isOrigin ? ' is-origin' : ''}`), 2 + idx);
+          btn.type = 'button';
+          btn.dataset.cid = node.id;
+          const orb = createBrandOrb(node.id, false, node.color, f, 'is-md', 2 + idx);
+          const nameEl = el('span', 'recap-jorb-name', node.label);
+          const metaEl = el('span', 'recap-jorb-meta', `${t('dashboard.recap.journeyDebutMonth', { month: shortMonthDay(node.firstDate, st.locale) })} · ${node.pct}%`);
+          btn.append(orb, nameEl, metaEl);
+          btn.onpointerenter = () => { st.journeyToolId = node.id; st.hovInteract = true; syncJourneyNodes(); };
+          btn.onpointerleave = () => { st.journeyToolId = st.journeyLockId; st.hovInteract = false; syncJourneyNodes(); };
+          btn.onclick = () => { st.journeyLockId = st.journeyLockId === node.id ? '' : node.id; st.journeyToolId = st.journeyLockId; syncJourneyNodes(); };
+          beam.appendChild(btn);
         });
-      } else {
-        const qDelta = snap.weekdays[snap.quietWeekday]?.deltaPct ?? 0;
-        const qDeltaStr = `${qDelta >= 0 ? '+' : ''}${qDelta}`;
-        cNote.textContent = t('dashboard.recap.ch5QuietContrast', {
-          quietDay: quietDayName,
-          delta: qDeltaStr,
-          weekendPct: snap.weekendActivePct
-        });
+        ch.appendChild(beam);
       }
-      cadenceCol.append(cv, cl, splitBar, cNote);
-      split.append(div, cadenceCol);
-      ch5.appendChild(split);
-      return ch5;
+
+      if (snap.monthlyRiver?.hasRiver) {
+        const rWrap = setStagger(el('div', 'recap-river-open'), 6);
+        const headLine = el('div', 'recap-river-head');
+        const readEl = el('span', 'recap-mono-note');
+        readEl.dataset.role = 'riverReadout';
+        headLine.append(el('span', 'recap-mono-note', t('dashboard.recap.riverTitle')), readEl);
+        const cv = el('canvas', 'recap-river-cv recap-izone');
+        cv.dataset.role = 'riverCv';
+        const pickMonth = (/** @type {PointerEvent} */ e) => {
+          const r = cv.getBoundingClientRect();
+          const nM = snap.monthlyRiver.months.length;
+          const nx = clamp((e.clientX - r.left - 12) / Math.max(1, r.width - 24), 0, 1);
+          st.riverIdx = clamp(Math.round(nx * (nM - 1)), 0, nM - 1);
+          st.hovInteract = true;
+          const row = snap.monthlyRiver.months[st.riverIdx];
+          if (readEl && row) {
+            const topShare = snap.monthlyRiver.tools.map((/** @type {any} */ tl, /** @type {number} */ i) => `${tl.label} ${row.shares[i] || 0}%`).join(' · ');
+            readEl.textContent = `${localizedMonthName(row.month, st.locale, 'short')} · ${fmtTok(row.tokens)} · ${topShare}`;
+          }
+        };
+        cv.onpointermove = pickMonth;
+        cv.onpointerdown = pickMonth;
+        cv.onpointerleave = () => { st.riverIdx = -1; st.hovInteract = false; readEl.textContent = ''; };
+        rWrap.append(headLine, cv);
+        ch.appendChild(rWrap);
+      } else if (snap.phases.length >= 2) {
+        const erasBox = setStagger(el('div', 'recap-eras recap-izone'), 6);
+        for (const ph of snap.phases) {
+          const eb = el('button', 'recap-era-btn');
+          eb.type = 'button';
+          eb.dataset.era = String(ph.index);
+          const m0 = ph.startDate ? MONTH_EN[Number(ph.startDate.slice(5, 7)) - 1] : '';
+          eb.append(createInlineBrandMark(ph.topClient || '', false, ph.color, f), el('span', 'recap-era-title', `${m0 ? `${m0} · ` : ''}${ph.topClientLabel || fmtTok(ph.tokens)}`));
+          eb.onpointerenter = () => { st.activeEra = ph.index; st.hovInteract = true; syncErasUi(); };
+          eb.onpointerleave = () => { st.activeEra = st.lockEra; st.hovInteract = false; syncErasUi(); };
+          eb.onclick = () => { st.lockEra = st.lockEra === ph.index ? -1 : ph.index; st.activeEra = st.lockEra; syncErasUi(); };
+          erasBox.appendChild(eb);
+        }
+        const resetBtn = el('button', 'recap-era-btn', t('dashboard.recap.erasAll'));
+        resetBtn.type = 'button';
+        resetBtn.dataset.era = '-1';
+        resetBtn.onclick = () => { st.lockEra = -1; st.activeEra = -1; syncErasUi(); };
+        erasBox.appendChild(resetBtn);
+        ch.appendChild(erasBox);
+      }
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} f */
+    function buildModels(snap, f) {
+      const ch = el('article', 'recap-chap recap-chap-split recap-chap-models');
+      ch.dataset.chap = 'models';
+
+      // Explosive galaxy of ALL models used by the user (up to 14 flying real vendor orbs + model tags!)
+      const showcase = Array.isArray(snap.modelShowcase) && snap.modelShowcase.length
+        ? snap.modelShowcase
+        : (snap.models || []);
+      const burstModels = showcase.slice(1, 15).map((/** @type {any} */ m) => {
+        const v = resolveModelVendor(m.id);
+        return {
+          id: v || m.id,
+          asModel: true,
+          color: vendorColorForId(v || 'claude'),
+          label: m.label
+        };
+      });
+      if (burstModels.length) ch.appendChild(buildIconBurstLayer(burstModels, f, 'models'));
+
+      const left = el('div', 'recap-col recap-models-crown');
+      const countHero = setStagger(el('div', 'recap-model-count-line is-slam'), 0);
+      const countNum = el('span', 'recap-model-count-num');
+      const cntStr = fmtNum(snap.modelCount);
+      countNum.dataset.drumVal = cntStr;
+      renderDrum(countNum, cntStr, false);
+      countHero.append(countNum, el('span', 'recap-eyebrow', t('dashboard.recap.modelsEyebrow', { count: fmtNum(snap.modelCount) })));
+      left.appendChild(countHero);
+
+      const topM = snap.topModel || snap.models?.[0];
+      if (topM) {
+        const vendor = resolveModelVendor(topM.id);
+        const col = vendorColorForId(vendor || 'claude');
+        const crownRow = setStagger(el('div', 'recap-crown-row is-slam'), 1);
+        const orbWrap = el('div', 'recap-crown-orb-wrap');
+        orbWrap.append(
+          el('span', 'recap-orbit-ring'),
+          el('span', 'recap-orbit-ring is-inner'),
+          createBrandOrb(vendor || topM.id, true, col, f, 'is-crown', 1)
+        );
+        const pctEl = el('div', 'recap-hero-num is-med is-shimmer');
+        const pctStr = `${topM.pct}%`;
+        pctEl.dataset.drumVal = pctStr;
+        renderDrum(pctEl, pctStr, false);
+        crownRow.append(orbWrap, pctEl);
+        left.appendChild(crownRow);
+        left.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.modelsHeroSub', { topModel: topM.label, pct: topM.pct })), 2));
+      }
+      if (snap.modelShift) {
+        left.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.modelsShiftNote', {
+          early: snap.modelShift.fromLabel,
+          late: snap.modelShift.toLabel
+        })), 3));
+      }
+      if (snap.costVolumeSplit) {
+        left.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.modelsSpendSplit', {
+          vol: snap.costVolumeSplit.volLabel,
+          cost: snap.costVolumeSplit.costLabel
+        })), 4));
+      }
+
+      // Borderless luminous hairline model leaderboard with real vendor SVG icons!
+      const right = el('div', 'recap-laser-list');
+      const list = (snap.models || []).slice(0, 6);
+      const maxPct = Math.max(1, ...list.map((/** @type {any} */ m) => m.pct || 0));
+      list.forEach((/** @type {any} */ m, /** @type {number} */ idx) => {
+        const vendor = resolveModelVendor(m.id);
+        const col = visibleVendorColor(vendorColorForId(vendor || 'claude'), f);
+        const row = setStagger(el('div', `recap-laser-row${idx === 0 ? ' is-top' : ''}`), 1 + idx);
+        row.style.setProperty('--vc', col);
+        const head = el('div', 'recap-laser-head');
+        const nameGrp = el('span', 'recap-laser-name-grp');
+        nameGrp.append(createInlineBrandMark(vendor || m.id, true, col, f), el('span', 'recap-laser-name', m.label));
+        const rightMeta = m.cost > 0
+          ? `${fmtTok(m.tokens)} · ${fmtCost(m.cost, 0)}`
+          : `${fmtTok(m.tokens)} · ${m.pct}%`;
+        head.append(nameGrp, el('span', 'recap-laser-val', rightMeta));
+        const beam = el('div', 'recap-laser-beam');
+        const fill = el('div', 'recap-laser-fill');
+        fill.style.width = `${Math.max(4, Math.round((m.pct / maxPct) * 100))}%`;
+        beam.appendChild(fill);
+        row.append(head, beam);
+        right.appendChild(row);
+      });
+      ch.append(left, right);
+      return ch;
+    }
+    /** @param {any} snap */
+    function buildClock(snap) {
+      const ch = el('article', 'recap-chap recap-chap-split');
+      ch.dataset.chap = 'clock';
+
+      const dialWrap = setStagger(el('div', 'recap-dial-wrap recap-izone'), 1);
+      const dialCv = el('canvas', 'recap-dial-cv');
+      dialCv.dataset.role = 'dialCv';
+      const scrubDial = (/** @type {PointerEvent} */ e) => {
+        const r = dialCv.getBoundingClientRect();
+        const cx = r.left + r.width * 0.5;
+        const cy = r.top + r.height * 0.5;
+        let deg = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI + 90;
+        if (deg < 0) deg += 360;
+        st.dialHour = Math.floor((deg + 7.5) / 15) % 24;
+        st.hovInteract = true;
+      };
+      dialCv.onpointermove = scrubDial;
+      dialCv.onpointerdown = scrubDial;
+      dialCv.onpointerleave = () => { st.dialHour = -1; st.hovInteract = false; };
+      dialWrap.appendChild(dialCv);
+
+      const right = el('div', 'recap-col');
+      right.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.chap.clock')), 0));
+      /** @type {Record<string, string>} */
+      const chronoMap = {
+        nightOwl: 'dashboard.recap.chronotype.nightOwl',
+        earlyBird: 'dashboard.recap.chronotype.earlyBird',
+        afternoon: 'dashboard.recap.chronotype.afternoon',
+        evening: 'dashboard.recap.chronotype.evening'
+      };
+      right.appendChild(setStagger(el('h2', 'recap-title-lg', t(chronoMap[snap.chronotype] || chronoMap.evening)), 1));
+      right.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.clockPeakHeadline', {
+        hour: formatHour24(snap.peakHour),
+        pct: snap.hours?.[snap.peakHour]?.pct || 0
+      })), 2));
+
+      const quads = el('div', 'recap-hairline-grid');
+      addHairlineStat(quads, `${snap.morningSharePct}%`, t('dashboard.recap.quad.morning'), 3);
+      addHairlineStat(quads, `${snap.afternoonSharePct}%`, t('dashboard.recap.quad.afternoon'), 4);
+      addHairlineStat(quads, `${snap.eveningSharePct}%`, t('dashboard.recap.quad.evening'), 5);
+      addHairlineStat(quads, `${snap.nightSharePct}%`, t('dashboard.recap.quad.night'), 6);
+      right.appendChild(quads);
+
+      if (snap.nightVsMorningRatio >= 1.5) {
+        right.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.clockRatioNote', { ratio: fmtNum(snap.nightVsMorningRatio, 1) })), 7));
+      }
+      if (snap.latestNightSession) {
+        right.appendChild(setStagger(el('p', 'recap-mono-note is-accent', t('dashboard.recap.clockLatestNight', {
+          time: snap.latestNightSession.timeText,
+          date: shortMonthDay(snap.latestNightSession.date, st.locale)
+        })), 8));
+      }
+      ch.append(dialWrap, right);
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} f @param {boolean} animate */
+    function buildBossFight(snap, f, animate) {
+      const ch = el('article', 'recap-chap recap-chap-left');
+      ch.dataset.chap = 'bossFight';
+      // Borderless editorial dossier anchored by a single glowing vertical accent rule!
+      const col = el('div', 'recap-dossier');
+      col.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.bossEyebrow')), 0));
+      if (snap.peak) {
+        col.appendChild(setStagger(el('div', 'recap-case-date', shortMonthDay(snap.peak.date, st.locale)), 1));
+        const hero = setStagger(el('div', 'recap-hero-num is-med is-shimmer is-slam'), 2);
+        const pkStr = fmtTok(snap.peak.tokens);
+        hero.dataset.drumVal = pkStr;
+        renderDrum(hero, pkStr, animate);
+        col.appendChild(hero);
+      }
+
+      const grid = el('div', 'recap-hairline-grid is-three');
+      if (snap.peakVsMedianRatio > 0) {
+        addHairlineStat(grid, t('dashboard.recap.bossRatioVal', { ratio: fmtNum(snap.peakVsMedianRatio, 1) }), t('dashboard.recap.bossRatio'), 3);
+      }
+      if (snap.peakSharePct > 0) {
+        addHairlineStat(grid, `${fmtNum(snap.peakSharePct, 1)}%`, t('dashboard.recap.bossShare'), 4);
+      }
+      if (snap.busiestMonth) {
+        addHairlineStat(grid, localizedMonthName(snap.busiestMonth.month, st.locale, 'short'), t('dashboard.recap.bossMonth'), 5);
+      }
+      col.appendChild(grid);
+
+      if (snap.bossThread) {
+        const thread = setStagger(el('div', 'recap-boss-thread'), 6);
+        const topModelVendor = resolveModelVendor(snap.bossThread.modelLabel || '');
+        const orbId = topModelVendor || snap.peak?.client || snap.tools?.[0]?.id || 'claude';
+        const orbCol = vendorColorForId(orbId);
+        const row = el('div', 'recap-boss-row');
+        const info = el('div', 'recap-col');
+        info.append(
+          el('div', 'recap-mono-note', t('dashboard.recap.bossThreadLabel')),
+          el('div', 'recap-boss-tok', fmtTok(snap.bossThread.tokens)),
+          el('div', 'recap-boss-meta', t('dashboard.recap.bossThreadMeta', {
+            client: snap.bossThread.clientLabel || snap.tools[0]?.label || '',
+            model: snap.bossThread.modelLabel || snap.topModel?.label || '',
+            date: snap.bossThread.date ? shortMonthDay(snap.bossThread.date, st.locale) : '—'
+          }))
+        );
+        row.append(createBrandOrb(orbId, Boolean(topModelVendor), orbCol, f, 'is-sm', 6), info);
+        thread.appendChild(row);
+        col.appendChild(thread);
+      }
+      ch.appendChild(col);
+      return ch;
     }
 
     /** @param {any} snap */
-    function buildCh6(snap) {
-      const ch6 = document.createElement('section');
-      ch6.className = 'recap-chap';
-      ch6.dataset.c = '5';
-      const h6 = document.createElement('h2');
-      h6.className = 'recap-st-h';
-      h6.textContent = archetypeTitle(snap);
-      const lead6 = document.createElement('p');
-      lead6.className = 'recap-st-lead';
-      lead6.textContent = archetypeSummaryText(snap);
-      ch6.append(h6, lead6);
+    function buildEngineRoom(snap) {
+      const ch = el('article', 'recap-chap recap-chap-split');
+      ch.dataset.chap = 'engineRoom';
+      const left = el('div', 'recap-col');
+      left.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.engineEyebrow')), 0));
 
-      const c6Stats = [];
-      const topTool = snap.tools.find((/** @type {any} */ x) => !x.isOther);
-      if (snap.topModel) {
-        c6Stats.push({ value: snap.topModel.label, label: t('dashboard.recap.traitTopModel', { pct: snap.topModel.pct }) });
-      } else if (topTool) {
-        c6Stats.push({ value: topTool.label, label: t('dashboard.recap.traitTopTool', { pct: topTool.pct }) });
+      if (snap.readToWriteRatio > 0) {
+        left.appendChild(setStagger(el('h2', 'recap-title-lg', t('dashboard.recap.engineReadWrite', { ratio: fmtNum(snap.readToWriteRatio, 1) })), 1));
       } else {
-        c6Stats.push({ value: String(snap.activeDays), label: t('dashboard.recap.activeDays') });
-      }
-      if (snap.spanCalendarDays >= 14) {
-        c6Stats.push({
-          value: t('dashboard.recap.daysPerWeekValue', { rate: snap.daysPerWeek }),
-          label: t('dashboard.recap.traitCadence')
-        });
-      } else {
-        c6Stats.push({ value: fmtTok(snap.activeDayAvgTokens), label: t('dashboard.recap.dailyAvgLabel') });
+        left.appendChild(setStagger(el('h2', 'recap-title-lg', fmtTok(snap.totalTokens)), 1));
       }
       if (snap.hasCache) {
-        c6Stats.push({ value: `${snap.cacheHitPct}%`, label: t('dashboard.recap.cacheHit') });
-      } else {
-        c6Stats.push({ value: `${snap.weekdaySharePct}/${snap.weekendSharePct}`, label: t('dashboard.recap.workweekVsWeekend') });
+        left.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.engineCacheReuse', {
+          pct: snap.cacheHitPct,
+          factor: fmtNum(snap.cacheReuseFactor, 1)
+        })), 2));
       }
-      appendMetricsRow(ch6, c6Stats);
 
-      const cta = document.createElement('button');
-      cta.type = 'button';
-      cta.className = 'recap-cta';
-      cta.textContent = t('dashboard.recap.ch6Cta');
-      cta.onclick = () => {
-        st.mode = 'poster';
+      if (snap.hasAnatomy && snap.anatomySegments?.length) {
+        const bar = setStagger(el('div', 'recap-anat-bar'), 3);
+        const leg = setStagger(el('div', 'recap-anat-leg'), 4);
+        /** @type {Record<string, string>} */
+        const segMap = {
+          cacheRead: 'dashboard.recap.seg.cacheRead',
+          freshInput: 'dashboard.recap.seg.freshInput',
+          cacheWrite: 'dashboard.recap.seg.cacheWrite',
+          output: 'dashboard.recap.seg.output'
+        };
+        snap.anatomySegments.forEach((/** @type {any} */ seg) => {
+          const slice = el('div', `recap-anat-seg is-seg-${seg.key}`);
+          slice.style.width = `${Math.max(2, seg.pct)}%`;
+          bar.appendChild(slice);
+
+          const item = el('span', 'recap-anat-item');
+          item.append(el('i', `recap-anat-dot is-seg-${seg.key}`), document.createTextNode(`${t(segMap[seg.key] || segMap.freshInput)} ${seg.pct}%`));
+          leg.appendChild(item);
+        });
+        left.append(bar, leg);
+      }
+
+      // Pure Swiss Archival Ledger (top/bottom 1px hairline rules only, ZERO box!)
+      const ledger = setStagger(el('div', 'recap-swiss-ledger'), 3);
+      ledger.appendChild(el('div', 'recap-ledger-head', t('dashboard.recap.receipt.header')));
+      /** @param {string} k @param {string} v @param {boolean} [strong] */
+      const addLine = (k, v, strong = false) => {
+        const row = el('div', `recap-ledger-row${strong ? ' is-strong' : ''}`);
+        row.append(el('span', 'recap-ledger-k', k), el('span', 'recap-ledger-dots'), el('span', 'recap-ledger-v', v));
+        ledger.appendChild(row);
+      };
+      if (snap.hasCost) {
+        addLine(t('dashboard.recap.receipt.totalValue'), fmtCost(snap.totalCost, snap.unpricedTokens), true);
+        if (snap.costPerActiveDay > 0) addLine(t('dashboard.recap.receipt.costPerDay'), fmtCost(snap.costPerActiveDay, 0));
+        if (snap.costPerAgentHour > 0) addLine(t('dashboard.recap.receipt.costPerHour'), fmtCost(snap.costPerAgentHour, 0));
+      }
+      if (snap.freshInputTokens > 0) addLine(t('dashboard.recap.receipt.freshInput'), fmtTok(snap.freshInputTokens));
+      if (snap.cacheReadTokens > 0) addLine(t('dashboard.recap.receipt.cacheRead'), fmtTok(snap.cacheReadTokens));
+      if (snap.outputTokens > 0) addLine(t('dashboard.recap.receipt.output'), fmtTok(snap.outputTokens));
+      if (snap.reasoningTokens > 0) addLine(t('dashboard.recap.receipt.reasoning'), fmtTok(snap.reasoningTokens));
+      if (snap.hasCache) addLine(t('dashboard.recap.receipt.cacheReuse'), `${snap.cacheHitPct}% (${fmtNum(snap.cacheReuseFactor, 1)}×)`);
+      if (snap.readToWriteRatio > 0) addLine(t('dashboard.recap.receipt.readWrite'), `${fmtNum(snap.readToWriteRatio, 1)} : 1`);
+
+      ch.append(left, ledger);
+      return ch;
+    }
+
+    /** @param {any} snap */
+    function buildTerritory(snap) {
+      const ch = el('article', 'recap-chap recap-chap-wide');
+      ch.dataset.chap = 'territory';
+      ch.appendChild(setStagger(el('p', 'recap-eyebrow', t('dashboard.recap.chap.territory')), 0));
+
+      const grid = el('div', 'recap-terr-split');
+      if (snap.hasProjects && snap.projects?.length) {
+        const projCol = el('div', 'recap-col');
+        projCol.appendChild(setStagger(el('div', 'recap-mono-note', t('dashboard.recap.territoryProjTitle', { count: snap.projectCount })), 1));
+        const list = el('div', 'recap-laser-list');
+        const maxPct = Math.max(1, ...snap.projects.slice(0, 6).map((/** @type {any} */ p) => p.pct || 0));
+        snap.projects.slice(0, 6).forEach((/** @type {any} */ p, /** @type {number} */ idx) => {
+          const row = setStagger(el('div', `recap-laser-row${idx === 0 ? ' is-top' : ''}`), 2 + idx);
+          const head = el('div', 'recap-laser-head');
+          head.append(el('span', 'recap-laser-name', projectDisplayName(p, idx)), el('span', 'recap-laser-val', `${fmtTok(p.tokens)} · ${p.pct}%`));
+          const beam = el('div', 'recap-laser-beam');
+          const fill = el('div', 'recap-laser-fill');
+          fill.style.width = `${Math.max(5, Math.round((p.pct / maxPct) * 100))}%`;
+          beam.appendChild(fill);
+          row.append(head, beam);
+          list.appendChild(row);
+        });
+        projCol.appendChild(list);
+        if (snap.topProject) {
+          projCol.appendChild(setStagger(el('p', 'recap-meta-line', t('dashboard.recap.territoryProjConcentration', { pct: snap.topProject.pct })), 7));
+        }
+        grid.appendChild(projCol);
+      }
+
+      const fleetCol = el('div', 'recap-col');
+      if (snap.deviceCount > 1 && snap.deviceShares?.length) {
+        fleetCol.appendChild(setStagger(el('div', 'recap-mono-note', t('dashboard.recap.territoryFleetTitle', { count: snap.deviceCount })), 1));
+        const fList = el('div', 'recap-laser-list');
+        snap.deviceShares.forEach((/** @type {any} */ d, /** @type {number} */ idx) => {
+          const row = setStagger(el('div', `recap-laser-row${idx === 0 ? ' is-top' : ''}`), 2 + idx);
+          const head = el('div', 'recap-laser-head');
+          head.append(el('span', 'recap-laser-name', deviceDisplayName(d, idx)), el('span', 'recap-laser-val', `${fmtTok(d.tokens)} · ${d.pct}%`));
+          const beam = el('div', 'recap-laser-beam');
+          const fill = el('div', 'recap-laser-fill');
+          fill.style.width = `${Math.max(5, d.pct)}%`;
+          beam.appendChild(fill);
+          row.append(head, beam);
+          fList.appendChild(row);
+        });
+        fleetCol.append(fList, setStagger(el('p', 'recap-meta-line', t('dashboard.recap.territoryFleetSub', { count: snap.deviceCount })), 6));
+      } else {
+        fleetCol.appendChild(setStagger(el('p', 'recap-lead', t('dashboard.recap.territorySingleMachine', { count: Math.max(1, snap.projectCount) })), 2));
+        if (snap.topProject) {
+          const single = el('div', 'recap-hairline-grid');
+          addHairlineStat(single, projectDisplayName(snap.topProject, 0), `${fmtTok(snap.topProject.tokens)} (${snap.topProject.pct}%)`, 3);
+          fleetCol.appendChild(single);
+        }
+      }
+      grid.appendChild(fleetCol);
+      ch.appendChild(grid);
+      return ch;
+    }
+
+    /** @param {any} snap @param {any} f @param {boolean} animate */
+    function buildFinaleDom(snap, f, animate) {
+      const content = buildFinaleContent(snap);
+      const ch = el('article', 'recap-chap recap-finale');
+      ch.dataset.chap = 'finale';
+      ch.dataset.ratio = st.ratio;
+
+      const cardCol = el('div', 'recap-finale-col');
+      cardCol.appendChild(setStagger(el('p', 'recap-eyebrow', content.archetypeTitle), 0));
+
+      const heroLine = setStagger(el('div', 'recap-hero-line is-slam'), 1);
+      const heroNum = el('div', 'recap-hero-num is-finale is-shimmer');
+      heroNum.dataset.drumVal = content.heroValue;
+      renderDrum(heroNum, content.heroValue, animate);
+      heroLine.append(heroNum, el('span', 'recap-hero-unit', content.heroUnit));
+      cardCol.appendChild(heroLine);
+
+      cardCol.appendChild(setStagger(el('p', 'recap-lead is-finale', content.archetypeSummary), 2));
+
+      // Floating Real Brand Icon Constellation (clickable to spotlight in 3D Skyline!)
+      const iconTools = content.tools.filter((/** @type {any} */ tl) => !tl.isOther).slice(0, 5);
+      if (iconTools.length) {
+        const iconRow = setStagger(el('div', 'recap-finale-icons recap-izone'), 3);
+        iconTools.forEach((/** @type {any} */ tl, /** @type {number} */ idx) => {
+          const btn = el('button', 'recap-finale-orb-btn');
+          btn.type = 'button';
+          btn.setAttribute('aria-label', `${tl.displayLabel} ${tl.pct}%`);
+          btn.appendChild(createBrandOrb(tl.id, false, tl.color, f, 'is-sm', 3 + idx));
+          btn.onpointerenter = () => { st.spotTool = tl.id; st.hovInteract = true; };
+          btn.onpointerleave = () => { st.spotTool = st.lockSpot; st.hovInteract = false; };
+          btn.onclick = () => { st.lockSpot = st.lockSpot === tl.id ? '' : tl.id; st.spotTool = st.lockSpot; };
+          iconRow.appendChild(btn);
+        });
+        cardCol.appendChild(iconRow);
+      }
+
+      // Borderless Swiss Hairline Plaque (ZERO cards!)
+      const grid = el('div', 'recap-finale-grid');
+      content.tiles.forEach((/** @type {any} */ tile, /** @type {number} */ idx) => {
+        addHairlineStat(grid, tile.value, tile.label, 3 + idx);
+      });
+      cardCol.appendChild(grid);
+
+      if (content.highlightText) {
+        cardCol.appendChild(setStagger(el('div', 'recap-finale-hl', `★  ${content.highlightText}`), 6));
+      }
+      if (content.stamps.length) {
+        const row = setStagger(el('div', 'recap-stamps'), 7);
+        content.stamps.forEach((/** @type {any} */ stItem) => {
+          row.appendChild(el('span', `recap-stamp${stItem.acc ? ' is-accent' : ''}`, stItem.label));
+        });
+        cardCol.appendChild(row);
+      }
+
+      const foot = el('div', 'recap-finale-foot');
+      const sBar = el('div', 'recap-tool-bar');
+      const sLeg = el('div', 'recap-tool-leg');
+      content.tools.forEach((/** @type {any} */ tl) => {
+        const color = visibleVendorColor(tl.color, f);
+        const seg = el('div', 'recap-tool-seg');
+        seg.style.width = `${tl.pct}%`;
+        seg.style.backgroundColor = color;
+        sBar.appendChild(seg);
+
+        const item = el('span', 'recap-tool-leg-item');
+        item.append(createInlineBrandMark(tl.isOther ? '' : tl.id, false, color, f), document.createTextNode(`${tl.displayLabel} ${tl.pct}%`));
+        sLeg.appendChild(item);
+      });
+      if (content.territoryNote) sLeg.appendChild(el('span', 'recap-terr-note', content.territoryNote));
+      foot.append(sBar, sLeg);
+
+      ch.append(cardCol, foot);
+      return ch;
+    }
+    /** @param {any} snap @returns {string[]} */
+    function getChapterIds(snap) {
+      return Array.isArray(snap?.chapterIds) && snap.chapterIds.length > 0
+        ? snap.chapterIds
+        : ['prologue', 'rhythm', 'finale'];
+    }
+
+    function activeChapterId() {
+      const ids = getChapterIds(st.snapshot);
+      return ids[clamp(st.chap, 0, ids.length - 1)] || 'finale';
+    }
+
+    /** @param {any} snap */
+    function preloadBrandIcons(snap) {
+      if (!snap?.hasData) return;
+      for (const tl of (snap.tools || [])) {
+        if (!tl?.isOther && tl?.id) {
+          const m = resolveIconMeta(tl.id, false);
+          if (m.file) getIconImage(m.file);
+        }
+      }
+      for (const mod of (snap.models || [])) {
+        const v = resolveModelVendor(mod?.id || '');
+        if (v) {
+          const m = resolveIconMeta(v, true);
+          if (m.file) getIconImage(m.file);
+        }
+      }
+    }
+
+    function syncBarLabels() {
+      if (els.emptyTitle) els.emptyTitle.textContent = t('dashboard.recap.emptyTitle');
+      if (els.emptyBody) els.emptyBody.textContent = t('dashboard.recap.emptyBody');
+      const obsBtn = els.finishSeg?.querySelector('[data-finish="obsidian"]');
+      const papBtn = els.finishSeg?.querySelector('[data-finish="paper"]');
+      if (obsBtn) {
+        obsBtn.textContent = t('dashboard.recap.finishObsidian');
+        obsBtn.setAttribute('aria-pressed', String(st.finish === 'obsidian'));
+      }
+      if (papBtn) {
+        papBtn.textContent = t('dashboard.recap.finishPaper');
+        papBtn.setAttribute('aria-pressed', String(st.finish === 'paper'));
+      }
+      if (els.hideProjBtn) {
+        els.hideProjBtn.textContent = t('dashboard.recap.hideProjects');
+        els.hideProjBtn.setAttribute('aria-pressed', String(st.hideProjects));
+      }
+      if (els.prevBtn) {
+        els.prevBtn.textContent = t('dashboard.recap.prev');
+        els.prevBtn.setAttribute('aria-label', `${t('dashboard.recap.prev')} (←)`);
+      }
+      if (els.nextBtn) {
+        els.nextBtn.textContent = t('dashboard.recap.next');
+        els.nextBtn.setAttribute('aria-label', `${t('dashboard.recap.next')} (→)`);
+      }
+      if (els.pauseBtn) {
+        els.pauseBtn.textContent = t(st.paused ? 'dashboard.recap.resume' : 'dashboard.recap.pause');
+        els.pauseBtn.setAttribute('aria-label', `${els.pauseBtn.textContent} (Space)`);
+      }
+      if (els.skipFinaleBtn) {
+        els.skipFinaleBtn.textContent = t('dashboard.recap.skipToCard');
+        els.skipFinaleBtn.setAttribute('aria-label', `${t('dashboard.recap.skipToCard')} (End)`);
+      }
+      if (els.replayBtn) {
+        els.replayBtn.textContent = t('dashboard.recap.replay');
+        els.replayBtn.setAttribute('aria-label', `${t('dashboard.recap.replay')} (Home)`);
+      }
+      if (els.keyHint) {
+        els.keyHint.textContent = t('dashboard.recap.keyHint');
+        els.keyHint.classList.toggle('is-gone', st.hintDismissed);
+      }
+      if (els.privBadge) els.privBadge.textContent = t('dashboard.recap.privacyBadge');
+      if (els.copyBtn) els.copyBtn.textContent = t('dashboard.recap.copyPng');
+      if (els.saveBtn) els.saveBtn.textContent = t('dashboard.recap.exportPng');
+      els.ratioSeg?.querySelectorAll('[data-ratio]').forEach((/** @type {any} */ btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.ratio === st.ratio));
+      });
+    }
+
+    function renderRangeSeg() {
+      if (!els.rangeSeg) return;
+      const thumb = els.rangeSeg.querySelector('.recap-seg-thumb');
+      els.rangeSeg.innerHTML = '';
+      if (thumb) els.rangeSeg.appendChild(thumb);
+      const snap = st.snapshot;
+      const ranges = snap?.availableRanges?.length ? snap.availableRanges : [{ id: 'rolling365', kind: 'rolling365' }];
+      for (const r of ranges) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.range = r.id;
+        b.setAttribute('aria-pressed', String(r.id === (snap?.rangeId || st.requestedRangeId)));
+        const isRolling = r.kind === 'rolling365' || r.kind === 'rolling' || r.id === 'rolling365';
+        b.textContent = isRolling ? t('dashboard.recap.rangeRolling12m') : r.id;
+        b.onclick = () => {
+          if (!st.snapshot || r.id === st.snapshot.rangeId) return;
+          st.requestedRangeId = r.id;
+          st.orbitYaw = 0;
+          st.orbitPitch = 0;
+          st.spotTool = '';
+          st.lockSpot = '';
+          rebuildSnapshot(true, false);
+        };
+        els.rangeSeg.appendChild(b);
+      }
+    }
+
+    /** @param {boolean} [animate] */
+    function buildChaptersDom(animate = false) {
+      const snap = st.snapshot;
+      if (!snap?.hasData) {
+        if (els.chapters) els.chapters.innerHTML = '';
+        if (els.stBars) els.stBars.innerHTML = '';
+        return;
+      }
+      const f = FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
+      const ids = getChapterIds(snap);
+      els.chapters.innerHTML = '';
+
+      /** @type {Record<string, () => HTMLElement>} */
+      const builders = {
+        prologue: () => buildPrologue(snap, f, animate),
+        agentTime: () => buildAgentTime(snap, f, animate),
+        conversation: () => buildConversation(snap, f, animate),
+        rhythm: () => buildRhythm(snap),
+        journey: () => buildJourney(snap, f),
+        models: () => buildModels(snap, f),
+        clock: () => buildClock(snap),
+        bossFight: () => buildBossFight(snap, f, animate),
+        engineRoom: () => buildEngineRoom(snap),
+        territory: () => buildTerritory(snap),
+        finale: () => buildFinaleDom(snap, f, animate)
+      };
+
+      for (const id of ids) {
+        const fn = builders[id];
+        if (fn) els.chapters.appendChild(fn());
+      }
+
+      els.stBars.innerHTML = '';
+      ids.forEach((id, i) => {
+        const isStar = id === 'finale';
+        const seg = document.createElement('button');
+        seg.type = 'button';
+        seg.className = `recap-st-seg${isStar ? ' is-star' : ''}`;
+        seg.dataset.idx = String(i);
+        seg.setAttribute('aria-label', t(CHAPTER_TITLES[/** @type {keyof typeof CHAPTER_TITLES} */ (id)] || 'dashboard.recap.chap.finale'));
+        if (isStar) seg.textContent = '★';
+        else seg.appendChild(document.createElement('i'));
+        seg.onclick = () => { dismissHint(); setChapter(i, false); };
+        els.stBars.appendChild(seg);
+      });
+    }
+
+    /** @param {number} idx @param {boolean} [cold] @param {boolean} [preserveProgress] */
+    function setChapter(idx, cold = false, preserveProgress = false) {
+      const snap = st.snapshot;
+      if (!snap?.hasData) return;
+      const ids = getChapterIds(snap);
+      const nextIdx = clamp(idx, 0, ids.length - 1);
+      const nextId = ids[nextIdx];
+      st.chap = nextIdx;
+      st.chapId = nextId;
+      if (!preserveProgress) {
+        st.chapElapsedMs = 0;
+        st.chapEnterAt = performance.now();
         st.orbitYaw = 0;
         st.orbitPitch = 0;
-        syncView(true);
-      };
-      ch6.appendChild(cta);
-      return ch6;
-    }
-
-    function buildChaptersDom() {
-      const snap = st.snapshot;
-      els.stBars.innerHTML = '';
-      els.chapters.innerHTML = '';
-      if (!snap?.hasData) return;
-
-      const f = FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
-      for (let i = 0; i < 6; i += 1) {
-        const bar = document.createElement('button');
-        bar.type = 'button';
-        bar.className = 'recap-st-bar';
-        bar.dataset.c = String(i);
-        bar.setAttribute('aria-label', chapterSpec(i).tag);
-        bar.appendChild(document.createElement('i'));
-        bar.onclick = () => setChapter(i, false);
-        els.stBars.appendChild(bar);
       }
 
-      els.chapters.append(
-        buildCh1(snap),
-        buildCh2(snap),
-        buildCh3(snap, f),
-        buildCh4(snap),
-        buildCh5(snap),
-        buildCh6(snap)
-      );
-    }
-    /** @param {number} idx @param {boolean} [cold] */
-    function setChapter(idx, cold = false) {
-      st.chap = clamp(idx, 0, 5);
-      st.cT0 = performance.now();
-      st.orbitYaw = 0;
-      st.orbitPitch = 0;
-      st.vy = 0;
-      st.vp = 0;
-      const spec = chapterSpec(st.chap);
-      container.querySelectorAll('.recap-st-bar').forEach((/** @type {any} */ b, /** @type {number} */ i) => {
-        b.classList.remove('act', 'done', 'paus');
-        if (i === st.chap) {
-          void b.offsetWidth;
-          b.classList.add('act');
-          if (st.paused) b.classList.add('paus');
-        } else if (i < st.chap) {
-          b.classList.add('done');
+      const isFinale = nextId === 'finale';
+      const rm = isReducedMotion();
+      if (nextId === 'clock') st.dialProg = (cold || rm) ? 1 : 0;
+      else if (nextId === 'journey') st.riverProg = (cold || rm) ? 1 : 0;
+      if (isFinale) markRangeSeen(snap.rangeId);
+      else if (nextIdx === 0 && !cold && !preserveProgress) st.wv = rm ? 1 : 0.22;
+
+      container.querySelectorAll('.recap-chap').forEach((/** @type {any} */ c) => {
+        const isOn = c.dataset.chap === nextId;
+        c.classList.toggle('act', isOn);
+        if (isOn && !cold && !preserveProgress && !rm) {
+          c.querySelectorAll('[data-drum-val]').forEach((/** @type {any} */ dEl) => {
+            renderDrum(dEl, dEl.dataset.drumVal || '', true);
+          });
         }
       });
-      container.querySelectorAll('.recap-chap').forEach((/** @type {any} */ c, /** @type {number} */ i) => {
-        c.classList.toggle('is-on', i === st.chap);
-      });
-      els.stTag.textContent = spec.tag;
-      els.scrim.setAttribute('data-scrim', st.mode === 'story' ? spec.scrim : 'none');
-      els.prevBtn.disabled = st.chap === 0;
-      els.nextBtn.disabled = st.chap === 5;
-      els.pauseBtn.textContent = t(st.paused ? 'dashboard.recap.resume' : 'dashboard.recap.pause');
-      els.prevBtn.textContent = t('dashboard.recap.prev');
-      els.nextBtn.textContent = t('dashboard.recap.next');
-      els.stHint.textContent = st.mode === 'story' ? t('dashboard.recap.storyHint') : t('dashboard.recap.posterHint');
 
-      if (st.chap === 0 && st.snapshot?.hasData) {
-        renderDrum(roleEl('stDrum'), fmtTok(st.snapshot.totalTokens), !cold && !isReducedMotion());
+      els.stage.dataset.ratio = isFinale ? st.ratio : '16:9';
+      const finaleEl = els.chapters.querySelector('.recap-finale');
+      if (finaleEl) finaleEl.setAttribute('data-ratio', st.ratio);
+
+      const storyTotal = Math.max(1, ids.filter((id) => id !== 'finale').length);
+      const chapTitle = t(CHAPTER_TITLES[/** @type {keyof typeof CHAPTER_TITLES} */ (nextId)] || 'dashboard.recap.chap.finale');
+      const numStr = String(nextIdx + 1).padStart(2, '0');
+      const totStr = String(storyTotal).padStart(2, '0');
+      if (els.stTag) els.stTag.textContent = isFinale ? `★ ${posterPeriodStamp(snap)}` : `${numStr} / ${totStr} · ${chapTitle}`;
+      if (els.topProgress) {
+        els.topProgress.textContent = isFinale
+          ? t('dashboard.recap.topProgressFinale', { year: posterPeriodStamp(snap) })
+          : t('dashboard.recap.topProgressStory', { current: numStr, total: totStr, title: chapTitle });
       }
-      if (st.chap === 2) syncErasUi();
-      if (st.chap === 4) syncWeekdaysUi();
-    }
 
-    function renderPosterMeta() {
-      const snap = st.snapshot;
-      if (!snap?.hasData) return;
-      const heroText = fmtTok(snap.totalTokens);
-      els.posterStamp.textContent = posterPeriodStamp(snap);
-      els.posterUnit.textContent = t('dashboard.recap.tokensUnit');
-      els.posterSub.textContent = posterSubtitleText(snap);
-      els.heroDrum.setAttribute('aria-label', heroText);
-
-      els.posterStats.innerHTML = '';
-      for (const item of posterStatsList(snap)) {
-        const box = document.createElement('div');
-        box.className = 'recap-p-stat';
-        const sv = document.createElement('div');
-        sv.className = 'recap-p-sv recap-pop';
-        sv.textContent = item.v;
-        const sk = document.createElement('div');
-        sk.className = 'recap-p-sk';
-        sk.textContent = item.k;
-        box.append(sv, sk);
-        els.posterStats.appendChild(box);
+      const spec = chapterSpec(nextId, snap);
+      if (els.scrim) els.scrim.dataset.scrim = spec.scrim;
+      if (cold) {
+        st.cam.yaw = spec.cam.yaw;
+        st.cam.pitch = spec.cam.pitch;
+        st.cam.zoom = spec.cam.zoom;
+        st.cam.panX = spec.cam.panX;
+        st.cam.panY = spec.cam.panY;
       }
-      renderFooter();
-    }
 
-    /** @param {boolean} [animate] @param {boolean} [cold] */
-    function syncView(animate = false, cold = false) {
-      const snap = st.snapshot;
-      const hasData = Boolean(snap?.hasData);
-      els.empty.classList.toggle('hidden', hasData);
-      els.stageWrap.classList.toggle('hidden', !hasData);
-      els.actionBar.classList.toggle('hidden', !hasData);
+      if (els.storyRail) els.storyRail.classList.toggle('is-active', !isFinale);
+      if (els.finaleRail) els.finaleRail.classList.toggle('is-active', isFinale);
+      if (els.prevBtn) els.prevBtn.disabled = nextIdx <= 0;
+      if (els.nextBtn) els.nextBtn.disabled = isFinale;
+      if (els.exportStatus && !isFinale) els.exportStatus.textContent = '';
 
-      container.querySelectorAll('[data-mode]').forEach((/** @type {any} */ b) => {
-        b.setAttribute('aria-pressed', String(b.dataset.mode === st.mode));
-      });
-      container.querySelectorAll('[data-finish]').forEach((/** @type {any} */ b) => {
-        b.setAttribute('aria-pressed', String(b.dataset.finish === st.finish));
-      });
-      container.querySelectorAll('[data-ratio]').forEach((/** @type {any} */ b) => {
-        b.setAttribute('aria-pressed', String(b.dataset.ratio === st.ratio));
-      });
-      els.hideBtn.setAttribute('aria-pressed', String(st.hideCost));
-      els.hideBtn.classList.toggle('hidden', !hasData || !snap?.hasCost);
-      els.replayBtn.classList.toggle('hidden', !hasData);
-      applyFinish();
-
-      const isPoster = st.mode === 'poster';
-      els.posterView.classList.toggle('is-inactive', !isPoster);
-      els.posterView.setAttribute('aria-hidden', String(!isPoster));
-      els.storyView.classList.toggle('is-inactive', isPoster);
-      els.storyView.setAttribute('aria-hidden', String(isPoster));
-
-      if (hasData) {
-        els.scrim.setAttribute('data-scrim', isPoster ? 'none' : chapterSpec(st.chap).scrim);
-        renderPosterMeta();
-        if (animate) {
-          st.wv = isReducedMotion() ? 1 : 0.35;
-          if (isPoster) renderDrum(els.heroDrum, fmtTok(snap.totalTokens), !cold && !isReducedMotion());
-          else setChapter(st.chap, cold);
-        } else if (isPoster && cold) {
-          renderDrum(els.heroDrum, fmtTok(snap.totalTokens), false);
+      container.querySelectorAll('.recap-st-seg').forEach((/** @type {any} */ seg, /** @type {number} */ i) => {
+        const barFill = seg.querySelector('i');
+        seg.classList.toggle('done', i < nextIdx);
+        seg.classList.toggle('act', i === nextIdx);
+        if (barFill) {
+          if (i < nextIdx) barFill.style.transform = 'scaleX(1)';
+          else if (i > nextIdx) barFill.style.transform = 'scaleX(0)';
+          else barFill.style.transform = `scaleX(${rm ? 1 : clamp(st.chapElapsedMs / STORY_CHAPTER_MS, 0, 1)})`;
         }
-      }
+      });
       requestAnimationFrame(moveAllThumbs);
+    }
+
+    /** @param {boolean} [animate] @param {boolean} [cold] @param {boolean} [preserveProgress] */
+    function syncView(animate = false, cold = false, preserveProgress = false) {
+      const snap = st.snapshot;
+      const has = Boolean(snap?.hasData);
+      els.empty?.classList.toggle('is-off', has);
+      els.stageWrap?.classList.toggle('is-off', !has);
+      els.bottomBar?.classList.toggle('is-off', !has);
+      applyFinish();
+      syncBarLabels();
+      if (!has) {
+        if (els.topProgress) els.topProgress.textContent = '';
+        return;
+      }
+      const ids = getChapterIds(snap);
+      let targetIdx = 0;
+      if (preserveProgress && st.chapId) {
+        const preservedIdx = ids.indexOf(st.chapId);
+        targetIdx = preservedIdx >= 0 ? preservedIdx : clamp(st.chap, 0, ids.length - 1);
+      } else if (hasSeenRange(snap.rangeId) && !animate) {
+        targetIdx = ids.length - 1;
+      }
+      setChapter(targetIdx, cold, preserveProgress);
     }
 
     /** @param {string} text */
     function showNote(text) {
-      if (text) {
-        els.artNote.textContent = text;
-        els.artNote.classList.add('is-on');
-      } else {
-        els.artNote.classList.remove('is-on');
-      }
+      if (!els.artNote) return;
+      els.artNote.textContent = text;
+      els.artNote.dataset.show = text ? '1' : '0';
     }
 
-    /** @param {any} snap @returns {string} */
+    /** @param {any} snap */
     function peakPinLabel(snap) {
       if (!snap?.peak) return '';
       return `${shortMonthDay(snap.peak.date, st.locale).toUpperCase()} · ${fmtTok(snap.peak.tokens)}`;
     }
+
     function exportDataUrl() {
       const snap = st.snapshot;
       if (!snap?.hasData) return '';
       const activeSpot = st.spotTool || st.lockSpot;
       const spotItem = activeSpot ? snap.tools.find((/** @type {any} */ x) => x.id === activeSpot) : null;
-      const tools = snap.tools.map((/** @type {any} */ item) => ({
-        ...item,
-        displayLabel: item.isOther ? t('dashboard.recap.otherTools') : item.label
-      }));
-      return renderPosterPng(snap, st.ratio, {
+      const content = buildFinaleContent(snap);
+      return renderFinalePng(snap, st.ratio, content, {
         finish: st.finish,
         spotTool: activeSpot,
         spotColor: spotItem ? spotItem.color : '',
-        stamp: posterPeriodStamp(snap),
-        heroTokensText: fmtTok(snap.totalTokens),
-        tokensUnit: t('dashboard.recap.tokensUnit'),
-        posterSub: els.posterSub.textContent || '',
-        posterStats: posterStatsList(snap),
         pkLabel: peakPinLabel(snap),
-        orbitYaw: st.mode === 'poster' ? st.orbitYaw : 0,
-        orbitPitch: st.mode === 'poster' ? st.orbitPitch : 0,
-        tools,
-        colophon: 'TOKEN MONITOR'
+        orbitYaw: activeChapterId() === 'finale' ? st.orbitYaw : 0,
+        orbitPitch: activeChapterId() === 'finale' ? st.orbitPitch : 0
       });
     }
 
@@ -1915,8 +2978,8 @@
     function sizeCv(cv, fw, fh) {
       if (!cv) return null;
       const rc = cv.getBoundingClientRect();
-      const w = Math.max(120, Math.round(rc.width || fw));
-      const h = Math.max(120, Math.round(rc.height || fh));
+      const w = Math.max(100, Math.round(rc.width || fw));
+      const h = Math.max(100, Math.round(rc.height || fh));
       const dpr = Math.min(2.5, window.devicePixelRatio || 1);
       if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
         cv.width = Math.round(w * dpr);
@@ -1930,70 +2993,111 @@
 
     /** @param {number} now */
     function tick(now) {
-      if (!st.active) {
-        st.rafId = 0;
-        return;
-      }
+      const dt = st.lastTickNow > 0 ? clamp(now - st.lastTickNow, 0, 80) : 16;
+      st.lastTickNow = now;
       const snap = st.snapshot;
       const rm = isReducedMotion();
-      if (snap?.hasData) {
-        if (st.wv < 1) st.wv = rm ? 1 : Math.min(1, st.wv + 0.025);
-        if (!st.dragging && (Math.abs(st.vy) > 1e-4 || Math.abs(st.vp) > 1e-4)) {
+      if (els.shell) els.shell.setAttribute('data-rm', rm ? '1' : '0');
+
+      if (snap?.hasData && st.active) {
+        if (st.wv < 1) st.wv = rm ? 1 : Math.min(1, st.wv + 0.011);
+        if (!st.dragging && (Math.abs(st.vy) > 0.00015 || Math.abs(st.vp) > 0.00015)) {
           st.orbitYaw += st.vy;
           st.orbitPitch = clamp(st.orbitPitch + st.vp, -0.35, 0.72);
           st.vy *= 0.90;
           st.vp *= 0.90;
         }
-        const meta = st.mode === 'poster' ? { mode: 'poster', cam: ISO_CAM } : chapterSpec(st.chap);
-        const tgtCam = meta.cam;
+        const cid = activeChapterId();
+        const spec = chapterSpec(cid, snap);
         const k = rm ? 1 : 0.085;
-        st.cam.yaw = lerp(st.cam.yaw, tgtCam.yaw + st.orbitYaw, k);
-        st.cam.pitch = lerp(st.cam.pitch, clamp(tgtCam.pitch + st.orbitPitch, 0.22, 1.30), k);
-        st.cam.zoom = lerp(st.cam.zoom, tgtCam.zoom, k);
-        st.cam.panX = lerp(st.cam.panX, tgtCam.panX, k);
-        st.cam.panY = lerp(st.cam.panY, tgtCam.panY, k);
+        if (!Number.isFinite(st.cam.yaw)) st.cam.yaw = spec.cam.yaw;
+        if (!Number.isFinite(st.cam.pitch)) st.cam.pitch = spec.cam.pitch;
+        if (!Number.isFinite(st.cam.zoom)) st.cam.zoom = spec.cam.zoom;
+        if (!Number.isFinite(st.cam.panX)) st.cam.panX = spec.cam.panX;
+        if (!Number.isFinite(st.cam.panY)) st.cam.panY = spec.cam.panY;
+        st.cam.yaw = lerp(st.cam.yaw, spec.cam.yaw + st.orbitYaw, k);
+        st.cam.pitch = lerp(st.cam.pitch, clamp(spec.cam.pitch + st.orbitPitch, 0.22, 1.30), k);
+        st.cam.zoom = lerp(st.cam.zoom, spec.cam.zoom, k);
+        st.cam.panX = lerp(st.cam.panX, spec.cam.panX, k);
+        st.cam.panY = lerp(st.cam.panY, spec.cam.panY, k);
 
         const idle = (!rm && !st.dragging && !st.hovDate) ? Math.sin((now - st.t0) * 0.00072) * 0.022 : 0;
         const cView = { yaw: st.cam.yaw + idle, pitch: st.cam.pitch, zoom: st.cam.zoom, panX: st.cam.panX, panY: st.cam.panY };
         const f = FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
-        const activeSpot = st.mode === 'poster' ? (st.spotTool || st.lockSpot) : '';
+        const activeSpot = cid === 'finale' ? (st.spotTool || st.lockSpot) : (cid === 'journey' ? st.journeyToolId : '');
         const spotObj = activeSpot ? snap.tools.find((/** @type {any} */ x) => x.id === activeSpot) : null;
-        const eraPhase = st.mode === 'story' && st.chap === 2 && st.activeEra >= 0 ? snap.phases[st.activeEra] : null;
-        const silkSpot = spotObj ? visibleVendorColor(spotObj.color, f) : (eraPhase ? visibleVendorColor(eraPhase.color, f) : '');
+        const eraPhase = cid === 'journey' && st.activeEra >= 0 ? snap.phases[st.activeEra] : null;
+        const topModelVendor = cid === 'models' && snap.topModel ? resolveModelVendor(snap.topModel.id) : '';
+        const silkSpot = spotObj
+          ? visibleVendorColor(spotObj.color, f)
+          : (eraPhase ? visibleVendorColor(eraPhase.color, f) : (topModelVendor ? visibleVendorColor(vendorColorForId(topModelVendor), f) : ''));
 
-        const bgInfo = sizeCv(els.bgCv, 728, 520);
+        const bgInfo = sizeCv(els.bgCv, 960, 540);
         if (bgInfo) drawSilkBg(bgInfo.ctx, bgInfo.w, bgInfo.h, f, now, silkSpot, rm);
 
-        const skyInfo = sizeCv(els.skyCv, 728, 520);
+        const skyInfo = sizeCv(els.skyCv, 960, 540);
         if (skyInfo) {
-          skyTargets = drawSkyline(skyInfo.ctx, skyInfo.w, skyInfo.h, f, snap, cView, st.wv, {
-            mode: meta.mode,
-            hovDate: st.mode === 'poster' ? st.hovDate : '',
-            spotTool: activeSpot,
-            spotColor: spotObj ? spotObj.color : '',
-            activeEra: st.activeEra,
-            activeWd: st.activeWd,
-            hidePin: st.mode === 'story' && (st.chap === 1 || st.chap === 2 || st.chap === 4),
-            pkLabel: peakPinLabel(snap),
-            rm
-          }, now, false, animMap);
+          if (spec.sky) {
+            skyTargets = drawSkyline(skyInfo.ctx, skyInfo.w, skyInfo.h, f, snap, cView, st.wv, {
+              mode: spec.mode,
+              hovDate: cid === 'finale' ? st.hovDate : '',
+              spotTool: cid === 'finale' ? activeSpot : '',
+              spotColor: spotObj ? spotObj.color : '',
+              activeEra: st.activeEra,
+              activeWd: st.activeWd,
+              hidePin: Boolean(spec.hidePin),
+              pkLabel: peakPinLabel(snap),
+              artRect: spec.artRect,
+              rm
+            }, now, false, animMap);
+          } else {
+            skyInfo.ctx.clearRect(0, 0, skyInfo.w, skyInfo.h);
+            skyTargets = [];
+          }
         }
 
-        if (st.mode === 'story' && !st.paused && !st.hovInteract && !st.dragging && !rm && now - st.cT0 > 7500) {
-          setChapter((st.chap + 1) % 6, false);
+        const fxInfo = sizeCv(els.fxCv, 960, 540);
+        if (fxInfo) drawStageFx(fxInfo.ctx, fxInfo.w, fxInfo.h, f, snap, cid, now, rm);
+
+        if (cid === 'clock' && snap.hasHourly) {
+          st.dialProg = rm ? 1 : Math.min(1, st.dialProg + 0.032);
+          const dialInfo = sizeCv(roleEl('dialCv'), 320, 320);
+          if (dialInfo) drawClockDial(dialInfo.ctx, dialInfo.w, dialInfo.h, f, snap, st.dialProg, st.dialHour, now, rm);
+        } else if (cid === 'journey' && snap.monthlyRiver?.hasRiver) {
+          st.riverProg = rm ? 1 : Math.min(1, st.riverProg + 0.028);
+          const rInfo = sizeCv(roleEl('riverCv'), 820, 140);
+          if (rInfo) drawRiverCanvas(rInfo.ctx, rInfo.w, rInfo.h, f, snap, st.riverProg, st.riverIdx, st.journeyToolId);
+        }
+
+        if (cid !== 'finale') {
+          const ids = getChapterIds(snap);
+          if (!st.paused && !st.stageHover && !st.hovInteract && !st.dragging && !rm && dt > 0) {
+            st.chapElapsedMs += dt;
+            const actFill = els.stBars?.querySelector('.recap-st-seg.act i');
+            if (actFill) /** @type {HTMLElement} */ (actFill).style.transform = `scaleX(${clamp(st.chapElapsedMs / STORY_CHAPTER_MS, 0, 1)})`;
+            if (st.chapElapsedMs >= STORY_CHAPTER_MS) {
+              if (st.chap < ids.length - 1) setChapter(st.chap + 1, false);
+              else st.chapElapsedMs = STORY_CHAPTER_MS;
+            }
+          } else if (rm) {
+            const actFill = els.stBars?.querySelector('.recap-st-seg.act i');
+            if (actFill) /** @type {HTMLElement} */ (actFill).style.transform = 'scaleX(1)';
+          }
         }
       }
       st.rafId = requestAnimationFrame(tick);
     }
     let sx = 0;
     let sy = 0;
+    els.stage.addEventListener('pointerenter', () => { st.stageHover = true; });
     els.stage.addEventListener('pointerdown', (/** @type {PointerEvent} */ e) => {
-      if (e.target && /** @type {HTMLElement} */ (e.target).closest('button')) return;
+      if (e.target && /** @type {HTMLElement} */ (e.target).closest('button, .recap-izone')) return;
       st.dragging = true;
       st.vy = 0;
       st.vp = 0;
       sx = e.clientX;
       sy = e.clientY;
+      st.downAt = performance.now();
       st.dragMoved = false;
       els.stage.setPointerCapture(e.pointerId);
       els.stage.style.transform = 'none';
@@ -2002,12 +3106,16 @@
       const r = els.stage.getBoundingClientRect();
       const px = e.clientX - r.left;
       const py = e.clientY - r.top;
+      if (r.width > 0 && r.height > 0) {
+        st.ptrNx = clamp(px / r.width, 0, 1);
+        st.ptrNy = clamp(py / r.height, 0, 1);
+      }
       if (!isReducedMotion() && !st.dragging && r.width > 0 && r.height > 0) {
-        const nx = px / r.width;
-        const ny = py / r.height;
-        els.stage.style.setProperty('--sx', `${(nx * 100).toFixed(1)}%`);
-        els.stage.style.setProperty('--sy', `${(ny * 100).toFixed(1)}%`);
-        els.stage.style.transform = `rotateX(${((0.5 - ny) * 2.2).toFixed(2)}deg) rotateY(${((nx - 0.5) * 2.6).toFixed(2)}deg)`;
+        els.stage.style.setProperty('--sx', `${(st.ptrNx * 100).toFixed(1)}%`);
+        els.stage.style.setProperty('--sy', `${(st.ptrNy * 100).toFixed(1)}%`);
+        els.stage.style.setProperty('--px', `${((st.ptrNx - 0.5) * 26).toFixed(1)}px`);
+        els.stage.style.setProperty('--py', `${((st.ptrNy - 0.5) * 18).toFixed(1)}px`);
+        els.stage.style.transform = `rotateX(${((0.5 - st.ptrNy) * 2.0).toFixed(2)}deg) rotateY(${((st.ptrNx - 0.5) * 2.4).toFixed(2)}deg)`;
       }
       if (st.dragging) {
         const dx = e.clientX - sx;
@@ -2023,7 +3131,7 @@
         showNote('');
         return;
       }
-      if (st.mode === 'poster' && st.snapshot?.hasData) {
+      if (activeChapterId() === 'finale' && st.snapshot?.hasData) {
         let hit = '';
         for (let i = skyTargets.length - 1; i >= 0; i -= 1) {
           if (skyTargets[i].pg.some((/** @type {number[][]} */ p) => inPoly(px, py, p))) {
@@ -2043,63 +3151,83 @@
       }
     });
     const endStagePtr = (/** @type {PointerEvent} */ e) => {
-      if (st.dragging && !st.dragMoved && st.mode === 'story' && e.type === 'pointerup') {
+      const quickTap = st.dragging && !st.dragMoved && (performance.now() - st.downAt <= 260) && e.type === 'pointerup';
+      if (quickTap && activeChapterId() !== 'finale') {
         const r = els.stage.getBoundingClientRect();
         const nx = (e.clientX - r.left) / Math.max(1, r.width);
-        if (nx < 0.28 && st.chap > 0) setChapter(st.chap - 1, false);
-        else if (nx > 0.72 && st.chap < 5) setChapter(st.chap + 1, false);
+        const ids = getChapterIds(st.snapshot);
+        dismissHint();
+        if (nx <= 0.30 && st.chap > 0) setChapter(st.chap - 1, false);
+        else if (nx > 0.30 && st.chap < ids.length - 1) setChapter(st.chap + 1, false);
       }
       st.dragging = false;
     };
     els.stage.addEventListener('pointerup', endStagePtr);
     els.stage.addEventListener('pointercancel', endStagePtr);
     els.stage.addEventListener('pointerleave', () => {
+      st.stageHover = false;
+      st.hovInteract = false;
       st.dragging = false;
       st.hovDate = '';
+      st.ptrNx = 0.5;
+      st.ptrNy = 0.5;
       showNote('');
       els.stage.style.transform = 'none';
     });
 
-    container.querySelectorAll('[data-mode]').forEach((/** @type {any} */ b) => {
-      b.onclick = () => {
-        if (st.mode === b.dataset.mode) return;
-        st.mode = b.dataset.mode;
-        st.orbitYaw = 0;
-        st.orbitPitch = 0;
-        syncView(true, false);
-      };
-    });
     container.querySelectorAll('[data-finish]').forEach((/** @type {any} */ b) => {
       b.onclick = () => {
         st.finish = b.dataset.finish;
-        syncBarLabels();
-        buildChaptersDom();
-        syncView(false, true);
+        buildChaptersDom(false);
+        syncView(false, true, true);
       };
     });
     container.querySelectorAll('[data-ratio]').forEach((/** @type {any} */ b) => {
       b.onclick = () => {
         st.ratio = b.dataset.ratio;
-        syncView(false, true);
+        syncBarLabels();
+        const finaleEl = els.chapters?.querySelector('.recap-finale');
+        if (finaleEl) finaleEl.setAttribute('data-ratio', st.ratio);
+        els.stage.dataset.ratio = activeChapterId() === 'finale' ? st.ratio : '16:9';
+        if (els.scrim && activeChapterId() === 'finale') {
+          els.scrim.dataset.scrim = st.ratio === '16:9' ? 'left' : 'top';
+        }
+        requestAnimationFrame(moveAllThumbs);
       };
     });
-    els.hideBtn.onclick = () => {
-      st.hideCost = !st.hideCost;
-      buildChaptersDom();
-      if (st.mode === 'story' && st.snapshot?.hasData) setChapter(st.chap, true);
-      syncView(false, true);
-    };
+    if (els.hideProjBtn) {
+      els.hideProjBtn.onclick = () => {
+        st.hideProjects = !st.hideProjects;
+        buildChaptersDom(false);
+        syncView(false, true, true);
+      };
+    }
     els.replayBtn.onclick = () => {
-      st.wv = isReducedMotion() ? 1 : 0.35;
-      if (st.mode === 'story') setChapter(st.chap, false);
-      else syncView(true, false);
+      if (st.pendingRefresh) {
+        st.historyRef = st.latestHistory;
+        st.sessionsRef = st.latestSessions;
+        st.projectsRef = st.latestProjects;
+        st.deviceNamesRef = st.latestDeviceNames;
+        st.pendingRefresh = false;
+        rebuildSnapshot(false, false);
+      }
+      st.paused = false;
+      st.wv = isReducedMotion() ? 1 : 0.22;
+      setChapter(0, false);
     };
-    els.pauseBtn.onclick = () => {
-      st.paused = !st.paused;
-      setChapter(st.chap, true);
+    els.pauseBtn.onclick = () => { dismissHint(); st.paused = !st.paused; syncBarLabels(); };
+    els.prevBtn.onclick = () => { dismissHint(); if (st.chap > 0) setChapter(st.chap - 1, false); };
+    els.nextBtn.onclick = () => {
+      dismissHint();
+      const ids = getChapterIds(st.snapshot);
+      if (st.chap < ids.length - 1) setChapter(st.chap + 1, false);
     };
-    els.prevBtn.onclick = () => { if (st.chap > 0) setChapter(st.chap - 1, false); };
-    els.nextBtn.onclick = () => { if (st.chap < 5) setChapter(st.chap + 1, false); };
+    els.skipFinaleBtn.onclick = () => {
+      dismissHint();
+      const ids = getChapterIds(st.snapshot);
+      setChapter(ids.length - 1, false);
+    };
+    if (els.keyHint) els.keyHint.onclick = dismissHint;
 
     els.copyBtn.onclick = async () => {
       const dataUrl = exportDataUrl();
@@ -2139,38 +3267,65 @@
     };
 
     const onKeyDown = (/** @type {KeyboardEvent} */ e) => {
-      if (!st.active || st.mode !== 'story' || !st.snapshot?.hasData) return;
+      if (!st.active || !st.snapshot?.hasData) return;
       const activeEl = /** @type {HTMLElement | null} */ (document.activeElement);
       if (activeEl && activeEl.closest('input, textarea, select, [popover]:popover-open')) return;
-      if (e.key === 'ArrowRight' && st.chap < 5) {
+      const ids = getChapterIds(st.snapshot);
+      const isFinale = activeChapterId() === 'finale';
+      if (e.key === 'ArrowRight' && st.chap < ids.length - 1) {
         e.preventDefault();
+        dismissHint();
         setChapter(st.chap + 1, false);
       } else if (e.key === 'ArrowLeft' && st.chap > 0) {
         e.preventDefault();
+        dismissHint();
         setChapter(st.chap - 1, false);
-      } else if (e.code === 'Space' && (!activeEl || activeEl === document.body || container.contains(activeEl))) {
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        dismissHint();
+        els.replayBtn.click();
+      } else if (e.key === 'End' && !isFinale) {
+        e.preventDefault();
+        dismissHint();
+        setChapter(ids.length - 1, false);
+      } else if (e.code === 'Space' && !isFinale && (!activeEl || activeEl === document.body || container.contains(activeEl))) {
         e.preventDefault();
         els.pauseBtn.click();
       }
     };
     document.addEventListener('keydown', onKeyDown);
 
-    /** @param {boolean} [animateReveal] */
-    function rebuildSnapshot(animateReveal = false) {
+    /** @param {boolean} [animateReveal] @param {boolean} [preserveProgress] */
+    function rebuildSnapshot(animateReveal = false, preserveProgress = false) {
       const snap = model.buildRecapSnapshot(st.historyRef, {
         todayKey: options.getTodayKey ? options.getTodayKey() : '',
         rangeId: st.requestedRangeId,
         clientLabel: options.clientLabel,
-        vendorColor: options.vendorColor
+        vendorColor: options.vendorColor,
+        sessions: st.sessionsRef || [],
+        projects: st.projectsRef || [],
+        deviceNames: st.deviceNamesRef || {}
       });
       st.snapshot = snap;
       st.activeWd = snap.topWeekday;
       if (snap.rangeId) st.requestedRangeId = snap.rangeId;
+      preloadBrandIcons(snap);
       animMap.clear();
       syncBarLabels();
       renderRangeSeg();
-      buildChaptersDom();
-      syncView(animateReveal, !animateReveal);
+      const shouldAnimate = Boolean(animateReveal && !preserveProgress && !hasSeenRange(snap.rangeId));
+      buildChaptersDom(shouldAnimate);
+      if ((!st.coldInitialized && snap?.hasData && !animateReveal) || (preserveProgress && snap?.hasData)) {
+        st.coldInitialized = true;
+        const chaps = Array.from(container.querySelectorAll('.recap-chap'));
+        chaps.forEach((/** @type {any} */ c) => { c.style.transition = 'none'; });
+        syncView(false, true, preserveProgress);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          chaps.forEach((/** @type {any} */ c) => { c.style.transition = ''; });
+        }));
+      } else {
+        syncView(animateReveal, !animateReveal, false);
+      }
     }
 
     /** @param {any} payload */
@@ -2181,17 +3336,55 @@
       const nextSettingsKey = `${st.locale}|${st.currency}|${payload.vendorKey || ''}|${st.reduceMotion}`;
       const deviceChanged = payload.deviceId !== undefined && payload.deviceId !== st.deviceId;
       const historyChanged = payload.history !== st.historyRef;
+      const settingsChanged = nextSettingsKey !== st.settingsKey;
+
       if (deviceChanged) {
         st.deviceId = payload.deviceId;
         st.requestedRangeId = '';
         st.lockSpot = '';
         st.lockEra = -1;
         st.activeEra = -1;
+        st.dialHour = -1;
+        st.riverIdx = -1;
+        st.journeyToolId = '';
+        st.journeyLockId = '';
+        st.sessionsRef = null;
+        st.projectsRef = null;
+        st.deviceNamesRef = undefined;
+        st.hasSessions = false;
+        st.hasProjects = false;
+        st.pendingRefresh = false;
       }
-      if (historyChanged || deviceChanged || nextSettingsKey !== st.settingsKey || !st.snapshot) {
+
+      const incomingSessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+      const incomingProjects = Array.isArray(payload.projects) ? payload.projects : [];
+      const effectiveSessions = incomingSessions.length > 0 ? incomingSessions : (st.sessionsRef || []);
+      const effectiveProjects = incomingProjects.length > 0 ? incomingProjects : (st.projectsRef || []);
+      const effectiveDeviceNames = payload.deviceNames || st.deviceNamesRef || {};
+      st.latestHistory = payload.history;
+      st.latestSessions = effectiveSessions;
+      st.latestProjects = effectiveProjects;
+      st.latestDeviceNames = effectiveDeviceNames;
+
+      const detailArrived = (!st.hasSessions && effectiveSessions.length > 0)
+        || (!st.hasProjects && effectiveProjects.length > 0);
+      const mustRebuildNow = !st.snapshot || !st.snapshot.hasData || deviceChanged || settingsChanged || detailArrived;
+
+      if (mustRebuildNow) {
+        const preserveProgress = Boolean(st.snapshot?.hasData) && !deviceChanged && !settingsChanged && detailArrived;
         st.historyRef = payload.history;
+        st.sessionsRef = effectiveSessions;
+        st.projectsRef = effectiveProjects;
+        st.deviceNamesRef = effectiveDeviceNames;
+        st.hasSessions = effectiveSessions.length > 0;
+        st.hasProjects = effectiveProjects.length > 0;
+        st.detailKey = payload.detailKey || '';
         st.settingsKey = nextSettingsKey;
-        rebuildSnapshot(false);
+        st.pendingRefresh = false;
+        rebuildSnapshot(false, preserveProgress);
+      } else if (historyChanged || payload.detailKey !== st.detailKey) {
+        st.detailKey = payload.detailKey || '';
+        st.pendingRefresh = true;
       } else {
         requestAnimationFrame(moveAllThumbs);
       }
@@ -2203,7 +3396,17 @@
       if (st.active === next) return;
       st.active = next;
       if (next) {
-        st.cT0 = performance.now();
+        st.lastTickNow = performance.now();
+        if (st.pendingRefresh) {
+          st.historyRef = st.latestHistory;
+          st.sessionsRef = st.latestSessions;
+          st.projectsRef = st.latestProjects;
+          st.deviceNamesRef = st.latestDeviceNames;
+          st.hasSessions = Array.isArray(st.sessionsRef) && st.sessionsRef.length > 0;
+          st.hasProjects = Array.isArray(st.projectsRef) && st.projectsRef.length > 0;
+          st.pendingRefresh = false;
+          rebuildSnapshot(false, true);
+        }
         requestAnimationFrame(moveAllThumbs);
         if (!st.rafId) st.rafId = requestAnimationFrame(tick);
       } else if (st.rafId) {

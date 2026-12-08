@@ -4437,7 +4437,7 @@ const allTimeSessions = allTimeSessionsApi?.createAllTimeSessionsLoader
   ? allTimeSessionsApi.createAllTimeSessionsLoader({
       fetchSessions: (snapshotId) => window.tokenMonitor.getAllTimeSessions(snapshotId),
       currentSnapshot: () => state.stats?.snapshot,
-      needed: () => (state.periodKey === 'allTime' || state.drawer?.detailPeriodKey === 'allTime')
+      needed: () => (state.periodKey === 'allTime' || state.tab === 'recap' || state.drawer?.detailPeriodKey === 'allTime')
         && typeof window.tokenMonitor?.getAllTimeSessions === 'function',
       projectSessions: (sessions) => (
         state.settings?.sessionTitlesEnabled === false && sessionTitleDisplayApi?.withoutSessionTitles
@@ -4675,8 +4675,46 @@ function renderRecap() {
     });
   }
   const { effectiveDeviceId, history } = scopedRecapHistory();
+  allTimeSessions?.ensure?.();
+  ensureSyncedSessionPages?.('allTime');
+  const recapStats = state.stats?.allTimeProjectRevisions && readAllTimeProjects
+    ? readAllTimeProjects(state.stats, state.settings)
+    : state.stats;
+  const hasAllTime = Boolean(recapStats?.periods?.allTime);
+  const recapSessions = hasAllTime && modelApi?.buildSessionList
+    ? modelApi.buildSessionList({
+        stats: recapStats,
+        periodData: recapStats.periods.allTime,
+        periodKey: 'allTime',
+        selectedDeviceId: effectiveDeviceId,
+        settings: state.settings,
+        statsMode: state.statsMode
+      })
+    : [];
+  const recapProjects = hasAllTime && modelApi?.buildWorkspaceList
+    ? modelApi.buildWorkspaceList({
+        stats: recapStats,
+        periodData: recapStats.periods.allTime,
+        periodKey: 'allTime',
+        selectedDeviceId: effectiveDeviceId,
+        settings: state.settings,
+        statsMode: state.statsMode,
+        sessions: recapSessions
+      })
+    : [];
+  /** @type {Record<string, string>} */
+  const deviceNames = {};
+  for (const dev of [...(state.stats?.devices || []), ...(state.overview?.fleet?.devices || [])]) {
+    const id = String(dev?.deviceId || dev?.id || '').trim();
+    const nm = String(dev?.deviceName || dev?.name || '').trim();
+    if (id && nm && !deviceNames[id]) deviceNames[id] = nm;
+  }
   recapController.update({
     history,
+    sessions: recapSessions,
+    projects: recapProjects,
+    deviceNames,
+    detailKey: `${recapSessions.length > 0 ? 1 : 0}:${recapProjects.length > 0 ? 1 : 0}:${state.history?.deviceHistories?.length || 0}:${recapStats?.snapshot?.source ?? ''}`,
     deviceId: effectiveDeviceId,
     locale: state.locale,
     currency: state.currency,
