@@ -285,10 +285,16 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   assert.match(source, /startDateInput\.addEventListener\('change', \(\) => \{\s*if \(draft\.periods\.length < 2\) return;/);
   assert.match(source, /scheduleBefore\.set\(created\.id, \{ id: neighbour\.id, autoRenew: neighbour\.autoRenew, endDate: neighbour\.endDate, nextRenewalOverride: neighbour\.nextRenewalOverride \}\);/);
   assert.match(source, /if \(index === periods\.length - 1 && before\?\.id === last\.id\) \{/);
-  // Cancelling on a plan's first day ends it at the next cycle, which save accepts.
-  assert.match(source, /if \(!charge \|\| charge > period\.startDate\) return charge;[\s\S]{0,200}return subscriptionApi\.nextRenewalDate\(period, after\.toISOString\(\)\.slice\(0, 10\)\);/);
-  const first = { startDate: today, interval: 'month', intervalCount: 1, autoRenew: true };
-  assert.equal(subscriptionDisplay.nextRenewalDate(first, '2026-08-02'), '2026-09-01');
+  // Cancelling ends a plan at its next unpaid charge: not on its first day, not
+  // on a renewal billed today, and not on a start still ahead.
+  const seedStart = source.indexOf('const scheduledCharge = () => {');
+  const seed = source.slice(seedStart, source.indexOf('/** @param {boolean} next */', seedStart));
+  const scheduledCharge = (startDate, on) => new Function('periodFromFields', 'today', 'subscriptionApi', `${seed}\nreturn scheduledCharge();`)(
+    () => ({ startDate, interval: 'month', intervalCount: 1, autoRenew: true }), on, subscriptionDisplay);
+  assert.equal(scheduledCharge(today, today), '2026-09-01');
+  assert.equal(scheduledCharge('2026-01-01', '2026-02-01'), '2026-03-01');
+  assert.equal(scheduledCharge('2026-01-01', '2026-02-15'), '2026-03-01');
+  assert.equal(scheduledCharge('2026-09-10', today), '2026-10-10');
   // Resubscribing keeps a cancelled plan's implied end, not just an explicit one.
   assert.match(source, /const stop = subscriptionApi\.periodCoverageStopDate\(neighbour\);\s*const kept = stop && stop < created\.startDate \? stop : null;/);
   const ended = { id: 'a', startDate: '2026-01-01', autoRenew: false, endDate: '', interval: 'month', intervalCount: 1 };

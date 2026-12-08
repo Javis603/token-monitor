@@ -666,11 +666,9 @@
     let earlierOpen = false;
     const scheduledCharge = () => {
       const period = periodFromFields({ autoRenew: true });
-      const charge = subscriptionApi.nextRenewalDate(period, today);
-      // On a plan's first day that charge is its first payment, not a renewal
-      // it could stop at; the next one is.
-      if (!charge || charge > period.startDate) return charge;
-      const after = new Date(`${charge}T00:00:00Z`);
+      // A charge due today, or on a start still ahead, is a payment already
+      // made, not a renewal the plan could stop at; the next one is.
+      const after = new Date(`${period.startDate > today ? period.startDate : today}T00:00:00Z`);
       after.setUTCDate(after.getUTCDate() + 1);
       return subscriptionApi.nextRenewalDate(period, after.toISOString().slice(0, 10));
     };
