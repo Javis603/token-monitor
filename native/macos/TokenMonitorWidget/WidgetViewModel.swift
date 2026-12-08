@@ -549,6 +549,7 @@ enum WidgetFormat {
         case "INR": "₹\(amount)"
         case "JPY": "JP¥\(amount)"
         case "SGD": "S$\(amount)"
+        case "TRY": "₺\(amount)"
         case "KRW": "₩\(amount)"
         case "CNY": "¥\(amount)"
         case "USD": "$\(amount)"

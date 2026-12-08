@@ -10,6 +10,8 @@ const { normalizePluginAuthorSkin } = require('../../src/electron/plugins/runtim
 const { networkProxySource } = require('../../src/electron/networkProxy');
 const { hubProfilesForRenderer } = require('../../src/electron/hubProfiles');
 const { CREDENTIAL_SETTING_PATHS, credentialSettingsForRenderer } = require('../../src/shared/credentialStore');
+const { normalizeCurrency } = require('../../src/shared/currency');
+const { cachedRateInfo } = require('../../src/shared/exchangeRates');
 const {
   accountFieldProjection,
   accountStatusProjection,
@@ -71,7 +73,8 @@ test('the main settings IPC projection hides provider secrets while retaining co
     codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
     workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
     claudeAccountService: () => ({ accounts: () => [], legacyAccount: () => null, loginStatuses: () => [] }),
-    effectiveRates: {}, rateCache: null, currentWindowToggleShortcutStatus: () => ({})
+    normalizeCurrency, cachedRateInfo, effectiveRates: {}, rateCache: null,
+    currentWindowToggleShortcutStatus: () => ({})
   });
   const projected = structuredClone(project());
   const encoded = JSON.stringify(projected);

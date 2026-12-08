@@ -157,14 +157,15 @@ test('the Worker matches the Node hub on tokens and currencies', async () => {
   assert.match((await unsupported.json()).message, /ZAR/);
   assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions.length, 2);
   let revision = second.updatedAt;
-  for (const currency of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TWD']) {
+  for (const currency of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TRY', 'TWD']) {
     const response = await hub.fetch(request('PUT', {
-      subscriptions: [{ ...RECORD, currency }],
+      subscriptions: [{ ...RECORD, currency, amountMinor: 49999 }],
       baseUpdatedAt: revision
     }));
     assert.equal(response.status, 200, currency);
     const written = await response.json();
     assert.equal(written.subscriptions[0].currency, currency);
+    assert.equal(written.subscriptions[0].amountMinor, 49999);
     revision = written.updatedAt;
   }
 });
