@@ -441,6 +441,17 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return published;
   }
 
+  function normalizeRefreshScope(scope) {
+    const normalized = normalizedScope(scope);
+    // OpenCode's selected Console account can change outside the app. A
+    // provider-wide read can retire the old workspace and publish the new one.
+    if (normalized.provider === 'opencode' && normalized.accountKey && snapshot.providers.some(row =>
+      row.provider === 'opencode' && row.source === 'oauth' && rowMatchesScope(row, normalized))) {
+      return { provider: 'opencode' };
+    }
+    return normalized;
+  }
+
   function canRefreshScheduledScope(scope) {
     const provider = scope.provider;
     if (!configuredProviders.has(provider)) return false;
@@ -448,9 +459,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     const rows = snapshot.providers.filter(row => row.provider === provider);
     // A cached CLI report can share the snapshot with cached RPC readings
     // during an outage. One provider-wide probe owns both local readers.
-    return rows.length <= 1 || (provider === 'antigravity'
-      && rows.some(row => row.source === 'cli')
-      && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
+    return rows.length <= 1
+      || (provider === 'opencode' && rows.some(row => row.source === 'oauth'))
+      || (provider === 'antigravity' && rows.some(row => row.source === 'cli')
+        && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
   }
 
   function scheduleResetTimer() {
@@ -465,7 +477,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       resetTimer = null;
       for (const key of next.keys || []) attemptedResetBoundaries.add(key);
       const scopes = new Map((next.scopes || []).map((scope) => {
-        const normalized = normalizedScope(scope);
+        const normalized = normalizeRefreshScope(scope);
         return [JSON.stringify(normalized), normalized];
       }));
       for (const scope of scopes.values()) {
@@ -526,7 +538,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       // skipped below still consumes its deadline instead of re-firing at once.
       recordLimitsUrgencyAttempt(burnState, due.keys, now());
       for (const [index, inputScope] of (due.scopes || []).entries()) {
-        const scope = normalizedScope(inputScope);
+        const scope = normalizeRefreshScope(inputScope);
         if (!canRefreshScheduledScope(scope)) continue;
         // A lane already running a probe is skipped whatever queued it: an
         // intent superseded by another refresh resolves its promise at once
@@ -1046,7 +1058,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
   }
 
   function refresh(scope = {}, reason = 'manual') {
-    const normalized = normalizedScope(scope);
+    const normalized = normalizeRefreshScope(scope);
     if (normalized.provider) return queueScope(normalized, reason);
     if (reason === 'manual' && started && enabled && !stopped) {
       lastScheduledFullAt = now();

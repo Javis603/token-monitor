@@ -440,7 +440,7 @@ const els = {
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
   subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
@@ -8070,10 +8070,21 @@ function homeGhostModule(kind, title, viewId, { reason, pending = false, count =
 
 // A cold start publishes each scan window as it lands, so until the full
 // record is in, an empty usage module may only be waiting for its window.
-function homeUsageGhostModule(kind, title, emptyKey) {
+function homeEmptyUsageModule(kind, title, emptyKey) {
   const pending = state.stats?.nativeRangesPending === true;
+  const reason = t(pending ? 'home.usageCollecting' : emptyKey);
+  if (!pending && (kind === 'tool' || kind === 'model')) {
+    const { module, body } = homeModuleShell(kind, title, kind);
+    module.classList.add('home-module-compact-empty');
+    const empty = document.createElement('div');
+    empty.className = 'home-module-subtitle';
+    empty.textContent = reason;
+    body.append(empty);
+    module.setAttribute('aria-description', reason);
+    return module;
+  }
   return homeGhostModule(kind, title, kind, {
-    reason: t(pending ? 'home.usageCollecting' : emptyKey),
+    reason,
     pending,
     count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, kind))
   });
@@ -8102,7 +8113,7 @@ function homeSplitRow(className, row, iconKind) {
 
 function renderHomeModelModule(period) {
   const rows = homeOverviewApi.homeModelRows(modelRowsForPeriod(period, 'tokens'), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'model'));
-  if (rows.length === 0) return homeUsageGhostModule('model', t('home.models'), 'home.noModels');
+  if (rows.length === 0) return homeEmptyUsageModule('model', t('home.models'), 'home.noModels');
   const { module, body } = homeModuleShell('model', t('home.models'), 'model');
   for (const row of rows) {
     body.append(homeSplitRow('home-model-row', row, iconKindFor({ key: row.key || row.name, modelSource: row.modelSource }, 'model')));
@@ -8121,7 +8132,7 @@ function homeToolSourceRows(period) {
 
 function renderHomeToolModule(period) {
   const rows = homeOverviewApi.homeToolRows(homeToolSourceRows(period), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'tool'));
-  if (rows.length === 0) return homeUsageGhostModule('tool', t('home.tools'), 'home.noTools');
+  if (rows.length === 0) return homeEmptyUsageModule('tool', t('home.tools'), 'home.noTools');
   const { module, body } = homeModuleShell('tool', t('home.tools'), 'tool');
   for (const row of rows) {
     body.append(homeSplitRow('home-tool-row', row, iconKindFor({ key: row.key }, 'tool')));
@@ -8192,7 +8203,7 @@ function scheduleSessionStatusRepaint(period, incompleteHint = '') {
 
 function renderHomeSessionModule(rows) {
   rows ||= window.TokenMonitorEdgeDockPresentation.recentSessionRows(state.stats, homeModulePreferencesApi.homeModuleCount(state.settings, 'session'), { ...sessionPresentationOptions(), includeRunningBeyondCap: true });
-  if (rows.length === 0) return homeUsageGhostModule('session', t('home.sessions'), 'home.noSessions');
+  if (rows.length === 0) return homeEmptyUsageModule('session', t('home.sessions'), 'home.noSessions');
   const runningCount = window.TokenMonitorEdgeDockPresentation.runningSessionSummary(rows).count;
   const meta = runningCount > 0 ? t('home.runningSessions', { count: runningCount }) : '';
   const { module, body } = homeModuleShell('session', t('home.sessions'), 'session', meta);
@@ -8324,7 +8335,7 @@ function renderHomeDeviceModule() {
     limit: Infinity
   });
   const rows = allRows.slice(0, homeModulePreferencesApi.homeModuleCount(state.settings, 'device'));
-  if (rows.length === 0) return homeUsageGhostModule('device', t('home.devices'), 'home.noDevices');
+  if (rows.length === 0) return homeEmptyUsageModule('device', t('home.devices'), 'home.noDevices');
   const { module, body } = homeModuleShell('device', t('home.devices'), 'device');
   // Devices take the same rows as Tools and Models, with the local device
   // badged and offline ones muted. A lone device owns 100%, which says
@@ -9377,7 +9388,8 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
 
 // The hero answers one of three questions — what this costs a month, what has
 // gone out this year, what has gone out since the first payment — chosen in the
-// title bar's range tabs; the share bar and legend follow whichever is asked.
+// title bar's range tabs; the primary total pins above Back to Home like
+// TOTAL TOKENS while the share bar, legend and value row scroll with the page.
 function subscriptionHero(list, groups, today, spend) {
   const scope = ['month', 'year', 'all'].includes(state.subscriptionsHeroScope) ? state.subscriptionsHeroScope : 'month';
   const monthlyUsd = groups.reduce((total, group) => total + group.monthlyUsd, 0);
@@ -9386,8 +9398,6 @@ function subscriptionHero(list, groups, today, spend) {
   const paid = scope === 'year' ? spend.year : spend.all;
   const totalUsd = scope === 'month' ? monthlyUsd : paid.totalUsd;
   const groupUsd = (group) => (scope === 'month' ? group.monthlyUsd : paid.byGroup[group.key] || 0);
-  const hero = document.createElement('section');
-  hero.className = 'subs-card subs-hero';
   const eyebrow = document.createElement('div');
   eyebrow.className = 'subs-eyebrow';
   const eyebrowLabel = document.createElement('span');
@@ -9432,11 +9442,11 @@ function subscriptionHero(list, groups, today, spend) {
         t('subscriptions.hero.paymentCount', { count: paid.count })
       ]).filter(Boolean).join(' · ');
   figure.append(amount, sub);
-  hero.append(eyebrow, figure);
 
+  const summary = [eyebrow, figure];
   const paying = groups.filter((group) => groupUsd(group) > 0).sort((a, b) => groupUsd(b) - groupUsd(a));
   if (paying.length) {
-    hero.append(subscriptionUi.shareBar(paying.map((group) => ({
+    summary.push(subscriptionUi.shareBar(paying.map((group) => ({
       weight: groupUsd(group),
       color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
     }))));
@@ -9457,8 +9467,11 @@ function subscriptionHero(list, groups, today, spend) {
       more.textContent = `+${paying.length - 4}`;
       legend.append(more);
     }
-    hero.append(legend);
+    summary.push(legend);
   }
+
+  const details = document.createElement('section');
+  details.className = 'subs-card subs-hero';
 
   if (roi) {
     const row = document.createElement('div');
@@ -9478,9 +9491,9 @@ function subscriptionHero(list, groups, today, spend) {
     caption.textContent = t('subscriptions.hero.valueMultiple');
     value.append(multiple, caption);
     row.append(label, value);
-    hero.append(row);
+    details.append(row);
   }
-  return hero;
+  return { summary, details: details.childNodes.length ? details : null };
 }
 
 // The last twelve months as each month's share of what was running, stacked by
@@ -9556,8 +9569,17 @@ function renderSubscriptionsPanel() {
   const frag = document.createDocumentFragment();
 
   if (list.length === 0) {
+    const emptySpend = {
+      since: null,
+      year: { totalUsd: 0, count: 0, byGroup: {} },
+      all: { totalUsd: 0, count: 0, byGroup: {} }
+    };
+    const { summary } = subscriptionHero(list, [], today, emptySpend);
+    els.subscriptionTotalPanel?.replaceChildren(...summary);
+    els.subscriptionTotalPanel?.classList.remove('hidden');
+
     const empty = document.createElement('section');
-    empty.className = 'home-empty';
+    empty.className = 'subs-card subs-empty-card';
     const title = document.createElement('div');
     title.className = 'home-empty-title';
     title.textContent = t('subscriptions.empty.title');
@@ -9567,14 +9589,29 @@ function renderSubscriptionsPanel() {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'home-empty-action';
+    add.dataset.icon = 'plus';
     add.textContent = t('settings.subscriptions.add');
     add.addEventListener('click', () => openSubscriptionSheet('add'));
     empty.append(title, body, add);
-    frag.append(empty);
+
+    const ghostWrap = document.createElement('div');
+    ghostWrap.className = 'subs-empty-ghost';
+    ghostWrap.setAttribute('aria-hidden', 'true');
+    ghostWrap.append(subscriptionSectionHead(t('subscriptions.view.services'), ''));
+    const ghostList = document.createElement('div');
+    ghostList.className = 'ghost-list subs-ghost-list';
+    ghostList.append(
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 2 }),
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 1 })
+    );
+    ghostWrap.append(ghostList);
+
+    frag.append(empty, ghostWrap);
     // Focus on a record that is gone moves to the one thing left to do.
     const hadFocus = panel.contains(document.activeElement);
     panel.replaceChildren(frag);
     if (hadFocus) add.focus({ preventScroll: true });
+    playSubscriptionFigures();
     return;
   }
 
@@ -9588,9 +9625,13 @@ function renderSubscriptionsPanel() {
     all: subscriptionApi.paidBetween(list, currencyApi, since || today, today, today)
   };
 
-  // The money at a glance — a month, this year or to date — its share by
-  // service, and whether the usage behind it is worth the money.
-  frag.append(subscriptionHero(list, groups, today, spend));
+  // The money at a glance — a month, this year or to date — pins above Back to
+  // Home like TOTAL TOKENS so it stays anchored while scrolling or opening
+  // Settings; the value row stays in the scrollable panel.
+  const { summary, details } = subscriptionHero(list, groups, today, spend);
+  els.subscriptionTotalPanel?.replaceChildren(...summary);
+  els.subscriptionTotalPanel?.classList.remove('hidden');
+  if (details) frag.append(details);
 
   const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
   if (upcoming.length) {
@@ -9701,9 +9742,21 @@ function renderHome() {
     else node = renderHomeTrendsModule();
     if (node) renderedModules.push({ id, node });
   }
-  const nodes = renderedModules.map(({ id, node }) => {
+  const usageHeightChanges = [];
+  const nodes = renderedModules.map(({ id, node }, index) => {
     if (node.dataset.pluginRef) return node;
     const current = [...els.homePanel.children].find((candidate) => candidate.classList.contains(`home-module-${id}`));
+    if (current && (id === 'tool' || id === 'model') && !prefersReducedMotion()) {
+      const changed = current.classList.contains('home-module-compact-empty') !== node.classList.contains('home-module-compact-empty');
+      const running = current.getAnimations().find(animation => animation.id === 'home-usage-height');
+      if (changed || running) {
+        // Rows can arrive during expansion. Retarget from the measured height
+        // and keep the original deadline unless the empty state changes again.
+        const duration = changed ? 180 : Number(running.effect.getTiming().duration) - Number(running.currentTime);
+        usageHeightChanges.push({ index, from: current.getBoundingClientRect().height, duration });
+        running?.cancel();
+      }
+    }
     return rendererDom.reconcile(current, node);
   });
   // Reconcile siblings without detaching retained plugin controls. Collector
@@ -9721,6 +9774,16 @@ function renderHome() {
   // must never observe the page with its retained content/scroll range missing.
   for (const child of [...els.homePanel.children]) {
     if (!ordered.includes(child)) child.remove();
+  }
+  // Animate the layout itself so following modules move with it and rows stay clipped.
+  for (const { index, from, duration } of usageHeightChanges) {
+    const module = nodes[index];
+    const to = module.getBoundingClientRect().height;
+    if (duration <= 0 || Math.abs(to - from) < 1) continue;
+    const frame = (height) => ({ height: `${height}px`, minHeight: '0px', overflow: 'clip', alignContent: 'start' });
+    module.animate([frame(from), frame(to)], {
+      id: 'home-usage-height', duration, easing: 'cubic-bezier(.25,.6,.3,1)'
+    });
   }
   // Attached now, so meters and readings can measure and animate. Page entry
   // grows the meters from zero like the other breakdowns' bars.
@@ -14633,7 +14696,7 @@ function antigravityAcpSourceGroup(sources) {
   disclosure.className = 'tool-health-auto-source';
   disclosure.open = antigravityAcpDisclosureOpen;
   const summary = document.createElement('summary');
-  summary.textContent = 'T3 Code ACP';
+  summary.textContent = 'Antigravity ACP';
   summary.addEventListener('click', (event) => {
     event.preventDefault();
     antigravityAcpDisclosureOpen = !disclosure.open;

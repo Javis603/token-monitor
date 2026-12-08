@@ -806,6 +806,44 @@ test('reading archived Qoder History preserves a newer live day and its prices',
   }
 });
 
+test('Qoder import reconciliation updates a matching live snapshot and shared model components', () => {
+  const date = '2026-07-17';
+  const timeZone = 'Asia/Hong_Kong';
+  const todayKey = '2026-07-18';
+  const retained = captureLiveDailyHistory({}, {
+    totalTokens: 27,
+    costUsd: 4,
+    capabilities: { tokenComponents: true },
+    outputTokens: 7,
+    clients: { qoder: 14, codex: 13 },
+    clientCosts: { qoder: 2, codex: 2 },
+    clientModels: { qoder: { 'gpt-5': 9, 'qoder-pro': 5 }, codex: { 'gpt-5': 13 } },
+    clientModelCosts: { qoder: { 'gpt-5': 1, 'qoder-pro': 1 }, codex: { 'gpt-5': 2 } },
+    clientOutputs: { qoder: 4, codex: 3 },
+    models: { 'gpt-5': 22, 'qoder-pro': 5 },
+    modelOutputs: { 'gpt-5': 5, 'qoder-pro': 2 }
+  }, { todayKey: date, timeZone });
+  const corrected = { ...client('qoder', 'auto', 14, 0, 1), tokens: { input: 10, output: 4 } };
+  const options = { todayKey, timeZone, reconcileQoderHistory: true };
+  const aggregateOnly = { ...client('codex', 'gpt-5', 13, 1, 1), tokenComponentsAvailable: false };
+  const differentComponents = { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 12, output: 1 } };
+  const startingArchive = captureDailyHistoryArchive(retained, graph(date, [aggregateOnly]), { todayKey, timeZone });
+  for (const codexRows of [[differentComponents], [], [aggregateOnly]]) {
+    const archive = captureDailyHistoryArchive(startingArchive, graph(date, [corrected, ...codexRows]), options);
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
+    assert.equal(day.tokens, 27);
+    assert.equal(day.outputTokens, 7);
+    assert.equal(day.perModel.auto?.tokens, 14);
+    assert.equal(day.perModel.auto.outputTokens, 4);
+    assert.equal(day.perModel.auto.cost, 0);
+    assert.equal(day.perClient.codex.outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].tokens, 13);
+    assert.equal(day.perModel['gpt-5'].outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].cost, 2);
+    assert.equal(day.perModel['qoder-pro'], undefined);
+  }
+});
+
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;

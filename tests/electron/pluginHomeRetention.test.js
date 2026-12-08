@@ -102,6 +102,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
       standalone.set(ref, { node, control });
     } }, homeSessionRenderPending: false,
     sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
+    prefersReducedMotion: () => true,
     rendererDom: require('../../src/electron/renderer/domReconcile').create({ nodesFor: node => composition.nodesFor(node) }),
     homeModuleIds: () => modules, loadHomeHistory() {}, HOME_PERIOD_MODULE_TITLES: {}, HOME_USAGE_MODULE_TITLES: {},
     homeModulePreferencesApi: { homeModuleCount: () => 5, isPluginModuleId: placements.isHomeToken },

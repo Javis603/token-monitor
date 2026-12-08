@@ -901,11 +901,10 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     }
   }
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
-  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : '';
-  if (rows.length === 0) {
-    els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(selection?.size ? 'dashboard.filter.empty' : 'dashboard.empty'))}</div>`;
-    return;
-  }
+  // Only confirmed empty history claims "no usage history yet"; pending loads,
+  // active filters, and ranges outside older history leave the head blank.
+  const confirmedEmpty = rows.length === 0 && !selection?.size && allRows.length === 0 && Boolean(state.history);
+  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : (confirmedEmpty ? t('dashboard.empty') : '');
   const head = `<div class="dash-ledger-row is-head">`
     + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
     + `<span>${escapeHtml(t(axis === 'model' ? 'dashboard.filter.topModel' : 'dashboard.ledger.topTool'))}</span>`
@@ -913,6 +912,21 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
     + `</div>`;
+  if (rows.length === 0) {
+    if (selection?.size) {
+      els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>`;
+      return;
+    }
+    const ghostRow = `<div class="dash-ledger-row is-ghost">`
+      + `<span><span class="ghost-bar is-label"></span></span>`
+      + `<span class="dash-ledger-tool"><span class="dash-bd-swatch ghost-fill"></span><span class="ghost-bar is-name"></span></span>`
+      + `<span class="dash-ledger-num"><span class="ghost-bar is-num"></span></span>`
+      + `<span class="dash-ledger-num"><span class="ghost-bar is-num"></span></span>`
+      + `<span class="dash-ledger-delta"><span class="ghost-bar is-num-sm"></span></span>`
+      + `</div>`;
+    els.dailyLedger.innerHTML = head + `<div class="ghost-list dash-ghost-list--ledger" aria-hidden="true">${ghostRow.repeat(5)}</div>`;
+    return;
+  }
   const scope = JSON.stringify([state.range, state.selectedDeviceId, axis, [...(selection || [])].sort()]);
   const lastPage = Math.ceil(rows.length / 60) - 1;
   const page = state.ledgerPage?.scope === scope ? Math.min(state.ledgerPage.index, lastPage) : 0;
@@ -1019,12 +1033,64 @@ function renderTrends(daily) {
   const entryMotion = entering || state.motion === 'entry';
   const animate = (entering || state.motion !== 'none') && !prefersReducedMotion();
   const selection = state.trendSelection[state.stackBy];
+  const hasRecorded = daily.some((day) => day.hasRecord !== false);
   const noMatch = selection.size > 0 && !daily.some(day => day.tokens > 0 || day.cost > 0);
-  if (daily.length === 0 || noMatch) {
-    const message = noMatch ? `<div class="dash-trend-filter-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>` : '';
-    patchDashboardMarkup(els.chart, message);
+  if (daily.length === 0 || !hasRecorded || noMatch) {
+    if (noMatch) {
+      patchDashboardMarkup(els.chart, `<div class="dash-trend-filter-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>`);
+    } else {
+      const { w, h } = chartSize();
+      const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 18 };
+      const innerW = Math.max(1, w - pad.padLeft - pad.padRight);
+      const innerH = Math.max(1, h - pad.padTop - pad.padBottom);
+      const spanDays = state.range === 'all' ? 30 : Math.max(7, Number(state.range) || 30);
+      const count = spanDays <= 7 ? 7 : 24;
+      const endMs = Date.parse(`${todayKey()}T00:00:00Z`);
+      const stepDays = count > 1 ? (spanDays - 1) / (count - 1) : 1;
+      const labels = Array.from({ length: count }, (_, i) => {
+        const dayMs = endMs - Math.round((count - 1 - i) * stepDays) * 86400000;
+        return new Date(dayMs).toISOString().slice(0, 10);
+      });
+      const grid = [0.25, 0.5, 0.75, 1].map((f) => {
+        const y = (pad.padTop + innerH * (1 - f)).toFixed(1);
+        return `<line class="grid-line" x1="${pad.padLeft}" y1="${y}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${y}"></line>`;
+      }).join('');
+      const baseline = `<line class="axis-base" x1="${pad.padLeft}" y1="${(pad.padTop + innerH).toFixed(1)}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${(pad.padTop + innerH).toFixed(1)}"></line>`;
+      const slot = innerW / count;
+      const every = axisEvery(labels);
+      const ratios = [0.24, 0.36, 0.3, 0.48, 0.42, 0.56, 0.38, 0.62, 0.5, 0.44, 0.68, 0.54, 0.4, 0.58, 0.46, 0.34, 0.52, 0.64, 0.48, 0.38, 0.56, 0.44, 0.52, 0.36];
+      const marks = labels.map((day, index) => {
+        const cx = pad.padLeft + index * slot + slot / 2;
+        const axis = index % every === 0
+          ? `<text class="axis-label" x="${cx.toFixed(1)}" y="${h - 4}" text-anchor="middle">${escapeHtml(shortDate(day))}</text>`
+          : '';
+        if (state.mode === 'kline') {
+          const bodyW = Math.max(6, slot * 0.44);
+          const high = ratios[index % ratios.length];
+          const low = Math.max(0.08, high - 0.24);
+          const top = Math.max(low + 0.06, high - 0.05);
+          const bottom = Math.min(top - 0.04, low + 0.06);
+          const yHigh = pad.padTop + innerH * (1 - high);
+          const yLow = pad.padTop + innerH * (1 - low);
+          const yTop = pad.padTop + innerH * (1 - top);
+          const bodyH = Math.max(6, (top - bottom) * innerH);
+          return `<line class="dash-trend-ghost-wick" x1="${cx.toFixed(1)}" y1="${yHigh.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yLow.toFixed(1)}"></line>`
+            + `<rect class="dash-trend-ghost-body" x="${(cx - bodyW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bodyH.toFixed(1)}" rx="2"></rect>`
+            + axis;
+        }
+        const barW = Math.max(6, slot * 0.58);
+        const barH = Math.max(6, innerH * ratios[index % ratios.length]);
+        const y = pad.padTop + innerH - barH;
+        return `<rect class="dash-subs-ghost-bar" x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3"></rect>` + axis;
+      }).join('');
+      patchDashboardMarkup(
+        els.chart,
+        `<svg class="dash-chart dash-subs-ghost-chart" viewBox="0 0 ${w} ${h}" width="100%" height="100%" aria-hidden="true">${grid}${baseline}${marks}</svg>`
+      );
+    }
     els.legend.innerHTML = '';
     state.chartModel = null;
+    state.chartKind = state.mode === 'kline' ? 'candle' : 'bars';
     return;
   }
   const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 56 };
@@ -4478,7 +4544,7 @@ function renderNow() {
   const hasHistory = (state.history?.daily || []).length > 0 || (state.history?.monthly || []).length > 0;
   const accountingStatus = overview?.hero.accountingStatus;
   const hasStats = accountingStatus === 'ready' || accountingStatus === 'partial';
-  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab === 'subscriptions');
+  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab === 'subscriptions' || state.tab === 'trends');
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');

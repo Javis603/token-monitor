@@ -11067,7 +11067,9 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
    the token total and live rate too, and its own range tabs take the period
    tabs' place. */
 .view-icon-plugin { -webkit-mask-image: url("icons/settings/plugins.svg"); mask-image: url("icons/settings/plugins.svg"); }
-.shell:is(.plugin-page-mode, .subscriptions-mode) > .total-panel,
+.shell:is(.plugin-page-mode, .subscriptions-mode) > .total-panel:not(.subscription-total-panel),
+.shell:not(.subscriptions-mode) > .subscription-total-panel,
+.shell.plugin-page-mode > .subscription-total-panel,
 .shell.plugin-page-mode .title-controls > .tabs,
 .shell.subscriptions-mode .title-controls > #periodTabs,
 .shell:is(.plugin-page-mode, .subscriptions-mode) :is(.live-token-rate, .live-token-rate-card) { display: none; }
@@ -11925,7 +11927,7 @@ button.subs-plan-head:hover { background: rgba(var(--overlay-rgb), 0.04); }
   grid-auto-rows: max-content;
   gap: 8px;
   overflow: hidden auto;
-  padding: 0 2px 4px 0;
+  padding: 0 2px 0 0;
   scrollbar-width: none;
 }
 .subscriptions-panel::-webkit-scrollbar { width: 0; height: 0; }
@@ -11936,6 +11938,18 @@ button.subs-plan-head:hover { background: rgba(var(--overlay-rgb), 0.04); }
   border-radius: 12px;
   background: rgba(var(--overlay-rgb), 0.035);
   box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.08);
+}
+.subscription-total-panel {
+  display: grid;
+  gap: 10px;
+  padding: 2px 2px 6px;
+}
+@media (max-height: 240px) {
+  .subscriptions-panel,
+  .subscription-total-panel :is(.subs-share, .subs-legend) { display: none; }
+}
+@media (max-height: 200px) {
+  .subscription-total-panel { gap: 4px; padding: 2px 2px; }
 }
 .subs-hero { gap: 10px; padding: 12px 12px 11px; }
 /* The widget page's summaries (the total, what renews next, the spend chart)
@@ -12185,6 +12199,47 @@ button.subs-row:focus-visible,
 }
 .subs-acc-fold + .subs-fold-body > .subs-acc:first-child { padding-top: 2px; }
 .subs-service.is-ended { opacity: 0.6; }
+.subs-tile.is-ghost-tile {
+  background: rgba(var(--line-rgb), 0.12);
+  box-shadow: none;
+}
+.subs-ring-ghost {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px rgba(var(--line-rgb), 0.12);
+}
+.subs-empty-card {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px 18px;
+  text-align: center;
+}
+.subs-empty-card .home-empty-body {
+  max-width: none;
+  color: var(--muted);
+  text-wrap: balance;
+}
+.subs-empty-card .home-empty-action {
+  margin-top: 4px;
+  padding: 0 12px;
+  font-weight: 600;
+}
+.subs-empty-ghost {
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+.subs-empty-ghost .subs-head-title { opacity: 0.52; }
+.subs-ghost-list {
+  display: grid;
+  gap: 8px;
+  opacity: 0.68;
+  -webkit-mask-image: linear-gradient(to bottom, #000 18%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 18%, transparent 100%);
+}
 /* Home module: the same runway and rows, flat inside the module. */
 .home-subs-runway { padding: 4px 0 2px; }
 .home-subs-runway .subs-runway-wrap { padding: 0 12px; }
