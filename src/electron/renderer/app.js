@@ -6950,7 +6950,9 @@ function renderTrends() {
     ? `<div class="trend-entry-filter" role="group" aria-label="${t('trends.filterEntry')}">`
       + ['', ...entryChoices].map((choice) => {
         const label = choice ? entryLabels[choice] || choice : t('sessions.allEntries');
-        return `<button type="button" class="session-tool-filter-button trend-entry-chip" data-entry="${choice}" aria-pressed="${String((state.trendEntryFilter || '') === choice)}">${label}</button>`;
+        // The reconciliation key keeps focus on the same entry when a new
+        // choice changes the sorted order.
+        return `<button type="button" class="session-tool-filter-button trend-entry-chip" data-key="entry:${choice}" data-entry="${choice}" aria-pressed="${String((state.trendEntryFilter || '') === choice)}">${label}</button>`;
       }).join('')
     + '</div>'
     : '';
