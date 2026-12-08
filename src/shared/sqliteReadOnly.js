@@ -1,10 +1,16 @@
 'use strict';
 
-let sqlite = null;
-try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+// Lazy-load node:sqlite on first read so importing path helpers or metadata
+// modules does not trigger Node 22's ExperimentalWarning for collectors that
+// never touch a SQLite-backed client.
+let sqlite;
 
 function resolveSqlite(deps) {
-  return deps.sqlite !== undefined ? deps.sqlite : sqlite;
+  if (deps && deps.sqlite !== undefined) return deps.sqlite;
+  if (sqlite === undefined) {
+    try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+  }
+  return sqlite;
 }
 
 function openDb(dbPath, sqliteMod) {

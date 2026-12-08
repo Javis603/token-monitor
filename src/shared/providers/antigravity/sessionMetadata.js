@@ -9,8 +9,9 @@ const { discoverAntigravityAcpPaths } = require('./acpPaths');
 const { antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
-const { normalizeSessionContext } = require('../../sessionContext');
-const { cliContextPath, readCliContext } = require('./cliContext');
+const { normalizeSessionContext, shouldReadSessionContext } = require('../../sessionContext');
+const { cliContextPath, readCliContextState } = require('./cliContext');
+const { readAntigravitySessionContexts } = require('./sessionContext');
 
 // Deferred like cursor: importing this resolver must not emit Node's
 // experimental node:sqlite warning for collectors that never see an Antigravity row.
@@ -338,7 +339,35 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     homeDir: home,
     useEnvRoot: !context.deps?.scopedHome
   });
-  const cliReadings = readCliContext(sqlite, cliContextPath({ homeDir: home, env }), sessionIds, context.now ?? Date.now());
+  const now = Number.isFinite(context.now) ? context.now : Date.now();
+  const { readings: cliReadings, unavailable: cliUnavailable } = readCliContextState(
+    sqlite,
+    cliContextPath({ homeDir: home, env }),
+    sessionIds,
+    now
+  );
+  const liveDbIds = [];
+  if (!cliUnavailable) {
+    for (const sessionId of sessionIds) {
+      const key = `antigravity:${sessionId}`;
+      if (t3Relations.has(key) || ambiguous?.has(key) || cliReadings.has(sessionId)) continue;
+      const turn = turns.get(sessionId);
+      const live = (turn?.inputAt && shouldReadSessionContext(new Date(turn.inputAt).toISOString(), now))
+        || Object.values(context.periods || {}).some((period) => (
+          shouldReadSessionContext(period?.sessions?.[key]?.lastUsedAt, now)
+        ));
+      if (live) liveDbIds.push(sessionId);
+    }
+  }
+  const dbReadings = liveDbIds.length
+    ? readAntigravitySessionContexts(liveDbIds, {
+      sqlite,
+      home,
+      env,
+      useEnvRoot: !context.deps?.scopedHome,
+      deps: context.deps
+    })
+    : new Map();
   for (const sessionId of sessionIds) {
     const key = `antigravity:${sessionId}`;
     const previous = context.metadata?.get(key);
@@ -399,11 +428,19 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (ambiguous?.has(key) || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
       result.set(sessionId, { catalogOnly: true, ...result.get(sessionId), t3ThreadRevoked: true });
     }
-    let contextReading = !match && !ambiguous?.has(key) ? cliReadings.get(sessionId) : undefined;
+    let contextReading;
     if (match && Object.hasOwn(match, 'contextUsage')) {
       const { contextTokens, contextWindow } = match.contextUsage;
       contextReading = Number.isSafeInteger(contextTokens) && Number.isSafeInteger(contextWindow)
         ? normalizeSessionContext(match.contextUsage) : null;
+    } else if (!match && !ambiguous?.has(key)) {
+      if (cliUnavailable) {
+        if (previous && Object.hasOwn(previous, 'contextWindow')) {
+          contextReading = normalizeSessionContext(previous) || { contextTokens: 0, contextWindow: 0 };
+        }
+      } else {
+        contextReading = cliReadings.has(sessionId) ? cliReadings.get(sessionId) : dbReadings.get(sessionId);
+      }
     }
     if (contextReading !== undefined || Object.hasOwn(previous || {}, 'contextWindow')) {
       result.set(sessionId, {

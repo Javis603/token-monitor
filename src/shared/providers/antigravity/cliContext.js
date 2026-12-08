@@ -14,27 +14,51 @@ function cliContextPath(options) {
 }
 
 /**
- * @param {typeof import('node:sqlite')} sqlite
+ * @param {typeof import('node:sqlite') | null | undefined} sqlite
+ * @param {string} file
+ * @param {Set<string>} ids
+ * @param {number} now
+ * @returns {{ readings: Map<string, { contextTokens: number, contextWindow: number }>, unavailable: boolean }}
+ */
+function readCliContextState(sqlite, file, ids, now) {
+  /** @type {Map<string, { contextTokens: number, contextWindow: number }>} */
+  const readings = new Map();
+  if (typeof sqlite?.DatabaseSync !== 'function' || !fs.existsSync(file)) {
+    return { readings, unavailable: false };
+  }
+  let db;
+  try {
+    db = new sqlite.DatabaseSync(file, { readOnly: true });
+    try { db.exec('PRAGMA busy_timeout = 250'); } catch (_) {}
+    const hasTable = Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'context_readings'").get()
+    );
+    if (!hasTable) return { readings, unavailable: false };
+    const rows = db.prepare(`SELECT session_id, used, capacity FROM context_readings
+      WHERE session_id IN (SELECT value FROM json_each(?)) AND observed_at >= ?`)
+      .all(JSON.stringify([...ids]), now - CONTEXT_READ_WINDOW_MS);
+    for (const row of rows) {
+      readings.set(String(row.session_id), normalizeSessionContext({ contextTokens: row.used, contextWindow: row.capacity })
+        || { contextTokens: 0, contextWindow: 0 });
+    }
+    return { readings, unavailable: false };
+  } catch (_) {
+    // Signal a transiently locked or unreadable store so callers do not fall
+    // back to a stale conversation DB and resurrect a cleared CLI reading.
+    return { readings: new Map(), unavailable: true };
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * @param {typeof import('node:sqlite') | null | undefined} sqlite
  * @param {string} file
  * @param {Set<string>} ids
  * @param {number} now
  */
 function readCliContext(sqlite, file, ids, now) {
-  const readings = new Map();
-  if (!fs.existsSync(file)) return readings;
-  let db;
-  try {
-    db = new sqlite.DatabaseSync(file, { readOnly: true });
-    const rows = db.prepare(`SELECT session_id, used, capacity FROM context_readings
-      WHERE session_id IN (SELECT value FROM json_each(?)) AND observed_at >= ?`)
-      .all(JSON.stringify([...ids]), now - CONTEXT_READ_WINDOW_MS);
-    for (const row of rows) {
-      readings.set(row.session_id, normalizeSessionContext({ contextTokens: row.used, contextWindow: row.capacity })
-        || { contextTokens: 0, contextWindow: 0 });
-    }
-  } catch (_) { /* Missing status-line configuration or a concurrent write. */ }
-  finally { db?.close(); }
-  return readings;
+  return readCliContextState(sqlite, file, ids, now).readings;
 }
 
 /** @param {unknown} payload */
@@ -77,4 +101,4 @@ if (require.main === module) {
   } catch (_) { /* Retry on the next frame. */ }
 }
 
-module.exports = { cliContextPath, readCliContext };
+module.exports = { cliContextPath, readCliContext, readCliContextState };

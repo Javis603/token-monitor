@@ -94,6 +94,11 @@ function customScanPathLimitError(value, options = {}) {
   return total > MAX_CUSTOM_SCAN_PATHS ? CUSTOM_SCAN_PATH_LIMIT_ERRORS.GLOBAL : '';
 }
 
+/**
+ * @param {unknown} value
+ * @param {{ platform?: NodeJS.Platform, allowedClients?: Set<string> }} [options]
+ * @returns {Record<string, string[]>}
+ */
 function normalizeCustomScanPaths(value, options = {}) {
   const pathsByClient = validCustomScanPaths(value, options);
   const result = {};
