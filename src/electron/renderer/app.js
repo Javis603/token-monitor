@@ -4168,8 +4168,10 @@ function subscriptionRowMeta(subscription, account) {
   if (endDate) {
     const date = subscriptionText.shortDateText(currentLocale(), endDate);
     // A plan handing over to the next one renews into it; only a real stop ends.
-    const ending = subscriptionApi.subscriptionStatus(subscription, today) === 'cancelling';
-    parts.push(t(ending ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn', { date }));
+    const status = subscriptionApi.subscriptionStatus(subscription, today);
+    const key = status === 'ended' ? 'subscriptions.record.endedOn'
+      : status === 'cancelling' ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn';
+    parts.push(t(key, { date }));
   }
   return parts.join(' · ');
 }

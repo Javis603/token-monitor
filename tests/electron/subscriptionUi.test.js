@@ -344,8 +344,6 @@ test('Settings keeps cents and real ends, custom adds keep their name, and a can
   // Totals in Settings carry cents like the rows above them.
   assert.match(app, /total: subscriptionText\.usdText\(currencyApi, currentCurrency\(\), subscriptionApi\.monthlyTotalUsd\(list, currencyApi\)\)/);
   assert.match(app, /facts\.push\(`\$\{subscriptionText\.usdText\(currencyApi, currentCurrency\(\), group\.monthlyUsd\)\}/);
-  // "Ends on" only for a record that really stops; a handover renews.
-  assert.match(app, /const ending = subscriptionApi\.subscriptionStatus\(subscription, today\) === 'cancelling';/);
   // A deleted record hands focus to Add.
   assert.match(app, /\(row\?\.querySelector\('\.subscription-row-edit'\) \|\| els\.subscriptionAddToggle\)\?\.focus\(\);/);
   // Adding to a custom service starts on its name.

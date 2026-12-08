@@ -4077,6 +4077,12 @@ test('the settings row is titled by account and carries the plan name in its met
   const named = { provider: 'codex', planName: 'Plus', startDate: '2026-06-08', autoRenew: true, binding: { accountEmail: 'b@example.com' } };
   assert.match(metaFor(named, null), /^Plus · Monthly/);
   assert.doesNotMatch(metaFor({ ...named, binding: {} }, null), /^Plus/);
+
+  // The date reads as a renewal, a coming stop, or a stop already past.
+  const today = require('../../src/shared/subscriptionDisplay').todayString();
+  assert.match(metaFor(named, null), /settings\.subscriptions\.renewsOn\(/);
+  assert.match(metaFor({ ...named, startDate: today, autoRenew: false }, null), /settings\.subscriptions\.endsOn\(/);
+  assert.match(metaFor({ ...named, startDate: '2025-01-01', autoRenew: false }, null), /subscriptions\.record\.endedOn\(2025-02-01\)/);
 });
 
 test('a subscription card belongs to one account, and a group header summarises', () => {
