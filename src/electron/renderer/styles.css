@@ -11549,17 +11549,20 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 }
 .subs-ring-label.is-long { font-size: 0.4375rem; letter-spacing: -0.02em; }
 .subs-ring.is-urgent .subs-ring-label { color: var(--yellow); }
+/* The Dashboard hero's ribbon at the widget's thickness: a pill track whose
+   segments keep their own softened corners. */
 .subs-share {
   display: flex;
   height: 6px;
   gap: 2px;
   overflow: hidden;
-  border-radius: 3px;
-  background: rgba(var(--line-rgb), 0.06);
+  border-radius: 999px;
+  background: rgba(var(--overlay-rgb), 0.05);
 }
 .subs-share-seg {
   min-width: 3px;
   flex-basis: 0;
+  border-radius: 2px;
   background: var(--sub-brand);
 }
 /* Spend by month: thin columns stacked by service. */
