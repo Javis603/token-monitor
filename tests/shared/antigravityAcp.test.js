@@ -21,7 +21,8 @@ const {
 installInProcessWatchHost(test);
 
 function fixture(t) {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-acp-'));
+  // Use the same long, real paths the Windows watcher emits for temp roots.
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-acp-')));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const env = { T3CODE_HOME: '~/t3 profiles' };
   const addProfile = (profile, create = true) => {
@@ -131,7 +132,7 @@ test('ACP watches a profile with a comma without sending it through the extra-di
 });
 
 test('the watcher accepts a new Orca slot and refreshes all windows and History', async t => {
-  const homeDir = fs.realpathSync.native(fixture(t).homeDir);
+  const { homeDir } = fixture(t);
   // The watch host must use the collector's resolved Orca root when their
   // platform options differ.
   const options = process.platform === 'linux'
