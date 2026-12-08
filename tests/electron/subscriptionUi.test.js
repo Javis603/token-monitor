@@ -208,14 +208,15 @@ test('the Dashboard calendar list scrolls inside the row instead of growing it',
   const view = read('dashboard/subscriptionsView.js');
   // Beside the overview the card takes the row's height and its list scrolls;
   // stacked, it keeps its own height.
-  assert.match(css, /@media \(min-width: 901px\) \{\s*\.dash-subs-top > \.dash-subs-calendar-card \{ contain: size; \}\s*\.dash-subs-calendar-card > \.dash-subs-calendar-list \{ flex: 1 1 0; min-height: 0; overflow-y: auto; \}/);
+  assert.match(css, /@media \(min-width: 901px\) \{\s*\.dash-subs-top > \.dash-subs-calendar-card \{ contain: size; \}[^}]*?\*\/\s*\.dash-subs-calendar-card > \.dash-subs-calendar-list \{ flex: 1 1 0; min-height: 0; overflow-y: auto; scrollbar-width: none; \}\s*\.dash-subs-calendar-card > \.dash-subs-calendar-list::-webkit-scrollbar \{ display: none; \}/);
   assert.match(css, /\.dash-subs-calendar-list \{ display: grid; grid-auto-rows: max-content;/);
   // Every upcoming charge is listed; none past a fourth is dropped.
   assert.match(view, /for \(const item of upcoming\) body\.append\(upcomingRow\(item\)\);/);
   assert.doesNotMatch(view, /upcoming\.slice\(0, 4\)/);
   // A redraw of the same list keeps its scroll position.
   assert.match(view, /const scrollTop = previous\.list === listKey \? previous\.card\?\.querySelector\('\.dash-subs-calendar-list'\)\?\.scrollTop \|\| 0 : 0;/);
-  assert.match(read('overlayScrollbar.js'), /'\.dash-subs-calendar-list'/);
+  // It scrolls without a bar, like the Dashboard's other in-card lists.
+  assert.doesNotMatch(read('overlayScrollbar.js'), /dash-subs-calendar-list/);
 });
 
 test('the Dashboard tab replays its entry, and the calendar eases what a press changed', () => {
