@@ -56,6 +56,19 @@ test('a subagent group carries one entry label across its members', () => {
   assert.equal(mixed.sessionEntry, '',
     'a mixed group filters like the unattributed remainder');
   assert.equal(mixed.entryLabel, 'Mixed entries');
+  // The production options build the label map with the mixed key present;
+  // a map without it must not silently drop the explanation.
+  const productionOptions = rows2 => groupSessionRows(rows2, {
+    subagents: {
+      countLabel: n => n + ' subagents',
+      entryLabels: {
+        t3: 'T3', 'codex-cli': 'Codex CLI', 'antigravity-cli': 'Antigravity CLI',
+        mixed: 'Mixed entries', unknown: 'Unknown'
+      }
+    }
+  }).find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.equal(productionOptions([mixedT3Root, cliChild, secondChild]).entryLabel, 'Mixed entries',
+    'the production-shaped options include the mixed key');
 });
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{

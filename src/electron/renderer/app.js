@@ -3997,9 +3997,14 @@ function sessionPresentationOptions() {
       unattributedLabel: t('dashboard.tooltip.unclassified'),
       formatTokens: formatDetailTokens,
       // The group row must explain itself like its member rows when an entry
-      // filter keeps the whole group.
+      // filter keeps the whole group; members spanning several entries get
+      // the neutral mixed label.
       ...(state.breakdown === 'session' && state.sessionEntryFilter
-        ? { entryLabels: { ...sessionEntryLabels(), unknown: t('sessions.entryUnknown') } }
+        ? { entryLabels: {
+            ...sessionEntryLabels(),
+            mixed: t('sessions.entryMixed'),
+            unknown: t('sessions.entryUnknown')
+          } }
         : {})
     },
     backgroundReviews: {
