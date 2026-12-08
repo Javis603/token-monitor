@@ -278,6 +278,24 @@ test('the editor asks only for a service, since binding an account is optional',
   assert.doesNotMatch(i18n, /errorAccount['"]: ['"][^'"]*(account|帳號|账号|계정|アカウント|cuenta|conta)/i);
 });
 
+test('the Subscriptions total sits in the pinned total-panel slot above Back to Home and collapses cleanly in compact strip height', () => {
+  const html = read('index.html');
+  const css = read('styles.css');
+  const app = read('app.js');
+  // #subscriptionTotalPanel sits between .total-panel and #viewBackRow so it stays pinned like TOTAL TOKENS.
+  assert.match(html, /<section class="total-panel">[\s\S]*?<\/section>\s*<section id="subscriptionTotalPanel" class="total-panel subscription-total-panel hidden"><\/section>\s*<div id="viewBackRow"/);
+  // Token total hides in subscriptions mode without hiding the subscription total panel.
+  assert.match(css, /\.shell:is\(\.plugin-page-mode, \.subscriptions-mode\) > \.total-panel:not\(\.subscription-total-panel\),/);
+  assert.match(css, /\.shell:not\(\.subscriptions-mode\) > \.subscription-total-panel,/);
+  // Compact strip progressive collapse must follow .subscriptions-panel { ... display: grid ... } so cascade order hides populated lists and secondary bars while keeping the empty state reachable.
+  const panelRule = css.match(/\.subscriptions-panel\s*\{[^}]*display:\s*grid;/);
+  const compactCollapse = css.match(/@media\s*\(max-height:\s*240px\)\s*\{\s*\.subscriptions-panel:not\(:has\(>\s*\.home-empty\)\),\s*\.subscription-total-panel\s*:is\(\.subs-share,\s*\.subs-legend\)\s*\{\s*display:\s*none;\s*\}\s*\}/);
+  assert.ok(panelRule && compactCollapse && compactCollapse.index > panelRule.index);
+  // Empty state hides the pinned total panel; populated state renders summary directly into it.
+  assert.match(app, /if \(list\.length === 0\) \{\s*els\.subscriptionTotalPanel\?\.replaceChildren\(\);\s*els\.subscriptionTotalPanel\?\.classList\.add\('hidden'\);/);
+  assert.match(app, /els\.subscriptionTotalPanel\?\.replaceChildren\(\.\.\.summary\);\s*els\.subscriptionTotalPanel\?\.classList\.remove\('hidden'\);/);
+});
+
 test('the Dashboard view tabs hold still when Subscriptions hides the period control', () => {
   const html = read('dashboard/dashboard.html');
   const css = read('dashboard/dashboard.css');
