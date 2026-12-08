@@ -1293,6 +1293,22 @@
       // Enter in the picker's search or on the summary is not a save.
       if (form.dataset.step !== 'form') return;
       setError('');
+      // A payment typed but not yet added is part of what Save means; one that
+      // Add entry took has already cleared these inputs, so it counts once.
+      let topUps = draft.topUps;
+      if (draft.kind === 'topup' && topUpPaidInput.value.trim() !== '') {
+        const pending = topUpEntry({
+          date: topUpDateInput.value,
+          paid: topUpPaidInput.value,
+          credit: topUpCreditInput.value,
+          creditCurrency: topUpCreditCurrency.value,
+          currency: currencyInput.value,
+          currencyApi,
+          today
+        });
+        if ('error' in pending) return setError(t(pending.error, pending.params));
+        topUps = subscriptionApi.normalizeTopUps([...topUps, pending.entry], { currencyApi });
+      }
       const fields = {
         provider: draft.provider,
         customName: customNameInput.value,
@@ -1308,7 +1324,7 @@
         autoRenew: !earlierOpen && renewing,
         date: dateInput.value,
         earlier: earlierOpen,
-        topUps: draft.topUps,
+        topUps,
         note: noteInput.value
       };
       const result = buildRecord({

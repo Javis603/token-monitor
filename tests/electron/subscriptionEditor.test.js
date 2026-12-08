@@ -294,3 +294,13 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   const ended = { id: 'a', startDate: '2026-01-01', autoRenew: false, endDate: '', interval: 'month', intervalCount: 1 };
   assert.equal(subscriptionDisplay.periodCoverageStopDate(ended), '2026-02-01');
 });
+
+test('Save keeps a top-up payment that was typed but not added', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'subscriptionEditor.js'), 'utf8');
+  const start = source.indexOf("form.addEventListener('submit'");
+  const body = source.slice(start, source.indexOf('const result = buildRecord(', start));
+  assert.match(body, /if \(draft\.kind === 'topup' && topUpPaidInput\.value\.trim\(\) !== ''\) \{\s*const pending = topUpEntry\(/);
+  assert.match(body, /topUps = subscriptionApi\.normalizeTopUps\(\[\.\.\.topUps, pending\.entry\], \{ currencyApi \}\);/);
+  assert.match(body, /\n\s*topUps,\n\s*note: noteInput\.value/);
+  assert.doesNotMatch(body, /topUps: draft\.topUps/);
+});
