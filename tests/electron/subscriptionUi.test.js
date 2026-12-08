@@ -287,9 +287,9 @@ test('the Subscriptions total sits in the pinned total-panel slot above Back to 
   // Token total hides in subscriptions mode without hiding the subscription total panel.
   assert.match(css, /\.shell:is\(\.plugin-page-mode, \.subscriptions-mode\) > \.total-panel:not\(\.subscription-total-panel\),/);
   assert.match(css, /\.shell:not\(\.subscriptions-mode\) > \.subscription-total-panel,/);
-  // Compact strip progressive collapse must follow .subscriptions-panel { ... display: grid ... } so cascade order hides it and secondary bars.
+  // Compact strip progressive collapse must follow .subscriptions-panel { ... display: grid ... } so cascade order hides populated lists and secondary bars while keeping the empty state reachable.
   const panelRule = css.match(/\.subscriptions-panel\s*\{[^}]*display:\s*grid;/);
-  const compactCollapse = css.match(/@media\s*\(max-height:\s*240px\)\s*\{\s*\.subscriptions-panel,\s*\.subscription-total-panel\s*:is\(\.subs-share,\s*\.subs-legend\)\s*\{\s*display:\s*none;\s*\}\s*\}/);
+  const compactCollapse = css.match(/@media\s*\(max-height:\s*240px\)\s*\{\s*\.subscriptions-panel:not\(:has\(>\s*\.home-empty\)\),\s*\.subscription-total-panel\s*:is\(\.subs-share,\s*\.subs-legend\)\s*\{\s*display:\s*none;\s*\}\s*\}/);
   assert.ok(panelRule && compactCollapse && compactCollapse.index > panelRule.index);
   // Empty state hides the pinned total panel; populated state renders summary directly into it.
   assert.match(app, /if \(list\.length === 0\) \{\s*els\.subscriptionTotalPanel\?\.replaceChildren\(\);\s*els\.subscriptionTotalPanel\?\.classList\.add\('hidden'\);/);

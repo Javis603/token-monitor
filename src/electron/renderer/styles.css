@@ -11945,7 +11945,7 @@ button.subs-plan-head:hover { background: rgba(var(--overlay-rgb), 0.04); }
   padding: 2px 2px 6px;
 }
 @media (max-height: 240px) {
-  .subscriptions-panel,
+  .subscriptions-panel:not(:has(> .home-empty)),
   .subscription-total-panel :is(.subs-share, .subs-legend) { display: none; }
 }
 @media (max-height: 200px) {
