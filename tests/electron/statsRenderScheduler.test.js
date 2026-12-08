@@ -363,15 +363,15 @@ test('heavy render roots reject work for an inactive surface', () => {
     ['renderSubscriptionSettings', '\n// The list may live on a hub'],
     ['renderCodexAccounts', '\nasync function refreshCodexAccounts('],
     ['renderMimoStatus', '\nfunction externalLimitProviderConfig('],
-    ['renderOpenCodeProfiles', '\nfunction normalizeProfileName('],
+    ['renderOpenCodeProfiles', '\n  function opencodeSaveErrorText('],
     ['renderNamedApiProfiles', '\nfunction renderOpenRouterProfiles('],
     ['renderCursorStatus', '\nasync function refreshCursorStatus('],
     ['renderCustomPricing', '\nfunction setupCustomPricingUI(']
   ]) {
-    assert.match(body(name, next), new RegExp(`function ${name}\\([^)]*\\) \\{\\n {2}if \\(!isSettingsSurfaceVisible\\(\\)\\) return;`));
+    assert.match(body(name, next), new RegExp(`function ${name}\\([^)]*\\) \\{\\n {2,4}if \\(!isSettingsSurfaceVisible\\(\\)\\) return;`));
   }
 
-  assert.match(body('renderOpenCodeProfiles', '\nfunction normalizeProfileName('), /getProfiles\(\)\.then\((?:\(\{[^}]*\}\)|result) => \{\s*(?:const \{[^}]*\} = result;\s*)*if \(!isCurrent\(\) \|\| !isSettingsSurfaceVisible\(\)/);
+  assert.match(body('renderOpenCodeProfiles', '\n  function opencodeSaveErrorText('), /getProfiles\(\)\.then\((?:\(\{[^}]*\}\)|result) => \{\s*(?:const \{[^}]*\} = result;\s*)*if \(!isCurrent\(\) \|\| !isSettingsSurfaceVisible\(\)/);
   assert.match(body('renderNamedApiProfiles', '\nfunction renderOpenRouterProfiles('), /getProfiles\(\)\.then\((?:\(\{[^}]*\}\)|result) => \{\s*(?:const \{[^}]*\} = result;\s*)*if \(!isCurrent\(\) \|\| !isSettingsSurfaceVisible\(\)/);
 });
 

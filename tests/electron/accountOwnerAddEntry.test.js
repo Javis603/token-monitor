@@ -54,7 +54,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
       requestRender: () => owner.renderCodexAccounts(),
       onSwitchSuccess: result => { activeAccount = result.activeAccount; }
     }),
-    accountProfileRequests: { begin: () => () => true }, accountProfileStatuses: { begin: () => () => true, retire() {} },
+    accountProfileRequests: { begin: () => () => true },
     accountProfileSaves: accountShellApi.createBusyGuard(),
     renderAccountShellError() {}, renderSettingsSummaries() {}, renderSubscriptionSettings() {}, setAccountShellError() {},
     setAccountGroupExpanded() {}, setAccountPanelMessage() {}, encodeURIComponent,
@@ -166,7 +166,7 @@ test('WorkBuddy quota pushes prefer a canonical reading over a stale fallback', 
   assert.equal(headerStatus.workbuddy(h), '1/1');
 });
 
-for (const provider of ['codex', 'claude', 'cursor', 'antigravity', 'mimo', 'workbuddy', 'minimax', 'opencode', 'thirdparty']) {
+for (const provider of ['codex', 'claude', 'cursor', 'antigravity', 'mimo', 'workbuddy', 'minimax', 'thirdparty']) {
   test(`${provider}: the first account uses the visible common add footer and provider display label`, async () => {
     const h = harness(provider);
     if (provider === 'antigravity') h.settings.antigravityQuotaSource = 'auto';
@@ -194,7 +194,7 @@ for (const provider of ['codex', 'claude', 'cursor', 'antigravity', 'mimo', 'wor
       assert.equal(h.nodes.workbuddyAddCnAccountButton.classList.contains('hidden'), false);
       assert.equal(h.nodes.workbuddyAddAiAccountButton.classList.contains('hidden'), false);
     } else {
-      const id = { cursor: 'cursorManualDetails', mimo: 'mimoAddDetails', minimax: 'minimaxAddDetails', opencode: 'opencodeAddDetails', thirdparty: 'thirdpartyAddDetails' }[provider];
+      const id = { cursor: 'cursorManualDetails', mimo: 'mimoAddDetails', minimax: 'minimaxAddDetails', thirdparty: 'thirdpartyAddDetails' }[provider];
       assert.equal(h.nodes[id].classList.contains('hidden'), false);
       const reveal = h.document.root.querySelector('.legacy-editor-reveal');
       const input = Object.values(h.nodes).find(node => /Input$/.test(node.id));

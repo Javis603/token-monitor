@@ -283,13 +283,17 @@ function createOpencodeAccountService(deps) {
           if (!ambientKey) {
             return { ok: false, error: 'No OpenCode credential found on this machine' };
           }
+          const ambientKeyIdentity = goApi.goApiIdentity(ambientKey);
+          if (opencodeProfiles.ambientKeyClaimed(getOpencodeProfiles() || {}, ambientKey, ambientKeyIdentity)) {
+            return { ok: false, code: 'ambientKeyClaimed', error: 'The detected key is already linked to an account' };
+          }
           // Records which account the reference was bound to, so a key that later
           // changes stops resolving here instead of quietly pairing whoever is
           // signed in next with this account's cookie. It is a digest, not the
           // key: the value itself is never stored for this credential kind.
           credential = {
             useAmbientKey: true,
-            ambientKeyIdentity: goApi.goApiIdentity(ambientKey)
+            ambientKeyIdentity
           };
         } else if (kind === 'api') {
           const apiKey = String(raw || '').trim();
@@ -324,9 +328,14 @@ function createOpencodeAccountService(deps) {
         // binding is refused here until the caller confirms it, whichever UI path
         // asked. A blur that happens to land on an existing name must not be able
         // to make that claim on the user's behalf.
-        const ambientWasActive = opencodeAmbientKeyActive(getOpencodeProfiles() || {});
+        const profiles = getOpencodeProfiles() || {};
+        const existing = opencodeProfiles.readProfile(profiles, name);
+        if (options.replace === true && !opencodeProfiles.credentialKinds(existing).includes(kind)) {
+          return { ok: false, error: 'Credential not found' };
+        }
+        const ambientWasActive = opencodeAmbientKeyActive(profiles);
         const result = opencodeProfiles.saveCredential(
-          getOpencodeProfiles() || {},
+          profiles,
           name,
           credential,
           { merge: options.merge === true }

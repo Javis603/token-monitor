@@ -7734,16 +7734,6 @@ html.is-windows .limit-live-badge {
   height: 30px;
   font-size: 15px;
 }
-/* Sized and behaved as .opencode-profile-item, the row convention every other
-   account list in this panel already uses: 11/9px type, a faint always-there
-   delete and a hover-revealed edit. */
-/* Grid with a minmax(0, 1fr) text column, exactly as .opencode-profile-item
-   does it — and for the same reason. `min-width: 0` on a flex child only lets it
-   shrink during layout; it does NOT reduce the row's min-content contribution,
-   which stays as wide as the longest unbreakable account label. That
-   contribution sizes the settings section's grid column, so on a narrow window
-   the whole section was laid out to fit an email address and everything in it
-   spilled past the panel. minmax(0, 1fr) contributes zero. */
 .subscription-orphan-notice {
   margin: 6px 0 8px;
   padding: 8px;
@@ -9938,98 +9928,13 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   font-size: 0.6875rem;
   text-align: center;
 }
-.opencode-profile-item {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  /* No row gap: the credential list is the only second-row child and it stays
-     in the grid while collapsed, so a row gap would pad every multi-credential
-     row by that much even when nothing is shown. It carries its own margin. */
-  gap: 0 8px;
-  min-width: 0;
-  padding: 7px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(var(--sunken-rgb), 0.36);
-}
-.opencode-profile-item .profile-toggle {
-  justify-self: center;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-}
-/* The auto-detected credential is not a stored account, so its row carries no
-   toggle or delete, and an empty first cell keeps it on the same grid. Its name
-   field rests as the row's label and only looks like an input once pointed at,
-   so an unnamed row does not read as an unfinished form. */
-.opencode-profile-item .profile-name-input.is-placeholder {
-  border-color: transparent;
-  background: transparent;
+#opencodeCredentialManagement > summary {
+  width: fit-content;
   color: var(--muted);
-  /* Pulls the field's own padding back so its text starts on the same column as
-     the plain names above it; only the highlight box overhangs once hovered. */
-  margin-left: -5px;
-}
-.opencode-profile-item .profile-name-input.is-placeholder:hover,
-.opencode-profile-item .profile-name-input.is-placeholder:focus {
-  border-color: rgba(var(--accent-rgb), 0.6);
-  background: rgba(0, 0, 0, 0.2);
-  color: var(--text);
-}
-/* Acting on a single credential lives in the expanded section, not inline next
-   to the account's own controls: unbinding is one click and should not sit a
-   pixel away from the control that disables the whole account. */
-/* The summary line is itself the control that expands it. A chevron trails the
-   text so the affordance sits on the thing being revealed, rather than as a
-   separate button stranded between the status text and delete. */
-.opencode-profile-item button.profile-detail {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: 0;
-  background: none;
-  text-align: left;
+  font-size: .6875rem;
   cursor: pointer;
 }
-.opencode-profile-item .profile-detail.is-expandable:hover,
-.opencode-profile-item .profile-detail.is-expandable:focus-visible {
-  color: var(--text);
-}
-/* Right when closed, down when open. The shared chevron points down at rest and
-   the app-wide rule rotates it to up; these two selectors are more specific, so
-   they win, and the shared transition still animates the turn.
-   `.cursor-account-group.expanded .cursor-disclosure-icon` is a descendant rule,
-   so an icon nested inside an expanded group inherits its rotation — which is
-   why the nested fallback group needs its own pair as well. */
-.opencode-profile-item .profile-detail .cursor-disclosure-icon {
-  transform: rotate(-90deg);
-}
-.opencode-profile-item .profile-detail.is-open .cursor-disclosure-icon {
-  transform: rotate(0deg);
-}
-/* The summary line runs at 9px, so the group-header size reads as an oversized
-   arrow next to it. Scaled to the text it belongs to. */
-.opencode-profile-item .profile-detail .cursor-disclosure-icon {
-  width: 9px;
-  height: 9px;
-}
-.opencode-profile-item .profile-detail .cursor-disclosure-icon::before {
-  width: 9px;
-  height: 9px;
-}
-/* Animated like every other disclosure in the panel rather than snapping from
-   `display: none`; the container squeezes a single inner wrapper, so the rows
-   have to live inside one. */
-.opencode-credential-list {
-  grid-column: 2 / -1;
-  margin-top: 6px;
-}
-.opencode-credential-list > .accordion-animation-inner {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
+#opencodeCredentialRows { margin-top: 6px; }
 .opencode-credential-row {
   display: flex;
   flex-wrap: wrap;
@@ -10072,11 +9977,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   border-color: rgba(var(--accent-rgb), 0.6);
   background: rgba(0, 0, 0, 0.2);
 }
-.opencode-credential-row .credential-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
 /* Merging asserts two credentials are one account, so confirming is a button
    the user chooses rather than a keypress they repeat. */
 .credential-merge-btn {
@@ -10091,146 +9991,19 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   white-space: nowrap;
   cursor: pointer;
 }
-.opencode-credential-row .credential-merge-btn { flex: 0 0 auto; }
-.opencode-profile-item .profile-name-box {
-  display: grid;
-  grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr);
-  grid-template-areas:
-    "name rename ."
-    "detail detail detail";
-  align-items: center;
-  gap: 1px 4px;
-  min-width: 0;
+.opencode-credential-row :is(.credential-name-save, .credential-merge-btn):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-/* Merging is an OpenCode-only affordance, so only that list carries the extra
-   row; the shared grid stays two rows for the other profile lists. It needs a
-   row of its own because the label carries the target account name, which is
-   far wider than the cell beside the rename button, and auto-placement would
-   otherwise drop it into whichever cell happened to be free. */
-#opencodeProfileList .opencode-profile-item .profile-name-box {
-  grid-template-areas:
-    "name rename ."
-    "merge merge merge"
-    "detail detail detail";
-}
-#opencodeProfileList .opencode-profile-item .profile-name-box > .credential-merge-btn {
-  grid-area: merge;
-  justify-self: start;
-  margin-top: 3px;
-}
-.opencode-profile-item .profile-name {
-  grid-area: name;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-size: 0.6875rem;
-  line-height: 1.2;
-}
-.opencode-profile-item .profile-detail {
-  grid-area: detail;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 0.5625rem;
-  line-height: 1.2;
-}
-.opencode-profile-item .profile-name-input {
-  grid-area: name;
-  min-width: 60px;
-  font-size: 0.6875rem;
-  line-height: 1.2;
-  padding: 2px 4px;
-  border: 1px solid rgba(var(--accent-rgb), 0.6);
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.2);
-  color: inherit;
-  outline: none;
-}
-.opencode-profile-item .profile-rename-btn {
-  grid-area: rename;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  background: none;
-  border: none;
-  color: var(--muted);
-  cursor: pointer;
-  padding: 0;
-  border-radius: 3px;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-.opencode-profile-item .profile-rename-btn::before {
-  content: "";
-  flex: 0 0 12px;
-  width: 12px;
-  height: 12px;
-  background: currentColor;
-  -webkit-mask: url("icons/actions/pencil-line.svg") center / contain no-repeat;
-  mask: url("icons/actions/pencil-line.svg") center / contain no-repeat;
-}
-.opencode-profile-item:hover .profile-rename-btn {
-  opacity: 0.6;
-}
-.opencode-profile-item .profile-rename-btn:focus-visible,
-.opencode-profile-item .profile-delete:focus-visible {
-  opacity: 1;
-}
-.opencode-profile-item .profile-rename-btn:hover {
-  opacity: 1;
-  color: var(--text);
-}
-.opencode-profile-item .profile-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.opencode-profile-item .profile-info {
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
-  font-size: 0.5625rem;
-  line-height: 1.2;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.opencode-profile-item .profile-delete {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
+.opencode-credential-row .credential-merge-btn { flex: 0 0 100%; white-space: normal; overflow-wrap: anywhere; }
+.opencode-credential-row .profile-delete {
   font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-  opacity: 0.55;
-  transition: opacity 0.15s, color 0.15s, background 0.15s;
+  flex: 0 0 22px;
+  min-height: 22px;
+  padding: 0;
+  color: var(--muted);
 }
-.opencode-profile-item:hover .profile-delete {
-  opacity: 0.85;
-}
-.opencode-profile-item .profile-delete:hover {
-  opacity: 1;
-  color: var(--text);
-}
-.opencode-profile-item .profile-delete.confirming {
-  opacity: 1;
-  color: var(--red);
-  background: rgba(255, 91, 91, 0.12);
-}
+.opencode-credential-row .profile-delete.confirming { color: var(--red); }
 .opencode-add-form {
   margin-top: 6px;
   border-radius: 6px;
@@ -11702,6 +11475,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .legacy-editor-reveal .legacy-editor-content.accordion-animated-container { grid-template-rows: 1fr; }
 .legacy-editor-reveal .legacy-editor-content > .accordion-animation-inner { opacity: 1; }
 .legacy-slot-editor .opencode-add-body { padding: 0; }
+#opencodeAddDetails .settings-row, #opencodeBrowserActions { margin-block: 4px; }
+#opencodeAddDetails .opencode-credential-fields > .settings-note { margin-block: 0; }
+#opencodeAddDetails .opencode-credential-fields > label { color: var(--readable-muted); }
+#opencodeErrorMessage { margin: 4px 0; }
 .legacy-slot-editor :is(input, textarea, select) { box-sizing: border-box; max-width: 100%; }
 .legacy-slot-editor textarea { width: 100%; }
 .legacy-slot-editor > .settings-actions:last-child { margin-top: 12px; }
@@ -11710,9 +11487,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .settings-panel .plugin-menu button { height: 28px; min-height: 28px; padding: 0 7px; font-size: .6875rem; line-height: normal; border: 0; border-radius: 5px; }
 
 .legacy-slot-editor :is(#codexCancelLoginButton, #antigravityCancelLoginButton, #workbuddyCancelLoginButton) { display: none; }
-
-.legacy-slot-editor.is-replacing > .legacy-editor-content { display: none !important; }
-.legacy-slot-editor.is-replacing > .legacy-replacement-content.hidden { display: block !important; }
 
 /* Account identity, plan and device provenance share one compact rhythm. */
 .slot-row { row-gap: 0; }

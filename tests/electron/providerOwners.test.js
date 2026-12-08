@@ -130,6 +130,43 @@ test('OpenCode pairing requires explicit merge and projections omit both credent
   assert.equal((await service.saveProfile('fixture', '', 'ambient', { merge: true })).ok, true);
   assert.doesNotMatch(JSON.stringify(await service.getProfiles()), /private-cookie|private-key/);
 });
+test('OpenCode refuses to bind a detected key owned by a paused profile', async () => {
+  const profiles = {
+    Work: { useAmbientKey: true, ambientKeyIdentity: 'old-key', enabled: true },
+    Personal: { apiKey: 'current-key', enabled: false }
+  };
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => profiles,
+    getOpencodeAmbientEnabled: () => true,
+    env: {}, goApi: { readGoApiKey: () => 'current-key', goApiIdentity: () => 'current-identity' },
+    setOpencodeProfiles: () => assert.fail('Binding would share a paused account’s key')
+  });
+  assert.equal((await service.getProfiles()).hasAmbientKey, false);
+  const result = await service.saveProfile('Work', '', 'ambient', { merge: true, replace: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'ambientKeyClaimed');
+  assert.equal(profiles.Work.ambientKeyIdentity, 'old-key');
+});
+
+test('OpenCode replacement cannot recreate a credential deleted while verification is pending', async () => {
+  let profiles = { Work: { apiKey: 'old-fixture-key', enabled: false } };
+  let verified;
+  const probe = new Promise(resolve => { verified = resolve; });
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => profiles,
+    setOpencodeProfiles: value => { profiles = value; },
+    env: {}, electronLimitsFetch: () => () => {},
+    goApi: { readGoApiKey: () => '', fetchGoApi: () => probe },
+    saveSettings() {}, queueLimitInvalidation: async () => {}
+  });
+  const replacing = service.saveProfile('Work', 'new-fixture-key', 'api', { replace: true });
+  profiles = {};
+  verified({ status: 'ok' });
+  assert.deepEqual(await replacing, { ok: false, error: 'Credential not found' });
+  assert.deepEqual(profiles, {});
+  assert.deepEqual(await service.saveProfile('Work', 'new-fixture-key', 'api'), { ok: true });
+  assert.equal(profiles.Work.apiKey, 'new-fixture-key');
+});
 test('thirdparty token pair and canonical identity writes compare both original tokens', () => {
   let profiles = { fixture: { adapter: 'sub2api', baseUrl: 'https://fixture.example', accessToken: 'private-access', refreshToken: 'private-refresh', enabled: true } };
   const service = createThirdpartyAccountService({ getThirdPartyProfiles: () => profiles, setThirdPartyProfiles: next => { profiles = next; }, saveSettings() {}, env: {} });

@@ -142,7 +142,7 @@
   /**
    * @param {Record<string, any> & { hideAdd?: boolean | (() => boolean) }} options
    */
-  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
+  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, replaceLabelKey, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
     const isAddHidden = () => Boolean(typeof hideAdd === 'function' ? hideAdd() : hideAdd);
     const make = (tag, className = '', text) => {
       const el = document.createElement(tag);
@@ -1046,7 +1046,7 @@
         else item.status.setAttribute('aria-label', [statusText, source].filter(Boolean).join(' · '));
         if (item.pause) {
           const kind = credentialKind(slot, reading);
-          localized(item.replace, `settings.slots.${kind ? `replace${kind}` : 'replaceTitle'}`);
+          localized(item.replace, replaceLabelKey?.(slot) || `settings.slots.${kind ? `replace${kind}` : 'replaceTitle'}`);
           item.updateRemove();
           item.pause.dataset.slotAction = slot.enabled ? 'pause' : 'resume';
           localized(item.pause, `settings.slots.${item.pause.dataset.slotAction}`);

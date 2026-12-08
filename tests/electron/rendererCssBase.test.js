@@ -59,7 +59,6 @@ test('no component restates the blanket hiding rule', () => {
     '.settings-panel.hidden',
     '.accordion-animated-container.hidden',
     '.legacy-editor-reveal .legacy-editor-content.hidden',
-    '.legacy-slot-editor.is-replacing > .legacy-replacement-content.hidden',
     '.accordion-animated-container.hidden > .accordion-animation-inner',
     '.about-settings-diagnostics.hidden',
     '.view-switcher-menu.hidden',
@@ -117,7 +116,7 @@ test('small action glyphs stay fixed while text scales', () => {
     ['.managed-account-remove', '11px'],
     ['.subscription-topup-remove', '11px'],
     ['.subscription-row-actions button', '11px'],
-    ['.opencode-profile-item .profile-delete', '11px']
+    ['.opencode-credential-row .profile-delete', '11px']
   ]) {
     const rule = cssRules.find((r) => r.selector === selector);
     assert.ok(rule, selector);
@@ -127,18 +126,6 @@ test('small action glyphs stay fixed while text scales', () => {
 
 test('profile rename icons keep fixed geometry and an accessible name', () => {
   const cssRules = rules(readRendererFile('styles.css'));
-  const button = cssRules.find((r) => r.selector === '.opencode-profile-item .profile-rename-btn');
-  const icon = cssRules.find((r) => r.selector === '.opencode-profile-item .profile-rename-btn::before');
-  assert.match(button?.body || '', /width: 18px; height: 18px;/);
-  assert.match(icon?.body || '', /width: 12px; height: 12px;/);
-  assert.match(icon?.body || '', /background: currentColor;/);
-  assert.match(icon?.body || '', /mask: url\("icons\/actions\/pencil-line\.svg"\)/);
-  assert.doesNotMatch(icon?.body || '', /(?:rem|em)\b/);
-  assert.ok(fs.existsSync(path.join(rendererDir, 'icons', 'actions', 'pencil-line.svg')));
-
-  const app = ['opencode', 'thirdparty'].map(id => readRendererFile(`limits/providerOwners/${id}.js`)).join('\n');
-  const renameButtons = [...app.matchAll(/const renameBtn = document\.createElement\('button'\);([\s\S]*?)renameBtn\.setAttribute\('aria-label', t\('settings\.(?:opencode|profiles)\.rename'\)\);/g)];
-  assert.equal(renameButtons.length, 1, 'OpenCode editor labels its rename icon');
   const panel = readRendererFile('limits/accountSlotsPanel.js');
   assert.match(panel, /renameButton\.setAttribute\('aria-label', tr\('rename'\)\)/);
   assert.match(panel, /const el = make\('button'/);
@@ -149,11 +136,8 @@ test('profile rename icons keep fixed geometry and an accessible name', () => {
   assert.match(slotIcon?.body || '', /width: 12px; height: 12px;/);
   assert.match(slotIcon?.body || '', /background: currentColor;/);
   assert.match(slotIcon?.body || '', /mask: url\("icons\/actions\/pencil-line\.svg"\)/);
-  for (const [, setup] of renameButtons) {
-    assert.match(setup, /renameBtn\.type = 'button';/);
-    assert.doesNotMatch(setup, /renameBtn\.title/);
-    assert.doesNotMatch(setup, /renameBtn\.textContent/);
-  }
+
+  assert.ok(fs.existsSync(path.join(rendererDir, 'icons', 'actions', 'pencil-line.svg')));
 });
 
 test('short-window labels and cost scale while the primary total stays fixed', () => {
