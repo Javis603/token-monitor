@@ -371,6 +371,9 @@
     // months are amortised, one ink column when they are what left the account.
     // Bars are keyed by month, so a new range or mode moves the months both
     // show and grows the ones only the new view has.
+    // A service's key in the chart, matching its group's key.
+    const chartKey = (rawKey) => (rawKey.startsWith('custom:') ? rawKey.toLowerCase() : rawKey);
+
     function drawChart({ animate = false } = {}) {
       const chart = view.chart;
       const input = view.chartInput;
@@ -381,7 +384,7 @@
       if (!(width > 0 && height > 0)) return;
       chart.width = width;
       chart.height = height;
-      const { list, groups, today, spend } = input;
+      const { list, groups, history } = input;
       const t = deps.t;
       const locale = deps.getLocale();
       const cashflow = viewState.chartMode === 'cashflow';
@@ -393,16 +396,13 @@
         colorByKey.set(group.key, subscriptionUi.usableBrandColor(subscriptionText.serviceColor(lead, deps.brandColors)) || ink);
         labelByKey.set(group.key, subscriptionText.serviceLabel(lead, t));
       }
-      const keyOf = (rawKey) => (rawKey.startsWith('custom:') ? rawKey.toLowerCase() : rawKey);
-      const months = viewState.chartMonths === 'all' ? monthsSince(spend.since, today) : viewState.chartMonths;
-      const history = subscriptionApi.monthlySpendHistory(list, deps.currencyApi, months, today);
       const series = history.map((bucket) => {
         const perModel = {};
         if (cashflow) {
           if (bucket.cashflowUsd > 0) perModel.cashflow = { cost: bucket.cashflowUsd };
         } else {
           for (const [rawKey, usd] of Object.entries(bucket.byProvider || {})) {
-            const key = keyOf(rawKey);
+            const key = chartKey(rawKey);
             perModel[key] = { cost: (perModel[key]?.cost || 0) + usd };
           }
         }
@@ -501,10 +501,18 @@
           { value: 'all', label: t('subscriptions.chart.all') }
         ], String(viewState.chartMonths), (value) => { viewState.chartMonths = value === 'all' ? 'all' : Number(value); rerenderChart(); })
       );
-      view.chartInput = { list, groups, today, spend };
+      const months = viewState.chartMonths === 'all' ? monthsSince(spend.since, today) : viewState.chartMonths;
+      const history = subscriptionApi.monthlySpendHistory(list, deps.currencyApi, months, today);
+      view.chartInput = { list, groups, history };
       const items = [];
       if (viewState.chartMode !== 'cashflow') {
-        for (const group of groups.filter((entry) => !entry.ended && entry.monthlyUsd > 0)) {
+        // Every service with a bar in the range, including one that has since
+        // ended or a ledger topped up back then.
+        const stacked = new Set();
+        for (const bucket of history) {
+          for (const [rawKey, usd] of Object.entries(bucket.byProvider || {})) if (usd > 0) stacked.add(chartKey(rawKey));
+        }
+        for (const group of groups.filter((entry) => stacked.has(entry.key))) {
           const item = el('span', 'subs-legend-item');
           item.append(tile(group.records[0].subscription, 'xs'), el('span', '', subscriptionText.serviceLabel(group.records[0].subscription, t)));
           items.push(item);
@@ -816,8 +824,9 @@
       return group.records.some(({ status }) => status === 'active' || status === 'cancelling');
     }
 
+    // The service's next payment; one with nothing left to pay sorts last.
     function nextDateOf(group, today) {
-      const dates = group.records.map(({ subscription }) => subscriptionApi.coverageEndDate(subscription, today)).filter((date) => date && date >= today);
+      const dates = group.records.map(({ subscription }) => subscriptionApi.nextChargeDate(subscription, today)).filter(Boolean);
       return dates.sort()[0] || '9999-12-31';
     }
 
@@ -860,6 +869,13 @@
             .filter((name) => active.classList.contains(name)).map((name) => `.${name}`)[0] || '';
       if (!selector) return null;
       return { selector, index: Math.max(0, [...container.querySelectorAll(selector)].indexOf(active)) };
+    }
+
+    /** @param {Element} container @param {{ selector: string, index: number } | null} focus */
+    function restoreFocus(container, focus) {
+      if (!focus || container.contains(container.ownerDocument.activeElement)) return;
+      const matches = container.querySelectorAll(focus.selector);
+      /** @type {HTMLElement | undefined} */ (matches[focus.index] || matches[0])?.focus({ preventScroll: true });
     }
 
     // `entry`: the tab was just switched to. The chart then grows in from the
@@ -915,6 +931,7 @@
         inner.append(cta);
         empty.append(inner);
         container.replaceChildren(...nodes, empty);
+        restoreFocus(container, focus);
         return;
       }
 
@@ -967,10 +984,7 @@
       placeChildren(view.catalog, [view.catalogHead, masonry(shown.map((group) => renderServiceCard(group, accounts, today, spend.all.byGroup[group.key])))]);
 
       placeChildren(container, [...nodes, view.top, view.catalog]);
-      if (focus && !container.contains(container.ownerDocument.activeElement)) {
-        const matches = container.querySelectorAll(focus.selector);
-        /** @type {HTMLElement | undefined} */ (matches[focus.index] || matches[0])?.focus({ preventScroll: true });
-      }
+      restoreFocus(container, focus);
       drawChart({ animate: view.chartMotion });
       view.chartMotion = false;
     }

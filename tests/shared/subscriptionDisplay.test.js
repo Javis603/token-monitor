@@ -971,6 +971,24 @@ test('the cycle ring starts at the latest payment, not a renewal a move replaced
   assert.equal(cycle(monthly('2026-01-31'), '2026-03-15'), '2026-02-28→2026-03-31');
 });
 
+test('the next payment reads the billed schedule, and points are not money', () => {
+  // Cancelled for 2027-01-10 but still billed on 2026-12-10.
+  const cancelled = monthly('2026-01-10', { endDate: '2027-01-10', autoRenew: false, periods: [
+    { id: 'a', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-10', endDate: '2027-01-10', autoRenew: false }
+  ] });
+  assert.equal(coverageEndDate(cancelled, '2026-12-08'), '2027-01-10');
+  assert.equal(subscriptions.nextChargeDate(cancelled, '2026-12-08'), '2026-12-10');
+  assert.equal(subscriptions.nextChargeDate(cancelled, '2027-01-11'), '');
+  const yearly = monthly('2026-03-01', { interval: 'year' });
+  assert.equal(subscriptions.nextChargeDate(yearly, '2026-12-08'), '2027-03-01');
+  // A ledger is never set against a balance in provider points.
+  const ledger = { id: 't', provider: 'trae', kind: 'topup', currency: 'USD', topUps: [{ date: '2026-11-01', amountMinor: 10000 }] };
+  assert.equal(subscriptions.isMoneyCurrency('CREDITS', currency), false);
+  assert.equal(subscriptions.isMoneyCurrency('usd', currency), true);
+  assert.equal(subscriptions.topUpProjection(ledger, 50, '2026-12-01', { currencyApi: currency, balanceCurrency: 'CREDITS' }), null);
+  assert.ok(subscriptions.topUpProjection(ledger, 50, '2026-12-01', { currencyApi: currency, balanceCurrency: 'USD' }));
+});
+
 test('a scheduled switch keeps the running plan in view and is not an end', () => {
   const record = subscriptions.normalizeSubscription(monthly('2026-05-01', { periods: [
     { id: 'a', planName: 'Pro', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-05-01' },

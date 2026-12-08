@@ -234,7 +234,10 @@ test('the Dashboard tab replays its entry, and the calendar eases what a press c
   assert.doesNotMatch(view, /is-selected'\)\?\.animate|scale\(0\.9\)/);
   // Any redraw hands the keyboard back to the control it was on, found again by identity.
   assert.match(view, /const focus = focusedControl\(container\);/);
-  assert.match(view, /if \(focus && !container\.contains\(container\.ownerDocument\.activeElement\)\) \{/);
+  assert.match(view, /if \(!focus \|\| container\.contains\(container\.ownerDocument\.activeElement\)\) return;/);
+  // Both the empty state and the full pane hand it back.
+  assert.equal(view.match(/restoreFocus\(container, focus\);/g)?.length, 2);
+  assert.match(view, /container\.replaceChildren\(\.\.\.nodes, empty\);\s*restoreFocus\(container, focus\);\s*return;/);
   // A redraw keeps the chart tooltip on the bar under it.
   assert.match(dashboard, /activeHover\.kind === 'subscriptions'\) \{\s*if \(state\.tab !== 'subscriptions' \|\| !getDashboardSubscriptions\(\)\?\.refreshTooltip\(\)\) hideTooltip\(\);/);
   // Closing the drawer hands focus back to the row that opened it.
@@ -323,4 +326,15 @@ test('a save that lands after the sheet closed still shows, and tooltip notes wr
   assert.match(windows, /if \(row\.wrap\) value\.classList\.add\('subscription-tooltip-note'\);/);
   const styles = read('styles.css');
   assert.match(styles, /\.limit-detail-tooltip-row span\.subscription-tooltip-note \{[^}]*max-width: 210px;[^}]*white-space: normal;/);
+});
+
+test('the Dashboard legend, next-payment sort and points balances read the right figures', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  // The legend names every service stacked in the range, ended or not.
+  assert.match(view, /for \(const group of groups\.filter\(\(entry\) => stacked\.has\(entry\.key\)\)\)/);
+  assert.doesNotMatch(view, /!entry\.ended && entry\.monthlyUsd > 0/);
+  // "Next" sorts by the next payment, not when coverage runs out.
+  assert.match(view, /subscriptionApi\.nextChargeDate\(subscription, today\)/);
+  // A balance in points is shown but never set against money put in.
+  assert.match(read('app.js'), /fraction: poured > 0 && subscriptionApi\.isMoneyCurrency\(currency, currencyApi\)/);
 });

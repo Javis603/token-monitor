@@ -9146,7 +9146,8 @@ function subscriptionBalanceReading(subscription, account, today) {
   const projection = subscriptionApi.topUpProjection(subscription, balance, today, { currencyApi, balanceCurrency: currency });
   return {
     text: formatMoney(balance, currency),
-    fraction: poured > 0 ? Math.max(0, Math.min(1, balance / poured)) : null,
+    // Points cannot be set against money put in; the balance still shows.
+    fraction: poured > 0 && subscriptionApi.isMoneyCurrency(currency, currencyApi) ? Math.max(0, Math.min(1, balance / poured)) : null,
     days: projection?.daysRemaining ?? null
   };
 }

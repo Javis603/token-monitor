@@ -581,6 +581,18 @@
     return null;
   }
 
+  // The next payment on the billed schedule, as the calendar has it, or ''
+  // when none is left. Unlike the coverage end, a plan cancelled for later
+  // still names its next charge before then.
+  function nextChargeDate(subscription, today = todayString()) {
+    const todayParts = parseDate(today);
+    if (!todayParts || isTopUp(subscription)) return '';
+    // The longest cycle is two years, so one more month always reaches a charge.
+    const until = formatDate(addMonthsAnchored(todayParts, 25));
+    return chargesBetween([subscription], today, until, today)
+      .find((event) => event.kind === 'charge' && event.amountMinor > 0)?.date || '';
+  }
+
   // The next charge, which only exists while the latest/active period renews.
   // Deliberately does not consult `endDate` when `autoRenew !== false`, matching
   // the shared business-data accounting contract.
@@ -1491,12 +1503,21 @@
   // When entries carry an effective credited amount (e.g. third-party relays
   // where paying ¥100 yields $50 credit), the projection uses credited balance
   // while spend/ROI continues to use what was actually paid.
+  // Whether a balance is money a ledger can be set against. A provider's
+  // points or credits (CREDITS) are not, even where a currency lookup would
+  // fall back to USD for them.
+  function isMoneyCurrency(value, currencyApi) {
+    const code = cleanText(value).toUpperCase();
+    return Boolean(code) && normalizeSubscriptionCurrency(code, currencyApi) === code;
+  }
+
   function topUpProjection(record, balanceAmount, today = todayString(), options = {}) {
     const from = firstTopUpDate(record);
     const remaining = finiteNumber(balanceAmount);
     if (!from || remaining === null) return null;
 
     const balanceCurrency = options.balanceCurrency || record?.currency;
+    if (!isMoneyCurrency(balanceCurrency, options.currencyApi)) return null;
     const poured = topUpCreditTotalInCurrency(record, balanceCurrency, options.currencyApi);
     if (poured <= 0) return null;
 
@@ -1538,6 +1559,8 @@
     hasAmountMinor,
     coverageEndDate,
     currentPeriod,
+    isMoneyCurrency,
+    nextChargeDate,
     coverageStopDate,
     currentCycleProgress,
     daysBetween,
