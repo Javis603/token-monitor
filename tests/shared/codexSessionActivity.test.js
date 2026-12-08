@@ -368,20 +368,22 @@ test('historical multi-UUID rollout candidates require the actual header identit
     const dir = path.join(f.home, '.codex', 'sessions', '2026', '10', '01');
     fs.mkdirSync(dir, { recursive: true }); fs.rmSync(f.file, { force: true });
     const file = path.join(dir, id + '.jsonl');
-    const write = headerId => {
+    const historicalTime = now - 7 * 86400_000;
+    const write = (headerId, modifiedAt) => {
       fs.writeFileSync(file, [entry('session_meta', { id: headerId }), started].join('\n') + '\n');
-      fs.utimesSync(file, new Date(now - 7 * 86400_000), new Date(now - 7 * 86400_000));
+      fs.utimesSync(file, new Date(modifiedAt), new Date(modifiedAt));
     };
     const row = { client: 'codex', sessionId: id, totalTokens: 100,
-      turnEnded: true, lastUsedAt: new Date(now - 7 * 86400_000).toISOString() };
+      turnEnded: true, lastUsedAt: new Date(historicalTime).toISOString() };
     const summary = { today: usage.emptyPeriod(), month: { sessions: { [key]: row } }, allTime: { sessions: { [key]: row } } };
-    write(nativeId);
+    write(nativeId, historicalTime);
     const read = await activity.readSessionActivity(summary, f.options);
     const next = activity.projectSessionActivity(summary, read, now);
     assert.equal(live.sessionActivityState(live.sessionWithActivity(next.month, key), now), 'waiting', order);
     assert.equal(next.month.sessions, summary.month.sessions);
     assert.equal(next.month.sessions[key].totalTokens, 100);
-    write(other);
+    // Keep the changed header visible even if both writes receive the same ctime.
+    write(other, historicalTime + 1000);
     assert.equal((await activity.readSessionActivity(summary, f.options)).readings.size, 0, 'a filename candidate is not proof');
   }
 });
