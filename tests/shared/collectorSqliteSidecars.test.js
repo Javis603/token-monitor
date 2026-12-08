@@ -75,6 +75,7 @@ for (const [client, relative] of sources) {
     let qoderModel = 'gpt-5';
     let qoderTokens = 9;
     const historyDate = '2026-01-03';
+    const historyToday = '2026-01-04';
     const archivePath = path.join(home, 'history.json');
     let latestHistory;
     if (qoder) {
@@ -82,14 +83,14 @@ for (const [client, relative] of sources) {
       retainDailyHistory({ contributions: [
         { date: '2026-01-02', clients: [{ client: 'qoder', modelId: 'retained', tokens: { input: 7 }, messages: 1 }] },
         { date: historyDate, clients: [{ client: 'claude', modelId: 'opus', tokens: { input: 13 }, messages: 1 }] }
-      ] }, { path: archivePath, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, todayKey: '2026-01-04' });
+      ] }, { path: archivePath, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, todayKey: historyToday });
     }
     const updates = [];
     const overlap = client === 'hermes';
     const runtime = startCollector({
       clients: overlap ? 'hermes,antigravity' : client, homeDir: home, allTimeSince: '2024-01-01',
       ...(overlap ? { env: { ANTIGRAVITY_HOME: home } } : {}),
-      ...(qoder ? qoderDiscovery : {}),
+      ...(qoder ? { ...qoderDiscovery, now: new Date(`${historyToday}T12:00:00`) } : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
       intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
       historyEnabled: qoder, dailyHistoryArchiveEnabled: qoder,
