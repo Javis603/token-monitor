@@ -431,7 +431,7 @@ test('OpenCode replacement of one credential in a pair asks before committing th
   const h = liveOwnerHarness('opencode', {
     async saveProfile(...args) {
       calls.push(args);
-      return args[3].merge ? { ok: true } : { ok: false, nameTaken: true };
+      return args[3].merge ? { ok: true } : { ok: false, nameTaken: true, mergeTarget: 'work-revision' };
     }
   });
   await h.render({
@@ -457,7 +457,7 @@ test('OpenCode replacement of one credential in a pair asks before committing th
   assert.deepEqual(calls, [
     ['Work', 'fixture-cookie', 'cookie', { merge: false, replace: true }],
     ['Work', 'edited-cookie', 'cookie', { merge: false, replace: true }],
-    ['Work', 'edited-cookie', 'cookie', { merge: true, replace: true }]
+    ['Work', 'edited-cookie', 'cookie', { merge: true, mergeTarget: 'work-revision', replace: true }]
   ]);
   const replace = rowAction(h.rows().find(node => node.dataset.slotId === 'profile:Console'), 'replace');
   assert.equal(replace.disabled, false);
@@ -484,7 +484,7 @@ test('OpenCode naming a detected key shares the form and saves a reference inste
   assert.equal(cookie.classList.contains('hidden'), true);
   name.value = 'Work';
   await save.click();
-  assert.deepEqual(calls, [['Work', '', 'ambient', { merge: false, replace: false }]]);
+  assert.deepEqual(calls, [['Work', '', 'ambient', { merge: false, replace: false, expectedAmbientAccountKey: 'detected' }]]);
 });
 
 test('OpenCode detected credentials are managed through their saved account and bound from the detected row', async () => {
@@ -554,11 +554,19 @@ for (const focusWhileSaving of ['save', 'input', 'elsewhere']) {
     input.listeners.input();
     save.focus();
     const saving = save.click();
+    input.listeners.keydown({ key: 'Escape', stopPropagation() {} });
+    assert.equal(input.value, 'Personal');
+    assert.equal(h.nodes.opencodeApiKeyInput.readOnly, true);
+    assert.equal(h.nodes.opencodeCookieInput.readOnly, true);
+    assert.equal(h.nodes.opencodeCredentialKind.disabled, true);
     assert.equal(save.getAttribute('aria-disabled'), 'true');
     if (focusWhileSaving !== 'save') input.focus();
     if (focusWhileSaving === 'elsewhere') h.document.body.focus();
-    resolve({ ok: false, nameTaken: true });
+    resolve({ ok: false, nameTaken: true, mergeTarget: 'personal-revision' });
     await saving;
+    assert.equal(h.nodes.opencodeApiKeyInput.readOnly, false);
+    assert.equal(h.nodes.opencodeCookieInput.readOnly, false);
+    assert.equal(h.nodes.opencodeCredentialKind.disabled, false);
     assert.equal(save.classList.contains('hidden'), true);
     assert.equal(save.getAttribute('aria-disabled'), null);
     assert.equal(merge.classList.contains('hidden'), false);
@@ -566,3 +574,52 @@ for (const focusWhileSaving of ['save', 'input', 'elsewhere']) {
     assert.equal(h.document.activeElement, expectedFocus[focusWhileSaving]);
   });
 }
+
+
+test('OpenCode withdraws a stale move confirmation and restores explicit Save', async () => {
+  const calls = [];
+  const h = liveOwnerHarness('opencode', {
+    async moveCredential(...args) {
+      calls.push(args);
+      return args[3].merge ? { ok: false, code: 'mergeTargetChanged' }
+        : { ok: false, nameTaken: true, mergeTarget: 'personal-revision' };
+    }
+  });
+  await h.render({ Work: { accountKey: 'work', hasApiKey: true, hasCookie: true } });
+  rowAction(h.rows()[0], 'replace').click();
+  const move = h.nodes.opencodeCredentialRows.children[1];
+  const input = move.querySelector('.credential-name-input');
+  const save = move.querySelector('.credential-name-save');
+  const merge = move.querySelector('.credential-merge-btn');
+  input.value = 'Personal';
+  input.listeners.input();
+  await save.click();
+  merge.focus();
+  merge.click();
+  await h.flush();
+  assert.deepEqual(calls[1], ['Work', 'api', 'Personal', { merge: true, mergeTarget: 'personal-revision' }]);
+  assert.equal(merge.classList.contains('hidden'), true);
+  assert.equal(save.classList.contains('hidden'), false);
+  assert.equal(h.document.activeElement, save);
+  assert.equal(h.nodes.opencodeErrorMessage.textContent, 'settings.opencode.mergeTargetChanged');
+});
+
+
+test('OpenCode keeps focus on Remove and localizes a missing credential', async () => {
+  let resolve;
+  const response = new Promise(settle => { resolve = settle; });
+  const h = liveOwnerHarness('opencode', { removeCredential: () => response });
+  await h.render({ Work: { accountKey: 'work', hasApiKey: true, hasCookie: true } });
+  rowAction(h.rows()[0], 'replace').click();
+  const remove = h.nodes.opencodeCredentialRows.children[1].querySelector('.profile-delete');
+  remove.focus();
+  remove.click();
+  const deleting = remove.click();
+  assert.equal(remove.getAttribute('aria-disabled'), 'true');
+  assert.equal(Boolean(remove.disabled), false);
+  resolve({ ok: false, code: 'credentialMissing', error: 'Credential not found' });
+  await deleting;
+  assert.equal(remove.getAttribute('aria-disabled'), null);
+  assert.equal(h.document.activeElement, remove);
+  assert.equal(h.nodes.opencodeErrorMessage.textContent, 'settings.opencode.credentialMissing');
+});

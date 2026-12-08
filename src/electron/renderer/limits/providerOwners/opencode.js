@@ -88,7 +88,7 @@
       // The shared list uses the same quota readings as the provider card.
       accountList.update([
         ...(hasAmbientKey ? [{
-          id: 'ambient:', source: 'ambient', accountKey: ambientAccountKey,
+          id: 'ambient:', source: 'ambient', accountKey: ambientAccountKey, ambientAccountKey,
           accountName: t('settings.opencode.ambientName'), enabled: ambientEnabled, removable: false
         }] : []),
         ...entries.map(([name, profile]) => ({
@@ -113,7 +113,9 @@
   }
 
   function opencodeSaveErrorText(result) {
-    if (result?.code === 'ambientKeyClaimed') return t('settings.opencode.ambientKeyClaimed');
+    if (['ambientKeyClaimed', 'ambientKeyChanged', 'mergeTargetChanged', 'credentialMissing'].includes(result?.code)) {
+      return t(`settings.opencode.${result.code}`);
+    }
     if (result?.credentialConflict) {
       return t('settings.opencode.credentialConflict', { kind: credentialLabel(result.kind) });
     }
@@ -170,6 +172,7 @@
       commitMerge = undefined;
     };
     const fieldFor = kind => kind === 'api' ? apiInput : kind === 'cookie' ? cookieInput : null;
+    const mergeOptions = mergeTarget => mergeTarget ? { merge: true, mergeTarget } : { merge: false };
 
     function showKind() {
       const kind = kindSelect.value;
@@ -249,6 +252,22 @@
       }
     }
 
+    function runInline(button, action) {
+      return run(submitButton, async () => {
+        button.setAttribute('aria-disabled', 'true');
+        const inputs = [apiInput, cookieInput, ...managementRows.querySelectorAll('input')];
+        for (const input of inputs) input.readOnly = true;
+        kindSelect.disabled = true;
+        try {
+          return await action();
+        } finally {
+          for (const input of inputs) input.readOnly = false;
+          kindSelect.disabled = false;
+          button.removeAttribute('aria-disabled');
+        }
+      });
+    }
+
     function managementRow(name, kind, label) {
       const row = document.createElement('div');
       row.className = 'opencode-credential-row';
@@ -268,38 +287,39 @@
       const confirm = document.createElement('button');
       confirm.type = 'button';
       confirm.className = 'credential-merge-btn hidden';
-      const moveOffer = opencodeMergeOffer(confirm, target => saveName(target, true));
-      function saveName(target, merge) {
+      const moveOffer = opencodeMergeOffer(confirm, ({ target, mergeTarget }) => saveName(target, mergeTarget));
+      function saveName(target, mergeTarget) {
         const initiatingControl = document.activeElement;
-        // Keep the inline action focusable during the save. The shared guard
-        // already blocks duplicate submissions and disables the form footer.
-        return run(submitButton, async () => {
-          const action = merge ? confirm : save;
-          action.setAttribute('aria-disabled', 'true');
-          try {
-            const at = moveOffer.revision();
-            const result = kind ? await api.moveCredential(name, kind, target, { merge })
-              : await api.renameProfile(name, target, { merge });
-            if (result.ok) {
-              close();
-              return renderOpenCodeProfiles();
-            }
-            if (moveOffer.stale(at)) return;
-            if (result.nameTaken) {
-              const shouldFocus = document.activeElement === initiatingControl
-                && (initiatingControl === save || initiatingControl === input);
-              show(save, false);
-              moveOffer.offer(at, target, t('settings.opencode.mergeInto', { name: target }));
-              if (shouldFocus) confirm.focus();
-            } else report(opencodeSaveErrorText(result));
-          } finally {
-            action.removeAttribute('aria-disabled');
+        // The footer is disabled while the inline action keeps keyboard focus.
+        return runInline(mergeTarget ? confirm : save, async () => {
+          const at = moveOffer.revision();
+          const options = mergeOptions(mergeTarget);
+          const result = kind ? await api.moveCredential(name, kind, target, options)
+            : await api.renameProfile(name, target, options);
+          if (result.ok) {
+            close();
+            return renderOpenCodeProfiles();
           }
+          if (moveOffer.stale(at)) return;
+          if (result.nameTaken) {
+            const shouldFocus = document.activeElement === initiatingControl
+              && (initiatingControl === save || initiatingControl === input);
+            show(save, false);
+            moveOffer.offer(at, { target, mergeTarget: result.mergeTarget }, t('settings.opencode.mergeInto', { name: target }));
+            if (shouldFocus) confirm.focus();
+            return;
+          }
+          if (result.code === 'mergeTargetChanged') {
+            const confirmWasFocused = document.activeElement === confirm;
+            updateDraft();
+            if (confirmWasFocused) save.focus();
+          }
+          report(opencodeSaveErrorText(result));
         });
       }
       const finish = () => {
         const target = input.value.trim();
-        if (target && target !== name && confirm.classList.contains('hidden')) return saveName(target, false);
+        if (target && target !== name && confirm.classList.contains('hidden')) return saveName(target);
       };
       const updateDraft = () => {
         moveOffer.withdraw();
@@ -316,6 +336,7 @@
         }
         if (event.key === 'Escape') {
           event.stopPropagation();
+          if (input.readOnly) return;
           input.value = name;
           updateDraft();
         }
@@ -328,12 +349,13 @@
         remove.textContent = '✕';
         remove.setAttribute('aria-label', t('settings.opencode.removeCredential', { kind: label }));
         remove.addEventListener('click', () => {
+          if (pending) return;
           if (!remove.classList.contains('confirming')) {
             remove.classList.add('confirming');
             remove.textContent = '✓';
             return;
           }
-          return run(remove, async () => {
+          return runInline(remove, async () => {
             const result = await api.removeCredential(name, kind);
             if (result.ok) {
               close();
@@ -357,6 +379,7 @@
       const name = account?.profileName ?? nameInput.value.trim();
       const credential = fieldFor(kind)?.value ?? '';
       const replace = Boolean(account?.profileName);
+      const expectedAmbientAccountKey = account?.ambientAccountKey;
       report('');
       if (!name) {
         report(t('settings.opencode.nameRequired'));
@@ -364,9 +387,11 @@
         return;
       }
 
-      const save = async merge => {
+      const save = async mergeTarget => {
         const at = offer.revision();
-        const result = await api.saveProfile(name, credential, kind, { merge, replace });
+        const options = { ...mergeOptions(mergeTarget), replace };
+        if (kind === 'ambient') options.expectedAmbientAccountKey = expectedAmbientAccountKey;
+        const result = await api.saveProfile(name, credential, kind, options);
         const stale = offer.stale(at);
         if (result.ok) {
           if (!stale) close();
@@ -374,13 +399,16 @@
         }
         if (stale) return;
         if (result.nameTaken) {
-          commitMerge = () => run(mergeButton, () => save(true));
+          commitMerge = () => run(mergeButton, () => save(result.mergeTarget));
           offer.offer(at, name, t('settings.opencode.mergeInto', { name }));
           return;
         }
+        const detectedKeyUnavailable = result.code === 'ambientKeyChanged' || result.code === 'ambientKeyClaimed';
+        if (detectedKeyUnavailable || result.code === 'mergeTargetChanged' || result.code === 'credentialMissing') withdraw();
         report(opencodeSaveErrorText(result));
+        if (detectedKeyUnavailable) return renderOpenCodeProfiles();
       };
-      await save(false);
+      await save();
     }));
     return { open, close, busy: () => pending };
   }

@@ -9991,7 +9991,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   white-space: nowrap;
   cursor: pointer;
 }
-.opencode-credential-row :is(.credential-name-save, .credential-merge-btn):focus-visible {
+.opencode-credential-row :is(.credential-name-save, .credential-merge-btn, .profile-delete):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }

@@ -2751,8 +2751,8 @@ test('OpenCode credentials are named, merged and removed one at a time', () => {
     main.indexOf('module.exports = { createOpencodeAccountService')
   );
   for (const call of [
-    /opencodeProfiles\.saveCredential\(\s*profiles,\s*name,\s*credential,\s*\{ merge: options\.merge === true \}/,
-    /opencodeProfiles\.removeCredential\(getOpencodeProfiles\(\) \|\| \{\}, name, kind\)/,
+    /opencodeProfiles\.saveCredential\(profiles, name, credential, mergeOptions\)/,
+    /opencodeProfiles\.removeCredential\(profiles, name, kind\)/,
     /opencodeProfiles\.moveCredential\(/,
     /opencodeProfiles\.renameProfile\(/
   ]) assert.match(handlers, call);

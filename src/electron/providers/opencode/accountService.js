@@ -13,6 +13,8 @@ const { hashKey } = require('../../../shared/hashKey');
 function createOpencodeAccountService(deps) {
   const { getOpencodeProfiles, queueLimitInvalidation, electronLimitsFetch, setOpencodeProfiles, setOpencodeCookie, saveSettings, electronProviderDeps, getOpencodeAmbientEnabled, getOpencodeCookie, setOpencodeAmbientEnabled, env = process.env, web = opencodeWeb, goApi = opencodeGoApi } = deps;
   let opencodeStatusCache = { value: null, at: 0 };
+  const mergeRevisions = new Map();
+  let nextMergeRevision = 0;
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
   const OPENCODE_API_PROBE_TIMEOUT_MS = 15_000;
   function refreshOpencodeAmbientOwnership(wasActive) {
@@ -49,6 +51,7 @@ function createOpencodeAccountService(deps) {
           return { ok: false, error: error?.message || 'Could not persist OpenCode credentials' };
         }
         opencodeStatusCache = { value: null, at: 0 };
+        mergeRevisions.clear();
         void queueLimitInvalidation({ provider: 'opencode' }, 'logout', { clear: true });
         return { ok: true, cleared: true };
       }
@@ -62,6 +65,7 @@ function createOpencodeAccountService(deps) {
         setOpencodeProfiles(profiles);
         setOpencodeCookie(cookie);
         saveSettings({ throwOnError: true });
+        mergeRevisions.delete('default');
         opencodeStatusCache = { value: null, at: 0 };
         void queueLimitInvalidation({ provider: 'opencode' }, 'credential-save', { clear: true });
         return { ok: true };
@@ -75,6 +79,7 @@ function createOpencodeAccountService(deps) {
         setOpencodeProfiles({});
         setOpencodeCookie('');
         saveSettings({ throwOnError: true });
+        mergeRevisions.clear();
         opencodeStatusCache = { value: null, at: 0 };
         void queueLimitInvalidation({ provider: 'opencode' }, 'logout', { clear: true });
         return { ok: true };
@@ -262,6 +267,31 @@ function createOpencodeAccountService(deps) {
       };
     }
 
+  function changeProfile(name, destination, options, apply) {
+    const merge = options.merge === true;
+    // A revision lives only until this account's credentials are written again.
+    // The fingerprint also catches a change outside the account service.
+    const mergeTarget = revision => hashKey('opencode-merge-target', revision, JSON.stringify([
+      destination.apiKey || '', destination.cookie || '', Boolean(destination.useAmbientKey), destination.ambientKeyIdentity || ''
+    ]));
+    let revision = mergeRevisions.get(name);
+    if (merge && (!destination || revision === undefined || options.mergeTarget !== mergeTarget(revision))) {
+      return { ok: false, code: 'mergeTargetChanged', error: 'The merge destination changed' };
+    }
+    const result = apply({ merge });
+    if (!result.nameTaken) return result;
+    if (revision === undefined) {
+      revision = ++nextMergeRevision;
+      mergeRevisions.set(name, revision);
+    }
+    return { ...result, mergeTarget: mergeTarget(revision) };
+  }
+
+  function unavailableCredential(profile, kind) {
+    const field = opencodeProfiles.credentialField(kind);
+    return field && !profile?.[field] ? { ok: false, code: 'credentialMissing', error: 'Credential not found' } : null;
+  }
+
   async function saveProfile(name, raw, kind = 'cookie', options = {}) {
       // Trimmed, so whitespace cannot create an account name that renders blank
       // and that nobody could ever type again to attach a second credential.
@@ -281,9 +311,12 @@ function createOpencodeAccountService(deps) {
           // at 401 behind a snapshot.
           const ambientKey = goApi.readGoApiKey(env);
           if (!ambientKey) {
-            return { ok: false, error: 'No OpenCode credential found on this machine' };
+            return { ok: false, code: 'ambientKeyChanged', error: 'No OpenCode credential found on this machine' };
           }
           const ambientKeyIdentity = goApi.goApiIdentity(ambientKey);
+          if (options.expectedAmbientAccountKey !== hashKey('opencode', ambientKeyIdentity)) {
+            return { ok: false, code: 'ambientKeyChanged', error: 'The detected OpenCode key changed' };
+          }
           if (opencodeProfiles.ambientKeyClaimed(getOpencodeProfiles() || {}, ambientKey, ambientKeyIdentity)) {
             return { ok: false, code: 'ambientKeyClaimed', error: 'The detected key is already linked to an account' };
           }
@@ -330,19 +363,15 @@ function createOpencodeAccountService(deps) {
         // to make that claim on the user's behalf.
         const profiles = getOpencodeProfiles() || {};
         const existing = opencodeProfiles.readProfile(profiles, name);
-        if (options.replace === true && !opencodeProfiles.credentialKinds(existing).includes(kind)) {
-          return { ok: false, error: 'Credential not found' };
-        }
+        const unavailable = options.replace === true && unavailableCredential(existing, kind);
+        if (unavailable) return unavailable;
         const ambientWasActive = opencodeAmbientKeyActive(profiles);
-        const result = opencodeProfiles.saveCredential(
-          profiles,
-          name,
-          credential,
-          { merge: options.merge === true }
-        );
+        const result = changeProfile(name, existing, options, mergeOptions =>
+          opencodeProfiles.saveCredential(profiles, name, credential, mergeOptions));
         if (!result.ok) return result;
         setOpencodeProfiles(result.profiles);
         saveSettings({ throwOnError: true });
+        mergeRevisions.delete(name);
         opencodeStatusCache = { value: null, at: 0 };
         void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'profile-save');
         refreshOpencodeAmbientOwnership(ambientWasActive);
@@ -367,6 +396,7 @@ function createOpencodeAccountService(deps) {
         return { ok: false, error: error?.message || 'Could not persist OpenCode profile deletion' };
       }
       opencodeStatusCache = { value: null, at: 0 };
+      mergeRevisions.delete(name);
       void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'profile-delete', {
         clear: true,
         refresh: false
@@ -376,8 +406,11 @@ function createOpencodeAccountService(deps) {
     }
 
   async function removeCredential(name, kind) {
-      const ambientWasActive = opencodeAmbientKeyActive(getOpencodeProfiles() || {});
-      const result = opencodeProfiles.removeCredential(getOpencodeProfiles() || {}, name, kind);
+      const profiles = getOpencodeProfiles() || {};
+      const unavailable = unavailableCredential(opencodeProfiles.readProfile(profiles, name), kind);
+      if (unavailable) return unavailable;
+      const ambientWasActive = opencodeAmbientKeyActive(profiles);
+      const result = opencodeProfiles.removeCredential(profiles, name, kind);
       if (!result.ok) return result;
       if (result.removedCookie && getOpencodeCookie() === result.removedCookie) {
         setOpencodeCookie('');
@@ -389,6 +422,7 @@ function createOpencodeAccountService(deps) {
         return { ok: false, error: error?.message || 'Could not persist OpenCode credential removal' };
       }
       opencodeStatusCache = { value: null, at: 0 };
+      mergeRevisions.delete(name);
       void queueLimitInvalidation({ provider: 'opencode', accountName: name }, 'credential-remove', {
         clear: true
       });
@@ -397,17 +431,15 @@ function createOpencodeAccountService(deps) {
     }
 
   async function moveCredential(name, kind, targetName, options = {}) {
-      const ambientWasActive = opencodeAmbientKeyActive(getOpencodeProfiles() || {});
-      const result = opencodeProfiles.moveCredential(
-        getOpencodeProfiles() || {},
-        name,
-        kind,
-        targetName,
-        { merge: options.merge === true }
-      );
+      const profiles = getOpencodeProfiles() || {};
+      const unavailable = unavailableCredential(opencodeProfiles.readProfile(profiles, name), kind);
+      if (unavailable) return unavailable;
+      const ambientWasActive = opencodeAmbientKeyActive(profiles);
+      const target = String(targetName || '').trim();
+      const result = changeProfile(target, opencodeProfiles.readProfile(profiles, target), options, mergeOptions =>
+        opencodeProfiles.moveCredential(profiles, name, kind, target, mergeOptions));
       if (!result.ok) return result;
       if (result.unchanged) return { ok: true };
-      const target = String(targetName || '').trim();
       setOpencodeProfiles(result.profiles);
       try {
         saveSettings({ throwOnError: true });
@@ -415,6 +447,8 @@ function createOpencodeAccountService(deps) {
         return { ok: false, error: error?.message || 'Could not persist OpenCode credential move' };
       }
       opencodeStatusCache = { value: null, at: 0 };
+      mergeRevisions.delete(name);
+      mergeRevisions.delete(target);
       for (const account of [name, target]) {
         void queueLimitInvalidation({ provider: 'opencode', accountName: account }, 'credential-move', {
           clear: true
@@ -425,13 +459,11 @@ function createOpencodeAccountService(deps) {
     }
 
   async function renameProfile(oldName, newName, options = {}) {
-      const ambientWasActive = opencodeAmbientKeyActive(getOpencodeProfiles() || {});
-      const result = opencodeProfiles.renameProfile(
-        getOpencodeProfiles() || {},
-        oldName,
-        newName,
-        { merge: options.merge === true }
-      );
+      const profiles = getOpencodeProfiles() || {};
+      const ambientWasActive = opencodeAmbientKeyActive(profiles);
+      const target = String(newName || '').trim();
+      const result = changeProfile(target, opencodeProfiles.readProfile(profiles, target), options, mergeOptions =>
+        opencodeProfiles.renameProfile(profiles, oldName, target, mergeOptions));
       if (!result.ok) return result;
       setOpencodeProfiles(result.profiles);
       try {
@@ -440,6 +472,8 @@ function createOpencodeAccountService(deps) {
         return { ok: false, error: error?.message || 'Could not persist OpenCode profile rename' };
       }
       opencodeStatusCache = { value: null, at: 0 };
+      mergeRevisions.delete(oldName);
+      mergeRevisions.delete(target);
       void queueLimitInvalidation({ provider: 'opencode', accountName: oldName }, 'profile-rename', {
         clear: true,
         refresh: false
