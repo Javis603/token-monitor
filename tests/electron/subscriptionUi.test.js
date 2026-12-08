@@ -166,6 +166,43 @@ test('the sheet resizes to where the blocks easing inside it will end', () => {
   assert.doesNotMatch(body, /if \(easing\) return;/);
 });
 
+test('the Dashboard chart keeps its height while the calendar beside it changes', () => {
+  const css = read('dashboard/dashboard.css');
+  const rule = css.match(/\n\.dash-subs-chart \{[^}]*\}/)?.[0] || '';
+  // A flexible plot row stretched with the calendar card and redrew its bars
+  // on every day pick or month step.
+  assert.match(rule, /flex: none;/);
+  assert.match(rule, /grid-template-rows: auto \d+px auto;/);
+  assert.doesNotMatch(rule, /1fr/);
+});
+
+test('the editor reads what a record has paid as a price, not a ledger amount', () => {
+  const subscriptionText = require('../../src/shared/subscriptionText');
+  const { normalizeSubscription } = require('../../src/shared/subscriptionDisplay');
+  const currencyApi = {
+    normalizeCurrency: (code) => code,
+    CURRENCY_RATES: { HKD: { symbol: 'HK$' } },
+    currencyFractionDigits: () => 2,
+    convertUsd: (usd) => usd
+  };
+  const subscription = normalizeSubscription({ provider: 'codex', startDate: '2025-01-06', amountMinor: 15600, currency: 'HKD' });
+  assert.equal(subscriptionText.paidToDateText(currencyApi, subscription, '2026-12-08'), 'HK$3744.00');
+  assert.equal(subscriptionText.paidToDateText(currencyApi, subscription, '2026-12-08', '', { reading: true }), 'HK$3,744');
+  assert.match(read('subscriptionEditor.js'), /subscriptionText\.paidToDateText\(currencyApi, editing, today, '', \{ reading: true \}\)/);
+});
+
+test('the Subscriptions page adds from its Services heading, with no page-foot actions', () => {
+  const app = read('app.js');
+  const start = app.indexOf('function renderSubscriptionsPanel(');
+  const body = app.slice(start, app.indexOf('\n}\n', start));
+  assert.match(body, /add\.className = 'subscription-group-add subs-head-add';/);
+  assert.match(body, /subscriptionSectionHead\(t\('subscriptions\.view\.services'\), [^\n]+, add\)\);/);
+  // The Dashboard has its own launcher in the view menu; a second one here
+  // opened its Overview, not this page.
+  assert.doesNotMatch(body, /subs-actions|openDashboard/);
+  assert.match(app, /querySelector\('\.subs-head-add, \.home-empty-action'\)/);
+});
+
 test('the Dashboard tab replays its entry, and the calendar eases what a press changed', () => {
   const view = read('dashboard/subscriptionsView.js');
   const dashboard = read('dashboard/dashboard.js');

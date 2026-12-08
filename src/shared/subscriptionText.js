@@ -296,15 +296,17 @@
 
   // What a plan history has cost so far. Plans in different currencies are
   // each converted before they are added, then shown in `displayCurrency` (or
-  // the latest plan's); a single currency keeps its exact amount.
-  function paidToDateText(currencyApi, subscription, today, displayCurrency = '') {
+  // the latest plan's); a single currency keeps its exact amount. `reading`
+  // writes it the way reading surfaces do (priceMinorText) rather than a ledger.
+  function paidToDateText(currencyApi, subscription, today, displayCurrency = '', { reading = false } = {}) {
+    const format = reading ? priceMinorText : minorText;
     if (subscriptionApi.hasMixedPeriodCurrencies(subscription)) {
       const target = displayCurrency || subscription.currency || 'USD';
       const usd = subscriptionApi.paidToDateUsd(subscription, currencyApi, today);
       const converted = target === 'USD' || !currencyApi?.convertUsd ? usd : currencyApi.convertUsd(usd, target);
-      return unitsText(currencyApi, target, converted);
+      return format(currencyApi, target, Math.round(converted * 100));
     }
-    return minorText(currencyApi, subscription.currency, subscriptionApi.paidToDateMinor(subscription, today));
+    return format(currencyApi, subscription.currency, subscriptionApi.paidToDateMinor(subscription, today));
   }
 
   // A top-up is stored in minor units, like every amount the record holds.

@@ -508,7 +508,7 @@
       } else if (editing) {
         const first = subscriptionApi.firstStartDate(editing);
         if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
-        facts.push(t('subscriptions.editor.paid', { total: subscriptionText.paidToDateText(currencyApi, editing, today) }));
+        facts.push(t('subscriptions.editor.paid', { total: subscriptionText.paidToDateText(currencyApi, editing, today, '', { reading: true }) }));
       } else {
         facts.push(t('subscriptions.editor.new'));
       }

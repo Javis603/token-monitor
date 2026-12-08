@@ -12017,6 +12017,8 @@ button.subs-plan-head:hover { background: rgba(var(--overlay-rgb), 0.04); }
 }
 .subs-head-title { color: var(--text); font-size: 0.625rem; font-weight: 600; letter-spacing: 0.04em; }
 .subs-head-meta { overflow: hidden; color: var(--muted); font-size: 0.5625rem; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.subs-head:has(> .subs-head-add) { align-items: center; }
+.subs-head:has(> .subs-head-add) .subs-head-meta { margin-left: auto; }
 .subs-upcoming { gap: 4px; padding: 12px 10px 4px; }
 .subs-row {
   display: grid;
@@ -12168,9 +12170,6 @@ button.subs-row:focus-visible,
 }
 .subs-acc-fold + .subs-fold-body > .subs-acc:first-child { padding-top: 2px; }
 .subs-service.is-ended { opacity: 0.6; }
-.subs-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
-.subs-actions .home-empty-action.is-quiet { border-color: rgba(var(--line-rgb), 0.16); color: var(--readable-muted); }
-.subs-actions .home-empty-action.is-quiet:hover { color: var(--text); }
 /* Home module: the same runway and rows, flat inside the module. */
 .home-subs-runway { padding: 4px 0 2px; }
 .home-subs-runway .subs-runway-wrap { padding: 0 12px; }
@@ -12392,7 +12391,6 @@ button[data-icon=""]::before { content: none; }
 [data-icon="circle-pause"] { --action-icon: url("icons/actions/circle-pause.svg"); }
 [data-icon="rotate-cw"] { --action-icon: url("icons/actions/rotate-cw.svg"); }
 [data-icon="archive"] { --action-icon: url("icons/actions/archive.svg"); }
-[data-icon="layout-dashboard"] { --action-icon: url("icons/actions/layout-dashboard.svg"); }
 [data-icon="chevron-down"] { --action-icon: url("icons/actions/chevron-down.svg"); }
 .subs-sheet-link {
   flex: 0 0 auto;

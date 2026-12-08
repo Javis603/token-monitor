@@ -4677,7 +4677,7 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
   const pageTarget = () => {
     const row = editingId ? subscriptionEditedRow(editingId) : null;
     if (row && row.getClientRects?.().length !== 0) return row;
-    return els.subscriptionsPanel?.querySelector('.subs-actions [data-icon="plus"], .home-empty-action');
+    return els.subscriptionsPanel?.querySelector('.subs-head-add, .home-empty-action');
   };
   const returnFocusTarget = fromPage ? pageTarget() : editingId ? editingButton : els.subscriptionAddToggle;
   // Keep the focus contract of a disclosure: when the editor closes, keyboard
@@ -9005,7 +9005,7 @@ function subscriptionTotalText(usd) {
   return subscriptionText.usdText(currencyApi, currentCurrency(), usd, { whole: true });
 }
 
-function subscriptionSectionHead(label, meta = '') {
+function subscriptionSectionHead(label, meta = '', action = null) {
   const head = document.createElement('div');
   head.className = 'subs-head';
   const title = document.createElement('span');
@@ -9018,6 +9018,7 @@ function subscriptionSectionHead(label, meta = '') {
     metaEl.textContent = meta;
     head.append(metaEl);
   }
+  if (action) head.append(action);
   return head;
 }
 
@@ -9560,7 +9561,15 @@ function renderSubscriptionsPanel() {
 
   const live = groups.filter((group) => !group.ended);
   const ended = groups.filter((group) => group.ended);
-  frag.append(subscriptionSectionHead(t('subscriptions.view.services'), t('subscriptions.view.servicesMeta', { services: live.length, records: list.length })));
+  // Adding sits on the list it adds to, small like a service group's own add,
+  // rather than as a button at the foot of a long page.
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'subscription-group-add subs-head-add';
+  add.textContent = '+';
+  add.setAttribute('aria-label', t('settings.subscriptions.add'));
+  add.addEventListener('click', () => openSubscriptionSheet('add'));
+  frag.append(subscriptionSectionHead(t('subscriptions.view.services'), t('subscriptions.view.servicesMeta', { services: live.length, records: list.length }), add));
   for (const group of live) frag.append(subscriptionServiceCard(group, accounts, today, spend.all.byGroup[group.key]));
   if (ended.length) {
     const { toggle, body } = subscriptionUi.foldSection({
@@ -9581,25 +9590,6 @@ function renderSubscriptionsPanel() {
   chartCard.append(subscriptionSpendBars(list, groups, today));
   frag.append(chartCard);
 
-  const actions = document.createElement('div');
-  actions.className = 'subs-actions';
-  const add = document.createElement('button');
-  add.type = 'button';
-  add.className = 'home-empty-action';
-  add.textContent = t('settings.subscriptions.add');
-  add.dataset.icon = 'plus';
-  add.addEventListener('click', () => openSubscriptionSheet('add'));
-  actions.append(add);
-  if (typeof window.tokenMonitor?.openDashboard === 'function') {
-    const dashboard = document.createElement('button');
-    dashboard.type = 'button';
-    dashboard.className = 'home-empty-action is-quiet';
-    dashboard.textContent = t('subscriptions.openDashboard');
-    dashboard.dataset.icon = 'layout-dashboard';
-    dashboard.addEventListener('click', () => window.tokenMonitor.openDashboard());
-    actions.append(dashboard);
-  }
-  frag.append(actions);
 
   // A redraw replaces every control; keyboard focus stays on the same one,
   // found by the record it belongs to, or by its place among its kind.

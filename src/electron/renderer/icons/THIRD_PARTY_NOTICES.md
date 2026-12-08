@@ -44,9 +44,8 @@ Sources:
   - actions/history.svg: history
   - actions/archive.svg: archive
   - actions/calendar.svg: calendar
-  - actions/layout-dashboard.svg: layout-dashboard
   - actions/circle-pause.svg: circle-pause
-    (x, plus, history, archive, calendar, layout-dashboard and circle-pause copied from lucide-static v0.460.0)
+    (x, plus, history, archive, calendar and circle-pause copied from lucide-static v0.460.0)
   - settings/general.svg: sliders-horizontal
   - settings/main.svg: panels-top-left
   - settings/collection.svg: database

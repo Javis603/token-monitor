@@ -3146,10 +3146,14 @@ body.flat .dash-drawer {
 .dash-subs-kpi-unit { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .dash-subs-kpi-sub { overflow: hidden; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
 
+/* The plot keeps one height. Beside the calendar it is tall enough for the
+   overview, not the calendar, to set the row (a six-week month with its list
+   fits), so picking a day or stepping a month never resizes and redraws the
+   bars, and the page under the row stays put. */
 .dash-subs-chart {
   display: grid;
-  flex: 1 1 auto;
-  grid-template-rows: auto minmax(210px, 1fr) auto;
+  flex: none;
+  grid-template-rows: auto 312px auto;
   gap: 12px;
   min-width: 0;
 }
