@@ -21,6 +21,8 @@ Profile names are user labels, not stable account identity. API keys and Web res
 
 ## Source authority
 
+Go API key discovery honours explicit environment credentials first. Local discovery uses the absolute or data-directory-relative path in `OPENCODE_DB` when set. Otherwise it selects `opencode.db` when present, or `opencode-local.db` for development-only installs. An identified 2.x credential table is authoritative even after sign-out. The legacy `auth.json` fallback covers 1.x and installs where the 2.x table cannot be identified. Select other channel databases explicitly, since they can belong to different accounts.
+
 Single-account mode resolves Go quota in API, then Web, then local order when local estimates are enabled. Multi-account profiles use API then Web only: the device-wide local ledger cannot be safely attributed to an individual profile. Each component remains authoritative only for the windows it actually answers. Supplemental windows fill only kinds not already answered by the selected Go source; merge order must not duplicate quota.
 
 An explicit credential is never replaced by an unrelated ambient credential. Remote credential errors surface only when the final single-account result remains unsuccessful. A lower-priority Web result, an accepted Zen response or an explicitly enabled local estimate may therefore mask an earlier API error. A missing Go subscription is not an authorization failure and may fall through quietly. Cancellation discards the scoped result rather than publishing an error row or papering it over with local estimates.

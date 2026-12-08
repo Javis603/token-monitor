@@ -118,7 +118,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
   // An account is a name, and credentials belong to a name. A profile may hold
   // any of: a cookie (Go quota plus Zen balance), a stored API key (Go quota),
-  // or a reference to the key OpenCode keeps in auth.json. Sharing a name is
+  // or a reference to the key OpenCode stores locally. Sharing a name is
   // the user's own assertion that they are one account, which is the only thing
   // that licenses reading quota from one credential while identity and balance
   // come from another. The reference is stored rather than the key itself, so the
