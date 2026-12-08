@@ -15,8 +15,6 @@ function discoverAntigravityAcpPaths(options = {}) {
   try {
     for (const profile of fs.readdirSync(profilesDir).sort()) {
       const dir = path.join(profilesDir, profile, 'antigravity-acp', 'conversations');
-      // Tokscale's extra-dir argument uses unescaped comma-separated paths.
-      if (dir.includes(',') || /[\r\n]/.test(dir)) continue;
       try {
         if (!fs.statSync(dir).isDirectory()) continue;
         const canonical = fs.realpathSync(dir);

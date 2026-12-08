@@ -171,7 +171,7 @@
     "koffi": "^3.4.0",
     "markdown-it": "^15.0.3",
     "semver": "^7.8.5",
-    "tokscale": "^4.24.0",
+    "tokscale": "^4.25.0",
     "undici": "^7.30.2"
   },
   "devDependencies": {
