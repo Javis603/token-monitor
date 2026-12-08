@@ -338,3 +338,22 @@ test('the Dashboard legend, next-payment sort and points balances read the right
   // A balance in points is shown but never set against money put in.
   assert.match(read('app.js'), /fraction: poured > 0 && subscriptionApi\.isMoneyCurrency\(currency, currencyApi\)/);
 });
+
+test('Settings keeps cents and real ends, custom adds keep their name, and a cancelled drag keeps the draft', () => {
+  const app = read('app.js');
+  // Totals in Settings carry cents like the rows above them.
+  assert.match(app, /total: subscriptionText\.usdText\(currencyApi, currentCurrency\(\), subscriptionApi\.monthlyTotalUsd\(list, currencyApi\)\)/);
+  assert.match(app, /facts\.push\(`\$\{subscriptionText\.usdText\(currencyApi, currentCurrency\(\), group\.monthlyUsd\)\}/);
+  // "Ends on" only for a record that really stops; a handover renews.
+  assert.match(app, /const ending = subscriptionApi\.subscriptionStatus\(subscription, today\) === 'cancelling';/);
+  // A deleted record hands focus to Add.
+  assert.match(app, /\(row\?\.querySelector\('\.subscription-row-edit'\) \|\| els\.subscriptionAddToggle\)\?\.focus\(\);/);
+  // Adding to a custom service starts on its name.
+  assert.match(app, /customName: subscriptionApi\.isCustomProvider\(providerId\) \? lead\?\.customName \|\| '' : ''/);
+  assert.match(read('subscriptionEditor.js'), /customNameInput\.value = editing\?\.customName \|\| start\.customName \|\| '';/);
+  // A held usage view still clears the Subscriptions chrome.
+  assert.match(app, /if \(messageKey && !state\.periodLoadingReason\) \{\s*\/\/[^\n]*\n\s*els\.shell\.classList\.toggle\('subscriptions-mode', state\.breakdown === 'subscriptions'\);/);
+  // Only a completed swipe dismisses the sheet.
+  assert.match(app, /grabber\.addEventListener\('pointercancel', \(event\) => release\(event, false\)\);/);
+  assert.match(app, /if \(completed && pulled > 80\) closeSubscriptionEditor\(\);/);
+});

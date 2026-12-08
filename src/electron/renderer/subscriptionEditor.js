@@ -342,7 +342,7 @@
    * Builds the editor into `container` (replacing what is there).
    *
    * `start` says what it opens on: `{ id }` a saved record's summary;
-   * `{ provider, kind, account, customColor }` a new record already on a
+   * `{ provider, kind, account, customColor, customName }` a new record already on a
    * service (and account); `{}` a new record from the service picker.
    *
    * @param {HTMLElement} container
@@ -451,7 +451,7 @@
 
     // The service. The picker sets it; a hidden select would add nothing.
     const customNameInput = field('text');
-    customNameInput.value = editing?.customName || '';
+    customNameInput.value = editing?.customName || start.customName || '';
     customNameInput.placeholder = t('settings.subscriptions.customNamePlaceholder');
     const swatches = el('div', 'subs-editor-swatches');
     swatches.setAttribute('role', 'radiogroup');

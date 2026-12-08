@@ -4167,7 +4167,9 @@ function subscriptionRowMeta(subscription, account) {
   const endDate = subscriptionApi.coverageEndDate(subscription, today);
   if (endDate) {
     const date = subscriptionText.shortDateText(currentLocale(), endDate);
-    parts.push(t(subscription.autoRenew ? 'settings.subscriptions.renewsOn' : 'settings.subscriptions.endsOn', { date }));
+    // A plan handing over to the next one renews into it; only a real stop ends.
+    const ending = subscriptionApi.subscriptionStatus(subscription, today) === 'cancelling';
+    parts.push(t(ending ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn', { date }));
   }
   return parts.join(' · ');
 }
@@ -4280,7 +4282,8 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   total.className = 'subscription-group-total';
   // Counts the rows shown under it: hidden ended records are left out.
   const facts = [String(records.length)];
-  if (group.monthlyUsd > 0) facts.push(`${subscriptionTotalText(group.monthlyUsd)} / ${t('settings.subscriptions.unitMonth')}`);
+  // Settings shows cents, as its rows do; the subscription pages round.
+  if (group.monthlyUsd > 0) facts.push(`${subscriptionText.usdText(currencyApi, currentCurrency(), group.monthlyUsd)} / ${t('settings.subscriptions.unitMonth')}`);
   total.textContent = facts.join(' · ');
   const add = document.createElement('button');
   add.type = 'button';
@@ -4427,7 +4430,8 @@ function renderSubscriptionTotal() {
   totalEl.classList.toggle('hidden', list.length === 0);
   if (list.length === 0) return;
   totalEl.textContent = t('settings.subscriptions.total', {
-    total: subscriptionTotalText(subscriptionApi.monthlyTotalUsd(list, currencyApi))
+    // The rows show cents, so the total under them does too.
+    total: subscriptionText.usdText(currencyApi, currentCurrency(), subscriptionApi.monthlyTotalUsd(list, currencyApi))
   });
 }
 
@@ -4710,7 +4714,8 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
     if (editingId) {
       const row = [...(els.subscriptionList?.querySelectorAll?.('[data-subscription-id]') || [])]
         .find((candidate) => candidate.dataset?.subscriptionId === editingId);
-      row?.querySelector('.subscription-row-edit')?.focus();
+      // A deleted record has no row to return to; Add stands in its place.
+      (row?.querySelector('.subscription-row-edit') || els.subscriptionAddToggle)?.focus();
       return;
     }
     returnFocusTarget?.focus();
@@ -4848,6 +4853,8 @@ function beginSubscriptionAddFor(providerId, lead = null, preset = null) {
   showSubscriptionEditor({
     provider: providerId,
     customColor: subscriptionApi.isCustomProvider(providerId) ? lead?.customColor || '' : '',
+    // Adding to a custom service keeps its name, or the record would start a new group.
+    customName: subscriptionApi.isCustomProvider(providerId) ? lead?.customName || '' : '',
     kind: preset?.kind || '',
     account: preset?.account || ''
   });
@@ -9631,7 +9638,9 @@ function renderHome() {
   const heldTitles = state.stats ? HOME_PERIOD_MODULE_TITLES : HOME_USAGE_MODULE_TITLES;
   const moduleIds = homeModuleIds();
   if (state.stats && moduleIds.includes('trends')) void loadHomeHistory();
-  if (moduleIds.length === 0) {
+  // Nothing to show, either because every module is off or because the ones on
+  // (an empty Subscriptions card, say) have nothing to draw: say so, with Customize.
+  const showEmpty = () => {
     const empty = document.createElement('div');
     empty.className = 'home-empty';
     const title = document.createElement('div');
@@ -9650,6 +9659,9 @@ function renderHome() {
     if (current) rendererDom.reconcile(current, empty);
     else els.homePanel.replaceChildren(rendererDom.reconcile(null, empty));
     updateHomeActivity();
+  };
+  if (moduleIds.length === 0) {
+    showEmpty();
     return;
   }
   let sessionRows;
@@ -9674,6 +9686,10 @@ function renderHome() {
     } else if (homeModulePreferencesApi.isPluginModuleId(id)) node = renderHomePluginModule(id);
     else node = renderHomeTrendsModule();
     if (node) renderedModules.push({ id, node });
+  }
+  if (renderedModules.length === 0) {
+    showEmpty();
+    return;
   }
   const nodes = renderedModules.map(({ id, node }) => {
     if (node.dataset.pluginRef) return node;
@@ -9918,6 +9934,8 @@ function renderAppContent({ fromSearch = false } = {}) {
     state.currentTotal = totalUnknown ? 0 : Number(period.totalTokens || 0);
   }
   if (messageKey && !state.periodLoadingReason) {
+    // Leaving Subscriptions for a held view still swaps its scope tabs back.
+    els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
     els.sessionSortToggle.classList.add('hidden');
     els.sessionSearchToggle.classList.add('hidden');
     els.sessionSearchHost.classList.add('hidden');
@@ -17553,16 +17571,18 @@ els.subscriptionAddDetails?.addEventListener('keydown', (event) => {
     if (startY === null) return;
     details.style.transform = `translateY(${Math.max(0, event.clientY - startY)}px)`;
   });
-  const release = (event) => {
+  /** @param {PointerEvent} event @param {boolean} completed */
+  const release = (event, completed) => {
     if (startY === null) return;
     const pulled = event.clientY - startY;
     startY = null;
     details.classList.remove('is-dragging');
-    if (pulled > 80) closeSubscriptionEditor();
+    // Only a finished swipe dismisses: a cancelled one must not drop the draft.
+    if (completed && pulled > 80) closeSubscriptionEditor();
     else details.style.transform = '';
   };
-  grabber.addEventListener('pointerup', release);
-  grabber.addEventListener('pointercancel', release);
+  grabber.addEventListener('pointerup', (event) => release(event, true));
+  grabber.addEventListener('pointercancel', (event) => release(event, false));
 })();
 els.subscriptionEndedToggle?.addEventListener('click', () => {
   state.subscriptionSettingsShowEnded = state.subscriptionSettingsShowEnded !== true;
