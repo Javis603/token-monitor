@@ -22,15 +22,17 @@ async function backend(kind, t, titlesEnabled = false) {
   if (kind === 'Worker') {
     const { HubDO } = await import(pathToFileURL(join(__dirname, '../../worker/src/index.js')).href);
     const values = new Map();
+    const puts = [];
+    const deletes = [];
     const hub = new HubDO({ storage: {
       async get(key) { return structuredClone(values.get(key)); },
-      async put(key, value) { values.set(key, structuredClone(value)); },
-      async delete(key) { values.delete(key); },
+      async put(key, value) { puts.push(key); values.set(key, structuredClone(value)); },
+      async delete(key) { deletes.push(key); values.delete(key); },
       async list({ prefix } = {}) {
         return new Map([...values].filter(([key]) => !prefix || key.startsWith(prefix)));
       }
     } }, { TOKEN_MONITOR_SECRET: 'fixture', TOKEN_MONITOR_SYNC_SESSION_TITLES: titlesEnabled ? '1' : '0', PUBLIC_STATS_ENABLED: '1' });
-    return { base: 'https://hub.invalid', send: (url, options) => hub.fetch(new Request(url, options)) };
+    return { base: 'https://hub.invalid', send: (url, options) => hub.fetch(new Request(url, options)), values, puts, deletes };
   }
   const directory = await mkdtemp(join(tmpdir(), 'tm-fixed-range-uploads-'));
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: titlesEnabled, dataFile: join(directory, 'hub.json') });
@@ -436,8 +438,75 @@ test('fixed range batches split by UTF-8 body size including their envelope', ()
   assert.deepEqual(overflow, pages);
 });
 
+test('Worker reuses unchanged fixed range pages and replaces legacy storage on publication', async (t) => {
+  const { base, send, values, puts, deletes } = await backend('Worker', t);
+  const { dailyRangeKeys } = require('../../src/shared/fixedRangeSync');
+  const headers = { authorization: 'Bearer fixture' };
+  const deviceId = 'range-writes';
+  const pagePrefix = `fixedRangePage:${deviceId}:`;
+  const indexKey = `fixedRanges:${deviceId}`;
+  const endpoint = `${base}/api/fixed-ranges?deviceId=${deviceId}&daily=1`;
+  const window = { start: '2026-10-01', end: '2026-10-31' };
+  const today = window.end;
+  const yesterday = '2026-10-30';
+  const upload = createSyncPayloadUploader();
+  const makeSummary = (minute, todayTokens) => {
+    const daily = Object.fromEntries(dailyRangeKeys(window).map(day => {
+      const totalTokens = day === today ? todayTokens : 4;
+      return [day, { totalTokens, clients: { claude: totalTokens }, sessions: {
+        [`claude:${day}`]: { client: 'claude', sessionId: day, totalTokens, models: { first: 1, second: totalTokens - 1 } }
+      } }];
+    }));
+    const month = mergePeriods(...Object.values(daily));
+    return { deviceId, updatedAt: `2026-10-31T12:${minute}:00.000Z`,
+      periodWindows: { today: { key: today, endsAt: '2026-11-01T00:00:00.000Z' }, timeZone: 'UTC' },
+      today: daily[today], month, allTime: month, dailySessionPeriods: daily,
+      nativeRanges: { yesterday: daily[yesterday] }, nativeRangeWindows: { yesterday: { start: yesterday, end: yesterday } } };
+  };
+  const publish = async (summary, pagePuts, pageDeletes, metadataPuts = [indexKey, `fixedRangeRevision:${deviceId}`]) => {
+    puts.length = deletes.length = 0;
+    const { response } = await upload(send, base + '/api/ingest', { headers, summary });
+    assert.equal(response.status, 200);
+    assert.equal(puts.filter(key => key.startsWith(pagePrefix)).length, pagePuts);
+    assert.equal(deletes.filter(key => key.startsWith(pagePrefix)).length, pageDeletes);
+    assert.deepEqual(puts.filter(key => !key.startsWith(pagePrefix)), [`dev:${deviceId}`, ...metadataPuts]);
+    const current = await (await send(endpoint, { headers })).json();
+    assert.equal(current.pageCount, 31);
+    assert.equal(Object.hasOwn(current, 'pageHashes'), false);
+    const day = await fetchFixedRange(send, base, deviceId, 'today', { start: today, end: today }, headers, current.revision);
+    assert.equal(day.sessions[`claude:${today}`].totalTokens, summary.today.totalTokens);
+    return current;
+  };
+
+  const first = await publish(makeSummary('00', 4), 31, 0);
+  const changed = await publish(makeSummary('01', 5), 1, 1);
+  assert.equal((await send(`${endpoint}&page=0&revision=${first.revision}`, { headers })).status, 409);
+  const sameRows = reverseObjectKeys(makeSummary('02', 5));
+  const same = await publish(sameRows, 0, 0);
+  assert.notEqual(same.revision, changed.revision);
+  await publish(sameRows, 0, 0, []);
+
+  // Seed revision-addressed rows as they were stored by an older Worker.
+  const { pageHashes, ...legacyIndex } = values.get(indexKey);
+  for (const [page, hash] of pageHashes.entries()) {
+    const key = `${pagePrefix}sha256:${hash}`;
+    values.set(`${pagePrefix}${same.revision}:${page}`, values.get(key));
+    values.delete(key);
+  }
+  values.set(indexKey, legacyIndex);
+  const legacyPage = await send(`${endpoint}&page=30&revision=${same.revision}`, { headers });
+  assert.equal(legacyPage.status, 200);
+  assert.equal((await legacyPage.json()).rows[0][3].totalTokens, 5);
+  await publish(makeSummary('03', 6), 31, 31);
+  assert.equal([...values.keys()].some(key => key.startsWith(`${pagePrefix}${same.revision}:`)), false);
+
+  const removed = await send(`${base}/api/devices/${deviceId}`, { method: 'DELETE', headers });
+  assert.equal(removed.status, 200);
+  assert.equal([...values.keys()].some(key => key.startsWith(pagePrefix)), false);
+});
+
 for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and reconstructs Month from a 31-day upload`, async (t) => {
-  const { base, send } = await backend(kind, t, true);
+  const { base, send, values } = await backend(kind, t, true);
   const { dailyRangeKeys } = require('../../src/shared/fixedRangeSync');
   const { resolveSyncedSessionPeriod } = require('../../src/electron/syncedFixedPeriod');
   const headers = { authorization: 'Bearer fixture', 'content-type': 'application/json' };
@@ -562,6 +631,11 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
   const untitled = await fetchFixedRange(send, base, summary.deviceId, 'month', window, headers);
   assert.equal(untitled.sessions['claude:0'].title, '');
   assert.equal(untitled.sessions['claude:0'].totalTokens, 310);
+  if (values) {
+    const storedPages = [...values].filter(([key]) => key.startsWith(`fixedRangePage:${summary.deviceId}:`));
+    assert.ok(storedPages.length > 0);
+    assert.ok(storedPages.every(([, rows]) => rows.every(([, , , row]) => !row.title)));
+  }
 
   const untracked = { ...summary, updatedAt: '2026-10-31T13:00:00.000Z', trackedClients: ['codex'],
     today: { totalTokens: 0 }, month: { totalTokens: 0 }, allTime: { totalTokens: 0 },

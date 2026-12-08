@@ -288,13 +288,15 @@ returns `503 secret_required` — only `/api/health` and the opt-in
 ## Storage and cost
 
 Device records live in the Durable Object's SQLite storage, keyed by
-`dev:<deviceId>`. Each ingest writes one row; reads aggregate all rows in
-memory. For a small team (≤ 10 devices, one ingest per minute per device),
-this stays well inside the free plan limits:
+`dev:<deviceId>`. Uploads write the device record and can also publish session
+and project detail. Fixed-range publications reuse unchanged pages, write new
+pages and revision metadata, and remove pages the new publication no longer uses.
 
-- Worker requests: ≤ 15k/day vs free quota of 100k/day
-- DO SQL reads/writes: ≤ 30k/day vs free quota of millions
-- DO storage: a few KB total
+Deletes count toward the [Durable Object daily rows-written allowance](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend).
+Usage depends on the number of devices, upload frequency, and how much detail
+changes. To reduce writes from a desktop client, set **Settings → Multi-device
+Sync → Sync upload frequency** to a fixed interval. Local collection continues
+at its usual cadence.
 
 ## Tail logs
 
