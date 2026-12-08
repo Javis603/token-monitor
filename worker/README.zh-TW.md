@@ -249,11 +249,7 @@ iOS 小工具沒有省電的推送通道，所以執行環境會自行每隔幾�
 
 ## 儲存與成本
 
-裝置記錄存放在 Durable Object 的 SQLite 儲存裡，以 `dev:<deviceId>` 為鍵。每次 ingest 寫一列；讀取時在記憶體中聚合所有列。對於小團隊（≤ 10 台裝置，每台每分鐘一次 ingest），這遠在免費方案限額之內：
-
-- Worker 請求：≤ 15k/天，免費額度為 100k/天
-- DO SQL 讀/寫：≤ 30k/天，免費額度為數百萬
-- DO 儲存：總共幾 KB
+裝置記錄存放在 Durable Object 的 SQLite 儲存中，以 `dev:<deviceId>` 為鍵。同步上傳也可能儲存工作階段和專案詳細資料。目前的限額與費率請參閱 [Cloudflare Durable Object 儲存定價](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)。
 
 ## Tail 日誌
 
