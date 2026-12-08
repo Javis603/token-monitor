@@ -22,6 +22,41 @@ const {
   sessionRowsForPeriod
 } = require('../../src/electron/renderer/sessionRows');
 
+test('a subagent group carries one entry label across its members', () => {
+  // With a T3 root and a Codex CLI child the entry filter keeps the whole
+  // group, so the rebuilt group row must name the entry like its members do;
+  // members spanning several entries get the neutral mixed label.
+  const base = { kind: 'session', backgroundReview: false, grokBot: false, archived: false,
+    activityTime: '', activity: '', sortTime: 1000, value: 10, cost: 0.1, modelTokens: { m: 10 } };
+  const t3Root = { ...base, key: 'session:t3-root', client: 'codex', clientLabel: 'Codex',
+    t3ThreadId: 'thread-1', sessionEntry: 'codex-cli', entryLabel: 'Codex CLI', titled: false, name: 'Root' };
+  const cliChild = { ...base, key: 'session:cli-child', client: 'codex', clientLabel: 'Codex',
+    nativeSessionId: 'child-1', parentKey: 'session:t3-root', sessionEntry: 'codex-cli',
+    entryLabel: 'Codex CLI', titled: false, name: 'Child' };
+  const secondChild = { ...cliChild, key: 'session:cli-child-2', nativeSessionId: 'child-2',
+    sessionEntry: 'codex-cli', entryLabel: 'Codex CLI' };
+  // Mirror the production wiring: the group builder reads the labels from
+  // the same subagents options object app.js passes.
+  const build = rows => groupSessionRows(rows, {
+    subagents: {
+      countLabel: n => n + ' subagents',
+      entryLabels: { 't3': 'T3', 'codex-cli': 'Codex CLI', mixed: 'Mixed entries', unknown: 'Unknown' }
+    }
+  }).find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+
+  const singleEntry = build([t3Root, cliChild]);
+  assert.equal(singleEntry.sessionEntry, 'codex-cli',
+    'the group row keeps the only entry its members hold');
+  assert.equal(singleEntry.entryLabel, 'Codex CLI');
+
+  // A T3-owned root with CLI children spans several entries; the neutral
+  // mixed label keeps the group reachable without singling one entry out.
+  const mixedT3Root = { ...t3Root, sessionEntry: 't3', entryLabel: 'T3' };
+  const mixed = build([mixedT3Root, cliChild, secondChild]);
+  assert.equal(mixed.sessionEntry, '',
+    'a mixed group filters like the unattributed remainder');
+  assert.equal(mixed.entryLabel, 'Mixed entries');
+});
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{
     kind: 'summary', client: 'codex', value: 1500, cost: 0.3,

@@ -892,6 +892,16 @@
     const latest = groupRows.reduce((a, b) => finiteNumber(b.sortTime) > finiteNumber(a.sortTime) ? b : a);
     const activityTime = latest.activityTime || '';
     const archivedLabel = groupRows.every(row => row.archived === true) ? display.archivedLabel : '';
+    // With an entry filter active the group owes the same explanation its
+    // member rows carry: one entry across the group names it, members
+    // spanning several get a label that does not single one out. An
+    // unfiltered list renders exactly as before.
+    const entryLabels = options?.entryLabels;
+    const memberEntries = new Set(groupRows.map(row => textValue(row?.sessionEntry)));
+    const groupEntryLabel = !entryLabels || memberEntries.size === 0 ? ''
+      : memberEntries.size === 1
+        ? (entryLabels[[...memberEntries][0]] || entryLabels.unknown || '')
+        : (entryLabels.mixed || '');
     const activityParts = [
       archivedLabel,
       activityTime,
@@ -903,9 +913,15 @@
     // Role follows the root conversation's non-conflicting external link, even
     // when its display/canonical continuation has no parent of its own.
     if (rootSubagentLabel) activityParts.splice(archivedLabel ? 1 : 0, 0, rootSubagentLabel);
+    if (groupEntryLabel) activityParts.push(groupEntryLabel);
     const activity = activityParts.join(' · ');
     const base = { ...main[0] };
     delete base.unpricedTokens;
+    // The group row filters like its members: the label it displays must
+    // match the value its members carry, not the parent's alone.
+    const groupSessionEntry = memberEntries.size === 1 ? [...memberEntries][0] : '';
+    base.sessionEntry = groupSessionEntry;
+    base.entryLabel = groupEntryLabel;
     return {
       ...base,
       key: `session-group:${id}`,

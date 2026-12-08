@@ -3995,7 +3995,12 @@ function sessionPresentationOptions() {
       countLabel: (count) => t('sessions.subagentCount', { count }),
       latestModelLabel: t('session.latestModel'),
       unattributedLabel: t('dashboard.tooltip.unclassified'),
-      formatTokens: formatDetailTokens
+      formatTokens: formatDetailTokens,
+      // The group row must explain itself like its member rows when an entry
+      // filter keeps the whole group.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: { ...sessionEntryLabels(), unknown: t('sessions.entryUnknown') } }
+        : {})
     },
     backgroundReviews: {
       label: t('sessions.backgroundReviews'),
