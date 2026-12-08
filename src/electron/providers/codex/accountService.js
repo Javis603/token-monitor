@@ -570,7 +570,11 @@ function createCodexAccountService(deps) {
         movedToFinal = false;
         throw error;
       }
-      pushSettingsToRenderer?.();
+      try {
+        pushSettingsToRenderer?.();
+      } catch (error) {
+        console.warn('[codex] Could not publish settings after adding account:', error?.message || error);
+      }
       void queueLimitInvalidation({
         provider: 'codex',
         accountId: account.id,
