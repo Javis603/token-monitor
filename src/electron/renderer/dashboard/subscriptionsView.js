@@ -387,6 +387,37 @@
       const { list, groups, history } = input;
       const t = deps.t;
       const locale = deps.getLocale();
+      if (list.length === 0) {
+        const pad = { padTop: 12, padRight: 4, padBottom: 30, padLeft: 12 };
+        const innerW = Math.max(1, width - pad.padLeft - pad.padRight);
+        const innerH = Math.max(1, height - pad.padTop - pad.padBottom);
+        const slot = innerW / Math.max(1, history.length);
+        const barW = slot * 0.55;
+        const ratios = [0.22, 0.34, 0.3, 0.44, 0.38, 0.52, 0.46, 0.58, 0.52, 0.62, 0.54, 0.44];
+        const grid = [0.25, 0.5, 0.75, 1].map((f) => {
+          const y = (pad.padTop + innerH * (1 - f)).toFixed(1);
+          return `<line class="grid-line" x1="${pad.padLeft}" y1="${y}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${y}"></line>`;
+        }).join('');
+        const baseline = `<line class="axis-base" x1="${pad.padLeft}" y1="${(pad.padTop + innerH).toFixed(1)}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${(pad.padTop + innerH).toFixed(1)}"></line>`;
+        const crossesYears = history.length > 0 && history[0].month.slice(0, 4) !== history[history.length - 1].month.slice(0, 4);
+        const cols = history.map((bucket, index) => {
+          const x = pad.padLeft + index * slot + (slot - barW) / 2;
+          const h = Math.max(4, innerH * ratios[index % ratios.length]);
+          const y = pad.padTop + innerH - h;
+          const month = Number(bucket.month.slice(5, 7));
+          const label = month === 1 && crossesYears ? bucket.month.slice(0, 4) : formatMonthLabel(locale, bucket.month);
+          const cx = (x + barW / 2).toFixed(1);
+          return `<rect class="dash-subs-ghost-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3"></rect>`
+            + `<text class="axis-label" x="${cx}" y="${height - 4}" text-anchor="middle">${label}</text>`;
+        }).join('');
+        const html = `<svg class="dash-chart dash-subs-ghost-chart" viewBox="0 0 ${width} ${height}" width="100%" height="100%" aria-hidden="true">${grid}${baseline}${cols}</svg>`;
+        chart.model = null;
+        chart.changes = new Map();
+        chart.drawn = false;
+        if (deps.chartMotion) deps.chartMotion.patch(chart.plot, html);
+        else chart.plot.innerHTML = html;
+        return;
+      }
       const cashflow = viewState.chartMode === 'cashflow';
       const ink = inkColor(chart.plot);
       const colorByKey = new Map();
@@ -490,6 +521,14 @@
       const t = deps.t;
       const chart = chartNodes();
       chart.title.textContent = t('subscriptions.chart.title');
+      if (list.length === 0) {
+        chart.controls.replaceChildren();
+        const history = subscriptionApi.monthlySpendHistory(list, deps.currencyApi, 12, today);
+        view.chartInput = { list, groups, history };
+        chart.legend.replaceChildren();
+        chart.legend.classList.add('is-empty');
+        return chart.wrap;
+      }
       const rerenderChart = () => { view.chartMotion = true; deps.rerender(); };
       chart.controls.replaceChildren(
         segControl('subscriptionChartMode', t('subscriptions.chart.title'), [
@@ -917,30 +956,13 @@
         nodes.push(notice);
       }
 
-      if (list.length === 0) {
-        const empty = el('section', 'dash-glass-card dash-subs-empty');
-        const inner = el('div', 'home-empty');
-        inner.append(
-          el('div', 'home-empty-title', t('subscriptions.empty.title')),
-          el('div', 'home-empty-body', t('subscriptions.empty.body'))
-        );
-        const cta = el('button', 'home-empty-action', t('settings.subscriptions.add'));
-        cta.dataset.icon = 'plus';
-        cta.type = 'button';
-        cta.addEventListener('click', () => deps.openSubscriptionDrawer({}));
-        inner.append(cta);
-        empty.append(inner);
-        container.replaceChildren(...nodes, empty);
-        restoreFocus(container, focus);
-        return;
-      }
-
       const groups = subscriptionApi.groupSubscriptionsByService(list, deps.currencyApi, today);
       const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
       const spend = spendTotals(list, today);
 
       // The top row, the chart in it and the catalogue's head stay; what they
-      // hold is refreshed.
+      // hold is refreshed. Keeping the real overview and calendar in the empty
+      // state avoids collapsing the Dashboard into a single blank box.
       if (!view.top) {
         view.top = el('div', 'dash-subs-top');
         view.overview = el('section', 'dash-glass-card dash-subs-overview');
@@ -964,24 +986,44 @@
         el('h2', 'dash-section-title', t('subscriptions.view.services')),
         el('span', 'dash-surface-sub', t('subscriptions.view.servicesMeta', { services: live.length, records: list.length }))
       );
-      const counts = Object.fromEntries(FILTERS.map((filter) => [filter, groups.filter((group) => groupMatches(group, filter)).length]));
-      // A filter whose last match went away loses its control, so it stops
-      // applying too rather than hiding everything with nothing selected.
-      if (viewState.filter !== 'all' && !(counts[viewState.filter] > 0)) viewState.filter = 'all';
-      placeChildren(view.catalogTools, [
-        segControl('subscriptionFilter', t('subscriptions.dashboard.filter'), FILTERS.filter((filter) => filter === 'all' || counts[filter] > 0).map((filter) => (
-          filter === 'all'
-            ? { value: filter, label: t('subscriptions.dashboard.filterAll') }
-            : { value: filter, label: t(`subscriptions.dashboard.filter.${filter}`), count: counts[filter] }
-        )), viewState.filter, (value) => { viewState.filter = value; deps.rerender(); }, { small: true }),
-        segControl('subscriptionSort', t('subscriptions.dashboard.sort'), [
-          { value: 'cost', label: t('subscriptions.dashboard.sortCost') },
-          { value: 'next', label: t('subscriptions.dashboard.sortNext') },
-          { value: 'name', label: t('subscriptions.dashboard.sortName') }
-        ], viewState.sort, (value) => { viewState.sort = value; deps.rerender(); }, { small: true })
-      ]);
-      const shown = sortGroups(groups.filter((group) => groupMatches(group, viewState.filter)), viewState.sort, today);
-      placeChildren(view.catalog, [view.catalogHead, masonry(shown.map((group) => renderServiceCard(group, accounts, today, spend.all.byGroup[group.key])))]);
+
+      if (list.length === 0) {
+        placeChildren(view.catalogTools, []);
+        const grid = el('div', 'dash-subs-empty-grid');
+        const callout = el('section', 'dash-glass-card dash-subs-empty-callout');
+        callout.append(
+          el('div', 'home-empty-title', t('subscriptions.empty.title')),
+          el('div', 'home-empty-body', t('subscriptions.empty.body'))
+        );
+        const cta = el('button', 'home-empty-action', t('settings.subscriptions.add'));
+        cta.dataset.icon = 'plus';
+        cta.type = 'button';
+        cta.addEventListener('click', () => deps.openSubscriptionDrawer({}));
+        callout.append(cta);
+        const leftGhost = subscriptionUi.ghostServiceCard({ size: 'lg', rows: 2, className: 'dash-subs-service dash-subs-ghost-card' });
+        const rightGhost = subscriptionUi.ghostServiceCard({ size: 'lg', rows: 2, className: 'dash-subs-service dash-subs-ghost-card' });
+        grid.append(leftGhost, callout, rightGhost);
+        placeChildren(view.catalog, [view.catalogHead, grid]);
+      } else {
+        const counts = Object.fromEntries(FILTERS.map((filter) => [filter, groups.filter((group) => groupMatches(group, filter)).length]));
+        // A filter whose last match went away loses its control, so it stops
+        // applying too rather than hiding everything with nothing selected.
+        if (viewState.filter !== 'all' && !(counts[viewState.filter] > 0)) viewState.filter = 'all';
+        placeChildren(view.catalogTools, [
+          segControl('subscriptionFilter', t('subscriptions.dashboard.filter'), FILTERS.filter((filter) => filter === 'all' || counts[filter] > 0).map((filter) => (
+            filter === 'all'
+              ? { value: filter, label: t('subscriptions.dashboard.filterAll') }
+              : { value: filter, label: t(`subscriptions.dashboard.filter.${filter}`), count: counts[filter] }
+          )), viewState.filter, (value) => { viewState.filter = value; deps.rerender(); }, { small: true }),
+          segControl('subscriptionSort', t('subscriptions.dashboard.sort'), [
+            { value: 'cost', label: t('subscriptions.dashboard.sortCost') },
+            { value: 'next', label: t('subscriptions.dashboard.sortNext') },
+            { value: 'name', label: t('subscriptions.dashboard.sortName') }
+          ], viewState.sort, (value) => { viewState.sort = value; deps.rerender(); }, { small: true })
+        ]);
+        const shown = sortGroups(groups.filter((group) => groupMatches(group, viewState.filter)), viewState.sort, today);
+        placeChildren(view.catalog, [view.catalogHead, masonry(shown.map((group) => renderServiceCard(group, accounts, today, spend.all.byGroup[group.key])))]);
+      }
 
       placeChildren(container, [...nodes, view.top, view.catalog]);
       restoreFocus(container, focus);

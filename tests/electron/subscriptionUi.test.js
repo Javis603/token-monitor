@@ -235,9 +235,11 @@ test('the Dashboard tab replays its entry, and the calendar eases what a press c
   // Any redraw hands the keyboard back to the control it was on, found again by identity.
   assert.match(view, /const focus = focusedControl\(container\);/);
   assert.match(view, /if \(!focus \|\| container\.contains\(container\.ownerDocument\.activeElement\)\) return;/);
-  // Both the empty state and the full pane hand it back.
-  assert.equal(view.match(/restoreFocus\(container, focus\);/g)?.length, 2);
-  assert.match(view, /container\.replaceChildren\(\.\.\.nodes, empty\);\s*restoreFocus\(container, focus\);\s*return;/);
+  // Empty and populated states share the unified top + catalog render and focus handoff,
+  // and the empty ghost chart updates through the same patch cache as populated draws.
+  assert.match(view, /placeChildren\(container, \[\.\.\.nodes, view\.top, view\.catalog\]\);\s*restoreFocus\(container, focus\);/);
+  assert.match(view, /dash-subs-empty-grid[\s\S]*?dash-subs-empty-callout[\s\S]*?dash-subs-ghost-card/);
+  assert.match(view, /dash-subs-ghost-chart[\s\S]*?if \(deps\.chartMotion\) deps\.chartMotion\.patch\(chart\.plot, html\);/);
   // A redraw keeps the chart tooltip on the bar under it.
   assert.match(dashboard, /activeHover\.kind === 'subscriptions'\) \{\s*if \(state\.tab !== 'subscriptions' \|\| !getDashboardSubscriptions\(\)\?\.refreshTooltip\(\)\) hideTooltip\(\);/);
   // Closing the drawer hands focus back to the row that opened it.
@@ -287,12 +289,12 @@ test('the Subscriptions total sits in the pinned total-panel slot above Back to 
   // Token total hides in subscriptions mode without hiding the subscription total panel.
   assert.match(css, /\.shell:is\(\.plugin-page-mode, \.subscriptions-mode\) > \.total-panel:not\(\.subscription-total-panel\),/);
   assert.match(css, /\.shell:not\(\.subscriptions-mode\) > \.subscription-total-panel,/);
-  // Compact strip progressive collapse must follow .subscriptions-panel { ... display: grid ... } so cascade order hides populated lists and secondary bars while keeping the empty state reachable.
+  // Compact strip progressive collapse must follow .subscriptions-panel { ... display: grid ... } so cascade order hides the scrollable panel and secondary bars while the pinned total stays visible.
   const panelRule = css.match(/\.subscriptions-panel\s*\{[^}]*display:\s*grid;/);
-  const compactCollapse = css.match(/@media\s*\(max-height:\s*240px\)\s*\{\s*\.subscriptions-panel:not\(:has\(>\s*\.home-empty\)\),\s*\.subscription-total-panel\s*:is\(\.subs-share,\s*\.subs-legend\)\s*\{\s*display:\s*none;\s*\}\s*\}/);
+  const compactCollapse = css.match(/@media\s*\(max-height:\s*240px\)\s*\{\s*\.subscriptions-panel,\s*\.subscription-total-panel\s*:is\(\.subs-share,\s*\.subs-legend\)\s*\{\s*display:\s*none;\s*\}\s*\}/);
   assert.ok(panelRule && compactCollapse && compactCollapse.index > panelRule.index);
-  // Empty state hides the pinned total panel; populated state renders summary directly into it.
-  assert.match(app, /if \(list\.length === 0\) \{\s*els\.subscriptionTotalPanel\?\.replaceChildren\(\);\s*els\.subscriptionTotalPanel\?\.classList\.add\('hidden'\);/);
+  // Empty state keeps the pinned total panel visible with the $0 summary and shows static ghost service cards below the empty callout; populated state renders summary directly into it.
+  assert.match(app, /if \(list\.length === 0\) \{[\s\S]*?subscriptionHero\(list, \[\], today, emptySpend\);[\s\S]*?els\.subscriptionTotalPanel\?\.replaceChildren\(\.\.\.summary\);[\s\S]*?els\.subscriptionTotalPanel\?\.classList\.remove\('hidden'\);[\s\S]*?subs-empty-card[\s\S]*?subs-empty-ghost/);
   assert.match(app, /els\.subscriptionTotalPanel\?\.replaceChildren\(\.\.\.summary\);\s*els\.subscriptionTotalPanel\?\.classList\.remove\('hidden'\);/);
 });
 

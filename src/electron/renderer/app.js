@@ -9569,10 +9569,17 @@ function renderSubscriptionsPanel() {
   const frag = document.createDocumentFragment();
 
   if (list.length === 0) {
-    els.subscriptionTotalPanel?.replaceChildren();
-    els.subscriptionTotalPanel?.classList.add('hidden');
+    const emptySpend = {
+      since: null,
+      year: { totalUsd: 0, count: 0, byGroup: {} },
+      all: { totalUsd: 0, count: 0, byGroup: {} }
+    };
+    const { summary } = subscriptionHero(list, [], today, emptySpend);
+    els.subscriptionTotalPanel?.replaceChildren(...summary);
+    els.subscriptionTotalPanel?.classList.remove('hidden');
+
     const empty = document.createElement('section');
-    empty.className = 'home-empty';
+    empty.className = 'subs-card subs-empty-card';
     const title = document.createElement('div');
     title.className = 'home-empty-title';
     title.textContent = t('subscriptions.empty.title');
@@ -9582,14 +9589,29 @@ function renderSubscriptionsPanel() {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'home-empty-action';
+    add.dataset.icon = 'plus';
     add.textContent = t('settings.subscriptions.add');
     add.addEventListener('click', () => openSubscriptionSheet('add'));
     empty.append(title, body, add);
-    frag.append(empty);
+
+    const ghostWrap = document.createElement('div');
+    ghostWrap.className = 'subs-empty-ghost';
+    ghostWrap.setAttribute('aria-hidden', 'true');
+    ghostWrap.append(subscriptionSectionHead(t('subscriptions.view.services'), ''));
+    const ghostList = document.createElement('div');
+    ghostList.className = 'ghost-list subs-ghost-list';
+    ghostList.append(
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 2 }),
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 1 })
+    );
+    ghostWrap.append(ghostList);
+
+    frag.append(empty, ghostWrap);
     // Focus on a record that is gone moves to the one thing left to do.
     const hadFocus = panel.contains(document.activeElement);
     panel.replaceChildren(frag);
     if (hadFocus) add.focus({ preventScroll: true });
+    playSubscriptionFigures();
     return;
   }
 

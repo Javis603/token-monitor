@@ -1978,6 +1978,77 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
   }, 'model', new Set(['gpt-5']));
   assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
+
+  uiContext.renderDailyLedger({ dailyLedger: [] });
+  assert.equal(uiContext.els.ledgerMeta.textContent, '');
+  assert.match(ledgerEl.innerHTML, /dash-ledger-row is-head/);
+  assert.match(ledgerEl.innerHTML, /dash-ghost-list--ledger/);
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+
+  // History outside the selected 7-day window also renders the ghost ledger without falsely claiming no history.
+  uiContext.renderDailyLedger({
+    dailyLedger: [{ date: '2026-09-01', tokens: 500, cost: 2, deltaPercent: null }]
+  });
+  assert.equal(uiContext.els.ledgerMeta.textContent, '');
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+});
+
+test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  let chartMarkup = '';
+  const legendEl = { innerHTML: 'stale' };
+  const ctx = {
+    els: { chart: { clientWidth: 800, clientHeight: 280 }, legend: legendEl },
+    state: {
+      tab: 'trends',
+      mode: 'bars',
+      range: '7',
+      stackBy: 'client',
+      trendMetric: 'tokens',
+      trendSelection: { client: new Set(), model: new Set() },
+      motion: 'none',
+      chartKind: null,
+      chartModel: { stale: true }
+    },
+    lastRenderedTab: 'trends',
+    prefersReducedMotion: () => true,
+    chartSize: () => ({ w: 800, h: 280 }),
+    todayKey: () => '2026-11-26',
+    shortDate: (d) => d.slice(5),
+    axisEvery: (list) => Math.max(1, Math.ceil(list.length / 9)),
+    escapeHtml: (s) => String(s ?? ''),
+    patchDashboardMarkup: (_el, html) => { chartMarkup = html; return true; },
+    t: (k) => k
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTrends('), js.indexOf('\nfunction breakdownSessionMeta(')), ctx);
+
+  ctx.renderTrends([]);
+  assert.match(chartMarkup, /dash-subs-ghost-chart/);
+  assert.equal((chartMarkup.match(/dash-subs-ghost-bar/g) || []).length, 7);
+  assert.equal(ctx.state.chartModel, null);
+  assert.equal(legendEl.innerHTML, '');
+
+  // Padded unrecorded days (history exists outside the selected window) also use the ghost chart.
+  const paddedWindow = Array.from({ length: 7 }, (_, i) => ({
+    date: `2026-11-${String(20 + i).padStart(2, '0')}`,
+    hasRecord: false,
+    tokens: 0,
+    cost: 0
+  }));
+  chartMarkup = '';
+  ctx.renderTrends(paddedWindow);
+  assert.equal((chartMarkup.match(/dash-subs-ghost-bar/g) || []).length, 7);
+
+  ctx.state.mode = 'kline';
+  ctx.state.range = '30';
+  chartMarkup = '';
+  ctx.renderTrends(paddedWindow);
+  assert.equal((chartMarkup.match(/dash-trend-ghost-wick/g) || []).length, 24);
+  assert.equal((chartMarkup.match(/dash-trend-ghost-body/g) || []).length, 24);
+
+  ctx.state.trendSelection.client.add('codex');
+  ctx.renderTrends([{ date: '2026-11-26', tokens: 0, cost: 0 }]);
+  assert.match(chartMarkup, /dash-trend-filter-empty/);
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
