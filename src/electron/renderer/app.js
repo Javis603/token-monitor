@@ -8345,6 +8345,7 @@ function homeEmptyUsageModule(kind, title, emptyKey) {
   const reason = t(pending ? 'home.usageCollecting' : emptyKey);
   if (!pending && (kind === 'tool' || kind === 'model')) {
     const { module, body } = homeModuleShell(kind, title, kind);
+    module.classList.add('home-module-compact-empty');
     const empty = document.createElement('div');
     empty.className = 'home-module-subtitle';
     empty.textContent = reason;
@@ -9292,10 +9293,23 @@ function renderHome() {
     if (homeModulePreferencesApi.isPluginModuleId(id)) return renderHomePluginModule(id);
     return renderHomeTrendsModule();
   });
+  const usageHeightChanges = [];
   for (let index = 0; index < nodes.length; index++) {
     const next = nodes[index];
     if (next.dataset.pluginRef) continue;
-    const current = [...els.homePanel.children].find(node => node.classList.contains(`home-module-${moduleIds[index]}`));
+    const id = moduleIds[index];
+    const current = [...els.homePanel.children].find(node => node.classList.contains(`home-module-${id}`));
+    if (current && (id === 'tool' || id === 'model') && !prefersReducedMotion()) {
+      const changed = current.classList.contains('home-module-compact-empty') !== next.classList.contains('home-module-compact-empty');
+      const running = current.getAnimations().find(animation => animation.id === 'home-usage-height');
+      if (changed || running) {
+        // Rows can arrive during expansion. Retarget from the measured height
+        // and keep the original deadline unless the empty state changes again.
+        const duration = changed ? 180 : Number(running.effect.getTiming().duration) - Number(running.currentTime);
+        usageHeightChanges.push({ index, from: current.getBoundingClientRect().height, duration });
+        running?.cancel();
+      }
+    }
     nodes[index] = rendererDom.reconcile(current, next);
   }
   // Reconcile siblings without detaching retained plugin controls. Collector
@@ -9313,6 +9327,16 @@ function renderHome() {
   // must never observe the page with its retained content/scroll range missing.
   for (const child of [...els.homePanel.children]) {
     if (!ordered.includes(child)) child.remove();
+  }
+  // Animate the layout itself so following modules move with it and rows stay clipped.
+  for (const { index, from, duration } of usageHeightChanges) {
+    const module = nodes[index];
+    const to = module.getBoundingClientRect().height;
+    if (duration <= 0 || Math.abs(to - from) < 1) continue;
+    const frame = (height) => ({ height: `${height}px`, minHeight: '0px', overflow: 'clip', alignContent: 'start' });
+    module.animate([frame(from), frame(to)], {
+      id: 'home-usage-height', duration, easing: 'cubic-bezier(.25,.6,.3,1)'
+    });
   }
   // Attached now, so meters and readings can measure and animate. Page entry
   // grows the meters from zero like the other breakdowns' bars.
