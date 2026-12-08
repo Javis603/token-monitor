@@ -1621,8 +1621,6 @@ function renderVelocity(overview) {
   // Session activity answers "is anything running"; the rate sample lags behind
   // it (no tokens while a model thinks or a tool runs), so it only drives the figure.
   const running = overview.runningSessions;
-  const outputRate = burn ? vel.secondaryValue : vel.primaryValue;
-  const awaitingOutput = running > 0 && !(live && outputRate > 0);
   if (els.velocityStatus) {
     els.velocityStatus.classList.toggle('is-live', running > 0 || live);
     els.velocityStatus.classList.toggle('is-idle', running === 0 && !live);
@@ -1646,11 +1644,9 @@ function renderVelocity(overview) {
   }
   if (els.velocityUnit) els.velocityUnit.textContent = primaryUnit;
   if (els.velocitySecondary) {
-    els.velocitySecondary.textContent = awaitingOutput
-      ? t('dashboard.velocity.awaitingOutput')
-      : vel.hasSample && vel.secondaryValue != null
-        ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
-        : '—';
+    els.velocitySecondary.textContent = vel.hasSample && vel.secondaryValue != null
+      ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
+      : '—';
   }
 
   if (els.velocitySpark) {

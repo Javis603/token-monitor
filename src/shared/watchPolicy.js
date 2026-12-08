@@ -20,7 +20,8 @@ const {
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
-const { activityWatchIgnored } = require('./sessionActivityWatch');
+const { activityWatchIgnored, comparablePath } = require('./sessionActivityWatch');
+const { tokscaleHomeDir } = require('./tokscaleConfig');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
 const { antigravityConversationSummaryCandidates } = require('./providers/antigravity/sessionMetadata');
 const { cliContextPath } = require('./providers/antigravity/cliContext');
@@ -60,6 +61,7 @@ function clientWatchCandidates(clientsCsv, options = {}) {
         && !(client === 'amp' && root.id === 'amp-threads' && root.optional)
       ))
       .map((root) => root.dir);
+    if (client === 'qoder') byClient.qoder = byClient.qoder.map(qoderWatchPath);
   }
   if (senpiSources) byClient.senpi = [...new Set([...byClient.senpi, ...senpiSources.dirs])];
   return byClient;
@@ -104,6 +106,41 @@ function antigravityMetadataWatchSources(options = {}) {
   });
 }
 
+function qoderWatchPath(dir) {
+  try { return fs.realpathSync.native(dir); }
+  catch (_) { return path.resolve(dir); }
+}
+
+// An international Desktop ledger supplies provenance, so watch it without
+// presenting it as a token source. Keep a replaced link and the target WAL live.
+function qoderMigrationWatchSources(options = {}) {
+  const { env = process.env, platform = process.platform, homeDir } = options;
+  const home = tokscaleHomeDir({ env, platform, homeDir });
+  const roots = [
+    path.join(home, 'Library', 'Application Support'),
+    path.join(home, 'AppData', 'Roaming'),
+    path.join(home, '.config')
+  ];
+  if (platform === 'win32' && env.APPDATA) roots.push(env.APPDATA);
+  if (platform === 'linux' && path.isAbsolute(env.XDG_CONFIG_HOME || '')) roots.push(env.XDG_CONFIG_HOME);
+  const files = new Set();
+  for (const root of new Set(roots.map(qoderWatchPath))) {
+    let names;
+    try { names = fs.readdirSync(root); }
+    catch (_) { continue; }
+    for (const name of names.sort()) {
+      if (!/^com\.qoder\./i.test(name)) continue;
+      const dir = qoderWatchPath(path.join(root, name));
+      if (!dirExists(dir)) continue;
+      const file = path.join(dir, 'sessionMigration.sqlite');
+      files.add(file);
+      try { files.add(fs.realpathSync.native(file)); }
+      catch (_) { /* The ledger can appear after the profile directory. */ }
+    }
+  }
+  return [...files].map(file => ({ file, dir: path.dirname(file) }));
+}
+
 function watchClientRootsForClients(clientsCsv, options = {}) {
   const enabled = new Set(String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
   const acpDirs = enabled.has('antigravity')
@@ -141,6 +178,10 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
       rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpDirs, ...summaryDirs])];
     }
   }
+  if (enabled.has('qoder')) {
+    const migrationDirs = (options.qoderMigrationSources ?? qoderMigrationWatchSources(options)).map(({ dir }) => dir);
+    if (migrationDirs.length) rootsByClient.qoder = [...new Set([...(rootsByClient.qoder || []), ...migrationDirs])];
+  }
   return rootsByClient;
 }
 
@@ -166,6 +207,15 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
   if (rootsByClient.senpi) {
     const sources = options.senpiSources || senpiWatchSources(options);
     attributed.senpi = [...sources.targets.map(target => target.path), ...(normalizeCustomScanPaths(options.customScanPaths, options).senpi || [])];
+  }
+  if (rootsByClient.qoder) {
+    const migrationSources = options.qoderMigrationSources ?? qoderMigrationWatchSources(options);
+    const usageDirs = clientWatchCandidates('qoder', options).qoder;
+    const watched = new Set(rootsByClient.qoder.map(dir => comparablePath(qoderWatchPath(dir))));
+    attributed.qoder = [...new Set([
+      ...usageDirs.filter(dir => watched.has(comparablePath(dir))),
+      ...migrationSources.filter(({ dir }) => watched.has(comparablePath(dir))).flatMap(({ file }) => [file, `${file}-wal`])
+    ])];
   }
   const exporter = options.copilotExporter ?? copilotExporterWatch(os.homedir());
   if (exporter && rootsByClient.copilot) {
@@ -423,12 +473,14 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // would stop matching on Windows and silently un-prune the Hermes runtime
   // (issue #38) while the watch itself still worked.
   const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
+  // Match Qoder's realpath-based watch candidates when classifying their sources.
+  const canonicalSourceRoot = (client, dir) => client === 'qoder' ? qoderWatchPath(dir) : canonicalRoot(dir);
   const entries = [];
   const claimed = new Map();
   let boundedCount = 0;
   const customRoots = new Map(Object.entries(customScanPaths).map(([client, dirs]) => [
     client,
-    new Set(dirs.map(canonicalRoot))
+    new Set(dirs.map(dir => canonicalSourceRoot(client, dir)))
   ]));
   // Same-root duplicates within one client (Kiro's cased globalStorage spellings,
   // Zed's per-platform roots) collapse here. Duplicates ACROSS clients must not:
@@ -459,6 +511,20 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // discovery with ignoreInitial can record the alias for a later unlink.
   const exporter = options.copilotExporter ?? copilotExporterWatch(os.homedir());
   if (candidates.copilot && exporter) bound('copilot', [exporter.dir], (_parts, resolved) => !exporter.matches(resolved));
+  const qoderMigrationNames = new Map();
+  const qoderMigrations = candidates.qoder ? options.qoderMigrationSources ?? qoderMigrationWatchSources(options) : [];
+  for (const { file, dir } of qoderMigrations) {
+    const names = qoderMigrationNames.get(dir) || new Set();
+    const name = comparablePath(path.basename(file));
+    names.add(name);
+    names.add(`${name}-wal`);
+    qoderMigrationNames.set(dir, names);
+  }
+  for (const [dir, names] of qoderMigrationNames) {
+    const policy = directChildOnly((name) => names.has(comparablePath(name)));
+    entries.push({ root: dir, prefix: descendantPrefix(dir), policy });
+    boundedCount += 1;
+  }
 
   // Claude's parser and source fingerprint also read same-stem agent metadata.
   bound('claude', sourceRoots('claude', 'claude-projects', 'claude-transcripts'),
@@ -694,7 +760,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // built-in comes from the source list instead, which still says so.
   const builtInBySource = new Map(Object.entries(rootsByClient).map(([client, roots]) => [
     client,
-    new Set(roots.filter((root) => !root.custom).map((root) => canonicalRoot(root.dir)))
+    new Set(roots.filter((root) => !root.custom).map((root) => canonicalSourceRoot(client, root.dir)))
   ]));
   const isCustomOnly = (client, root) => Boolean(customRoots.get(client)?.has(root))
     && !builtInBySource.get(client)?.has(root);
@@ -922,6 +988,7 @@ function openWatch(chokidar, config = {}, onEvent) {
     cwdDir: config.cwdDir,
     codexHomes: config.codexHomes,
     senpiSources: config.senpiSources,
+    qoderMigrationSources: config.qoderMigrationSources,
     copilotExporter
   }), config.usageDirs || config.dirs || [], config.activitySources || []);
   const limit = Number.isInteger(config.pollingEntryLimit) && config.pollingEntryLimit >= 0
@@ -1003,7 +1070,7 @@ function watcherOptions(usePolling, ignored) {
 // Cursor's read-only desktop credential/title queries change state.vscdb-shm too.
 const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
   'antigravity', 'catpaw', 'cherrystudio', 'copilot', 'cursor', 'devin', 'goose',
-  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'unsloth', 'zcode', 'zed'
+  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'qoder', 'unsloth', 'zcode', 'zed'
 ]);
 
 function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null, emptyAntigravityWals = null) {
@@ -1041,6 +1108,7 @@ module.exports = {
   clientWatchCandidates,
   selfSyncSourceRootsForClients,
   antigravityMetadataWatchSources,
+  qoderMigrationWatchSources,
   watchClientRootsForClients,
   watchPathsForClients,
   watchAttributionRootsForClients,

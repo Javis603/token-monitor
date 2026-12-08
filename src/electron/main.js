@@ -279,7 +279,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { normalizeCompactTokenUnits } = require('../shared/compactTokens');
-const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
+const { fetchRates, isCacheStale, cachedRateInfo } = require('../shared/exchangeRates');
 const {
   captureArchivedClientUsage,
   normalizeArchivedClientUsage,
@@ -5603,7 +5603,7 @@ function settingsForRenderer() {
     limitAccountForms: limitAccountFormsForRenderer(),
     limitConnectionSources: limitConnectionSourcesForRenderer(),
     currencyRatesEffective: effectiveRates || resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {}),
-    currencyRateInfo: rateCache ? { source: rateCache.source, date: rateCache.date, fetchedAt: rateCache.fetchedAt } : null,
+    currencyRateInfo: cachedRateInfo(rateCache, normalizeCurrency(settings.currency)),
     windowToggleShortcutStatus: currentWindowToggleShortcutStatus(),
     networkProxySource: networkProxySource(settings, process.env)
   };
@@ -9528,7 +9528,8 @@ app.whenReady().then(() => {
     if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
     return readSessionDetailForPlatform({
       client, sessionId, period, sessionCost, reasonixSessionRef,
-      customScanPaths: client === 'codex' ? { codex: settings?.customScanPaths?.codex } : undefined
+      customScanPaths: client === 'codex' || client === 'antigravity'
+        ? { [client]: settings?.customScanPaths?.[client] } : undefined
     }, {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
