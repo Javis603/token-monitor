@@ -111,7 +111,7 @@ function fixture({
   const exit = () => hooks.get(WM_EXITSIZEMOVE)(commandBuffer(0), pointBuffer(0, 0));
   const fireTimer = (id = native.timer?.id ?? 0) => hooks.get(WM_TIMER)?.(commandBuffer(id), pointBuffer(0, 0));
   const advance = ms => { now += BigInt(ms) * 1_000_000n; };
-  return { win, hooks, native, attached, press, willChange, exit, advance, fireTimer, state };
+  return { win, hooks, native, screen, attached, press, willChange, exit, advance, fireTimer, state };
 }
 
 test('Windows 10 1903 through pre-Windows-11 builds use live-cursor drag following', () => {
@@ -193,6 +193,30 @@ test('timer-quantized 60 Hz proposals are not skipped as early', () => {
   assert.equal(f.native.rect.x, 120);
 });
 
+test('moving between same-DPI displays follows the refresh rate of the current display', () => {
+  const f = fixture({ displayFrequency: 240 });
+  f.screen.getDisplayMatching = ({ x }) => ({ displayFrequency: x >= 200 ? 60 : 240 });
+  f.press(SC_MOVE_CAPTION, 300, 110);
+  f.willChange('will-move', 301, 110);
+  f.advance(4);
+  f.willChange('will-move', 400, 110);
+  assert.equal(f.native.rect.x, 200);
+
+  f.advance(4);
+  assert.equal(f.willChange('will-move', 420, 110), true);
+  assert.equal(f.native.rect.x, 200);
+
+  f.advance(12);
+  f.willChange('will-move', 420, 110);
+  assert.equal(f.native.rect.x, 220);
+
+  f.advance(16);
+  f.willChange('will-move', 350, 110);
+  f.advance(4);
+  f.willChange('will-move', 360, 110);
+  assert.equal(f.native.rect.x, 160);
+});
+
 test('ending a drag between frames applies the live cursor position', () => {
   const f = fixture();
   f.press(SC_MOVE_CAPTION, 300, 110);
@@ -233,6 +257,35 @@ test('240 Hz movement follows its frame cadence and a pause catches up after the
   f.fireTimer();
   assert.equal(f.native.rect.x, 150);
   assert.equal(f.native.timer, null);
+});
+
+test('a failed catch-up timer returns the pending proposal and the rest of the drag to Windows', () => {
+  const f = fixture();
+  f.native.setTimer = () => false;
+  f.press(SC_MOVE_CAPTION, 300, 110);
+  assert.equal(f.willChange('will-move', 301, 110), true);
+
+  f.advance(1);
+  assert.equal(f.willChange('will-move', 350, 110), false);
+  f.advance(20);
+  assert.equal(f.willChange('will-move', 360, 110), false);
+  f.exit();
+  assert.deepEqual(f.native.calls, [['move', 101, 100]]);
+});
+
+test('a failed placement lets the current and subsequent proposals run natively', () => {
+  const f = fixture();
+  let attempts = 0;
+  f.native.setWindowPos = () => {
+    attempts += 1;
+    return false;
+  };
+  f.press(SC_MOVE_CAPTION, 300, 110);
+  assert.equal(f.willChange('will-move', 320, 110), false);
+  f.advance(20);
+  assert.equal(f.willChange('will-move', 360, 110), false);
+  f.exit();
+  assert.equal(attempts, 1);
 });
 
 test('ending a drag does not undo a snap already applied by Windows', () => {

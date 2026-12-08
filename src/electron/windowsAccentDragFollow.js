@@ -228,8 +228,14 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     state.api.killTimer(hwnd, ACCENT_DRAG_TIMER_ID);
   };
 
-  // Returns false when the window crosses onto a monitor with another DPI and
-  // the rest of the drag is handed back to Windows' own scaling logic.
+  /** @param {DragState} state */
+  const handOff = state => {
+    cancelFrame(state);
+    state.native = true;
+    return false;
+  };
+
+  // Returns false to let Windows handle the current and remaining proposals.
   /** @param {boolean} final */
   const apply = final => {
     const state = drag;
@@ -239,11 +245,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     const current = api.getWindowRect(hwnd);
     if (!current) return true;
     if (final && state.placed && !sameBounds(current, state.placed)) return true;
-    if (current.dpi !== bounds.dpi) {
-      cancelFrame(state);
-      state.native = true;
-      return false;
-    }
+    if (current.dpi !== bounds.dpi) return handOff(state);
     const cursor = api.getCursorPos();
     if (!cursor || !state.cursor) return true;
     const dx = cursor.x - state.cursor.x;
@@ -256,9 +258,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     // Inspect the crossing even when this proposal arrives before the next
     // frame. It may be Windows' last chance to process the move before release.
     if (api.getDpiForRect(target.x, target.y, target.width, target.height) !== bounds.dpi) {
-      cancelFrame(state);
-      state.native = true;
-      return false;
+      return handOff(state);
     }
 
     const timestamp = now();
@@ -269,18 +269,20 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
       // dispatch it inside the move/size loop and clamps its delay to 10 ms.
       if (!state.framePending) {
         state.framePending = api.setTimer(hwnd, ACCENT_DRAG_TIMER_ID, Math.ceil(Number(remaining) / 1e6));
+        if (!state.framePending) return handOff(state);
       }
       return true;
     }
     cancelFrame(state);
-    state.last = timestamp;
-    state.dx = dx;
-    state.dy = dy;
     const moved = state.edge
       ? api.setWindowPos(hwnd, target.x, target.y, target.width, target.height)
       : api.setWindowPos(hwnd, target.x, target.y);
-    if (!moved) return true;
+    if (!moved) return handOff(state);
+    state.last = timestamp;
+    state.dx = dx;
+    state.dy = dy;
     state.placed = api.getWindowRect(hwnd);
+    if (!state.edge) state.frame = frameNs(false);
     return true;
   };
 
