@@ -372,6 +372,7 @@ test('entry trend splits add back up to the untouched total curve', () => {
   assert.equal(t3[0].tokens + 30 + partialUnknown[0].tokens, points[0].tokens);
 });
 
+
 test('monthly trend points resolve through the retained daily detail of their days', () => {
   const days = {
     '2026-11-25': { sessions: {
@@ -1749,8 +1750,8 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
   assert.notEqual(served.sessions[rowKey].sessionEntry, '<img src=x onerror=alert(1)>',
     'the invalid past-day entry does not reach the served record');
   assert.ok(served.sessions[rowKey].sessionEntry === undefined
-    || ['t3', 'codex-cli', 'antigravity-cli'].includes(served.sessions[rowKey].sessionEntry),
-    'any surviving value is a bounded entry');
+    || served.sessions[rowKey].sessionEntry === 'antigravity-cli',
+    'any surviving value is the row\'s own native entry — the fixture has no verified T3 binding, so t3 must fail');
   assert.ok(served.sessions[rowKey].totalTokens > 0,
     'the row keeps its usage; only the entry is dropped');
 });
