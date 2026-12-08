@@ -22,6 +22,118 @@ const {
   sessionRowsForPeriod
 } = require('../../src/electron/renderer/sessionRows');
 
+test('a subagent group carries one entry label across its members', () => {
+  // With a T3 root and a Codex CLI child the entry filter keeps the whole
+  // group, so the rebuilt group row must name the entry like its members do;
+  // members spanning several entries get the neutral mixed label.
+  const base = { kind: 'session', backgroundReview: false, grokBot: false, archived: false,
+    activityTime: '', activity: '', sortTime: 1000, value: 10, cost: 0.1, modelTokens: { m: 10 } };
+  const t3Root = { ...base, key: 'session:t3-root', client: 'codex', clientLabel: 'Codex',
+    t3ThreadId: 'thread-1', sessionEntry: 'codex-cli', entryLabel: 'Codex CLI', titled: false, name: 'Root' };
+  const cliChild = { ...base, key: 'session:cli-child', client: 'codex', clientLabel: 'Codex',
+    nativeSessionId: 'child-1', parentKey: 'session:t3-root', sessionEntry: 'codex-cli',
+    entryLabel: 'Codex CLI', titled: false, name: 'Child' };
+  const secondChild = { ...cliChild, key: 'session:cli-child-2', nativeSessionId: 'child-2',
+    sessionEntry: 'codex-cli', entryLabel: 'Codex CLI' };
+  // Mirror the production wiring: the group builder reads the labels from
+  // the same subagents options object app.js passes.
+  const build = rows => groupSessionRows(rows, {
+    subagents: {
+      countLabel: n => n + ' subagents',
+      entryLabels: { 't3': 'T3', 'codex-cli': 'Codex CLI', mixed: 'Mixed entries', unknown: 'Unknown' }
+    }
+  }).find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+
+  const singleEntry = build([t3Root, cliChild]);
+  assert.equal(singleEntry.sessionEntry, 'codex-cli',
+    'the group row keeps the only entry its members hold');
+  assert.equal(singleEntry.entryLabel, 'Codex CLI');
+
+  // A T3-owned root with CLI children spans several entries; the neutral
+  // mixed label keeps the group reachable without singling one entry out.
+  const mixedT3Root = { ...t3Root, sessionEntry: 't3', entryLabel: 'T3' };
+  const mixed = build([mixedT3Root, cliChild, secondChild]);
+  assert.equal(mixed.sessionEntry, '',
+    'a mixed group filters like the unattributed remainder');
+  assert.equal(mixed.entryLabel, 'Mixed entries');
+  // The production options build the label map with the mixed key present;
+  // a map without it must not silently drop the explanation.
+  const productionOptions = rows2 => groupSessionRows(rows2, {
+    subagents: {
+      countLabel: n => n + ' subagents',
+      entryLabels: {
+        t3: 'T3', 'codex-cli': 'Codex CLI', 'antigravity-cli': 'Antigravity CLI',
+        mixed: 'Mixed entries', unknown: 'Unknown'
+      }
+    }
+  }).find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.equal(productionOptions([mixedT3Root, cliChild, secondChild]).entryLabel, 'Mixed entries',
+    'the production-shaped options include the mixed key');
+
+  // The production wiring itself: sessionPresentationOptions() must supply
+  // the same map while an entry filter is active, or the group row renders
+  // no explanation again. Drive the extracted app.js source the way
+  // recentSessionGroups.test.js does, so omitting mixed in app.js fails here.
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const source = [
+    app.slice(app.indexOf('function entryFilterLabels()'), app.indexOf('function sessionEntryLabels()')),
+    app.slice(app.indexOf('function sessionEntryLabels()'), app.indexOf('// The entry values a row and its folded group members carry')),
+    app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function rawSessionRowsForPeriod('))
+  ].join(String.fromCharCode(10));
+  const { CLIENT_LABELS } = require('../../src/shared/clientCatalog');
+  const { clientColors } = require('../../src/electron/renderer/usageCharts');
+  const { translate: localize } = require('../../src/electron/renderer/i18n');
+  const buildFromApp = state => Function('clientLabels', 'clientColors', 'modelColor', 'stableColor', 'fallbackModelColors', 't',
+    'state', 'formatCompact', 'effectiveCompactTokenUnits', 'currentLocale', 'formatDetailTokens', 'detailTokenDisplaySignature',
+    `${source}; return sessionPresentationOptions();`)(  
+    CLIENT_LABELS, clientColors, () => '', () => '', [], (key, params) => localize('zh-TW', key, params),
+    state, value => value, () => '', () => 'zh-TW', String, () => '0:0:western:zh-TW'
+  );
+  const active = buildFromApp({ breakdown: 'session', sessionEntryFilter: 't3', stats: {}, settings: {} });
+  assert.equal(active.entryLabels.mixed, '混合入口',
+    'the production wiring supplies the mixed key while a filter is active');
+  assert.equal(active.entryLabels.unknown, '未知');
+  const inactive = buildFromApp({ breakdown: 'session', sessionEntryFilter: '', stats: {}, settings: {} });
+  assert.equal(inactive.entryLabels, undefined,
+    'an unfiltered list keeps rendering exactly as before');
+  assert.equal(inactive.subagents.entryLabels, undefined,
+    'the unfiltered subagent options carry no entry labels either');
+  assert.equal(inactive.backgroundReviews.entryLabels, undefined,
+    'the unfiltered background-review options carry no entry labels either');
+  assert.equal(inactive.grokBot.entryLabels, undefined,
+    'the unfiltered Grok Bot options carry no entry labels either');
+
+  // End to end: the production options object itself must drive the group,
+  // or a dropped subagents.entryLabels would pass this test again.
+  const mixedFromProduction = groupSessionRows([mixedT3Root, cliChild, secondChild], active)
+    .find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.equal(mixedFromProduction.entryLabel, '混合入口',
+    'the production options render the mixed label on the group row');
+  assert.equal(mixedFromProduction.sessionEntry, '',
+    'the production-driven group filters like the unattributed remainder');
+
+  // The background-review summary reads the same map through its own
+  // options object; the production wiring must supply it there too.
+  const reviewRow = { ...base, key: 'session:review-1', client: 'codex', clientLabel: 'Codex',
+    sessionEntry: 't3', backgroundReview: true, titled: false, name: 'Review' };
+  const reviewRow2 = { ...reviewRow, key: 'session:review-2', sessionEntry: 'codex-cli' };
+  const reviewOptions = buildFromApp({ breakdown: 'session', sessionEntryFilter: 't3', stats: {}, settings: {} });
+  const reviewGroup = groupSessionRows([reviewRow, reviewRow2], reviewOptions)
+    .find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.match(reviewGroup.subtitle, /混合入口/,
+    'the production wiring supplies the mixed label to background-review groups');
+
+  // The Grok Bot summary reads the same map through its own options
+  // object; the production wiring must supply it there too, or an
+  // unattributed bot group kept by the Unknown filter renders no
+  // explanation.
+  const botRow = { ...base, key: 'session:bot-1', client: 'cursor', clientLabel: 'Cursor',
+    grokBot: true, titled: false, name: 'Grok chat' };
+  const botOptions = buildFromApp({ breakdown: 'session', sessionEntryFilter: 'unknown', stats: {}, settings: {} });
+  const botGroup = groupSessionRows([botRow], botOptions).find(row => row.kind === 'summary');
+  assert.match(botGroup.subtitle, /未知/,
+    'the production wiring supplies the unknown label to Grok Bot groups');
+});
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{
     kind: 'summary', client: 'codex', value: 1500, cost: 0.3,
@@ -470,6 +582,37 @@ test('background review sessions collapse into one interactive aggregate row wit
   ]);
   assert.equal(Object.hasOwn(collapsed[1], 'sessionGroupExpanded'), false);
   assert.equal(Object.hasOwn(collapsed[1], 'sessionDetailAvailable'), false);
+});
+
+test('the review summary row names the entry that its members share and stays neutral across several', () => {
+  const reviewRow = (sessionId, sessionEntry) => sessionRowsForPeriod({ sessions: {
+    [`codex:${sessionId}`]: {
+      client: 'codex', sessionId, totalTokens: 20, sessionEntry,
+      sessionKind: 'background-review', lastUsedAt: localIso(2026, 5, 30, 12, 20)
+    }
+  } }, { clientLabels, clientColors, now: new Date(2026, 4, 30, 12, 30) });
+  const group = (rows) => groupBackgroundReviewRows(rows, {
+    label: 'Background reviews',
+    summaryLabel: ({ latestTime }) => latestTime,
+    entryLabels: { t3: 'T3 Code', 'codex-cli': 'Codex CLI', unknown: 'Unknown', mixed: 'Mixed entries' }
+  })[0];
+
+  // Every member from one entry names it.
+  const allT3 = group(reviewRow('review-a', 't3'));
+  assert.equal(allT3.subtitle, '05/30 12:20 · T3 Code');
+  const allUnknown = group(reviewRow('review-b', ''));
+  assert.equal(allUnknown.subtitle, '05/30 12:20 · Unknown');
+  // Members spanning several entries get a label that does not single one out.
+  const mixed = group([...reviewRow('review-a', 't3'), ...reviewRow('review-b', 'codex-cli')]);
+  assert.equal(mixed.subtitle, '05/30 12:20 · Mixed entries');
+  const mixedWithUnknown = group([...reviewRow('review-a', 't3'), ...reviewRow('review-b', '')]);
+  assert.equal(mixedWithUnknown.subtitle, '05/30 12:20 · Mixed entries');
+  // Without an active entry filter the summary renders exactly as before.
+  const unfiltered = groupBackgroundReviewRows(reviewRow('review-a', 't3'), {
+    label: 'Background reviews',
+    summaryLabel: ({ latestTime }) => latestTime
+  })[0];
+  assert.equal(unfiltered.subtitle, '05/30 12:20');
 });
 
 test('subagents fold under their visible parent while reviews keep the global group', () => {
@@ -1271,7 +1414,7 @@ test('group sections keep main continuations above children without changing usa
       return this.selectors.get(selector);
     }
   });
-  const els = { sessionToolFilter: node(), breakdown: node(), sessionDetail: node(), sessionDetailHead: node() };
+  const els = { sessionToolFilter: node(), sessionEntryFilter: node(), breakdown: node(), sessionDetail: node(), sessionDetailHead: node() };
   const render = Function('els', 'document', 't', 'closeSessionDetail', 'bindHoverMarquee',
     'detailNote', 'formatNumber', 'formatDetailTokens', 'decorateDetailTokenElement', 'formatCost', 'sessionGroupRunNode', 'rendererDom', `${body}\nreturn renderSessionGroupDetail;`)(
     els, { createElement: node }, key => ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理' })[key] || key,
@@ -1303,6 +1446,7 @@ test('group sections keep main continuations above children without changing usa
 });
 
 
+
 test('on-demand Reasonix rows show a session title or the client/model fallback', () => {
   const session = { client: 'reasonix', sessionId: 'reasonix:fixture', model: 'reasonix-test-model', totalTokens: 5 };
   const rows = (extra) => sessionRowsForPeriod({}, {
@@ -1322,4 +1466,23 @@ test('on-demand Reasonix keeps zero-token rows when the transcript is readable',
   });
   assert.deepEqual(rows.map(row => [row.key, row.value, row.sessionDetailAvailable]),
     [['session:reasonix:readable', 0, true]]);
+});
+
+test('session rows carry their launch entry and label it only while an entry filter is active', () => {
+  const period = { sessions: {
+    a: { client: 'codex', sessionId: 'a', totalTokens: 30, lastUsedAt: '2026-11-25T08:00:00Z', sessionEntry: 't3' },
+    b: { client: 'codex', sessionId: 'b', totalTokens: 20, lastUsedAt: '2026-11-25T07:00:00Z' }
+  } };
+  const [t3Row, unattributed] = sessionRowsForPeriod(period);
+  assert.equal(t3Row.sessionEntry, 't3');
+  assert.equal(unattributed.sessionEntry, '');
+  // An unfiltered list renders exactly as before: no entry label anywhere.
+  assert.equal(t3Row.activity, undefined);
+  assert.ok(!String(t3Row.subtitle).includes('T3 Code'));
+  assert.ok(!String(unattributed.subtitle).includes('Unknown'));
+  // An active filter labels every surviving row, unattributed ones included.
+  const labels = { t3: 'T3 Code', 'codex-cli': 'Codex CLI', 'antigravity-cli': 'Antigravity CLI', unknown: 'Unknown' };
+  const [t3Labeled, unknownLabeled] = sessionRowsForPeriod(period, { entryLabels: labels });
+  assert.ok(String(unknownLabeled.subtitle).endsWith('Unknown'));
+  assert.ok(String(t3Labeled.subtitle).endsWith('T3 Code'));
 });

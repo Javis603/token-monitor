@@ -30,8 +30,36 @@ function assertEveryCollectorModeUsesUsageConfig() {
     // Mode options such as the standalone collector's native ranges may follow the label.
     assert.match(collector, new RegExp(`const usageOptions = electronUsageConfig\\('${label}'(?:, \\{[^}]*\\})?\\);`));
     assert.match(collector, /^\s+usageOptions,$/m);
+    // The local mode opts into the daily-session detail (the renderer entry
+    // controls read it from the local snapshot); the wiring must not lose it.
+    if (name === 'startLocalCollector') {
+      // Daily-session detail on, native Week windows still on the locale's
+      // week start (synced stays false in local mode).
+      assert.match(collector, /electronUsageConfig\('collector', \{ localDailyDetail: true \}\)/);
+    }
   }
 }
+
+test('local startup and live reconfiguration share one usage config shape', () => {
+  // The daily flag feeds configFingerprint, so the reconfiguration path must
+  // mirror the startup shape exactly — a drift drops dailySessionPeriods until
+  // the next restart. The local shape also keeps the locale week start (the
+  // renderer derives the native Week window from it), so synced stays off.
+  const startLocal = functionSource(main, 'function startLocalCollector()');
+  assert.match(startLocal, /electronUsageConfig\('collector', \{ localDailyDetail: true \}\)/);
+  const modeFn = functionSource(main, 'function usageConfigForMode()');
+  assert.match(modeFn, /mode === 'local'[\s\S]*?\{ localDailyDetail: true \}/,
+    'local reconfiguration keeps the daily detail the startup enabled');
+  assert.match(modeFn, /electronUsageConfig\(usageCollectorNameForMode\(\), \{ synced: true \}\)/,
+    'hub-connected modes keep the sync semantics');
+  // The local collector must not pick up the sync week start through the
+  // flag it uses for the daily detail: a Sunday-start locale would lose the
+  // native Week window (the renderer derives the week from the locale).
+  const usageConfig = functionSource(main, 'function electronUsageConfig(');
+  assert.match(usageConfig, /weekStartsOn: synced \? SYNC_WEEK_STARTS_ON : collectorWeekStartsOn\(\)/,
+    'the locale week start stays gated on synced alone, never on the daily flag');
+  assert.doesNotMatch(usageConfig, /weekStartsOn: [^?]*localDailyDetail/);
+});
 
 test('every Electron collector mode follows the retained-session setting for daily history', () => {
   assert.match(main, /function electronUsageConfig/);

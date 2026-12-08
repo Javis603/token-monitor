@@ -365,6 +365,7 @@ const { createCodexResetForecastClient } = require('./providers/codex/resetForec
 const { createUpdateInstallQuitGuard, observeUpdateInstallHandoff } = require('./updateInstallQuit');
 const { classifyStreamFailure } = require('./syncConnection');
 const {
+  attachLocalDailySessions,
   attachLocalNativeRanges,
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
@@ -991,10 +992,14 @@ function collectorWeekStartsOn() {
   return fixedPeriodRangesApi.weekStartsOn(collectorCalendarLocale());
 }
 
-function electronUsageConfig(errorPrefix, { synced = false } = {}) {
+function electronUsageConfig(errorPrefix, { synced = false, localDailyDetail = false } = {}) {
   return usageConfigFromSettings(settings, {
     nativeRangesEnabled: true,
-    dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
+    // The daily-session detail is display input: every collector that shows
+    // native ranges assembles it (the day windows are scanned for native
+    // ranges anyway). Local keeps it on even though its native Week windows
+    // still follow the locale's week start, like the renderer.
+    dailySessionSyncEnabled: (synced || localDailyDetail) && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
     deferAntigravityStartupSync: true,
@@ -5288,8 +5293,15 @@ function startLocalCollector() {
   mode = 'local';
   sendStatus(false, { reason: 'collecting' });
   // One config object for both, so the fingerprint the seed validates against
-  // cannot drift from the one the collector will compute.
-  const usageOptions = electronUsageConfig('collector');
+  // cannot drift from the one the collector will compute. The daily-session
+  // detail rides that config too: the day windows are scanned for native
+  // ranges anyway, and the renderer's entry controls read the assembled
+  // detail from the local snapshot (attachLocalDailySessions). The native
+  // Week windows keep the locale's week start — synced stays false, since
+  // synced also switches them to the sync week start the renderer does not
+  // use in local mode. iCloud mode keeps its exclusion and falls back to
+  // Unknown.
+  const usageOptions = electronUsageConfig('collector', { localDailyDetail: true });
   primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);
   deviceRuntimeHandle = createDeviceRuntime({
     envelope: electronDeviceEnvelope(),
@@ -5311,6 +5323,7 @@ function startLocalCollector() {
         withHistoryPreview(stats, [localDevice]);
         attachLocalNativeViews(stats, localDevice);
         attachLocalNativeRanges(stats, localDevice);
+        attachLocalDailySessions(stats, localDevice);
         return stats;
       });
       updateDiscordRpcDisplay(localStats);
@@ -7060,7 +7073,11 @@ function usageCollectorNameForMode() {
 }
 
 function usageConfigForMode() {
-  return electronUsageConfig(usageCollectorNameForMode(), { synced: mode !== 'local' });
+  // Mirror the mode's startup config: local keeps its daily-session detail
+  // (localDailyDetail), the hub-connected modes keep the sync semantics.
+  return mode === 'local'
+    ? electronUsageConfig(usageCollectorNameForMode(), { localDailyDetail: true })
+    : electronUsageConfig(usageCollectorNameForMode(), { synced: true });
 }
 
 function applyUsageRuntimeForMode() {

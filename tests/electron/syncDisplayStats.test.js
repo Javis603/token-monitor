@@ -8,6 +8,7 @@ const test = require('node:test');
 const { aggregateDevices } = require('../../src/shared/usage');
 const { pickRecentUsageProviderId } = require('../../src/shared/trayText');
 const {
+  attachLocalDailySessions,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
   composeLocalOnlySummary,
@@ -182,6 +183,73 @@ test('remote activity cannot invent a recent provider when the local device has 
 
   assert.equal(pickRecentUsageProviderId(result), null);
   assert.equal(Object.hasOwn(result, 'localRecentUsageActivity'), false);
+});
+
+test('composeLocalOnlySummary carries the device daily session detail into the snapshot', () => {
+  // The aggregate drops dailySessionPeriods, so the local finish helpers must
+  // restore it — the renderer's entry controls read it from state.stats and a
+  // retained T3 day would otherwise present only unknown.
+  const local = device('local', 100, {
+    dailySessionPeriods: {
+      '2026-12-07': {
+        totalTokens: 100,
+        clients: { codex: 100 },
+        sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+      },
+      broken: { totalTokens: 5 },
+    }
+  });
+  // Mirror the main-process finish chain, which is where the local display
+  // snapshot gets decorated before the renderer sees it.
+  const stats = composeLocalOnlySummary(local, (value) => {
+    attachLocalDailySessions(value, local);
+    return value;
+  });
+  assert.equal(stats.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the retained day detail reaches the renderer snapshot');
+  assert.equal(stats.dailySessionPeriods.broken, undefined,
+    'a day without sessions is dropped instead of leaking a malformed row');
+  // Without daily detail on the device the field stays absent (Unknown fallback).
+  const plain = composeLocalOnlySummary(device('local', 100), (value) => value);
+  assert.equal(plain.dailySessionPeriods, undefined);
+});
+
+test('composeLocalSyncStats carries the local device daily session detail into the synced snapshot', () => {
+  // The hub-connected modes still collect daily session detail on the local
+  // device, but the aggregate drops it — the synced display snapshot must
+  // carry this device's copy or the Trends entry split has nothing to derive
+  // from and every day presents as unknown.
+  const hubStats = aggregateDevices([
+    device('local', 100),
+    device('remote', 50)
+  ], 0, Date.parse('2026-07-16T00:01:00.000Z'));
+  const days = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    },
+    broken: { totalTokens: 5 }
+  };
+  const result = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: days
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(result.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the local device detail reaches the synced snapshot for the entry split');
+  assert.equal(result.dailySessionPeriods.broken, undefined,
+    'a day without sessions is dropped instead of leaking a malformed row');
+
+  // Detail is only ever this device's copy: a stale copy riding the hub
+  // payload is dropped, and without local detail the field stays absent.
+  hubStats.dailySessionPeriods = { '2026-12-06': { totalTokens: 5, sessions: {} } };
+  const guarded = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z'
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(guarded.dailySessionPeriods, undefined,
+    'a hub-side copy never poses as the local detail');
 });
 
 test('the local cold-start presentation restores native views from the anchor seed', () => {

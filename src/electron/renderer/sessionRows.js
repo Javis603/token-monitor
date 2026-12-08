@@ -288,6 +288,19 @@
     return date ? date.getTime() : 0;
   }
 
+  // Entry attribution rides every presentation row so filtering and grouping
+  // can read it, but its label joins the activity line only while an entry
+  // filter is active: an unfiltered list must render exactly as before, and
+  // the label then explains why each row survived the filter.
+  function sessionEntryForRow(session, options) {
+    const sessionEntry = textValue(session?.sessionEntry);
+    const labels = options?.entryLabels;
+    return {
+      sessionEntry,
+      entryLabel: labels ? (labels[sessionEntry] || labels.unknown || '') : ''
+    };
+  }
+
   function sessionActivityLabel(session, now) {
     return compactSessionTime(session?.lastUsedAt || session?.startedAt, now);
   }
@@ -520,12 +533,14 @@
         : session
     );
     const activityTime = sessionActivityLabel(session, now);
+    const { sessionEntry, entryLabel } = sessionEntryForRow(session, options);
     const subtitleParts = [
       activityTime,
       messageLabel(session),
       cacheLabel,
       tokenRateLabel(session)
     ].filter(Boolean);
+    if (entryLabel) subtitleParts.push(entryLabel);
     // One derivation, not two: the boolean is a projection of the three-state
     // value, so a row can never be marked running by one reading and idle by the
     // other. `isRunningSession` itself delegates to `sessionActivityState` for the
@@ -572,6 +587,7 @@
       sourceDevice: session.sourceDevice || options.localSourceDevice,
       nativeSessionId: textValue(session?.nativeSessionId),
       t3ThreadId: textValue(session?.t3ThreadId),
+      sessionEntry,
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
       parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
@@ -665,6 +681,7 @@
         const parentSessionId = textValue(session?.parentSessionId);
         const parentClient = textValue(session?.parentClient) || client;
         const subagent = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== sessionId) && !backgroundReview;
+        const { sessionEntry, entryLabel } = sessionEntryForRow(session, options);
         const activityTime = sessionActivityLabel(session, now);
         const activityParts = [
           archived ? archivedLabel : '',
@@ -673,6 +690,7 @@
           cacheHit,
           tokenRate
         ].filter(Boolean);
+        if (entryLabel) activityParts.push(entryLabel);
         const activitySummary = activityParts.join(' · ');
         if (subagent) activityParts.splice(archived ? 1 : 0, 0, subagentLabel);
         return {
@@ -709,6 +727,7 @@
           sourceDevice: session.sourceDevice,
           nativeSessionId: textValue(session?.nativeSessionId),
           t3ThreadId: textValue(session?.t3ThreadId),
+          sessionEntry,
           titled: Boolean(sessionTitle) || undefined,
           // Raw per-model tokens, so a group row can rebuild its model label and
           // tooltip from every member rather than from one of them.
@@ -873,6 +892,16 @@
     const latest = groupRows.reduce((a, b) => finiteNumber(b.sortTime) > finiteNumber(a.sortTime) ? b : a);
     const activityTime = latest.activityTime || '';
     const archivedLabel = groupRows.every(row => row.archived === true) ? display.archivedLabel : '';
+    // With an entry filter active the group owes the same explanation its
+    // member rows carry: one entry across the group names it, members
+    // spanning several get a label that does not single one out. An
+    // unfiltered list renders exactly as before.
+    const entryLabels = options?.entryLabels;
+    const memberEntries = new Set(groupRows.map(row => textValue(row?.sessionEntry)));
+    const groupEntryLabel = !entryLabels || memberEntries.size === 0 ? ''
+      : memberEntries.size === 1
+        ? (entryLabels[[...memberEntries][0]] || entryLabels.unknown || '')
+        : (entryLabels.mixed || '');
     const activityParts = [
       archivedLabel,
       activityTime,
@@ -884,9 +913,15 @@
     // Role follows the root conversation's non-conflicting external link, even
     // when its display/canonical continuation has no parent of its own.
     if (rootSubagentLabel) activityParts.splice(archivedLabel ? 1 : 0, 0, rootSubagentLabel);
+    if (groupEntryLabel) activityParts.push(groupEntryLabel);
     const activity = activityParts.join(' · ');
     const base = { ...main[0] };
     delete base.unpricedTokens;
+    // The group row filters like its members: the label it displays must
+    // match the value its members carry, not the parent's alone.
+    const groupSessionEntry = memberEntries.size === 1 ? [...memberEntries][0] : '';
+    base.sessionEntry = groupSessionEntry;
+    base.entryLabel = groupEntryLabel;
     return {
       ...base,
       key: `session-group:${id}`,
@@ -938,16 +973,28 @@
     const sortTime = finiteNumber(latest?.sortTime);
     const countLabel = typeof options.countLabel === 'function'
       ? options.countLabel(rows.length) : `${rows.length} sessions`;
+    // While an entry filter is active, each surviving session row names the
+    // entry that kept it; the summary row that groups them owes the same
+    // explanation. All members from one entry name it; members spanning
+    // several get a label that does not single one out. An unfiltered list
+    // renders exactly as before.
+    const entryLabels = options?.entryLabels;
+    const memberEntries = new Set(ordered.map(row => textValue(row?.sessionEntry)));
+    const entryLabel = !entryLabels || memberEntries.size === 0 ? ''
+      : memberEntries.size === 1
+        ? (entryLabels[[...memberEntries][0]] || entryLabels.unknown || '')
+        : (entryLabels.mixed || '');
+    const summarySubtitle = typeof options.summaryLabel === 'function'
+      ? options.summaryLabel({
+        count: rows.length, countLabel,
+        latestTime: compactSessionTime(sortTime, options.now || new Date()),
+        latestValue: finiteNumber(latest?.value)
+      }) : '';
     return {
       key: `session-group:${options.id}`,
       kind: 'summary',
       name: options.label,
-      subtitle: typeof options.summaryLabel === 'function'
-        ? options.summaryLabel({
-          count: rows.length, countLabel,
-          latestTime: compactSessionTime(sortTime, options.now || new Date()),
-          latestValue: finiteNumber(latest?.value)
-        }) : '',
+      subtitle: [summarySubtitle, entryLabel].filter(Boolean).join(' · '),
       detail: countLabel,
       value,
       cost,
