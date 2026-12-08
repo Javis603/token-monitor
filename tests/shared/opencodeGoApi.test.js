@@ -19,6 +19,10 @@ const {
   collectGoApi
 } = require('../../src/shared/providers/opencode/goApi');
 const { fetchOpenCodeLimits } = require('../../src/shared/providers/opencode/limits');
+const { hashKey } = require('../../src/shared/hashKey');
+const { aggregateLimits } = require('../../src/shared/limits/core');
+const { scheduledRefreshScope } = require('../../src/shared/limits/accountScope');
+const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { createOpencodeAccountService } = require('../../src/electron/providers/opencode/accountService');
 
 // A verbatim 200 body from https://opencode.ai/zen/go/v1/usage.
@@ -150,19 +154,27 @@ maybeSqlite('expiry and token renewal keep the same OAuth account, and sign-out 
   const now = 1_800_000_000_000;
   const filename = writeCredentialDb(dataDir, [oauthRow({ expires: now })]);
   const tokens = [];
-  const deps = { env, sqlite, now: () => now, fetch: async (_url, init) => {
-    tokens.push(init.headers.Authorization);
-    return jsonResponse(200, LIVE_PAYLOAD);
-  } };
-  const expired = await fetchOpenCodeLimits({}, deps);
+  const deps = {
+    env, sqlite, now: () => now,
+    opencodeCollectGo: () => ({
+      status: 'ok', identity: 'device-ledger', windows: [{ kind: 'session', usedPercent: 84 }]
+    }),
+    fetch: async (_url, init) => {
+      tokens.push(init.headers.Authorization);
+      return jsonResponse(200, LIVE_PAYLOAD);
+    }
+  };
+  const options = { opencodeLocalLimitsEnabled: true };
+  const expired = await fetchOpenCodeLimits(options, deps);
   assert.equal(expired.status, 'unauthorized');
   assert.equal(expired.source, 'oauth');
+  assert.deepEqual(expired.windows, []);
   assert.equal(tokens.length, 0);
   const db = new sqlite.DatabaseSync(filename);
   try {
     const update = db.prepare('UPDATE credential SET value = ?');
     update.run(JSON.stringify(oauthRow({ expires: now + 60_000, access: 'renewed-access' }).value));
-    const renewed = await fetchOpenCodeLimits({}, deps);
+    const renewed = await fetchOpenCodeLimits(options, deps);
     assert.equal(renewed.status, 'ok');
     assert.equal(renewed.accountKey, expired.accountKey);
     assert.deepEqual(tokens, ['Bearer renewed-access']);
@@ -171,7 +183,7 @@ maybeSqlite('expiry and token renewal keep the same OAuth account, and sign-out 
     const otherMember = await fetchOpenCodeLimits({}, deps);
     assert.notEqual(otherMember.accountKey, renewed.accountKey);
     update.run(JSON.stringify(oauthRow({ orgID: 'org_other' }).value));
-    const otherWorkspace = await fetchOpenCodeLimits({ previousLimits: { providers: [renewed] } }, deps);
+    const otherWorkspace = await fetchOpenCodeLimits({ ...options, previousLimits: { providers: [renewed] } }, deps);
     assert.notEqual(otherWorkspace[0].accountKey, renewed.accountKey);
     assert.deepEqual(otherWorkspace[1], { provider: 'opencode', accountKey: renewed.accountKey, removed: true });
 
@@ -183,6 +195,147 @@ maybeSqlite('expiry and token renewal keep the same OAuth account, and sign-out 
     assert.equal(rows[0].accountName, 'Saved');
     assert.deepEqual(rows[1], { provider: 'opencode', accountKey: otherWorkspace[0].accountKey, removed: true });
   } finally {
+    db.close();
+  }
+});
+
+maybeSqlite('OAuth takes over from a removed detected key without retiring a saved account with the same name', async () => {
+  const { env, dataDir } = withDataDir(null);
+  const filename = writeCredentialDb(dataDir, [
+    oauthRow(),
+    { value: { type: 'key', key: 'detected-key' } }
+  ]);
+  const runtime = createLimitsRuntime({
+    limitProviders: ['opencode'],
+    opencodeProfiles: { 'Auto-detected': { apiKey: 'saved-key', enabled: true } }
+  }, { env, sqlite, autoStart: false, autoRetry: false, fetch: async () => jsonResponse(200, LIVE_PAYLOAD) });
+  const db = new sqlite.DatabaseSync(filename);
+  try {
+    const refresh = () => runtime.refresh({ provider: 'opencode' }, 'credential-change');
+    const rows = () => runtime.getSnapshot().providers;
+    const apiKeyHash = key => hashKey('opencode', goApiIdentity(key));
+    await refresh();
+    assert.deepEqual(rows().map(row => row.accountKey).sort(), [apiKeyHash('detected-key'), apiKeyHash('saved-key')].sort());
+
+    db.exec("DELETE FROM credential WHERE integration_id = 'opencode-go'");
+    await refresh();
+    assert.equal(rows().length, 2);
+    assert.equal(rows().find(row => row.source === 'api')?.accountKey, apiKeyHash('saved-key'));
+    assert.equal(rows().find(row => row.source === 'oauth')?.status, 'ok');
+  } finally {
+    runtime.stop();
+    db.close();
+  }
+});
+
+maybeSqlite('aggregation preserves OAuth as the source of the winning Go quota windows', async () => {
+  const { env, dataDir } = withDataDir(null);
+  writeCredentialDb(dataDir, [oauthRow()]);
+  const now = 1_800_000_000_000;
+  const oauth = await fetchOpenCodeLimits({}, {
+    env, sqlite, now: () => now, fetch: async () => jsonResponse(200, LIVE_PAYLOAD)
+  });
+  const summary = aggregateLimits([{ deviceId: 'fixture', limits: { providers: [oauth] } }], 0, now);
+  assert.equal(summary.providers[0].source, 'oauth');
+  assert.equal(summary.providers[0].windows.length, 3);
+});
+
+maybeSqlite('OAuth retires an estimate previously shown for the detected API key', async () => {
+  const { env, dataDir } = withDataDir(null);
+  const filename = writeCredentialDb(dataDir, [
+    oauthRow(),
+    { value: { type: 'key', key: 'expired-key' } }
+  ]);
+  const runtime = createLimitsRuntime({
+    limitProviders: ['opencode'], opencodeLocalLimitsEnabled: true
+  }, {
+    env, sqlite, autoStart: false, autoRetry: false,
+    opencodeCollectGo: () => ({
+      status: 'ok', identity: 'device-ledger', windows: [{ kind: 'session', usedPercent: 84 }]
+    }),
+    fetch: async (_url, { headers }) => headers.Authorization === 'Bearer expired-key'
+      ? jsonResponse(401, {})
+      : jsonResponse(200, LIVE_PAYLOAD)
+  });
+  const db = new sqlite.DatabaseSync(filename);
+  try {
+    const refresh = () => runtime.refresh({ provider: 'opencode' }, 'credential-change');
+    const sources = () => runtime.getSnapshot().providers.map(row => row.source);
+    await refresh();
+    assert.deepEqual(sources(), ['local']);
+
+    db.exec("DELETE FROM credential WHERE integration_id = 'opencode-go'");
+    await refresh();
+    assert.deepEqual(sources(), ['oauth']);
+  } finally {
+    runtime.stop();
+    db.close();
+  }
+});
+
+maybeSqlite('an OAuth reset refresh files a workspace switch under the new identity', async () => {
+  const { env, dataDir } = withDataDir(null);
+  const filename = writeCredentialDb(dataDir, [oauthRow()]);
+  const runtime = createLimitsRuntime({ limitProviders: ['opencode'] }, {
+    env, sqlite, autoStart: false, autoRetry: false,
+    fetch: async () => jsonResponse(200, LIVE_PAYLOAD)
+  });
+  const db = new sqlite.DatabaseSync(filename);
+  try {
+    const scope = { provider: 'opencode' };
+    await runtime.refresh(scope, 'credential-change');
+    const [old] = runtime.getSnapshot().providers;
+
+    db.prepare('UPDATE credential SET value = ?').run(JSON.stringify(oauthRow({ orgID: 'org_other' }).value));
+    await runtime.refresh(scheduledRefreshScope(old), 'reset-boundary');
+    const [selected] = runtime.getSnapshot().providers;
+    assert.notEqual(selected.accountKey, old.accountKey);
+    await runtime.refresh(scope, 'interval');
+    assert.deepEqual(runtime.getSnapshot().providers.map(row => [row.accountKey, row.status]), [
+      [selected.accountKey, 'ok']
+    ]);
+  } finally {
+    runtime.stop();
+    db.close();
+  }
+});
+
+maybeSqlite('first OAuth sign-in retires the standalone estimate through expiry and renewal', async () => {
+  const { env, dataDir } = withDataDir(null);
+  const filename = writeCredentialDb(dataDir, []);
+  const now = 1_800_000_000_000;
+  const runtime = createLimitsRuntime({
+    limitProviders: ['opencode'], opencodeLocalLimitsEnabled: true
+  }, {
+    env, sqlite, now: () => now, autoStart: false, autoRetry: false,
+    opencodeCollectGo: () => ({
+      status: 'ok', identity: 'device-ledger', windows: [{ kind: 'session', usedPercent: 84 }]
+    }),
+    fetch: async () => jsonResponse(200, LIVE_PAYLOAD)
+  });
+  const db = new sqlite.DatabaseSync(filename);
+  try {
+    const refresh = () => runtime.refresh({ provider: 'opencode' }, 'credential-change');
+    const sources = () => runtime.getSnapshot().providers.map(row => row.source);
+    await refresh();
+    assert.deepEqual(sources(), ['local']);
+    const [estimate] = runtime.getSnapshot().providers;
+    assert.equal(estimate.accountName, '');
+
+    const insert = db.prepare("INSERT OR REPLACE INTO credential VALUES ('oauth', 'opencode', 1, 1, ?)");
+    insert.run(JSON.stringify(oauthRow({ expires: now + 30_000 }).value));
+    await runtime.refresh(scheduledRefreshScope(estimate), 'reset-boundary');
+    assert.deepEqual(sources(), ['local']);
+
+    for (const expires of [now + 30_000, now, now + 60_000]) {
+      insert.run(JSON.stringify(oauthRow({ expires }).value));
+      await refresh();
+      assert.deepEqual(sources(), ['oauth']);
+    }
+    const summary = aggregateLimits([{ deviceId: 'fixture', limits: runtime.getSnapshot() }], 0, now);
+    assert.deepEqual(summary.providers.map(row => [row.source, row.status]), [['oauth', 'ok']]);
+  } finally {
+    runtime.stop();
     db.close();
   }
 });

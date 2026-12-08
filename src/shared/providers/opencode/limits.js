@@ -164,12 +164,30 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     : null;
   function finish(readings) {
     if (scope) return readings;
-    // Mixed results otherwise retain missing identities. Sign-out and
-    // workspace changes must retire the old auto-detected OAuth account.
     const rows = Array.isArray(readings) ? readings : [readings];
+    const oauthTakesOver = rows.some(row => row.source === 'oauth');
+    const isReplacedByOAuth = (old) => {
+      if (!oauthTakesOver || old.webAccountKey) return false;
+      if (old.source === 'local' && !old.accountName && !old.accountKeyAliases?.length) return true;
+      if (old.accountName !== OPENCODE_AMBIENT_ACCOUNT_NAME) return false;
+      // A local fallback reports the ledger's key and aliases the rejected API key.
+      const credentialKeys = old.source === 'api' ? [old.accountKey]
+        : old.source === 'local' ? old.accountKeyAliases || [] : [];
+      if (!credentialKeys.length) return false;
+      // A saved account may have this same name. Match ownership by credential
+      // identity, including a pinned key that no longer resolves locally.
+      return !Object.values(explicitProfiles || {}).some(profile => {
+        const saved = profile.apiKey && opencodeGoApi.goApiIdentity(profile.apiKey);
+        const pinned = profile.useAmbientKey && profile.ambientKeyIdentity;
+        return [saved, pinned].some(identity => identity && credentialKeys.includes(hashKey('opencode', identity)));
+      });
+    };
+    // Mixed results otherwise retain missing identities. Retire the former
+    // detected account when OAuth goes away, changes workspace or takes over.
     const retired = (options.previousLimits?.providers || [])
-      .filter(old => old.provider === 'opencode' && old.source === 'oauth' && old.accountKey
-        && !rows.some(row => row.accountKey === old.accountKey))
+      .filter(old => old.provider === 'opencode' && old.accountKey
+        && !rows.some(row => row.accountKey === old.accountKey)
+        && (old.source === 'oauth' || isReplacedByOAuth(old)))
       .map(old => ({ provider: 'opencode', accountKey: old.accountKey, removed: true }));
     return retired.length ? [...rows, ...retired] : readings;
   }
@@ -186,12 +204,16 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
   // ── Single account (0 or 1 cookie): existing merged behavior ─────────────
   if (!multiAccountMode) {
+    const primary = cookies[0] || {};
+    // A refresh already scoped to a different source must not publish the
+    // selected OAuth reading under that source's runtime identity.
+    if (scope && primary.oauth && scope.accountKey !== hashKey('opencode', primary.oauth.identity)) return [];
     // The database is device-wide and has no stable account identity, so every
-    // caller must opt in explicitly before this process reads it.
-    const goLocal = options.opencodeLocalLimitsEnabled === true
+    // caller must opt in explicitly before this process reads it. OAuth quota
+    // belongs to a specific member and workspace, including when it fails.
+    const goLocal = options.opencodeLocalLimitsEnabled === true && !primary.oauth
       ? collectGo({ env: deps.env || process.env, now: () => nowMs })
       : { status: 'notConfigured', windows: [] };
-    const primary = cookies[0] || {};
     const cookie = primary.cookie;
     // Only this entry's own key, never the ambient one as a stand-in. The
     // ambient key is its own entry above; reaching for it here would pair it
