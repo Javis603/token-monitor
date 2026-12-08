@@ -214,6 +214,44 @@ test('composeLocalOnlySummary carries the device daily session detail into the s
   assert.equal(plain.dailySessionPeriods, undefined);
 });
 
+test('composeLocalSyncStats carries the local device daily session detail into the synced snapshot', () => {
+  // The hub-connected modes still collect daily session detail on the local
+  // device, but the aggregate drops it — the synced display snapshot must
+  // carry this device's copy or the Trends entry split has nothing to derive
+  // from and every day presents as unknown.
+  const hubStats = aggregateDevices([
+    device('local', 100),
+    device('remote', 50)
+  ], 0, Date.parse('2026-07-16T00:01:00.000Z'));
+  const days = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    },
+    broken: { totalTokens: 5 }
+  };
+  const result = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: days
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(result.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the local device detail reaches the synced snapshot for the entry split');
+  assert.equal(result.dailySessionPeriods.broken, undefined,
+    'a day without sessions is dropped instead of leaking a malformed row');
+
+  // Detail is only ever this device's copy: a stale copy riding the hub
+  // payload is dropped, and without local detail the field stays absent.
+  hubStats.dailySessionPeriods = { '2026-12-06': { totalTokens: 5, sessions: {} } };
+  const guarded = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z'
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(guarded.dailySessionPeriods, undefined,
+    'a hub-side copy never poses as the local detail');
+});
+
 test('the local cold-start presentation restores native views from the anchor seed', () => {
   const nativeSessions = { today: { session: { client: 'codex', totalTokens: 0, tokenDataUnavailable: true } }, month: {}, allTime: {} };
   const nativeProjects = { today: { project: { label: 'Project', tokens: 25 } }, month: {}, allTime: {} };
