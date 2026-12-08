@@ -11083,8 +11083,14 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   // restore it on expansion without disturbing the draft or its write base.
   if (els.subscriptionAddDetails && subscriptionEditorOpen()) {
     const shown = els.subscriptionAddDetails.matches(':popover-open');
-    if (state.floatingBubble.collapsed && shown) els.subscriptionAddDetails.hidePopover();
-    else if (!state.floatingBubble.collapsed && !shown) els.subscriptionAddDetails.showPopover();
+    if (state.floatingBubble.collapsed && shown) {
+      els.subscriptionAddDetails.hidePopover();
+    } else if (!state.floatingBubble.collapsed) {
+      if (!shown) els.subscriptionAddDetails.showPopover();
+      if (els.subscriptionAddDetails.matches(':popover-open') && !els.subscriptionAddDetails.contains(document.activeElement)) {
+        els.subscriptionAddDetails.focus({ preventScroll: true });
+      }
+    }
   }
   const title = t('floatingBubble.expand');
   if (els.floatingBubbleTab) {

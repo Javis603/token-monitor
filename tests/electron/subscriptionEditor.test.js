@@ -253,8 +253,13 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   assert.match(app, /if \(saved && state\.subscriptionEditor === mounted && mounted\?\.root\?\.isConnected !== false\) state\.subscriptionSaved = true;/);
   assert.match(app, /if \(subscriptionEditorOpen\(\)\) \{\s*cancelSubscriptionEditorClose\(\);[\s\S]*?const now = subscriptionSettingsVersion\(\);\s*if \(!state\.subscriptionFormBase \|\| now\.hub === state\.subscriptionFormBase\.hub\) state\.subscriptionFormBase = now;\s*const editor = mountSubscriptionEditor\(start\);/);
   assert.match(app, /directBreakdownOverride = options\.allowHidden === true \|\| options\.fromHome === true \? next : null;/);
-  assert.match(app, /if \(els\.subscriptionAddDetails && subscriptionEditorOpen\(\)\) \{\s*const shown = els\.subscriptionAddDetails\.matches\(':popover-open'\);\s*if \(state\.floatingBubble\.collapsed && shown\) els\.subscriptionAddDetails\.hidePopover\(\);\s*else if \(!state\.floatingBubble\.collapsed && !shown\) els\.subscriptionAddDetails\.showPopover\(\);/);
+  assert.match(app, /if \(els\.subscriptionAddDetails && subscriptionEditorOpen\(\)\) \{\s*const shown = els\.subscriptionAddDetails\.matches\(':popover-open'\);\s*if \(state\.floatingBubble\.collapsed && shown\) \{\s*els\.subscriptionAddDetails\.hidePopover\(\);\s*\} else if \(!state\.floatingBubble\.collapsed\) \{\s*if \(!shown\) els\.subscriptionAddDetails\.showPopover\(\);\s*if \(els\.subscriptionAddDetails\.matches\(':popover-open'\) && !els\.subscriptionAddDetails\.contains\(document\.activeElement\)\) \{\s*els\.subscriptionAddDetails\.focus\(\{ preventScroll: true \}\);/);
   assert.match(styles, /body\.floating-bubble-collapsed-right \.subscription-sheet-host \{/);
+  assert.match(styles, /body\.floating-bubble-collapsed-right \.subscription-sheet-host\.is-open \.subscription-sheet-scrim \{\s*pointer-events: none;/);
+  assert.match(styles, /\.subs-cal-step:focus-visible \{ outline: 2px solid var\(--accent\);/);
+  assert.match(styles, /button\.subs-cal-cell:focus-visible \{ outline: 2px solid var\(--accent\);/);
+  assert.match(styles, /\.subscription-group-add:focus-visible \{ outline: 2px solid var\(--accent\);/);
+  assert.match(styles, /#subscriptionAddDetails\.subscription-sheet \.subscription-add-body > \.subscription-close:focus-visible \{ outline: 2px solid var\(--accent\);/);
   const drawer = fs.readFileSync(path.join(renderer, 'dashboard/subscriptionsDrawer.js'), 'utf8');
   // After a refusal the drawer's form re-anchors on the list it reloaded.
   assert.match(drawer, /let formBase = version\(settings\);/);

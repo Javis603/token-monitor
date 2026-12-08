@@ -11730,6 +11730,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 }
 .subs-cal-step.is-next::before { transform: translate(-70%, -50%) rotate(135deg); }
 .subs-cal-step:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
+.subs-cal-step:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .subs-cal-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -11766,6 +11767,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .subs-cal-cell.is-selected { background: rgba(var(--overlay-rgb), 0.08); }
 button.subs-cal-cell { cursor: pointer; }
 button.subs-cal-cell:hover { background: rgba(var(--overlay-rgb), 0.07); }
+button.subs-cal-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .subs-cal-day {
   color: var(--readable-muted);
   font-size: 0.5625rem;
@@ -12262,6 +12264,7 @@ button.subs-row:focus-visible,
   line-height: 1;
 }
 .subscription-group-add:hover { color: var(--text); border-color: var(--line-strong); }
+.subscription-group-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--text); border-color: var(--line-strong); }
 .subscription-row-side {
   display: flex;
   align-items: center;
@@ -12825,6 +12828,12 @@ button.slot-device-toggle { width: 100%; min-height: 0; padding: 0; border: 0; b
   transition: opacity 250ms ease;
 }
 .subscription-sheet-host.is-open .subscription-sheet-scrim { opacity: 1; pointer-events: auto; }
+html.floating-bubble-collapsed-left body .subscription-sheet-host.is-open .subscription-sheet-scrim,
+html.floating-bubble-collapsed-right body .subscription-sheet-host.is-open .subscription-sheet-scrim,
+body.floating-bubble-collapsed-left .subscription-sheet-host.is-open .subscription-sheet-scrim,
+body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscription-sheet-scrim {
+  pointer-events: none;
+}
 /* A manual popover: in the top layer while open (and through its exit), so
    contentBlur.js blurs the page under it as it does for every menu. Material
    comes from the shared floating-surface rules; only the shape differs. */
@@ -12891,6 +12900,7 @@ button.slot-device-toggle { width: 100%; min-height: 0; padding: 0; border: 0; b
   right: 14px;
   z-index: 4;
 }
+#subscriptionAddDetails.subscription-sheet .subscription-add-body > .subscription-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The first line (the record head, the way back to the services, or the
    picker's search) leaves room for ×. */
 #subscriptionAddDetails.subscription-sheet .subs-editor > :is(.subs-editor-head, .subs-editor-back) { margin-right: 44px; }
