@@ -806,6 +806,38 @@ test('reading archived Qoder History preserves a newer live day and its prices',
   }
 });
 
+test('Qoder import reconciliation updates a matching live snapshot and shared model components', () => {
+  const date = '2026-07-17';
+  const timeZone = 'Asia/Hong_Kong';
+  const todayKey = '2026-07-18';
+  const retained = captureLiveDailyHistory({}, {
+    totalTokens: 22,
+    costUsd: 3,
+    capabilities: { tokenComponents: true },
+    outputTokens: 5,
+    clients: { qoder: 9, codex: 13 },
+    clientCosts: { qoder: 1, codex: 2 },
+    clientModels: { qoder: { 'gpt-5': 9 }, codex: { 'gpt-5': 13 } },
+    clientModelCosts: { qoder: { 'gpt-5': 1 }, codex: { 'gpt-5': 2 } },
+    clientOutputs: { qoder: 2, codex: 3 },
+    models: { 'gpt-5': 22 },
+    modelOutputs: { 'gpt-5': 5 }
+  }, { todayKey: date, timeZone });
+  const corrected = graph(date, [
+    { ...client('qoder', 'auto', 9, 0, 1), tokens: { input: 7, output: 2 } },
+    { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 10, output: 3 } }
+  ]);
+  const archive = captureDailyHistoryArchive(retained, corrected, { todayKey, timeZone, reconcileQoderHistory: true });
+  const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
+  assert.equal(day.tokens, 22);
+  assert.equal(day.perModel.auto?.tokens, 9);
+  assert.equal(day.perModel.auto.outputTokens, 2);
+  assert.equal(day.perModel.auto.cost, 0);
+  assert.equal(day.perModel['gpt-5'].tokens, 13);
+  assert.equal(day.perModel['gpt-5'].outputTokens, 3);
+  assert.equal(day.perModel['gpt-5'].cost, 2);
+});
+
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;

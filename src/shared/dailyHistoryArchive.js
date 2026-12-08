@@ -325,19 +325,66 @@ function shouldReplaceObservation(previous, incoming) {
   return true;
 }
 
-// A Qoder migration can move measured usage between model keys. Keep one
-// snapshot of the client for the day instead of adding two model distributions.
-function reconcileQoderObservations(observations, scanned) {
-  const incoming = Object.entries(scanned).filter(([, observation]) => observation.client === 'qoder');
-  if (incoming.length === 0) return;
-  const previous = Object.entries(observations).filter(([, observation]) => observation.client === 'qoder');
-  const totals = (entries) => entries.reduce((sum, [, observation]) => ({
+function qoderObservations(observations) {
+  return Object.entries(observations).filter(([, observation]) => observation.client === 'qoder');
+}
+
+function observationTotals(entries) {
+  return entries.reduce((sum, [, observation]) => ({
     tokens: sum.tokens + observation.tokens,
     messages: sum.messages + observation.messages
   }), { tokens: 0, messages: 0 });
-  if (!shouldReplaceObservation(totals(previous), totals(incoming))) return;
+}
+
+// A Qoder migration can move measured usage between model keys. Keep one
+// snapshot of the client for the day instead of adding two model distributions.
+function reconcileQoderObservations(observations, scanned) {
+  const incoming = qoderObservations(scanned);
+  if (incoming.length === 0) return false;
+  const previous = qoderObservations(observations);
+  if (!shouldReplaceObservation(observationTotals(previous), observationTotals(incoming))) return false;
   for (const [key] of previous) delete observations[key];
   for (const [key, observation] of incoming) observations[key] = observation;
+  return true;
+}
+
+function reconcileQoderLiveDay(liveDay, scanned) {
+  const previous = qoderObservations(liveDay.observations);
+  const incoming = qoderObservations(scanned);
+  const { tokens } = observationTotals(previous);
+  if (tokens === 0 || tokens !== observationTotals(incoming).tokens
+    || (previous.length === incoming.length && incoming.every(([key, row]) => liveDay.observations[key]?.tokens === row.tokens))) {
+    return liveDay;
+  }
+  const observations = { ...liveDay.observations };
+  for (const [key] of previous) delete observations[key];
+  for (const [key, row] of incoming) observations[key] = row;
+
+  const summary = liveDay.componentSummary;
+  if (!summary) return { ...liveDay, observations };
+
+  // Model buckets can contain several clients. Rebuild only the buckets that
+  // moved, using graph components when it covers every retained row in them.
+  const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
+  const components = rows => Object.fromEntries(fields.map(field => [
+    field, rows.reduce((sum, row) => sum + num(row[field]), 0)
+  ]));
+  const perModel = { ...summary.perModel };
+  const models = new Set([...previous, ...incoming].map(([, row]) => row.modelId));
+  for (const model of models) {
+    const rows = Object.entries(observations).filter(([, row]) => row.modelId === model && row.tokens > 0);
+    if (rows.some(([key, row]) => scanned[key]?.tokens !== row.tokens)) return liveDay;
+    perModel[model] = components(rows.map(([key]) => scanned[key]));
+  }
+  const qoder = components(incoming.map(([, row]) => row));
+  const totals = Object.fromEntries(fields.map(field => [
+    field, num(summary[field]) - num(summary.perClient.qoder?.[field]) + qoder[field]
+  ]));
+  return {
+    ...liveDay,
+    observations,
+    componentSummary: { ...summary, ...totals, perClient: { ...summary.perClient, qoder }, perModel }
+  };
 }
 
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
@@ -396,13 +443,16 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
         next.observations[key] = observation;
       }
     }
-    if (options.reconcileQoderHistory) reconcileQoderObservations(next.observations, incoming.observations);
+    const reconciledQoder = options.reconcileQoderHistory && reconcileQoderObservations(next.observations, incoming.observations);
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
-    const liveDay = archive.liveDays?.[date];
+    let liveDay = archive.liveDays?.[date];
+    if (liveDay && reconciledQoder) {
+      liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, next.observations);
+    }
     if (liveDay && (reprice || typeof options.pricingRevision === 'string')) {
       archive.liveDays[date] = withReconciledGraphCosts(liveDay, incoming, liveDay, reprice, options.pricingRevision);
     }
@@ -925,7 +975,12 @@ function retainDailyHistory(graphs, options = {}) {
       writeDailyHistoryArchive(next, options);
     }
   }
-  return graphFromDailyHistoryArchive(graphs, next, options);
+  const graph = graphFromDailyHistoryArchive(graphs, next, options);
+  if (options.reconcileQoderHistory && options.onQoderLiveDays) {
+    const scope = options.timeZone ? next.calendars?.[options.timeZone] : next;
+    options.onQoderLiveDays(scope?.liveDays || {});
+  }
+  return graph;
 }
 
 function retainLiveDailyHistory(period, options = {}) {

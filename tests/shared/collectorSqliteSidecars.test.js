@@ -79,11 +79,18 @@ for (const [client, relative] of sources) {
     const archivePath = path.join(home, 'history.json');
     let latestHistory;
     if (qoder) {
-      const { retainDailyHistory } = require('../../src/shared/dailyHistoryArchive');
+      const { retainDailyHistory, retainLiveDailyHistory } = require('../../src/shared/dailyHistoryArchive');
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      retainLiveDailyHistory({
+        totalTokens: 22, costUsd: 1, outputTokens: 2, capabilities: { tokenComponents: true },
+        clients: { qoder: 9, claude: 13 }, clientCosts: { qoder: 1 }, clientOutputs: { qoder: 2 },
+        models: { 'gpt-5': 9, opus: 13 }, modelOutputs: { 'gpt-5': 2 },
+        clientModels: { qoder: { 'gpt-5': 9 }, claude: { opus: 13 } }, clientModelCosts: { qoder: { 'gpt-5': 1 } }
+      }, { path: archivePath, timeZone, todayKey: historyDate });
       retainDailyHistory({ contributions: [
         { date: '2026-01-02', clients: [{ client: 'qoder', modelId: 'retained', tokens: { input: 7 }, messages: 1 }] },
         { date: historyDate, clients: [{ client: 'claude', modelId: 'opus', tokens: { input: 13 }, messages: 1 }] }
-      ] }, { path: archivePath, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, todayKey: historyToday });
+      ] }, { path: archivePath, timeZone, todayKey: historyToday });
     }
     const updates = [];
     const overlap = client === 'hermes';
@@ -118,7 +125,8 @@ for (const [client, relative] of sources) {
           throw new Error('transient History failure');
         }
         return { contributions: qoder ? [{ date: historyDate, clients: [
-          { client: 'qoder', modelId: qoderModel, tokens: { input: qoderTokens - 2, output: 2 }, messages: 1 }
+          { client: 'qoder', modelId: qoderModel, tokens: { input: qoderTokens - 2, output: 2 },
+            cost: qoderModel === 'auto' ? 0 : 1, messages: 1 }
         ] }] : [] };
       },
       onUpdate(summary, reason) {
@@ -189,6 +197,11 @@ for (const [client, relative] of sources) {
       qoderTokens = 5;
       await runtime.tick('manual', { forceHistory: true });
       assertHistory(9, { auto: 9 });
+      const { readDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
+      const archived = readDailyHistoryArchive({ path: archivePath });
+      const scoped = archived.calendars[Intl.DateTimeFormat().resolvedOptions().timeZone];
+      const qoderRows = Object.values(scoped.liveDays[historyDate].observations).filter(row => row.client === 'qoder');
+      assert.deepEqual(qoderRows.map(row => [row.modelId, row.tokens, row.cost]), [['auto', 9, 0]]);
     }
   });
 }
