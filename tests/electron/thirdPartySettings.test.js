@@ -287,12 +287,6 @@ test('third-party profile rows keep metadata on line two and rename on line one'
   assert.deepEqual(copy.children.slice(0, 2), [nameLine, detail]);
   assert.equal(detail.textContent, 'New API · Account · quota.example.com');
   assert.equal(rows[0].querySelector('.slot-status').textContent, 'Paused');
-  assert.match(styles, /grid-template-columns: minmax\(0, max-content\) auto minmax\(0, 1fr\);/);
-  assert.match(styles, /grid-template-areas:\s*"name rename \."\s*"detail detail detail";/);
-  assert.match(styles, /\.opencode-profile-item \.profile-name \{[\s\S]*?grid-area: name;/);
-  assert.match(styles, /\.opencode-profile-item \.profile-detail \{[\s\S]*?grid-area: detail;/);
-  assert.match(styles, /\.opencode-profile-item \.profile-name-input \{[\s\S]*?grid-area: name;/);
-  assert.match(styles, /\.opencode-profile-item \.profile-rename-btn \{[\s\S]*?grid-area: rename;/);
   assert.doesNotMatch(styles, /\.thirdparty-profile-list \.opencode-profile-item/);
   assert.doesNotMatch(styles, /\.thirdparty-profile-list \.profile-right/);
   assert.match(styles, /\.thirdparty-choice-grid,[\s\S]*?grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);

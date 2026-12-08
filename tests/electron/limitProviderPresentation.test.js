@@ -2594,16 +2594,6 @@ test('overlapping failures preserve the latest toggle, then fall back to a newer
   assert.deepEqual(harness.selection(), ['zed']);
 });
 
-test('empty OpenCode profiles retain the shared list and refresh a localized summary', () => {
-  const app = readRendererFile('limits/providerOwners/opencode.js');
-  const renderProfiles = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
-  // The common list writes the header, including its localized empty state.
-  assert.match(renderProfiles, /empty: \(\) => t\('settings\.opencode\.statusNotSet'\)/);
-  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
-  assert.match(renderProfiles, /accountList\.update\([\s\S]*updateOpenCodeProfilesStatus\(\);/);
-  assert.doesNotMatch(renderProfiles, /if \(entries\.length === 0[\s\S]*?return;/);
-});
-
 test('expanded provider options use the full row width without nested indentation', () => {
   const css = readRendererFile('styles.css');
 
@@ -3982,7 +3972,6 @@ test('the subscription list shrinks with the panel instead of widening its secti
   assert.match(row, /display: grid;/);
   assert.match(row, /grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(cssBlock(styles, '.subscription-topup-row'), /grid-template-columns: minmax\(0, 1fr\) auto auto;/);
-  assert.match(cssBlock(styles, '.opencode-profile-item'), /minmax\(0, 1fr\)/);
 });
 
 test('every account is offered, and one record keeps one currency', () => {

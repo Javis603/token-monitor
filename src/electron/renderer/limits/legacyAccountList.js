@@ -28,7 +28,7 @@
     return candidates.length === 1 ? candidates[0] : undefined;
   }
   /**
-   * @param {{document: Document, provider: string, label?: string, add?: Function, hideAdd?: boolean | (() => boolean), container: HTMLElement, t: Function, bridge: any, getContext: Function, preserveScroll: Function, refresh: Function, changed: Function, enabled?: Function, remove?: Function, edit?: Function, sourceLabel?: Function, busy?: Function, editor?: {nodes: string[], submit?: string, visibility?: string, replaceVisibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, actions?: Function, inlineAction?: Function, setTooltip?: Function, statusReading?: Function, secondaryText?: Function, detailText?: Function, blocked?: Function, readings?: () => any[], localAccounts?: (readings: any[]) => any[], status?: {element: () => HTMLElement | null, empty?: () => string, text?: (summary: {total: number, linked: number}) => string, active?: () => boolean}}} options
+   * @param {{document: Document, provider: string, label?: string, add?: Function, hideAdd?: boolean | (() => boolean), container: HTMLElement, t: Function, bridge: any, getContext: Function, preserveScroll: Function, refresh: Function, changed: Function, enabled?: Function, remove?: Function, edit?: Function, replaceLabelKey?: (account: any) => string | undefined, sourceLabel?: Function, busy?: Function, editor?: {nodes: string[], submit?: string, visibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, actions?: Function, inlineAction?: Function, setTooltip?: Function, statusReading?: Function, secondaryText?: Function, detailText?: Function, blocked?: Function, readings?: () => any[], localAccounts?: (readings: any[]) => any[], status?: {element: () => HTMLElement | null, empty?: () => string, text?: (summary: {total: number, linked: number}) => string, active?: () => boolean}}} options
    */
   function create(options) {
     let accounts = /** @type {any[]} */ ([]);
@@ -43,7 +43,7 @@
       if (options.blocked?.()) return;
       if (!account && !options.editor?.retryAvailable?.() && sharedEditor?.toggle()) return;
       if (options.busy?.()) return;
-      sharedEditor?.open(Boolean(account));
+      sharedEditor?.open(Boolean(account), account ? options.replaceLabelKey?.(account) : undefined);
       const result = command?.(account);
       sharedEditor?.sync();
       sharedEditor?.focus();
@@ -78,7 +78,7 @@
       document: options.document, t: options.t, hideAdd: !options.add ? true : options.hideAdd || false, onAdd: options.add ? () => open(options.add) : undefined,
       addCanToggle: () => sharedEditor?.hasDraft() || false, addBlocked: options.blocked,
       customEditor: (/** @type {any} */ row) => open(options.edit, accounts.find(account => account.id === row?.id)),
-      capabilities: permission, isBusy: options.busy || (() => false),
+      capabilities: permission, replaceLabelKey: options.replaceLabelKey, isBusy: options.busy || (() => false),
       extraActions: options.actions || (() => []), inlineAction: options.inlineAction, setTooltip: options.setTooltip,
       statusReading: options.statusReading, sourceText: (/** @type {any} */ account, /** @type {any} */ reading) => account.source === 'remote' ? '' : options.sourceLabel?.(account, reading) || account.sourceName || '', secondaryText: options.secondaryText, detailText: options.detailText,
       ipc: {
@@ -147,7 +147,7 @@
     };
   }
   /** Provider-owned nodes and callbacks remain live across expansion and status updates.
-   * @param {{document: Document, editor: {nodes: string[], submit?: string, visibility?: string, replaceVisibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, t: Function, label?: string, provider: string, busy?: Function}} options @param {HTMLElement} root
+   * @param {{document: Document, editor: {nodes: string[], submit?: string, visibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, t: Function, label?: string, provider: string, busy?: Function}} options @param {HTMLElement} root
    */
   function mountEditor(options, root) {
     const { document, editor: config, t } = options;
@@ -182,24 +182,21 @@
     let ownerOpen = false;
     let collapsed = false;
     const toggle = panel.createEditorToggle(root.querySelector('.slot-add'), reveal, `${options.provider}LegacySlotEditor`);
-    let replacing = false;
     const visibility = config.visibility ? document.getElementById(config.visibility) : null;
-    const replacement = config.replaceVisibility ? document.getElementById(config.replaceVisibility) : null;
     if (visibility) visibility.classList.add('legacy-editor-content');
-    if (replacement) replacement.classList.add('legacy-replacement-content');
     /** @param {boolean} value */
     const setOpen = value => {
       ownerOpen = value;
       if (!value) collapsed = false;
       toggle.setExpanded(value && !collapsed);
     };
+    if (submitActions) {
+      submitActions.append(cancel);
+      actions.remove();
+    }
     const sync = () => {
-      const active = replacing && replacement ? replacement : visibility;
-      const footer = !(replacing && replacement) && submitActions ? submitActions : actions;
-      if (cancel.parentElement !== footer) footer.append(cancel);
-      if (actions.classList.contains('hidden') !== (footer !== actions)) actions.classList.toggle('hidden', footer !== actions);
       if (config.isOpen) setOpen(Boolean(config.isOpen()));
-      else if (active) setOpen(!active.classList.contains('hidden'));
+      else if (visibility) setOpen(!visibility.classList.contains('hidden'));
       const disabled = Boolean(options.busy?.()) && !config.allowBusyCancel;
       // Cancel can live inside an observed owner form. Rewriting a present
       // boolean attribute queues another mutation even when its value is equal.
@@ -211,7 +208,6 @@
       config.cancel?.();
       if (cancellingLogin) return;
       visibility?.classList.add('hidden');
-      if (replacing) replacement?.classList.add('hidden');
       setOpen(false);
       /** @type {HTMLButtonElement | null} */ (root.querySelector('.slot-add'))?.focus({ preventScroll: true });
     };
@@ -239,11 +235,9 @@
       const target = [.../** @type {NodeListOf<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>} */ (card.querySelectorAll('input, textarea, select, button'))].find(node => !node.disabled && !node.closest('.hidden'));
       target?.focus();
     },
-    /** @param {boolean} replace */
-    open(replace) {
-      replacing = replace;
-      card.classList.toggle('is-replacing', Boolean(replace && replacement));
-      title.dataset.i18n = `settings.slots.${replace ? 'replaceTitle' : 'addTitle'}`;
+    /** @param {boolean} replace @param {string} [labelKey] */
+    open(replace, labelKey) {
+      title.dataset.i18n = labelKey || `settings.slots.${replace ? 'replaceTitle' : 'addTitle'}`;
       title.dataset.i18nParams = JSON.stringify({ provider: options.label || options.provider });
       title.textContent = t(title.dataset.i18n, { provider: options.label || options.provider });
       collapsed = false;

@@ -361,31 +361,3 @@ test('Cursor retires a failed manual login message when status is refreshed', as
   assert.equal(errors.textContent, '');
   assert.equal(errors.classList.contains('hidden'), true);
 });
-
-test('OpenCode status ignores an older probe after a newer status resolves', async () => {
-  const requests = [];
-  const info = { textContent: '' };
-  const context = {
-    accountProfileStatuses: accountShellApi.createRequestGuard(),
-    isSettingsSurfaceVisible: () => true,
-    window: { tokenMonitor: { opencode: { status() {
-      const request = deferred();
-      requests.push(request);
-      return request.promise;
-    } } } },
-    opencodeRowId: (prefix, name) => `${prefix}${name}`,
-    document: { getElementById: (id) => id === 'opencode-info-main' ? info : null },
-    t: (key) => key
-  };
-  const owner = require('../../src/electron/renderer/limits/providerOwners/opencode').create({
-    ...context, encodeURIComponent, initial: {}, getSettings: () => ({}), accountShellApi: { render() {} }, document: { getElementById: id => id === 'opencodeCookieStatus' ? {} : id.startsWith('opencode-info-') ? info : null }
-  });
-  const older = owner.updateOpenCodeProfilesStatus();
-  const newer = owner.updateOpenCodeProfilesStatus();
-  requests[1].resolve({ profiles: { main: { expired: true } } });
-  await newer;
-  assert.equal(info.textContent, 'settings.opencode.statusExpired');
-  requests[0].resolve({ profiles: { main: { disabled: true } } });
-  await older;
-  assert.equal(info.textContent, 'settings.opencode.statusExpired');
-});

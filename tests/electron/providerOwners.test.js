@@ -123,13 +123,121 @@ test('Cursor external agent is authoritative and prevents login, discovery and l
 test('OpenCode pairing requires explicit merge and projections omit both credentials', async () => {
   let profiles = { fixture: { cookie: 'private-cookie', enabled: true } };
   const service = createOpencodeAccountService({ getOpencodeProfiles: () => profiles, setOpencodeProfiles: value => { profiles = value; },
-    getOpencodeAmbientEnabled: () => true, env: {}, goApi: { readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture' },
+    getOpencodeCookie: () => '', getOpencodeAmbientEnabled: () => true, env: {}, goApi: { readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture' },
     saveSettings() {}, queueLimitInvalidation: async () => {} });
-  const refused = await service.saveProfile('fixture', '', 'ambient');
-  assert.equal(refused.ok, false);
-  assert.equal((await service.saveProfile('fixture', '', 'ambient', { merge: true })).ok, true);
+  const expectedAmbientAccountKey = (await service.getProfiles()).ambientAccountKey;
+  const refused = await service.saveProfile('fixture', '', 'ambient', { expectedAmbientAccountKey });
+  assert.equal(refused.nameTaken, true);
+  assert.ok(refused.mergeTarget);
+  await service.deleteProfile('fixture');
+  profiles.fixture = { cookie: 'private-cookie', enabled: true };
+  const stale = await service.saveProfile('fixture', '', 'ambient', {
+    expectedAmbientAccountKey, merge: true, mergeTarget: refused.mergeTarget
+  });
+  assert.equal(stale.code, 'mergeTargetChanged');
+  const fresh = await service.saveProfile('fixture', '', 'ambient', { expectedAmbientAccountKey });
+  assert.equal(fresh.nameTaken, true);
+  const result = await service.saveProfile('fixture', '', 'ambient', {
+    expectedAmbientAccountKey, merge: true, mergeTarget: fresh.mergeTarget
+  });
+  assert.equal(result.ok, true);
   assert.doesNotMatch(JSON.stringify(await service.getProfiles()), /private-cookie|private-key/);
 });
+test('OpenCode refuses to bind a detected key owned by a paused profile', async () => {
+  const profiles = {
+    Work: { useAmbientKey: true, ambientKeyIdentity: 'old-key', enabled: true },
+    Personal: { apiKey: 'current-key', enabled: false }
+  };
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => profiles,
+    getOpencodeAmbientEnabled: () => true,
+    env: {}, goApi: { readGoApiKey: () => 'current-key', goApiIdentity: () => 'current-identity' },
+    setOpencodeProfiles: () => assert.fail('Binding would share a paused account’s key')
+  });
+  assert.equal((await service.getProfiles()).hasAmbientKey, false);
+  const expectedAmbientAccountKey = require('../../src/shared/hashKey').hashKey('opencode', 'current-identity');
+  const result = await service.saveProfile('Work', '', 'ambient', { merge: true, replace: true, expectedAmbientAccountKey });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'ambientKeyClaimed');
+  assert.equal(profiles.Work.ambientKeyIdentity, 'old-key');
+});
+
+test('OpenCode replacement cannot recreate a credential deleted while verification is pending', async () => {
+  let profiles = { Work: { apiKey: 'old-fixture-key', enabled: false } };
+  let verified;
+  const probe = new Promise(resolve => { verified = resolve; });
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => profiles,
+    setOpencodeProfiles: value => { profiles = value; },
+    env: {}, electronLimitsFetch: () => () => {},
+    goApi: { readGoApiKey: () => '', fetchGoApi: () => probe },
+    saveSettings() {}, queueLimitInvalidation: async () => {}
+  });
+  const replacing = service.saveProfile('Work', 'new-fixture-key', 'api', { replace: true });
+  profiles = {};
+  verified({ status: 'ok' });
+  assert.deepEqual(await replacing, { ok: false, code: 'credentialMissing', error: 'Credential not found' });
+  assert.deepEqual(profiles, {});
+  assert.deepEqual(await service.saveProfile('Work', 'new-fixture-key', 'api'), { ok: true });
+  assert.equal(profiles.Work.apiKey, 'new-fixture-key');
+});
+test('OpenCode rejects a changed detected key even when pairing was already offered', async () => {
+  let currentKey = 'key-a';
+  let profiles = { Work: { cookie: 'work-cookie', enabled: true } };
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => profiles, setOpencodeProfiles: value => { profiles = value; },
+    env: {}, getOpencodeAmbientEnabled: () => true, goApi: { readGoApiKey: () => currentKey, goApiIdentity: key => key },
+    saveSettings() {}, queueLimitInvalidation: async () => {}
+  });
+  const expectedAmbientAccountKey = (await service.getProfiles()).ambientAccountKey;
+  const proposal = await service.saveProfile('Work', '', 'ambient', { expectedAmbientAccountKey });
+  assert.equal(proposal.nameTaken, true);
+  currentKey = 'key-b';
+  const result = await service.saveProfile('Work', '', 'ambient', {
+    expectedAmbientAccountKey, merge: true, mergeTarget: proposal.mergeTarget
+  });
+  assert.equal(result.code, 'ambientKeyChanged');
+  assert.equal(profiles.Work.useAmbientKey, undefined);
+  assert.equal((await service.saveProfile('Personal', '', 'ambient', {
+    expectedAmbientAccountKey: (await service.getProfiles()).ambientAccountKey
+  })).ok, true);
+});
+
+for (const operation of ['move', 'rename']) {
+  test(`OpenCode ${operation} confirmation cannot create or merge into a changed destination`, async () => {
+    let profiles = { Work: { apiKey: 'work-key', enabled: true }, Personal: { cookie: 'old-cookie', enabled: true } };
+    const service = createOpencodeAccountService({
+      getOpencodeProfiles: () => profiles, setOpencodeProfiles: value => { profiles = value; },
+      env: {}, getOpencodeCookie: () => '', goApi: { readGoApiKey: () => '' }, saveSettings() {}, queueLimitInvalidation: async () => {}
+    });
+    const change = options => operation === 'move' ? service.moveCredential('Work', 'api', 'Personal', options)
+      : service.renameProfile('Work', 'Personal', options);
+    const proposal = await change({});
+    assert.equal(proposal.nameTaken, true);
+    assert.doesNotMatch(proposal.mergeTarget, /old-cookie/);
+    const confirmed = { merge: true, mergeTarget: proposal.mergeTarget };
+    assert.equal((await service.deleteProfile('Personal')).ok, true);
+    assert.equal((await change(confirmed)).code, 'mergeTargetChanged');
+    assert.equal(profiles.Personal, undefined);
+    profiles.Personal = { cookie: 'old-cookie', enabled: true };
+    assert.equal((await change(confirmed)).code, 'mergeTargetChanged');
+    profiles.Personal = { cookie: 'different-cookie', enabled: true };
+    assert.equal((await change(confirmed)).code, 'mergeTargetChanged');
+    assert.equal(profiles.Work.apiKey, 'work-key');
+    delete profiles.Personal;
+    assert.equal((await change({})).ok, true, 'an explicit unconfirmed Save can create a destination');
+    assert.equal(profiles.Personal.apiKey, 'work-key');
+  });
+}
+
+test('OpenCode reports a stable code when a managed credential disappeared', async () => {
+  const service = createOpencodeAccountService({
+    getOpencodeProfiles: () => ({ Work: { cookie: 'work-cookie' } }), env: {}
+  });
+  assert.equal((await service.moveCredential('Work', 'api', 'Personal')).code, 'credentialMissing');
+  assert.equal((await service.removeCredential('Work', 'api')).code, 'credentialMissing');
+});
+
 test('thirdparty token pair and canonical identity writes compare both original tokens', () => {
   let profiles = { fixture: { adapter: 'sub2api', baseUrl: 'https://fixture.example', accessToken: 'private-access', refreshToken: 'private-refresh', enabled: true } };
   const service = createThirdpartyAccountService({ getThirdPartyProfiles: () => profiles, setThirdPartyProfiles: next => { profiles = next; }, saveSettings() {}, env: {} });

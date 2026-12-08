@@ -59,29 +59,6 @@ test('tool health disclosures keep an action and client in their name', () => {
   assert.match(render, /disclosure\.className = 'tool-preference-chevron';\n\s*disclosure\.setAttribute\('aria-hidden', 'true'\);/);
 });
 
-test('the OpenCode detected-account checkbox has a localized name and description', async () => {
-  const ownerDocument = require('./accountOwnerDom.fixture.cjs').createDocument();
-  const createElement = ownerDocument.createElement;
-  ownerDocument.createElement = tag => { const node = createElement(tag); node.appendChild = child => node.append(child); return node; };
-  const list = ownerDocument.createElement('div'); list.id = 'opencodeProfileList'; ownerDocument.root.append(list);
-  list.before = node => ownerDocument.root.insertBefore(node, list);
-  const context = {
-    document: ownerDocument, initial: {}, getSettings: () => ({}), getAccountContext: () => ({ settings: {} }), preserveScroll: fn => fn(), localProviderStatuses: () => [],
-    state: { settings: {} }, accountShellApi: require('../../src/electron/renderer/limits/accountShell'), encodeURIComponent, t, isSettingsSurfaceVisible: () => true,
-    renderAccountShellError() {}, renderSettingsSummaries() {}, updateOpenCodeProfilesStatus() {},
-    accountProfileRequests: { begin: () => () => true }, accountProfileStatuses: { retire() {}, begin: () => () => true },
-    opencodeMergeOffer: () => ({}),
-    window: { TokenMonitorLegacyAccountList: require('../../src/electron/renderer/limits/legacyAccountList'), tokenMonitor: { opencode: { getProfiles: async () => ({ profiles: {}, hasAmbientKey: true }), status: async () => ({ profiles: {} }) } } }
-  };
-  require('../../src/electron/renderer/limits/providerOwners/opencode').create(context).renderOpenCodeProfiles();
-  await new Promise(resolve => setImmediate(resolve));
-  const checkbox = list.children[0].children[0];
-  assert.equal(checkbox.type, 'checkbox');
-  assert.equal(checkbox.attributes['aria-label'], t('settings.opencode.ambientName'));
-  assert.equal(checkbox.attributes['aria-description'], t('settings.opencode.ambientDetail'));
-  assert.equal(checkbox.attributes.title, undefined);
-});
-
 test('shortcut names follow the saved value, empty state and recording state', () => {
   const html = fs.readFileSync(path.join(renderer, 'index.html'), 'utf8');
   const tag = html.match(/<button id="windowToggleShortcutValue"[^>]*>/)[0];

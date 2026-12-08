@@ -1025,63 +1025,52 @@
                 </span>
               </button>
               <div id="opencodeSettingsDetails" class="cursor-settings-details hidden">
-                <!-- Profile list -->
-                <div id="opencodeProfileList" class="opencode-profile-list"></div>
-
-                <!-- Add new account -->
-                <div id="opencodeAddForm" class="opencode-add-form">
-                  <button id="opencodeAddToggle" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="opencodeAddDetails">
-                    <svg class="add-icon" width="14" height="14" viewBox="0 0 14 14" fill="none">
-                      <path d="M7 1v12M1 7h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                    </svg>
-                    <span data-i18n="settings.opencode.addProfile">添加账号</span>
-                  </button>
-                  <div id="opencodeAddDetails" class="opencode-add-details accordion-animated-container hidden">
-                    <div class="accordion-animation-inner opencode-add-body">
-                      <p class="settings-note" data-i18n="settings.opencode.accountsNote">OpenCode Go accounts are detected automatically. To link an API key and a cookie for the same account, enter the existing account name and confirm the merge. The API provides Go quota and the cookie provides the Zen balance.</p>
-                      <div class="settings-actions">
-                        <button id="opencodeOpenBrowser" data-i18n="settings.opencode.openBrowserKeys">Open OpenCode keys in browser</button>
-                      </div>
-                      <div class="settings-row">
-                        <label for="opencodeCredentialKind" data-i18n="settings.opencode.credentialKind">Credential</label>
-                        <select id="opencodeCredentialKind">
-                          <option value="api" data-i18n="settings.opencode.kindApi">API key</option>
-                          <option value="cookie" data-i18n="settings.opencode.kindCookie">Cookie</option>
-                        </select>
-                      </div>
-                      <div class="settings-row">
-                        <label for="opencodeProfileName" data-i18n="settings.opencode.profileName">账号名称</label>
-                        <input id="opencodeProfileName" type="text" data-i18n-placeholder="settings.opencode.profileNamePlaceholder" placeholder="例如: work、personal">
-                      </div>
-                      <div id="opencodeApiFields" class="opencode-credential-fields">
-                        <p class="settings-note" data-i18n="settings.opencode.apiHint">Paste an OpenCode Go API key. Go quota only.</p>
-                        <!-- The nearest `<label for>` names the credential-type
-                             select, not this field, so a screen reader reaches an
-                             unnamed password box. Named after the credential kind
-                             it holds, which is what the select calls it too. -->
-                        <input id="opencodeApiKeyInput" type="password" spellcheck="false" placeholder="opencode-go-..." data-i18n-placeholder="settings.opencode.apiKeyPlaceholder" aria-label="API key" data-i18n-aria-label="settings.opencode.kindApi" />
-                      </div>
-                      <div id="opencodeCookieFields" class="opencode-credential-fields hidden">
-                        <p class="settings-note">
-                          <strong>1.</strong> <span data-i18n="settings.opencode.step1Before">Open</span> <code>opencode.ai/console</code> <span data-i18n="settings.opencode.step1After">in your browser and sign in.</span><br>
-                          <strong>2.</strong> <span data-i18n="settings.opencode.step2">Open DevTools (F12) -> Application/Storage -> Cookies -> opencode.ai.</span><br>
-                          <strong>3.</strong> <span data-i18n="settings.opencode.step3Before">Copy the</span> <code>__Host-console_session</code> <span data-i18n="settings.opencode.step3After">value.</span><br>
-                          <strong>4.</strong> <span data-i18n="settings.opencode.step4">Paste it below and click Save.</span>
-                        </p>
-                        <textarea id="opencodeCookieInput" rows="3" spellcheck="false" placeholder="__Host-console_session=..." data-i18n-placeholder="settings.opencode.cookiePlaceholder" aria-label="Cookie" data-i18n-aria-label="settings.opencode.kindCookie"></textarea>
-                      </div>
-                      <div class="settings-actions">
-                        <button id="opencodeCookieSubmit" data-i18n="settings.opencode.saveProfile">保存</button>
-                        <!-- Shown only when the typed name already holds a
-                             different credential, so binding the two into one
-                             account is a separate, deliberate click. -->
-                        <button id="opencodeCredentialMerge" class="credential-merge-btn hidden" type="button"></button>
-                      </div>
+                <div id="opencodeProfileList" class="opencode-profile-list opencode-empty hidden"></div>
+                <div id="opencodeAddDetails" class="opencode-add-details accordion-animated-container hidden">
+                  <div class="accordion-animation-inner opencode-add-body">
+                    <p id="opencodeAccountsNote" class="settings-note" data-i18n="settings.opencode.accountsNote">OpenCode Go accounts are detected automatically. To link an API key and a cookie for the same account, enter the existing account name and confirm the merge. The API provides Go quota and the cookie provides the Zen balance.</p>
+                    <div id="opencodeBrowserActions" class="settings-actions">
+                      <button id="opencodeOpenBrowser" data-i18n="settings.opencode.openBrowserKeys">Open OpenCode keys in browser</button>
+                    </div>
+                    <div id="opencodeCredentialKindRow" class="settings-row">
+                      <label for="opencodeCredentialKind" data-i18n="settings.opencode.credentialKind">Credential</label>
+                      <select id="opencodeCredentialKind">
+                        <option value="api" data-i18n="settings.opencode.kindApi">API key</option>
+                        <option value="cookie" data-i18n="settings.opencode.kindCookie">Cookie</option>
+                        <option value="ambient" data-i18n="settings.opencode.ambientName">Automatic</option>
+                      </select>
+                    </div>
+                    <div class="settings-row">
+                      <label for="opencodeProfileName" data-i18n="settings.opencode.profileName">账号名称</label>
+                      <input id="opencodeProfileName" type="text" data-i18n-placeholder="settings.opencode.profileNamePlaceholder" placeholder="例如: work、personal">
+                    </div>
+                    <div id="opencodeApiFields" class="opencode-credential-fields">
+                      <label for="opencodeApiKeyInput" data-i18n="settings.opencode.kindApi">API key</label>
+                      <p id="opencodeApiHint" class="settings-note" data-i18n="settings.opencode.apiHint">Paste an OpenCode Go API key. Go quota only.</p>
+                      <input id="opencodeApiKeyInput" type="password" spellcheck="false" placeholder="opencode-go-..." data-i18n-placeholder="settings.opencode.apiKeyPlaceholder" aria-label="API key" data-i18n-aria-label="settings.opencode.kindApi" />
+                    </div>
+                    <div id="opencodeCookieFields" class="opencode-credential-fields hidden">
+                      <p class="settings-note">
+                        <strong>1.</strong> <span data-i18n="settings.opencode.step1Before">Open</span> <code>opencode.ai/console</code> <span data-i18n="settings.opencode.step1After">in your browser and sign in.</span><br>
+                        <strong>2.</strong> <span data-i18n="settings.opencode.step2">Open DevTools (F12) -> Application/Storage -> Cookies -> opencode.ai.</span><br>
+                        <strong>3.</strong> <span data-i18n="settings.opencode.step3Before">Copy the</span> <code>__Host-console_session</code> <span data-i18n="settings.opencode.step3After">value.</span><br>
+                        <strong>4.</strong> <span data-i18n="settings.opencode.step4">Paste it below and click Save.</span>
+                      </p>
+                      <textarea id="opencodeCookieInput" rows="3" spellcheck="false" placeholder="__Host-console_session=..." data-i18n-placeholder="settings.opencode.cookiePlaceholder" aria-label="Cookie" data-i18n-aria-label="settings.opencode.kindCookie"></textarea>
+                    </div>
+                    <p id="opencodeDetectedKeyNote" class="settings-note hidden" data-i18n="settings.opencode.ambientDetail">Detected from OpenCode</p>
+                    <details id="opencodeCredentialManagement" class="hidden">
+                      <summary data-i18n="settings.opencode.showCredentials">Manage credentials</summary>
+                      <div id="opencodeCredentialRows"></div>
+                    </details>
+                    <div id="opencodeErrorMessage" class="settings-note error hidden" role="alert"></div>
+                    <div class="settings-actions">
+                      <button id="opencodeCookieSubmit" class="slot-save" type="button" data-i18n="settings.common.save">Save</button>
+                      <!-- Saving a credential alongside another requires confirmation. -->
+                      <button id="opencodeCredentialMerge" class="credential-merge-btn hidden" type="button"></button>
                     </div>
                   </div>
                 </div>
-
-                <div id="opencodeErrorMessage" class="settings-note error hidden" role="alert"></div>
               </div>
             </div>
             <div id="cursorAccountGroup" class="settings-group cursor-account-group">

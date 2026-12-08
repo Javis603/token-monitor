@@ -300,95 +300,14 @@ test('Cursor account discovery runs automatically without a separate refresh act
   assert.doesNotMatch(preload, /cursor:refresh/);
 });
 
-test('OpenCode account panel provides multi-profile management', () => {
+test('OpenCode account editor labels both credential inputs and keeps cookie instructions in their own section', () => {
   const html = readRendererFile('index.html');
-  const details = html.match(/<div id="opencodeSettingsDetails"[\s\S]*?<div id="opencodeErrorMessage" class="settings-note error hidden" role="alert"><\/div>/)?.[0] || '';
-  assert.match(details, /<div id="opencodeProfileList" class="opencode-profile-list"><\/div>/);
-  assert.match(details, /<div id="opencodeAddForm" class="opencode-add-form">/);
-  assert.match(details, /<button id="opencodeAddToggle" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="opencodeAddDetails">/);
-  assert.match(details, /<div id="opencodeAddDetails" class="opencode-add-details accordion-animated-container hidden">/);
-  assert.doesNotMatch(details.split('id="opencodeAddDetails"')[0], /settings\.opencode\.accountsNote/);
-  assert.match(details, /id="opencodeAddDetails"[^>]*>\s*<div[^>]*>\s*<p[^>]*data-i18n="settings\.opencode\.accountsNote"/);
-  // The browser button serves both credential types, so it lives above the
-  // selector rather than inside either block; the renderer relabels it.
-  assert.match(details, /<button id="opencodeOpenBrowser" data-i18n="settings\.opencode\.openBrowserKeys">/);
-  const cookieBlock = details.match(/<div id="opencodeCookieFields"[\s\S]*?<\/textarea>/)?.[0] || '';
-  assert.doesNotMatch(cookieBlock, /opencodeOpenBrowser/);
-  assert.match(details, /<span data-i18n="settings\.opencode\.addProfile"/);
-  assert.match(details, /<input id="opencodeProfileName" type="text"[\s\S]*data-i18n-placeholder="settings\.opencode\.profileNamePlaceholder"/);
-  // Credential type is a labelled select like the other provider forms use, and
-  // API key is first so it is the default. Each type owns its own input.
-  assert.match(details, /<select id="opencodeCredentialKind">\s*<option value="api"/);
-  assert.match(details, /<option value="cookie" data-i18n="settings\.opencode\.kindCookie">/);
-  assert.match(details, /<input id="opencodeApiKeyInput" type="password"[\s\S]*data-i18n-placeholder="settings\.opencode\.apiKeyPlaceholder"/);
-  assert.match(details, /<textarea id="opencodeCookieInput"[\s\S]*data-i18n-placeholder="settings\.opencode\.cookiePlaceholder"/);
-  // Neither credential field is named by the nearest `<label for>` — that one
-  // points at the credential-type select — so each carries its own accessible
-  // name, translated by the same pass that translates the placeholders.
-  assert.match(details, /<input id="opencodeApiKeyInput"[^>]*data-i18n-aria-label="settings\.opencode\.kindApi"/);
-  assert.match(details, /<textarea id="opencodeCookieInput"[^>]*data-i18n-aria-label="settings\.opencode\.kindCookie"/);
-  // The cookie steps live inside the block that hides, so API mode never shows
-  // DevTools instructions.
-  assert.match(details, /<div id="opencodeCookieFields" class="opencode-credential-fields hidden">/);
-  assert.match(details, /<div class="settings-actions">\s*<button id="opencodeCookieSubmit" data-i18n="settings\.opencode\.saveProfile">/);
-  assert.match(details, /<div id="opencodeErrorMessage" class="settings-note error hidden" role="alert"><\/div>/);
-
-  const app = readRendererOwner('opencode');
-  assert.match(app, /function renderOpenCodeProfiles\(\)/);
-  assert.match(app, /function updateOpenCodeProfilesStatus\(\)/);
-  // The account rows are the shared view's; OpenCode's own choice — a legacy
-  // profile name in accountLabel replaces the plan text rather than repeating
-  // it as an account identity — is one entry in the view's policy table.
-  assert.equal(typeof require('../../src/electron/renderer/providers/opencode/windows')({}).rowPolicy, 'function');
-  assert.match(app, /function setOpencodeCookieExpanded\(/);
-
-  const setupBody = functionBody(app, 'setup');
-  assert.match(setupBody, /document\.getElementById\('opencodeAddToggle'\)/);
-  assert.match(app, /getElementById\('opencodeAddDetails'\)\?\.classList\.toggle\('hidden'/);
-  assert.match(setupBody, /document\.getElementById\('opencodeOpenBrowser'\)\?\.addEventListener\('click'/);
-  assert.match(setupBody, /window\.tokenMonitor\.openExternal\('https:\/\/opencode\.ai\/console'\)/);
-  // The add form asks before binding: main refuses a name that already holds a
-  // different credential, and the form offers the confirmation rather than
-  // retrying with merge on its own.
-  assert.match(setupBody, /window\.tokenMonitor\.opencode\.saveProfile\(\s*name,\s*cookie,\s*opencodeCredentialKind,\s*\{ merge \}\s*\)/);
-  assert.match(setupBody, /await submit\(false\);/);
-  assert.match(setupBody, /if \(result\.nameTaken && addMergeOffer\)/);
-  assert.match(setupBody, /confirmOpenCodeMerge = \(\) => accountProfileSaves\.run\('opencode', addMergeButton, \(\) => submit\(true\)\);/);
-  // `submit` closes over the name and credential captured when Save was pressed,
-  // so any edit afterwards has to withdraw the offer: the backend still demands
-  // `merge`, but the click it receives would otherwise be consent to a proposal
-  // that is no longer on screen. Withdrawing has to outlast the round trip too,
-  // since the reply that offers the button arrives after the edit — hence the
-  // revision captured before the await and checked in every branch after it.
-  assert.match(setupBody, /const at = addMergeOffer\?\.revision\(\);/);
-  assert.match(setupBody, /const stale = addMergeOffer \? addMergeOffer\.stale\(at\) : false;/);
-  assert.match(setupBody, /if \(stale\) return;/);
-  // A success takes down its own offer and nothing else. Two saves can overlap
-  // and the newer one can answer first, so clearing unconditionally let an older
-  // success wipe a confirmation the user was looking at and that was still live.
-  assert.match(setupBody, /if \(!stale\) \{\s*input\.value = '';\s*nameInput\.value = '';\s*addMergeOffer\?\.withdraw\(\);\s*\}/);
-  assert.match(setupBody, /addMergeOffer\.offer\(at, name, t\('settings\.opencode\.mergeInto', \{ name \}\)\)/);
-  assert.match(setupBody, /const clearOpenCodeMergeOffer = \(\) => addMergeOffer\?\.withdraw\(\);/);
-  assert.match(setupBody, /for \(const id of \['opencodeProfileName', 'opencodeApiKeyInput', 'opencodeCookieInput'\]\)/);
-  assert.match(setupBody, /addEventListener\('input', clearOpenCodeMergeOffer\)/);
-  // Switching credential type already clears the hidden field; it clears this too.
-  assert.match(setupBody, /clearOpenCodeMergeOffer\(\);\s*\};/);
-  assert.match(setupBody, /kindSelect\?\.addEventListener\('change', applyOpenCodeCredentialKind\)/);
-  // The account name is required, not defaulted. Saving one credential keeps the
-  // other under that name and the collector reads that as "same account", so a
-  // blank name silently becoming 'default' could bind one account's key to
-  // another account's cookie. Scoped to this handler: the other provider forms
-  // still default a blank name, and they have no such merge semantics.
-  const opencodeSubmit = setupBody.slice(
-    setupBody.indexOf("document.getElementById('opencodeCookieSubmit')"),
-    setupBody.length
-  );
-  assert.ok(opencodeSubmit, 'opencode submit handler should be present');
-  assert.match(opencodeSubmit, /const name = \(nameInput\.value \|\| ''\)\.trim\(\);/);
-  assert.doesNotMatch(opencodeSubmit, /\|\| 'default'/);
-  assert.match(opencodeSubmit, /settings\.opencode\.nameRequired/);
-  assert.match(setupBody, /renderOpenCodeProfiles\(\)/);
-  assert.match(setupBody, /updateOpenCodeProfilesStatus\(\)/);
+  const editor = html.slice(html.indexOf('id="opencodeSettingsDetails"'), html.indexOf('id="cursorAccountGroup"'));
+  assert.match(editor, /<div id="opencodeAddDetails" class="opencode-add-details accordion-animated-container hidden">/);
+  assert.match(editor, /<input id="opencodeApiKeyInput"[^>]*type="password"[^>]*data-i18n-aria-label="settings\.opencode\.kindApi"/);
+  assert.match(editor, /<textarea id="opencodeCookieInput"[^>]*data-i18n-aria-label="settings\.opencode\.kindCookie"/);
+  assert.match(editor, /<div id="opencodeCookieFields"[^>]*hidden">[\s\S]*settings\.opencode\.step2[\s\S]*<textarea/);
+  assert.match(editor, /<div id="opencodeErrorMessage" class="settings-note error hidden" role="alert"><\/div>/);
 });
 
 test('OpenCode multi-account rows separate profile identity from plan label', () => {
@@ -409,81 +328,6 @@ test('OpenCode multi-account rows separate profile identity from plan label', ()
   assert.equal(view.limitProviderPlan({ provider: 'opencode', status: 'ok', planLabel: 'Zen', accountLabel: 'Go' }), 'Zen');
   assert.equal(view.limitProviderPlan({ provider: 'opencode', status: 'ok', planLabel: '', accountLabel: 'Go' }), 'Go');
   assert.doesNotMatch(app, /renderLimitProviderRow\('opencode', provider\.accountLabel/);
-});
-
-test('OpenCode disabled profiles still count in the account summary', () => {
-  const app = readRendererOwner('opencode');
-  const renderBody = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
-  // The auto-detected credential counts too: it is the account the limits card
-  // is reading, so excluding it reports "not set up" next to live quota.
-  assert.match(renderBody, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
-  assert.match(renderBody, /\{ profiles, hasEnvVar, environmentAccountKey = '', hasAmbientKey, ambientEnabled = true \}/);
-  // Switching the auto-detected account off is a device preference, not a stored
-  // credential, so its row keeps rendering with the box clear rather than
-  // vanishing along with the only control that could switch it back on.
-  assert.match(renderBody, /ambientToggle\.checked = ambientEnabled;/);
-  assert.match(renderBody, /setAmbientEnabled\(ambientToggle\.checked\)/);
-  assert.match(renderBody, /item\.append\(ambientToggle, nameBox, rightBox\)/);
-  assert.match(renderBody, /const empty = entries\.length === 0 && !hasEnvVar && !hasAmbientKey/);
-  // Credential composition stays visible after the fact, because two kinds under
-  // one name is a user assertion that changes identity and fallback behaviour,
-  // and each is removable so undoing it does not cost the one being kept.
-  assert.match(renderBody, /\['ambient', profile\.usesAmbientKey, ambientLabel\]/);
-  assert.match(renderBody, /profile\.ambientStale/);
-  assert.match(renderBody, /\['api', profile\.hasApiKey/);
-  assert.match(renderBody, /\['cookie', profile\.hasCookie/);
-  // Per-credential actions live in an expanded section, not inline beside the
-  // account's own controls, and only appear once there is more than one. The
-  // summary line is itself the control that expands it.
-  assert.match(renderBody, /const multiCredential = credentials\.length > 1;/);
-  assert.match(renderBody, /opencodeCredentialRow\(name, kind, label\)/);
-  assert.match(renderBody, /detail\.classList\.toggle\('is-open', open\)/);
-  // Naming the auto-detected credential is what lets it join an account, and a
-  // name that already exists is a binding, so it waits for the confirmation
-  // instead of merging on a blur that happened to land on that name.
-  assert.match(renderBody, /saveProfile\(name, '', 'ambient', \{ merge \}\)/);
-  assert.match(renderBody, /await applyNaming\(name, false\)/);
-  assert.match(renderBody, /opencodeMergeOffer\(mergeBtn, \(name\) => applyNaming\(name, true\)\)/);
-  assert.match(renderBody, /opencodeMergeOffer\(mergeBtn, \(next\) => applyRename\(next, true\)\)/);
-  // A confirmation has to confirm what is on screen, so editing the name
-  // withdraws the pending offer instead of leaving a button that would commit
-  // the account name the user has already moved on from. Every path goes through
-  // the one helper: the rule reached four call sites by copy, and each copy is
-  // another place an in-flight reply can put a withdrawn offer back on screen.
-  // Nothing else may reveal a merge button, which is what makes that exhaustive.
-  assert.equal((app.match(/opencodeMergeOffer\(/g) || []).length, 5);
-  assert.equal((app.match(/mergeBtn\.classList\.remove\('hidden'\)/g) || []).length, 0);
-  // Three inline name fields (the auto-detected row, an account rename, a
-  // credential move); the add form withdraws through its own named helper.
-  assert.equal((app.match(/nameInput\.addEventListener\('input', \(\) => offer\.withdraw\(\)\);/g) || []).length, 3);
-  assert.equal((app.match(/const at = offer\.revision\(\);/g) || []).length, 3);
-  assert.doesNotMatch(renderBody, /pendingName|pendingMergeName|pendingTarget/);
-  // Its status element cannot be produced by sanitizing any account name.
-  assert.match(renderBody, /infoSpan\.id = 'opencodeAmbientInfo'/);
-  // Merging is confirmed with a button the user chooses, not a repeated keypress.
-  assert.match(renderBody, /settings\.opencode\.mergeInto/);
-  assert.doesNotMatch(renderBody, /mergeConfirm/);
-
-  const credentialRow = functionBody(app, 'opencodeCredentialRow', 'updateOpenCodeProfilesStatus');
-  // Renaming a credential moves it to another account: to a fresh name it splits
-  // off, onto an existing one it binds — the same operation either way.
-  assert.match(credentialRow, /api\.moveCredential\(accountName, kind, target, \{ merge \}\)/);
-  assert.match(credentialRow, /api\.removeCredential\(accountName, kind\)/);
-  assert.match(credentialRow, /opencodeMergeOffer\(mergeBtn, \(target\) => finishMove\(target, true\)\)/);
-  assert.match(credentialRow, /nameInput\.addEventListener\('input', \(\) => offer\.withdraw\(\)\);/);
-  assert.match(credentialRow, /if \(offer\.stale\(at\)\) return;/);
-  assert.doesNotMatch(credentialRow, /pendingTarget/);
-  // Unbinding is not undoable from here, so it confirms like deleting an account.
-  assert.match(credentialRow, /if \(!confirming\)/);
-  assert.match(renderBody, /api\.setProfileEnabled\(name, toggle\.checked\)\.then\(\(\) => \{/);
-  assert.match(renderBody, /updateOpenCodeProfilesStatus\(\);/);
-  assert.doesNotMatch(renderBody, /if \(toggle\.checked\) updateOpenCodeProfilesStatus\(\)/);
-
-  // The header counts the common list's rows, and that list carries the
-  // auto-detected key and paused profiles, so neither drops out of the total.
-  assert.match(renderBody, /\.\.\.\(hasAmbientKey \? \[\{ id: 'ambient:', source: 'ambient'/);
-  assert.match(renderBody, /enabled: profile\.enabled \}\)\)/);
-  assert.match(renderBody, /status: \{\s*element: \(\) => document\.getElementById\('opencodeCookieStatus'\),\s*empty: \(\) => t\('settings\.opencode\.statusNotSet'\),/);
 });
 
 test('OpenCode profile deletion clears the legacy default cookie when it owns the profile', () => {
@@ -2894,7 +2738,7 @@ test('OpenCode credentials are named, merged and removed one at a time', () => {
   assert.match(save, /\['api', 'cookie', 'ambient'\]\.includes\(kind\)/);
   // Bound to the account signed in at the time: the API returns no workspace id,
   // so a key that later changes cannot be told apart from a different account's.
-  assert.match(save, /ambientKeyIdentity: goApi\.goApiIdentity\(ambientKey\)/);
+  assert.match(save, /const ambientKeyIdentity = goApi\.goApiIdentity\(ambientKey\)/);
   assert.doesNotMatch(save, /useAmbientKey: true, apiKey/);
 
   // Every operation that could bind or destroy a credential goes through the
@@ -2907,8 +2751,8 @@ test('OpenCode credentials are named, merged and removed one at a time', () => {
     main.indexOf('module.exports = { createOpencodeAccountService')
   );
   for (const call of [
-    /opencodeProfiles\.saveCredential\(\s*getOpencodeProfiles\(\) \|\| \{\},\s*name,\s*credential,\s*\{ merge: options\.merge === true \}/,
-    /opencodeProfiles\.removeCredential\(getOpencodeProfiles\(\) \|\| \{\}, name, kind\)/,
+    /opencodeProfiles\.saveCredential\(profiles, name, credential, mergeOptions\)/,
+    /opencodeProfiles\.removeCredential\(profiles, name, kind\)/,
     /opencodeProfiles\.moveCredential\(/,
     /opencodeProfiles\.renameProfile\(/
   ]) assert.match(handlers, call);
@@ -2925,33 +2769,6 @@ test('OpenCode local fallback uses the standard settings card without a nested d
   assert.doesNotMatch(app + html, /opencodeLocalFallback/);
 });
 
-test('an expanded OpenCode account animates and its merge button gets its own row', () => {
-  const app = readRendererOwner('opencode');
-  const css = readRendererFile('styles.css');
-
-  // The shared accordion squeezes one inner wrapper; rows placed directly on
-  // the container leave it with nothing to shrink.
-  assert.match(app, /credentialList\.className = 'opencode-credential-list accordion-animated-container hidden';/);
-  assert.match(app, /credentialInner\.className = 'accordion-animation-inner';/);
-  assert.match(app, /credentialInner\.append\(opencodeCredentialRow\(name, kind, label\)\)/);
-  assert.match(app, /credentialList\.append\(credentialInner\)/);
-  // That container stays in the grid while collapsed, so a row gap would pad
-  // every multi-credential account by its full height with nothing shown.
-  assert.match(css, /\.opencode-profile-item \{[^}]*gap: 0 8px;/);
-
-  // The merge label carries the target account name and never fits beside the
-  // input or in the cell next to the rename button.
-  assert.match(app, /row\.append\(labelSpan, nameInput, actions, mergeBtn\);/);
-  assert.match(css, /#opencodeProfileList \.opencode-profile-item \.profile-name-box \{\s*grid-template-areas:\s*"name rename \."\s*"merge merge merge"\s*"detail detail detail";/);
-  // Scoped to OpenCode: the other profile lists share this grid and have no
-  // merge button, so they keep the two-row template.
-  assert.match(css, /\.opencode-profile-item \.profile-name-box \{[^}]*grid-template-areas:\s*"name rename \."\s*"detail detail detail";/);
-
-  // The summary line runs at 9px; the group-header chevron size reads as an
-  // oversized arrow beside it.
-  assert.match(css, /\.opencode-profile-item \.profile-detail \.cursor-disclosure-icon \{\s*width: 9px;/);
-});
-
 // The merge confirmation rule, run rather than pattern-matched. Hiding the
 // button on an edit is not enough on its own: the reply that offers it arrives
 // after an await, so an edit made while the request is in flight is overtaken
@@ -2962,7 +2779,7 @@ function loadOpencodeMergeOffer() {
   const app = readRendererOwner('opencode');
   const start = app.indexOf('function opencodeMergeOffer(');
   assert.notEqual(start, -1, 'opencodeMergeOffer should exist');
-  const end = app.indexOf('\nfunction ', start + 1);
+  const end = app.indexOf('\n  function setupEditor(', start);
   assert.notEqual(end, -1, 'opencodeMergeOffer should be followed by another function');
   const context = { module: { exports: null } };
   vm.runInNewContext(`${app.slice(start, end)}\nmodule.exports = opencodeMergeOffer;`, context);
@@ -3116,39 +2933,6 @@ test('a withdrawn offer stays withdrawn until a new proposal is made', async () 
   assert.equal(button.visible, true);
   button.click();
   assert.deepEqual(confirmed, ['personal']);
-});
-
-// Account names are arbitrary user strings, so the id a row is found by has to
-// distinguish every name a user may pick. Sanitizing to a safe character set is
-// not injective: `a b` and `a_b` both became `a_b`, and whichever row rendered
-// first collected the other's status.
-function loadOpencodeRowId() {
-  const app = readRendererOwner('opencode');
-  const start = app.indexOf('function opencodeRowId(');
-  assert.notEqual(start, -1, 'opencodeRowId should exist');
-  const end = app.indexOf('\n}', start) + 2;
-  const context = { module: { exports: null }, encodeURIComponent };
-  vm.runInNewContext(`${app.slice(start, end)}\nmodule.exports = opencodeRowId;`, context);
-  return context.module.exports;
-}
-
-test('two account names a user may pick never share a row id', () => {
-  const opencodeRowId = loadOpencodeRowId();
-  const names = ['a b', 'a_b', 'a/b', 'a%b', 'a.b', 'work', 'work ', 'wörk', '__proto__', 'a+b'];
-  const ids = names.map((name) => opencodeRowId('opencode-info-', name));
-  assert.equal(new Set(ids).size, names.length, `collision among ${JSON.stringify(ids)}`);
-  // An id may not contain whitespace.
-  for (const id of ids) assert.doesNotMatch(id, /\s/, id);
-});
-
-test('the row id is a pure function of the name, shared by both call sites', () => {
-  const app = readRendererOwner('opencode');
-  // Rendering and the later status lookup derive it independently, so a shared
-  // mutable table could drift between them; nothing may build one by hand.
-  assert.doesNotMatch(app, /'opencode-info-' \+ name/);
-  assert.doesNotMatch(app, /'opencode-credentials-' \+ name/);
-  assert.equal((app.match(/opencodeRowId\('opencode-info-', name\)/g) || []).length, 2);
-  assert.equal((app.match(/opencodeRowId\('opencode-credentials-', name\)/g) || []).length, 1);
 });
 
 test('a ZCode-discovered GLM login reads as connected, not API-key configured', () => {

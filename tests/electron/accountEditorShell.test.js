@@ -11,14 +11,13 @@ function harness(editorConfig = {}, document = createDocument()) {
   const submitActions = document.createElement('div'); submitActions.className = 'settings-actions';
   const submit = document.createElement('button'); submit.id = 'ownedSubmit'; submitActions.append(submit);
   const input = document.createElement('input'); input.value = 'draft'; form.append(input, submitActions); document.root.append(form);
-  const replacement = document.createElement('div'); replacement.id = 'ownedReplacement'; replacement.classList.add('hidden'); document.root.append(replacement);
   let busy = false, cancellations = 0, additions = 0;
   const list = create({ document, container, provider: 'fixture', label: 'Fixture', t: (key, params) => translate('en', key, params), bridge: {},
     getContext: () => ({ settings: {} }), preserveScroll: fn => fn(), changed() {}, refresh() {}, busy: () => busy,
     editor: { nodes: ['ownedForm'], visibility: 'ownedForm', cancel() { cancellations++; form.classList.add('hidden'); }, ...editorConfig },
-    add() { additions++; form.classList.remove('hidden'); }, edit() { (editorConfig.replaceVisibility ? replacement : form).classList.remove('hidden'); } });
+    add() { additions++; form.classList.remove('hidden'); }, edit() { form.classList.remove('hidden'); } });
   list.update([{ id: 'account', accountKey: 'key' }], []);
-  return { document, container, input, form, submit, submitActions, replacement, list, cancellations: () => cancellations, additions: () => additions, setBusy: value => { busy = value; list.updateReadings([]); } };
+  return { document, container, input, form, submit, submitActions, list, cancellations: () => cancellations, additions: () => additions, setBusy: value => { busy = value; list.updateReadings([]); } };
 }
 
 test('owned editor stays inside compact card with a live draft across updates and fold/reopen', () => {
@@ -57,19 +56,6 @@ test('busy editor cannot cancel a provider mutation; composing Escape leaves the
   assert.equal(h.document.activeElement, h.container.querySelector('.slot-add'));
 });
 
-test('replacement uses its owned visibility and returns focus after cancellation', () => {
-  const h = harness({ replaceVisibility: 'ownedReplacement' });
-  const replace = [...h.container.walk()].find(node => node.dataset.slotAction?.startsWith('replace'));
-  replace.click();
-  const shell = h.container.querySelector('.legacy-slot-editor'), reveal = h.container.querySelector('.legacy-editor-reveal');
-  assert.equal(reveal.inert, false);
-  assert.equal(shell.classList.contains('is-replacing'), true);
-  assert.equal(h.form.classList.contains('hidden'), true);
-  assert.equal(h.replacement.classList.contains('hidden'), false);
-  shell.children.at(-1).children[0].click();
-  assert.equal(reveal.inert, true);
-  assert.equal(h.replacement.classList.contains('hidden'), true);
-});
 test('native cancellation remains available while login is busy and completion folds the shell', () => {
   let loginOpen = true, cancelled = 0;
   const h = harness({ allowBusyCancel: true, isOpen: () => loginOpen, cancel() { cancelled++; loginOpen = false; } });
@@ -112,15 +98,6 @@ for (const replacing of [false, true]) {
     assert.equal(h.cancellations(), 1);
   });
 }
-test('a separate replacement protocol gets its own cancel footer rather than the hidden add submit row', () => {
-  const h = harness({ submit: 'ownedSubmit', replaceVisibility: 'ownedReplacement' });
-  [...h.container.walk()].find(node => node.dataset.slotAction?.startsWith('replace')).click();
-  assert.equal(h.submitActions.children.length, 1);
-  const footer = h.container.querySelector('.legacy-slot-editor').children.at(-1);
-  assert.equal(footer.classList.contains('hidden'), false);
-  footer.children[0].click();
-  assert.equal(h.replacement.classList.contains('hidden'), true);
-});
 
 test('provider account lists precede guidance with live controls and keyboard order preserved', () => {
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
@@ -231,14 +208,14 @@ for (const native of [false, true]) {
   });
 }
 test('persistent entry folds and resumes replacement without switching to add', () => {
-  const h = harness({ replaceVisibility: 'ownedReplacement' });
+  const h = harness();
   [...h.container.walk()].find(node => node.dataset.slotAction?.startsWith('replace')).click();
   const add = h.container.querySelector('.slot-add');
   add.click(); add.click();
-  assert.equal(h.container.querySelector('.legacy-slot-editor').classList.contains('is-replacing'), true);
-  assert.equal(h.form.classList.contains('hidden'), true);
-  assert.equal(h.replacement.classList.contains('hidden'), false);
+  assert.equal(h.container.querySelector('.legacy-slot-editor').children[0].textContent, 'Replace credential');
+  assert.equal(h.form.classList.contains('hidden'), false);
   assert.equal(h.cancellations(), 0);
+  assert.equal(h.additions(), 0);
 });
 
 const { createPanel } = require('../../src/electron/renderer/limits/accountSlotsPanel');
