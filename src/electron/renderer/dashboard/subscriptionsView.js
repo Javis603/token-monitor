@@ -804,13 +804,6 @@
         for (const record of ended) body.append(recordRow(record, accounts, today));
         card.append(toggle, body);
       }
-      if (!subscriptionApi.isCustomProvider(lead.provider) && !group.ended) {
-        const add = el('button', 'dash-subs-card-add', t('subscriptions.settings.addFor', { service: subscriptionText.serviceLabel(lead, t) }));
-        add.dataset.icon = 'plus';
-        add.type = 'button';
-        add.addEventListener('click', () => deps.openSubscriptionDrawer({ provider: lead.provider }));
-        card.append(add);
-      }
       return card;
     }
 

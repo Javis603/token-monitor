@@ -252,3 +252,23 @@ test('the value line follows the scope, and the figures count or roll on a switc
   const view = read('dashboard/subscriptionsView.js');
   assert.match(view, /const yearRoi = subscriptionValue\(list, today, 'year'\);/);
 });
+
+test('the Dashboard adds from one quiet heading button, not from every card', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  const css = read('dashboard/dashboard.css');
+  assert.doesNotMatch(view, /dash-subs-card-add|subscriptions\.settings\.addFor/);
+  assert.doesNotMatch(css, /\.dash-subs-card-add/);
+  assert.match(view, /const add = el\('button', 'dash-subs-add', t\('settings\.subscriptions\.add'\)\);/);
+  // Outlined like the rest of the Dashboard's controls, not a solid fill.
+  const rule = css.match(/\.dash-subs-add \{[^}]*\}/)[0];
+  assert.match(rule, /background: none;/);
+  assert.match(rule, /box-shadow: inset 0 0 0 1px rgba\(var\(--line-rgb\), 0\.18\);/);
+  assert.match(rule, /color: var\(--text\);/);
+});
+
+test('the editor asks only for a service, since binding an account is optional', () => {
+  const i18n = read('i18n.js');
+  assert.match(i18n, /'settings\.subscriptions\.errorAccount': 'Choose a service first\.'/);
+  assert.match(i18n, /'settings\.subscriptions\.errorAccount': '請先選擇服務。'/);
+  assert.doesNotMatch(i18n, /errorAccount['"]: ['"][^'"]*(account|帳號|账号|계정|アカウント|cuenta|conta)/i);
+});
