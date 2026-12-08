@@ -561,6 +561,33 @@
     return { toggle, body };
   }
 
+  // Static ghost service card matching the populated card anatomy so empty
+  // states keep the page's geometry without pulsing or faking data.
+  function ghostServiceCard({ size = 'md', rows = 2, className = '' } = {}) {
+    const card = el('section', ['subs-card', 'subs-service', 'is-ghost', className].filter(Boolean).join(' '));
+    card.setAttribute('aria-hidden', 'true');
+    const head = el('div', 'subs-row subs-service-head');
+    const tile = el('span', `subs-tile${size === 'md' ? '' : ` subs-tile--${size}`} is-ghost-tile`);
+    const headMain = el('span', 'subs-row-main');
+    headMain.append(el('span', 'ghost-bar is-name'), el('span', 'ghost-bar is-sub'));
+    const headReading = el('span', 'subs-row-reading');
+    headReading.append(el('span', 'ghost-bar is-num'), el('span', 'ghost-bar is-num-sm'));
+    head.append(tile, headMain, headReading);
+    card.append(head);
+    for (let i = 0; i < rows; i += 1) {
+      const row = el('div', 'subs-row subs-acc');
+      const main = el('span', 'subs-row-main');
+      main.append(el('span', 'ghost-bar is-title'), el('span', 'ghost-bar is-sub'));
+      const end = el('span', 'subs-row-end');
+      const reading = el('span', 'subs-row-reading');
+      reading.append(el('span', 'ghost-bar is-num'));
+      end.append(reading, el('span', 'subs-ring-ghost'));
+      row.append(main, end);
+      card.append(row);
+    }
+    return card;
+  }
+
   return {
     accountOption,
     accountOptionRank,
@@ -569,6 +596,7 @@
     cycleRing,
     el,
     foldSection,
+    ghostServiceCard,
     isoDate,
     monthCalendar,
     monthTitle,
