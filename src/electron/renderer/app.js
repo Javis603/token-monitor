@@ -4031,7 +4031,12 @@ function sessionPresentationOptions() {
       label: t('sessions.grokBot'),
       countLabel: (count) => t('sessions.grokBotCount', { count }),
       summaryLabel: ({ latestTime }) => latestTime
-        ? t('sessions.backgroundReviewLatest', { time: latestTime }) : ''
+        ? t('sessions.backgroundReviewLatest', { time: latestTime }) : '',
+      // The summary row must explain itself like its member rows when an
+      // entry filter keeps the group.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: entryFilterLabels() }
+        : {})
     }
   };
 }

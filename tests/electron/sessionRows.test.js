@@ -98,6 +98,10 @@ test('a subagent group carries one entry label across its members', () => {
     'an unfiltered list keeps rendering exactly as before');
   assert.equal(inactive.subagents.entryLabels, undefined,
     'the unfiltered subagent options carry no entry labels either');
+  assert.equal(inactive.backgroundReviews.entryLabels, undefined,
+    'the unfiltered background-review options carry no entry labels either');
+  assert.equal(inactive.grokBot.entryLabels, undefined,
+    'the unfiltered Grok Bot options carry no entry labels either');
 
   // End to end: the production options object itself must drive the group,
   // or a dropped subagents.entryLabels would pass this test again.
@@ -118,6 +122,17 @@ test('a subagent group carries one entry label across its members', () => {
     .find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
   assert.match(reviewGroup.subtitle, /混合入口/,
     'the production wiring supplies the mixed label to background-review groups');
+
+  // The Grok Bot summary reads the same map through its own options
+  // object; the production wiring must supply it there too, or an
+  // unattributed bot group kept by the Unknown filter renders no
+  // explanation.
+  const botRow = { ...base, key: 'session:bot-1', client: 'cursor', clientLabel: 'Cursor',
+    grokBot: true, titled: false, name: 'Grok chat' };
+  const botOptions = buildFromApp({ breakdown: 'session', sessionEntryFilter: 'unknown', stats: {}, settings: {} });
+  const botGroup = groupSessionRows([botRow], botOptions).find(row => row.kind === 'summary');
+  assert.match(botGroup.subtitle, /未知/,
+    'the production wiring supplies the unknown label to Grok Bot groups');
 });
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{
