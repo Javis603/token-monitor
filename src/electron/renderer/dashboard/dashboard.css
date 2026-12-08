@@ -60,19 +60,29 @@ html.native-high-contrast .dash-drawer {
 }
 
 /* Header */
+/* The view tabs sit in the middle column so they hold still when a view hides
+   the period control beside them. */
 .dash-header {
   -webkit-app-region: drag;
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding-block: var(--dash-header-padding-block);
   padding-inline: max(var(--dash-gutter), calc((100% - var(--dash-content-width)) / 2 + var(--dash-gutter)));
   background: transparent;
 }
 
 body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
+
+.dash-header-lead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
 
 .dash-header-brand {
   display: flex;
@@ -272,15 +282,18 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .dash-header-center {
   -webkit-app-region: no-drag;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex-shrink: 1;
 }
 .dash-period-seg {
+  -webkit-app-region: no-drag;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  transition: opacity 160ms ease, visibility 0s;
+}
+.dash-period-seg.is-off {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 160ms ease, visibility 0s 160ms;
 }
 .dash-period-seg > .seg-btn, .dash-tabs { flex: none; }
 
@@ -404,10 +417,10 @@ html.native-liquid-glass .seg-indicator {
 
 .dash-header-actions {
   -webkit-app-region: no-drag;
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: none;
 }
 
 .icon-button {

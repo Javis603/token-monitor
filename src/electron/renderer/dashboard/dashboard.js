@@ -4481,7 +4481,11 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
-  els.periodSelect?.classList.toggle('hidden', state.tab === 'subscriptions');
+  if (els.periodSelect) {
+    const periodOff = state.tab === 'subscriptions';
+    els.periodSelect.classList.toggle('is-off', periodOff);
+    els.periodSelect.inert = periodOff;
+  }
 
   els.modeBtns.forEach((b) => {
     const active = b.dataset.mode === state.mode;
