@@ -3781,7 +3781,7 @@ async function fetchSharedSubscriptions() {
 function staleSubscriptionWriteError(current, hub) {
   const error = new Error('stale_write');
   error.code = 'stale_write';
-  if (current && subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(current, hub);
+  if (current && subscriptionOpIsCurrent(hub)) error.refreshed = cacheSharedSubscriptions(current, hub);
   return error;
 }
 
@@ -8659,6 +8659,7 @@ app.whenReady().then(() => {
       notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
+      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
       throw new Error(subscriptionWriteFailureCode(error), { cause: error });
     }
   });
@@ -8677,6 +8678,10 @@ app.whenReady().then(() => {
       notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
+      // A 409 conflict caches the Hub's newer list before throwing; push it to
+      // the peer window too, because later stats frames carrying that version
+      // will match the main-process cache and skip another refresh.
+      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
       // The renderer has to tell "another device won" apart from "the hub is
       // down": one means re-read and redo, the other means try again later. Only
       // the message survives the IPC boundary, so the code goes in it.
