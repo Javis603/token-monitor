@@ -553,8 +553,8 @@ const SMART_COLLECTION_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_COLLECTION_INTERVAL_MS = 5 * 60 * 1000;
 const HUB_DEFAULT_PORT = 17321;
 const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
-const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'status'].map((id) => ({ id }));
-const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends'].map((id) => ({ id }));
+const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'].map((id) => ({ id }));
+const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends', 'subscriptions'].map((id) => ({ id }));
 const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
 
 let mainWindow = null;
@@ -3640,6 +3640,11 @@ const subscriptionQueues = new Map();
 // matching the stamp, which settles it before this is consulted.
 let lastSubscriptionCatchUp = { hub: '', version: '', at: 0 };
 const SUBSCRIPTION_RETRY_MS = 60000;
+// Monotonic version token for local-mode subscription writes so two windows
+// (Widget and Dashboard) saving against the same snapshot cannot silently
+// overwrite each other.
+let localSubscriptionsSeq = 0;
+let localSubscriptionsVersion = '';
 
 function subscriptionsAreShared() {
   return settings?.hubMode === 'client' || settings?.hubMode === 'host' || settings?.hubMode === 'icloud';
@@ -3685,6 +3690,10 @@ function cacheSharedSubscriptions(doc, hub) {
   if (changed) {
     settings.subscriptions = doc.subscriptions;
     settings.subscriptionsCacheHub = hub;
+    if (typeof localSubscriptionsVersion === 'string') {
+      localSubscriptionsSeq += 1;
+      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
+    }
     persistSubscriptionState();
   }
   // Cache ownership commits in memory even when disk persistence fails. Only
@@ -3743,8 +3752,10 @@ function hubChangedError() {
 function subscriptionsEndpoint() {
   const { url: hubUrl, secret } = effectiveHubConfig();
   if (!hubUrl) return null;
+  const base = hubUrl.replace(/\/$/, '');
   return {
-    url: `${hubUrl.replace(/\/$/, '')}/api/subscriptions`,
+    url: `${base}/api/subscriptions`,
+    v2Url: `${base}/api/v2/subscriptions`,
     headers: secret ? { authorization: `Bearer ${secret}` } : {}
   };
 }
@@ -3770,7 +3781,7 @@ async function fetchSharedSubscriptions() {
 function staleSubscriptionWriteError(current, hub) {
   const error = new Error('stale_write');
   error.code = 'stale_write';
-  if (current && subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(current, hub);
+  if (current && subscriptionOpIsCurrent(hub)) error.refreshed = cacheSharedSubscriptions(current, hub);
   return error;
 }
 
@@ -3814,12 +3825,17 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
-  const response = await fetchFromHub(endpoint.url, {
+  // Written through the version 2 route. A hub built before plan history,
+  // unbinding, custom services and credits does not have it and stores nothing
+  // (its old route would store the list without them and still answer 200), so
+  // it has to be updated before this device can write.
+  const response = await fetchFromHub(endpoint.v2Url, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...endpoint.headers },
     body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),
     signal: AbortSignal.timeout(15_000)
   });
+  if (response.status === 404) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
   // Someone else wrote the list since this device last read it. Overwriting would
   // erase their records silently, and they exist nowhere else.
   if (response.status === 409) throw staleSubscriptionWriteError(await response.json().catch(() => null), hub);
@@ -3871,6 +3887,9 @@ function currentHubIdentity() {
 }
 
 function subscriptionDocumentVersion(doc) {
+  if (!subscriptionsAreShared()) {
+    return typeof localSubscriptionsVersion === 'string' ? localSubscriptionsVersion : '';
+  }
   if (!doc) return '';
   return settings?.hubMode === 'icloud'
     ? String(doc.revisionToken || '')
@@ -3959,6 +3978,7 @@ function subscriptionWriteFailureCode(error) {
   if (error?.code === 'rejected') return 'hub_rejected';
   if (error?.code === 'write_failed') return 'write_failed';
   if (error?.code === 'hub_changed') return 'hub_changed';
+  if (error?.code === 'hub_outdated') return 'hub_outdated';
   if (typeof settings !== 'undefined' && settings?.hubMode === 'icloud') {
     return error?.code === 'icloud_unavailable' || error?.code === 'icloud_stopped' || error?.code === 'icloud_adoption_unconfirmed'
       ? error.code
@@ -4061,8 +4081,11 @@ async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
         // The seed failed, so the empty document must not stay installed: in
         // shared mode it is what the UI reads, and the user would watch every
         // record they entered vanish with only a console line to explain it.
-        hubSubscriptions = previous;
-        hubSubscriptionsHub = previousHub;
+        // Only that document, though: another hub's may have replaced it since.
+        if (hubSubscriptions === doc) {
+          hubSubscriptions = previous;
+          hubSubscriptionsHub = previousHub;
+        }
         throw error;
       }
     }
@@ -4160,6 +4183,10 @@ async function saveSubscriptions(list, base) {
   // configured, and the write it guards is the one that never reaches a hub.
   if (String(base?.hub || '') !== currentHubIdentity()) throw hubChangedError();
   if (!subscriptionsAreShared()) {
+    if (typeof localSubscriptionsVersion === 'string' && localSubscriptionsVersion
+      && String(base?.updatedAt || '') !== localSubscriptionsVersion) {
+      throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
+    }
     settings.subscriptions = subscriptionDisplay.normalizeSubscriptions(list, { currencyApi: { normalizeCurrency } });
     // Editing here makes the list this device's own again, so a later hub join
     // offers these records instead of treating them as some other hub's cache.
@@ -4171,6 +4198,10 @@ async function saveSubscriptions(list, base) {
       const error = new Error('settings write failed');
       error.code = 'write_failed';
       throw error;
+    }
+    if (typeof localSubscriptionsVersion === 'string') {
+      localSubscriptionsSeq += 1;
+      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
     }
     pluginRuntime?.refreshBusinessData();
     return settingsForRenderer();
@@ -8610,28 +8641,47 @@ app.whenReady().then(() => {
   // The dock alone is re-synced rather than pushing the settings: the renderer
   // already holds what it wrote back, and a push would re-render the form the
   // user is editing.
-  ipcMain.handle('subscriptions:adoptOrphans', async () => {
+  // Notify the other document window (Dashboard <-> Main widget) without
+  // pushing back to the sender, which already holds the saved snapshot and may
+  // still have an editor open.
+  function notifyPeerWindowOfSubscriptions(sender, payload) {
+    const targets = [mainWindow, dashboardWindow];
+    for (const win of targets) {
+      if (!win || win.isDestroyed() || win.webContents === sender) continue;
+      try { win.webContents.send('settings:push', payload); } catch (_) {}
+    }
+  }
+
+  ipcMain.handle('subscriptions:adoptOrphans', async (event) => {
     try {
       const next = await adoptOrphanedSubscriptions();
       syncDockSurfaces();
+      notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
+      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
       throw new Error(subscriptionWriteFailureCode(error), { cause: error });
     }
   });
 
-  ipcMain.handle('subscriptions:discardOrphans', () => {
+  ipcMain.handle('subscriptions:discardOrphans', (event) => {
     const next = discardOrphanedSubscriptions();
     syncDockSurfaces();
+    notifyPeerWindowOfSubscriptions(event.sender, next);
     return next;
   });
 
-  ipcMain.handle('subscriptions:save', async (_event, subscriptions, base) => {
+  ipcMain.handle('subscriptions:save', async (event, subscriptions, base) => {
     try {
       const next = await saveSubscriptions(subscriptions, base);
       syncDockSurfaces();
+      notifyPeerWindowOfSubscriptions(event.sender, next);
       return next;
     } catch (error) {
+      // A 409 conflict caches the Hub's newer list before throwing; push it to
+      // the peer window too, because later stats frames carrying that version
+      // will match the main-process cache and skip another refresh.
+      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
       // The renderer has to tell "another device won" apart from "the hub is
       // down": one means re-read and redo, the other means try again later. Only
       // the message survives the IPC boundary, so the code goes in it.

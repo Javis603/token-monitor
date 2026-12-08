@@ -380,7 +380,11 @@ body.floating-bubble-collapsed-right {
 html.floating-bubble-collapsed-left body .shell,
 html.floating-bubble-collapsed-right body .shell,
 body.floating-bubble-collapsed-left .shell,
-body.floating-bubble-collapsed-right .shell {
+body.floating-bubble-collapsed-right .shell,
+html.floating-bubble-collapsed-left body .subscription-sheet-host,
+html.floating-bubble-collapsed-right body .subscription-sheet-host,
+body.floating-bubble-collapsed-left .subscription-sheet-host,
+body.floating-bubble-collapsed-right .subscription-sheet-host {
   opacity: 0;
   pointer-events: none;
 }
@@ -987,7 +991,7 @@ span.settings-note.settings-item-desc {
   transition: background 120ms ease, color 120ms ease;
 }
 .settings-panel .inline-option:hover { color: var(--text); }
-.settings-panel .inline-option input[type="radio"] {
+.settings-panel .inline-option input[type="radio"]{
   position: absolute;
   width: 0;
   height: 0;
@@ -2750,7 +2754,9 @@ button.settings-help-trigger:focus-visible { outline: 1px solid var(--accent); o
   pointer-events: none;
   content: "";
 }
-.settings-panel .settings-list-search-input {
+.settings-panel .settings-list-search-input,
+.subs-picker .settings-list-search .settings-list-search-input {
+  height: auto;
   padding: 5px 9px 5px 24px;
   font-size: 0.6875rem;
 }
@@ -4138,7 +4144,8 @@ p.settings-list-group-label { padding: 2px 0 0; }
 }
 .settings-panel input,
 .settings-panel select,
-.settings-panel textarea {
+.settings-panel textarea,
+.subs-picker .settings-list-search-input {
   width: 100%;
   min-width: 0;
   padding: 7px 8px;
@@ -4147,8 +4154,12 @@ p.settings-list-group-label { padding: 2px 0 0; }
   background: rgba(var(--sunken-rgb), 0.48);
   color: var(--text);
   outline: none;
+  /* The subscription sheet sits outside .settings-panel (see the sheet host),
+     and the service picker's search also appears in the dashboard drawer; both
+     take the settings fields from here. Only the sheet's body: a select popup
+     mounts inside the sheet (its nearest [popover]) and keeps its own field. */
 }
-.settings-panel textarea {
+.settings-panel textarea{
   height: 54px;
   min-height: 54px;
   resize: vertical;
@@ -4160,7 +4171,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
   border-radius: 8px;
   background: rgba(var(--overlay-rgb), 0.05);
 }
-.settings-panel select:hover { border-color: var(--line-strong); }
+.settings-panel select:hover{ border-color: var(--line-strong); }
 .select-control-trigger {
   display: flex;
   width: 100%;
@@ -4206,6 +4217,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
 .appearance-color-picker,
 .sync-content-dialog,
 .plugin-catalog-dialog,
+.subscription-sheet,
 .settings-help-popover,
 .app-update-popover {
   border: 1px solid rgba(var(--line-rgb), 0.22);
@@ -4266,6 +4278,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
   .appearance-color-picker,
   .sync-content-dialog,
   .plugin-catalog-dialog,
+  .subscription-sheet,
   .settings-help-popover { background: rgb(var(--glass-rgb)); }
 }
 /* Chromium delegates an open <select> popup to a platform-specific surface.
@@ -4302,7 +4315,8 @@ html.is-windows .settings-panel select option {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 .settings-panel input:focus,
-.settings-panel textarea:focus { border-color: rgba(115, 189, 245, 0.72); }
+.settings-panel textarea:focus,
+.subs-picker .settings-list-search-input:focus { border-color: rgba(115, 189, 245, 0.72); }
 .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-actions button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 0.6875rem; white-space: nowrap; }
 .refresh-button {
@@ -7598,142 +7612,6 @@ html.is-windows .limit-live-badge {
 }
 /* Subscriptions */
 
-/* The shared .opencode-add-body rule sizes `input` only, so with the global
-   `button, input, select { font: inherit }` every select and date field falls
-   back to the panel's base size and renders noticeably larger. Scoped here
-   rather than widened on the shared rule, which the other provider forms
-   already lay out against. Height is pinned for the same reason the
-   third-party form pins it: select and input carry different paddings. */
-.subscription-add-body :is(input:not([type="checkbox"]), select, .select-control-trigger) {
-  height: 30px;
-  box-sizing: border-box;
-  font-size: 0.75rem;
-}
-/* Align every field's control on one edge; the longest label ("first charge")
-   sets the column. Descendant rather than child selectors: the two kinds of
-   record each live in their own wrapper, so the rows are no longer all direct
-   children of the form body. */
-.subscription-add-body .settings-row label {
-  flex: 0 0 auto;
-  min-width: 5.2em;
-}
-/* A select's intrinsic width is its widest option, and an account option can be
-   a whole email address. Nothing gives that width a shrinkable basis by default,
-   so the row overflowed and dragged the entire settings panel into a horizontal
-   scroll. */
-.subscription-add-body .settings-row > :is(input, select, .select-control-trigger) {
-  flex: 1 1 0;
-  min-width: 0;
-}
-/* Count+interval reads as one phrase ("1 month"), so it shares a row and a label
-   rather than splitting into two labelled columns. Its controls stay on the same
-   left edge as every other field, which keeps the form on one alignment grid. */
-.subscription-add-body .subscription-pair-row > input {
-  flex: 2 1 0;
-}
-.subscription-add-body .subscription-pair-row > :is(select, .select-control-trigger) {
-  flex: 1 1 0;
-}
-/* Amount, cadence, and dates are separate settings rows inside one field
-   wrapper. Give that wrapper its own rhythm; the outer add-form gap does not
-   reach these descendants, which previously made the rows touch. */
-.subscription-add-body .subscription-kind-fields {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 8px;
-}
-.subscription-field-note {
-  margin-top: -2px;
-}
-/* The ledger stands where a labelled field would, so it keeps the form's left
-   edge rather than indenting to the control column. Its currency select is
-   parked on the same line by setSubscriptionFormMode(). */
-.subscription-topup-heading-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.subscription-topup-heading {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 0.6875rem;
-}
-.subscription-add-body .subscription-topup-heading-row > :is(select, .select-control-trigger) {
-  flex: 0 0 auto;
-  width: 6.5em;
-}
-.subscription-topup-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.subscription-topup-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  min-width: 0;
-  gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(var(--sunken-rgb), 0.36);
-  font-size: 0.6875rem;
-}
-.subscription-topup-date {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.subscription-topup-amount {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.subscription-topup-remove {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1;
-  opacity: 0.55;
-}
-.subscription-topup-row .subscription-topup-remove:hover {
-  opacity: 0.85;
-}
-.subscription-topup-row .subscription-topup-remove.is-armed {
-  border-radius: 4px;
-  opacity: 1;
-  color: var(--red);
-  background: rgba(255, 91, 91, 0.12);
-}
-/* No label: the two fields are the entry, and the button says what happens to
-   them. Dropping the label column also buys the date field the width it needs. */
-.subscription-add-body .subscription-topup-add-row > input[type="date"] {
-  flex: 1 1 0;
-  min-width: 0;
-}
-/* Unshrinkable: sharing the row three ways squeezed the amount until its own
-   placeholder was clipped. The date takes what is left over instead. */
-.subscription-add-body .subscription-topup-add-row > input[type="number"] {
-  flex: 0 0 auto;
-  width: 5.5em;
-}
-/* .icon-button is the app's small-action-attached-to-a-row convention (the hub
-   secret row uses it the same way); only its height needs to match the 30px
-   controls beside it. A plain <button> would have fallen outside the stylesheet's
-   button allow-list and rendered as an unstyled UA control. */
-.subscription-topup-add {
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  font-size: 15px;
-}
 /* Sized and behaved as .opencode-profile-item, the row convention every other
    account list in this panel already uses: 11/9px type, a faint always-there
    delete and a hover-revealed edit. */
@@ -7775,111 +7653,82 @@ html.is-windows .limit-live-badge {
 .subscription-sync-error {
   color: var(--red);
 }
+/* A record is one row of the service card: avatar, who pays, what. The whole
+   row is the edit control (its button stretches over the row), so the list
+   reads as a list rather than a set of tiny icon targets. */
 .subscription-row {
+  --subscription-row-edge: 10px;
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   min-width: 0;
   gap: 8px;
-  padding: 7px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(var(--sunken-rgb), 0.36);
+  padding: 7px var(--subscription-row-edge);
 }
-.subscription-row.is-editing {
-  border-color: rgba(var(--accent-rgb), 0.42);
-  background: rgba(var(--accent-rgb), 0.055);
-}
+/* Flush with the group icon; siblings are parted by a short rule held off
+   both edges, the same as the service cards on the subscriptions page. */
 .subscription-row + .subscription-row {
-  margin-top: 6px;
+  background-image: linear-gradient(var(--settings-row-divider), var(--settings-row-divider));
+  background-position: var(--subscription-row-edge) 0;
+  background-size: calc(100% - 2 * var(--subscription-row-edge)) 1px;
+  background-repeat: no-repeat;
 }
-/* The editor itself becomes a list child while editing. Its top margin is part
-   of the accordion transition, while the bottom margin preserves the row rhythm
-   for the subscriptions that follow it. */
-#subscriptionList > #subscriptionAddDetails {
-  margin: 6px 0;
-}
-/* The icon column only exists when there is an icon: a row without one keeps the
-   two-column template, so the title still starts against the padding edge rather
-   than in an empty gutter. */
-.subscription-row:has(.subscription-row-icon) {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-}
-.subscription-row-icon {
-  width: 13px;
-  height: 13px;
-  margin-left: 1px;
-  color: var(--text);
-  opacity: 0.85;
+.subscription-row:hover { background-color: rgba(var(--overlay-rgb), 0.03); }
+.subscription-row.is-editing {
+  background-color: rgba(var(--overlay-rgb), 0.05);
 }
 .subscription-row-main {
   display: flex;
   min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+.subscription-row-text {
+  display: flex;
+  min-width: 0;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 .subscription-row-title {
-  overflow: hidden;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
   color: var(--text);
   font-size: 0.6875rem;
   line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+.subscription-row-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subscription-row-meta {
   overflow: hidden;
   color: var(--muted);
   font-size: 0.5625rem;
-  line-height: 1.2;
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .subscription-row-warn {
-  margin-top: 1px;
-  color: var(--red);
+  color: var(--yellow);
   font-size: 0.5625rem;
   line-height: 1.2;
 }
-.subscription-row-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 2px;
-}
-.subscription-row-actions button {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
+.subscription-row-edit {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
   padding: 0;
-  border: none;
-  border-radius: 4px;
+  border: 0;
+  border-radius: 0;
   background: none;
-  color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-  transition: opacity 0.15s, color 0.15s, background 0.15s;
 }
-.subscription-row-edit { opacity: 0; }
-.subscription-row-delete { opacity: 0.55; }
-.subscription-row:hover .subscription-row-edit { opacity: 0.6; }
-.subscription-row:hover .subscription-row-delete { opacity: 0.85; }
-.subscription-row .subscription-row-actions button:hover,
-.subscription-row .subscription-row-actions button:focus-visible {
-  opacity: 1;
-  color: var(--text);
-}
-.subscription-row.is-editing .subscription-row-edit {
-  opacity: 1;
-  color: var(--accent);
-  background: rgba(var(--accent-rgb), 0.1);
-}
-.subscription-row .subscription-row-delete.is-armed {
-  opacity: 1;
-  color: var(--red);
-  background: rgba(255, 91, 91, 0.12);
-}
+.subscription-row-edit:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.35); outline-offset: -2px; }
+.subscription-row > :not(.subscription-row-edit) { position: relative; z-index: 1; pointer-events: none; }
+.subscription-row.is-editing .subscription-row-edit { background: none; }
 .subscription-total {
   margin-top: 8px;
   color: var(--text);
@@ -7933,6 +7782,12 @@ html.is-windows .limit-live-badge {
 .limit-detail-tooltip-row span.subscription-tooltip-warn {
   color: var(--red);
   opacity: 1;
+}
+.limit-detail-tooltip-row span.subscription-tooltip-note {
+  max-width: 210px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
 }
 
 .limit-window-note .limit-reset {
@@ -8482,6 +8337,7 @@ html.native-liquid-glass .appearance-color-picker,
 html.native-liquid-glass .view-switcher-menu,
 html.native-liquid-glass .sync-content-dialog,
 html.native-liquid-glass .plugin-catalog-dialog,
+html.native-liquid-glass .subscription-sheet,
 html.native-liquid-glass .settings-help-popover,
 html.native-liquid-glass .app-update-popover {
   border-color: rgba(var(--line-rgb), 0.16);
@@ -8555,6 +8411,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .row-icon-project { -webkit-mask-image: url("icons/views/project-row.svg"); mask-image: url("icons/views/project-row.svg"); }
 .view-icon-limits { -webkit-mask-image: url("icons/views/limits.svg"); mask-image: url("icons/views/limits.svg"); }
 .view-icon-trends { -webkit-mask-image: url("icons/views/trends.svg"); mask-image: url("icons/views/trends.svg"); }
+.view-icon-subscriptions { -webkit-mask-image: url("icons/settings/subscriptions.svg"); mask-image: url("icons/settings/subscriptions.svg"); }
 .mode-button { width: auto; max-width: 52%; min-width: 0; height: 30px; padding: 0 10px; overflow: hidden; color: var(--muted); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .mode-button:hover { border-color: rgba(115, 189, 245, 0.62); color: var(--blue); }
 .error { color: var(--red); }
@@ -10292,8 +10149,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   color: var(--muted);
   white-space: nowrap;
 }
-/* `select` is listed alongside `input` for the reason spelled out above
-   .subscription-add-body: the global `button, input, select { font: inherit }`
+/* `select` is listed alongside `input`: the global `button, input, select { font: inherit }`
    otherwise drops a select back to the panel's base size, and the two carry
    different paddings, so the height is pinned to keep the rows aligned. */
 .opencode-add-body .settings-row :is(input, select, .select-control-trigger) {
@@ -11206,11 +11062,17 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-source-form textarea { resize: vertical; }
 .plugin-catalog .plugin-source { align-self: flex-start; }
 
-/* Optional plugin pages share the main view switcher and app chrome. */
+/* Optional plugin pages share the main view switcher and app chrome. The
+   subscriptions page, like them, has nothing to say about tokens, so it drops
+   the token total and live rate too, and its own range tabs take the period
+   tabs' place. */
 .view-icon-plugin { -webkit-mask-image: url("icons/settings/plugins.svg"); mask-image: url("icons/settings/plugins.svg"); }
-.shell.plugin-page-mode > .total-panel,
+.shell:is(.plugin-page-mode, .subscriptions-mode) > .total-panel,
 .shell.plugin-page-mode .title-controls > .tabs,
-.shell.plugin-page-mode :is(.live-token-rate, .live-token-rate-card) { display: none; }
+.shell.subscriptions-mode .title-controls > #periodTabs,
+.shell:is(.plugin-page-mode, .subscriptions-mode) :is(.live-token-rate, .live-token-rate-card) { display: none; }
+.subscription-scope-tabs { display: none; }
+.shell.subscriptions-mode:not(.plugin-page-mode) .title-controls > .subscription-scope-tabs { display: grid; }
 
 .plugin-main-panel { flex: 1; min-height: 0; overflow: hidden; }
 .plugin-main-page:focus { outline: none; }
@@ -11554,6 +11416,1209 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .qoder-edition-controls button { flex: 0 0 22px; }
 .qoder-collection-settings > .settings-note { margin: 0; }
 
+/* ---------------------------------------------------------------------------
+   Subscriptions. One visual vocabulary for the widget page, its Home module,
+   Settings and the Dashboard tab (subscriptionUi.js builds the pieces). Brand
+   colour appears only where it helps recognise a service — its tile, its share
+   of the total, its ring — and never as a glow or a wash. Near-black brands
+   read in ink. Yellow is kept for one meaning: money leaving within days.
+   --------------------------------------------------------------------------- */
+.subs-tile,
+.subs-avatar,
+.subs-ring,
+.subs-share-seg,
+.subs-bars-seg,
+.subs-plans {
+  --sub-brand-ink: var(--sub-brand, var(--text));
+}
+.subs-tile.is-ink,
+.subs-avatar.is-ink,
+.subs-ring.is-ink,
+.subs-share-seg.is-ink,
+.subs-bars-seg.is-ink,
+.subs-plans.is-ink {
+  --sub-brand: rgba(var(--overlay-rgb), 0.62);
+  --sub-brand-ink: var(--text);
+}
+.subs-tile {
+  --subs-tile-size: 28px;
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: var(--subs-tile-size);
+  height: var(--subs-tile-size);
+  place-items: center;
+  border-radius: calc(var(--subs-tile-size) * 0.28);
+  /* The brand lives in the tint; the glyph stays in text colour so it reads
+     clearly on every brand instead of fading into its own wash. */
+  background: color-mix(in srgb, var(--sub-brand) 24%, rgba(var(--sunken-rgb), 0.42));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sub-brand) 30%, transparent);
+  color: var(--text);
+}
+.subs-tile--xs { --subs-tile-size: 14px; }
+.subs-tile--sm { --subs-tile-size: 20px; }
+.subs-tile--lg { --subs-tile-size: 36px; }
+.subs-tile-glyph {
+  display: block;
+  width: 56%;
+  height: 56%;
+  color: var(--text);
+}
+.subs-tile-initial {
+  font-size: calc(var(--subs-tile-size) * 0.46);
+  font-weight: 600;
+  line-height: 1;
+}
+.subs-tile-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.subs-tile-stack > .subs-tile + .subs-tile {
+  margin-left: calc(var(--subs-tile-size) * -0.3);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sub-brand) 22%, rgba(var(--line-rgb), 0.08)), 0 0 0 1.5px var(--subs-stack-gap, rgb(var(--panel-rgb)));
+}
+.subs-tile-more {
+  margin-left: 3px;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+}
+.subs-avatar {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sub-brand) 18%, rgba(var(--sunken-rgb), 0.5));
+  color: var(--sub-brand-ink);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.subs-tag {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 5px;
+  overflow: hidden;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.16);
+  color: var(--readable-muted);
+  /* A plan reads as its provider writes it (Pro, SuperGrok, Individual), not
+     forced into capitals. */
+  font-size: 0.5625rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-tag.is-topup { color: var(--blue); box-shadow: inset 0 0 0 1px rgba(var(--blue-rgb), 0.3); }
+.subs-tag.is-warn { color: var(--yellow); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yellow) 40%, transparent); }
+.subs-tag.is-ended { font-weight: 500; opacity: 0.8; }
+.subs-ring {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+}
+.subs-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.subs-ring circle { fill: none; stroke-width: 2.25; }
+.subs-ring-track { stroke: rgba(var(--line-rgb), 0.1); }
+.subs-ring-arc { stroke: var(--sub-brand-ink); stroke-linecap: round; }
+.subs-ring.is-urgent .subs-ring-arc { stroke: var(--yellow); }
+/* Not started: a broken track around the days until it starts. Finished: a
+   plain track around a stop mark. */
+.subs-ring.is-scheduled .subs-ring-track { stroke: rgba(var(--line-rgb), 0.32); stroke-dasharray: 2.2 2.4; }
+.subs-ring.is-scheduled .subs-ring-label { color: var(--readable-muted); }
+.subs-ring.is-ended .subs-ring-track { stroke: rgba(var(--line-rgb), 0.22); }
+.subs-ring.is-ended .subs-ring-label::before {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--readable-muted);
+  content: '';
+}
+.subs-ring-label {
+  position: relative;
+  color: var(--text);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.subs-ring-label.is-long { font-size: 0.4375rem; letter-spacing: -0.02em; }
+.subs-ring.is-urgent .subs-ring-label { color: var(--yellow); }
+/* The Dashboard hero's ribbon at the widget's thickness: a pill track whose
+   segments keep their own softened corners. */
+.subs-share {
+  display: flex;
+  height: 6px;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--overlay-rgb), 0.05);
+}
+.subs-share-seg {
+  min-width: 3px;
+  flex-basis: 0;
+  border-radius: 2px;
+  background: var(--sub-brand);
+}
+/* Spend by month: thin columns stacked by service. */
+.subs-spend { padding: 10px 12px 8px; }
+.subs-bars {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  align-items: end;
+  gap: 4px;
+  height: 104px;
+}
+.subs-bars-col {
+  display: grid;
+  height: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 14px minmax(0, 1fr) 13px;
+  justify-items: center;
+  gap: 3px;
+}
+.subs-bars-val {
+  color: var(--text);
+  font-size: 0.5rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  white-space: nowrap;
+  transition: opacity 120ms ease;
+}
+.subs-bars-col.is-current .subs-bars-val,
+.subs-bars-col:hover .subs-bars-val { opacity: 1; }
+.subs-bars:hover .subs-bars-col.is-current:not(:hover) .subs-bars-val { opacity: 0; }
+.subs-bars-col:first-child .subs-bars-val { justify-self: unsafe start; }
+.subs-bars-col:last-child .subs-bars-val { justify-self: unsafe end; }
+.subs-bars-track {
+  display: flex;
+  width: 100%;
+  max-width: 22px;
+  height: 100%;
+  align-items: flex-end;
+}
+.subs-bars-stack {
+  display: flex;
+  width: 100%;
+  flex-direction: column-reverse;
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.subs-bars-seg { min-height: 1px; flex-basis: 0; background: var(--sub-brand); }
+.subs-bars-col:not(.is-current) .subs-bars-stack { opacity: 0.72; }
+.subs-bars-col:hover .subs-bars-stack { opacity: 1; }
+.subs-bars-label {
+  color: var(--muted);
+  font-size: 0.5rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.subs-bars-col.is-current .subs-bars-label { color: var(--text); }
+.subs-runway-wrap {
+  display: grid;
+  gap: 4px;
+  padding: 0 14px;
+}
+.subs-runway {
+  position: relative;
+  height: 30px;
+}
+.subs-runway-line {
+  position: absolute;
+  right: 0;
+  bottom: 4px;
+  left: 0;
+  height: 1px;
+  background: rgba(var(--line-rgb), 0.18);
+}
+.subs-runway-today {
+  position: absolute;
+  bottom: 1px;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text);
+  transform: translateX(-50%);
+}
+.subs-runway-pin {
+  --subs-stack-gap: rgb(var(--panel-rgb));
+  position: absolute;
+  bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translateX(-50%);
+}
+.subs-runway-pin::after {
+  width: 1px;
+  height: 5px;
+  background: rgba(var(--line-rgb), 0.3);
+  content: '';
+}
+.subs-runway-pin .subs-tile { --subs-tile-size: 18px; }
+.subs-runway-pin.is-urgent::after { background: var(--yellow); }
+.subs-runway-ticks {
+  position: relative;
+  height: 11px;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+}
+.subs-runway-tick {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.subs-runway-tick.is-start { transform: translateX(-12px); }
+.subs-runway-tick.is-end { transform: translateX(calc(-100% + 12px)); }
+.subs-cal { display: grid; gap: 8px; }
+.subs-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.subs-cal-title {
+  color: var(--text);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+.subs-cal-nav { display: inline-flex; gap: 2px; }
+.subs-cal-step {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.subs-cal-step::before {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-top: 1.5px solid currentColor;
+  border-left: 1.5px solid currentColor;
+  content: '';
+  transform: translate(-30%, -50%) rotate(-45deg);
+}
+.subs-cal-step.is-next::before { transform: translate(-70%, -50%) rotate(135deg); }
+.subs-cal-step:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
+.subs-cal-step:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.subs-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.subs-cal-dow {
+  padding-bottom: 2px;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  text-align: center;
+}
+.subs-cal-cell {
+  --subs-stack-gap: rgb(var(--panel-rgb));
+  display: flex;
+  min-width: 0;
+  min-height: 40px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 3px;
+  margin: 0;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(var(--overlay-rgb), 0.025);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.subs-cal.is-compact .subs-cal-cell { min-height: 30px; padding: 3px 4px; }
+.subs-cal-cell.is-outside { background: none; }
+.subs-cal-cell.is-past { opacity: 0.45; }
+.subs-cal-cell.is-today { box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.5); }
+.subs-cal-cell.is-selected { background: rgba(var(--overlay-rgb), 0.08); }
+button.subs-cal-cell { cursor: pointer; }
+button.subs-cal-cell:hover { background: rgba(var(--overlay-rgb), 0.07); }
+button.subs-cal-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.subs-cal-day {
+  color: var(--readable-muted);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.subs-cal-cell.is-today .subs-cal-day { color: var(--text); font-weight: 700; }
+.subs-cal-cell .subs-tile { --subs-tile-size: 16px; }
+.subs-cal.is-compact .subs-cal-cell .subs-tile { --subs-tile-size: 13px; }
+/* A record's plans on a rail, newest first. The open one holds its fields. */
+.subs-plans { display: grid; gap: 6px; }
+.subs-plan {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.subs-plan + .subs-plan::before {
+  position: absolute;
+  top: -7px;
+  left: 15px;
+  width: 1px;
+  height: 6px;
+  background: var(--line-strong, var(--line));
+  content: '';
+}
+.subs-plan.is-open { border-color: var(--line-strong, var(--line)); background: rgba(var(--overlay-rgb), 0.035); }
+.subs-plan-head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.subs-plan-head { cursor: pointer; }
+button.subs-plan-head:hover { background: rgba(var(--overlay-rgb), 0.04); }
+.subs-plan-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+}
+.subs-plan.is-live .subs-plan-dot { border: 0; background: var(--sub-brand-ink); }
+.subs-plan-text { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
+.subs-plan-title { overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.subs-plan:not(.is-live):not(.is-open) .subs-plan-title { color: var(--readable-muted, var(--muted)); font-weight: 500; }
+.subs-plan-dates { overflow: hidden; color: var(--muted); font-size: 0.85em; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.subs-plan-price { flex: none; color: var(--readable-muted, var(--muted)); font-variant-numeric: tabular-nums; }
+.subs-plan.is-open .subs-plan-price { color: var(--text); font-weight: 600; }
+.subs-seg {
+  display: flex;
+  min-width: 0;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: rgba(var(--sunken-rgb), 0.42);
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.08);
+}
+.subs-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 5px 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.625rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-seg-btn:hover { color: var(--text); }
+.subs-seg-btn.is-on {
+  background: rgba(var(--overlay-rgb), 0.1);
+  color: var(--text);
+}
+.subs-seg-btn:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.35); outline-offset: -2px; }
+.subs-picker { display: grid; gap: 8px; }
+.subs-picker-heading {
+  color: var(--muted);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.subs-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  gap: 6px;
+}
+.subs-picker-item {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 4px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(var(--overlay-rgb), 0.03);
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.08);
+  color: var(--readable-muted);
+  cursor: pointer;
+  font: inherit;
+}
+.subs-picker-item:hover { background: rgba(var(--overlay-rgb), 0.07); color: var(--text); }
+.subs-picker-item.is-selected { box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.5); color: var(--text); }
+.subs-picker-item.is-custom { background: none; box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.12); }
+.subs-picker-item .subs-tile { --subs-tile-size: 28px; }
+.subs-picker-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.5625rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-picker-badge {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  color: var(--text);
+  font-size: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.subs-picker-empty { color: var(--muted); font-size: 0.625rem; }
+
+/* Widget page ------------------------------------------------------------- */
+.subscriptions-panel {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+  /* Rows are as tall as their card. A clipped card's automatic minimum is 0,
+     so auto rows squeezed the service cards flat once the page outgrew the
+     panel instead of letting it scroll. */
+  grid-auto-rows: max-content;
+  gap: 8px;
+  overflow: hidden auto;
+  padding: 0 2px 4px 0;
+  scrollbar-width: none;
+}
+.subscriptions-panel::-webkit-scrollbar { width: 0; height: 0; }
+.subs-card {
+  --subs-stack-gap: rgb(var(--panel-rgb));
+  display: grid;
+  min-width: 0;
+  border-radius: 12px;
+  background: rgba(var(--overlay-rgb), 0.035);
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.08);
+}
+.subs-hero { gap: 10px; padding: 12px 12px 11px; }
+/* The widget page's summaries (the total, what renews next, the spend chart)
+   sit on the window the way Home's sections do. The services stay cards: each
+   is a group of accounts repeated down the page, and a card is what tells one
+   group from the next. The Dashboard keeps all its cards (its grid needs them). */
+.subscriptions-panel :is(.subs-hero, .subs-upcoming, .subs-spend) {
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.subscriptions-panel .subs-hero { padding: 2px 0 6px; }
+.subscriptions-panel .subs-hero .subs-roi { padding-top: 2px; border-top: 0; }
+.subscriptions-panel .subs-head { padding: 8px 0 0; }
+.subscriptions-panel .subs-upcoming { padding: 4px 0 0; }
+.subscriptions-panel .subs-upcoming .subs-row { padding-right: 0; padding-left: 0; }
+.subscriptions-panel .subs-spend { padding: 4px 0 0; }
+/* Inside a service card the card already groups the accounts. */
+.subscriptions-panel :is(.subs-acc + .subs-acc, .subs-acc + .subs-acc-fold)::before { display: none; }
+.subs-eyebrow {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.subs-eyebrow > :last-child { letter-spacing: 0; text-transform: none; }
+.subs-hero-figure { display: grid; gap: 4px; }
+.subs-amount {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+}
+.subs-amount-value {
+  color: var(--number);
+  font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
+  font-size: clamp(26px, 9vw, 32px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.subs-amount-unit { color: var(--muted); font-size: 0.6875rem; }
+.subs-hero-sub {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.625rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-legend {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 5px 11px;
+  color: var(--text);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+}
+.subs-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.subs-legend-more { color: var(--muted); }
+.subs-roi {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(var(--line-rgb), 0.07);
+}
+.subs-roi-label { display: grid; gap: 2px; min-width: 0; color: var(--muted); font-size: 0.5625rem; }
+.subs-roi-label strong { color: var(--text); font-size: 0.6875rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.subs-roi-value { display: grid; justify-items: end; gap: 2px; color: var(--muted); font-size: 0.5625rem; }
+.subs-roi-value strong {
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.subs-roi-value.is-good strong { color: var(--success); }
+.subs-head {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 4px 0;
+}
+.subs-head-title { color: var(--text); font-size: 0.625rem; font-weight: 600; letter-spacing: 0.04em; }
+.subs-head-meta { overflow: hidden; color: var(--muted); font-size: 0.5625rem; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.subs-head:has(> .subs-head-add) { align-items: center; }
+.subs-head:has(> .subs-head-add) .subs-head-meta { margin-left: auto; }
+.subs-upcoming { gap: 4px; padding: 12px 10px 4px; }
+.subs-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 7px 2px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.subs-row { cursor: pointer; }
+.subs-upcoming .subs-row + .subs-row,
+.subs-upcoming .subs-runway-wrap + .subs-row { border-top: 1px solid rgba(var(--line-rgb), 0.06); }
+.subs-upcoming .subs-runway-wrap + .subs-row { margin-top: 4px; }
+.subs-row-main { display: grid; min-width: 0; gap: 2px; }
+.subs-row-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 0.6875rem;
+}
+.subs-row-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subs-row-sub {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-row-sub .is-urgent,
+.subs-row-aux.is-urgent { color: var(--yellow); }
+.subs-row-end { display: flex; align-items: center; gap: 8px; }
+.subs-row-reading { display: grid; justify-items: end; gap: 2px; }
+.subs-row-value {
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.subs-row-aux { color: var(--muted); font-size: 0.5625rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.subs-row:hover .subs-row-name > span:first-child { text-decoration: underline; text-decoration-color: rgba(var(--overlay-rgb), 0.3); text-underline-offset: 2px; }
+button.subs-row:focus-visible,
+.subs-service-head:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.32); outline-offset: -2px; border-radius: 8px; }
+.subs-service { overflow: hidden; }
+.subs-service-head { padding: 10px 12px 6px; gap: 10px; }
+.subs-service-head:last-child { padding-bottom: 10px; }
+.subs-service-head .subs-row-name { font-size: 0.75rem; font-weight: 600; }
+.subs-service-head .subs-row-value { font-size: 0.8125rem; }
+.subs-per { color: var(--muted); font-size: 0.5625rem; font-weight: 400; }
+/* Accounts sit flush with the service tile under a heading that keeps the
+   card's total. Space, not a rule, separates the heading from its accounts;
+   siblings are parted by a short rule held off both edges, and each account's
+   price is one quieter line so the heading's total stays the figure to read. */
+.subs-acc {
+  --subs-acc-edge: 12px;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 7px var(--subs-acc-edge);
+}
+.subs-service-head + .subs-acc { margin-top: 2px; }
+.subs-acc:last-child { padding-bottom: 11px; }
+.subs-acc + .subs-acc::before {
+  position: absolute;
+  top: 0;
+  right: var(--subs-acc-edge);
+  left: var(--subs-acc-edge);
+  height: 1px;
+  background: rgba(var(--line-rgb), 0.07);
+  content: '';
+}
+.subs-acc .subs-row-reading { display: flex; align-items: baseline; gap: 3px; }
+.subs-acc .subs-row-value { font-size: 0.6875rem; font-weight: 500; }
+.subs-acc .subs-ring,
+.subs-acc .subs-ring-spacer { width: 22px; height: 22px; }
+.subs-acc.is-ended,
+.subs-acc.is-scheduled { opacity: 0.5; }
+.subs-acc .is-unbound { color: var(--yellow); }
+.subs-acc-balance {
+  height: 3px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(var(--line-rgb), 0.08);
+}
+.subs-acc-balance > span { display: block; height: 100%; border-radius: 2px; background: var(--blue); }
+.subs-acc-balance.is-low > span { background: var(--yellow); }
+.subs-ring-spacer { width: 26px; }
+.subs-fold {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.1);
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.625rem;
+  text-align: left;
+}
+.subs-fold:hover { color: var(--text); }
+.subs-fold:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.32); outline-offset: -2px; }
+.subs-fold-label { display: flex; min-width: 0; align-items: center; gap: 8px; overflow: hidden; }
+.subs-fold-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The app's disclosure chevron, as the tool and limit rows turn it: right
+   while folded, down once open. */
+.subs-fold-chevron { color: inherit; transform: rotate(-90deg); }
+.subs-fold-chevron,
+.subs-fold-chevron::before { width: 10px; height: 10px; }
+.subs-fold[aria-expanded="true"] .subs-fold-chevron { transform: none; }
+.subs-fold-body { display: grid; min-width: 0; }
+.subs-services-fold + .subs-fold-body { gap: 8px; }
+/* Inside a service: a quiet line at the foot of its live accounts, its
+   chevron centred over the rings above it. */
+.subs-fold.subs-acc-fold {
+  position: relative;
+  padding: 6px 18px 10px 12px;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0.5625rem;
+}
+.subs-acc + .subs-acc-fold::before {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 12px;
+  height: 1px;
+  background: rgba(var(--line-rgb), 0.07);
+  content: '';
+}
+.subs-acc-fold + .subs-fold-body > .subs-acc:first-child { padding-top: 2px; }
+.subs-service.is-ended { opacity: 0.6; }
+/* Home module: the same runway and rows, flat inside the module. */
+.home-subs-runway { padding: 4px 0 2px; }
+.home-subs-runway .subs-runway-wrap { padding: 0 12px; }
+.home-module .subs-row { padding: 5px 0; }
+
+/* Settings ---------------------------------------------------------------- */
+.subscription-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.subscription-toolbar #subscriptionAddToggle { flex: 0 1 auto; width: auto; }
+.subscription-tool {
+  min-height: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: none;
+  color: var(--readable-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.625rem;
+  white-space: nowrap;
+}
+.subscription-tool:hover { color: var(--text); border-color: var(--line-strong); }
+.subscription-tool[aria-pressed="true"] { color: var(--text); background: rgba(var(--overlay-rgb), 0.07); }
+.subscription-tool.is-end { margin-left: auto; }
+#subscriptionList:not(:empty) {
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(var(--sunken-rgb), 0.3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.subscription-group-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 8px 6px 10px;
+  background: rgba(var(--overlay-rgb), 0.025);
+}
+.subscription-group-label:not(:first-child) { border-top: 1px solid var(--line); }
+
+.subscription-group-icon { flex: 0 0 auto; }
+.subscription-group-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subscription-group-total {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.subscription-group-add {
+  display: grid;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.subscription-group-add:hover { color: var(--text); border-color: var(--line-strong); }
+.subscription-group-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--text); border-color: var(--line-strong); }
+.subscription-row-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.subscription-row-amount {
+  color: var(--text);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.subscription-row .is-unbound { color: var(--yellow); }
+.subscription-row.is-ended .subscription-row-main,
+.subscription-row.is-scheduled .subscription-row-main { opacity: 0.5; }
+
+.subscription-accounts { display: grid; gap: 4px; }
+.subscription-account-option {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(var(--overlay-rgb), 0.025);
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.08);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.6875rem;
+  text-align: left;
+}
+.subscription-account-option:hover { background: rgba(var(--overlay-rgb), 0.06); }
+.subscription-account-option[aria-checked="true"] { box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.45); background: rgba(var(--overlay-rgb), 0.06); }
+.subscription-account-option.is-none { background: none; color: var(--readable-muted); }
+.subscription-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subscription-account-hint { flex: 0 0 auto; color: var(--muted); font-size: 0.5625rem; }
+/* An account that already holds a record of this kind leads to that record. */
+.subscription-account-option.is-record { background: none; }
+.subscription-account-option.is-record .subscription-account-name { color: var(--readable-muted); }
+.subscription-account-go {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  background: var(--muted);
+  -webkit-mask: url("icons/actions/chevron-down.svg") center / contain no-repeat;
+  mask: url("icons/actions/chevron-down.svg") center / contain no-repeat;
+  transform: rotate(-90deg);
+}
+.subscription-account-option.is-record:hover .subscription-account-go { background: var(--text); }
+.subscription-account-radio {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  box-sizing: border-box;
+  border: 1.5px solid rgba(var(--line-rgb), 0.35);
+  border-radius: 50%;
+}
+.subscription-account-option[aria-checked="true"] .subscription-account-radio { border: 4px solid var(--text); }
+
+.subscription-add-body { position: relative; }
+
+/* Grouped sheets: the editor and the summary read as one list of label |
+   value rows in a single outline, the way a settings screen does, instead of a
+   stack of boxed fields with notes under them. Controls sit borderless at the
+   value end and show their frame only on hover and focus. */
+.subs-sheet {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(var(--overlay-rgb), 0.02);
+}
+.subs-sheet:empty { display: none; }
+.subs-summary > .subs-sheet-row {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  box-sizing: border-box;
+}
+.subs-summary > .subs-sheet-row + .subs-sheet-row {
+  border-top: 1px solid var(--row-divider, var(--line));
+}
+.subs-sheet-label {
+  flex: 0 0 auto;
+  min-width: 5.2em;
+  color: var(--readable-muted, var(--muted));
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+.subs-sheet-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-sheet-value.is-auto,
+.subs-sheet-value.is-muted,
+.subs-sheet-row.is-muted .subs-sheet-value { color: var(--readable-muted, var(--muted)); }
+.subs-sheet-row.is-urgent .subs-sheet-value { color: var(--yellow); }
+
+/* Subscription actions lead with a 12px Lucide mark, the way the rest of
+   Settings pairs an icon with its label: `data-icon` names the file. */
+button[data-icon] { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+button[data-icon]::before {
+  content: "";
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  -webkit-mask: var(--action-icon) center / contain no-repeat;
+  mask: var(--action-icon) center / contain no-repeat;
+}
+button[data-icon=""]::before { content: none; }
+[data-icon="plus"] { --action-icon: url("icons/actions/plus.svg"); }
+[data-icon="x"] { --action-icon: url("icons/actions/x.svg"); }
+[data-icon="check"] { --action-icon: url("icons/actions/check.svg"); }
+[data-icon="trash"] { --action-icon: url("icons/actions/trash.svg"); }
+[data-icon="pencil-line"] { --action-icon: url("icons/actions/pencil-line.svg"); }
+[data-icon="arrow-left-right"] { --action-icon: url("icons/actions/arrow-left-right.svg"); }
+[data-icon="history"] { --action-icon: url("icons/actions/history.svg"); }
+[data-icon="calendar"] { --action-icon: url("icons/actions/calendar.svg"); }
+[data-icon="undo-2"] { --action-icon: url("icons/actions/undo-2.svg"); }
+[data-icon="circle-pause"] { --action-icon: url("icons/actions/circle-pause.svg"); }
+[data-icon="rotate-cw"] { --action-icon: url("icons/actions/rotate-cw.svg"); }
+[data-icon="archive"] { --action-icon: url("icons/actions/archive.svg"); }
+[data-icon="chevron-down"] { --action-icon: url("icons/actions/chevron-down.svg"); }
+.subs-sheet-link {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--readable-muted, var(--muted));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.625rem;
+  white-space: nowrap;
+}
+.subs-sheet-link:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
+.subs-sheet-link.is-danger:hover { color: var(--red); }
+.subs-summary > .subs-sheet-row.is-stacked { flex-direction: column; align-items: stretch; gap: 8px; padding: 9px 10px 10px; }
+.subs-plans.is-static .subs-plan { border-color: transparent; background: rgba(var(--overlay-rgb), 0.03); }
+.subs-plans.is-static .subs-plan-head { padding: 6px 9px; }
+.subs-plans.is-static .subs-plan + .subs-plan::before { left: 13px; }
+
+.subs-plan.is-open .subs-sheet { border-width: 1px 0 0; border-radius: 0; background: none; }
+
+/* The subscription editor (subscriptionEditor.js): the same form in the
+   Settings sheet and the Dashboard drawer, each host styling only its frame.
+   `data-step` says which step is on screen. */
+[data-icon="chevron-left"] { --action-icon: url("icons/actions/chevron-down.svg"); }
+[data-icon="chevron-left"]::before { transform: rotate(90deg); }
+.subs-editor {
+  display: flex;
+  flex: 1 0 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+.subs-editor[data-step="picker"] > :not(.subs-editor-picker),
+.subs-editor[data-step="summary"] > :not(.subs-editor-head, .subs-editor-summary, .subs-editor-error, .subs-editor-footer),
+.subs-editor[data-step="form"] > .subs-editor-summary { display: none !important; }
+.subs-editor-picker:empty,
+.subs-editor-head:empty { display: none; }
+.subs-editor-back {
+  align-self: flex-start;
+  min-height: 0;
+  margin: -4px 0 -4px -4px;
+  padding: 3px 7px 3px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--readable-muted, var(--muted));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.6875rem;
+}
+.subs-editor-back:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
+.subs-editor-head { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.subs-editor-title { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
+.subs-editor-title > strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subs-editor-title > span { overflow: hidden; color: var(--muted); font-size: 0.5625rem; text-overflow: ellipsis; white-space: nowrap; }
+.subs-editor-kind > .subs-seg { display: flex; }
+.subs-editor-kind .subs-seg-btn { flex: 1 1 0; }
+.subs-editor-section { display: flex; min-width: 0; flex-direction: column; gap: 8px; }
+.subs-editor-account { gap: 6px; }
+.subs-editor-label { color: var(--readable-muted, var(--muted)); font-size: 0.625rem; font-weight: 600; }
+.subs-editor .subs-sheet > .subs-sheet-row {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  box-sizing: border-box;
+}
+.subs-editor .subs-sheet > .subs-sheet-row:not(.hidden) ~ .subs-sheet-row { border-top: 1px solid var(--row-divider, var(--line)); }
+.subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.subs-editor .subs-sheet-row > .select-control-trigger { flex: 0 0 auto; justify-content: flex-end; }
+.subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger):hover { background: rgba(var(--overlay-rgb), 0.05); }
+.subs-editor .subs-sheet-row > :is(.subs-editor-input, .select-control-trigger):focus-visible,
+.subs-editor .subs-sheet-row > .subs-editor-input:focus {
+  border-color: var(--line-strong);
+  background: rgba(var(--overlay-rgb), 0.05);
+  outline: none;
+}
+.subs-editor-input::placeholder { color: var(--muted); }
+.subs-editor-seg { display: flex; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+.subs-editor-seg .subs-seg-btn { padding: 3px 9px; font-size: 0.625rem; }
+.subs-editor-swatches { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.subs-editor-swatch {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.2);
+  cursor: pointer;
+}
+.subs-editor-swatch.is-selected { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.35), 0 0 0 1.5px var(--text); }
+/* Plans over time: the fields sit alone for one plan and inside the open
+   card of the timeline (.subs-plans) for more. */
+.subs-editor-plan { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.subs-plan.is-open > .subs-editor-plan { padding: 0 0 6px; }
+.subs-plan.is-open > .subs-editor-plan > .subs-editor-plan-remove { margin-left: 6px; }
+.subs-editor-plan-remove { align-self: flex-start; }
+.subs-editor-links { display: flex; flex-wrap: wrap; gap: 2px; margin: -4px 0 0 4px; }
+.subs-editor-topups { display: flex; flex-direction: column; gap: 4px; }
+.subs-editor-topup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--sunken-rgb), 0.36);
+  font-size: 0.6875rem;
+}
+.subs-editor-topup-date { min-width: 0; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.subs-editor-topup-amount { color: var(--muted); font-variant-numeric: tabular-nums; }
+.subs-editor-topup-remove {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.subs-editor-topup-remove:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
+.subs-editor-topup-remove.is-armed { background: rgba(255, 91, 91, 0.12); color: var(--red); }
+.subs-editor-empty { padding: 10px; color: var(--readable-muted, var(--muted)); font-size: 0.6875rem; text-align: center; }
+/* The global button reset drops the native ring; keyboard focus in the editor
+   gets its own, apart from a selected account's checked style. */
+.subs-editor :is(button, [role="radio"]):focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.subs-editor-error {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+  font-size: 0.6875rem;
+}
+/* The foot: Delete apart on the left, Cancel as plain text, and one framed
+   button (Edit or Save). It stays at the bottom however long the form, tinted
+   rather than opaque so the fields beneath blur into the host's glass. */
+.subs-editor-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+  border-top: 1px solid rgba(var(--line-rgb), 0.1);
+  background: rgba(var(--glass-rgb), 0.55);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.subs-editor-footer > .is-danger { margin-right: auto; }
+.subs-editor-button,
+.subs-editor-primary {
+  min-height: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: none;
+  color: var(--readable-muted, var(--muted));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.625rem;
+  white-space: nowrap;
+}
+.subs-editor-button:hover { color: var(--text); }
+.subs-editor-button:is(.is-quiet, .is-icon-only:not(.is-armed)) { border-color: transparent; background: none; }
+.subs-editor-button:is(.is-quiet, .is-icon-only:not(.is-armed)):hover { background: rgba(var(--overlay-rgb), 0.07); color: var(--text); }
+.subs-editor-button.is-icon-only:not(.is-armed) { gap: 0; padding: 7px; }
+.subs-editor-button.is-danger:not(.is-armed):hover { color: var(--red); }
+.subs-editor-button.is-danger.is-armed { border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
+.subs-editor-primary {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+.subs-editor-primary:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+
 /* Local account slots keep live controls mounted across provider redraws. */
 .slot-panel { min-width: 0; max-width: 100%; margin-bottom: 0; }
 .slot-list { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--panel-rgb), .15); overflow: clip; }
@@ -11738,3 +12803,115 @@ button.slot-device-toggle { width: 100%; min-height: 0; padding: 0; border: 0; b
 .main-view-nav-footer .tool-header-action { width: 22px; height: 22px; font-size: 14px; }
 
 .settings-panel .main-view-inspector .home-settings-header .tool-header-action { width: 22px; height: 22px; font-size: 14px; }
+
+/* The subscription editor as a sheet over the window (index.html moves it into
+   #subscriptionSheet). It rises to fit what it holds, up to most of the window,
+   and scrolls inside; the list behind stays put under a scrim, so the row being
+   edited is still in view. The accordion's height animation becomes a slide. */
+/* The host sits in <body>, outside .shell: the shell's clip-path makes it a
+   backdrop root, which would leave the sheet's blur nothing to sample. The
+   window's corner radius (set on body per platform) clips it instead, which
+   does not start a new backdrop root. */
+.subscription-sheet-host {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.subscription-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.16);
+  opacity: 0;
+  transition: opacity 250ms ease;
+}
+.subscription-sheet-host.is-open .subscription-sheet-scrim { opacity: 1; pointer-events: auto; }
+html.floating-bubble-collapsed-left body .subscription-sheet-host.is-open .subscription-sheet-scrim,
+html.floating-bubble-collapsed-right body .subscription-sheet-host.is-open .subscription-sheet-scrim,
+body.floating-bubble-collapsed-left .subscription-sheet-host.is-open .subscription-sheet-scrim,
+body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscription-sheet-scrim {
+  pointer-events: none;
+}
+/* A manual popover: in the top layer while open (and through its exit), so
+   contentBlur.js blurs the page under it as it does for every menu. Material
+   comes from the shared floating-surface rules; only the shape differs. */
+#subscriptionAddDetails.subscription-sheet {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex !important;
+  flex-direction: column;
+  width: auto;
+  height: auto;
+  max-height: 88%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
+  /* The top layer escapes the window's rounded clip, so match its corners. */
+  border-bottom-right-radius: inherit;
+  border-bottom-left-radius: inherit;
+  outline: none;
+  pointer-events: auto;
+  transform: translateY(0);
+  transition:
+    transform 250ms cubic-bezier(0.32, 0.72, 0, 1),
+    overlay 250ms allow-discrete;
+}
+#subscriptionAddDetails.subscription-sheet.hidden { transform: translateY(105%); pointer-events: none; }
+#subscriptionAddDetails.subscription-sheet.is-dragging { transition: overlay 250ms allow-discrete; }
+#subscriptionAddDetails.subscription-sheet > .subscription-add-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 22px 14px 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+#subscriptionAddDetails.subscription-sheet > .subscription-add-body::-webkit-scrollbar { width: 0; height: 0; }
+.subscription-sheet-grabber {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 20px;
+  cursor: grab;
+  touch-action: none;
+}
+.subscription-sheet-grabber::before {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: rgba(var(--line-rgb), 0.28);
+  content: '';
+}
+/* The title bar's close button, centred on the first line (the record head,
+   or the picker's search) and scrolling with it, so content never runs under. */
+#subscriptionAddDetails.subscription-sheet .subscription-add-body > .subscription-close {
+  position: absolute;
+  top: 26px;
+  right: 14px;
+  z-index: 4;
+}
+#subscriptionAddDetails.subscription-sheet .subscription-add-body > .subscription-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The first line (the record head, the way back to the services, or the
+   picker's search) leaves room for ×. */
+#subscriptionAddDetails.subscription-sheet .subs-editor > :is(.subs-editor-head, .subs-editor-back) { margin-right: 44px; }
+/* The service picker has no head: its search shares the top line with ×, and
+   × is its only way out, so the footer (hidden on that step) leaves the body's
+   inset at the bottom instead. */
+#subscriptionAddDetails.subscription-sheet .subscription-add-body:has(.subs-editor[data-step="picker"]) > .subscription-close { top: 20px; }
+/* With the way back to the services above the head, the two share the top
+   line, as a sheet's navigation bar does. */
+#subscriptionAddDetails.subscription-sheet .subscription-add-body:has(.subs-editor[data-step="form"] > .subs-editor-back:not(.hidden)) > .subscription-close { top: 14px; }
+#subscriptionAddDetails.subscription-sheet .subs-editor[data-step="picker"] .subs-picker > .settings-list-search { margin-right: 44px; }
+#subscriptionAddDetails.subscription-sheet > .subscription-add-body:has(.subs-editor[data-step="picker"]) { padding-bottom: 14px; }
+#subscriptionAddDetails.subscription-sheet .subs-editor-footer { margin: 0 -14px; padding: 10px 14px 14px; }
+

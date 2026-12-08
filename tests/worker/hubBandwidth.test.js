@@ -382,7 +382,7 @@ test('Worker subscribers receive identical frames and delete/subscription writes
     const subSpy = spyTypedStringify();
     let written;
     try {
-      written = await (await hub.fetch(new Request('https://hub.example/api/subscriptions', {
+      written = await (await hub.fetch(new Request('https://hub.example/api/v2/subscriptions', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
         body: JSON.stringify({ subscriptions: [record], baseUpdatedAt: '' })

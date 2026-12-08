@@ -297,7 +297,7 @@ test('subscription winner is deterministic by counter then writer id and stale b
 
     const paths = alpha.status();
     const tied = (writerId, subscriptions) => ({
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: 'subscriptions',
       writerId,
       revision: { counter: 9, writerId },
@@ -867,6 +867,68 @@ test('an interrupted subscription publication with a legacy counter cannot make 
   }
 });
 
+test('a snapshot from a build before plan history is read but never outranks a current one', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const legacyWrite = (writerId, counter, subscriptions) => atomicWriteJson(
+      fs.promises,
+      path.join(storeFor(root.root, 'reader').status().subscriptionsRoot, writerFilenameForId(writerId)),
+      { schemaVersion: 1, kind: 'subscriptions', writerId, revision: { counter, writerId }, updatedAt: '2026-09-06T10:00:00.000Z', subscriptions }
+    );
+    fs.mkdirSync(storeFor(root.root, 'reader').status().subscriptionsRoot, { recursive: true });
+    // What an older build left behind is still this list until a current build writes.
+    await legacyWrite('old-mac', 3, [subscription('kept')]);
+    const current = storeFor(root.root, 'new-mac');
+    const before = await current.discoverSubscriptions();
+    assert.equal(before.winner.subscriptions[0].id, 'kept');
+    await current.writeSubscriptions([subscription('migrated')], { baseRevision: before.revisionToken });
+    const written = JSON.parse(await fs.promises.readFile(path.join(current.status().subscriptionsRoot, writerFilenameForId('new-mac'))));
+    assert.equal(written.schemaVersion, 2);
+    // An older build cannot read that snapshot, so it refuses to write; one that
+    // wrote anyway, whatever its counter, would not replace the current list.
+    await legacyWrite('old-mac', 99, [subscription('stripped')]);
+    const after = await current.discoverSubscriptions();
+    assert.equal(after.winner.subscriptions[0].id, 'migrated');
+  } finally {
+    root.cleanup();
+  }
+});
+
+test('a version 1 snapshot cannot stand in for this writer when its own is out of sight', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const first = storeFor(root.root, 'writer-a');
+    await first.writeSubscriptions([subscription('current')]);
+    const subscriptionsRoot = first.status().subscriptionsRoot;
+    await first.close();
+    // An older build on another Mac, which could not see that snapshot yet,
+    // published a list without plan history under a far higher counter.
+    await atomicWriteJson(fs.promises, path.join(subscriptionsRoot, writerFilenameForId('old-mac')), {
+      schemaVersion: 1, kind: 'subscriptions', writerId: 'old-mac',
+      revision: { counter: 99, writerId: 'old-mac' }, updatedAt: '2026-09-06T10:00:00.000Z', subscriptions: [subscription('stripped')]
+    });
+    const ownFilename = writerFilenameForId('writer-a');
+    const restarted = createIcloudSyncStore({
+      platform: 'darwin', home: root.root, cloudDocsRoot: path.join(root.root, 'CloudDocs'), writerId: 'writer-a',
+      fsApi: {
+        ...fs.promises,
+        readdir: async (directory, ...args) => {
+          const files = await fs.promises.readdir(directory, ...args);
+          return String(directory).endsWith('subscriptions') ? files.filter((file) => file !== ownFilename) : files;
+        }
+      }
+    });
+    const discovered = await restarted.discoverSubscriptions();
+    assert.equal(discovered.winner, null);
+    assert.ok(discovered.errors.some((entry) => entry.category === 'subscription-snapshot-unavailable'));
+    await assert.rejects(() => restarted.writeSubscriptions([subscription('stripped')]), { code: 'subscription_discovery_incomplete' });
+  } finally {
+    root.cleanup();
+  }
+});
+
 test('a crash after reserving a subscription snapshot can publish the same edit on restart', async () => {
   const root = makeRoot();
   try {
@@ -890,7 +952,7 @@ test('a crash after reserving a subscription snapshot can publish the same edit 
     const ledger = JSON.parse(await fs.promises.readFile(ledgerPath, 'utf8'));
     ledger.pendingSubscriptionCounter = ledger.subscriptionCounter;
     ledger.pendingSubscriptionDocument = {
-      schemaVersion: 1, kind: 'subscriptions', writerId: 'writer-a',
+      schemaVersion: 2, kind: 'subscriptions', writerId: 'writer-a',
       revision: { counter: ledger.subscriptionCounter, writerId: 'writer-a' },
       updatedAt: '2026-09-06T10:21:00.000Z', subscriptions: [subscription('new')]
     };
