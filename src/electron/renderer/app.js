@@ -440,7 +440,7 @@ const els = {
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
   subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
@@ -9388,7 +9388,8 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
 
 // The hero answers one of three questions — what this costs a month, what has
 // gone out this year, what has gone out since the first payment — chosen in the
-// title bar's range tabs; the share bar and legend follow whichever is asked.
+// title bar's range tabs; the primary total pins above Back to Home like
+// TOTAL TOKENS while the share bar, legend and value row scroll with the page.
 function subscriptionHero(list, groups, today, spend) {
   const scope = ['month', 'year', 'all'].includes(state.subscriptionsHeroScope) ? state.subscriptionsHeroScope : 'month';
   const monthlyUsd = groups.reduce((total, group) => total + group.monthlyUsd, 0);
@@ -9397,8 +9398,6 @@ function subscriptionHero(list, groups, today, spend) {
   const paid = scope === 'year' ? spend.year : spend.all;
   const totalUsd = scope === 'month' ? monthlyUsd : paid.totalUsd;
   const groupUsd = (group) => (scope === 'month' ? group.monthlyUsd : paid.byGroup[group.key] || 0);
-  const hero = document.createElement('section');
-  hero.className = 'subs-card subs-hero';
   const eyebrow = document.createElement('div');
   eyebrow.className = 'subs-eyebrow';
   const eyebrowLabel = document.createElement('span');
@@ -9443,11 +9442,11 @@ function subscriptionHero(list, groups, today, spend) {
         t('subscriptions.hero.paymentCount', { count: paid.count })
       ]).filter(Boolean).join(' · ');
   figure.append(amount, sub);
-  hero.append(eyebrow, figure);
 
+  const summary = [eyebrow, figure];
   const paying = groups.filter((group) => groupUsd(group) > 0).sort((a, b) => groupUsd(b) - groupUsd(a));
   if (paying.length) {
-    hero.append(subscriptionUi.shareBar(paying.map((group) => ({
+    summary.push(subscriptionUi.shareBar(paying.map((group) => ({
       weight: groupUsd(group),
       color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
     }))));
@@ -9468,8 +9467,11 @@ function subscriptionHero(list, groups, today, spend) {
       more.textContent = `+${paying.length - 4}`;
       legend.append(more);
     }
-    hero.append(legend);
+    summary.push(legend);
   }
+
+  const details = document.createElement('section');
+  details.className = 'subs-card subs-hero';
 
   if (roi) {
     const row = document.createElement('div');
@@ -9489,9 +9491,9 @@ function subscriptionHero(list, groups, today, spend) {
     caption.textContent = t('subscriptions.hero.valueMultiple');
     value.append(multiple, caption);
     row.append(label, value);
-    hero.append(row);
+    details.append(row);
   }
-  return hero;
+  return { summary, details: details.childNodes.length ? details : null };
 }
 
 // The last twelve months as each month's share of what was running, stacked by
@@ -9567,6 +9569,8 @@ function renderSubscriptionsPanel() {
   const frag = document.createDocumentFragment();
 
   if (list.length === 0) {
+    els.subscriptionTotalPanel?.replaceChildren();
+    els.subscriptionTotalPanel?.classList.add('hidden');
     const empty = document.createElement('section');
     empty.className = 'home-empty';
     const title = document.createElement('div');
@@ -9599,9 +9603,13 @@ function renderSubscriptionsPanel() {
     all: subscriptionApi.paidBetween(list, currencyApi, since || today, today, today)
   };
 
-  // The money at a glance — a month, this year or to date — its share by
-  // service, and whether the usage behind it is worth the money.
-  frag.append(subscriptionHero(list, groups, today, spend));
+  // The money at a glance — a month, this year or to date — pins above Back to
+  // Home like TOTAL TOKENS so it stays anchored while scrolling or opening
+  // Settings; the value row stays in the scrollable panel.
+  const { summary, details } = subscriptionHero(list, groups, today, spend);
+  els.subscriptionTotalPanel?.replaceChildren(...summary);
+  els.subscriptionTotalPanel?.classList.remove('hidden');
+  if (details) frag.append(details);
 
   const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
   if (upcoming.length) {
