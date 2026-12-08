@@ -5,8 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+let sqlite = null;
+try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+const maybeSqlite = sqlite ? test : test.skip;
+
 const {
   GO_USAGE_URL,
+  readGoApiKeyFromDb,
   readGoApiKey,
   goApiIdentity,
   parseGoUsage,
@@ -23,12 +28,47 @@ const LIVE_PAYLOAD = {
   }
 };
 
+const tmpDirs = [];
+test.after(() => {
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function withDataDir(contents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-api-'));
+  tmpDirs.push(dir);
   const dataDir = path.join(dir, 'opencode');
   fs.mkdirSync(dataDir, { recursive: true });
   if (contents !== null) fs.writeFileSync(path.join(dataDir, 'auth.json'), contents);
-  return { env: { XDG_DATA_HOME: dir }, dir };
+  return { env: { XDG_DATA_HOME: dir }, dir, dataDir };
+}
+
+function writeCredentialDb(dataDir, rows, { filename = 'opencode.db', includeTable = true } = {}) {
+  const dbPath = path.join(dataDir, filename);
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    if (includeTable) {
+      db.exec(
+        'CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, active INTEGER, time_created INTEGER, value TEXT)'
+      );
+      const insert = db.prepare(
+        'INSERT INTO credential (id, integration_id, active, time_created, value) VALUES (?, ?, ?, ?, ?)'
+      );
+      rows.forEach((row, index) => {
+        insert.run(
+          row.id || `cred-${index}`,
+          row.integration_id ?? 'opencode-go',
+          row.active === undefined ? 1 : row.active,
+          row.time_created ?? index + 1,
+          typeof row.value === 'string' ? row.value : JSON.stringify(row.value)
+        );
+      });
+    } else {
+      db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)');
+    }
+  } finally {
+    db.close();
+  }
+  return dbPath;
 }
 
 function jsonResponse(status, body) {
@@ -336,3 +376,200 @@ test('a plain failure with an untouched signal is still just unavailable', async
   });
   assert.strictEqual(result.status, 'unavailable');
 });
+
+maybeSqlite('readGoApiKey reads an active opencode-go key from the v2 credential table', async () => {
+  const { env, dataDir } = withDataDir(null);
+  writeCredentialDb(dataDir, [
+    { id: 'older', time_created: 100, value: { type: 'api', key: 'old-key' } },
+    { id: 'newer', time_created: 200, value: { type: 'key', key: '  v2-key-trimmed  ' } },
+    { id: 'zen', integration_id: 'opencode', time_created: 300, value: { type: 'api', key: 'zen-key' } }
+  ]);
+
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'v2-key-trimmed');
+
+  const calls = [];
+  const collected = await collectGoApi({
+    env,
+    sqlite,
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse(200, LIVE_PAYLOAD);
+    }
+  });
+  assert.strictEqual(collected.status, 'ok');
+  assert.strictEqual(collected.identity, goApiIdentity('v2-key-trimmed'));
+  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer v2-key-trimmed');
+});
+
+maybeSqlite('readGoApiKey accepts type "api" in credential table when no auth.json exists', () => {
+  const { env, dataDir } = withDataDir(null);
+  writeCredentialDb(dataDir, [
+    { time_created: 100, value: { type: 'api', key: 'v2-api-type-key' } }
+  ]);
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'v2-api-type-key');
+});
+
+maybeSqlite('OpenCode selects the release DB by default and honours absolute and relative OPENCODE_DB', () => {
+  const { env, dataDir } = withDataDir(null);
+  writeCredentialDb(dataDir, [{ value: { type: 'key', key: 'release-key' } }]);
+  const filename = 'opencode-local.db';
+  const localPath = writeCredentialDb(
+    dataDir, [{ value: { type: 'key', key: 'development-key' } }], { filename }
+  );
+
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'release-key');
+  assert.strictEqual(readGoApiKey({ ...env, OPENCODE_DB: localPath }, { sqlite }), 'development-key');
+  assert.strictEqual(readGoApiKey({ ...env, OPENCODE_DB: filename }, { sqlite }), 'development-key');
+});
+
+maybeSqlite('OpenCode selects a development-only DB when the release DB is absent', () => {
+  const { env, dataDir } = withDataDir(JSON.stringify({
+    'opencode-go': { type: 'api', key: 'stale-auth-json' }
+  }));
+  writeCredentialDb(dataDir, [{ value: { type: 'key', key: 'development-key' } }], {
+    filename: 'opencode-local.db'
+  });
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'development-key');
+});
+
+test('an explicit in-memory OpenCode DB skips the legacy key even without SQLite', async () => {
+  const { env } = withDataDir(JSON.stringify({ 'opencode-go': { type: 'api', key: 'stale-key' } }));
+  const memoryEnv = { ...env, OPENCODE_DB: ':memory:' };
+  const probes = [];
+  const result = await collectGoApi({
+    env: memoryEnv,
+    sqlite: null,
+    fetch: async (_url, init) => {
+      probes.push(init.headers.Authorization);
+      return jsonResponse(401, {});
+    }
+  });
+  assert.strictEqual(result.status, 'notConfigured');
+  assert.deepStrictEqual(probes, []);
+  assert.strictEqual(readGoApiKey({ ...memoryEnv, TOKEN_MONITOR_OPENCODE_API_KEY: 'explicit-key' }, { sqlite: null }), 'explicit-key');
+});
+
+maybeSqlite('OpenCode selects a migrated Go key unless an active Go key takes precedence', () => {
+  const { env, dataDir } = withDataDir(null);
+  const migrated = { active: null, time_created: 200, value: { type: 'key', key: 'migrated-key' } };
+  const dbPath = writeCredentialDb(dataDir, [
+    migrated,
+    { active: 0, time_created: 300, value: { type: 'key', key: 'inactive-key' } }
+  ]);
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'migrated-key');
+
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, ?)').run(
+      'active', 'opencode-go', 1, 100, JSON.stringify({ type: 'key', key: 'active-key' })
+    );
+  } finally {
+    db.close();
+  }
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'active-key');
+});
+
+maybeSqlite('opencode.db overrides stale auth.json, while env overrides still win', () => {
+  const { env, dataDir } = withDataDir(JSON.stringify({
+    'opencode-go': { type: 'api', key: 'stale-auth-json' }
+  }));
+  writeCredentialDb(dataDir, [
+    { time_created: 100, value: { type: 'key', key: 'fresh-db-key' } }
+  ]);
+
+  assert.strictEqual(readGoApiKey(env, { sqlite }), 'fresh-db-key');
+  assert.strictEqual(
+    readGoApiKey({ ...env, TOKEN_MONITOR_OPENCODE_API_KEY: 'explicit-override' }, { sqlite }),
+    'explicit-override'
+  );
+  assert.strictEqual(
+    readGoApiKey(
+      { ...env, OPENCODE_AUTH_CONTENT: JSON.stringify({ 'opencode-go': { type: 'api', key: 'inline-override' } }) },
+      { sqlite }
+    ),
+    'inline-override'
+  );
+  // A valid restricted inline credential set must not fall back to opencode.db.
+  assert.strictEqual(
+    readGoApiKey(
+      { ...env, OPENCODE_AUTH_CONTENT: JSON.stringify({ opencode: { type: 'api', key: 'zen' } }) },
+      { sqlite }
+    ),
+    ''
+  );
+});
+
+maybeSqlite('missing credential table or missing DB falls back to auth.json', () => {
+  const missingDb = withDataDir(JSON.stringify({
+    'opencode-go': { type: 'api', key: 'fallback-missing-db' }
+  }));
+  assert.strictEqual(readGoApiKey(missingDb.env, { sqlite }), 'fallback-missing-db');
+
+  const v1Db = withDataDir(JSON.stringify({
+    'opencode-go': { type: 'api', key: 'fallback-v1-db' }
+  }));
+  writeCredentialDb(v1Db.dataDir, [], { includeTable: false });
+  assert.strictEqual(readGoApiKey(v1Db.env, { sqlite }), 'fallback-v1-db');
+});
+
+test('SQLite errors and unavailable sqlite fall back to auth.json and close DB handles', () => {
+  const { env, dataDir } = withDataDir(JSON.stringify({
+    'opencode-go': { type: 'api', key: 'fallback-on-error' }
+  }));
+  const fakeDbPath = path.join(dataDir, 'opencode.db');
+  fs.writeFileSync(fakeDbPath, 'not-a-real-db');
+
+  let closes = 0;
+  let openedReadOnly = false;
+  const throwingSqlite = {
+    DatabaseSync: class {
+      constructor(_file, options) {
+        openedReadOnly = Boolean(options?.readOnly);
+      }
+      exec() {}
+      prepare() {
+        return {
+          get() { throw new Error('SQLITE_BUSY: database is locked'); }
+        };
+      }
+      close() { closes++; }
+    }
+  };
+
+  assert.strictEqual(readGoApiKeyFromDb({ env, sqlite: throwingSqlite }), null);
+  assert.strictEqual(openedReadOnly, true);
+  assert.strictEqual(closes, 1);
+  assert.strictEqual(readGoApiKey(env, { sqlite: throwingSqlite }), 'fallback-on-error');
+  assert.strictEqual(closes, 2);
+
+  assert.strictEqual(readGoApiKey(env, { sqlite: null }), 'fallback-on-error');
+});
+
+maybeSqlite('the selected v2 store does not revive auth.json after sign-out', async () => {
+  const { env, dataDir } = withDataDir(JSON.stringify({ 'opencode-go': { type: 'api', key: 'stale-key' } }));
+  writeCredentialDb(dataDir, []);
+  writeCredentialDb(dataDir, [{ value: { type: 'key', key: 'development-key' } }], {
+    filename: 'opencode-local.db'
+  });
+  const result = await collectGoApi({
+    env,
+    sqlite,
+    fetch: async () => assert.fail('should not probe a different credential')
+  });
+  assert.strictEqual(result.status, 'notConfigured');
+});
+
+for (const [name, row] of [
+  ['inactive', { active: 0, value: { type: 'key', key: 'inactive-key' } }],
+  ['OAuth', { value: { type: 'oauth', access: 'tok' } }],
+  ['blank', { value: { type: 'api', key: '   ' } }],
+  ['malformed JSON', { value: '{broken' }]
+]) {
+  maybeSqlite(`an ${name} v2 entry does not fall back to auth.json`, () => {
+    const legacy = JSON.stringify({ 'opencode-go': { type: 'api', key: 'stale-key' } });
+    const { env, dataDir } = withDataDir(legacy);
+    writeCredentialDb(dataDir, [row]);
+    assert.strictEqual(readGoApiKeyFromDb({ env, sqlite }), '');
+    assert.strictEqual(readGoApiKey(env, { sqlite }), '');
+  });
+}

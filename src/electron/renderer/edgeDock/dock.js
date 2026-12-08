@@ -995,11 +995,14 @@ function providerCellNode(cell) {
   const color = limitProviderColor(cell.provider);
   const shown = presentation.displayPercent(cell.remainingPercent, appearance().showLimitUsed === true);
   const value = el('span', 'edge-dock-value');
+  const unlimited = cell.creditsUnlimited ? t('settings.thirdparty.unlimited') : '';
   const hasCreditsAmount = Boolean(cell.credits) && cell.credits.amount !== null && cell.credits.amount !== undefined;
   if (hasCreditsAmount) {
     value.textContent = balanceDisplay.formatCompactMoney(
       cell.credits.amount, cell.credits.currency, appearance().compactTokenUnits, state.locale
     );
+  } else if (unlimited) {
+    value.textContent = '∞';
   } else {
     value.textContent = shown === null ? '--' : `${Math.round(shown)}%`;
   }
@@ -1024,13 +1027,13 @@ function providerCellNode(cell) {
   // so it keeps the normal ink; a balance that does carry a reading — OpenRouter's
   // derived percentage — is still coloured by how tight that reading is.
   const severitySource = cell.severityPercent ?? cell.remainingPercent;
-  value.dataset.severity = hasCreditsAmount && (severitySource === null || severitySource === undefined)
+  value.dataset.severity = (hasCreditsAmount || unlimited) && (severitySource === null || severitySource === undefined)
     ? 'ok'
     : displaySeverity(severitySource);
   node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider)), value);
   // The spinner is decorative and carries no text, so the state it announces is
   // spoken here instead, from the same reading it is drawn from.
-  const spoken = [providerLabel(cell.provider), value.textContent];
+  const spoken = [providerLabel(cell.provider), unlimited || value.textContent];
   if (running > 0) spoken.push(t('edgeDock.runningCount', { count: running }));
   if (waiting > 0) spoken.push(t('edgeDock.waitingCount', { count: waiting }));
   node.setAttribute('aria-label', spoken.join(' '));
@@ -2023,7 +2026,7 @@ function appendLiveRate(card, cell) {
     t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
     sample, mode: cell.rateMode
   });
-  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory, interactive: true });
+  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory });
   // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
     unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
@@ -2539,7 +2542,7 @@ function render(payload) {
   state.payload = payload;
   applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
-  if (surface === 'notch') notchRenderer.applyMotion(payload.motion);
+  if (surface === 'notch') notchRenderer.applyMotion(payload.motion, { syncWave: deferBubbleRender() });
   else updateShape(payload);
   if (surface === 'peek') renderPeek(payload);
   else if (surface === 'rail') renderRail(payload);

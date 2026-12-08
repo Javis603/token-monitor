@@ -259,6 +259,7 @@
                   <option value="JPY" data-i18n="settings.currency.jpy">JPY - Japanese Yen</option>
                   <option value="KRW" data-i18n="settings.currency.krw">KRW - South Korean Won</option>
                   <option value="SGD" data-i18n="settings.currency.sgd">SGD - Singapore Dollar</option>
+                  <option value="TRY" data-i18n="settings.currency.try">TRY - Turkish Lira</option>
                   <option value="TWD" data-i18n="settings.currency.twd">TWD - New Taiwan Dollar</option>
                 </select>
               </div>
@@ -1742,7 +1743,7 @@
           <span class="live-token-rate-icon" aria-hidden="true"></span>
           <span id="liveTokenRateValue" class="live-token-rate-value">— tok/s</span>
         </button>
-        <div id="liveTokenRateCard" class="limit-detail-tooltip live-token-rate-card" popover="manual" role="tooltip">
+        <div id="liveTokenRateCard" class="limit-detail-tooltip live-token-rate-card" popover="manual" role="dialog" aria-labelledby="liveTokenRateCardTitle">
           <div id="liveTokenRateCardBody" class="live-rate-card live-token-rate-card-body" tabindex="-1"></div>
         </div>
         <div class="footer-update-actions">
@@ -1992,6 +1993,7 @@
   <script src="limits/providerOwners/opencode.js"></script>
   <script src="limits/providerOwners/thirdparty.js"></script>
   <script src="limits/providerOwners/workbuddy.js"></script>
+  <script src="overlayScrollbar.js" data-surfaces="widget"></script>
   <script src="app.js"></script>
   </body>
 </html>

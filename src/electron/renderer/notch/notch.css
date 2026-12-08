@@ -118,6 +118,8 @@ html.notch-black .edge-dock-root[data-surface="notch"].is-notch-resting .edge-do
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *,
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::before,
 .edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::after { animation-play-state: paused !important; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave { visibility: hidden; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave i { animation: none !important; }
 .notch-panel {
   --notch-band-height: 34px; --notch-gap-width: 0px; --notch-page-gap: 40px;
   --notch-ink: var(--text); --notch-dim: var(--muted); --notch-faint: color-mix(in srgb, var(--muted) 82%, transparent);
@@ -339,8 +341,8 @@ html:not(.notch-black) .is-notch-attached .notch-panel :is(.notch-week-dates .is
 .notch-sessions-empty { flex: 1; display: grid; place-content: center; text-align: center; gap: 6px; font-size: 11px; color: var(--notch-faint); }
 .notch-empty-title { font: 500 14px/1.4 var(--notch-display); color: var(--notch-dim); }
 .notch-sessions-recent { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-/* Keep overlay scrollbars outside the token and context readouts. */
-.notch-active-list, .notch-recent-list { flex: 1; min-height: 0; margin-right: -12px; padding-right: 12px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--notch-fill-strong) transparent; scrollbar-gutter: stable; }
+/* Extend the scroll box into the existing side gap, keeping readouts aligned. */
+.notch-active-list, .notch-recent-list { flex: 1; min-height: 0; margin-right: -12px; padding-right: 12px; overflow: hidden auto; overscroll-behavior: contain; }
 .notch-active-list:focus-visible, .notch-recent-list:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
 .notch-recent { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: start; min-height: 46px; padding: 6px 0; }
 .notch-recent + .notch-recent { margin-top: 3px; }

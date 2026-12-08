@@ -459,7 +459,8 @@ test('fetchGrokRpcBilling speaks Grok agent stdio x.ai/billing JSON-RPC', async 
 
 function createNativeGrokRpcFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-rpc-path-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Windows can hold a just-exited .exe open briefly (EBUSY on unlink).
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const script = path.join(root, 'billing.cjs');
   fs.writeFileSync(script, `
     const readline = require('node:readline');

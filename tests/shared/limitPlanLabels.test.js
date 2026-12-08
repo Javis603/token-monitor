@@ -93,7 +93,7 @@ test('Claude plan labels accept current names and legacy subscription labels', a
   assert.equal(provider.accountLabel, 'Ultra');
 });
 
-test('Antigravity plan labels compact Google AI plan names for the provider row', async () => {
+test('Antigravity plan labels omit provider prefixes from collected plan names', async () => {
   async function antigravityLabel(accountPlan) {
     const provider = await fetchAntigravityLimits({ antigravityQuotaSource: 'auto' }, {
       antigravityCliQuota: async () => null,
@@ -110,5 +110,6 @@ test('Antigravity plan labels compact Google AI plan names for the provider row'
 
   assert.equal(await antigravityLabel('Google AI Pro'), 'Pro');
   assert.equal(await antigravityLabel('Google AI Ultra'), 'Ultra');
+  assert.equal(await antigravityLabel('antigravity starter quota'), 'Starter Quota');
   assert.equal(await antigravityLabel('Pro'), 'Pro');
 });

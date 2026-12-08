@@ -427,7 +427,7 @@ test('all live-rate surfaces use shared scope for iCloud', () => {
   assert.match(app, /function effectiveLiveTokenRateScope\(\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /function effectiveDisplayLiveTokenRateScope\(scope\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /const liveRateHasScope = state\.settings\.showLiveTokenRate === true\s*&& tokenRateApi\.isSharedSyncMode\(state\.settings\.hubMode\)/);
-  assert.match(main, /function edgeDockLiveRateSample\(visibleStats\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
+  assert.match(main, /function projectDesktopLiveRates\([^)]*\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
 });
 
 test('holding the title mark accelerates from the real rate and keeps rising', () => {
@@ -640,22 +640,16 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
   assert.match(app, /els\.showLiveTokenRateInput\.checked = state\.settings\.showLiveTokenRate === true/);
   assert.match(app, /els\.liveTokenRateScopeInput\.value = state\.settings\.liveTokenRateScope === 'device' \? 'device' : 'all'/);
   assert.match(app, /els\.liveTokenRate\?\.addEventListener\('click', toggleTokenRateMode\)/);
-  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);\s*observeLiveTokenRate\(state\.stats\);/);
-  assert.match(app, /observeLiveTokenRate\(nextStats\);\s*allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(nextStats\)\);/);
+  assert.match(app, /onLiveTokenRatePush\?\.\(\(reading\) => \{\s*widgetLiveRate = reading;\s*renderLiveTokenRate\(\);/);
   assert.match(app, /createLiveTokenRateGroupTracker\([\s\S]*activeMs: LIVE_TOKEN_RATE_ACTIVE_MS[\s\S]*\)/);
   assert.match(app, /const LIVE_TOKEN_RATE_ACTIVE_MS = 8000;/);
   assert.match(app, /const LIVE_TOKEN_RATE_CLEAR_MS = 3 \* 60 \* 1000;/);
   assert.match(app, /clearMs: LIVE_TOKEN_RATE_CLEAR_MS/);
-  assert.match(app, /selectLiveTokenRatePeriods\([\s\S]*stats,[\s\S]*state\.settings\?\.deviceId,[\s\S]*state\.settings\?\.hubMode,[\s\S]*effectiveLiveTokenRateScope\(\)[\s\S]*\)/);
   assert.match(app, /return syncMode && state\.settings\?\.liveTokenRateScope !== 'device' \? 'all' : 'device';/);
-  assert.match(app, /function observeLiveTokenRate\(stats\) \{\s*if \(state\.settings\?\.showLiveTokenRate !== true\) return;/);
-  assert.match(app, /const result = liveTokenRateTracker\.observe\(selection\.entries\);\s*if \(!result\.changed\) return;\s*liveTokenRateHistory\.observe\(result\.sample\);\s*scheduleLiveTokenRateExpiry\(\);/);
   assert.match(app, /const idle = !sample \|\| sample\.idle === true;/);
   assert.match(app, /idle && sample[\s\S]*home\.liveTokenRate\.burnIdleTitle[\s\S]*home\.liveTokenRate\.speedIdleTitle/);
   assert.match(app, /els\.liveTokenRate\.tabIndex = enabled && !obscured \? 0 : -1;/);
   assert.match(app, /els\.liveTokenRate\.setAttribute\('aria-hidden', String\(!enabled \|\| obscured\)\);/);
-  assert.match(app, /if \(!enabled\) resetLiveTokenRateTracking\(\);/);
-  assert.match(app, /if \(state\.settings\.showLiveTokenRate\) observeLiveTokenRate\(state\.stats\);/);
   assert.match(app, /els\.liveTokenRateScopeInput\?\.addEventListener\('change'/);
   assert.match(css, /\.live-token-rate-icon[\s\S]*icons\/actions\/zap\.svg/);
   assert.match(css, /--view-switcher-max-width: min\(112px, max\(0px, calc\(50% - 66px\)\)\)/);
@@ -663,15 +657,17 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
 });
 
 test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
+  assert.match(html, /id="liveTokenRateCard"[^>]*role="dialog"[^>]*aria-labelledby="liveTokenRateCardTitle"/);
   assert.match(html, /id="liveTokenRateCardBody"[^>]*tabindex="-1"/);
   class FixtureNode extends EventTarget {
     states = new Set();
     contains(node) { return node === this || node === this.child; }
-    matches(selector) { return this.states.has(selector); }
+    matches(selector) { return selector.split(', ').some(state => this.states.has(state)); }
   }
   const button = new FixtureNode();
   const document = new EventTarget();
   button.ownerDocument = document;
+  button.focus = () => { document.activeElement = button; };
   const card = new FixtureNode();
   const body = new FixtureNode();
   card.child = body;
@@ -695,18 +691,39 @@ test('the footer card stays open while moving to its scroll area and accepts key
   assert.equal(prepared, 1, 'focus after hover does not redraw the open card');
   assert.equal(dispatch(button, 'keydown', { key: 'PageDown' }), false);
   assert.equal(body.scrollTop, 100);
-  dispatch(card, 'focusout', { relatedTarget: new FixtureNode() });
+  const outside = new FixtureNode();
+  document.activeElement = outside;
+  dispatch(card, 'focusout', { relatedTarget: outside });
   assert.equal(open, false);
+  assert.equal(document.activeElement, outside, 'tabbing away leaves focus on the destination');
   dispatch(button, 'focusin');
   assert.equal(open, true);
   button.states.add(':focus-within');
   dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
-  assert.equal(open, true);
+  assert.equal(open, false, 'mouse focus alone does not keep the tooltip open');
+  button.states.add(':focus-visible');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true, 'keyboard focus keeps the tooltip open');
+  document.activeElement = body;
   dispatch(document, 'keydown', { key: 'Escape', isComposing: true });
   assert.equal(open, true);
+  assert.equal(document.activeElement, body);
   dispatch(document, 'keydown', { key: 'Escape' });
   assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'Escape returns focus from the card to its trigger');
+  dispatch(button, 'focusin');
+  document.activeElement = body;
+  dispatch(card, 'pointerdown');
+  dispatch(card, 'pointerleave', { relatedTarget: outside });
+  assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'leaving after a press inside the card returns focus to its trigger');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerdown');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false, 'clicking an already keyboard-focused trigger allows pointer dismissal');
   button.states.delete(':focus-within');
+  button.states.delete(':focus-visible');
   dispatch(button, 'focusin');
   card.states.add(':hover');
   dispatch(button, 'focusout', { relatedTarget: new FixtureNode() });
@@ -721,10 +738,12 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   const { translate } = require(path.join(rendererDir, 'i18n.js'));
   const cardUpdates = [];
   const classList = { toggle() {}, remove() {} };
-  const body = { scrollTop: 0 };
+  const body = { scrollTop: 0, ownerDocument: { createElement: () => ({ childNodes: [] }) } };
   const button = { classList, dataset: {}, setAttribute(key, value) { this[key] = value; } };
   let open = false;
-  let sample = { revision: 1, speed: 38, burn: 1000, idle: false, devices: [], deviceCount: 1 };
+  let hidden = false;
+  let receiveReading;
+  const sample = { revision: 1, speed: 38, burn: 1000, idle: false, devices: [], deviceCount: 1 };
   const history = [{ at: 1000, speed: 38, burn: 1000 }];
   let titleFrame;
   const context = vm.createContext({
@@ -735,26 +754,39 @@ test('footer updates while closed, builds the latest card on open, and ignores t
       return { refresh() {}, getSnapshot: () => ({ displayRate: 200, mode: 'speed', phase: 'boosting' }) };
     } },
     currentTokenRateValue: () => ({ burn: false, rate: 38 }), prefersReducedMotion: () => false, tokenRateText: String,
-    liveTokenRateTracker: { getSample: () => sample }, liveTokenRateHistory: { getSamples: () => history },
+    widgetLiveRate: { sample, history },
     liveTokenRateRenderedRevision: 1, syncLiveTokenRateFooterState() {},
+    liveTokenRateRenderPending: false, isRendererWindowHidden: () => hidden,
+    syncPluginLimitsDemand() {}, syncPluginTrayDemand() {}, pluginViewHost: null,
+    cancelTokenRateBoost() {}, applyFloatingBubbleState() {},
+    isSettingsSurfaceVisible: () => false, settingsDomSyncPending: false, ensureServiceStatusTicker() {},
+    statsRenderScheduler: { visibilityChanged: () => true, flush() {} },
     currentLocale: () => 'en', effectiveCompactTokenUnits: () => 'western', effectiveLiveTokenRateScope: () => 'device',
+    toggleTokenRateMode() {}, rendererDom: { reconcileChildren() {} },
     t: (key, values) => translate('en', key, values),
-    window: { TokenMonitorLiveRateCard: { ...cardApi, render: (_, options) => cardUpdates.push(options) } }
+    window: {
+      tokenMonitor: { onLiveTokenRatePush(handler) { receiveReading = handler; } },
+      TokenMonitorLiveRateCard: { ...cardApi, render(_, options) { cardUpdates.push(options); return { figure: {}, title: {} }; } },
+      TokenMonitorPressActivation: { activateOnPress() {} }
+    }
   });
   const section = (start, stop) => app.slice(app.indexOf(start), app.indexOf(stop));
-  vm.runInContext(section('const tokenRateBoost =', 'const liveTokenRateTracker =')
+  vm.runInContext(section('const tokenRateBoost =', 'let widgetLiveRate =')
     + section('function renderLiveTokenRate(', 'function syncLiveTokenRateFooterState(')
+    + section('function handleWindowVisibilityChange(', "document.addEventListener('visibilitychange'")
+    + section('window.tokenMonitor.onLiveTokenRatePush?.', 'window.tokenMonitor.onStatsPush?.')
     + section('function renderTitleTokenRate(', 'function startTokenRateBoost('), context);
   context.renderTokenRate();
   assert.equal(context.els.liveTokenRateValue.textContent, '38 tok/s');
   assert.equal(cardUpdates.length, 0);
-  sample = { ...sample, speed: 40 };
+  context.widgetLiveRate.sample = { ...sample, speed: 40 };
   history.push({ at: 2000, speed: 40, burn: 1000 });
   context.renderLiveTokenRate();
   assert.match(button['aria-label'], /40 tok\/s/);
   assert.equal(cardUpdates.length, 0);
   context.renderLiveTokenRate(true);
   assert.equal(cardUpdates[0].details.reading, '40 tok/s');
+  assert.equal(cardUpdates[0].details.secondary, '≈ 1.0K TPM');
   assert.equal(cardUpdates[0].history.length, 2);
   open = true;
   titleFrame();
@@ -764,7 +796,48 @@ test('footer updates while closed, builds the latest card on open, and ignores t
   body.scrollTop = 19;
   context.renderTokenRate();
   assert.equal(cardUpdates[1].details.reading, '1.0K TPM');
+  assert.equal(cardUpdates[1].details.secondary, '≈ 40 tok/s');
   assert.equal(body.scrollTop, 19);
+
+  hidden = true;
+  context.handleWindowVisibilityChange();
+  receiveReading({ sample: { ...sample, burn: 2000 }, history });
+  receiveReading({ sample: { ...sample, burn: 3000 }, history });
+  assert.equal(cardUpdates.length, 2, 'hidden pushes leave the DOM untouched');
+  assert.equal(context.els.liveTokenRateValue.textContent, '1.0K TPM');
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 3);
+  assert.equal(context.els.liveTokenRateValue.textContent, '3.0K TPM');
+
+  hidden = true;
+  receiveReading({ sample: { ...sample, burn: 4000 }, history });
+  context.statsRenderScheduler.flush = () => context.renderLiveTokenRate();
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 4, 'a stats flush that rendered the rate avoids a second paint');
+  assert.equal(context.els.liveTokenRateValue.textContent, '4.0K TPM');
+});
+
+test('rolling back a rejected disable keeps the last shared speed card reading', async () => {
+  const settings = { showLiveTokenRate: true };
+  const original = { sample: { speed: 42 }, history: [{ speed: 40 }, { speed: 42 }] };
+  let change;
+  const context = {
+    state: { settings }, widgetLiveRate: original,
+    tokenRateApi: { isSharedSyncMode: () => false },
+    els: { showLiveTokenRateInput: { checked: false, addEventListener: (_, handler) => { change = handler; } } },
+    renderLiveTokenRate() {},
+    async saveAppearanceFromControls() {
+      assert.equal(settings.showLiveTokenRate, false, 'the optimistic update hides the card');
+      settings.showLiveTokenRate = true;
+      throw new Error('settings write failed');
+    }
+  };
+  vm.runInNewContext(app.slice(app.indexOf('els.showLiveTokenRateInput.addEventListener('), app.indexOf('function saveLiveTokenRateScope(')), context);
+  await assert.rejects(change(), /settings write failed/);
+  assert.equal(settings.showLiveTokenRate, true);
+  assert.equal(context.widgetLiveRate, original);
 });
 
 test('compact display surfaces can render live rates independently of the footer setting', () => {
@@ -796,7 +869,7 @@ test('compact display surfaces can render live rates independently of the footer
   assert.match(app, /if \(mode === 'liveTokenRate'\) \{[\s\S]*liveTokenRateTrayLayout\(\)/);
   assert.match(app, /if \(isSettingsSurfaceVisible\(\)\) refreshTrayComposers\(\)/);
   assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(nextStats\)\);\s*observeDisplayLiveTokenRates\(nextStats\)/);
-  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);\s*observeLiveTokenRate\(state\.stats\);\s*observeDisplayLiveTokenRates\(state\.stats\)/);
+  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);\s*observeDisplayLiveTokenRates\(state\.stats\)/);
   assert.match(app, /liveTokenRates: options\.liveTokenRates \|\| displayLiveTokenRateSamples\(\)/);
   assert.match(app, /renderFloatingBubbleContent\(\);\s*if \(isSettingsSurfaceVisible\(\)\) refreshTrayComposers\(\)/);
   assert.match(app, /trayContentInput\.value = \['tokens',[\s\S]*'liveTokenRate'/);

@@ -112,7 +112,7 @@
    fill: a filter applies after the meter's own rounded clip, which the scaled
    fill's corners need. */
 .edge-dock-cell.is-focused .edge-dock-ring-fill,
-.limit-row[data-limit-history]:is(:hover, :focus-visible, .is-history-active) .limit-meter {
+.limit-row[data-limit-history]:is(:hover:not(:has(.codex-reset-forecast:hover)), :focus-visible, .is-history-active) .limit-meter {
   filter: drop-shadow(0 0 3px var(--mark-glow-color));
 }
 .limit-row[data-limit-history] .limit-meter { transition: filter 180ms ease; }
@@ -121,6 +121,73 @@
   :root:not([data-reduce-motion="off"]) .limit-row[data-limit-history] .limit-meter { transition: none; }
 }
 * { box-sizing: border-box; }
+/* The bare pseudo-element selectors leave panel-specific scrollbar hiding in charge. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: rgba(var(--overlay-rgb), .24);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: rgba(var(--overlay-rgb), .36); }
+::-webkit-scrollbar-thumb:active { background-color: rgba(var(--overlay-rgb), .48); }
+
+.tm-overlay-scroll { scrollbar-width: none; -webkit-app-region: no-drag; }
+.tm-overlay-scroll::-webkit-scrollbar { display: none; }
+.tm-overlay-scrollbar-layer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 1000;
+  width: 100px;
+  height: 100px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+.tm-overlay-scrollbar-layer::backdrop { background: transparent; pointer-events: none; }
+.tm-overlay-scrollbar-track {
+  position: absolute;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  -webkit-app-region: no-drag;
+}
+.tm-overlay-scrollbar-layer.is-visible .tm-overlay-scrollbar-track { opacity: 1; }
+.tm-overlay-scrollbar-thumb {
+  position: absolute;
+  border-radius: 999px;
+  background-color: rgba(var(--overlay-rgb), .28);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+}
+.tm-overlay-scrollbar-track[data-axis="y"] > .tm-overlay-scrollbar-thumb {
+  right: 15%;
+  top: var(--tm-thumb-start);
+  width: 40%;
+  height: var(--tm-thumb-length);
+}
+.tm-overlay-scrollbar-track[data-axis="x"] > .tm-overlay-scrollbar-thumb {
+  left: var(--tm-thumb-start);
+  bottom: 15%;
+  width: var(--tm-thumb-length);
+  height: 40%;
+}
+.tm-overlay-scrollbar-track:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb {
+  background-color: rgba(var(--overlay-rgb), .52);
+}
+.tm-overlay-scrollbar-track[data-axis="y"]:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb { width: 65%; }
+.tm-overlay-scrollbar-track[data-axis="x"]:is(.is-hovered, .is-dragging) > .tm-overlay-scrollbar-thumb { height: 65%; }
+:root[data-reduce-motion="on"] :is(.tm-overlay-scrollbar-track, .tm-overlay-scrollbar-thumb) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) :is(.tm-overlay-scrollbar-track, .tm-overlay-scrollbar-thumb) { transition: none; }
+}
+@media (forced-colors: active) {
+  .tm-overlay-scrollbar-thumb { border: 1px solid CanvasText; }
+}
+
 html, body {
   width: 100%;
   height: 100%;
@@ -8025,6 +8092,19 @@ html.is-windows .limit-live-badge {
   font: inherit;
   text-align: left;
 }
+button.live-rate-figure { cursor: pointer; transition: background-color 140ms ease; }
+button.live-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
+button.live-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.live-rate-swap {
+  position: absolute;
+  right: -12px;
+  top: 0;
+  color: var(--muted);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1; }
 .live-rate-figure strong {
   font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
   font-size: 30px;
@@ -8057,58 +8137,47 @@ html.is-windows .limit-live-badge {
 .live-rate-model-value { color: var(--muted); text-align: right; white-space: nowrap; }
 
 .live-token-rate-card {
-  --live-rate-popover-bg: rgba(var(--glass-rgb), max(var(--glass-alpha), 0.9));
   --live-rate-card-gap: 5px;
+  --live-rate-card-border: 1px;
   position-anchor: --footer-live-rate;
-  top: 8px;
-  bottom: calc(anchor(top) + var(--live-rate-card-gap));
-  right: auto;
-  left: anchor(center);
-  translate: -50% 0;
-  width: 280px;
-  height: auto;
+  /* The area above the anchor caps long lists without stretching short cards. */
+  position-area: top center;
+  inset: auto;
+  align-self: end;
+  margin-bottom: var(--live-rate-card-gap);
+  width: calc(280px + 2 * var(--live-rate-card-border));
   max-width: calc(100vw - 24px);
+  max-height: calc(100% - var(--live-rate-card-gap) - 8px);
   box-sizing: border-box;
+  border-width: var(--live-rate-card-border);
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  align-items: end;
   padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
 }
 .live-token-rate-card-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
-  box-sizing: border-box;
-  max-height: 100%;
+  align-content: start;
   padding: var(--live-rate-card-padding);
-  border-radius: 14px;
-  background: var(--live-rate-popover-bg);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 0 0 1px var(--line);
-  backdrop-filter: blur(28px) saturate(115%);
+  border-radius: inherit;
   color: var(--text);
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   -webkit-app-region: no-drag;
 }
 .live-token-rate-card:popover-open .live-token-rate-card-body { pointer-events: auto; }
 /* Bridge the gap so the card stays open while the pointer moves up to scroll. */
 .live-token-rate-card:popover-open::before {
   position: absolute;
-  inset: auto 0 calc(-1 * var(--live-rate-card-gap));
-  height: var(--live-rate-card-gap);
+  inset: auto 0 calc(-1 * (var(--live-rate-card-gap) + var(--live-rate-card-border)));
+  height: calc(var(--live-rate-card-gap) + var(--live-rate-card-border));
   pointer-events: auto;
   content: '';
 }
 .live-token-rate-card::after {
   right: auto;
   left: calc(50% - 4px);
-  background: var(--live-rate-popover-bg);
-  border-color: var(--line);
 }
 
 .live-token-rate:hover {
@@ -9004,6 +9073,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .detail-role-user { color: #bda5f5; }
 .detail-role-sep { color: var(--muted); }
 .detail-turn-title { color: var(--muted); }
+.detail-reply-text { white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .session-group-overview { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 0 6px; color: var(--muted); font-size: 0.625rem; }
 .session-group-section-heading { margin: 8px 0 2px; color: var(--muted); font-size: 0.625rem; font-weight: 400; }
 .session-group-section-heading.is-first { margin-top: 0; }
@@ -11167,7 +11237,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-main-detach svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .plugin-main-page > .plugin-action-error { order: -1; margin: 0; }
 .plugin-main-detach:hover { color: var(--text); }
-.plugin-main-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 2px; }
+.plugin-main-content { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
 .plugin-main-heading h2:focus-visible, .plugin-main-detach:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 
 
@@ -11456,7 +11526,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-catalog-dialog::backdrop { background: rgba(0, 0, 0, .48); }
 .plugin-catalog-dialog-head, .plugin-catalog-dialog-footer { display: flex; align-items: center; gap: 12px; padding: 12px 16px; flex: 0 0 auto; }
 .plugin-catalog-dialog-head { border-bottom: 1px solid var(--line); }
-.plugin-catalog-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; scrollbar-width: thin; }
+.plugin-catalog-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
 .plugin-catalog-dialog-footer { border-top: 1px solid var(--line); justify-content: flex-end; }
 .plugin-catalog-dialog-footer button, .plugin-update-action { border: 1px solid var(--line); border-radius: 6px; background: rgba(var(--overlay-rgb), .05); color: var(--text); padding: 6px 10px; font: inherit; font-size: .6875rem; cursor: pointer; }
 .plugin-dialog-close { margin-inline-start: auto; width: 36px; height: 36px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 1.25rem; cursor: pointer; }

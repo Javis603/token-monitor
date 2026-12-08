@@ -2853,9 +2853,11 @@ function startCollector(options) {
           dateKey: saved.dateKey,
           calendarKey: saved.calendarKey,
           sessionIdentityVersion: saved.sessionIdentityVersion,
-          today: saved.today,
-          month: saved.month,
-          allTime: saved.allTime,
+          // Normalize persisted periods once at the disk boundary so warm ticks
+          // and downstream archive replay never see legacy aliases or missing maps.
+          today: normalizePeriod(saved.today, { projectsEnabled: options.projectsEnabled }),
+          month: normalizePeriod(saved.month, { projectsEnabled: options.projectsEnabled }),
+          allTime: normalizePeriod(saved.allTime, { projectsEnabled: options.projectsEnabled }),
           t3Titles: saved.t3Titles,
           todayT3Titles: saved.todayT3Titles,
           catalogTitleSources: saved.catalogTitleSources,
@@ -2876,9 +2878,11 @@ function startCollector(options) {
         // re-merge the old WSL totals before the first full tick clears them.
         wslAnchor = options.wslScanEnabled === true ? (saved.wslBundle || null) : null;
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
-        // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
-        // a full scan on the first interval tick (see loop()).
-        if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
+        // A saved legacy range has no extra day for daily publication. Keep the
+        // anchor for previews and let the first interval tick rebuild it.
+        const needsDailyRescan = options.dailySessionSyncEnabled === true
+          && anchor.nativePastRanges && !anchor.dailySessionPastDays;
+        if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
       }
     } catch (_) {}
   }

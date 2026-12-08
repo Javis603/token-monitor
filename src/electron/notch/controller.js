@@ -92,15 +92,23 @@ function normalizeNotchShape(value) {
   return ['auto', 'notch', 'pill'].includes(value) ? value : 'auto';
 }
 
+function sanitizeNativeWaveBars(raw) {
+  return (Array.isArray(raw) ? raw.slice(0, 20) : [])
+    .filter(b => b && [b.x, b.y, b.width, b.height].every(Number.isFinite)
+      && Math.abs(b.x) <= 10000 && Math.abs(b.y) <= 10000 && b.width > 0 && b.width <= 1000 && b.height > 0 && b.height <= 1000)
+    .map(({ x, y, width, height, color }) => ({ x, y, width, height, color: typeof color === 'string' && color.length <= 64 ? color : 'rgb(255,255,255)' }));
+}
+
 // One persistent panel shell shares data with the side dock; window ownership,
 // intent and IPC are independent.
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
-  nativeGlass = () => false, liquidGlass = () => null, createGlass, applyShapeMask,
+  nativeGlass = () => false, liquidGlass = () => null, createGlass, createNativeWave, applyShapeMask,
   onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
   const surfaces = ['notch'];
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
+  let nativeWave = null, nativeWaveBars = [], nativeWaveEpoch = 0;
   let materialKey = '', running = false, expanded = false, peeked = false, hoverTicked = false, locked = false;
   // `entering` hides the summary for one layout so it can spring out from the
   // bare shell; `entrancePending` asks a cold start to do that on first reveal.
@@ -262,6 +270,27 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     catch (error) { logger(`[top-notch] ${surface} glass cleanup failed: ${error.message}`); }
   }
 
+  const resetNativeWave = () => { nativeWaveBars = []; nativeWaveEpoch += 1; };
+
+  function disposeNativeWave(windowClosed = false) {
+    const previous = nativeWave;
+    nativeWave = null; resetNativeWave();
+    try { previous?.dispose({ windowClosed }); }
+    catch (error) { logger(`[top-notch] native wave cleanup failed: ${error.message}`); }
+  }
+
+  function syncNativeWave() {
+    if (!nativeWave) return;
+    const allowed = alive(windows.notch) && ready.notch && !expanded && !motion && !(progress > 0)
+      && !shellHidden() && entranceHold === null && !prefersReducedMotion() && summaryVisible() && summaryMeasured;
+    try { nativeWave.update(allowed ? nativeWaveBars : []); }
+    catch (error) {
+      logger(`[top-notch] native wave unavailable: ${error.message}`);
+      disposeNativeWave();
+      send('notch');
+    }
+  }
+
   function materialFailed(surface, error) {
     disposeGlass(surface);
     nativeMaterial[surface] = false;
@@ -326,8 +355,9 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     const measurementKey = hasSummary ? JSON.stringify([data.summary, zoom(), current.display.id, current.geometry]) : null;
     if (!hasSummary) summaryMeasurement = null;
     else if (!summaryMeasured && summaryMeasurement?.key !== measurementKey) summaryMeasurement = { id: ++summaryGeneration, key: measurementKey, measuring: true };
-    const payload = { ...base, expanded, visible: expanded, quietFullScreen: fullScreen, motion: frame,
+    const payload = { ...base, expanded, visible: expanded, quietFullScreen: fullScreen, motion: frame ? { ...frame, nativeWaveEpoch } : frame,
       nativeHardwareShade: glass.notch?.hardwareShade === true,
+      nativeWave: Boolean(nativeWave) && !prefersReducedMotion(),
       geometry: { ...current.geometry, summaryBudget: current.summaryBudget, headerX: current.closed.x - (viewport || current.canvas).x, headerWidth: current.closed.width,
         flare: current.geometry.notched ? NOTCH_METRICS.openFlare : 0,
         gapOffset: current.geometry.centerX - current.geometry.gapWidth / 2 - current.closed.x,
@@ -370,7 +400,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return { left: left - origin, right: right - origin };
   }
 
-  function paint(current, points, value, height, extra = {}) {
+  function paint(current, points, value, height, extra = {}, { deferMotion = false } = {}) {
     commands = points; progress = value;
     const canvas = viewport || current.canvas;
     const headerHeight = current.geometry.gapWidth > 0 ? current.geometry.height : current.geometry.height * Math.max(0, 1 - value);
@@ -378,7 +408,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // so it grows and shrinks inside the outline instead of fading over it.
     const xs = points.flatMap(([, ...values]) => values.filter((_, i) => i % 2 === 0));
     const contentScale = current.open.width > 0 ? (Math.max(...xs) - Math.min(...xs)) / current.open.width : 1;
-    frame = { shape: null, progress, contentScale, bodyHeight: Math.max(0, height - headerHeight), headerHeight,
+    frame = { shape: null, progress, moving: Boolean(motion), nativeWaveEpoch, contentScale, bodyHeight: Math.max(0, height - headerHeight), headerHeight,
       summaryHeight: peeked && !expanded ? current.peek.height : current.geometry.height,
       summaryScale: peeked && !expanded ? current.peek.height / current.closed.height : 1, summaryIconInset: current.summaryIconInset,
       summaryEdges: summaryEdges(current), bodyBox: { x: current.open.x - canvas.x, width: current.open.width }, ...extra };
@@ -403,7 +433,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     // renderer's SVG fallback with this completed frame, not at spring settle.
     if (hadMaterial && nativeMaterial.notch !== true) send('notch', current);
     paintBlur(current, value);
-    if (alive(windows.notch) && ready.notch) windows.notch.webContents.send('topNotch:motion', frame);
+    syncNativeWave();
+    if (!deferMotion && alive(windows.notch) && ready.notch) windows.notch.webContents.send('topNotch:motion', frame);
   }
 
   // The progressive blur is a separate click-through material window under the
@@ -494,6 +525,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (ready.notch && summaryVisible() && !summaryMeasured && summaryMeasurement?.measuring !== false) {
       send('notch', current); visibility(); return;
     }
+    let deferredMotion = false;
     const key = JSON.stringify([current, zoom()]);
     if (layoutKey !== key) {
       layoutKey = key;
@@ -505,19 +537,20 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       if (changedShape) {
         // A camera-attached shell and a capsule have different path topology.
         // Crossing displays lands directly; old in-flight frames are discarded.
-        motion = null;
+        motion = null; resetNativeWave();
         progress = expanded ? 1 : 0;
         windows.notch.webContents.send('topNotch:animate', { id: ++motionGeneration, duration: 0 });
       }
       if (!previous || !ready.notch || changedShape || settleSummary) {
         if (settleSummary) {
-          settleSummary = false; motion = null;
+          settleSummary = false; motion = null; resetNativeWave();
           windows.notch.webContents.send('topNotch:animate', { id: ++motionGeneration, duration: 0 });
         }
         viewport = current.canvas;
         windows.notch.setBounds(viewport);
         progress = expanded ? 1 : 0;
-        paint(current, targetCommands(current), progress, restingBounds(current).height);
+        deferredMotion = Boolean(changedShape);
+        paint(current, targetCommands(current), progress, restingBounds(current).height, {}, { deferMotion: deferredMotion });
       } else {
         // Keep both endpoints inside the native canvas until the visible shell
         // finishes shrinking. All coordinates retain their global position.
@@ -534,6 +567,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       }
     }
     send('notch', current);
+    if (deferredMotion && alive(windows.notch) && ready.notch && frame) windows.notch.webContents.send('topNotch:motion', frame);
     visibility();
   }
 
@@ -560,6 +594,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (!hidden) syncVisibility();
     if (win.getOpacity() !== opacity) win.setOpacity(opacity);
     if (hidden) syncVisibility();
+    syncNativeWave();
     syncCapture();
   }
 
@@ -626,6 +661,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     const travel = toHeight - fromHeight;
     const velocity = motion && Math.abs(travel) > 0.5 ? Math.max(-30, Math.min(30, (motion.rate || 0) / travel)) : 0;
     const id = ++motionGeneration;
+    resetNativeWave();
     motion = { id, current, from: commands || endpoints(current)[0], to: targetCommands(current),
       fromProgress, target, fromHeight, toHeight, spring, velocity, rate: 0, peek: peeked,
       fromSummaryHeight: frame?.summaryHeight ?? current.geometry.height,
@@ -843,12 +879,14 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   function resetShellMotion() {
     motion = commands = frame = null; progress = 0; layoutKey = '';
     viewport = viewportDisplayId = null;
+    resetNativeWave();
   }
 
   function destroyWindows() {
     panelLimitsDemand = false;
     stopScrollMonitor();
     destroyBlur();
+    disposeNativeWave();
     resetShellMotion(); refreshInFlight = null;
     summaryMeasured = false; summaryMeasurement = null; settleSummary = false;
     lastHidden = null;
@@ -895,8 +933,12 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
           if (windows[s] !== win) return;
           windows[s] = null; delete ignoredMouse[s]; ready[s] = false; shapes[s] = null; lastSent[s] = '';
           disposeGlass(s); nativeMaterial[s] = false;
-          if (s === 'notch') { motion = null; pointerInside = capturing = false; lastHidden = null; stopScrollMonitor(); }
+          if (s === 'notch') { disposeNativeWave(true); motion = null; pointerInside = capturing = false; lastHidden = null; stopScrollMonitor(); }
         });
+        if (s === 'notch' && platform === 'darwin' && createNativeWave) {
+          try { nativeWave = createNativeWave(win) || null; }
+          catch (error) { logger(`[top-notch] native wave unavailable: ${error.message}`); }
+        }
         nativeMaterial[s] = key === 'vibrancy';
         if (key === 'liquid') {
           try { glass[s] = createGlass?.(win) || null; nativeMaterial[s] = Boolean(glass[s]); }
@@ -913,6 +955,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         const releaseQuota = () => {
           if (windows[s] !== win) return;
           panelLimitsDemand = false; ready[s] = false;
+          if (s === 'notch') { resetNativeWave(); syncNativeWave(); }
           onWebSurfaceChanged();
         };
         win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (!inPlace && mainFrame !== false) releaseQuota(); });
@@ -957,6 +1000,13 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         || !Number.isFinite(payload?.elapsed) || payload.elapsed < motion.elapsed) return;
       if (entranceHold === motion.id) { entranceHold = null; visibility(); }
       advanceMotion(Math.max(0, payload.elapsed));
+    },
+    'topNotch:nativeWave': (event, payload) => {
+      if (ownedSender(event.sender) !== 'notch' || payload?.epoch !== nativeWaveEpoch) return;
+      nativeWaveBars = sanitizeNativeWaveBars(payload?.bars);
+      syncNativeWave();
+      // Self-heal if OS reduced-motion flipped in main before a render push reached the page.
+      if (nativeWaveBars.length > 0 && prefersReducedMotion()) send('notch');
     },
     'topNotch:size': (event, payload) => {
       if (ownedSender(event.sender) !== 'notch') return;

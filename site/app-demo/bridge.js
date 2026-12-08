@@ -10,6 +10,7 @@
 import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats, homepageDemoStats } from "./demoFleet.js";
 import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
+import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
 
 var params = new URLSearchParams(window.location.search);
@@ -27,6 +28,7 @@ function getDemoHost() {
   }
 }
 var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
+var widgetRateHistory = tokenRate.createLiveTokenRateHistory();
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
 // The website presents the App in dark appearance, including standalone demo pages.
@@ -40,6 +42,9 @@ var hostLayout = null;
 // The hero's dashboard is a product preview fixed at its top; leaving any of
 // its overflow regions scrollable would capture the page's wheel gestures.
 if (embed === "hero") {
+  // The poster already shows the initial readings at rest. Suppress the
+  // Dashboard's entrance motion until the first populated frame is visible.
+  settings.reduceMotion = "on";
   var heroEmbedStyle = document.createElement("style");
   heroEmbedStyle.textContent = ".dash-stage,.dash-topo-col-scroll,.dash-quotas-list,.dash-legend,.dash-ledger{overflow:hidden!important;}";
   document.head.appendChild(heroEmbedStyle);
@@ -415,9 +420,31 @@ function heroReady() {
   if (!hostedHero) startHeroUpdates();
 }
 
+function widgetRateScope() {
+  return tokenRate.isSharedSyncMode(settings.hubMode) && settings.liveTokenRateScope !== "device" ? "all" : "device";
+}
+
+function publishWidgetLiveRate() {
+  if (settings.showLiveTokenRate !== true) {
+    widgetRateHistory.reset();
+    return;
+  }
+  // The demo derives each reading from a pair of snapshots. Its timestamp
+  // identifies the tick when the temporary tracker starts at revision one.
+  var rate = widgetRateScope() === "device" ? current.localLiveRate : current.liveRate;
+  var sample = rate ? { ...rate, revision: rate.sampledAt } : null;
+  if (sample) widgetRateHistory.observe(sample);
+  emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
+}
+
 function updateDemoSettings(patch) {
+  var rateWasEnabled = settings.showLiveTokenRate;
+  var previousRateScope = widgetRateScope();
   settings = Object.assign({}, settings, patch);
   emit("onSettingsPush", clone(settings));
+  var scopeChanged = previousRateScope !== widgetRateScope();
+  if (scopeChanged) widgetRateHistory.reset();
+  if (rateWasEnabled !== settings.showLiveTokenRate || scopeChanged) publishWidgetLiveRate();
   if (surface) renderDock();
   return settings;
 }
@@ -434,7 +461,9 @@ var handlers = {
     seedDashboardRates();
     return current.stats;
   },
-  "dashboard.ready": function () { if (embed === "hero") heroReady(); },
+  "dashboard.ready": function () {
+    if (embed === "hero") requestAnimationFrame(() => requestAnimationFrame(heroReady));
+  },
   "signalContentReady": function () {
     if (embed === "hero-widget") heroReady();
     else if (trayPreview) toHost({ event: "trayReady" });
@@ -499,6 +528,7 @@ function api(path) {
     get: function (_target, key) {
       if (key === "then" || typeof key === "symbol") return undefined;
       if (path === "limits" && key === "openHistory" && embed === "hero-widget") return undefined;
+      if (key === "onDashboardLiveRates") return undefined;
       if (/^on[A-Z]/.test(key)) return subscribe(key);
       return api(path ? path + "." + key : key);
     },
@@ -527,6 +557,7 @@ function refreshDemo(snapshot) {
   if (snapshot === current) return;
   current = snapshot;
   emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
+  publishWidgetLiveRate();
   if (surface) renderDock();
 }
 var unsubscribeDemo;
@@ -536,6 +567,7 @@ var heroFirstTick;
 function startHeroUpdates() {
   if (!heroPreview || heroVisibleAt !== undefined) return;
   heroVisibleAt = performance.now();
+  if (embed === "hero") updateDemoSettings({ reduceMotion: __TM_DEFAULT_SETTINGS__.reduceMotion });
   // Give the matched first frame one normal tick before changing its numbers.
   heroFirstTick = window.setTimeout(function () {
     heroFirstTick = undefined;

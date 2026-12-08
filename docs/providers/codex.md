@@ -89,6 +89,8 @@ The live system account stays visible alongside enabled managed accounts. Compos
 
 Reset-credit data supplements quota when available. Empty quota can receive one bounded retry for plans expected to expose windows; do not turn absence into zero.
 
+Top-up credits from the OAuth usage response or RPC rate-limit snapshot are emitted as an unmetered `credits` billing window (`currency: 'CREDITS'`, `showMeter: false`) when `unlimited` is true or a non-negative balance is present with `has_credits` or a positive amount. A zero balance is shown when the response has `has_credits: true`. Missing balances and zeros without that flag are omitted. The wallet has no inferred quota percentage in Home or Notch. Settings → AI Usage Limits → Visible usage items controls the current balance across surfaces.
+
 Plan labels come from the quota response's plan type. Display `prolite`, `pro` and `promax` as Pro 100, Pro 200 and Pro 500, the names Codex's status view uses for those tiers. The numbers are the monthly price, not a usage multiplier, so a tier name never implies a fixed quota multiple.
 
 ## Login and account switching

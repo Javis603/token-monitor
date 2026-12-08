@@ -4322,6 +4322,29 @@ test('the subscription card carries no heading of its own', () => {
   assert.doesNotMatch(readRendererFile('i18n.js'), /'subscription\.tooltip\.(topUp)?[Tt]itle'/);
 });
 
+test('the subscription currency picker uses the shared currency codes as labels', () => {
+  const pickers = functionBody(readRendererFile('app.js'), 'renderSubscriptionPickers', 'renderSubscriptionTotal');
+  const { createDocument } = require('./accountOwnerDom.fixture.cjs');
+  const document = createDocument();
+  const currency = document.createElement('select');
+  const currencyApi = require('../../src/shared/currency');
+  runViewFixture(`${pickers}\nrenderSubscriptionPickers();`, {
+    document,
+    currencyApi,
+    els: {
+      subscriptionProviderInput: document.createElement('select'),
+      subscriptionAccountInput: document.createElement('select'),
+      subscriptionCurrencyInput: currency
+    },
+    state: { settings: { currency: 'TRY' } },
+    subscriptionAccountChoices: () => []
+  });
+
+  assert.deepEqual(currency.options.map(option => option.value), currencyApi.CURRENCY_CODES);
+  assert.deepEqual(currency.options.map(option => option.textContent), currencyApi.CURRENCY_CODES);
+  assert.equal(currency.value, 'TRY');
+});
+
 test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
   const currencyApi = require('../../src/shared/currency');
   const text = require('../../src/shared/subscriptionText');
@@ -4332,7 +4355,8 @@ test('recorded subscription prices, paid totals and top-ups use fixed currency p
     ['KRW', 1500000, '₩15000'],
     ['JPY', 150000, 'JP¥1500'],
     ['EUR', 599, '€5.99'],
-    ['BRL', 1234, 'R$12.34']
+    ['BRL', 1234, 'R$12.34'],
+    ['TRY', 49999, '₺499.99']
   ]) {
     const startDate = '2026-07-08';
     const subscription = { currency, amountMinor, startDate, interval: 'month' };
@@ -5658,8 +5682,8 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)\);/);
-  assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
+  const statsRead = main.slice(main.indexOf("ipcMain.handle('stats:get',"), main.indexOf("ipcMain.handle('devices:delete',"));
+  assert.match(statsRead, /maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.

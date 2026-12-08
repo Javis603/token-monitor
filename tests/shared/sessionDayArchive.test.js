@@ -133,14 +133,15 @@ test('an older capture never replaces a newer day', () => {
   assert.equal(archive.sessions['claude:s'].days[dayKey(1)].session.totalTokens, 9);
 });
 
-test('days older than the longest range are pruned when the day advances', () => {
+test('the 31-day archive prunes only days outside the daily window', () => {
   let archive = capture(normalizeSessionUsageArchive({}), fullTick({
-    allTime: period(row('s', 30)),
-    days: { [dayKey(29)]: period(row('s', 10)), [dayKey(1)]: period(row('s', 20)) }
+    allTime: period(row('s', 35)),
+    days: { [dayKey(30)]: period(row('s', 5)), [dayKey(29)]: period(row('s', 10)), [dayKey(1)]: period(row('s', 20)) }
   }));
+  assert.equal(archive.sessions['claude:s'].days[dayKey(30)].session.totalTokens, 5);
   const tomorrow = new Date(2026, 10, 25, 12, 0, 0);
   archive = updateSessionUsageArchive(archive, null, tomorrow).archive;
-  assert.deepEqual(Object.keys(archive.sessions['claude:s'].days), [dayKey(1)]);
+  assert.deepEqual(Object.keys(archive.sessions['claude:s'].days), [dayKey(29), dayKey(1)]);
 });
 
 test('watch ticks without past days leave the retained days alone', () => {

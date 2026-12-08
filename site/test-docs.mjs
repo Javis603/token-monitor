@@ -509,6 +509,107 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
   }
 });
 
+test("the built widget demo sends a live reading when enabled and extends its chart on the next tick", async () => {
+  const { runInNewContext } = await import("node:vm");
+  let now = new Date(2026, 11, 2, 12).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  let refresh;
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.html"),
+    setTimeout() {},
+    clearInterval() {},
+    addEventListener() {}
+  };
+  let snapshot = demoStats(new Date(now));
+  window.parent = { tokenMonitorSiteDemo: {
+    read: () => snapshot,
+    subscribe(callback) { refresh = callback; return () => {}; }
+  } };
+  const tick = () => { snapshot = demoStats(new Date(now), snapshot); refresh(snapshot); };
+  const document = { hidden: false };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, Date: Clock, console
+  });
+  const readings = [];
+  window.tokenMonitor.onLiveTokenRatePush(reading => readings.push(reading));
+  assert.equal(readings.length, 0, "live rate is opt-in");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings.length, 1);
+  assert.ok(readings[0].sample.speed > 0);
+  assert.equal(readings[0].sample.deviceCount, 1, "the local-mode footer reads this device only");
+  assert.ok(readings[0].sample.devices.every(device => device.id === `device:${snapshot.stats.localDeviceId}`));
+  assert.equal(readings[0].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 2);
+  assert.equal(readings[1].history.length, 2);
+  assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
+  refresh({ ...snapshot, liveRate: null, localLiveRate: null });
+  assert.equal(readings[2].sample, null);
+  assert.deepEqual(readings[2].history, readings[1].history, "a missing reading keeps recent chart points");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 3);
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings[3].history.length, 1);
+  await window.tokenMonitor.updateSettings({ hubMode: "client" });
+  assert.equal(readings[4].sample.speed, snapshot.liveRate.speed, "shared mode reads the fleet");
+  assert.ok(readings[4].sample.deviceCount > 1);
+  assert.equal(readings[4].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings[5].history.length, 2);
+  await window.tokenMonitor.updateSettings({ liveTokenRateScope: "device" });
+  assert.equal(readings[6].sample.deviceCount, 1);
+  assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
+});
+
+test("the homepage Dashboard finishes its first paint before restoring normal motion", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const frames = [];
+  const messages = [];
+  const listeners = new Map();
+  const style = {};
+  const parent = { postMessage: message => messages.push(message) };
+  const window = {
+    parent,
+    location: new URL("https://example.test/app/src/electron/renderer/dashboard/dashboard.html?embed=hero"),
+    frameElement: { closest: () => ({}) },
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    setTimeout() {}
+  };
+  const document = {
+    createElement: () => style,
+    head: { appendChild() {} },
+    addEventListener() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, console, performance,
+    requestAnimationFrame: callback => frames.push(callback)
+  });
+
+  const { tokenMonitor } = window;
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+  tokenMonitor.dashboard.ready();
+  assert.equal(messages.length, 0);
+  frames.shift()();
+  assert.equal(messages.length, 0, "give the populated frame a paint before revealing it");
+  frames.shift()();
+  assert.deepEqual(messages.map(message => message.event), ["heroReady"]);
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+
+  listeners.get("message")({
+    source: parent,
+    origin: window.location.origin,
+    data: { type: "tm-demo-hero-visible" }
+  });
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "system");
+});
+
 test("homepage captures and new preview frames start from the same demo reading", () => {
   const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
   const visitorTime = new Date(2027, 0, 12, 3, 45);
@@ -615,15 +716,42 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
+test("the homepage preloads the poster for its viewport, platform and language", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const boot = html.match(/<script\s*>([\s\S]*?)<\/script>/i)[1];
+  for (const [platform, compact, expected] of [
+    ["Win32", false, "hero-dashboard-zh-TW-windows.webp"],
+    ["MacIntel", false, "hero-dashboard-zh-TW.webp"],
+    ["Win32", true, "hero-widget-zh-TW.webp"]
+  ]) {
+    const links = [];
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    const navigator = { platform };
+    const window = { navigator, location: { search: "?lang=zh-TW", hash: "" } };
+    const document = {
+      documentElement,
+      createElement: () => ({ setAttribute() {} }),
+      head: { append: link => links.push(link) }
+    };
+    const posterUrl = runInNewContext(boot + "\nheroPosterUrl", {
+      document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: compact })
+    });
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href.split("?")[0], `assets/${expected}`);
+    assert.equal(links[0].href, posterUrl(compact ? "widget" : "dashboard", "zh-TW"));
+  }
+});
+
 test("the homepage ships only the dark first frames for each demo locale and size", async () => {
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
   for (const lang of languages) {
-    for (const view of ["dashboard", "widget"]) {
-      const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}.webp`, root));
-      assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}`);
-      await assert.rejects(stat(new URL(`_site/assets/hero-${view}-${lang}-light.webp`, root)), { code: "ENOENT" });
+    for (const poster of [`dashboard-${lang}`, `dashboard-${lang}-windows`, `widget-${lang}`]) {
+      const image = await readFile(new URL(`_site/assets/hero-${poster}.webp`, root));
+      assert.equal(image.toString("ascii", 8, 12), "WEBP", poster);
+      await assert.rejects(stat(new URL(`_site/assets/hero-${poster}-light.webp`, root)), { code: "ENOENT" });
     }
   }
 });
