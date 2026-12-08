@@ -3583,6 +3583,17 @@ function renderPeriodLoadingRows(reason) {
   setSessionSearchStatus('', 0);
 }
 
+// One label map for every entry consumer (rows, background-review summaries
+// and subagent groups): the mixed entry names a group spanning several, and
+// unknown covers the unattributed remainder. Two copies would drift.
+function entryFilterLabels() {
+  return {
+    ...sessionEntryLabels(),
+    mixed: t('sessions.entryMixed'),
+    unknown: t('sessions.entryUnknown')
+  };
+}
+
 function sessionEntryLabels() {
   return {
     t3: t('sessions.entryT3'),
@@ -3980,7 +3991,7 @@ function sessionPresentationOptions() {
     // Entry labels explain why a row survived the active entry filter; an
     // unfiltered list renders exactly as before.
     ...(state.breakdown === 'session' && state.sessionEntryFilter
-      ? { entryLabels: { ...sessionEntryLabels(), unknown: t('sessions.entryUnknown') } }
+      ? { entryLabels: entryFilterLabels() }
       : {}),
     latestModelLabel: t('session.latestModel'),
     unattributedLabel: t('dashboard.tooltip.unclassified'),
@@ -4000,11 +4011,7 @@ function sessionPresentationOptions() {
       // filter keeps the whole group; members spanning several entries get
       // the neutral mixed label.
       ...(state.breakdown === 'session' && state.sessionEntryFilter
-        ? { entryLabels: {
-            ...sessionEntryLabels(),
-            mixed: t('sessions.entryMixed'),
-            unknown: t('sessions.entryUnknown')
-          } }
+        ? { entryLabels: entryFilterLabels() }
         : {})
     },
     backgroundReviews: {

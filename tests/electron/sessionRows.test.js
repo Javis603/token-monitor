@@ -69,6 +69,33 @@ test('a subagent group carries one entry label across its members', () => {
   }).find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
   assert.equal(productionOptions([mixedT3Root, cliChild, secondChild]).entryLabel, 'Mixed entries',
     'the production-shaped options include the mixed key');
+
+  // The production wiring itself: sessionPresentationOptions() must supply
+  // the same map while an entry filter is active, or the group row renders
+  // no explanation again. Drive the extracted app.js source the way
+  // recentSessionGroups.test.js does, so omitting mixed in app.js fails here.
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const source = [
+    app.slice(app.indexOf('function entryFilterLabels()'), app.indexOf('function sessionEntryLabels()')),
+    app.slice(app.indexOf('function sessionEntryLabels()'), app.indexOf('// The entry values a row and its folded group members carry')),
+    app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function rawSessionRowsForPeriod('))
+  ].join(String.fromCharCode(10));
+  const { CLIENT_LABELS } = require('../../src/shared/clientCatalog');
+  const { clientColors } = require('../../src/electron/renderer/usageCharts');
+  const { translate: localize } = require('../../src/electron/renderer/i18n');
+  const buildFromApp = state => Function('clientLabels', 'clientColors', 'modelColor', 'stableColor', 'fallbackModelColors', 't',
+    'state', 'formatCompact', 'effectiveCompactTokenUnits', 'currentLocale', 'formatDetailTokens', 'detailTokenDisplaySignature',
+    `${source}; return sessionPresentationOptions();`)(  
+    CLIENT_LABELS, clientColors, () => '', () => '', [], (key, params) => localize('zh-TW', key, params),
+    state, value => value, () => '', () => 'zh-TW', String, () => '0:0:western:zh-TW'
+  );
+  const active = buildFromApp({ breakdown: 'session', sessionEntryFilter: 't3', stats: {}, settings: {} });
+  assert.equal(active.entryLabels.mixed, '混合入口',
+    'the production wiring supplies the mixed key while a filter is active');
+  assert.equal(active.entryLabels.unknown, '未知');
+  const inactive = buildFromApp({ breakdown: 'session', sessionEntryFilter: '', stats: {}, settings: {} });
+  assert.equal(inactive.entryLabels, undefined,
+    'an unfiltered list keeps rendering exactly as before');
 });
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{
