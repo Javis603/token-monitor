@@ -107,7 +107,7 @@ test('SQLite Antigravity detail matches replies by response ID, falls back to an
   sample(path.join(home, '.gemini', 'antigravity-cli', 'conversations'));
   const detail = readSessionDetail({ client: 'antigravity', sessionId, home, env, sessionCost: 1, period: 'allTime' });
   assert.equal(detail.found, true);
-  assert.deepEqual(detail.exchanges.map(exchange => exchange.promptPreview), ['Test prompt', 'Unanswered prompt']);
+  assert.deepEqual(detail.exchanges.map(exchange => exchange.promptPreview), ['Test prompt']);
   const turns = detail.exchanges[0].turns;
   assert.deepEqual(turns.map(turn => [turn.replyText, turn.tokens.input, turn.tokensAvailable]), [
     ['First reply', 60, true], ['Repeated response text', 30, true],
@@ -115,7 +115,7 @@ test('SQLite Antigravity detail matches replies by response ID, falls back to an
   ]);
   assert.deepEqual(turns[0].tokens, { input: 60, output: 15, cacheRead: 6, cacheWrite: 2, reasoning: 5, total: 83 });
   assert.equal(turns.at(-1).type, 'usage');
-  assert.deepEqual(detail.totals, { totalTokens: 292, costUsd: 1, exchangeCount: 2, turnCount: 4 });
+  assert.deepEqual(detail.totals, { totalTokens: 292, costUsd: 1, exchangeCount: 1, turnCount: 4 });
   const row = exchangeRows(detail).find(item => item.title === 'Test prompt');
   assert.equal(row.turns[0].replyText, 'First reply');
   assert.equal(row.turns[0].value, 83);
@@ -198,6 +198,7 @@ test('an explicit generation timestamp takes precedence when filtering usage by 
   const args = { client: 'antigravity', sessionId, home, env: {} };
   const before = readSessionDetail({ ...args, period: 'range:2026-06-28:2026-06-28' });
   assert.equal(before.totals.totalTokens, 0);
+  assert.deepEqual(before.exchanges, []);
   const after = readSessionDetail({ ...args, period: 'range:2026-06-29:2026-06-29' });
   assert.equal(after.totals.totalTokens, 30);
   assert.equal(after.exchanges[0].turns[0].timestamp, start.toISOString());

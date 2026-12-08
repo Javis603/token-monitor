@@ -555,16 +555,11 @@ function withinPeriod(timestamp, period, now) {
   return true;
 }
 
-function filterExchangesByPeriod(exchanges, period, now = new Date(), { includeUnanswered = false } = {}) {
+function filterExchangesByPeriod(exchanges, period, now = new Date()) {
   const result = [];
   for (const ex of exchanges) {
     const turns = ex.turns.filter((t) => withinPeriod(t.timestamp, period, now));
-    if (turns.length === 0) {
-      if (includeUnanswered && ex.promptPreview && withinPeriod(ex.startedAt, period, now)) {
-        result.push({ ...newExchange(ex.promptPreview, ex.startedAt), tokensAvailable: false });
-      }
-      continue;
-    }
+    if (turns.length === 0) continue;
     const next = newExchange(ex.promptPreview, ex.startedAt);
     next.turns = turns;
     next.tokensAvailable = turns.every((turn) => turn.tokensAvailable !== false);
@@ -696,7 +691,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
   if (client === 'antigravity') {
     const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
     const now = new Date((deps.now || Date.now)());
-    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now, { includeUnanswered: true });
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now);
     // Match the existing estimate for providers that report tokens but no actual cost.
     distributeCost(exchanges, sessionCost);
     return {
