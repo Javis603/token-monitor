@@ -1345,7 +1345,7 @@
         // A renewal date the user moved stands in for the scheduled charge it
         // replaces, and later cycles follow on from it.
         const override = normalizeDateField(period.nextRenewalOverride);
-        const moved = period === active && override && override >= today && movedRenewalIndex(period) ? parseDate(override) : null;
+        const moved = (period === active || upcoming) && override && override >= today && movedRenewalIndex(period) ? parseDate(override) : null;
         // Billed so far, on the schedule paid totals read.
         for (const charge of periodChargeDates(period, today)) {
           if (charge > to) break;
@@ -1368,7 +1368,8 @@
         // still come first, then the moved date and the cycles after it.
         const replaced = movedRenewalIndex(period);
         let open = true;
-        for (let index = 1; open && moved && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
+        // From the start: a plan not begun yet has not billed its first charge.
+        for (let index = 0; open && moved && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
         const base = moved || anchor;
         // Once a move has passed, the renewal it stood in for is already paid.
         for (let index = 0; open && index < 1200; index += 1) {

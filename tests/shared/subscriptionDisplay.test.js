@@ -959,6 +959,8 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.equal(subscriptions.paidToDateMinor({ ...switched, periods: settled }, '2026-07-15'), 14000);
   assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-08-20' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20', '2026-07-10']);
   assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-07-10' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20']);
+  // A plan not started yet projects its move like a running one.
+  assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-06-01'), ['2026-06-20*', '2026-07-10*', '2026-08-10*']);
 });
 
 test('the next renewal and its countdown read the calendar schedule around a move', () => {
