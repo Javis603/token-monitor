@@ -586,9 +586,13 @@
   // still names its next charge before then.
   function nextChargeDate(subscription, today = todayString()) {
     const todayParts = parseDate(today);
-    if (!todayParts || isTopUp(subscription)) return '';
-    // The longest cycle is two years, so one more month always reaches a charge.
-    const until = formatDate(addMonthsAnchored(todayParts, 25));
+    const periods = subscriptionPeriods(subscription);
+    if (!todayParts || periods.length === 0) return '';
+    // One more month than the record's longest cycle always reaches a renewal,
+    // and a plan that starts later than that bills on its start.
+    let until = formatDate(addMonthsAnchored(todayParts, Math.max(...periods.map(intervalMonths)) + 1));
+    const lastStart = periods[periods.length - 1].startDate;
+    if (lastStart > until) until = lastStart;
     return chargesBetween([subscription], today, until, today)
       .find((event) => event.kind === 'charge' && event.amountMinor > 0)?.date || '';
   }

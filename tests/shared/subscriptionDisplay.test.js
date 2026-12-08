@@ -981,6 +981,16 @@ test('the next payment reads the billed schedule, and points are not money', () 
   assert.equal(subscriptions.nextChargeDate(cancelled, '2027-01-11'), '');
   const yearly = monthly('2026-03-01', { interval: 'year' });
   assert.equal(subscriptions.nextChargeDate(yearly, '2026-12-08'), '2027-03-01');
+  // Cycles run up to 24 years, and a resumption can be scheduled further out still.
+  const triennial = monthly('2026-12-07', { interval: 'year', intervalCount: 3 });
+  assert.equal(subscriptions.nextChargeDate(triennial, '2026-12-08'), '2029-12-07');
+  const longest = monthly('2026-12-07', { interval: 'year', intervalCount: 24 });
+  assert.equal(subscriptions.nextChargeDate(longest, '2026-12-08'), '2050-12-07');
+  const resumed = monthly('2026-01-01', { periods: [
+    { id: 'a', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-01', endDate: '2026-03-01', autoRenew: false },
+    { id: 'b', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2030-06-01' }
+  ] });
+  assert.equal(subscriptions.nextChargeDate(resumed, '2026-12-08'), '2030-06-01');
   // A ledger is never set against a balance in provider points.
   const ledger = { id: 't', provider: 'trae', kind: 'topup', currency: 'USD', topUps: [{ date: '2026-11-01', amountMinor: 10000 }] };
   assert.equal(subscriptions.isMoneyCurrency('CREDITS', currency), false);
