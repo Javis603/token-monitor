@@ -147,6 +147,20 @@ function createWindowsDragNative(koffi) {
   };
 }
 
+/** @type {DragNative | false | null} */
+let windowsDragNative = null;
+
+function getWindowsDragNative() {
+  if (windowsDragNative === null) {
+    try {
+      windowsDragNative = createWindowsDragNative(require('koffi'));
+    } catch (_) {
+      windowsDragNative = false;
+    }
+  }
+  return windowsDragNative;
+}
+
 /**
  * @param {import('electron').BaseWindow} win
  * @param {Pick<import('electron').Screen, 'getDisplayMatching'>} screen
@@ -162,17 +176,6 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
   if (platform !== 'win32' || !supportsAccentDragFollow(release)) return false;
 
   const hwnd = hwndOf(win);
-  let nativeApi = native || null;
-  let nativeUnavailable = false;
-  const ensureNative = () => {
-    if (nativeApi || nativeUnavailable) return nativeApi;
-    try {
-      nativeApi = createWindowsDragNative(require('koffi'));
-    } catch (_) {
-      nativeUnavailable = true;
-    }
-    return nativeApi;
-  };
 
   /** @type {DragPress | null} */
   let press = null;
@@ -238,7 +241,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     const command = wParam.readInt32LE(0) & 0xFFFF;
     const edge = (command & 0xFFF0) === SC_SIZE ? SIZE_EDGES[command & 0xF] : undefined;
     if ((command !== (SC_MOVE | HTCAPTION) && !edge) || !accentActive()) return;
-    const api = ensureNative();
+    const api = native || getWindowsDragNative();
     if (!api) return;
     press = {
       edge,

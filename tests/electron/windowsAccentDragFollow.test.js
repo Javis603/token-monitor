@@ -32,12 +32,14 @@ function fixture({
   accentActive = true,
   maximized = false,
   dpi = 96,
-  displayFrequency = 100
+  displayFrequency = 100,
+  hwnd = 0x1234n,
+  useNativeBindings = false
 } = {}) {
   const win = new EventEmitter();
   const hooks = new Map();
   const handle = Buffer.alloc(8);
-  handle.writeBigUInt64LE(0x1234n);
+  handle.writeBigUInt64LE(hwnd);
   win.bounds = { x: 100, y: 100, width: 400, height: 600 };
   win.maximized = maximized;
   win.hookWindowMessage = (message, callback) => hooks.set(message, callback);
@@ -79,7 +81,7 @@ function fixture({
   const attached = attachWindowsAccentDragFollow(win, screen, () => state.accentActive, {
     platform: 'win32',
     release: '10.0.19045',
-    native,
+    native: useNativeBindings ? undefined : native,
     now: () => now
   });
 
@@ -117,6 +119,36 @@ test('move following places the window from the live cursor and blocks native pr
   f.advance(10);
   assert.equal(f.willChange('will-move', 400, 150), true);
   assert.deepEqual(f.native.calls.at(-1), ['move', 200, 140]);
+});
+
+test('two Accent windows can both use the lazy Win32 bindings', t => {
+  const koffi = require('koffi');
+  const placements = [];
+  const functions = {
+    GetCursorPos: point => Object.assign(point, { x: 310, y: 115 }),
+    GetWindowRect: (_hwnd, rect) => Object.assign(rect, { left: 100, top: 100, right: 500, bottom: 700 }),
+    GetDpiForWindow: () => 96,
+    SetWindowPos: (hwnd, _insertAfter, x, y) => {
+      placements.push([hwnd, x, y]);
+      return true;
+    },
+    MonitorFromRect: () => 1,
+    GetDpiForMonitor: (_monitor, _type, dpiX) => {
+      dpiX[0] = 96;
+      return 0;
+    }
+  };
+  // Use Koffi's real type registry while standing in for the Win32 calls.
+  t.mock.method(koffi, 'load', () => ({
+    func: declaration => functions[declaration.match(/\b(\w+)\(/)[1]]
+  }));
+
+  for (const hwnd of [0x1234n, 0x5678n]) {
+    const { press, willChange } = fixture({ hwnd, useNativeBindings: true });
+    press(SC_MOVE_CAPTION, 300, 110);
+    assert.equal(willChange('will-move', 310, 115), true, `drag is handled for HWND ${hwnd}`);
+  }
+  assert.deepEqual(placements, [[0x1234n, 110, 105], [0x5678n, 110, 105]]);
 });
 
 test('move following applies at most once per display frame', () => {
