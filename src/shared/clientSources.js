@@ -306,7 +306,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ['tokscale-antigravity-cache', path.join(tokscaleConfigRoot, 'antigravity-cache')],
     ['antigravity-extension-data', path.join(home, '.gemini', 'antigravity', 'conversations')]);
   if (byClient.antigravity) {
-    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env });
+    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ ...options, homeDir: home, env, platform });
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.

@@ -14674,7 +14674,7 @@ function antigravityAcpSourceGroup(sources) {
   disclosure.className = 'tool-health-auto-source';
   disclosure.open = antigravityAcpDisclosureOpen;
   const summary = document.createElement('summary');
-  summary.textContent = 'T3 Code ACP';
+  summary.textContent = 'Antigravity ACP';
   summary.addEventListener('click', (event) => {
     event.preventDefault();
     antigravityAcpDisclosureOpen = !disclosure.open;

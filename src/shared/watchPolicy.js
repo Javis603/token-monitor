@@ -19,7 +19,7 @@ const {
 } = require('./clientSources');
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
 const { activityWatchIgnored, comparablePath } = require('./sessionActivityWatch');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
@@ -174,8 +174,11 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
     const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
-    if (acpDirs.length > 0 || summaryDirs.length > 0) {
-      rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpDirs, ...summaryDirs])];
+    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
+    const acpRoots = [...acpDirs, ...summaryDirs];
+    if (!/[,\r\n]/.test(orcaRoot) && dirExists(orcaRoot)) acpRoots.push(orcaRoot);
+    if (acpRoots.length > 0) {
+      rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])];
     }
   }
   if (enabled.has('qoder')) {
@@ -660,6 +663,19 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     return false;
   });
   if (antigravityEnabled) {
+    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
+    const orcaSessions = descendantPrefix(path.join(orcaRoot, 'agy-sessions'));
+    const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
+    // Orca creates a new slot for an isolated chat. Keep the directory chain
+    // live while pruning the rest of Orca's state and each slot's side files.
+    bound('antigravity', [orcaRoot], (parts, resolved) => {
+      if (parts[0] !== 'agy-sessions' || /[,\r\n]/.test(parts[1] || '')) return true;
+      if (parts.length <= 2) return false;
+      if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
+      return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
+    });
+    bound('antigravity', sourceRoots('antigravity', ANTIGRAVITY_ACP_SOURCE_ID)
+      .filter(dir => dir.startsWith(orcaSessions)), ignoreConversation);
     for (const { file, dir } of antigravityMetadataWatchSources(options)) {
       const name = path.basename(file);
       bound('antigravity', [dir], directChildOnly((child) => child === name || child === `${name}-wal`));
@@ -982,6 +998,7 @@ function openWatch(chokidar, config = {}, onEvent) {
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,
+    orcaUserDataDir: config.orcaUserDataDir,
     cursorDesktopRoots: config.cursorDesktopRoots,
     homeDir: config.homeDir,
     env: config.env,
