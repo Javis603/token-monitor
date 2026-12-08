@@ -3180,7 +3180,15 @@ body.flat .dash-drawer {
   padding-top: 10px;
   border-top: 1px solid var(--row-divider);
 }
-.dash-subs-calendar-list { display: grid; }
+.dash-subs-calendar-list { display: grid; grid-auto-rows: max-content; align-content: start; }
+/* Beside the overview the calendar takes the row's height instead of setting
+   it, and its list scrolls: a long day or a busy month never stretches the
+   row, and nothing past the fold is dropped. Stacked, the card keeps its own
+   height. */
+@media (min-width: 901px) {
+  .dash-subs-top > .dash-subs-calendar-card { contain: size; }
+  .dash-subs-calendar-card > .dash-subs-calendar-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+}
 .dash-subs-calendar-list .subs-row + .subs-row { border-top: 1px solid var(--row-divider); }
 .dash-subs-quiet {
   margin: 0;

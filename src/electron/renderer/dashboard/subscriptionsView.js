@@ -613,7 +613,7 @@
           el('span', 'subs-head-meta', t('subscriptions.dashboard.monthTotal', { total: money(monthTotal) }))
         );
         if (upcoming.length === 0) body.append(el('p', 'dash-subs-quiet', t('subscriptions.upcoming.empty')));
-        for (const item of upcoming.slice(0, 4)) body.append(upcomingRow(item));
+        for (const item of upcoming) body.append(upcomingRow(item));
       }
       card.append(listHead, body);
 
@@ -624,6 +624,9 @@
       const listKey = viewState.calendarDay && byDay.has(viewState.calendarDay) ? viewState.calendarDay : '';
       const previous = { month: view.calendarMonthShown, list: view.calendarListKey, card: view.calendarCardEl };
       const fromHeight = previous.card?.isConnected ? previous.card.getBoundingClientRect().height : 0;
+      // A redraw that shows the same list keeps where it was scrolled to.
+      const scrollTop = previous.list === listKey ? previous.card?.querySelector('.dash-subs-calendar-list')?.scrollTop || 0 : 0;
+      if (scrollTop) queueMicrotask(() => { body.scrollTop = scrollTop; });
       view.calendarMonthShown = month;
       view.calendarListKey = listKey;
       view.calendarCardEl = card;

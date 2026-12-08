@@ -22,7 +22,7 @@
     ].join(', '),
     dashboard: [
       SELECTS, '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
-      '.dash-drawer-body', '.dash-settings'
+      '.dash-drawer-body', '.dash-settings', '.dash-subs-calendar-list'
     ].join(', '),
     notch: '.notch-active-list, .notch-recent-list',
     spend: '#spendTooltip .limit-detail-tooltip',
