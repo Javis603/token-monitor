@@ -4233,26 +4233,20 @@ test('the subscription card carries no heading of its own', () => {
 });
 
 test('the subscription currency picker uses the shared currency codes as labels', () => {
-  const pickers = functionBody(readRendererFile('app.js'), 'renderSubscriptionPickers', 'renderSubscriptionTotal');
+  const editor = readRendererFile('subscriptionEditor.js');
+  const helpers = `${functionBody(editor, 'el', 'field')}\n${functionBody(editor, 'currencySelect', 'enterStep')}`;
   const { createDocument } = require('./accountOwnerDom.fixture.cjs');
-  const document = createDocument();
-  const currency = document.createElement('select');
   const currencyApi = require('../../src/shared/currency');
-  runViewFixture(`${pickers}\nrenderSubscriptionPickers();`, {
-    document,
-    currencyApi,
-    els: {
-      subscriptionProviderInput: document.createElement('select'),
-      subscriptionAccountInput: document.createElement('select'),
-      subscriptionCurrencyInput: currency
-    },
-    state: { settings: { currency: 'TRY' } },
-    subscriptionAccountChoices: () => []
+  const currency = runViewFixture(`${helpers}\ncurrencySelect(currencyApi.CURRENCY_CODES, currencyApi.normalizeCurrency('TRY'));`, {
+    document: createDocument(),
+    currencyApi
   });
 
   assert.deepEqual(currency.options.map(option => option.value), currencyApi.CURRENCY_CODES);
   assert.deepEqual(currency.options.map(option => option.textContent), currencyApi.CURRENCY_CODES);
   assert.equal(currency.value, 'TRY');
+  // A new record starts in the display currency.
+  assert.match(editor, /currencySelect\(currencyApi\.CURRENCY_CODES, editing\?\.currency \|\| currencyApi\.normalizeCurrency\(options\.defaultCurrency\)\)/);
 });
 
 test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
