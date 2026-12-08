@@ -3640,6 +3640,11 @@ const subscriptionQueues = new Map();
 // matching the stamp, which settles it before this is consulted.
 let lastSubscriptionCatchUp = { hub: '', version: '', at: 0 };
 const SUBSCRIPTION_RETRY_MS = 60000;
+// Monotonic version token for local-mode subscription writes so two windows
+// (Widget and Dashboard) saving against the same snapshot cannot silently
+// overwrite each other.
+let localSubscriptionsSeq = 0;
+let localSubscriptionsVersion = '';
 
 function subscriptionsAreShared() {
   return settings?.hubMode === 'client' || settings?.hubMode === 'host' || settings?.hubMode === 'icloud';
@@ -3685,6 +3690,10 @@ function cacheSharedSubscriptions(doc, hub) {
   if (changed) {
     settings.subscriptions = doc.subscriptions;
     settings.subscriptionsCacheHub = hub;
+    if (typeof localSubscriptionsVersion === 'string') {
+      localSubscriptionsSeq += 1;
+      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
+    }
     persistSubscriptionState();
   }
   // Cache ownership commits in memory even when disk persistence fails. Only
@@ -3878,6 +3887,9 @@ function currentHubIdentity() {
 }
 
 function subscriptionDocumentVersion(doc) {
+  if (!subscriptionsAreShared()) {
+    return typeof localSubscriptionsVersion === 'string' ? localSubscriptionsVersion : '';
+  }
   if (!doc) return '';
   return settings?.hubMode === 'icloud'
     ? String(doc.revisionToken || '')
@@ -4171,6 +4183,10 @@ async function saveSubscriptions(list, base) {
   // configured, and the write it guards is the one that never reaches a hub.
   if (String(base?.hub || '') !== currentHubIdentity()) throw hubChangedError();
   if (!subscriptionsAreShared()) {
+    if (typeof localSubscriptionsVersion === 'string' && localSubscriptionsVersion
+      && String(base?.updatedAt || '') !== localSubscriptionsVersion) {
+      throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
+    }
     settings.subscriptions = subscriptionDisplay.normalizeSubscriptions(list, { currencyApi: { normalizeCurrency } });
     // Editing here makes the list this device's own again, so a later hub join
     // offers these records instead of treating them as some other hub's cache.
@@ -4182,6 +4198,10 @@ async function saveSubscriptions(list, base) {
       const error = new Error('settings write failed');
       error.code = 'write_failed';
       throw error;
+    }
+    if (typeof localSubscriptionsVersion === 'string') {
+      localSubscriptionsSeq += 1;
+      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
     }
     pluginRuntime?.refreshBusinessData();
     return settingsForRenderer();

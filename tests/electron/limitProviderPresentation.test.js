@@ -5652,6 +5652,60 @@ test('a form opened on a hub is not written into this device own list instead', 
   assert.equal(context.settings.subscriptionsCacheHub, '');
 });
 
+test('local-mode saves reject a stale snapshot when another window saved first', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const source = [
+    'let localSubscriptionsSeq = 0;',
+    "let localSubscriptionsVersion = '';",
+    functionBody(main, 'subscriptionDocumentVersion', 'orphanedSubscriptions'),
+    functionBody(main, 'hubChangedError', 'subscriptionsEndpoint'),
+    `async ${functionBody(main, 'saveSubscriptions', 'stopSyncCollector')}`
+  ].join('\n');
+
+  let persistOk = true;
+  const context = vm.createContext({
+    pluginRuntime: null,
+    settings: { hubMode: 'local', subscriptions: [], subscriptionsCacheHub: '' },
+    subscriptionsAreShared: () => false,
+    currentHubIdentity: () => '',
+    subscriptionDisplay: { normalizeSubscriptions: (list) => list },
+    normalizeCurrency: (value) => value,
+    saveSettings: () => persistOk,
+    settingsForRenderer: () => ({ subscriptionsUpdatedAt: vm.runInContext('subscriptionDocumentVersion(null)', context) }),
+    Promise,
+    String,
+    Object,
+    Error
+  });
+  vm.runInContext(source, context);
+
+  // Two windows start from the initial empty version; Window A saves first.
+  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), '');
+  const afterA = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }], { hub: '', updatedAt: '' });", context);
+  assert.equal(afterA.subscriptionsUpdatedAt, 'local:1');
+
+  // Window B saves with its stale empty version: refused, leaving Window A's list intact.
+  await assert.rejects(
+    () => vm.runInContext("saveSubscriptions([{ id: 'from-b' }], { hub: '', updatedAt: '' });", context),
+    { code: 'stale_write' }
+  );
+  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }]);
+
+  // A failed disk write does not bump the local version token.
+  persistOk = false;
+  await assert.rejects(
+    () => vm.runInContext("saveSubscriptions([{ id: 'failed' }], { hub: '', updatedAt: 'local:1' });", context),
+    { code: 'write_failed' }
+  );
+  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), 'local:1');
+
+  // Re-saving against the reloaded version succeeds and advances the token.
+  persistOk = true;
+  const afterB = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }, { id: 'from-b' }], { hub: '', updatedAt: 'local:1' });", context);
+  assert.equal(afterB.subscriptionsUpdatedAt, 'local:2');
+  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }, { id: 'from-b' }]);
+});
+
 test('adopting set-aside records keeps whatever the hub gained while it waited', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const source = [

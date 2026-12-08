@@ -9648,9 +9648,7 @@ function renderHome() {
   const heldTitles = state.stats ? HOME_PERIOD_MODULE_TITLES : HOME_USAGE_MODULE_TITLES;
   const moduleIds = homeModuleIds();
   if (state.stats && moduleIds.includes('trends')) void loadHomeHistory();
-  // Nothing to show, either because every module is off or because the ones on
-  // (an empty Subscriptions card, say) have nothing to draw: say so, with Customize.
-  const showEmpty = () => {
+  if (moduleIds.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'home-empty';
     const title = document.createElement('div');
@@ -9669,9 +9667,6 @@ function renderHome() {
     if (current) rendererDom.reconcile(current, empty);
     else els.homePanel.replaceChildren(rendererDom.reconcile(null, empty));
     updateHomeActivity();
-  };
-  if (moduleIds.length === 0) {
-    showEmpty();
     return;
   }
   let sessionRows;
@@ -9696,10 +9691,6 @@ function renderHome() {
     } else if (homeModulePreferencesApi.isPluginModuleId(id)) node = renderHomePluginModule(id);
     else node = renderHomeTrendsModule();
     if (node) renderedModules.push({ id, node });
-  }
-  if (renderedModules.length === 0) {
-    showEmpty();
-    return;
   }
   const nodes = renderedModules.map(({ id, node }) => {
     if (node.dataset.pluginRef) return node;

@@ -215,11 +215,16 @@
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
     const startDate = normalizeDateField(input.startDate);
     if (!startDate) return null;
+    const autoRenew = input.autoRenew !== false;
     const rawEnd = normalizeDateField(input.endDate);
     const endDate = rawEnd && rawEnd > startDate ? rawEnd : null;
     const rawOverride = normalizeDateField(input.nextRenewalOverride);
-    // A renewal comes after the first payment; one on the start day is not one.
-    const nextRenewalOverride = rawOverride && rawOverride > startDate ? rawOverride : null;
+    // A renewal comes after the first payment; on a stopping plan only a move
+    // paid before its explicit stop stays in its history.
+    const nextRenewalOverride = rawOverride && rawOverride > startDate
+      && (autoRenew || (endDate && rawOverride < endDate))
+      ? rawOverride
+      : null;
     return {
       id: cleanText(input.id) || `per_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       planName: cleanText(input.planName),
@@ -229,7 +234,7 @@
       intervalCount: normalizeIntervalCount(input.intervalCount),
       startDate,
       endDate,
-      autoRenew: input.autoRenew !== false,
+      autoRenew,
       nextRenewalOverride
     };
   }
@@ -510,25 +515,7 @@
     return anchor ? formatDate(addMonthsAnchored(anchor, intervalMonths(period))) : '';
   }
 
-  function periodScheduledRenewalDate(period, today = todayString()) {
-    if (!period) return '';
-    const anchor = parseDate(period.startDate);
-    if (!anchor) return '';
-    const step = intervalMonths(period);
-    // A moved date replaces one renewal, and the renewals before it still come
-    // first, as the calendar has them.
-    const replaced = movedRenewalIndex(period);
-    const override = normalizeDateField(period.nextRenewalOverride);
-    if (replaced && override >= today) {
-      for (let index = 1; index < replaced; index += 1) {
-        const renewal = formatDate(addMonthsAnchored(anchor, index * step));
-        if (renewal >= today) return renewal;
-      }
-      return override;
-    }
-    const todayParts = parseDate(today);
-    if (!todayParts) return '';
-
+  function firstAnchorOnOrAfter(anchor, step, todayParts, today) {
     const monthsElapsed = ((todayParts.year - anchor.year) * 12) + (todayParts.month - anchor.month);
     let periods = Math.max(0, Math.floor(monthsElapsed / step));
     let candidate = formatDate(addMonthsAnchored(anchor, periods * step));
@@ -542,9 +529,26 @@
       periods -= 1;
       candidate = previous;
     }
-    // A passed move already paid the renewal it stood in for.
-    if (replaced && periods === replaced) candidate = formatDate(addMonthsAnchored(anchor, (periods + 1) * step));
     return candidate;
+  }
+
+  function periodScheduledRenewalDate(period, today = todayString()) {
+    if (!period) return '';
+    const todayParts = parseDate(today);
+    const schedule = periodSchedule(period);
+    if (!todayParts || !schedule) return '';
+    if (schedule.overrideAnchor) {
+      const override = normalizeDateField(period.nextRenewalOverride);
+      if (override && today <= override) {
+        for (let index = 0; index < schedule.replaced; index += 1) {
+          const charge = schedule.chargeAt(index);
+          if (charge >= today) return charge;
+        }
+        return override;
+      }
+      return firstAnchorOnOrAfter(schedule.overrideAnchor, schedule.step, todayParts, today);
+    }
+    return firstAnchorOnOrAfter(schedule.anchor, schedule.step, todayParts, today);
   }
 
   function activePeriod(subscription, today = todayString()) {
@@ -647,16 +651,17 @@
   }
 
   // The renewal a moved date stands in for: the period's own renewal nearest
-  // it (the earlier on a tie), or 0 when there is no move. It is read from the
-  // dates alone, not from today, so a payment made on the moved date stays
-  // paid after it. Past the moved date the period's own cadence stands again;
-  // an override is never rolled forward.
+  // it (the earlier on a tie), or 0 when there is no move. Read from the dates
+  // alone, never from `today`, so the schedule never shifts overnight: from
+  // this index onward the moved date becomes the new billing cycle anchor
+  // (matching Stripe's billing_cycle_anchor, Apple and Google Play).
   function movedRenewalIndex(period) {
     const override = normalizeDateField(period?.nextRenewalOverride);
     const anchor = parseDate(period?.startDate);
-    if (!override || !anchor) return 0;
-    // A plan that stops counts a move only before its stop.
-    if (period.autoRenew === false && !paidOverride(period, periodCoverageStopDate(period))) return 0;
+    if (!override || !anchor || override <= period.startDate) return 0;
+    // A plan that stops counts a move only before its explicit stop; a single
+    // non-renewing cycle (no endDate) never bills a second charge.
+    if (period.autoRenew === false && (!normalizeDateField(period.endDate) || !paidOverride(period, periodCoverageStopDate(period)))) return 0;
     const step = intervalMonths(period);
     let index = 1;
     while (index < 1200 && formatDate(addMonthsAnchored(anchor, (index + 1) * step)) <= override) index += 1;
@@ -666,21 +671,35 @@
     return /** @type {number} */ (daysBetween(before, override)) <= /** @type {number} */ (daysBetween(override, after)) ? index : index + 1;
   }
 
+  // One deterministic charge schedule for a period, independent of `today`.
+  // Paid totals, cashflow, the calendar, the cycle ring and next-renewal
+  // projections all read this single sequence.
+  function periodSchedule(period) {
+    const anchor = parseDate(period?.startDate);
+    if (!anchor) return null;
+    const step = intervalMonths(period);
+    const stop = periodCoverageStopDate(period);
+    const replaced = movedRenewalIndex(period);
+    const overrideAnchor = replaced ? parseDate(period.nextRenewalOverride) : null;
+    /** @param {number} index */
+    const chargeAt = (index) => formatDate(
+      overrideAnchor && index >= replaced
+        ? addMonthsAnchored(overrideAnchor, (index - replaced) * step)
+        : addMonthsAnchored(anchor, index * step)
+    );
+    return { anchor, step, stop, replaced, overrideAnchor, chargeAt };
+  }
+
   // Charge dates a single period has billed up through `asOf`: the one
   // schedule that paid totals, cashflow and the calendar all read.
   function periodChargeDates(period, asOf = todayString()) {
-    if (!period) return [];
-    const anchor = parseDate(period.startDate);
-    if (!anchor || !parseDate(asOf) || period.startDate > asOf) return [];
-    const step = intervalMonths(period);
-    const stop = periodCoverageStopDate(period);
-    // The moved date bills in place of the renewal it replaced, and nowhere else.
-    const replaced = movedRenewalIndex(period);
-    const override = normalizeDateField(period.nextRenewalOverride);
+    if (!period || !parseDate(asOf)) return [];
+    const schedule = periodSchedule(period);
+    if (!schedule || period.startDate > asOf) return [];
     const dates = [];
     for (let index = 0; index < 1200; index += 1) {
-      const charge = replaced && index === replaced ? override : formatDate(addMonthsAnchored(anchor, index * step));
-      if (charge > asOf || (stop && charge >= stop)) break;
+      const charge = schedule.chargeAt(index);
+      if (charge > asOf || (schedule.stop && charge >= schedule.stop)) break;
       dates.push(charge);
     }
     return dates;
@@ -788,9 +807,7 @@
     if (isTopUp(subscription)) return null;
     const active = activePeriod(subscription, today);
     if (!active) return null;
-    const anchor = parseDate(active.startDate);
-    if (!anchor) return null;
-    const step = intervalMonths(active);
+    if (!parseDate(active.startDate)) return null;
     const stop = periodCoverageStopDate(active);
     const nextBoundary = periodScheduledRenewalDate(active, today);
     let cycleEnd = stop && (!nextBoundary || stop <= nextBoundary) ? stop : nextBoundary;
@@ -804,12 +821,8 @@
     const cycleStart = charges[charges.length - 1];
     if (!cycleStart) return null;
     if (cycleEnd === today) {
-      // Paid today: the cycle runs to the next payment, which follows on from a
-      // moved date the way the calendar projects it.
-      const override = normalizeDateField(active.nextRenewalOverride);
-      cycleEnd = override === today
-        ? formatDate(addMonthsAnchored(todayParts, step))
-        : periodScheduledRenewalDate(active, formatDate(shiftDays(todayParts, 1)));
+      // Paid today: the cycle runs to the next scheduled payment.
+      cycleEnd = periodScheduledRenewalDate(active, formatDate(shiftDays(todayParts, 1)));
       if (stop && stop < cycleEnd) cycleEnd = stop;
     }
     const totalDays = daysBetween(cycleStart, cycleEnd);
@@ -1332,49 +1345,24 @@
       const periods = subscriptionPeriods(subscription);
       const active = activePeriodOf(periods, today);
       for (const period of periods) {
-        const anchor = parseDate(period.startDate);
-        if (!anchor) continue;
-        const step = intervalMonths(period);
-        const stop = periodCoverageStopDate(period);
+        const schedule = periodSchedule(period);
+        if (!schedule) continue;
+        const { stop, chargeAt } = schedule;
         // Each charge names the plan it bills, not the record's latest one.
         const amount = { amountMinor: normalizeAmountMinor(period.amountMinor), currency: period.currency, planName: period.planName };
-        const upcoming = period.startDate > today;
-        // A renewal date the user moved stands in for the scheduled charge it
-        // replaces, and later cycles follow on from it.
-        const override = normalizeDateField(period.nextRenewalOverride);
-        const moved = (period === active || upcoming) && override && override >= today && movedRenewalIndex(period) ? parseDate(override) : null;
-        // Billed so far, on the schedule paid totals read.
-        for (const charge of periodChargeDates(period, today)) {
-          if (charge > to) break;
-          if (charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: false });
-        }
-        // Still to come, for the running period and one not started yet: whole
-        // cycles from the period's own anchor (or the moved date), so a plan
-        // started on the 31st comes back to the 31st after a short month.
-        // A non-renewing period still bills each cycle before its stop date, as
-        // the loop above records once those dates pass.
-        if (period !== active && !upcoming) continue;
-        /** @param {string} charge @returns {boolean} whether later charges can still fall in range */
-        const project = (charge) => {
-          if (charge > to || (stop && charge >= stop)) return false;
-          // Today's charge is already listed as billed above.
-          if (charge > today && charge >= from) events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: true });
-          return true;
-        };
-        // A move replaces one renewal: the period's own renewals before it
-        // still come first, then the moved date and the cycles after it.
-        const replaced = movedRenewalIndex(period);
-        let open = true;
-        // From the start: a plan not begun yet has not billed its first charge.
-        for (let index = 0; open && moved && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
-        const base = moved || anchor;
-        // Once a move has passed, the renewal it stood in for is already paid.
-        for (let index = 0; open && index < 1200; index += 1) {
-          if (!moved && replaced && index === replaced) continue;
-          open = project(formatDate(addMonthsAnchored(base, index * step)));
+        // Historical periods only report charges already billed; the running
+        // period and any scheduled future period also project upcoming ones.
+        const project = period === active || period.startDate > today;
+        const limit = project ? to : (to < today ? to : today);
+        for (let index = 0; index < 1200; index += 1) {
+          const charge = chargeAt(index);
+          if (charge > limit || (stop && charge >= stop)) break;
+          if (charge >= from) {
+            events.push({ subscription, date: charge, kind: 'charge', ...amount, projected: charge > today });
+          }
         }
         // A plan handing over to the next one has not ended.
-        if (stop && stop > today && stop >= from && stop <= to && !successorOf(periods, period)) {
+        if (project && stop && stop > today && stop >= from && stop <= to && !successorOf(periods, period)) {
           events.push({ subscription, date: stop, kind: 'ends', amountMinor: 0, currency: period.currency, planName: period.planName, projected: true });
         }
       }
@@ -1402,13 +1390,20 @@
   }
 
   // The day the first money went out: where "paid to date" starts counting. A
-  // free plan (a student or open-source seat) started earlier is not a payment.
+  // free plan (a student or open-source seat) started earlier, or a paid plan
+  // replaced on its very start day before billing, is not a payment.
   function firstPaidDate(subscriptions) {
     let first = '';
     for (const subscription of subscriptions || []) {
       const dates = isTopUp(subscription)
         ? topUpEntries(subscription).filter((entry) => entry.amountMinor > 0).map((entry) => entry.date)
-        : subscriptionPeriods(subscription).filter((period) => normalizeAmountMinor(period.amountMinor) > 0).map((period) => period.startDate);
+        : subscriptionPeriods(subscription)
+          .filter((period) => {
+            if (normalizeAmountMinor(period.amountMinor) <= 0) return false;
+            const stop = periodCoverageStopDate(period);
+            return !stop || stop > period.startDate;
+          })
+          .map((period) => period.startDate);
       for (const date of dates) if (date && (!first || date < first)) first = date;
     }
     return first;

@@ -291,12 +291,12 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   const seed = source.slice(seedStart, source.indexOf('/** @param {boolean} next */', seedStart));
   const scheduledCharge = (startDate, on, extra = {}) => new Function('periodFromFields', 'today', 'subscriptionApi', `${seed}\nreturn scheduledCharge();`)(
     () => ({ startDate, interval: 'month', intervalCount: 1, autoRenew: true, ...extra }), on, subscriptionDisplay);
-  // Paid today on a moved date: the saved stop keeps the plan's own cadence, so
-  // the cancelled record bills exactly the two payments made.
+  // Paid today on a moved date: the saved stop follows the moved anchor, so
+  // cancelling on 07-28 ends coverage on 08-28 and bills only 06-20 and 07-28.
   const movedStop = scheduledCharge('2026-06-20', '2026-07-28', { nextRenewalOverride: '2026-07-28' });
-  assert.equal(movedStop, '2026-08-20');
-  const cancelled = { id: 'a', provider: 'x', planName: 'P', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-06-20', autoRenew: false, endDate: movedStop };
-  assert.equal(subscriptionDisplay.periodChargeDates(cancelled, '2026-12-01').length, 2);
+  assert.equal(movedStop, '2026-08-28');
+  const cancelled = { id: 'a', provider: 'x', planName: 'P', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-06-20', autoRenew: false, nextRenewalOverride: '2026-07-28', endDate: movedStop };
+  assert.deepEqual(subscriptionDisplay.periodChargeDates(cancelled, '2026-12-01'), ['2026-06-20', '2026-07-28']);
   assert.equal(scheduledCharge('2026-06-20', '2026-07-21', { nextRenewalOverride: '2026-07-28' }), '2026-07-28');
   assert.equal(scheduledCharge(today, today), '2026-09-01');
   assert.equal(scheduledCharge('2026-01-01', '2026-02-01'), '2026-03-01');
@@ -316,4 +316,27 @@ test('Save keeps a top-up payment that was typed but not added', () => {
   assert.match(body, /topUps = subscriptionApi\.normalizeTopUps\(\[\.\.\.topUps, pending\.entry\], \{ currencyApi \}\);/);
   assert.match(body, /\n\s*topUps,\n\s*note: noteInput\.value/);
   assert.doesNotMatch(body, /topUps: draft\.topUps/);
+});
+
+test('saving through the editor keeps a renewal already paid on its moved date', () => {
+  const early = { id: 'p1', planName: 'Plus', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-06-20', autoRenew: true, endDate: null, nextRenewalOverride: '2026-07-10' };
+  const charges = (record) => subscriptionDisplay.chargesBetween([record], '2026-06-01', '2026-12-31', '2026-12-01').map((event) => event.date);
+  // Cancelling at the next anchored renewal keeps the moved payment: two charges, $40.
+  const single = subscriptionDisplay.normalizeSubscription({ id: 's', provider: 'codex', periods: [early] });
+  const cancelled = build(plan({ startDate: '2026-06-20', autoRenew: false, date: '2026-08-10' }), { editing: single, periods: single.periods, openId: 'p1' }).record;
+  assert.deepEqual(charges(cancelled), ['2026-06-20', '2026-07-10']);
+  assert.equal(subscriptionDisplay.paidToDateMinor(cancelled, '2026-12-01'), 4000);
+  // Editing an earlier plan keeps its own move, not the latest plan's.
+  const later = { id: 'p2', planName: 'Pro', amountMinor: 10000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-07-15', autoRenew: true, endDate: null, nextRenewalOverride: '2026-08-25' };
+  const switched = subscriptionDisplay.normalizeSubscription({ id: 'w', provider: 'codex', periods: [early, later] });
+  const edited = build(plan({ startDate: '2026-06-20', autoRenew: false, date: '', planName: 'Plus Renamed' }), { editing: switched, periods: subscriptionDisplay.periodDrafts(switched), openId: 'p1' }).record;
+  assert.equal(edited.periods[0].nextRenewalOverride, '2026-07-10');
+  assert.equal(edited.periods[1].nextRenewalOverride, '2026-08-25');
+  assert.equal(subscriptionDisplay.paidToDateMinor(edited, '2026-07-15'), 14000);
+  // Once a moved renewal has passed, the editor keeps it behind the scenes as
+  // the billing anchor instead of showing a past date in "Next renewal", and
+  // clears it only when Auto reset is pressed.
+  assert.match(source, /const passedOverride = Boolean\(storedOverride && storedOverride <= today\);\s*carriedOverride = passedOverride \? storedOverride : '';/);
+  assert.match(source, /if \(!earlierOpen && renewing\) \{\s*carriedOverride = '';\s*const current = draft\.periods\[periodIndex\(\)\];\s*if \(current\) current\.nextRenewalOverride = null;/);
+  assert.match(source, /date: autoRenew \? \(effectiveRenewalOverride\(String\(startDateInput\.value \|\| ''\)\.trim\(\)\) \|\| ''\) : dateInput\.value/);
 });

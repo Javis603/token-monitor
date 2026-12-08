@@ -65,7 +65,6 @@ const modelRowsForPeriod = () => models;
 const fixedPeriodDevices = () => devices;
 const ids = ['limits', 'tool', 'model', 'session', 'device', 'trends'];
 const homeModuleIds = () => ids;
-const renderHomeSubscriptionsModule = () => null; // no records: the module draws nothing
 window.TokenMonitorEdgeDockPresentation = { ...load('edgeDock/presentation'), recentSessionRows: () => sessions };
 document.head.innerHTML = '<link rel="stylesheet" href="file://' + root + '/src/electron/renderer/styles.css">';
 document.body.innerHTML = '<div class="home-panel" style="height:700px;overflow:auto"></div>';
@@ -205,9 +204,6 @@ async function check() {
     const empty = document.querySelector('.home-empty'); empty.querySelector('button').focus();
     renderHome(); assert.equal(document.querySelector('.home-empty'), empty);
     assert.equal(document.activeElement, empty.querySelector('button'), 'empty Home action retains focus');
-    ids.push('subscriptions'); renderHome();
-    assert.ok(document.querySelector('.home-empty'), 'Home with only an empty Subscriptions module still offers Customize');
-    ids.splice(0, ids.length);
     ids.push('limits', 'tool', 'model', 'session', 'device', 'trends'); renderHome();
     assert.ok(els.homePanel.querySelector('.home-activity-canvas .dash-heatmap'), 'showing Activity again mounts its heatmap');
     const history = state.stats.historyPreview.daily;

@@ -134,12 +134,13 @@ test('nextRenewalDate handles quarterly plans', () => {
   assert.equal(nextRenewalDate(quarterly, '2026-04-16'), '2026-07-15');
 });
 
-test('nextRenewalOverride wins until it passes, then falls back to the anchor', () => {
+test('nextRenewalOverride re-anchors later cycles to the moved date', () => {
   const shifted = subscription({ nextRenewalOverride: '2026-03-10' });
   assert.equal(nextRenewalDate(shifted, '2026-03-01'), '2026-03-10');
-  // Once the override is behind us it is ignored rather than rolled forward, so
-  // it can never become a permanently wrong fixed date.
-  assert.equal(nextRenewalDate(shifted, '2026-03-11'), '2026-04-01');
+  // Once the moved date passes, later cycles step from it (like Stripe's
+  // billing_cycle_anchor) instead of jumping back to the old day overnight.
+  assert.equal(nextRenewalDate(shifted, '2026-03-11'), '2026-04-10');
+  assert.equal(nextRenewalDate(shifted, '2026-04-11'), '2026-05-10');
 });
 
 test('daysUntilRenewal counts calendar days', () => {
@@ -937,18 +938,21 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   const expired = monthly('2026-06-20', { nextRenewalOverride: '2026-08-02' });
   assert.deepEqual(chargeDates([expired], '2026-07-01', '2026-08-10', '2026-08-03'), ['2026-08-02']);
   assert.equal(subscriptions.monthlySpendHistory([expired], currency, 3, '2026-08-03').find((bucket) => bucket.month === '2026-07').cashflowUsd, 0);
-  // Past the moved date the plan's own cadence stands again.
-  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-28', '2026-08-20*']);
-  // A renewal paid early stays paid: the total never steps back, and the
-  // renewal it replaced is neither billed nor projected.
+  // Past the moved date, later cycles stay anchored to it instead of jumping
+  // back to the original start day overnight.
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-28', '2026-08-28*']);
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-09-30', '2026-08-29'), ['2026-06-20', '2026-07-28', '2026-08-28', '2026-09-28*']);
+  // A renewal paid early stays paid: the total never steps back, and later
+  // cycles continue on the moved anchor day without double-billing the old day.
   const early = monthly('2026-06-20', { nextRenewalOverride: '2026-07-10' });
-  const paid = ['2026-07-09', '2026-07-10', '2026-07-11', '2026-07-20', '2026-08-20'].map((day) => subscriptions.paidToDateMinor(early, day));
+  const paid = ['2026-07-09', '2026-07-10', '2026-07-11', '2026-07-20', '2026-08-10'].map((day) => subscriptions.paidToDateMinor(early, day));
   assert.deepEqual(paid, [2000, 4000, 4000, 4000, 6000]);
-  assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-07-11'), ['2026-06-20', '2026-07-10', '2026-08-20*']);
-  assert.equal(subscriptions.nextRenewalDate(early, '2026-07-11'), '2026-08-20');
-  assert.equal(subscriptions.nextChargeDate(early, '2026-07-11'), '2026-08-20');
+  assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-07-11'), ['2026-06-20', '2026-07-10', '2026-08-10*']);
+  assert.equal(subscriptions.nextRenewalDate(early, '2026-07-11'), '2026-08-10');
+  assert.equal(subscriptions.nextChargeDate(early, '2026-07-11'), '2026-08-10');
   // Stopping the plan keeps that payment: switching to another plan, through
-  // the editor's drafts, or cancelling. A move on or after the stop never ran.
+  // the editor's drafts, or cancelling. A move on or after the stop never ran,
+  // and a single non-renewing cycle (no explicit endDate) never bills twice.
   const switched = subscriptions.normalizeSubscription({
     id: 'sw', provider: 'x',
     periods: [{ ...early, id: 'p1' }, { ...monthly('2026-07-15'), id: 'p2', amountMinor: 10000 }]
@@ -957,8 +961,12 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   const settled = subscriptions.settlePeriodDrafts(subscriptions.periodDrafts(switched));
   assert.equal(settled[0].nextRenewalOverride, '2026-07-10');
   assert.equal(subscriptions.paidToDateMinor({ ...switched, periods: settled }, '2026-07-15'), 14000);
-  assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-08-20' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20', '2026-07-10']);
+  assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-08-10' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20', '2026-07-10']);
+  assert.deepEqual(chargeDates([{ ...movedLater, autoRenew: false, endDate: '2026-08-28' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20', '2026-07-28']);
   assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-07-10' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20']);
+  assert.equal(subscriptions.normalizeSubscription({ ...early, autoRenew: false, endDate: '2026-07-10' }).nextRenewalOverride, null);
+  assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: null }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20']);
+  assert.equal(subscriptions.normalizeSubscription({ ...early, autoRenew: false, endDate: null }).nextRenewalOverride, null);
   // A plan not started yet projects its move like a running one.
   assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-06-01'), ['2026-06-20*', '2026-07-10*', '2026-08-10*']);
 });
@@ -982,10 +990,15 @@ test('the cycle ring starts at the latest payment, not a renewal a move replaced
     const progress = subscriptions.currentCycleProgress(record, today);
     return `${progress.cycleStart}→${progress.cycleEnd}`;
   };
-  // 07-28 stands in for 07-20, so the cycle running on 07-21 began on 06-20.
+  // 07-28 stands in for 07-20, so the cycle running on 07-21 began on 06-20,
+  // and from 07-28 onward both the moved day and the next day stay anchored.
   const movedLater = monthly('2026-06-20', { nextRenewalOverride: '2026-07-28' });
   assert.equal(cycle(movedLater, '2026-07-21'), '2026-06-20→2026-07-28');
   assert.equal(cycle(movedLater, '2026-07-28'), '2026-07-28→2026-08-28');
+  assert.equal(cycle(movedLater, '2026-07-29'), '2026-07-28→2026-08-28');
+  const movedEarly = monthly('2026-06-20', { nextRenewalOverride: '2026-07-10' });
+  assert.equal(cycle(movedEarly, '2026-07-10'), '2026-07-10→2026-08-10');
+  assert.equal(cycle(movedEarly, '2026-07-11'), '2026-07-10→2026-08-10');
   // A renewal before the move still starts a cycle of its own.
   const movedFar = monthly('2026-06-01', { nextRenewalOverride: '2026-07-25' });
   assert.equal(cycle(movedFar, '2026-06-30'), '2026-06-01→2026-07-01');
@@ -1145,6 +1158,18 @@ test('two plans starting the same day bill once, and a resumption counts down to
   // Paid to date agrees with the calendar: the earlier plan billed nothing.
   assert.equal(subscriptions.paidToDateMinor(sameDay, '2026-02-01'), 10000);
   assert.equal(subscriptions.paidToDateUsd(sameDay, currency, '2026-03-15'), 200);
+  // A paid plan superseded by a free plan on its start day never billed either,
+  // so firstPaidDate skips it instead of pulling earlier usage into ROI.
+  const replacedByFree = subscription({ provider: 'claude', periods: [
+    { id: 'a', planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-02-01' },
+    { id: 'b', planName: 'Student', currency: 'USD', amountMinor: 0, interval: 'month', intervalCount: 1, startDate: '2026-02-01' }
+  ] });
+  assert.equal(subscriptions.firstPaidDate([replacedByFree]), '');
+  const laterPaid = subscription({ provider: 'claude', periods: [
+    ...replacedByFree.periods,
+    { id: 'c', planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-05-01' }
+  ] });
+  assert.equal(subscriptions.firstPaidDate([laterPaid]), '2026-05-01');
 
   const resumed = subscription({ provider: 'claude', periods: [
     { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01', endDate: '2026-06-01', autoRenew: false },

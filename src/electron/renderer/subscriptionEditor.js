@@ -228,7 +228,9 @@
     const binding = bindingMode === 'none'
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : (account ? subscriptionApi.bindingFromAccount(account) : editing?.binding);
-    // Cancelling keeps a move already paid; one past the stop is never read.
+    // A renewing plan takes the date as its move; a stopping one keeps the move
+    // it already has (one paid before its stop), which is its own, not the
+    // record's latest plan's.
     const nextRenewalOverride = kind === 'topup' ? null : autoRenew ? date || null : editing?.nextRenewalOverride || null;
     const endDate = kind === 'topup' || autoRenew ? null : date || null;
     const base = {
@@ -266,7 +268,7 @@
         intervalCount: Number(fields.intervalCount) || 1,
         startDate,
         autoRenew,
-        nextRenewalOverride,
+        ...(autoRenew ? { nextRenewalOverride } : {}),
         endDate
       };
       // The fields hold the open plan; the record's other plans are drafts. A
@@ -275,7 +277,7 @@
       const index = open >= 0 ? open : periods.length - 1;
       const drafts = periods.length > 0
         ? periods.map((entry, i) => (i === index ? { ...entry, ...period } : entry))
-        : [{ ...period, id: 'per_1' }];
+        : [{ nextRenewalOverride, ...period, id: 'per_1' }];
       const periodError = subscriptionApi.periodDraftError(drafts, { currencyApi, today });
       if (periodError) return { error: 'period', params: periodError, periodId: periodError.id };
       record = subscriptionApi.normalizeSubscription({
@@ -649,7 +651,16 @@
     // Where it can be worked out it reads as the worked-out value, with Set
     // beside it, until the user sets one.
     const dateInput = field('date');
-    dateInput.value = (editing ? (editing.autoRenew !== false ? editing.nextRenewalOverride : editing.endDate) : '') || '';
+    // A renewal override in the past has become this plan's ongoing billing
+    // anchor: keep it behind the scenes so the "Next renewal" field shows the
+    // next upcoming charge instead of a past date, unless the user resets it.
+    let carriedOverride = '';
+    const effectiveRenewalOverride = (/** @type {string} */ start) => {
+      const explicit = String(dateInput.value || '').trim();
+      if (explicit) return explicit;
+      return carriedOverride && start && carriedOverride > start ? carriedOverride : null;
+    };
+    dateInput.value = (editing ? (editing.autoRenew !== false ? (editing.nextRenewalOverride && editing.nextRenewalOverride > today ? editing.nextRenewalOverride : '') : editing.endDate) : '') || '';
     const dateAutoText = el('span', 'subs-sheet-value is-auto');
     let dateEditing = false;
     const dateAutoRow = sheetRow('', dateAutoText, sheetLink(t('subscriptions.editor.setDate'), () => {
@@ -659,6 +670,11 @@
     }, 'calendar'));
     const dateReset = sheetLink(t('subscriptions.editor.autoReset'), () => {
       dateInput.value = '';
+      if (!earlierOpen && renewing) {
+        carriedOverride = '';
+        const current = draft.periods[periodIndex()];
+        if (current) current.nextRenewalOverride = null;
+      }
       dateEditing = false;
       renderDateFields();
       refreshPlans();
@@ -669,19 +685,27 @@
     const scheduledCharge = () => {
       const period = periodFromFields({ autoRenew: true });
       // A charge due today, or on a start still ahead, is a payment already
-      // made, not a renewal the plan could stop at; the next one is. The end is
-      // stored on the plan's own cadence: a passed move is not kept, so a stop
-      // a month after a moved date would bill the anchor date before it again.
+      // made, not a renewal the plan could stop at; the next one is.
       const after = new Date(`${period.startDate > today ? period.startDate : today}T00:00:00Z`);
       after.setUTCDate(after.getUTCDate() + 1);
-      return subscriptionApi.nextRenewalDate(period, after.toISOString().slice(0, 10));
+      return subscriptionApi.nextRenewalDate({ ...period, autoRenew: true }, after.toISOString().slice(0, 10));
     };
     /** @param {boolean} next */
     const setRenewing = (next) => {
       // Cancelling keeps the plan until the charge that will no longer happen,
       // so the end starts at the next scheduled charge; renewing clears it.
-      if (!next && renewing) dateInput.value = scheduledCharge() || '';
-      else if (next && !renewing) dateInput.value = '';
+      if (!next && renewing) {
+        const current = draft.periods[periodIndex()];
+        const typed = String(dateInput.value || '').trim();
+        if (current && typed) current.nextRenewalOverride = typed;
+        dateInput.value = scheduledCharge() || '';
+      } else if (next && !renewing) {
+        const current = draft.periods[periodIndex()];
+        const stored = current?.nextRenewalOverride || '';
+        const passed = Boolean(stored && stored <= today);
+        carriedOverride = passed ? stored : '';
+        dateInput.value = passed ? '' : stored;
+      }
       dateEditing = false;
       renewing = next;
       renderDateFields();
@@ -769,6 +793,7 @@
     /** @param {any} [base] */
     const periodFromFields = (base = {}) => {
       const autoRenew = !earlierOpen && renewing;
+      const startDate = String(startDateInput.value || '').trim();
       const date = String(dateInput.value || '').trim();
       return {
         ...base,
@@ -778,9 +803,9 @@
         currency: currencyInput.value || 'USD',
         interval: intervalInput.value || 'month',
         intervalCount: Number(intervalCountInput.value) || 1,
-        startDate: String(startDateInput.value || '').trim(),
+        startDate,
         autoRenew,
-        nextRenewalOverride: autoRenew ? date || null : base.nextRenewalOverride || null,
+        nextRenewalOverride: autoRenew ? effectiveRenewalOverride(startDate) : (base.nextRenewalOverride || null),
         endDate: autoRenew ? null : date || null
       };
     };
@@ -805,7 +830,10 @@
       customCycle = Number(period.intervalCount) !== 1;
       startDateInput.value = period.startDate || '';
       renewing = !earlierOpen && period.autoRenew !== false;
-      dateInput.value = (earlierOpen || period.autoRenew === false ? period.endDate : period.nextRenewalOverride) || '';
+      const storedOverride = !earlierOpen && period.autoRenew !== false ? (period.nextRenewalOverride || '') : '';
+      const passedOverride = Boolean(storedOverride && storedOverride <= today);
+      carriedOverride = passedOverride ? storedOverride : '';
+      dateInput.value = (earlierOpen || period.autoRenew === false ? period.endDate : (passedOverride ? '' : storedOverride)) || '';
       dateEditing = false;
       renderCycle();
       renderDateFields();
@@ -1314,6 +1342,7 @@
         if ('error' in pending) return setError(t(pending.error, pending.params));
         topUps = subscriptionApi.normalizeTopUps([...topUps, pending.entry], { currencyApi });
       }
+      const autoRenew = !earlierOpen && renewing;
       const fields = {
         provider: draft.provider,
         customName: customNameInput.value,
@@ -1326,8 +1355,8 @@
         interval: intervalInput.value,
         intervalCount: intervalCountInput.value,
         startDate: startDateInput.value,
-        autoRenew: !earlierOpen && renewing,
-        date: dateInput.value,
+        autoRenew,
+        date: autoRenew ? (effectiveRenewalOverride(String(startDateInput.value || '').trim()) || '') : dateInput.value,
         earlier: earlierOpen,
         topUps,
         note: noteInput.value
