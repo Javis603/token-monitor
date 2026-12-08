@@ -667,13 +667,10 @@
     let earlierOpen = false;
     const scheduledCharge = () => {
       const period = periodFromFields({ autoRenew: true });
-      // The plan stops where the cycle paid for today ends: the ring's own
-      // boundary, so a payment made today, moved date or not, stays covered.
-      if (period.startDate <= today) {
-        const cycleEnd = subscriptionApi.currentCycleProgress(period, today)?.cycleEnd;
-        if (cycleEnd) return cycleEnd;
-      }
-      // A start still ahead is its first payment; the plan stops at the next one.
+      // A charge due today, or on a start still ahead, is a payment already
+      // made, not a renewal the plan could stop at; the next one is. The end is
+      // stored on the plan's own cadence: a passed move is not kept, so a stop
+      // a month after a moved date would bill the anchor date before it again.
       const after = new Date(`${period.startDate > today ? period.startDate : today}T00:00:00Z`);
       after.setUTCDate(after.getUTCDate() + 1);
       return subscriptionApi.nextRenewalDate(period, after.toISOString().slice(0, 10));

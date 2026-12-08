@@ -291,8 +291,12 @@ test('plan roles follow the start dates, and an unsaved switch can be taken back
   const seed = source.slice(seedStart, source.indexOf('/** @param {boolean} next */', seedStart));
   const scheduledCharge = (startDate, on, extra = {}) => new Function('periodFromFields', 'today', 'subscriptionApi', `${seed}\nreturn scheduledCharge();`)(
     () => ({ startDate, interval: 'month', intervalCount: 1, autoRenew: true, ...extra }), on, subscriptionDisplay);
-  // Paid today on a moved date: covered to a month after it, as the ring shows.
-  assert.equal(scheduledCharge('2026-06-20', '2026-07-28', { nextRenewalOverride: '2026-07-28' }), '2026-08-28');
+  // Paid today on a moved date: the saved stop keeps the plan's own cadence, so
+  // the cancelled record bills exactly the two payments made.
+  const movedStop = scheduledCharge('2026-06-20', '2026-07-28', { nextRenewalOverride: '2026-07-28' });
+  assert.equal(movedStop, '2026-08-20');
+  const cancelled = { id: 'a', provider: 'x', planName: 'P', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-06-20', autoRenew: false, endDate: movedStop };
+  assert.equal(subscriptionDisplay.periodChargeDates(cancelled, '2026-12-01').length, 2);
   assert.equal(scheduledCharge('2026-06-20', '2026-07-21', { nextRenewalOverride: '2026-07-28' }), '2026-07-28');
   assert.equal(scheduledCharge(today, today), '2026-09-01');
   assert.equal(scheduledCharge('2026-01-01', '2026-02-01'), '2026-03-01');
