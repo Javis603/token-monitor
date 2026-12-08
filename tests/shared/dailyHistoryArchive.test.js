@@ -823,28 +823,24 @@ test('Qoder import reconciliation updates a matching live snapshot and shared mo
     models: { 'gpt-5': 22 },
     modelOutputs: { 'gpt-5': 5 }
   }, { todayKey: date, timeZone });
-  const corrected = graph(date, [
-    { ...client('qoder', 'auto', 9, 0, 1), tokens: { input: 7, output: 2 } },
-    { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 10, output: 3 } }
-  ]);
+  const corrected = { ...client('qoder', 'auto', 9, 0, 1), tokens: { input: 7, output: 2 } };
   const options = { todayKey, timeZone, reconcileQoderHistory: true };
   const aggregateOnly = { ...client('codex', 'gpt-5', 13, 1, 1), tokenComponentsAvailable: false };
+  const differentComponents = { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 12, output: 1 } };
   const startingArchive = captureDailyHistoryArchive(retained, graph(date, [aggregateOnly]), { todayKey, timeZone });
-  for (const clients of [[corrected.contributions[0].clients[0]], [corrected.contributions[0].clients[0], aggregateOnly]]) {
-    const partial = captureDailyHistoryArchive(startingArchive, graph(date, clients), options);
-    const [day] = historyFrom(graphFromDailyHistoryArchive([], partial, { todayKey, timeZone }), todayKey).daily;
+  for (const codexRows of [[differentComponents], [], [aggregateOnly]]) {
+    const archive = captureDailyHistoryArchive(startingArchive, graph(date, [corrected, ...codexRows]), options);
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
+    assert.equal(day.tokens, 22);
+    assert.equal(day.outputTokens, 5);
+    assert.equal(day.perModel.auto?.tokens, 9);
+    assert.equal(day.perModel.auto.outputTokens, 2);
+    assert.equal(day.perModel.auto.cost, 0);
     assert.equal(day.perClient.codex.outputTokens, 3);
-    assert.equal(day.perModel['gpt-5'].outputTokens, 5);
+    assert.equal(day.perModel['gpt-5'].tokens, 13);
+    assert.equal(day.perModel['gpt-5'].outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].cost, 2);
   }
-  const archive = captureDailyHistoryArchive(startingArchive, corrected, options);
-  const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
-  assert.equal(day.tokens, 22);
-  assert.equal(day.perModel.auto?.tokens, 9);
-  assert.equal(day.perModel.auto.outputTokens, 2);
-  assert.equal(day.perModel.auto.cost, 0);
-  assert.equal(day.perModel['gpt-5'].tokens, 13);
-  assert.equal(day.perModel['gpt-5'].outputTokens, 3);
-  assert.equal(day.perModel['gpt-5'].cost, 2);
 });
 
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {

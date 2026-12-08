@@ -363,25 +363,36 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   const summary = liveDay.componentSummary;
   if (!summary) return { ...liveDay, observations };
 
-  // A shared model bucket can only be rebuilt with current, exact components
-  // for every retained row in it.
+  // Move Qoder's contribution between the saved model buckets. A later scan
+  // can have different component counts for other clients with the same usage.
   const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
-  const components = rows => Object.fromEntries(fields.map(field => [
-    field, rows.reduce((sum, row) => sum + num(row[field]), 0)
+  const adjust = (saved, removed, added) => Object.fromEntries(fields.map(field => [
+    field, num(saved?.[field]) - num(removed?.[field]) + num(added?.[field])
   ]));
+  const savedQoder = summary.perClient.qoder;
+  const otherModels = new Set(Object.values(liveDay.observations)
+    .filter(row => row.client !== 'qoder' && row.tokens > 0).map(row => row.modelId));
+  const previousUsage = previous.filter(([, row]) => row.tokens > 0);
   const perModel = { ...summary.perModel };
-  const models = new Set([...previous, ...incoming].map(([, row]) => row.modelId));
-  for (const model of models) {
-    const rows = Object.entries(observations).filter(([, row]) => row.modelId === model && row.tokens > 0);
-    if (rows.some(([key, row]) => scanned[key]?.tokens !== row.tokens || !scanned[key].tokenComponentsAvailable)) {
-      return liveDay;
+  for (const [, row] of previousUsage) {
+    if (!otherModels.has(row.modelId)) {
+      delete perModel[row.modelId];
+      continue;
     }
-    perModel[model] = components(rows.map(([key]) => scanned[key]));
+    // A single saved Qoder model owns its entire client breakdown. With
+    // multiple models, only an exact observation can identify its share.
+    if (previousUsage.length !== 1 && !row.tokenComponentsAvailable) return liveDay;
+    const removed = previousUsage.length === 1 ? savedQoder : row;
+    const remaining = adjust(perModel[row.modelId], removed);
+    if (Object.values(remaining).some(value => value < 0)) return liveDay;
+    perModel[row.modelId] = remaining;
   }
-  const qoder = components(incoming.map(([, row]) => row));
-  const totals = Object.fromEntries(fields.map(field => [
-    field, num(summary[field]) - num(summary.perClient.qoder?.[field]) + qoder[field]
-  ]));
+  let qoder = {};
+  for (const [, row] of incoming) {
+    perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
+    qoder = adjust(qoder, undefined, row);
+  }
+  const totals = adjust(summary, savedQoder, qoder);
   return {
     ...liveDay,
     observations,
