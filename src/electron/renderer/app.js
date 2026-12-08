@@ -4804,6 +4804,10 @@ function mountSubscriptionEditor(start = {}) {
       // on the Subscriptions page it is not on screen at all.
       return saved || t(state.subscriptionSyncError || 'settings.subscriptions.errorHubWrite');
     },
+    rebase: () => {
+      const now = subscriptionSettingsVersion();
+      if (now.hub === state.subscriptionFormBase?.hub) state.subscriptionFormBase = now;
+    },
     close: () => {
       if (!state.subscriptionSaved) {
         closeSubscriptionEditor();

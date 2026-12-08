@@ -359,6 +359,7 @@
    *   serviceColor: (record: any) => string,
    *   suggestedPlan?: (account: any) => string,
    *   save: (list: any[], how?: { live?: boolean }) => Promise<boolean>,
+   *   rebase?: () => void,
    *   close: () => void,
    *   openRecord: (id: string) => void,
    *   startAdd: (start: any) => void,
@@ -1176,6 +1177,9 @@
         options.close();
         return;
       }
+      // The summary is drawn from the list as it is now, so the write base moves
+      // with it; a draft that stays open keeps the base it was filled from.
+      options.rebase?.();
       const next = mount(container, { ...options, start: { id: editing.id } });
       enterStep(next.root, -1, reduced());
       /** @type {HTMLElement | null} */ (next.root.querySelector('.subs-editor-footer .subs-editor-primary:not(.hidden)'))?.focus({ preventScroll: true });

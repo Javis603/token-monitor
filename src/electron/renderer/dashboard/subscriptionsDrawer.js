@@ -72,6 +72,10 @@
         formBase = now;
         return deps.t(result || 'settings.subscriptions.errorHubWrite');
       },
+      rebase: () => {
+        const now = version(deps.getSettings());
+        if (now.hub === formBase.hub) formBase = now;
+      },
       close: deps.closeDrawer,
       openRecord: (id) => deps.openSubscriptionDrawer({ id }),
       startAdd: (preset) => deps.openSubscriptionDrawer({ provider: preset.provider, recordKind: preset.kind, account: preset.account }),

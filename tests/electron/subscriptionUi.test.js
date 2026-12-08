@@ -354,4 +354,9 @@ test('Settings keeps cents and real ends, custom adds keep their name, and a can
   // Only a completed swipe dismisses the sheet.
   assert.match(app, /grabber\.addEventListener\('pointercancel', \(event\) => release\(event, false\)\);/);
   assert.match(app, /if \(completed && pulled > 80\) closeSubscriptionEditor\(\);/);
+  // Cancel redraws the summary from the list as it is now, and the write base
+  // follows it on the same hub, in Settings and in the Dashboard drawer alike.
+  assert.match(read('subscriptionEditor.js'), /options\.rebase\?\.\(\);\s*const next = mount\(container, \{ \.\.\.options, start: \{ id: editing\.id \} \}\);/);
+  assert.match(app, /rebase: \(\) => \{\s*const now = subscriptionSettingsVersion\(\);\s*if \(now\.hub === state\.subscriptionFormBase\?\.hub\) state\.subscriptionFormBase = now;/);
+  assert.match(read('dashboard/subscriptionsDrawer.js'), /rebase: \(\) => \{\s*const now = version\(deps\.getSettings\(\)\);\s*if \(now\.hub === formBase\.hub\) formBase = now;/);
 });
