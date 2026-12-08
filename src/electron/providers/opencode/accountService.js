@@ -27,15 +27,19 @@ function createOpencodeAccountService(deps) {
     return !opencodeProfiles.ambientKeyClaimed(profiles, ambientKey, ambientIdentity);
   }
 
-  async function probeOpenCodeApiKey(apiKey) {
+  async function probeGo(collect) {
     try {
-      return await goApi.fetchGoApi(apiKey, {
+      return await collect({
         fetch: electronLimitsFetch(),
         signal: AbortSignal.timeout(OPENCODE_API_PROBE_TIMEOUT_MS)
       });
     } catch (_) {
       return { status: 'unavailable', windows: [] };
     }
+  }
+
+  function probeOpenCodeApiKey(apiKey) {
+    return probeGo(options => goApi.fetchGoApi(apiKey, options));
   }
 
   async function saveCookie(raw) {
@@ -93,7 +97,7 @@ function createOpencodeAccountService(deps) {
       // its own, so filtering on `cookie || apiKey` alone would skip it and leave
       // its row stuck on the placeholder while the collector reads live quota
       // from that very key. Resolve the key the same way the collector does.
-      const ambientKey = goApi.readGoApiKey(env);
+      const { apiKey: ambientKey, oauth } = goApi.readGoCredentials(env);
       const ambientIdentity = ambientKey ? goApi.goApiIdentity(ambientKey) : '';
       const profileKey = (p) => p.apiKey || opencodeProfiles.ambientKeyFor(p, ambientKey, ambientIdentity);
       // A reference that no longer resolves still has to answer for its row. It
@@ -184,11 +188,14 @@ function createOpencodeAccountService(deps) {
       // `profiles`: account names are user-chosen, so any sentinel key is one a
       // user can also type, and the synthetic entry would then overwrite their
       // account's real status (and collide with its DOM id in the renderer).
+      const hasAmbient = oauth || (ambientKey && !opencodeProfiles.ambientKeyClaimed(profiles, ambientKey, ambientIdentity));
       let ambient = null;
-      if (opencodeAmbientKeyActive(profiles) && getOpencodeAmbientEnabled() === false) {
+      if (hasAmbient && getOpencodeAmbientEnabled() === false) {
         ambient = { linked: false, expired: false, go: false, zen: false, hasBalance: false, balanceUsd: null, ambient: true, disabled: true };
-      } else if (opencodeAmbientKeyActive(profiles)) {
-        const probe = await probeOpenCodeApiKey(goApi.readGoApiKey(env));
+      } else if (hasAmbient) {
+        const probe = oauth
+          ? await probeGo(options => goApi.fetchGoOAuth(oauth, options))
+          : await probeOpenCodeApiKey(ambientKey);
         ambient = {
           linked: probe.status === 'ok',
           expired: probe.status === 'unauthorized',
@@ -220,7 +227,7 @@ function createOpencodeAccountService(deps) {
       // later reader seeing hasEnvVar would reasonably assume the former.
       // Credential values never cross to the renderer; which kinds exist does, so
       // the list can show what a profile actually holds.
-      const ambientKey = goApi.readGoApiKey(env);
+      const { apiKey: ambientKey, oauth } = goApi.readGoCredentials(env);
       const ambientIdentity = ambientKey ? goApi.goApiIdentity(ambientKey) : '';
       const hasAmbientKey = Boolean(ambientKey)
         && !opencodeProfiles.ambientKeyClaimed(profiles, ambientKey, ambientIdentity);
@@ -257,7 +264,8 @@ function createOpencodeAccountService(deps) {
         hasEnvVar,
         environmentAccountKey,
         hasAmbientKey,
-        ambientAccountKey: hasAmbientKey ? hashKey('opencode', ambientIdentity) : '',
+        ambientKind: oauth ? 'oauth' : hasAmbientKey ? 'api' : '',
+        ambientAccountKey: hasAmbientKey || oauth ? hashKey('opencode', oauth?.identity || ambientIdentity) : '',
         ambientEnabled: getOpencodeAmbientEnabled() !== false
       };
     }

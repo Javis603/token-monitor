@@ -159,7 +159,10 @@ test('Cursor external agent is authoritative and prevents login, discovery and l
 test('OpenCode pairing requires explicit merge and projections omit both credentials', async () => {
   let profiles = { fixture: { cookie: 'private-cookie', enabled: true } };
   const service = createOpencodeAccountService({ getOpencodeProfiles: () => profiles, setOpencodeProfiles: value => { profiles = value; },
-    getOpencodeAmbientEnabled: () => true, env: {}, goApi: { readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture' },
+    getOpencodeAmbientEnabled: () => true, env: {}, goApi: {
+      readGoCredentials: () => ({ apiKey: 'private-key', oauth: null }),
+      readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture'
+    },
     saveSettings() {}, queueLimitInvalidation: async () => {} });
   const refused = await service.saveProfile('fixture', '', 'ambient');
   assert.equal(refused.ok, false);
