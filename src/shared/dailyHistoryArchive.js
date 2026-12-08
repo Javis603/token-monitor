@@ -372,21 +372,32 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   const savedQoder = summary.perClient.qoder;
   const otherModels = new Set(Object.values(liveDay.observations)
     .filter(row => row.client !== 'qoder' && row.tokens > 0).map(row => row.modelId));
-  const previousUsage = previous.filter(([, row]) => row.tokens > 0);
   const perModel = { ...summary.perModel };
-  for (const [, row] of previousUsage) {
-    if (!otherModels.has(row.modelId)) {
-      delete perModel[row.modelId];
+  let remainder = savedQoder || {};
+  let sharedModel;
+  for (const [, row] of previous) {
+    if (row.tokens === 0) continue;
+    const shared = otherModels.has(row.modelId);
+    if (shared && !row.tokenComponentsAvailable) {
+      if (sharedModel) return liveDay;
+      sharedModel = row;
       continue;
     }
-    // A single saved Qoder model owns its entire client breakdown. With
-    // multiple models, only an exact observation can identify its share.
-    if (previousUsage.length !== 1 && !row.tokenComponentsAvailable) return liveDay;
-    const removed = previousUsage.length === 1 ? savedQoder : row;
-    const remaining = adjust(perModel[row.modelId], removed);
-    if (Object.values(remaining).some(value => value < 0)) return liveDay;
-    perModel[row.modelId] = remaining;
+    const removed = shared ? row : perModel[row.modelId];
+    remainder = adjust(remainder, removed);
+    if (shared) perModel[row.modelId] = adjust(perModel[row.modelId], removed);
+    else delete perModel[row.modelId];
   }
+  // After accounting for known models, one shared model owns the remaining
+  // Qoder components. Two unresolved shared models cannot be split safely.
+  if (sharedModel) {
+    const values = Object.values(remainder);
+    if (values.some(value => value < 0) || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
+      return liveDay;
+    }
+    perModel[sharedModel.modelId] = adjust(perModel[sharedModel.modelId], remainder);
+  }
+  if (Object.values(perModel).some(model => Object.values(model).some(value => value < 0))) return liveDay;
   let qoder = {};
   for (const [, row] of incoming) {
     perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
