@@ -13,7 +13,7 @@ function statusHandler({ profiles = {}, env = {}, fetch, apiStatus = 'ok' } = {}
     electronProviderDeps: () => ({ fetch, env: {} }),
     electronLimitsFetch: () => async () => ({ status: apiStatus === 'ok' ? 200 : 401, json: async () => ({}) }),
     env,
-    goApi: { readGoApiKey: () => '', fetchGoApi: async () => ({ status: apiStatus }) },
+    goApi: { readGoCredentials: () => ({ apiKey: '', oauth: null }), fetchGoApi: async () => ({ status: apiStatus }) },
     web
   });
   return () => owner.status();

@@ -119,7 +119,9 @@ test('every widget provider probe takes the runtime transport', () => {
   assert.match(main, /const bypassError = noProxyError\(patch\.noProxy\);\s*if \(bypassError\) throw new Error\(bypassError\);/);
   assert.match(main, /const proxySettingChanged = [^;]+;\s*void sessionProxy\.apply\(\)/);
   assert.match(main, /fetch: electronLimitsFetch\(\)/);
-  assert.match(main, /goApi\.fetchGoApi\(apiKey, \{\s*fetch: electronLimitsFetch\(\)/);
+  assert.match(main, /function probeGo\(collect\) \{\s*try \{\s*return await collect\(\{\s*fetch: electronLimitsFetch\(\)/);
+  assert.match(main, /probeGo\(options => goApi\.fetchGoApi\(apiKey, options\)\)/);
+  assert.match(main, /probeGo\(options => goApi\.fetchGoOAuth\(oauth, options\)\)/);
   // Every settings-side validation that can refuse to save a credential.
   for (const call of [
     /web\.fetchWeb\([^,]+, electronProviderDeps\(\)\)/,

@@ -530,7 +530,7 @@ test('capability tags explain how each provider is collected in settings', () =>
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
   assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
-  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
+  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/OAuth/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('unknown'), []);
@@ -2599,7 +2599,7 @@ test('empty OpenCode profiles retain the shared list and refresh a localized sum
   const renderProfiles = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
   // The common list writes the header, including its localized empty state.
   assert.match(renderProfiles, /empty: \(\) => t\('settings\.opencode\.statusNotSet'\)/);
-  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbient \? 1 : 0\);/);
   assert.match(renderProfiles, /accountList\.update\([\s\S]*updateOpenCodeProfilesStatus\(\);/);
   assert.doesNotMatch(renderProfiles, /if \(entries\.length === 0[\s\S]*?return;/);
 });

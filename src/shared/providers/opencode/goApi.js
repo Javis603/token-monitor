@@ -8,8 +8,8 @@
 // workspace without one. There is no Zen balance endpoint, so `./web.js`
 // stays the only source for that.
 //
-// This path can use the subscription key saved by OpenCode's connect flow,
-// which is why it is preferred over the cookie scrape and local estimate.
+// The quota endpoint accepts both the Go subscription key and the OpenCode
+// Console OAuth login.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -20,20 +20,20 @@ const { resolveDataDir } = require('./goLimits');
 const { cleanSecret } = require('../../limits/providerHelpers');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 
-const GO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
+const OPENCODE_ORIGIN = 'https://opencode.ai';
+const GO_USAGE_URL = `${OPENCODE_ORIGIN}/zen/go/v1/usage`;
 // OpenCode can select imported credentials whose active flag is still NULL.
 const GO_CREDENTIAL_SQL = `
-  SELECT value FROM credential
+  SELECT id, value FROM credential
   WHERE integration_id = ? AND (active = 1 OR active IS NULL)
   ORDER BY active DESC, time_created DESC, id DESC
   LIMIT 1
 `;
 
-// The provider id `opencode` writes for a Go subscription key. The Zen key is
-// stored under `opencode` instead and is deliberately not tried here: this
-// endpoint returns no balance, so a Zen-only account would gain nothing from
-// the request and pay a 403 on every refresh.
+// OpenCode stores the Go API key and Console sign-in under separate integrations.
 const GO_AUTH_PROVIDER_ID = 'opencode-go';
+const CONSOLE_AUTH_PROVIDER_ID = 'opencode';
+const EMPTY_GO_CREDENTIALS = Object.freeze({ apiKey: '', oauth: null });
 
 // [payload key, our window kind, windowMinutes]. windowMinutes mirrors
 // opencodeWeb's GO_WINDOW_MINUTES so a window keeps the same shape whichever
@@ -126,12 +126,44 @@ function extractGoApiKey(source) {
   return cleanSecret(entry.key);
 }
 
+function readSelectedCredential(statement, integrationId) {
+  const row = statement.get(integrationId);
+  if (typeof row?.value !== 'string') return null;
+  try {
+    return { id: row.id, value: JSON.parse(row.value) };
+  } catch (_) {
+    return null;
+  }
+}
+
+function goOAuthCredential(row) {
+  const credential = row?.value;
+  if (credential?.type !== 'oauth') return null;
+  const { access, expires, metadata } = credential;
+  const { orgID, accountID, server } = metadata || {};
+  if (typeof access !== 'string' || !/^[a-zA-Z0-9._~+/-]+=*$/.test(access)) return null;
+  if (typeof orgID !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(orgID)) return null;
+  if (server !== undefined && (!URL.canParse(server) || new URL(server).origin !== OPENCODE_ORIGIN)) {
+    return null;
+  }
+  // Go Teams meters each member separately. The Console account ID survives
+  // token rotation and identifies the same member across machines. Older
+  // rows without it can still be tracked by their local credential ID.
+  const member = typeof accountID === 'string' && accountID ? ['account', accountID] : ['credential', row.id];
+  return {
+    access,
+    expires,
+    orgID,
+    identity: `go-oauth:${JSON.stringify([orgID, ...member])}`
+  };
+}
+
 // null permits a legacy file lookup. An explicit in-memory DB or an identified
-// v2 table is authoritative even when it provides no Go key.
-function readGoApiKeyFromDb(deps = {}) {
+// v2 table is authoritative even when it provides no Go credential.
+function readGoCredentialsFromDb(deps = {}) {
   const env = deps.env || process.env;
   const override = String(env.OPENCODE_DB || '').trim();
-  if (override === ':memory:') return '';
+  if (override === ':memory:') return EMPTY_GO_CREDENTIALS;
   const sqliteMod = resolveSqlite(deps);
   if (!sqliteMod) return null;
 
@@ -153,14 +185,15 @@ function readGoApiKeyFromDb(deps = {}) {
     ).get());
     if (!hasCredentialTable) return null;
 
-    const row = db.prepare(GO_CREDENTIAL_SQL).get(GO_AUTH_PROVIDER_ID);
-    if (typeof row?.value !== 'string') return '';
-    const credential = JSON.parse(row.value);
-    return (credential?.type === 'key' || credential?.type === 'api') && typeof credential.key === 'string'
+    const selected = db.prepare(GO_CREDENTIAL_SQL);
+    const credential = readSelectedCredential(selected, GO_AUTH_PROVIDER_ID)?.value;
+    const apiKey = (credential?.type === 'key' || credential?.type === 'api')
       ? cleanSecret(credential.key)
       : '';
+    if (apiKey) return { apiKey, oauth: null };
+    return { apiKey: '', oauth: goOAuthCredential(readSelectedCredential(selected, CONSOLE_AUTH_PROVIDER_ID)) };
   } catch (_) {
-    return hasCredentialTable ? '' : null;
+    return hasCredentialTable ? EMPTY_GO_CREDENTIALS : null;
   } finally {
     if (db) {
       try { db.close(); } catch (_) {}
@@ -168,19 +201,26 @@ function readGoApiKeyFromDb(deps = {}) {
   }
 }
 
-// Returns '' when no key is available — the caller treats that as notConfigured.
-function readGoApiKey(env = process.env, deps = {}) {
+function readGoApiKeyFromDb(deps = {}) {
+  return readGoCredentialsFromDb(deps)?.apiKey ?? null;
+}
+
+function readGoCredentials(env = process.env, deps = {}) {
   const explicit = cleanSecret(env.TOKEN_MONITOR_OPENCODE_API_KEY);
-  if (explicit) return explicit;
+  if (explicit) return { apiKey: explicit, oauth: null };
 
   const inlineSource = readInlineAuthDocument(env);
-  if (inlineSource) return extractGoApiKey(inlineSource);
+  if (inlineSource) return { apiKey: extractGoApiKey(inlineSource), oauth: null };
 
-  const dbKey = readGoApiKeyFromDb({ ...(deps || {}), env });
-  if (dbKey !== null) return dbKey;
+  const dbCredentials = readGoCredentialsFromDb({ ...(deps || {}), env });
+  if (dbCredentials !== null) return dbCredentials;
 
   const fileSource = readAuthFileDocument(env);
-  return extractGoApiKey(fileSource);
+  return { apiKey: extractGoApiKey(fileSource), oauth: null };
+}
+
+function readGoApiKey(env = process.env, deps = {}) {
+  return readGoCredentials(env, deps).apiKey;
 }
 
 // The endpoint returns no workspace id, so the key itself is the identity.
@@ -248,7 +288,23 @@ function parseGoUsage(payload) {
 async function fetchGoApi(apiKey, deps = {}) {
   const key = cleanSecret(apiKey);
   if (!key) return { status: 'notConfigured', windows: [] };
+  return fetchGoUsage({ Authorization: `Bearer ${key}`, Accept: 'application/json' }, deps);
+}
 
+async function fetchGoOAuth(oauth, deps = {}) {
+  const { access, expires, orgID, identity } = oauth;
+  deps.signal?.throwIfAborted();
+  const result = Number.isFinite(expires) && expires !== 0 && expires <= (deps.now || Date.now)()
+    ? { status: 'unauthorized', windows: [] }
+    : await fetchGoUsage({
+      Authorization: `Bearer ${access}`,
+      Accept: 'application/json',
+      'x-opencode-org-id': orgID
+    }, deps);
+  return { ...result, identity };
+}
+
+async function fetchGoUsage(headers, deps) {
   // createOutboundFetch returns deps.fetch when the caller injected one, so the
   // probe fetch (deadline + retry-after + cancellation) wins when present.
   const fetchFn = createOutboundFetch(deps.env || process.env, deps);
@@ -256,7 +312,9 @@ async function fetchGoApi(apiKey, deps = {}) {
   let response;
   try {
     response = await fetchFn(GO_USAGE_URL, {
-      headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      headers,
+      credentials: 'omit',
+      redirect: 'error',
       signal: deps.signal
     });
   } catch (error) {
@@ -330,8 +388,10 @@ module.exports = {
   goAuthPath,
   readGoApiKeyFromDb,
   readGoApiKey,
+  readGoCredentials,
   goApiIdentity,
   parseGoUsage,
   fetchGoApi,
+  fetchGoOAuth,
   collectGoApi
 };
