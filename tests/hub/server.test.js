@@ -571,12 +571,15 @@ test('a currency the app carries no rate for is refused, not rewritten', async (
     assert.match((await refused.json()).message, /ZAR/);
     assert.deepEqual(hub.getSubscriptions().subscriptions, []);
 
-    for (const code of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TWD']) {
+    for (const code of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TRY', 'TWD']) {
       const ok = await put({
-        subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', currency: code }],
+        subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', currency: code, amountMinor: 49999 }],
         baseUpdatedAt: hub.getSubscriptions().updatedAt
       });
       assert.equal(ok.status, 200, `${code} should be accepted`);
+      const { subscriptions: [stored] } = await ok.json();
+      assert.equal(stored.currency, code);
+      assert.equal(stored.amountMinor, 49999);
     }
   } finally {
     await hub.stop();
