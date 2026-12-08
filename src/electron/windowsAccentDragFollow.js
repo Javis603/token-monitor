@@ -12,7 +12,9 @@
 const os = require('node:os');
 
 const WM_SYSCOMMAND = 0x0112;
+const WM_TIMER = 0x0113;
 const WM_EXITSIZEMOVE = 0x0232;
+const ACCENT_DRAG_TIMER_ID = 0x544D4144;
 const SC_SIZE = 0xF000;
 const SC_MOVE = 0xF010;
 const HTCAPTION = 2;
@@ -27,9 +29,11 @@ const SIZE_EDGES = { 1: 'l', 2: 'r', 3: 't', 4: 'tl', 5: 'tr', 6: 'b', 7: 'bl', 
   getCursorPos: () => DragPoint | null,
   getWindowRect: (hwnd: bigint) => DragNativeBounds | null,
   setWindowPos: (hwnd: bigint, x: number, y: number, width?: number, height?: number) => boolean,
-  getDpiForRect: (x: number, y: number, width: number, height: number) => number | null
+  getDpiForRect: (x: number, y: number, width: number, height: number) => number | null,
+  setTimer: (hwnd: bigint, id: number, delay: number) => boolean,
+  killTimer: (hwnd: bigint, id: number) => void
 }} DragNative */
-/** @typedef {{ edge: string | undefined, cursor: DragPoint, bounds: DragNativeBounds | null, maximized: boolean, api: DragNative }} DragPress */
+/** @typedef {{ edge: string | undefined, cursor: DragPoint, bounds: DragNativeBounds | null, needsRestore: boolean, api: DragNative }} DragPress */
 /** @typedef {{
   edge: string | undefined,
   bounds: DragNativeBounds | null,
@@ -40,6 +44,7 @@ const SIZE_EDGES = { 1: 'l', 2: 'r', 3: 't', 4: 'tl', 5: 'tr', 6: 'b', 7: 'bl', 
   placed: DragNativeBounds | null,
   native: boolean,
   frame: bigint,
+  framePending: boolean,
   api: DragNative
 }} DragState */
 
@@ -69,21 +74,24 @@ function sameBounds(a, b) {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
-/** @param {DragNativeBounds} start @param {number} dx @param {number} dy @param {string} edge @param {[number, number]} minimum */
-function sizedBounds(start, dx, dy, edge, [minWidth, minHeight]) {
+/**
+ * @param {DragNativeBounds} start @param {number} dx @param {number} dy @param {string} edge
+ * @param {[number, number]} minimum @param {[number, number]} maximum
+ */
+function sizedBounds(start, dx, dy, edge, [minWidth, minHeight], [maxWidth, maxHeight]) {
   let { x, y, width, height } = start;
-  if (edge.includes('l')) {
-    const nextWidth = Math.max(minWidth, width - dx);
-    x += width - nextWidth;
+  const left = edge.includes('l');
+  const top = edge.includes('t');
+  if (left || edge.includes('r')) {
+    const nextWidth = Math.min(maxWidth, Math.max(minWidth, width + (left ? -dx : dx)));
+    if (left) x += width - nextWidth;
     width = nextWidth;
   }
-  if (edge.includes('r')) width = Math.max(minWidth, width + dx);
-  if (edge.includes('t')) {
-    const nextHeight = Math.max(minHeight, height - dy);
-    y += height - nextHeight;
+  if (top || edge.includes('b')) {
+    const nextHeight = Math.min(maxHeight, Math.max(minHeight, height + (top ? -dy : dy)));
+    if (top) y += height - nextHeight;
     height = nextHeight;
   }
-  if (edge.includes('b')) height = Math.max(minHeight, height + dy);
   return { x, y, width, height };
 }
 
@@ -114,6 +122,8 @@ function createWindowsDragNative(koffi) {
   const GetDpiForMonitor = shcore.func(
     'int32_t __stdcall GetDpiForMonitor(uintptr_t monitor, int32_t dpiType, _Out_ uint32_t *dpiX, _Out_ uint32_t *dpiY)'
   );
+  const SetTimer = user32.func('uintptr_t __stdcall SetTimer(uintptr_t hwnd, uintptr_t id, uint32_t delay, void *callback)');
+  const KillTimer = user32.func('int32_t __stdcall KillTimer(uintptr_t hwnd, uintptr_t id)');
 
   return {
     getCursorPos() {
@@ -143,6 +153,12 @@ function createWindowsDragNative(koffi) {
       const dpiX = [0];
       const dpiY = [0];
       return GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, dpiX, dpiY) === 0 ? dpiX[0] : null;
+    },
+    setTimer(hwnd, id, delay) {
+      return Boolean(SetTimer(hwnd, id, delay, null));
+    },
+    killTimer(hwnd, id) {
+      KillTimer(hwnd, id);
     }
   };
 }
@@ -195,10 +211,21 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     if (!state.edge) return { ...bounds, x: bounds.x + dx, y: bounds.y + dy };
     const scale = bounds.dpi / 96;
     const [minWidth, minHeight] = win.getMinimumSize();
+    const [maxWidth, maxHeight] = win.getMaximumSize();
     return sizedBounds(bounds, dx, dy, state.edge, [
       Math.round(minWidth * scale),
       Math.round(minHeight * scale)
+    ], [
+      maxWidth > 0 ? Math.round(maxWidth * scale) : Infinity,
+      maxHeight > 0 ? Math.round(maxHeight * scale) : Infinity
     ]);
+  };
+
+  /** @param {DragState} state */
+  const cancelFrame = state => {
+    if (!state.framePending) return;
+    state.framePending = false;
+    state.api.killTimer(hwnd, ACCENT_DRAG_TIMER_ID);
   };
 
   // Returns false when the window crosses onto a monitor with another DPI and
@@ -213,6 +240,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     if (!current) return true;
     if (final && state.placed && !sameBounds(current, state.placed)) return true;
     if (current.dpi !== bounds.dpi) {
+      cancelFrame(state);
       state.native = true;
       return false;
     }
@@ -220,15 +248,34 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     if (!cursor || !state.cursor) return true;
     const dx = cursor.x - state.cursor.x;
     const dy = cursor.y - state.cursor.y;
-    state.last = now();
-    if (dx === state.dx && dy === state.dy) return true;
-    state.dx = dx;
-    state.dy = dy;
+    if (dx === state.dx && dy === state.dy) {
+      cancelFrame(state);
+      return true;
+    }
     const target = targetBounds(state, bounds, dx, dy);
+    // Inspect the crossing even when this proposal arrives before the next
+    // frame. It may be Windows' last chance to process the move before release.
     if (api.getDpiForRect(target.x, target.y, target.width, target.height) !== bounds.dpi) {
+      cancelFrame(state);
       state.native = true;
       return false;
     }
+
+    const timestamp = now();
+    const remaining = state.frame - (timestamp - state.last);
+    const allowance = state.frame / 10n < FRAME_CLOCK_ALLOWANCE_NS ? state.frame / 10n : FRAME_CLOCK_ALLOWANCE_NS;
+    if (!final && remaining > allowance) {
+      // A window timer catches up if position proposals stop. Win32 can
+      // dispatch it inside the move/size loop and clamps its delay to 10 ms.
+      if (!state.framePending) {
+        state.framePending = api.setTimer(hwnd, ACCENT_DRAG_TIMER_ID, Math.ceil(Number(remaining) / 1e6));
+      }
+      return true;
+    }
+    cancelFrame(state);
+    state.last = timestamp;
+    state.dx = dx;
+    state.dy = dy;
     const moved = state.edge
       ? api.setWindowPos(hwnd, target.x, target.y, target.width, target.height)
       : api.setWindowPos(hwnd, target.x, target.y);
@@ -247,7 +294,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
       edge,
       cursor: { x: lParam.readInt16LE(0), y: lParam.readInt16LE(2) },
       bounds: api.getWindowRect(hwnd),
-      maximized: win.isMaximized(),
+      needsRestore: !edge && (win.isMaximized() || win.isSnapped()),
       api
     };
     if (!press.bounds) press = null;
@@ -257,6 +304,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
   const onWillChange = (event, newBounds, isResize) => {
     if (!accentActive()) {
       press = null;
+      if (drag) cancelFrame(drag);
       drag = null;
       return;
     }
@@ -265,7 +313,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
       // A maximized or snapped window is restored under the cursor before it
       // moves. Let Windows make that first move, then anchor on the result.
       const before = win.getBounds();
-      const restored = !isResize && (press.maximized
+      const restored = !isResize && (press.needsRestore
         || Math.abs(newBounds.width - before.width) > 32
         || Math.abs(newBounds.height - before.height) > 32);
       drag = {
@@ -278,6 +326,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
         placed: null,
         native: false,
         frame: frameNs(isResize),
+        framePending: false,
         api: press.api
       };
       press = null;
@@ -285,6 +334,7 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
     }
     if (drag.native) return;
     if (!drag.bounds) {
+      if (win.isMaximized() || win.isSnapped()) return;
       drag.bounds = drag.api.getWindowRect(hwnd);
       drag.cursor = drag.api.getCursorPos();
       if (!drag.bounds || !drag.cursor) {
@@ -292,20 +342,24 @@ function attachWindowsAccentDragFollow(win, screen, accentActive, {
         return;
       }
     }
-    // When apply() hands a cross-DPI drag back to Windows, this proposal must
-    // run natively rather than being prevented.
-    const allowance = drag.frame / 10n < FRAME_CLOCK_ALLOWANCE_NS ? drag.frame / 10n : FRAME_CLOCK_ALLOWANCE_NS;
-    if (now() - drag.last + allowance >= drag.frame && !apply(false)) return;
-    event.preventDefault();
+    if (apply(false)) event.preventDefault();
   };
 
   win.on('will-move', (event, newBounds) => onWillChange(event, newBounds, false));
   win.on('will-resize', (event, newBounds) => onWillChange(event, newBounds, true));
 
+  win.hookWindowMessage(WM_TIMER, wParam => {
+    if (!drag?.framePending || wParam.readUInt32LE(0) !== ACCENT_DRAG_TIMER_ID) return;
+    cancelFrame(drag);
+    if (accentActive()) apply(false);
+    else drag = null;
+  });
+
   win.hookWindowMessage(WM_EXITSIZEMOVE, () => {
     press = null;
     if (!drag) return;
-    apply(true);
+    cancelFrame(drag);
+    if (accentActive()) apply(true);
     drag = null;
   });
 

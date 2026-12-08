@@ -10,10 +10,12 @@ const {
 } = require('../../src/electron/windowsAccentDragFollow');
 
 const WM_SYSCOMMAND = 0x0112;
+const WM_TIMER = 0x0113;
 const WM_EXITSIZEMOVE = 0x0232;
 const SC_MOVE_CAPTION = 0xF012;
 const SC_MOVE_KEYBOARD = 0xF010;
 const SC_SIZE_LEFT = 0xF001;
+const SC_SIZE_TOP_LEFT = 0xF004;
 
 function commandBuffer(value) {
   const buffer = Buffer.alloc(8);
@@ -31,7 +33,9 @@ function pointBuffer(x, y) {
 function fixture({
   accentActive = true,
   maximized = false,
+  snapped = false,
   dpi = 96,
+  maximumSize = [0, 0],
   displayFrequency = 100,
   hwnd = 0x1234n,
   useNativeBindings = false
@@ -42,18 +46,27 @@ function fixture({
   handle.writeBigUInt64LE(hwnd);
   win.bounds = { x: 100, y: 100, width: 400, height: 600 };
   win.maximized = maximized;
+  win.snapped = snapped;
   win.hookWindowMessage = (message, callback) => hooks.set(message, callback);
   win.getNativeWindowHandle = () => handle;
   win.isDestroyed = () => false;
   win.isMaximized = () => win.maximized;
+  win.isSnapped = () => win.snapped;
   win.getBounds = () => ({ ...win.bounds });
   win.getMinimumSize = () => [240, 140];
+  win.getMaximumSize = () => maximumSize;
 
   const native = {
     cursor: { x: 300, y: 110 },
     rect: { x: 100, y: 100, width: 400, height: 600, dpi },
     dpiForRect: () => dpi,
     calls: [],
+    timer: null,
+    setTimer(_hwnd, id, delay) {
+      this.timer = { id, delay };
+      return true;
+    },
+    killTimer() { this.timer = null; },
     getCursorPos() { return { ...this.cursor }; },
     getWindowRect() { return { ...this.rect }; },
     setWindowPos(_hwnd, x, y, width, height) {
@@ -96,8 +109,9 @@ function fixture({
     return prevented;
   };
   const exit = () => hooks.get(WM_EXITSIZEMOVE)(commandBuffer(0), pointBuffer(0, 0));
+  const fireTimer = (id = native.timer?.id ?? 0) => hooks.get(WM_TIMER)?.(commandBuffer(id), pointBuffer(0, 0));
   const advance = ms => { now += BigInt(ms) * 1_000_000n; };
-  return { win, hooks, native, attached, press, willChange, exit, advance, state };
+  return { win, hooks, native, attached, press, willChange, exit, advance, fireTimer, state };
 }
 
 test('Windows 10 1903 through pre-Windows-11 builds use live-cursor drag following', () => {
@@ -186,8 +200,39 @@ test('ending a drag between frames applies the live cursor position', () => {
   f.advance(1);
   f.willChange('will-move', 350, 110); // throttled
 
+  const pending = f.native.timer;
   f.exit();
   assert.equal(f.native.rect.x, 150);
+  assert.equal(f.native.timer, null);
+  if (pending) f.fireTimer(pending.id);
+  assert.equal(f.native.calls.length, 2);
+});
+
+test('240 Hz movement follows its frame cadence and a pause catches up after the Win32 timer floor', () => {
+  const f = fixture({ displayFrequency: 240 });
+  f.press(SC_MOVE_CAPTION, 300, 110);
+  f.willChange('will-move', 301, 110);
+  for (let offset = 2; offset <= 4; offset += 1) {
+    f.advance(1);
+    f.willChange('will-move', 300 + offset, 110);
+  }
+  assert.deepEqual(f.native.calls, [['move', 101, 100]]);
+
+  f.advance(1);
+  f.willChange('will-move', 305, 110);
+  assert.deepEqual(f.native.calls, [['move', 101, 100], ['move', 105, 100]]);
+  assert.equal(f.native.timer, null);
+
+  f.advance(1);
+  assert.equal(f.willChange('will-move', 350, 110), true);
+  assert.equal(f.native.rect.x, 105);
+  assert.equal(f.native.timer?.delay, 4);
+
+  // SetTimer raises requests below USER_TIMER_MINIMUM to 10 ms.
+  f.advance(Math.max(f.native.timer.delay, 10));
+  f.fireTimer();
+  assert.equal(f.native.rect.x, 150);
+  assert.equal(f.native.timer, null);
 });
 
 test('ending a drag does not undo a snap already applied by Windows', () => {
@@ -234,6 +279,25 @@ test('a maximized window first restores natively, then follows from the restored
   assert.equal(f.native.rect.y, 52);
 });
 
+test('a snapped window restores natively even when its size changes by only a few pixels', () => {
+  const f = fixture({ snapped: true });
+  f.win.bounds = { x: 0, y: 0, width: 960, height: 1040 };
+  f.native.rect = { ...f.win.bounds, dpi: 96 };
+  f.press(SC_MOVE_CAPTION, 500, 10);
+  assert.equal(f.willChange('will-move', 501, 10), false);
+
+  const restored = { x: 20, y: 10, width: 950, height: 1020 };
+  assert.equal(f.willChange('will-move', 520, 12, restored), false);
+  f.win.snapped = false;
+  f.win.bounds = restored;
+  f.native.rect = { ...restored, dpi: 96 };
+
+  assert.equal(f.willChange('will-move', 520, 12), true);
+  f.advance(10);
+  assert.equal(f.willChange('will-move', 580, 22), true);
+  assert.deepEqual(f.native.rect, { x: 80, y: 20, width: 950, height: 1020, dpi: 96 });
+});
+
 test('left-edge resizing keeps the right edge fixed and honors the minimum size', () => {
   const f = fixture();
   f.press(SC_SIZE_LEFT, 100, 400);
@@ -244,6 +308,13 @@ test('left-edge resizing keeps the right edge fixed and honors the minimum size'
   f.advance(20);
   f.willChange('will-resize', 700, 400);
   assert.deepEqual(f.native.calls.at(-1), ['resize', 260, 100, 240, 600]);
+});
+
+test('top-left resizing keeps both opposite edges fixed at the scaled maximum size', () => {
+  const f = fixture({ dpi: 144, maximumSize: [400, 600] });
+  f.press(SC_SIZE_TOP_LEFT, 100, 100);
+  assert.equal(f.willChange('will-resize', -300, -400), true);
+  assert.deepEqual(f.native.calls, [['resize', -100, -200, 600, 900]]);
 });
 
 test('a drag crossing to another DPI is handed back to Windows', () => {
@@ -257,4 +328,18 @@ test('a drag crossing to another DPI is handed back to Windows', () => {
   assert.equal(f.native.calls.length, 1);
   assert.equal(f.willChange('will-move', 500, 110), false);
   assert.equal(f.native.calls.length, 1);
+});
+
+test('a DPI crossing on the last within-frame proposal reaches Windows before release', () => {
+  const f = fixture();
+  f.press(SC_MOVE_CAPTION, 300, 110);
+  f.willChange('will-move', 301, 110);
+  f.advance(1);
+  assert.equal(f.willChange('will-move', 350, 110), true);
+  f.native.dpiForRect = x => x >= 200 ? 144 : 96;
+  f.advance(1);
+  assert.equal(f.willChange('will-move', 400, 110), false);
+  assert.equal(f.native.timer, null);
+  f.exit();
+  assert.deepEqual(f.native.calls, [['move', 101, 100]]);
 });
