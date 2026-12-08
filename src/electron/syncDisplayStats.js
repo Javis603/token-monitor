@@ -254,6 +254,10 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     hubStats?.deviceHistoryRevision || hubStats?.historyRevision || ''
   )}:${deviceHistoryRevision([localDevice])}`;
   attachLocalNativeViews(displayStats, localDevice);
+  // The hub-connected modes still collect daily session detail on the local
+  // device (the aggregate discards it), so carry this device's copy forward
+  // or the Trends entry split has nothing to derive from.
+  attachLocalDailySessions(displayStats, localDevice);
 
   for (const key of ['sessionDetailsOmitted', 'periodProjectsOmitted']) {
     if (hasOwn(aggregate, key)) displayStats[key] = aggregate[key];
