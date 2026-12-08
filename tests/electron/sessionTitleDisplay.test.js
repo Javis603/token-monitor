@@ -38,6 +38,20 @@ test('hiding titles copies display paths and leaves stored sessions and other me
   assert.strictEqual(withoutSessionTitles(hidden.periods.today.sessions), hidden.periods.today.sessions);
 });
 
+test('hiding titles redacts daily session detail but keeps entry labels and totals', () => {
+  const row = Object.freeze({ ...session(), sessionEntry: 't3' });
+  const dayPeriod = Object.freeze({ sessions: Object.freeze({ s: row }), totalTokens: 42 });
+  const stats = Object.freeze({ dailySessionPeriods: Object.freeze({ '2026-12-08': dayPeriod }), periods: { today: dayPeriod } });
+  const hidden = withoutSessionTitleStats(stats);
+  assert.doesNotMatch(JSON.stringify(hidden.dailySessionPeriods), /Private/,
+    'the daily rows lose their titles with the rest of the snapshot');
+  assert.equal(hidden.dailySessionPeriods['2026-12-08'].sessions.s.sessionEntry, 't3',
+    'the entry label survives for trend filtering');
+  assert.equal(hidden.dailySessionPeriods['2026-12-08'].sessions.s.totalTokens, 42);
+  assert.equal(hidden.dailySessionPeriods['2026-12-08'].totalTokens, 42);
+  assert.equal(row.title, 'Private title', 'the stored record is untouched');
+  assert.strictEqual(withoutSessionTitleStats(hidden), hidden);
+});
 test('main presentation caches restore titles from the same snapshot when re-enabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const context = {
