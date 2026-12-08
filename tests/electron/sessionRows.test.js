@@ -96,6 +96,17 @@ test('a subagent group carries one entry label across its members', () => {
   const inactive = buildFromApp({ breakdown: 'session', sessionEntryFilter: '', stats: {}, settings: {} });
   assert.equal(inactive.entryLabels, undefined,
     'an unfiltered list keeps rendering exactly as before');
+  assert.equal(inactive.subagents.entryLabels, undefined,
+    'the unfiltered subagent options carry no entry labels either');
+
+  // End to end: the production options object itself must drive the group,
+  // or a dropped subagents.entryLabels would pass this test again.
+  const mixedFromProduction = groupSessionRows([mixedT3Root, cliChild, secondChild], active)
+    .find(row => row.kind === 'summary' && String(row.key).startsWith('session-group:'));
+  assert.equal(mixedFromProduction.entryLabel, '混合入口',
+    'the production options render the mixed label on the group row');
+  assert.equal(mixedFromProduction.sessionEntry, '',
+    'the production-driven group filters like the unattributed remainder');
 });
 test('selected tool subtotal fills missing metrics from its session group members', () => {
   const rows = [{
