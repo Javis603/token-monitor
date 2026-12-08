@@ -517,13 +517,14 @@
     const step = intervalMonths(period);
     // A moved date replaces one renewal, and the renewals before it still come
     // first, as the calendar has them.
-    const replaced = movedRenewalIndex(period, today);
-    if (replaced) {
+    const replaced = movedRenewalIndex(period);
+    const override = normalizeDateField(period.nextRenewalOverride);
+    if (replaced && override >= today) {
       for (let index = 1; index < replaced; index += 1) {
         const renewal = formatDate(addMonthsAnchored(anchor, index * step));
         if (renewal >= today) return renewal;
       }
-      return normalizeDateField(period.nextRenewalOverride);
+      return override;
     }
     const todayParts = parseDate(today);
     if (!todayParts) return '';
@@ -541,6 +542,8 @@
       periods -= 1;
       candidate = previous;
     }
+    // A passed move already paid the renewal it stood in for.
+    if (replaced && periods === replaced) candidate = formatDate(addMonthsAnchored(anchor, (periods + 1) * step));
     return candidate;
   }
 
@@ -637,14 +640,14 @@
   }
 
   // The renewal a moved date stands in for: the period's own renewal nearest
-  // it (the earlier on a tie), or 0 when no move is in effect. It is read from
-  // the dates alone, not from today, so a payment does not change status from
-  // one day to the next. Once the moved date has passed the period's own
-  // cadence stands again; an override is never rolled forward.
-  function movedRenewalIndex(period, today) {
+  // it (the earlier on a tie), or 0 when there is no move. It is read from the
+  // dates alone, not from today, so a payment made on the moved date stays
+  // paid after it. Past the moved date the period's own cadence stands again;
+  // an override is never rolled forward.
+  function movedRenewalIndex(period) {
     const override = normalizeDateField(period?.nextRenewalOverride);
     const anchor = parseDate(period?.startDate);
-    if (!override || override < today || period.autoRenew === false || !anchor) return 0;
+    if (!override || period.autoRenew === false || !anchor) return 0;
     const step = intervalMonths(period);
     let index = 1;
     while (index < 1200 && formatDate(addMonthsAnchored(anchor, (index + 1) * step)) <= override) index += 1;
@@ -662,16 +665,15 @@
     if (!anchor || !parseDate(asOf) || period.startDate > asOf) return [];
     const step = intervalMonths(period);
     const stop = periodCoverageStopDate(period);
-    const replaced = movedRenewalIndex(period, asOf);
+    // The moved date bills in place of the renewal it replaced, and nowhere else.
+    const replaced = movedRenewalIndex(period);
+    const override = normalizeDateField(period.nextRenewalOverride);
     const dates = [];
     for (let index = 0; index < 1200; index += 1) {
-      const charge = formatDate(addMonthsAnchored(anchor, index * step));
-      if (charge > asOf || (stop && charge >= stop) || (replaced && index >= replaced)) break;
+      const charge = replaced && index === replaced ? override : formatDate(addMonthsAnchored(anchor, index * step));
+      if (charge > asOf || (stop && charge >= stop)) break;
       dates.push(charge);
     }
-    // A move still in effect can only fall on `asOf` itself, which bills it.
-    const override = normalizeDateField(period.nextRenewalOverride);
-    if (replaced && override === asOf && (!stop || override < stop)) dates.push(override);
     return dates;
   }
 
@@ -1356,11 +1358,15 @@
         };
         // A move replaces one renewal: the period's own renewals before it
         // still come first, then the moved date and the cycles after it.
-        const replaced = moved ? movedRenewalIndex(period, today) : 0;
+        const replaced = movedRenewalIndex(period);
         let open = true;
-        for (let index = 1; open && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
+        for (let index = 1; open && moved && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
         const base = moved || anchor;
-        for (let index = 0; open && index < 1200; index += 1) open = project(formatDate(addMonthsAnchored(base, index * step)));
+        // Once a move has passed, the renewal it stood in for is already paid.
+        for (let index = 0; open && index < 1200; index += 1) {
+          if (!moved && replaced && index === replaced) continue;
+          open = project(formatDate(addMonthsAnchored(base, index * step)));
+        }
         // A plan handing over to the next one has not ended.
         if (stop && stop > today && stop >= from && stop <= to && !successorOf(periods, period)) {
           events.push({ subscription, date: stop, kind: 'ends', amountMinor: 0, currency: period.currency, planName: period.planName, projected: true });

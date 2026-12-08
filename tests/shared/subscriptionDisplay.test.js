@@ -932,12 +932,21 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.deepEqual(chargeDates([movedFar], '2026-06-01', '2026-08-31', '2026-07-01'), ['2026-06-01', '2026-07-01', '2026-07-25*', '2026-08-25*']);
   // A renewal on the start day is not a renewal.
   assert.equal(subscriptions.normalizeSubscription(monthly('2026-07-20', { nextRenewalOverride: '2026-07-20' })).nextRenewalOverride, null);
-  // Cashflow reads the schedule as it stands today, as the calendar does.
+  // Cashflow reads the schedule as the calendar does: a passed move stays paid
+  // on its own date, in place of the renewal it replaced.
   const expired = monthly('2026-06-20', { nextRenewalOverride: '2026-08-02' });
-  assert.deepEqual(chargeDates([expired], '2026-07-01', '2026-07-31', '2026-08-03'), ['2026-07-20']);
-  assert.equal(subscriptions.monthlySpendHistory([expired], currency, 3, '2026-08-03').find((bucket) => bucket.month === '2026-07').cashflowUsd, 20);
-  // Once the moved date has passed the plan's own cadence stands again.
-  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-20', '2026-08-20*']);
+  assert.deepEqual(chargeDates([expired], '2026-07-01', '2026-08-10', '2026-08-03'), ['2026-08-02']);
+  assert.equal(subscriptions.monthlySpendHistory([expired], currency, 3, '2026-08-03').find((bucket) => bucket.month === '2026-07').cashflowUsd, 0);
+  // Past the moved date the plan's own cadence stands again.
+  assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-28', '2026-08-20*']);
+  // A renewal paid early stays paid: the total never steps back, and the
+  // renewal it replaced is neither billed nor projected.
+  const early = monthly('2026-06-20', { nextRenewalOverride: '2026-07-10' });
+  const paid = ['2026-07-09', '2026-07-10', '2026-07-11', '2026-07-20', '2026-08-20'].map((day) => subscriptions.paidToDateMinor(early, day));
+  assert.deepEqual(paid, [2000, 4000, 4000, 4000, 6000]);
+  assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-07-11'), ['2026-06-20', '2026-07-10', '2026-08-20*']);
+  assert.equal(subscriptions.nextRenewalDate(early, '2026-07-11'), '2026-08-20');
+  assert.equal(subscriptions.nextChargeDate(early, '2026-07-11'), '2026-08-20');
 });
 
 test('the next renewal and its countdown read the calendar schedule around a move', () => {
