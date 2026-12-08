@@ -6589,6 +6589,12 @@ function turnNode(turn) {
   el.innerHTML = '<div class="detail-turn-label"><span class="detail-turn-title"></span><span class="detail-turn-split"></span><span class="detail-turn-tools"></span></div>'
     + '<div class="detail-turn-metrics"><span class="detail-turn-value"></span><span class="detail-turn-cost"></span></div>';
   el.querySelector('.detail-turn-title').textContent = `AI ${turn.label}`;
+  if (turn.replyText) {
+    const reply = document.createElement('span');
+    reply.className = 'detail-reply-text';
+    reply.textContent = turn.replyText;
+    el.querySelector('.detail-turn-label').append(reply);
+  }
   const tokensAvailable = turn.tokensAvailable !== false;
   const splitEl = el.querySelector('.detail-turn-split');
   splitEl.textContent = tokensAvailable

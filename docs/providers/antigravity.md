@@ -51,6 +51,8 @@ The generated `antigravity-cache` directory is deliberately not watched. Token M
 
 ### Session titles, projects and turn state
 
+Local Antigravity rows can open Session Details. The reader opens the selected conversation database read-only under the standalone CLI, Desktop, IDE, a discovered T3 Code ACP profile, or an additional Antigravity scan directory. Windows can also open databases in scoped WSL homes. The details show prompts, model replies and per-generation token usage when the database can match the reply to its usage record. Cost uses the same proportional estimate as other file-based providers. Rows whose local database is unavailable show the standard transcript-unavailable message.
+
 Antigravity session entries are joined against the local `conversation_summaries.db` SQLite database located under the Antigravity configuration roots (`~/.gemini/antigravity`, or paths specified via `ANTIGRAVITY_HOME`/`ANTIGRAVITY_DATA_DIR`), the CLI root beside its `conversations` directory, and each discovered T3 Code `antigravity-acp` profile root beside its `conversations` directory. The CLI root follows the collector's existing `GEMINI_CLI_HOME` path policy, T3 ACP roots follow `T3CODE_HOME` (ignored for WSL lookups), and IDE roots remain under the configured home's `.gemini` directory.
 
 For each conversation ID:
@@ -157,7 +159,9 @@ Grouped quota responses map into the normalized limits windows used by every pro
 - five-hour windows;
 - weekly windows.
 
-Standalone OAuth can still produce legacy model pools when grouped quota is unavailable. These rows and rows synced from older devices keep the fallback layout. A legacy pool without a finite remaining fraction keeps its reset information in the normalized record, and the renderer hides the row across the Limits page, Edge Dock, Home, Notch compact windows, and usage checklist. A real zero stays visible as exhausted. In the grouped layout, disabled buckets remain visible without a meter.
+Standalone OAuth can still produce legacy model pools when grouped quota is unavailable. These rows and rows synced from older devices keep the fallback layout. A legacy pool without a finite remaining fraction keeps its reset information in the normalized record, and the renderer hides the row across the Limits page, Edge Dock, Home, Notch compact windows, and usage checklist. A real zero stays visible as exhausted.
+
+On the Limits page and Edge Dock, a five-hour bucket that Antigravity reports as blocked by an exhausted weekly quota shows zero remaining when it has no reset time of its own. The weekly bucket displays its reset time when supplied. Other disabled buckets remain visible without a meter.
 
 The Limits page and Edge Dock show Gemini, Claude/GPT, and Gemini 4 Argon in their existing order, followed by new groups in service order. New groups use the service's display name and show whichever five-hour or weekly buckets the summary supplies. Names that need shortening or sanitization use a stable suffix so RPC and OAuth agree on the group within the Hub label limit. Other periods are skipped. A weekly-only Argon allowance spans the full row.
 
