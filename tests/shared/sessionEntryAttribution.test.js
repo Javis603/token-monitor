@@ -1667,6 +1667,7 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
   });
   const updates = [];
   sink = updates;
+  let pastDayScans = 0;
   const sessions = ['conv-a'];
   const report = () => ({ entries: sessions.map(id => ({ client: 'antigravity', sessionId: id, model: 'm', input: 10 })) });
   handle = startCollector({
@@ -1679,7 +1680,10 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
     intervalMs: 3600000, allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    runTokscaleWindows: async ({ windows }) => {
+      pastDayScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => sink.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
@@ -1696,8 +1700,18 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
   savedOnce.fullScanAt = new Date(2026, 10, 25, 11, 0, 0).toISOString();
   fs.writeFileSync(anchorPath, JSON.stringify(savedOnce));
 
+  // Pin both clocks: the injected clock drives the collector, and the real
+  // Date.now() (which the full-scan-due check uses) is frozen 30 minutes
+  // after the saved fullScanAt — inside the hour, so the restart must stay
+  // anchored and the restored rows are what the assertions see, regardless
+  // of the wall clock this test runs under.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 25, 11, 30, 0) });
+
   const restartUpdates = [];
   sink = restartUpdates;
+  // The first collector's startup full scan also counts; the restart must
+  // not add another one.
+  const pastDayScansBaseline = pastDayScans;
   handle = startCollector({
         clients: 'antigravity', homeDir: home, env: { T3CODE_HOME: t3Home }, osInfo: {},
     now: new Date(2026, 10, 25, 12, 5, 0),
@@ -1714,9 +1728,26 @@ test('a corrupt persisted past-day entry is dropped at the anchor restore', asyn
   for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   await handle.whenIdle();
   handle.stop();
-  const restored = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(restored.dailySessionPastDays[dayKey].sessions[rowKey].sessionEntry, undefined,
-    'the invalid past-day entry is dropped at the restore boundary');
+  // The restore boundary fixes the in-memory anchor; an anchored tick with
+  // nothing to save does not rewrite the file, so the served record is what
+  // the renderer would consume. The pinned clocks keep the tick anchored,
+  // so this publication is built from the restored rows — a full-window
+  // scan would have replaced them wholesale (and would show here as a
+  // scan count).
+  assert.equal(pastDayScans, pastDayScansBaseline,
+    'the pinned clocks keep the restart anchored instead of rescanning');
+  const served = restartUpdates.at(-1).dailySessionPeriods?.[dayKey];
+  assert.ok(served, 'the restarted collector publishes the retained day');
+  // The corrupt value is gone: the restore drops it, and the row carries
+  // at most a bounded fresh label (the native store re-derives its own)
+  // — never the unbounded string the file held.
+  assert.notEqual(served.sessions[rowKey].sessionEntry, '<img src=x onerror=alert(1)>',
+    'the invalid past-day entry does not reach the served record');
+  assert.ok(served.sessions[rowKey].sessionEntry === undefined
+    || ['t3', 'codex-cli', 'antigravity-cli'].includes(served.sessions[rowKey].sessionEntry),
+    'any surviving value is a bounded entry');
+  assert.ok(served.sessions[rowKey].totalTokens > 0,
+    'the row keeps its usage; only the entry is dropped');
 });
 test('a corrupt persisted row entry cannot erase frozen-row attribution across a full scan', async t => {
   // An anchor written outside the widget may hold an invalid entry on a
