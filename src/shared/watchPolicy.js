@@ -240,6 +240,8 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
+    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
+    if (!/[,\r\n]/.test(orcaRoot)) usageRoots.add(canonicalRoot(orcaRoot));
     const summaries = antigravityMetadataWatchSources(options);
     const summaryDirs = new Set(summaries.map(({ dir }) => dir));
     const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));

@@ -131,14 +131,15 @@ test('ACP watches a profile with a comma without sending it through the extra-di
   assert.equal(tokscaleExtraDirsEnv({}, '', { antigravityAcpPaths: discovered }), '');
 });
 
-test('the watcher accepts a new Orca slot and refreshes all windows and History', async t => {
+test('an Orca slot under a shared catalog root refreshes all windows and History', async t => {
   const { homeDir } = fixture(t);
+  const orcaRoot = path.join(homeDir, 'orca');
   // The watch host must use the collector's resolved Orca root when their
   // platform options differ.
   const options = process.platform === 'linux'
-    ? { homeDir, platform: 'win32', env: { APPDATA: homeDir } }
-    : { homeDir, platform: 'linux', env: { XDG_CONFIG_HOME: homeDir } };
-  const sessions = path.join(homeDir, 'orca', 'agy-sessions');
+    ? { homeDir, platform: 'win32', env: { APPDATA: homeDir, ANTIGRAVITY_HOME: orcaRoot } }
+    : { homeDir, platform: 'linux', env: { XDG_CONFIG_HOME: homeDir, ANTIGRAVITY_HOME: orcaRoot } };
+  const sessions = path.join(orcaRoot, 'agy-sessions');
   const first = path.join(sessions, 'first', 'conversations');
   const second = path.join(sessions, 'second', 'conversations');
   fs.mkdirSync(first, { recursive: true });
@@ -183,7 +184,7 @@ test('the watcher accepts a new Orca slot and refreshes all windows and History'
   try {
     await runtime.whenIdle();
     assert.equal(scans.length, 3);
-    assert.ok(watchDirs.includes(path.dirname(sessions)), 'Orca root is watched before its new slot exists');
+    assert.ok(watchDirs.includes(orcaRoot), 'Orca root is watched before its new slot exists');
     fs.mkdirSync(second, { recursive: true });
     const chat = path.join(second, 'chat.db');
     fs.writeFileSync(chat, 'fixture');
