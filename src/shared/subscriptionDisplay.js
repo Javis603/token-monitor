@@ -257,7 +257,7 @@
       if (!next || next.startDate < period.startDate) return period;
       const stop = periodCoverageStopDate(period);
       if (stop && stop <= next.startDate) return period;
-      return { ...period, endDate: next.startDate, autoRenew: false, nextRenewalOverride: null };
+      return { ...period, endDate: next.startDate, autoRenew: false, nextRenewalOverride: paidOverride(period, next.startDate) };
     });
   }
 
@@ -639,6 +639,13 @@
     return target ? daysBetween(today, target) : null;
   }
 
+  // A moved renewal a stopping plan keeps: one paid before the stop, which
+  // stays in its history. One on or after the stop never happened.
+  function paidOverride(period, stop) {
+    const override = normalizeDateField(period?.nextRenewalOverride);
+    return override && stop && override < stop ? override : null;
+  }
+
   // The renewal a moved date stands in for: the period's own renewal nearest
   // it (the earlier on a tie), or 0 when there is no move. It is read from the
   // dates alone, not from today, so a payment made on the moved date stays
@@ -647,7 +654,9 @@
   function movedRenewalIndex(period) {
     const override = normalizeDateField(period?.nextRenewalOverride);
     const anchor = parseDate(period?.startDate);
-    if (!override || period.autoRenew === false || !anchor) return 0;
+    if (!override || !anchor) return 0;
+    // A plan that stops counts a move only before its stop.
+    if (period.autoRenew === false && !paidOverride(period, periodCoverageStopDate(period))) return 0;
     const step = intervalMonths(period);
     let index = 1;
     while (index < 1200 && formatDate(addMonthsAnchored(anchor, (index + 1) * step)) <= override) index += 1;
@@ -836,7 +845,7 @@
       const next = periods[index + 1];
       if (!next) return { ...period };
       const stop = periodCoverageStopDate(period);
-      return { ...period, autoRenew: false, nextRenewalOverride: null, endDate: stop && stop !== next.startDate ? stop : null };
+      return { ...period, autoRenew: false, nextRenewalOverride: paidOverride(period, stop || next.startDate), endDate: stop && stop !== next.startDate ? stop : null };
     });
   }
 
@@ -847,12 +856,8 @@
     return sorted.map((period, index) => {
       const next = sorted[index + 1];
       if (!next) return { ...period };
-      return {
-        ...period,
-        autoRenew: false,
-        endDate: normalizeDateField(period.endDate) || next.startDate,
-        nextRenewalOverride: null
-      };
+      const endDate = normalizeDateField(period.endDate) || next.startDate;
+      return { ...period, autoRenew: false, endDate, nextRenewalOverride: paidOverride(period, endDate) };
     });
   }
 
@@ -1337,7 +1342,7 @@
         // A renewal date the user moved stands in for the scheduled charge it
         // replaces, and later cycles follow on from it.
         const override = normalizeDateField(period.nextRenewalOverride);
-        const moved = period === active && period.autoRenew !== false && override && override >= today ? parseDate(override) : null;
+        const moved = period === active && override && override >= today && movedRenewalIndex(period) ? parseDate(override) : null;
         // Billed so far, on the schedule paid totals read.
         for (const charge of periodChargeDates(period, today)) {
           if (charge > to) break;
@@ -1584,6 +1589,7 @@
     firstPaidDate,
     firstStartDate,
     scheduledStartDate,
+    paidOverride,
     firstTopUpDate,
     chargesBetween,
     groupSubscriptionsByService,

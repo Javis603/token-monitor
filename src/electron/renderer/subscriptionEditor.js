@@ -228,7 +228,8 @@
     const binding = bindingMode === 'none'
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : (account ? subscriptionApi.bindingFromAccount(account) : editing?.binding);
-    const nextRenewalOverride = kind === 'topup' || !autoRenew ? null : date || null;
+    // Cancelling keeps a move already paid; one past the stop is never read.
+    const nextRenewalOverride = kind === 'topup' ? null : autoRenew ? date || null : editing?.nextRenewalOverride || null;
     const endDate = kind === 'topup' || autoRenew ? null : date || null;
     const base = {
       ...(editing || {}),
@@ -779,7 +780,7 @@
         intervalCount: Number(intervalCountInput.value) || 1,
         startDate: String(startDateInput.value || '').trim(),
         autoRenew,
-        nextRenewalOverride: autoRenew ? date || null : null,
+        nextRenewalOverride: autoRenew ? date || null : base.nextRenewalOverride || null,
         endDate: autoRenew ? null : date || null
       };
     };
@@ -838,7 +839,7 @@
         const stop = subscriptionApi.periodCoverageStopDate(neighbour);
         const kept = stop && stop < created.startDate ? stop : null;
         scheduleBefore.set(created.id, { id: neighbour.id, autoRenew: neighbour.autoRenew, endDate: neighbour.endDate, nextRenewalOverride: neighbour.nextRenewalOverride });
-        draft.periods = [...periods.slice(0, -1), { ...neighbour, autoRenew: false, nextRenewalOverride: null, endDate: kept }, created];
+        draft.periods = [...periods.slice(0, -1), { ...neighbour, autoRenew: false, nextRenewalOverride: subscriptionApi.paidOverride(neighbour, kept || created.startDate), endDate: kept }, created];
       }
       draft.openId = created.id;
       setError('');
@@ -925,7 +926,7 @@
       draft.periods = after.map((period) => (
         period.id !== latest || (period.endDate && period.endDate !== boundary)
           ? period
-          : { ...period, autoRenew: true, endDate: null, nextRenewalOverride: null }
+          : { ...period, autoRenew: true, endDate: null }
       ));
       loadPeriod();
       renderPlans();

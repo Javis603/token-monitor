@@ -947,6 +947,18 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-07-11'), ['2026-06-20', '2026-07-10', '2026-08-20*']);
   assert.equal(subscriptions.nextRenewalDate(early, '2026-07-11'), '2026-08-20');
   assert.equal(subscriptions.nextChargeDate(early, '2026-07-11'), '2026-08-20');
+  // Stopping the plan keeps that payment: switching to another plan, through
+  // the editor's drafts, or cancelling. A move on or after the stop never ran.
+  const switched = subscriptions.normalizeSubscription({
+    id: 'sw', provider: 'x',
+    periods: [{ ...early, id: 'p1' }, { ...monthly('2026-07-15'), id: 'p2', amountMinor: 10000 }]
+  });
+  assert.equal(subscriptions.paidToDateMinor(switched, '2026-07-15'), 14000);
+  const settled = subscriptions.settlePeriodDrafts(subscriptions.periodDrafts(switched));
+  assert.equal(settled[0].nextRenewalOverride, '2026-07-10');
+  assert.equal(subscriptions.paidToDateMinor({ ...switched, periods: settled }, '2026-07-15'), 14000);
+  assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-08-20' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20', '2026-07-10']);
+  assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: '2026-07-10' }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20']);
 });
 
 test('the next renewal and its countdown read the calendar schedule around a move', () => {
