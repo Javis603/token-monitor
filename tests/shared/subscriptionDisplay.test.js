@@ -954,6 +954,23 @@ test('the next renewal and its countdown read the calendar schedule around a mov
   assert.equal(subscriptions.nextRenewalDate(movedNear, '2026-07-01'), '2026-07-28');
 });
 
+test('the cycle ring starts at the latest payment, not a renewal a move replaced', () => {
+  const cycle = (record, today) => {
+    const progress = subscriptions.currentCycleProgress(record, today);
+    return `${progress.cycleStart}→${progress.cycleEnd}`;
+  };
+  // 07-28 stands in for 07-20, so the cycle running on 07-21 began on 06-20.
+  const movedLater = monthly('2026-06-20', { nextRenewalOverride: '2026-07-28' });
+  assert.equal(cycle(movedLater, '2026-07-21'), '2026-06-20→2026-07-28');
+  assert.equal(cycle(movedLater, '2026-07-28'), '2026-07-28→2026-08-28');
+  // A renewal before the move still starts a cycle of its own.
+  const movedFar = monthly('2026-06-01', { nextRenewalOverride: '2026-07-25' });
+  assert.equal(cycle(movedFar, '2026-06-30'), '2026-06-01→2026-07-01');
+  assert.equal(cycle(movedFar, '2026-07-02'), '2026-07-01→2026-07-25');
+  // The anchor day comes back after a short month.
+  assert.equal(cycle(monthly('2026-01-31'), '2026-03-15'), '2026-02-28→2026-03-31');
+});
+
 test('a scheduled switch keeps the running plan in view and is not an end', () => {
   const record = subscriptions.normalizeSubscription(monthly('2026-05-01', { periods: [
     { id: 'a', planName: 'Pro', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-05-01' },

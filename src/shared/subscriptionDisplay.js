@@ -766,16 +766,20 @@
     let cycleEnd = stop && (!nextBoundary || stop <= nextBoundary) ? stop : nextBoundary;
     if (!cycleEnd) return null;
 
-    // Walk backwards from anchor to find the latest charge date <= today.
+    // The cycle started on the latest payment, read off the same schedule as
+    // the calendar, so a renewal a move replaced does not restart it.
     const todayParts = parseDate(today);
     if (!todayParts) return null;
-    const monthsElapsed = ((todayParts.year - anchor.year) * 12) + (todayParts.month - anchor.month);
-    let idx = Math.max(0, Math.floor(monthsElapsed / step));
-    while (formatDate(addMonthsAnchored(anchor, (idx + 1) * step)) <= today) idx += 1;
-    while (idx > 0 && formatDate(addMonthsAnchored(anchor, idx * step)) > today) idx -= 1;
-    const cycleStart = formatDate(addMonthsAnchored(anchor, idx * step));
+    const charges = periodChargeDates(active, today);
+    const cycleStart = charges[charges.length - 1];
+    if (!cycleStart) return null;
     if (cycleEnd === today) {
-      cycleEnd = formatDate(addMonthsAnchored(anchor, (idx + 1) * step));
+      // Paid today: the cycle runs to the next payment, which follows on from a
+      // moved date the way the calendar projects it.
+      const override = normalizeDateField(active.nextRenewalOverride);
+      cycleEnd = override === today
+        ? formatDate(addMonthsAnchored(todayParts, step))
+        : periodScheduledRenewalDate(active, formatDate(shiftDays(todayParts, 1)));
       if (stop && stop < cycleEnd) cycleEnd = stop;
     }
     const totalDays = daysBetween(cycleStart, cycleEnd);
