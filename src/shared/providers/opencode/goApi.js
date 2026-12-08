@@ -8,9 +8,8 @@
 // workspace without one. There is no Zen balance endpoint, so `./web.js`
 // stays the only source for that.
 //
-// This path needs no user setup: `opencode` writes the subscription key into
-// auth.json during its connect flow, which is why it is preferred over the
-// cookie scrape and the local-DB estimate.
+// This path can use the subscription key saved by OpenCode's connect flow,
+// which is why it is preferred over the cookie scrape and local estimate.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -19,8 +18,16 @@ const path = require('node:path');
 const { createOutboundFetch } = require('../../outboundFetch');
 const { resolveDataDir } = require('./goLimits');
 const { cleanSecret } = require('../../limits/providerHelpers');
+const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 
 const GO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
+// OpenCode can select imported credentials whose active flag is still NULL.
+const GO_CREDENTIAL_SQL = `
+  SELECT value FROM credential
+  WHERE integration_id = ? AND (active = 1 OR active IS NULL)
+  ORDER BY active DESC, time_created DESC, id DESC
+  LIMIT 1
+`;
 
 // The provider id `opencode` writes for a Go subscription key. The Zen key is
 // stored under `opencode` instead and is deliberately not tried here: this
@@ -59,13 +66,9 @@ function goAuthPath(env = process.env) {
 
 // OpenCode's own credential set, read the way OpenCode itself reads it.
 //
-// Mirrors upstream `Auth.all()` rather than approximating it. Two details are
-// load-bearing. The variable is tried first and, when it parses, is returned
-// *instead of* the file rather than merged with it, so a container handed a
-// deliberately restricted credential set does not quietly fall back to a fuller
-// one on disk. Content that does not parse falls through to the file, which is
-// upstream's behaviour too — its parse sits in an empty catch — so a mangled
-// variable degrades to the file rather than to no credential at all.
+// The environment variable and legacy file mirror upstream v1 `Auth.all()`.
+// A parseable environment document is authoritative, including a restricted
+// set with no Go key. A malformed document falls through to local discovery.
 //
 // OpenCode sets this itself when it spawns a workspace child process, and it is
 // the ordinary way to supply credentials in a container or a CI runner: exactly
@@ -88,14 +91,17 @@ function isGoApiCredential(entry) {
     && typeof entry.key === 'string';
 }
 
-function readGoAuthDocument(env) {
+function readInlineAuthDocument(env) {
   const inline = String(env.OPENCODE_AUTH_CONTENT || '').trim();
-  if (inline) {
-    try {
-      return { document: JSON.parse(inline), validated: false };
-    } catch (_) { /* fall through to the file, as upstream does */ }
+  if (!inline) return null;
+  try {
+    return { document: JSON.parse(inline), validated: false };
+  } catch (_) {
+    return null;
   }
+}
 
+function readAuthFileDocument(env) {
   let raw;
   try {
     raw = fs.readFileSync(goAuthPath(env), 'utf8');
@@ -110,12 +116,7 @@ function readGoAuthDocument(env) {
   }
 }
 
-// Returns '' when no key is available — the caller treats that as notConfigured.
-function readGoApiKey(env = process.env) {
-  const explicit = cleanSecret(env.TOKEN_MONITOR_OPENCODE_API_KEY);
-  if (explicit) return explicit;
-
-  const source = readGoAuthDocument(env);
+function extractGoApiKey(source) {
   const parsed = source?.document;
   const entry = parsed && typeof parsed === 'object' ? parsed[GO_AUTH_PROVIDER_ID] : null;
   if (!entry || typeof entry !== 'object') return '';
@@ -123,6 +124,63 @@ function readGoApiKey(env = process.env) {
   const type = String(entry.type || '').toLowerCase();
   if (type && type !== 'api') return '';
   return cleanSecret(entry.key);
+}
+
+// null permits a legacy file lookup. An explicit in-memory DB or an identified
+// v2 table is authoritative even when it provides no Go key.
+function readGoApiKeyFromDb(deps = {}) {
+  const env = deps.env || process.env;
+  const override = String(env.OPENCODE_DB || '').trim();
+  if (override === ':memory:') return '';
+  const sqliteMod = resolveSqlite(deps);
+  if (!sqliteMod) return null;
+
+  // Usage can be collected across channels, but a login belongs to one DB.
+  const dataDir = path.resolve(resolveDataDir(env));
+  const releasePath = path.join(dataDir, 'opencode.db');
+  let db;
+  let hasCredentialTable = false;
+  try {
+    let dbPath = override ? path.resolve(dataDir, override) : releasePath;
+    // Look for the development store only when no release DB is present.
+    // An empty or unreadable release DB must not select a different account.
+    if (!override && !fs.lstatSync(releasePath, { throwIfNoEntry: false })) {
+      dbPath = path.join(dataDir, 'opencode-local.db');
+    }
+    db = openDb(dbPath, sqliteMod);
+    hasCredentialTable = Boolean(db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'credential'"
+    ).get());
+    if (!hasCredentialTable) return null;
+
+    const row = db.prepare(GO_CREDENTIAL_SQL).get(GO_AUTH_PROVIDER_ID);
+    if (typeof row?.value !== 'string') return '';
+    const credential = JSON.parse(row.value);
+    return (credential?.type === 'key' || credential?.type === 'api') && typeof credential.key === 'string'
+      ? cleanSecret(credential.key)
+      : '';
+  } catch (_) {
+    return hasCredentialTable ? '' : null;
+  } finally {
+    if (db) {
+      try { db.close(); } catch (_) {}
+    }
+  }
+}
+
+// Returns '' when no key is available — the caller treats that as notConfigured.
+function readGoApiKey(env = process.env, deps = {}) {
+  const explicit = cleanSecret(env.TOKEN_MONITOR_OPENCODE_API_KEY);
+  if (explicit) return explicit;
+
+  const inlineSource = readInlineAuthDocument(env);
+  if (inlineSource) return extractGoApiKey(inlineSource);
+
+  const dbKey = readGoApiKeyFromDb({ ...(deps || {}), env });
+  if (dbKey !== null) return dbKey;
+
+  const fileSource = readAuthFileDocument(env);
+  return extractGoApiKey(fileSource);
 }
 
 // The endpoint returns no workspace id, so the key itself is the identity.
@@ -255,7 +313,7 @@ async function fetchGoApi(apiKey, deps = {}) {
 // which is how a caller says "this account has no API credential of its own".
 async function collectGoApi(deps = {}) {
   const env = deps.env || process.env;
-  const apiKey = deps.apiKey !== undefined ? deps.apiKey : readGoApiKey(env);
+  const apiKey = deps.apiKey !== undefined ? deps.apiKey : readGoApiKey(env, deps);
   if (!apiKey) return { status: 'notConfigured', windows: [], identity: '' };
 
   const result = await fetchGoApi(apiKey, deps);
@@ -270,6 +328,7 @@ module.exports = {
   GO_AUTH_PROVIDER_ID,
   isAbortError,
   goAuthPath,
+  readGoApiKeyFromDb,
   readGoApiKey,
   goApiIdentity,
   parseGoUsage,

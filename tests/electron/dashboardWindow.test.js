@@ -637,6 +637,35 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.doesNotMatch(skylineJs, /<[a-z][^>]*\sstyle\s*=/i, 'CSP forbids inline style attributes in activitySkyline3d.js');
 });
 
+test('Dashboard Live Speed keeps the rate readout when a session runs without fresh output', () => {
+  const els = {
+    velocity: {}, velocityStatusText: {}, velocityValue: {}, velocitySecondary: {}
+  };
+  const render = dashboardFunction('renderVelocity', '\nfunction formatQuotaWindowLabel', {
+    els,
+    t: (key, values) => ({
+      'edgeDock.rate.burnUnit': 'TPM',
+      'edgeDock.rate.speedUnit': 'tok/s',
+      'dashboard.fleet.activeAgents': `${values?.count} running`
+    })[key] || key,
+    formatRate: String,
+    animateMetricText: (el, value) => { el.textContent = value; }
+  });
+
+  const cases = [
+    [{ hasSample: false }, '—', '—'],
+    [{ hasSample: true, idle: true, primaryValue: 38, secondaryValue: 2400 }, '38', '≈ 2400 TPM'],
+    [{ hasSample: true, idle: false, primaryValue: 0, secondaryValue: 2400 }, '0', '≈ 2400 TPM'],
+    [{ hasSample: true, idle: true, rateMode: 'burn', primaryValue: 2400, secondaryValue: 38 }, '2400', '≈ 38 tok/s']
+  ];
+  for (const [velocity, primary, secondary] of cases) {
+    render({ runningSessions: 1, velocity });
+    assert.equal(els.velocityStatusText.textContent, '1 running');
+    assert.equal(els.velocityValue.textContent, primary);
+    assert.equal(els.velocitySecondary.textContent, secondary);
+  }
+});
+
 test('Dashboard Trends renders the selected calendar range and labels unrecorded days', () => {
   // History omits zero-usage days, so slicing it to the last N rows shortened
   // the range and removed those days from the chart. The Trends tab must build

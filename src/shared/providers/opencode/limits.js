@@ -108,7 +108,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
   const updatedAt = nowIso(nowMs);
   const collectGo = deps.opencodeCollectGo || ((d) => opencodeLimits.collectGo(d));
   const collectGoApi = deps.opencodeCollectGoApi || ((d) => opencodeGoApi.collectGoApi(d));
-  const readGoApiKey = deps.opencodeReadGoApiKey || ((env) => opencodeGoApi.readGoApiKey(env));
+  const readGoApiKey = deps.opencodeReadGoApiKey || ((env, d) => opencodeGoApi.readGoApiKey(env, d));
   const fetchGoWeb = deps.opencodeFetchGoWeb || ((cookie, d) => opencodeWeb.fetchGoWeb(cookie, d));
   const fetchZen = deps.opencodeFetchZen || ((cookie, d) => opencodeWeb.fetchZen(cookie, d));
 
@@ -118,13 +118,13 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
   // An account is a name, and credentials belong to a name. A profile may hold
   // any of: a cookie (Go quota plus Zen balance), a stored API key (Go quota),
-  // or a reference to the key OpenCode keeps in auth.json. Sharing a name is
+  // or a reference to the key OpenCode stores locally. Sharing a name is
   // the user's own assertion that they are one account, which is the only thing
   // that licenses reading quota from one credential while identity and balance
   // come from another. The reference is stored rather than the key itself, so the
   // key is re-read every tick; it resolves only while it is still the key the
   // reference was bound to.
-  const ambientKey = readGoApiKey(deps.env || process.env);
+  const ambientKey = readGoApiKey(deps.env || process.env, deps);
   const ambientIdentity = ambientKey ? opencodeGoApi.goApiIdentity(ambientKey) : '';
   const ambientFor = (p) => opencodeProfiles.ambientKeyFor(p, ambientKey, ambientIdentity);
   let cookies = [];
