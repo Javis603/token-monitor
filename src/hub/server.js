@@ -27,6 +27,7 @@ const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const {
   emptySubscriptionDocument,
+  findUnsupportedCurrency,
   isStaleSubscriptionWrite,
   subscriptionDocument
 } = require('../shared/subscriptionDisplay');
@@ -496,11 +497,9 @@ function createHub({
     // A currency with no exchange rate would be coerced to USD and reported as
     // an amount the user never entered. The endpoint says it validates, so it
     // refuses rather than quietly rewriting what somebody pays.
-    const unsupported = subscriptions.find(
-      (entry) => entry?.currency && !CURRENCY_CODES.includes(String(entry.currency).trim().toUpperCase())
-    );
+    const unsupported = findUnsupportedCurrency(subscriptions, CURRENCY_CODES);
     if (unsupported) {
-      const error = new Error(`unsupported currency: ${String(unsupported.currency).trim().toUpperCase()}`);
+      const error = new Error(`unsupported currency: ${unsupported}`);
       error.code = 'bad_subscriptions';
       throw error;
     }
@@ -756,7 +755,15 @@ function createHub({
       return sendJson(res, 200, { ok: true, ...getSubscriptions() });
     }
 
+    // Writes are taken on the version 2 route only. A hub without it answers a
+    // newer device 404 and stores nothing; an older device's write to the old
+    // route would put every record back without plan history, unbinding, custom
+    // services and credits, so it is refused and that device stays read-only.
     if (req.method === 'PUT' && url.pathname === '/api/subscriptions') {
+      return sendJson(res, 426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       try {
         const payload = await readJsonBody(req);
         const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt);

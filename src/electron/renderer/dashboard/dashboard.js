@@ -52,6 +52,7 @@ const els = {
   tabs: Array.from(document.querySelectorAll('.dash-tab')),
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
+  subscriptionsPane: document.getElementById('subscriptionsPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -285,8 +286,8 @@ function captureGeometry(root, selector = '[data-motion-key]') {
   return geometry;
 }
 
-function animateBarGeometry(previous, { fromZero }) {
-  const shapes = Array.from(els.chart.querySelectorAll('.bar-stack[data-motion-key]'));
+function animateBarGeometry(previous, { fromZero, root = els.chart }) {
+  const shapes = Array.from(root.querySelectorAll('.bar-stack[data-motion-key]'));
   shapes.forEach((shape, index) => {
     for (const animation of shape.getAnimations()) animation.cancel();
     const target = shape.getBoundingClientRect();
@@ -3336,6 +3337,7 @@ function drawerStatGrid(pairs) {
 
 function closeDrawer({ restoreFocus = true } = {}) {
   const focusDate = state.drawer?.returnHeatmapDate;
+  const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
   drawerRequestToken += 1;
   state.drawer = null;
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
@@ -3344,6 +3346,14 @@ function closeDrawer({ restoreFocus = true } = {}) {
   els.drawerScrim?.classList.add('hidden');
   if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d') {
     els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)?.focus({ preventScroll: true });
+  }
+  // After a save the pane redraws on the next frame; the control is found then.
+  if (restoreFocus && opener && state.tab === 'subscriptions') {
+    requestAnimationFrame(() => {
+      const matches = els.subscriptionsPane?.querySelectorAll(opener.selector) || [];
+      // A deleted record leaves no row of its own; Add is the next useful stop.
+      (matches[opener.index] || matches[0] || els.subscriptionsPane?.querySelector('.dash-subs-overview-head .dash-subs-add, .home-empty-action'))?.focus({ preventScroll: true });
+    });
   }
 }
 
@@ -3475,7 +3485,23 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   }).catch(() => {});
 }
 
+// A subscription opened from a row (or the add button) hands focus back to
+// that control when its drawer closes, found again in the redrawn pane by
+// what it stands for and where it sat among controls for the same thing.
+function subscriptionDrawerOpener() {
+  const active = document.activeElement;
+  if (!active || !els.subscriptionsPane?.contains(active)) return null;
+  const id = active.closest?.('[data-subscription-id]')?.dataset.subscriptionId;
+  const selector = id ? `[data-subscription-id="${CSS.escape(id)}"]` : active.matches?.('.dash-subs-add, .home-empty-action') ? '.dash-subs-add, .home-empty-action' : '';
+  if (!selector) return null;
+  return { selector, index: Math.max(0, [...els.subscriptionsPane.querySelectorAll(selector)].indexOf(active)) };
+}
+
 function openDrawer(payload) {
+  // Moving to another record inside the drawer keeps the control it came from.
+  if (payload.kind === 'subscription') {
+    payload = { ...payload, opener: subscriptionDrawerOpener() || (state.drawer?.kind === 'subscription' ? state.drawer.opener : null) };
+  }
   state.drawer = payload;
   const token = ++drawerRequestToken;
   if (!els.drawer) return;
@@ -3488,6 +3514,32 @@ function openDrawer(payload) {
   if (els.drawerIcon) {
     els.drawerIcon.className = 'dash-drawer-icon hidden';
     els.drawerIcon.style.color = '';
+  }
+
+  if (payload.kind === 'subscription' && typeof window !== 'undefined' && window.TokenMonitorDashboardSubscriptionsDrawer) {
+    const subsCtrl = getDashboardSubscriptions();
+    const sub = payload.id ? subsCtrl?.getList?.().find((e) => e.id === payload.id) : null;
+    els.drawerTitle.textContent = sub
+      ? window.TokenMonitorSubscriptionText.serviceLabel(sub, t)
+      : t('settings.subscriptions.add');
+    els.drawerSubtitle.textContent = sub
+      ? ((window.TokenMonitorSubscriptionDisplay.currentPeriod(sub, window.TokenMonitorSubscriptionDisplay.todayString()) || sub).planName
+        || t(sub.kind === 'topup' ? 'settings.subscriptions.kindTopUp' : 'settings.subscriptions.kindSubscription'))
+      : t('dashboard.tab.subscriptions');
+    window.TokenMonitorDashboardSubscriptionsDrawer.renderDrawer(els.drawerBody, payload, {
+      t,
+      currencyApi,
+      brandColors: BRAND_VENDOR_COLORS,
+      getLocale: () => state.locale,
+      getSettings: () => state.settings,
+      getList: () => subsCtrl.getList(),
+      getAccountChoices: () => subsCtrl.getAccountChoices(),
+      saveList: (nextList, base) => subsCtrl.saveList(nextList, base),
+      openSubscriptionDrawer: (nextPayload) => openDrawer({ kind: 'subscription', ...nextPayload }),
+      prefersReducedMotion,
+      closeDrawer
+    });
+    return;
   }
 
   if (payload.kind === 'machine') {
@@ -3726,6 +3778,8 @@ function refreshActiveHover() {
     } else hideTooltip();
   } else if (activeHover.kind === 'anatomy') {
     showHeroAnatomyTooltip();
+  } else if (activeHover.kind === 'subscriptions') {
+    if (state.tab !== 'subscriptions' || !getDashboardSubscriptions()?.refreshTooltip()) hideTooltip();
   } else if (activeHover.kind === 'ribbon' && activeHover.id) {
     const seg = findByDataset(els.heroRibbon, '.dash-ribbon-seg[data-tip-id]', (el) => el.getAttribute('data-tip-id') === activeHover.id);
     if (seg) showRibbonTooltip(seg);
@@ -4326,6 +4380,44 @@ function closeRolledOverAccountingDrawer(previous, current) {
   }
 }
 
+let dashboardSubscriptionsInstance = null;
+function getDashboardSubscriptions() {
+  if (dashboardSubscriptionsInstance) return dashboardSubscriptionsInstance;
+  if (typeof window === 'undefined' || !window.TokenMonitorDashboardSubscriptions) return null;
+  dashboardSubscriptionsInstance = window.TokenMonitorDashboardSubscriptions.createDashboardSubscriptionsController({
+    t,
+    currencyApi,
+    brandColors: BRAND_VENDOR_COLORS,
+    getLocale: () => state.locale,
+    getCurrency: () => state.currency,
+    getSettings: () => state.settings,
+    getStats: () => state.stats,
+    getHistory: () => state.history,
+    applySettings: (next) => {
+      state.settings = { ...(state.settings || {}), ...next };
+      render();
+    },
+    rerender: () => render(),
+    openSubscriptionDrawer: (payload) => openDrawer({ kind: 'subscription', ...payload }),
+    // The spend chart draws with the Trends chart's builders and moves the way
+    // it does between ranges; the tooltip is the Dashboard's own.
+    charts,
+    chartMotion: {
+      patch: patchDashboardMarkup,
+      capture: captureGeometry,
+      animate: animateBarGeometry,
+      reduced: prefersReducedMotion
+    },
+    showTooltip: (content, point) => {
+      activeHover = { kind: 'subscriptions' };
+      els.tooltip.replaceChildren(...content);
+      positionTooltip(point);
+    },
+    hideTooltip
+  });
+  return dashboardSubscriptionsInstance;
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4386,9 +4478,15 @@ function renderNow() {
   const hasHistory = (state.history?.daily || []).length > 0 || (state.history?.monthly || []).length > 0;
   const accountingStatus = overview?.hero.accountingStatus;
   const hasStats = accountingStatus === 'ready' || accountingStatus === 'partial';
-  els.empty.classList.toggle('hidden', hasHistory || hasStats);
+  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab === 'subscriptions');
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
+  els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  if (els.periodSelect) {
+    const periodOff = state.tab === 'subscriptions';
+    els.periodSelect.classList.toggle('is-off', periodOff);
+    els.periodSelect.inert = periodOff;
+  }
 
   els.modeBtns.forEach((b) => {
     const active = b.dataset.mode === state.mode;
@@ -4431,7 +4529,11 @@ function renderNow() {
     b.setAttribute('aria-pressed', String(active));
   });
 
-  if (state.tab === 'trends') {
+  if (state.tab === 'subscriptions') {
+    heatmapMotionGeneration += 1;
+    els.heatmap.classList.remove('is-motion-pending');
+    getDashboardSubscriptions()?.render(els.subscriptionsPane, { entry: lastRenderedTab !== state.tab });
+  } else if (state.tab === 'trends') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     const history = trendHistory();
@@ -4452,9 +4554,11 @@ function renderNow() {
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
-    const targets = state.tab === 'trends'
-      ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
-      : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
+    const targets = state.tab === 'subscriptions'
+      ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
+      : state.tab === 'trends'
+        ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
+        : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
     animateSectionReveal(targets);
   }
 
@@ -5121,6 +5225,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
     needsRender = true;
   }
   if (state.reduceMotion !== previousReduceMotion) needsRender = true;
+  if ('subscriptions' in next || 'subscriptionsUpdatedAt' in next || 'subscriptionsOrphaned' in next) needsRender = true;
   if (state.settings.historyEnabled !== previousSettings?.historyEnabled) needsRender = true;
   const nextMetric = state.settings.dashboardHeatmapMetric || state.settings.heatmapMetric || 'cost';
   if (state.heatmapMetric !== nextMetric) {
@@ -5534,6 +5639,12 @@ dashboardSettings.quotaOrderList?.addEventListener('keydown', event => {
 
 const dashboardSelectControls = [dashboardSettings.ribbonMode, dashboardSettings.flowMode, dashboardSettings.backdrop, dashboardSettings.windowBehavior].map(select =>
   window.TokenMonitorSelectControl?.enhance(select, { align: 'end' }));
+// The drawer builds its forms on demand, so its selects follow the main
+// window's auto-enhancement rather than a fixed list.
+if (els.drawerBody && window.TokenMonitorAppSelects) {
+  const drawerSelects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: els.drawerBody });
+  window.addEventListener('unload', () => drawerSelects.destroy(), { once: true });
+}
 dashboardSettings.popover?.addEventListener('toggle', event => {
   if (event.newState === 'closed') {
     dashboardSelectControls.forEach(control => control?.close());

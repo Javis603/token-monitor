@@ -6,10 +6,9 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorAppSelects = api;
 })(typeof window !== 'undefined' ? window : null, function createAppSelectsApi(controls) {
-  function mount({ document, t, fonts, providerIcon = () => null }) {
+  function mount({ document, t, fonts, providerIcon = () => null, root = document.body }) {
     const window = document.defaultView;
     const managed = new Map();
-    const root = document.body;
 
     function optionsFor(select) {
       const models = /^(modelAliases.*Select|customPricingModelSelect)$/.test(select.id);

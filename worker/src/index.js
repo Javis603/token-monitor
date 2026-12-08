@@ -937,7 +937,14 @@ export class HubDO {
       return jsonResponse(200, { ok: true, ...(await this.getSubscriptions()) });
     }
 
+    // Writes are taken on the version 2 route only, matching the Node hub: an
+    // older device's write to the old route would put every record back without
+    // plan history, unbinding, custom services and credits.
     if (request.method === 'PUT' && url.pathname === '/api/subscriptions') {
+      return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
+    }
+
+    if (request.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       let payload;
       try { payload = await request.json(); }
       catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
@@ -957,13 +964,11 @@ export class HubDO {
         }
         // A currency with no exchange rate would be coerced to USD and reported as
         // an amount the user never entered.
-        const unsupported = payload.subscriptions.find(
-          (entry) => entry?.currency && !currency.CURRENCY_CODES.includes(String(entry.currency).trim().toUpperCase())
-        );
+        const unsupported = subscriptionDisplay.findUnsupportedCurrency(payload.subscriptions, currency.CURRENCY_CODES);
         if (unsupported) {
           return jsonResponse(400, {
             error: 'bad_request',
-            message: `unsupported currency: ${String(unsupported.currency).trim().toUpperCase()}`
+            message: `unsupported currency: ${unsupported}`
           });
         }
         const next = subscriptionDisplay.subscriptionDocument(payload.subscriptions, {
