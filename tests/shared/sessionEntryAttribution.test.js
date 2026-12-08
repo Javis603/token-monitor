@@ -1619,6 +1619,102 @@ test('a watch-first-seen session keeps its confirmed entry across a restart', as
     'a covered session re-establishes its native entry from fresh evidence');
 });
 
+test('a corrupt persisted past-day entry is dropped at the anchor restore', async t => {
+  // dailySessionPastDays rides the same anchor file; an invalid entry on a
+  // past-day row must not reach the Trends entry chips, which insert the
+  // value into HTML without escaping.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-pastday-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpDb = new sqlite.DatabaseSync(path.join(acpRoot, 'conversation_summaries.db'));
+  const nativeDb = new sqlite.DatabaseSync(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
+  for (const db of [acpDb, nativeDb]) {
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+      workspace_uris TEXT, last_modified_time TEXT,
+      parent_conversation_id TEXT, agent_name TEXT
+    )`);
+  }
+  nativeDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('conv-a', 'Native Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  nativeDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  let sink;
+  t.after(() => {
+    handle?.stop();
+    try { acpDb.close(); } catch (_) {}
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  sink = updates;
+  const sessions = ['conv-a'];
+  const report = () => ({ entries: sessions.map(id => ({ client: 'antigravity', sessionId: id, model: 'm', input: 10 })) });
+  handle = startCollector({
+        clients: 'antigravity', homeDir: home, env: { T3CODE_HOME: t3Home }, osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false, historyEnabled: false, dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false, limitsEnabled: false, wslScanEnabled: false,
+    sessionActivityPolling: false, watchEnabled: false,
+    nativeRangesEnabled: true, dailySessionSyncEnabled: true,
+    intervalMs: 3600000, allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    onUpdate: value => sink.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  handle.stop();
+  const savedOnce = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.ok(Object.keys(savedOnce.dailySessionPastDays || {}).length,
+    'the fixture must produce past-day rows');
+
+  // Corrupt a past-day row's entry the way a locally edited anchor could.
+  const dayKey = Object.keys(savedOnce.dailySessionPastDays)[0];
+  const rowKey = Object.keys(savedOnce.dailySessionPastDays[dayKey].sessions)[0];
+  savedOnce.dailySessionPastDays[dayKey].sessions[rowKey].sessionEntry = '<img src=x onerror=alert(1)>';
+  savedOnce.fullScanAt = new Date(2026, 10, 25, 11, 0, 0).toISOString();
+  fs.writeFileSync(anchorPath, JSON.stringify(savedOnce));
+
+  const restartUpdates = [];
+  sink = restartUpdates;
+  handle = startCollector({
+        clients: 'antigravity', homeDir: home, env: { T3CODE_HOME: t3Home }, osInfo: {},
+    now: new Date(2026, 10, 25, 12, 5, 0),
+    projectsEnabled: false, historyEnabled: false, dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false, limitsEnabled: false, wslScanEnabled: false,
+    sessionActivityPolling: false, watchEnabled: false,
+    nativeRangesEnabled: true, dailySessionSyncEnabled: true,
+    intervalMs: 3600000, allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    onUpdate: value => sink.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  handle.stop();
+  const restored = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(restored.dailySessionPastDays[dayKey].sessions[rowKey].sessionEntry, undefined,
+    'the invalid past-day entry is dropped at the restore boundary');
+});
 test('a corrupt persisted row entry cannot erase frozen-row attribution across a full scan', async t => {
   // An anchor written outside the widget may hold an invalid entry on a
   // frozen row. The load boundary must drop it, or the Today row's invalid

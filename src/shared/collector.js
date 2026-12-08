@@ -3009,7 +3009,8 @@ function startCollector(options) {
         if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
         // The row copy is external input too: only bounded values survive, so
         // an invalid one cannot shadow a valid entry from another window.
-        for (const period of [anchor.today, anchor.month, anchor.allTime]) {
+        for (const period of [anchor.today, anchor.month, anchor.allTime,
+          ...Object.values(anchor.dailySessionPastDays || {})]) {
           for (const row of Object.values(period?.sessions || {})) {
             if (row?.sessionEntry !== undefined && !normalizeSessionEntry(row.sessionEntry)) {
               delete row.sessionEntry;
