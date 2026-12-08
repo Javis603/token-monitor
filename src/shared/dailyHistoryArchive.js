@@ -363,8 +363,8 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   const summary = liveDay.componentSummary;
   if (!summary) return { ...liveDay, observations };
 
-  // Model buckets can contain several clients. Rebuild only the buckets that
-  // moved, using graph components when it covers every retained row in them.
+  // A shared model bucket can only be rebuilt with current, exact components
+  // for every retained row in it.
   const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
   const components = rows => Object.fromEntries(fields.map(field => [
     field, rows.reduce((sum, row) => sum + num(row[field]), 0)
@@ -373,7 +373,9 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   const models = new Set([...previous, ...incoming].map(([, row]) => row.modelId));
   for (const model of models) {
     const rows = Object.entries(observations).filter(([, row]) => row.modelId === model && row.tokens > 0);
-    if (rows.some(([key, row]) => scanned[key]?.tokens !== row.tokens)) return liveDay;
+    if (rows.some(([key, row]) => scanned[key]?.tokens !== row.tokens || !scanned[key].tokenComponentsAvailable)) {
+      return liveDay;
+    }
     perModel[model] = components(rows.map(([key]) => scanned[key]));
   }
   const qoder = components(incoming.map(([, row]) => row));
@@ -451,7 +453,7 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // richer live metadata, but do not let an older live cost undo repricing.
     let liveDay = archive.liveDays?.[date];
     if (liveDay && reconciledQoder) {
-      liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, next.observations);
+      liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
     }
     if (liveDay && (reprice || typeof options.pricingRevision === 'string')) {
       archive.liveDays[date] = withReconciledGraphCosts(liveDay, incoming, liveDay, reprice, options.pricingRevision);

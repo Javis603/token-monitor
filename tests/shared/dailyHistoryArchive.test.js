@@ -827,7 +827,16 @@ test('Qoder import reconciliation updates a matching live snapshot and shared mo
     { ...client('qoder', 'auto', 9, 0, 1), tokens: { input: 7, output: 2 } },
     { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 10, output: 3 } }
   ]);
-  const archive = captureDailyHistoryArchive(retained, corrected, { todayKey, timeZone, reconcileQoderHistory: true });
+  const options = { todayKey, timeZone, reconcileQoderHistory: true };
+  const aggregateOnly = { ...client('codex', 'gpt-5', 13, 1, 1), tokenComponentsAvailable: false };
+  const startingArchive = captureDailyHistoryArchive(retained, graph(date, [aggregateOnly]), { todayKey, timeZone });
+  for (const clients of [[corrected.contributions[0].clients[0]], [corrected.contributions[0].clients[0], aggregateOnly]]) {
+    const partial = captureDailyHistoryArchive(startingArchive, graph(date, clients), options);
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], partial, { todayKey, timeZone }), todayKey).daily;
+    assert.equal(day.perClient.codex.outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].outputTokens, 5);
+  }
+  const archive = captureDailyHistoryArchive(startingArchive, corrected, options);
   const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
   assert.equal(day.tokens, 22);
   assert.equal(day.perModel.auto?.tokens, 9);
