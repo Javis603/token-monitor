@@ -126,16 +126,16 @@ function extractGoApiKey(source) {
   return cleanSecret(entry.key);
 }
 
-// null means there is no readable v2 credential store. Once the v2 table is
-// identified, an empty result respects sign-out and must not revive auth.json.
+// null permits a legacy file lookup. An explicit in-memory DB or an identified
+// v2 table is authoritative even when it provides no Go key.
 function readGoApiKeyFromDb(deps = {}) {
   const env = deps.env || process.env;
+  const override = String(env.OPENCODE_DB || '').trim();
+  if (override === ':memory:') return '';
   const sqliteMod = resolveSqlite(deps);
   if (!sqliteMod) return null;
 
   // Usage can be collected across channels, but a login belongs to one DB.
-  const override = String(env.OPENCODE_DB || '').trim();
-  if (override === ':memory:') return null;
   const dataDir = path.resolve(resolveDataDir(env));
   const releasePath = path.join(dataDir, 'opencode.db');
   let db;

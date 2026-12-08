@@ -432,6 +432,23 @@ maybeSqlite('OpenCode selects a development-only DB when the release DB is absen
   assert.strictEqual(readGoApiKey(env, { sqlite }), 'development-key');
 });
 
+test('an explicit in-memory OpenCode DB skips the legacy key even without SQLite', async () => {
+  const { env } = withDataDir(JSON.stringify({ 'opencode-go': { type: 'api', key: 'stale-key' } }));
+  const memoryEnv = { ...env, OPENCODE_DB: ':memory:' };
+  const probes = [];
+  const result = await collectGoApi({
+    env: memoryEnv,
+    sqlite: null,
+    fetch: async (_url, init) => {
+      probes.push(init.headers.Authorization);
+      return jsonResponse(401, {});
+    }
+  });
+  assert.strictEqual(result.status, 'notConfigured');
+  assert.deepStrictEqual(probes, []);
+  assert.strictEqual(readGoApiKey({ ...memoryEnv, TOKEN_MONITOR_OPENCODE_API_KEY: 'explicit-key' }, { sqlite: null }), 'explicit-key');
+});
+
 maybeSqlite('OpenCode selects a migrated Go key unless an active Go key takes precedence', () => {
   const { env, dataDir } = withDataDir(null);
   const migrated = { active: null, time_created: 200, value: { type: 'key', key: 'migrated-key' } };
