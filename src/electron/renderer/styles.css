@@ -380,7 +380,11 @@ body.floating-bubble-collapsed-right {
 html.floating-bubble-collapsed-left body .shell,
 html.floating-bubble-collapsed-right body .shell,
 body.floating-bubble-collapsed-left .shell,
-body.floating-bubble-collapsed-right .shell {
+body.floating-bubble-collapsed-right .shell,
+html.floating-bubble-collapsed-left body .subscription-sheet-host,
+html.floating-bubble-collapsed-right body .subscription-sheet-host,
+body.floating-bubble-collapsed-left .subscription-sheet-host,
+body.floating-bubble-collapsed-right .subscription-sheet-host {
   opacity: 0;
   pointer-events: none;
 }

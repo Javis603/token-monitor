@@ -722,7 +722,10 @@
             { value: 'renewing', label: t('subscriptions.editor.renewing') },
             { value: 'cancelled', label: t('subscriptions.editor.cancelled') }
           ],
-          onChange: (/** @type {string} */ next) => setRenewing(next === 'renewing')
+          onChange: (/** @type {string} */ next) => {
+            setRenewing(next === 'renewing');
+            /** @type {HTMLElement | null} */ (statusHost.querySelector('.subs-seg-btn.is-on'))?.focus({ preventScroll: true });
+          }
         }));
       }
       const label = t(earlierOpen ? 'subscriptions.plans.endDate' : renews ? 'settings.subscriptions.nextRenewal' : 'settings.subscriptions.coverageEnd');
@@ -1329,7 +1332,7 @@
       // A payment typed but not yet added is part of what Save means; one that
       // Add entry took has already cleared these inputs, so it counts once.
       let topUps = draft.topUps;
-      if (draft.kind === 'topup' && topUpPaidInput.value.trim() !== '') {
+      if (draft.kind === 'topup' && (topUpPaidInput.value.trim() !== '' || topUpCreditInput.value.trim() !== '')) {
         const pending = topUpEntry({
           date: topUpDateInput.value,
           paid: topUpPaidInput.value,
@@ -1404,12 +1407,26 @@
     // write keeps the form open with that reason in it. Closing is for this
     // form only: if another record was opened while the write was in flight,
     // that one stays.
+    let saving = false;
     /** @param {any[]} next @param {{ live?: boolean }} [saveOptions] */
     async function finishSave(next, saveOptions) {
-      const result = await options.save(next, saveOptions);
-      if (!form.isConnected) return;
-      if (result === true) options.close();
-      else if (typeof result === 'string' && result) setError(result);
+      if (saving) return;
+      saving = true;
+      form.inert = true;
+      let closed = false;
+      try {
+        const result = await options.save(next, saveOptions);
+        if (!form.isConnected) return;
+        closed = result === true;
+        if (result === true) options.close();
+        else if (typeof result === 'string' && result) setError(result);
+      } finally {
+        saving = false;
+        form.inert = false;
+        if (!closed && form.isConnected && !form.contains(document.activeElement)) {
+          /** @type {HTMLElement | null} */ (footer.querySelector('.subs-editor-primary:not(.hidden)'))?.focus({ preventScroll: true });
+        }
+      }
     }
 
     customNameInput.addEventListener('input', renderHead);

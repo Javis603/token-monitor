@@ -234,7 +234,9 @@ test('every account choice is reachable from the keyboard', () => {
 });
 
 test('a save shows why it failed, and closes only the form that sent it', () => {
-  assert.match(source, /const result = await options\.save\(next, saveOptions\);\s*if \(!form\.isConnected\) return;\s*if \(result === true\) options\.close\(\);\s*else if \(typeof result === 'string' && result\) setError\(result\);/);
+  assert.match(source, /if \(saving\) return;\s*saving = true;\s*form\.inert = true;[\s\S]*?const result = await options\.save\(next, saveOptions\);\s*if \(!form\.isConnected\) return;\s*closed = result === true;\s*if \(result === true\) options\.close\(\);\s*else if \(typeof result === 'string' && result\) setError\(result\);/);
+  // Restores keyboard focus after switching Renewing/Cancelled in the segmented control.
+  assert.match(source, /onChange: \(\/\*\* @type \{string\} \*\/ next\) => \{\s*setRenewing\(next === 'renewing'\);\s*\/\*\* @type \{HTMLElement \| null\} \*\/ \(statusHost\.querySelector\('\.subs-seg-btn\.is-on'\)\)\?\.focus\(\{ preventScroll: true \}\);\s*\}/);
   // A record deleted elsewhere is not recreated, and a delete confirms what it armed.
   assert.match(source, /if \(editing && !stored\) \{\s*setError\(t\('subscriptions\.editor\.recordGone'\)\);/);
   // A record changed elsewhere is not overwritten with the fields this form opened on.
@@ -245,6 +247,14 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   }
   const app = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
   assert.match(app, /return saved \|\| t\(state\.subscriptionSyncError \|\| 'settings\.subscriptions\.errorHubWrite'\);/);
+  // Deferring refresh requires the submitting form to still be connected, replacing
+  // the form captures a fresh write base, Home cards open hidden views, and
+  // collapsing to the Floating Bubble suspends the sheet popover and scrim.
+  assert.match(app, /if \(saved && state\.subscriptionEditor === mounted && mounted\?\.root\?\.isConnected !== false\) state\.subscriptionSaved = true;/);
+  assert.match(app, /if \(subscriptionEditorOpen\(\)\) \{\s*cancelSubscriptionEditorClose\(\);[\s\S]*?const now = subscriptionSettingsVersion\(\);\s*if \(!state\.subscriptionFormBase \|\| now\.hub === state\.subscriptionFormBase\.hub\) state\.subscriptionFormBase = now;\s*const editor = mountSubscriptionEditor\(start\);/);
+  assert.match(app, /directBreakdownOverride = options\.allowHidden === true \|\| options\.fromHome === true \? next : null;/);
+  assert.match(app, /if \(els\.subscriptionAddDetails && subscriptionEditorOpen\(\)\) \{\s*const shown = els\.subscriptionAddDetails\.matches\(':popover-open'\);\s*if \(state\.floatingBubble\.collapsed && shown\) els\.subscriptionAddDetails\.hidePopover\(\);\s*else if \(!state\.floatingBubble\.collapsed && !shown\) els\.subscriptionAddDetails\.showPopover\(\);/);
+  assert.match(styles, /body\.floating-bubble-collapsed-right \.subscription-sheet-host \{/);
   const drawer = fs.readFileSync(path.join(renderer, 'dashboard/subscriptionsDrawer.js'), 'utf8');
   // After a refusal the drawer's form re-anchors on the list it reloaded.
   assert.match(drawer, /let formBase = version\(settings\);/);
@@ -312,7 +322,7 @@ test('Save keeps a top-up payment that was typed but not added', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'subscriptionEditor.js'), 'utf8');
   const start = source.indexOf("form.addEventListener('submit'");
   const body = source.slice(start, source.indexOf('const result = buildRecord(', start));
-  assert.match(body, /if \(draft\.kind === 'topup' && topUpPaidInput\.value\.trim\(\) !== ''\) \{\s*const pending = topUpEntry\(/);
+  assert.match(body, /if \(draft\.kind === 'topup' && \(topUpPaidInput\.value\.trim\(\) !== '' \|\| topUpCreditInput\.value\.trim\(\) !== ''\)\) \{\s*const pending = topUpEntry\(/);
   assert.match(body, /topUps = subscriptionApi\.normalizeTopUps\(\[\.\.\.topUps, pending\.entry\], \{ currencyApi \}\);/);
   assert.match(body, /\n\s*topUps,\n\s*note: noteInput\.value/);
   assert.doesNotMatch(body, /topUps: draft\.topUps/);

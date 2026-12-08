@@ -3395,8 +3395,12 @@ test('the add action switches directly from editing to a new editor', () => {
   const mounted = [];
   const details = { hidden: false, classList: { contains: () => details.hidden } };
   const editor = { root: { children: [] } };
+  const state = { subscriptionFormBase: { hub: 'https://hub.example', updatedAt: 'v1' } };
+  let version = { hub: 'https://hub.example', updatedAt: 'v2' };
   const context = {
     els: { subscriptionAddDetails: details },
+    state,
+    subscriptionSettingsVersion: () => version,
     cancelSubscriptionEditorClose() {},
     isSettingsPanelOpen: () => true,
     mountSubscriptionEditor: (start) => { mounted.push({ ...start }); return editor; },
@@ -3406,9 +3410,14 @@ test('the add action switches directly from editing to a new editor', () => {
   };
   runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
   // Already up: the editor in the sheet moves to the new record in place,
-  // rather than the sheet closing and opening again.
+  // rather than the sheet closing and opening again, and rebases on the same hub.
   assert.deepEqual(mounted, [{}]);
   assert.equal(opened.length, 0);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
+  // If the hub changed underneath, keep the old base so the stale sheet cannot write there.
+  version = { hub: 'https://other.example', updatedAt: 'v9' };
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
   details.hidden = true;
   runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
   assert.equal(opened.length, 1);
@@ -3778,7 +3787,7 @@ test('a successful subscription save defers the full render until close complete
     beginSubscriptionAddFor() {},
     prefersReducedMotion: () => false,
     subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v2' }),
-    subscriptionEditorApi: { mount: (_host, given) => { options = given; return {}; } },
+    subscriptionEditorApi: { mount: (_host, given) => { options = given; return { root: { isConnected: true } }; } },
     saveSubscriptions: async (list, base, saveOptions) => { calls.push(['save', { ...base }, { ...saveOptions }]); return true; },
     closeSubscriptionEditor: (closeOptions) => calls.push(['close', closeOptions]),
     preserveSettingsPanelScroll: (render) => { calls.push(['preserve']); render(); },
@@ -3800,6 +3809,14 @@ test('a successful subscription save defers the full render until close complete
   assert.deepEqual(calls.slice(2).map(([name]) => name), ['preserve', 'render']);
   // A close cancelled by the next editor settles the deferred render too.
   assert.equal(closeOptions.onCanceled, closeOptions.onClosed);
+  // If the submitting form was detached mid-save (e.g. replaced by Cancel),
+  // refresh immediately instead of deferring to a close that will never run.
+  state.subscriptionEditor.root.isConnected = false;
+  state.subscriptionSaved = false;
+  calls.length = 0;
+  assert.equal(await options.save([]), true);
+  assert.equal(state.subscriptionSaved, false);
+  assert.deepEqual(calls.slice(1).map(([name]) => name), ['preserve', 'render']);
 });
 
 test('subscription row rerenders keep the live editor node attached', () => {

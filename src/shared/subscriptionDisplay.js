@@ -659,9 +659,10 @@
     const override = normalizeDateField(period?.nextRenewalOverride);
     const anchor = parseDate(period?.startDate);
     if (!override || !anchor || override <= period.startDate) return 0;
-    // A plan that stops counts a move only before its explicit stop; a single
-    // non-renewing cycle (no endDate) never bills a second charge.
-    if (period.autoRenew === false && (!normalizeDateField(period.endDate) || !paidOverride(period, periodCoverageStopDate(period)))) return 0;
+    // A plan with a coverage stop counts a move only before its explicit stop;
+    // a single non-renewing cycle (no endDate) never bills a second charge.
+    const stop = periodCoverageStopDate(period);
+    if (stop && (!normalizeDateField(period.endDate) || !paidOverride(period, stop))) return 0;
     const step = intervalMonths(period);
     let index = 1;
     while (index < 1200 && formatDate(addMonthsAnchored(anchor, (index + 1) * step)) <= override) index += 1;
@@ -1390,16 +1391,20 @@
   }
 
   // The day the first money went out: where "paid to date" starts counting. A
-  // free plan (a student or open-source seat) started earlier, or a paid plan
-  // replaced on its very start day before billing, is not a payment.
-  function firstPaidDate(subscriptions) {
+  // free plan (a student or open-source seat) started earlier, a paid plan
+  // replaced on its very start day before billing, or a future start beyond
+  // `today` (when provided) is not a payment yet.
+  function firstPaidDate(subscriptions, today = '') {
     let first = '';
     for (const subscription of subscriptions || []) {
       const dates = isTopUp(subscription)
-        ? topUpEntries(subscription).filter((entry) => entry.amountMinor > 0).map((entry) => entry.date)
+        ? topUpEntries(subscription)
+          .filter((entry) => entry.amountMinor > 0 && (!today || entry.date <= today))
+          .map((entry) => entry.date)
         : subscriptionPeriods(subscription)
           .filter((period) => {
             if (normalizeAmountMinor(period.amountMinor) <= 0) return false;
+            if (today && period.startDate > today) return false;
             const stop = periodCoverageStopDate(period);
             return !stop || stop > period.startDate;
           })
@@ -1483,7 +1488,7 @@
     for (const providerId of providers) {
       const records = list.filter((entry) => cleanText(entry?.provider).toLowerCase() === providerId);
       // A year starts at January or the service's first payment, whichever is later.
-      const first = firstPaidDate(records);
+      const first = firstPaidDate(records, today);
       const yearStart = `${String(today).slice(0, 4)}-01-01`;
       const from = scope === 'month' ? `${String(today).slice(0, 7)}-01`
         : scope === 'year' ? (first > yearStart ? first : yearStart)

@@ -967,6 +967,10 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.equal(subscriptions.normalizeSubscription({ ...early, autoRenew: false, endDate: '2026-07-10' }).nextRenewalOverride, null);
   assert.deepEqual(chargeDates([{ ...early, autoRenew: false, endDate: null }], '2026-06-01', '2026-12-31', '2026-12-01'), ['2026-06-20']);
   assert.equal(subscriptions.normalizeSubscription({ ...early, autoRenew: false, endDate: null }).nextRenewalOverride, null);
+  // An explicit coverage stop also blocks a later override even if autoRenew is true,
+  // so a renewal strictly before the stop is never dropped.
+  const stoppedWithLateMove = monthly('2026-06-01', { autoRenew: true, endDate: '2026-07-10', nextRenewalOverride: '2026-07-12' });
+  assert.deepEqual(chargeDates([stoppedWithLateMove], '2026-06-01', '2026-07-31', '2026-07-31'), ['2026-06-01', '2026-07-01']);
   // A plan not started yet projects its move like a running one.
   assert.deepEqual(chargeDates([early], '2026-06-01', '2026-08-31', '2026-06-01'), ['2026-06-20*', '2026-07-10*', '2026-08-10*']);
 });
@@ -1170,6 +1174,10 @@ test('two plans starting the same day bill once, and a resumption counts down to
     { id: 'c', planName: 'Max', currency: 'USD', amountMinor: 10000, interval: 'month', intervalCount: 1, startDate: '2026-05-01' }
   ] });
   assert.equal(subscriptions.firstPaidDate([laterPaid]), '2026-05-01');
+  // A plan scheduled in the future has not been paid yet when filtered by today.
+  const futureOnly = subscription({ provider: 'claude', startDate: '2027-01-15', amountMinor: 2000 });
+  assert.equal(subscriptions.firstPaidDate([futureOnly], '2026-12-08'), '');
+  assert.equal(subscriptions.firstPaidDate([futureOnly], '2027-01-15'), '2027-01-15');
 
   const resumed = subscription({ provider: 'claude', periods: [
     { planName: 'Pro', currency: 'USD', amountMinor: 2000, interval: 'month', intervalCount: 1, startDate: '2026-01-01', endDate: '2026-06-01', autoRenew: false },

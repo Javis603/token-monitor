@@ -320,7 +320,7 @@ test('Dashboard tags name the plan, and a filter with nothing left stops applyin
 
 test('a save that lands after the sheet closed still shows, and tooltip notes wrap', () => {
   const app = read('app.js');
-  assert.match(app, /if \(saved && state\.subscriptionEditor === mounted\) state\.subscriptionSaved = true;\s*else if \(saved\) preserveSettingsPanelScroll\(renderSubscriptionWrite\);/);
+  assert.match(app, /if \(saved && state\.subscriptionEditor === mounted && mounted\?\.root\?\.isConnected !== false\) state\.subscriptionSaved = true;\s*else if \(saved\) preserveSettingsPanelScroll\(renderSubscriptionWrite\);/);
   const windows = read('limits/windowsView.js');
   assert.equal(windows.match(/value: subscription\.note, wrap: true \}/g)?.length, 2);
   assert.match(windows, /if \(row\.wrap\) value\.classList\.add\('subscription-tooltip-note'\);/);

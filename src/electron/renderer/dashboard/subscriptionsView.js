@@ -234,7 +234,7 @@
     // What has gone out — this calendar year and since the first payment —
     // in total and per service: every billed charge and every top-up.
     function spendTotals(list, today) {
-      const since = subscriptionApi.firstPaidDate(list);
+      const since = subscriptionApi.firstPaidDate(list, today);
       return {
         since,
         year: subscriptionApi.paidBetween(list, deps.currencyApi, `${today.slice(0, 4)}-01-01`, today, today),

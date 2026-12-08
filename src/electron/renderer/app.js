@@ -4594,9 +4594,12 @@ function setSubscriptionSheetOpen(open) {
   details.style.transform = '';
   // A top-layer popover like the app's other menus, so the shared content blur
   // and glass apply. Its exit transition keeps it there while it slides away.
+  // While the widget is collapsed into the Floating Bubble, keep the top-layer
+  // popover hidden until expansion so it never covers the bubble.
   const shown = details.matches(':popover-open');
-  if (open && !shown) details.showPopover();
-  else if (!open && shown) details.hidePopover();
+  const showNow = open && !state.floatingBubble.collapsed;
+  if (showNow && !shown) details.showPopover();
+  else if (!showNow && shown) details.hidePopover();
   if (!open) return;
   if (!details.contains(document.activeElement)) details.focus({ preventScroll: true });
   // Keep the row being edited in sight above the sheet, so it is clear which
@@ -4796,9 +4799,10 @@ function mountSubscriptionEditor(start = {}) {
     // change. A delete reads the list now and names the version on screen now.
     save: async (list, { live = false } = {}) => {
       const saved = await saveSubscriptions(list, live ? subscriptionSettingsVersion() : state.subscriptionFormBase, { render: false });
-      // Closing the sheet shows what was saved. If it was dismissed while the
-      // write was in flight, nothing will close it again, so show it now.
-      if (saved && state.subscriptionEditor === mounted) state.subscriptionSaved = true;
+      // Closing the sheet shows what was saved. If it was dismissed or replaced
+      // (e.g. by Cancel) while the write was in flight, nothing will close this
+      // form anymore, so refresh immediately instead.
+      if (saved && state.subscriptionEditor === mounted && mounted?.root?.isConnected !== false) state.subscriptionSaved = true;
       else if (saved) preserveSettingsPanelScroll(renderSubscriptionWrite);
       // The reason goes into the sheet: the Settings banner is behind it, and
       // on the Subscriptions page it is not on screen at all.
@@ -4838,6 +4842,11 @@ function subscriptionEditorOpen() {
 function showSubscriptionEditor(start) {
   if (subscriptionEditorOpen()) {
     cancelSubscriptionEditorClose();
+    // A replacement form reads the current list, so capture the current write
+    // base on the same hub (if the hub changed underneath, keep the old base so
+    // the stale sheet cannot write into the new hub).
+    const now = subscriptionSettingsVersion();
+    if (!state.subscriptionFormBase || now.hub === state.subscriptionFormBase.hub) state.subscriptionFormBase = now;
     const editor = mountSubscriptionEditor(start);
     positionSubscriptionEditor();
     if (editor && !prefersReducedMotion()) {
@@ -9572,7 +9581,7 @@ function renderSubscriptionsPanel() {
   const accounts = subscriptionAccountChoices().map((choice) => choice.provider);
   const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
 
-  const since = subscriptionApi.firstPaidDate(list);
+  const since = subscriptionApi.firstPaidDate(list, today);
   const spend = {
     since,
     year: subscriptionApi.paidBetween(list, currencyApi, `${today.slice(0, 4)}-01-01`, today, today),
@@ -10310,7 +10319,7 @@ function setPeriod(period) {
 
 function setBreakdown(breakdown, options = {}) {
   const next = normalizeInitialViewValue(breakdown, viewBreakdownValues, state.breakdown);
-  directBreakdownOverride = options.allowHidden === true ? next : null;
+  directBreakdownOverride = options.allowHidden === true || options.fromHome === true ? next : null;
   if (next === state.breakdown) {
     publishViewState();
     return false;
@@ -11069,6 +11078,14 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   document.documentElement.classList.toggle('floating-bubble-collapsed-right', side === 'right');
   document.body.classList.toggle('floating-bubble-collapsed-left', side === 'left');
   document.body.classList.toggle('floating-bubble-collapsed-right', side === 'right');
+  // Suspend an open subscription sheet popover while collapsed to the bubble so
+  // its top-layer dialog and scrim never cover the bubble's expand button, and
+  // restore it on expansion without disturbing the draft or its write base.
+  if (els.subscriptionAddDetails && subscriptionEditorOpen()) {
+    const shown = els.subscriptionAddDetails.matches(':popover-open');
+    if (state.floatingBubble.collapsed && shown) els.subscriptionAddDetails.hidePopover();
+    else if (!state.floatingBubble.collapsed && !shown) els.subscriptionAddDetails.showPopover();
+  }
   const title = t('floatingBubble.expand');
   if (els.floatingBubbleTab) {
     els.floatingBubbleTab.setAttribute('aria-label', title);
