@@ -167,10 +167,12 @@
       if (record.note) rows.push({ key: 'note', label: t('settings.subscriptions.noteField'), value: record.note });
       return { rows, plans: [] };
     }
+    // The plan it is on today; a switch still to come is listed with the plans.
+    const plan = subscriptionApi.currentPeriod(record, today) || record;
     rows.push({
       key: 'plan',
       label: t('subscriptions.summary.plan'),
-      value: [record.planName, `${priceMinorText(currencyApi, record.currency, record.amountMinor)} / ${cadenceText(t, record)}`].filter(Boolean).join(' · ')
+      value: [plan.planName, `${priceMinorText(currencyApi, plan.currency, plan.amountMinor)} / ${cadenceText(t, plan)}`].filter(Boolean).join(' · ')
     });
     const next = subscriptionApi.nextRenewalDate(record, today);
     const stop = subscriptionApi.coverageStopDate(record);

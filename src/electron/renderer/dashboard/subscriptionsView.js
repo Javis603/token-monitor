@@ -517,9 +517,9 @@
       return chart.wrap;
     }
 
-    // A plan named beside its service, as the service cards name it.
-    function planTags(sub) {
-      return sub.planName ? [subscriptionUi.planTag(sub.planName)] : [];
+    // The plan a payment bills, named beside its service as the cards name it.
+    function planTags(planName) {
+      return planName ? [subscriptionUi.planTag(planName)] : [];
     }
 
     function upcomingRow(item) {
@@ -532,7 +532,7 @@
       const day = subscriptionText.dayText(deps.getLocale(), item.date);
       row.append(
         tile(sub, 'sm'),
-        textRow(subscriptionText.serviceLabel(sub, t), item.ends ? t('subscriptions.upcoming.endsOn', { date: day }) : day, { tags: planTags(sub) }),
+        textRow(subscriptionText.serviceLabel(sub, t), item.ends ? t('subscriptions.upcoming.endsOn', { date: day }) : day, { tags: planTags(item.planName) }),
         reading(item.ends ? t('subscriptions.upcoming.ends') : price(item.currency, item.amountMinor), subscriptionText.daysText(t, item.days), item.days <= 3)
       );
       return row;
@@ -669,9 +669,11 @@
       const account = subscriptionApi.isBoundSubscription(sub) ? subscriptionApi.matchProviderAccount(sub, accounts) : null;
       const label = accountLabel(sub, account);
       const unbound = !subscriptionApi.isBoundSubscription(sub) && !subscriptionApi.isCustomProvider(sub.provider);
-      const name = unbound ? t('subscriptions.binding.unbound') : (label || sub.planName || subscriptionText.serviceLabel(sub, t));
+      // The plan it is on today, not a switch still to come.
+      const plan = subscriptionApi.currentPeriod(sub, today) || sub;
+      const name = unbound ? t('subscriptions.binding.unbound') : (label || plan.planName || subscriptionText.serviceLabel(sub, t));
       const tags = [];
-      if (sub.planName && name !== sub.planName) tags.push(subscriptionUi.planTag(sub.planName));
+      if (plan.planName && name !== plan.planName) tags.push(subscriptionUi.planTag(plan.planName));
       if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
       if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
       const parts = [];
@@ -681,7 +683,7 @@
         const forecast = topUpForecast(sub, account, today);
         if (forecast) parts.push(forecast);
       } else {
-        parts.push(subscriptionText.frequencyText(t, sub));
+        parts.push(subscriptionText.frequencyText(t, plan));
         if (status === 'ended') {
           const stop = subscriptionApi.coverageStopDate(sub);
           if (stop) parts.push(t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(locale, stop) }));
@@ -706,7 +708,7 @@
       const end = el('span', 'subs-row-end');
       end.append(status === 'topup'
         ? reading(price(sub.currency, subscriptionApi.topUpTotalMinor(sub)), t('subscriptions.record.topUpTotal'))
-        : reading(price(sub.currency, sub.amountMinor), `/ ${subscriptionText.cadenceText(t, sub)}`));
+        : reading(price(plan.currency, plan.amountMinor), `/ ${subscriptionText.cadenceText(t, plan)}`));
       end.append(recordRing(sub, status, today) || el('span', 'subs-ring-spacer'));
       row.append(main, end);
       return row;

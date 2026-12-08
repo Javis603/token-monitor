@@ -1573,7 +1573,9 @@
 
   function subscriptionPlanTooltipRows(subscription, provider, today, includeRollup) {
     const rows = [];
-    rows.push({ label: t('subscription.tooltip.price'), value: subscriptionText.priceText(t, currencyApi, subscription) });
+    // The plan it is on today, not a switch still to come.
+    const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
+    rows.push({ label: t('subscription.tooltip.price'), value: subscriptionText.priceText(t, currencyApi, plan) });
 
     const endDate = subscriptionApi.coverageEndDate(subscription, today);
     const daysLeft = subscriptionApi.daysUntilRenewal(subscription, today);
@@ -1811,7 +1813,7 @@
       if (idx > 0) rows.push({ separator: true });
       const sectionLabel = subscriptionApi.isTopUp(subscription)
         ? t('settings.subscriptions.kindTopUp')
-        : (subscription.planName || t('settings.subscriptions.kindSubscription'));
+        : (subscriptionApi.currentPeriod(subscription, subscriptionApi.todayString())?.planName || t('settings.subscriptions.kindSubscription'));
       rows.push({ label: sectionLabel, value: '' });
       const isLast = idx === matched.length - 1;
       rows.push(...subscriptionTooltipRows(subscription, provider, includeRollup && isLast));

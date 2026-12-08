@@ -3523,7 +3523,8 @@ function openDrawer(payload) {
       ? window.TokenMonitorSubscriptionText.serviceLabel(sub, t)
       : t('settings.subscriptions.add');
     els.drawerSubtitle.textContent = sub
-      ? (sub.planName || t(sub.kind === 'topup' ? 'settings.subscriptions.kindTopUp' : 'settings.subscriptions.kindSubscription'))
+      ? ((window.TokenMonitorSubscriptionDisplay.currentPeriod(sub, window.TokenMonitorSubscriptionDisplay.todayString()) || sub).planName
+        || t(sub.kind === 'topup' ? 'settings.subscriptions.kindTopUp' : 'settings.subscriptions.kindSubscription'))
       : t('dashboard.tab.subscriptions');
     window.TokenMonitorDashboardSubscriptionsDrawer.renderDrawer(els.drawerBody, payload, {
       t,

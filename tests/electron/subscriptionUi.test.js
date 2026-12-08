@@ -285,3 +285,20 @@ test('the Dashboard view tabs hold still when Subscriptions hides the period con
   assert.match(dashboard, /els\.periodSelect\.classList\.toggle\('is-off', periodOff\);\s*els\.periodSelect\.inert = periodOff;/);
   assert.doesNotMatch(dashboard, /periodSelect\?\.classList\.toggle\('hidden'/);
 });
+
+test('rows show the plan a record is on and each payment its own plan', () => {
+  const view = read('dashboard/subscriptionsView.js');
+  const app = read('app.js');
+  const dashboard = read('dashboard/dashboard.js');
+  const windows = read('limits/windowsView.js');
+  // Upcoming payments name the plan they bill, not the record's latest one.
+  assert.match(view, /\{ tags: planTags\(item\.planName\) \}/);
+  assert.match(app, /\{ tags: item\.planName \? \[subscriptionUi\.planTag\(item\.planName\)\] : \[\] \}/);
+  // Record rows, the drawer and the limits tooltip read the current plan.
+  assert.match(view, /const plan = subscriptionApi\.currentPeriod\(sub, today\) \|\| sub;/);
+  assert.match(view, /reading\(price\(plan\.currency, plan\.amountMinor\), `\/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`\)/);
+  assert.match(app, /function subscriptionCurrentPlan\(subscription, today\) \{\s*return subscriptionApi\.currentPeriod\(subscription, today\) \|\| subscription;/);
+  assert.match(dashboard, /TokenMonitorSubscriptionDisplay\.currentPeriod\(sub,/);
+  assert.match(windows, /subscriptionText\.priceText\(t, currencyApi, plan\)/);
+  for (const source of [view, app]) assert.doesNotMatch(source, /price(MinorText)?\([^)]*subscription\.amountMinor|sub\.amountMinor\)/);
+});

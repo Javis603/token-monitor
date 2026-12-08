@@ -940,6 +940,48 @@ test('projected charges keep the anchor day and include a plan yet to start', ()
   assert.deepEqual(chargeDates([movedLater], '2026-06-01', '2026-08-31', '2026-07-29'), ['2026-06-20', '2026-07-20', '2026-08-20*']);
 });
 
+test('the next renewal and its countdown read the calendar schedule around a move', () => {
+  // A move replaces the renewal nearest it; the one before it still comes first.
+  const movedFar = monthly('2026-06-01', { nextRenewalOverride: '2026-07-25' });
+  assert.equal(subscriptions.nextRenewalDate(movedFar, '2026-06-30'), '2026-07-01');
+  assert.equal(coverageEndDate(movedFar, '2026-06-30'), '2026-07-01');
+  assert.equal(daysUntilRenewal(movedFar, '2026-06-30'), 1);
+  assert.equal(subscriptions.upcomingCharges([movedFar], '2026-06-30')[0].date, '2026-07-01');
+  assert.equal(subscriptions.nextRenewalDate(movedFar, '2026-07-02'), '2026-07-25');
+  assert.equal(subscriptions.nextRenewalDate(movedFar, '2026-07-25'), '2026-07-25');
+  // A move that replaces the very next renewal is that renewal.
+  const movedNear = monthly('2026-06-20', { nextRenewalOverride: '2026-07-28' });
+  assert.equal(subscriptions.nextRenewalDate(movedNear, '2026-07-01'), '2026-07-28');
+});
+
+test('a scheduled switch keeps the running plan in view and is not an end', () => {
+  const record = subscriptions.normalizeSubscription(monthly('2026-05-01', { periods: [
+    { id: 'a', planName: 'Pro', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-05-01' },
+    { id: 'b', planName: 'Max', amountMinor: 20000, currency: 'USD', interval: 'month', startDate: '2026-08-01' }
+  ] }));
+  const today = '2026-06-10';
+  // The top-level fields are the latest plan; the plan it is on is the running one.
+  assert.equal(record.planName, 'Max');
+  assert.equal(subscriptions.currentPeriod(record, today).planName, 'Pro');
+  assert.equal(subscriptions.currentPeriod(record, '2026-08-01').planName, 'Max');
+  // It carries on: active, renewing on the old plan's cadence, then the new plan's first payment.
+  assert.equal(subscriptions.subscriptionStatus(record, today), 'active');
+  assert.equal(subscriptions.nextRenewalDate(record, today), '2026-07-01');
+  assert.equal(coverageEndDate(record, today), '2026-07-01');
+  assert.equal(subscriptions.nextRenewalDate(record, '2026-07-02'), '2026-08-01');
+  // Each payment names the plan it bills, and the handover day is no end.
+  const events = subscriptions.chargesBetween([record], today, '2026-08-31', today);
+  assert.deepEqual(events.map((event) => `${event.kind}:${event.date}:${event.planName}`), ['charge:2026-07-01:Pro', 'charge:2026-08-01:Max']);
+  assert.deepEqual(subscriptions.upcomingCharges([record], today).map((item) => [item.date, item.planName, item.amountMinor]), [['2026-07-01', 'Pro', 2000]]);
+  // A plan that stops with a gap before the next one still ends.
+  const gap = subscriptions.normalizeSubscription(monthly('2026-05-01', { periods: [
+    { id: 'a', planName: 'Pro', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-05-01', endDate: '2026-07-01', autoRenew: false },
+    { id: 'b', planName: 'Max', amountMinor: 20000, currency: 'USD', interval: 'month', startDate: '2026-09-01' }
+  ] }));
+  assert.equal(subscriptions.subscriptionStatus(gap, today), 'cancelling');
+  assert.ok(subscriptions.chargesBetween([gap], today, '2026-08-31', today).some((event) => event.kind === 'ends'));
+});
+
 test('a lapsed single plan stops counting months at its end', () => {
   const lapsed = monthly('2026-01-01', { autoRenew: false });
   assert.equal(subscriptions.subscribedMonths(lapsed, '2026-12-07'), 1);

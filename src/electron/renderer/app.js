@@ -4147,8 +4147,9 @@ function subscriptionRowMeta(subscription, account) {
   // The plan name only earns a slot here when the title did not already fall back
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
-  const parts = subscriptionRowAccountLabel(subscription, account) && subscription.planName
-    ? [subscription.planName]
+  const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
+  const parts = subscriptionRowAccountLabel(subscription, account) && plan.planName
+    ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
     const monthMinor = subscriptionApi.topUpMonthMinor(subscription, today);
@@ -4162,7 +4163,7 @@ function subscriptionRowMeta(subscription, account) {
     return parts.join(' · ');
   }
   // The amount stands at the row's right edge, so the line says how often.
-  parts.push(subscriptionText.frequencyText(t, subscription));
+  parts.push(subscriptionText.frequencyText(t, plan));
   const endDate = subscriptionApi.coverageEndDate(subscription, today);
   if (endDate) {
     const date = subscriptionText.shortDateText(currentLocale(), endDate);
@@ -4352,7 +4353,7 @@ function renderSubscriptionRows() {
       const title = document.createElement('span');
       title.className = 'subscription-row-title';
       const titleText = document.createElement('span');
-      titleText.textContent = subscriptionRecordTitle(subscription, account);
+      titleText.textContent = subscriptionRecordTitle(subscription, account, today);
       if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
       title.append(titleText, ...subscriptionRowTags(subscription, status));
       const meta = document.createElement('span');
@@ -4383,12 +4384,14 @@ function renderSubscriptionRows() {
       side.className = 'subscription-row-side';
       const amount = document.createElement('span');
       amount.className = 'subscription-row-amount';
-      amount.textContent = subscriptionText.priceMinorText(currencyApi, subscription.currency,
-        status === 'topup' ? subscriptionApi.topUpTotalMinor(subscription) : subscription.amountMinor);
-      if (status !== 'topup' && !(subscription.interval === 'month' && Number(subscription.intervalCount) === 1)) {
+      const plan = subscriptionCurrentPlan(subscription, today);
+      amount.textContent = status === 'topup'
+        ? subscriptionText.priceMinorText(currencyApi, subscription.currency, subscriptionApi.topUpTotalMinor(subscription))
+        : subscriptionText.priceMinorText(currencyApi, plan.currency, plan.amountMinor);
+      if (status !== 'topup' && !(plan.interval === 'month' && Number(plan.intervalCount) === 1)) {
         const per = document.createElement('span');
         per.className = 'subs-per';
-        per.textContent = ` / ${subscriptionText.cadenceText(t, subscription)}`;
+        per.textContent = ` / ${subscriptionText.cadenceText(t, plan)}`;
         amount.append(per);
       }
       side.append(amount);
@@ -9024,15 +9027,21 @@ function subscriptionSectionHead(label, meta = '', action = null) {
 
 // What a record's own line says: the account it is paid from, or the plan when
 // there is no account to name.
-function subscriptionRecordTitle(subscription, account) {
+function subscriptionRecordTitle(subscription, account, today) {
   if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
     return t('subscriptions.binding.unbound');
   }
-  return subscriptionRowAccountLabel(subscription, account) || subscription.planName || subscriptionText.serviceLabel(subscription, t);
+  return subscriptionRowAccountLabel(subscription, account) || subscriptionCurrentPlan(subscription, today).planName || subscriptionText.serviceLabel(subscription, t);
 }
 
 function subscriptionTitleIsPlan(subscription, account) {
   return !subscriptionRowAccountLabel(subscription, account) && subscriptionApi.isBoundSubscription(subscription);
+}
+
+// The plan a record is on today; its top-level fields are the latest plan,
+// which a scheduled switch has not reached yet.
+function subscriptionCurrentPlan(subscription, today) {
+  return subscriptionApi.currentPeriod(subscription, today) || subscription;
 }
 
 // The detail line: cadence and the next date that matters, or for a ledger
@@ -9048,7 +9057,7 @@ function subscriptionRecordDetail(subscription, status, account, today) {
     if (last) parts.push(t('settings.subscriptions.topUpLastMeta', { date: subscriptionText.shortDateText(locale, last.date) }));
     return { text: parts.join(' · '), urgent: false };
   }
-  parts.push(subscriptionText.frequencyText(t, subscription));
+  parts.push(subscriptionText.frequencyText(t, subscriptionCurrentPlan(subscription, today)));
   if (status === 'ended') {
     const stop = subscriptionApi.coverageStopDate(subscription);
     if (stop) parts.push(t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(locale, stop) }));
@@ -9068,14 +9077,15 @@ function subscriptionRecordDetail(subscription, status, account, today) {
 }
 
 // What a record costs, in its own currency, and per what.
-function subscriptionRecordReading(subscription, status) {
+function subscriptionRecordReading(subscription, status, today) {
   if (status === 'topup') {
     const total = subscriptionApi.topUpTotalMinor(subscription);
     return { value: subscriptionText.priceMinorText(currencyApi, subscription.currency, total), aux: t('subscriptions.record.topUpTotal') };
   }
+  const plan = subscriptionCurrentPlan(subscription, today);
   return {
-    value: subscriptionText.priceMinorText(currencyApi, subscription.currency, subscription.amountMinor),
-    aux: `/ ${subscriptionText.cadenceText(t, subscription)}`
+    value: subscriptionText.priceMinorText(currencyApi, plan.currency, plan.amountMinor),
+    aux: `/ ${subscriptionText.cadenceText(t, plan)}`
   };
 }
 
@@ -9189,7 +9199,7 @@ function subscriptionUpcomingRow(item, { interactive = true } = {}) {
   const main = subscriptionRowText(
     subscriptionText.serviceLabel(subscription, t),
     item.ends ? t('subscriptions.upcoming.endsOn', { date: day }) : day,
-    { tags: subscription.planName ? [subscriptionUi.planTag(subscription.planName)] : [] }
+    { tags: item.planName ? [subscriptionUi.planTag(item.planName)] : [] }
   );
   const value = item.ends ? t('subscriptions.upcoming.ends') : subscriptionText.priceMinorText(currencyApi, item.currency, item.amountMinor);
   row.append(subscriptionTile(subscription, 'sm'), main, subscriptionReadingNode(value, subscriptionText.daysText(t, item.days), { urgent: item.days <= 3 }));
@@ -9237,7 +9247,8 @@ function subscriptionAccountRow(record, accounts, today) {
   row.classList.add('subs-acc', `is-${status}`);
   row.dataset.key = subscription.id;
   const tags = [];
-  if (subscription.planName && !subscriptionTitleIsPlan(subscription, account)) tags.push(subscriptionUi.planTag(subscription.planName));
+  const planName = subscriptionCurrentPlan(subscription, today).planName;
+  if (planName && !subscriptionTitleIsPlan(subscription, account)) tags.push(subscriptionUi.planTag(planName));
   if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
   const detail = subscriptionRecordDetail(subscription, status, account, today);
@@ -9247,7 +9258,7 @@ function subscriptionAccountRow(record, accounts, today) {
     detailText = [t('subscriptions.record.balance', { balance: balance.text }),
       balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
   }
-  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account), detailText, {
+  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account, today), detailText, {
     nameClass: unbound ? 'is-unbound' : '',
     tags,
     urgent: detail.urgent
@@ -9266,7 +9277,7 @@ function subscriptionAccountRow(record, accounts, today) {
     note.textContent = subscription.note;
     main.append(note);
   }
-  const reading = subscriptionRecordReading(subscription, status);
+  const reading = subscriptionRecordReading(subscription, status, today);
   const end = document.createElement('span');
   end.className = 'subs-row-end';
   end.append(subscriptionReadingNode(reading.value, reading.aux));

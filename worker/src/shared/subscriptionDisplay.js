@@ -515,12 +515,19 @@
 
   function periodScheduledRenewalDate(period, today = todayString()) {
     if (!period) return '';
-    const override = normalizeDateField(period.nextRenewalOverride);
-    if (override && override >= today) return override;
-
     const anchor = parseDate(period.startDate);
     if (!anchor) return '';
     const step = intervalMonths(period);
+    // A moved date replaces one renewal, and the renewals before it still come
+    // first, as the calendar has them.
+    const replaced = movedRenewalIndex(period, today);
+    if (replaced) {
+      for (let index = 1; index < replaced; index += 1) {
+        const renewal = formatDate(addMonthsAnchored(anchor, index * step));
+        if (renewal >= today) return renewal;
+      }
+      return normalizeDateField(period.nextRenewalOverride);
+    }
     const todayParts = parseDate(today);
     if (!todayParts) return '';
 
@@ -544,6 +551,27 @@
     return activePeriodOf(subscriptionPeriods(subscription), today);
   }
 
+  // The plan a record is on: the running one, else the next to start, else the
+  // last it had. A record's top-level fields mirror its latest plan, which a
+  // scheduled switch has not reached yet, so displays read this instead.
+  function currentPeriod(subscription, today = todayString()) {
+    const periods = subscriptionPeriods(subscription);
+    return activePeriodOf(periods, today) || periods.find((period) => period.startDate > today) || periods[periods.length - 1] || null;
+  }
+
+  // The plan that takes over on the day `period` stops, if one does: a switch,
+  // not an end. Its first payment is the record's next one after the old
+  // plan's last renewal.
+  function successorOf(periods, period) {
+    const stop = periodCoverageStopDate(period);
+    return stop ? periods.find((next) => next !== period && next.startDate === stop) || null : null;
+  }
+
+  function handoverRenewalDate(period, successor, today) {
+    const renewal = periodScheduledRenewalDate(period, today);
+    return renewal && renewal < successor.startDate ? renewal : successor.startDate;
+  }
+
   // Takes the periods already in hand: a raw period without an id is given a
   // fresh one on every normalization, so matching against a second pass fails.
   function activePeriodOf(periods, today) {
@@ -561,8 +589,12 @@
   // the shared business-data accounting contract.
   function nextRenewalDate(subscription, today = todayString()) {
     if (isTopUp(subscription)) return '';
-    const target = activePeriod(subscription, today) || latestPeriod(subscription);
-    if (!target || target.autoRenew === false) return '';
+    const periods = subscriptionPeriods(subscription);
+    const target = activePeriodOf(periods, today) || periods[periods.length - 1];
+    if (!target) return '';
+    const successor = successorOf(periods, target);
+    if (successor) return handoverRenewalDate(target, successor, today);
+    if (target.autoRenew === false) return '';
     return periodScheduledRenewalDate(target, today);
   }
 
@@ -575,8 +607,11 @@
   // next renewal while the plan keeps going.
   function coverageEndDate(subscription, today = todayString()) {
     if (isTopUp(subscription)) return '';
-    const target = activePeriod(subscription, today) || latestPeriod(subscription);
+    const periods = subscriptionPeriods(subscription);
+    const target = activePeriodOf(periods, today) || periods[periods.length - 1];
     if (!target) return '';
+    const successor = successorOf(periods, target);
+    if (successor) return handoverRenewalDate(target, successor, today);
     return periodCoverageStopDate(target) || periodScheduledRenewalDate(target, today);
   }
 
@@ -708,10 +743,12 @@
   // Subscription lifecycle status as of `today`.
   function subscriptionStatus(subscription, today = todayString()) {
     if (isTopUp(subscription)) return 'topup';
-    const latest = latestPeriod(subscription);
+    const periods = subscriptionPeriods(subscription);
+    const latest = periods[periods.length - 1];
     if (!latest) return 'ended';
-    const active = activePeriod(subscription, today);
+    const active = activePeriodOf(periods, today);
     if (active) {
+      if (successorOf(periods, active)) return 'active';
       const stop = periodCoverageStopDate(active);
       return stop || active.autoRenew === false ? 'cancelling' : 'active';
     }
@@ -1234,7 +1271,8 @@
       days: /** @type {number} */ (daysBetween(today, event.date)),
       ends: event.kind === 'ends',
       amountMinor: event.kind === 'ends' ? 0 : event.amountMinor,
-      currency: event.currency
+      currency: event.currency,
+      planName: event.planName || ''
     })).sort((a, b) => a.days - b.days || serviceGroupKey(a.subscription).localeCompare(serviceGroupKey(b.subscription)));
   }
 
@@ -1303,7 +1341,8 @@
         for (let index = 1; open && index < replaced; index += 1) open = project(formatDate(addMonthsAnchored(anchor, index * step)));
         const base = moved || anchor;
         for (let index = 0; open && index < 1200; index += 1) open = project(formatDate(addMonthsAnchored(base, index * step)));
-        if (stop && stop > today && stop >= from && stop <= to) {
+        // A plan handing over to the next one has not ended.
+        if (stop && stop > today && stop >= from && stop <= to && !successorOf(periods, period)) {
           events.push({ subscription, date: stop, kind: 'ends', amountMinor: 0, currency: period.currency, planName: period.planName, projected: true });
         }
       }
@@ -1497,6 +1536,7 @@
     convertMinor,
     hasAmountMinor,
     coverageEndDate,
+    currentPeriod,
     coverageStopDate,
     currentCycleProgress,
     daysBetween,
