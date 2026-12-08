@@ -473,12 +473,14 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // would stop matching on Windows and silently un-prune the Hermes runtime
   // (issue #38) while the watch itself still worked.
   const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
+  // Match Qoder's realpath-based watch candidates when classifying their sources.
+  const canonicalSourceRoot = (client, dir) => client === 'qoder' ? qoderWatchPath(dir) : canonicalRoot(dir);
   const entries = [];
   const claimed = new Map();
   let boundedCount = 0;
   const customRoots = new Map(Object.entries(customScanPaths).map(([client, dirs]) => [
     client,
-    new Set(dirs.map(canonicalRoot))
+    new Set(dirs.map(dir => canonicalSourceRoot(client, dir)))
   ]));
   // Same-root duplicates within one client (Kiro's cased globalStorage spellings,
   // Zed's per-platform roots) collapse here. Duplicates ACROSS clients must not:
@@ -758,7 +760,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // built-in comes from the source list instead, which still says so.
   const builtInBySource = new Map(Object.entries(rootsByClient).map(([client, roots]) => [
     client,
-    new Set(roots.filter((root) => !root.custom).map((root) => canonicalRoot(root.dir)))
+    new Set(roots.filter((root) => !root.custom).map((root) => canonicalSourceRoot(client, root.dir)))
   ]));
   const isCustomOnly = (client, root) => Boolean(customRoots.get(client)?.has(root))
     && !builtInBySource.get(client)?.has(root);

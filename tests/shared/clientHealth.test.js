@@ -419,6 +419,27 @@ test('a Qoder migration ledger linked into its projects tree keeps transcript wa
   assert.deepEqual(new Set(roots.qoder), new Set([projects, profile]));
 });
 
+test('a symlinked Qoder custom root prunes dependencies unless it is a built-in source', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-qoder-custom-root-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const target = path.join(homeDir, 'real-qoder-config');
+  const alias = path.join(homeDir, 'linked-qoder-config');
+  const projects = path.join(target, 'projects');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.symlinkSync(target, alias, 'junction');
+
+  const options = { homeDir, env: {}, customScanPaths: { qoder: [path.join(alias, 'projects')] } };
+  const dependency = path.join(projects, 'node_modules', 'session.jsonl');
+  const transcript = path.join(projects, 'workspace', 'session.jsonl');
+  assert.deepEqual(watchClientRootsForClients('qoder', options).qoder, [projects]);
+  const ignored = watchIgnoreMatcher('qoder', options);
+  assert.equal(ignored?.(dependency) ?? false, true);
+  assert.equal(ignored(transcript), false);
+
+  const builtIn = watchIgnoreMatcher('qoder', { ...options, env: { QODER_CONFIG_DIR: alias } });
+  assert.equal(builtIn?.(dependency) ?? false, false);
+});
+
 test('senpi watches the OmO tree and the legacy senpi root, and the agent dir replaces only the latter', () => {
   const homeDir = path.join(path.sep, 'tmp', 'source-home');
   const options = { homeDir, platform: 'linux', env: {}, cwdDir: homeDir };
