@@ -325,6 +325,21 @@ function shouldReplaceObservation(previous, incoming) {
   return true;
 }
 
+// A Qoder migration can move measured usage between model keys. Keep one
+// snapshot of the client for the day instead of adding two model distributions.
+function reconcileQoderObservations(observations, scanned) {
+  const incoming = Object.entries(scanned).filter(([, observation]) => observation.client === 'qoder');
+  if (incoming.length === 0) return;
+  const previous = Object.entries(observations).filter(([, observation]) => observation.client === 'qoder');
+  const totals = (entries) => entries.reduce((sum, [, observation]) => ({
+    tokens: sum.tokens + observation.tokens,
+    messages: sum.messages + observation.messages
+  }), { tokens: 0, messages: 0 });
+  if (!shouldReplaceObservation(totals(previous), totals(incoming))) return;
+  for (const [key] of previous) delete observations[key];
+  for (const [key, observation] of incoming) observations[key] = observation;
+}
+
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
   if (options.timeZone) {
     return captureCalendar(existingArchive, options, (scope, since, archive) => {
@@ -376,10 +391,12 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
       observations: { ...previous.observations }
     };
     for (const [key, observation] of Object.entries(incoming.observations)) {
-      if (shouldReplaceObservation(previous.observations[key], observation)) {
+      if (!(options.reconcileQoderHistory && observation.client === 'qoder')
+        && shouldReplaceObservation(previous.observations[key], observation)) {
         next.observations[key] = observation;
       }
     }
+    if (options.reconcileQoderHistory) reconcileQoderObservations(next.observations, incoming.observations);
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage

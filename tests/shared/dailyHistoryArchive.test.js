@@ -785,6 +785,27 @@ test('graph reconstruction exposes the rolling daily window but keeps older roll
   assert.equal(normalized.summary.totalTokens, 125);
 });
 
+test('reading archived Qoder History preserves a newer live day and its prices', () => {
+  const todayKey = '2026-07-18';
+  const retained = captureLiveDailyHistory({}, {
+    totalTokens: 100,
+    costUsd: 1.2,
+    capabilities: { tokenComponents: true },
+    clients: { qoder: 100 },
+    clientCosts: { qoder: 1.2 },
+    clientModels: { qoder: { auto: 100 } },
+    clientModelCosts: { qoder: { auto: 1.2 } }
+  }, { todayKey });
+  for (const model of ['gpt-5', 'auto']) {
+    const archive = captureDailyHistoryArchive(retained, graph(todayKey, [client('qoder', model, 100, 0.9, 1)]), { todayKey });
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey }), todayKey).daily;
+    assert.equal(day.tokens, 100);
+    assert.equal(day.cost, 1.2);
+    assert.equal(day.perModel.auto.tokens, 100);
+    assert.equal(day.perModel['gpt-5'], undefined);
+  }
+});
+
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;

@@ -79,6 +79,15 @@ test('automatically discovered ACP roots overlap safely with manually configured
   assert.deepEqual(cliRoots([]), []);
 });
 
+test('ACP watches a profile with a comma without sending it through the extra-dir transport', t => {
+  const { addProfile, ...options } = fixture(t);
+  const dir = addProfile('one,two');
+  const discovered = discoverAntigravityAcpPaths(options);
+  assert.deepEqual(discovered, [dir]);
+  assert.ok(watchClientRootsForClients('antigravity', options).antigravity.includes(dir));
+  assert.equal(tokscaleExtraDirsEnv({}, '', { antigravityAcpPaths: discovered }), '');
+});
+
 test('a newly discovered ACP profile invalidates the Today anchor and reaches all windows and History', async t => {
   const { addProfile, ...options } = fixture(t);
   const scans = [];

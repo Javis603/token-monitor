@@ -8,7 +8,7 @@
   const SURFACES = '.view-switcher-menu, .select-control-popup, .plugin-menu, .settings-help-popover, '
     + '.app-update-popover, .sync-content-dialog, .plugin-catalog-dialog, .custom-pricing-help, '
     + '.tray-composer-popover, .tray-composer-picker-menu, .limit-detail-tooltip, '
-    + '.dash-tooltip, .dash-device-menu, .dash-drawer';
+    + '.dash-tooltip, .dash-device-menu, .dash-drawer, .subscription-sheet';
   const NS = 'http://www.w3.org/2000/svg';
   let nextId = 0;
 
