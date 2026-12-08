@@ -26,6 +26,7 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
   const kills = [];
   const deps = {
     env: { PATH: dir },
+    startAntigravityStatusLine: () => null,
     execFile(_command, args, options, callback) {
       if (args[0] === '--version') {
         assert.equal(options.timeout, 3000);

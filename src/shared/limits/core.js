@@ -794,15 +794,20 @@ function syncLimits(limits) {
 
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
-function projectLimitPlanLabels(snapshot, presentation) {
+function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
   const labels = presentation?.antigravity?.planLabels;
   if (!snapshot || !labels) return snapshot;
   const project = record => {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
     const rows = providers.map(row => {
-      if (!supportsManualPlanLabel(row) || !Object.hasOwn(labels, row.accountKey)) return row;
-      const planLabel = labels[row.accountKey];
+      if (!supportsManualPlanLabel(row)) return row;
+      // A device's existing manual label remains a presentation preference.
+      // Keep it out of identity aliases so it cannot adopt anonymous history.
+      const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
+        : row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
+      if (!key || !Object.hasOwn(labels, key)) return row;
+      const planLabel = labels[key];
       return planLabel === row.planLabel ? row : { ...row, planLabel };
     });
     return rows.some((row, index) => row !== providers[index])
