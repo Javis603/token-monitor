@@ -495,7 +495,7 @@ const {
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
 } = require('./windowsBackdropMode');
-const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
+const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAppliedBackdrop, windowsBackdropFallback } = require('./windowsBackdrop');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
@@ -2756,11 +2756,12 @@ function applyNativeMaterial(source = settings) {
   syncNativeMaterialVisibility(mainWindow, nativeMaterialOptions(source));
   syncNativeMaterialVisibility(dashboardWindow, nativeMaterialOptions(source, true));
   const windowsMaterial = { enabled: nativeBlurEnabled(source), mode: source.windowsBackdrop };
-  const hadAccent = windowsAccentActive(mainWindow);
+  const previousBackdrop = windowsAppliedBackdrop(mainWindow);
+  const previousFallback = windowsBackdropFallback(mainWindow);
   syncWindowsBackdrop(mainWindow, windowsMaterial);
   syncDashboardWindowsBackdrop(dashboardWindow, source);
   limitsHistoryController?.syncMaterial();
-  return hadAccent !== windowsAccentActive(mainWindow);
+  return previousBackdrop !== windowsAppliedBackdrop(mainWindow) || previousFallback !== windowsBackdropFallback(mainWindow);
 }
 
 function withHistoryPreview(stats, devices) {
@@ -5601,7 +5602,7 @@ function settingsForRenderer() {
   const locale = trayMenuLocale();
   return {
     ...rendererSettings,
-    windowsAccentActive: windowsAccentActive(mainWindow),
+    windowsAppliedBackdrop: windowsAppliedBackdrop(mainWindow),
     windowsBackdropFallback: windowsBackdropFallback(mainWindow),
     syncContentStatus: getSyncContentRuntime().status(),
     locale,
@@ -8196,7 +8197,7 @@ function replaceMainWindow(bounds, options = {}) {
     const next = mainWindow;
     if (process.platform === 'win32') {
       if (windowsBackdropFallback(old) !== windowsBackdropFallback(next)
-        || windowsAccentActive(old) !== windowsAccentActive(next)) pushSettingsToRenderer();
+        || windowsAppliedBackdrop(old) !== windowsAppliedBackdrop(next)) pushSettingsToRenderer();
       sendFloatingBubbleState();
       if (old?.isMinimized()) next.minimize();
       else if (old?.isVisible()) {

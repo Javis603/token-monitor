@@ -10498,8 +10498,7 @@ function applyAppearanceSettings(settings) {
   const windowsGlass = windowsGlassApi.appearanceState(settings, {
     isWindows,
     osRelease: state.appInfo?.osRelease,
-    accentActive: (settings?.windowsAccentActive ?? state.settings?.windowsAccentActive) === true,
-    accentFallback: (settings?.windowsBackdropFallback ?? state.settings?.windowsBackdropFallback) === true
+    appliedBackdrop: settings?.windowsAppliedBackdrop ?? state.settings?.windowsAppliedBackdrop
   });
   const macGlass = macBackdropApi.appearanceState(settings, {
     liquidGlassSupported: nativeMaterialState.liquidGlassSupported

@@ -19,7 +19,7 @@ const {
   createAccentApi,
   refreshWindowsBackdrop,
   syncWindowsBackdrop,
-  windowsAccentActive,
+  windowsAppliedBackdrop,
   windowsBackdropFallback
 } = require('../../src/electron/windowsBackdrop');
 const { normalizeWindowsBackdropMode, normalizeWindowsDockBackdropMode } = require('../../src/electron/windowsBackdropMode');
@@ -93,7 +93,7 @@ test('Widget corners follow applied Accent across a failed Win10 cleanup and ret
   const accent = { systemGlass: true, windowsBackdrop: 'accent' };
   const off = { ...accent, systemGlass: false };
   const squareCorners = (settings, osRelease = '10.0.19045') => appearanceState(settings, {
-    isWindows: true, osRelease, accentActive: windowsAccentActive(f.win)
+    isWindows: true, osRelease, appliedBackdrop: windowsAppliedBackdrop(f.win)
   }).squareCorners;
 
   assert.equal(squareCorners(accent), false);
@@ -110,14 +110,48 @@ test('Widget corners follow applied Accent across a failed Win10 cleanup and ret
 });
 
 test('Widget uses square corners for Windows 10 Acrylic and restores rounded corners for Transparent', () => {
-  const windows10 = { isWindows: true, osRelease: '10.0.19045' };
-  const acrylic = { systemGlass: true, windowsBackdrop: 'acrylic' };
-  const accent = { ...acrylic, windowsBackdrop: 'accent' };
-  assert.equal(appearanceState(acrylic, windows10).squareCorners, true);
-  assert.equal(appearanceState({ ...acrylic, systemGlass: false }, windows10).squareCorners, false);
-  assert.equal(appearanceState(acrylic, { ...windows10, osRelease: '10.0.22631' }).squareCorners, false);
-  assert.equal(appearanceState(accent, { ...windows10, accentFallback: true }).squareCorners, true);
-  assert.equal(appearanceState({ ...acrylic, windowsBackdrop: 'mica' }, windows10).squareCorners, true);
+  const f = materialFixture(true, '10.0.19045');
+  const render = (windowsBackdrop, osRelease = '10.0.19045') => appearanceState({ windowsBackdrop }, {
+    isWindows: true, osRelease, appliedBackdrop: windowsAppliedBackdrop(f.win)
+  });
+  for (const mode of ['acrylic', 'mica', 'mica-alt']) {
+    f.sync({ mode });
+    assert.equal(render(mode).squareCorners, true);
+  }
+  assert.equal(render('acrylic', '10.0.22631').squareCorners, false);
+  const pendingAccent = render('accent');
+  assert.equal(pendingAccent.backdropMode, 'accent');
+  assert.equal(pendingAccent.squareCorners, true);
+  f.sync({ enabled: false });
+  assert.equal(render('acrylic').squareCorners, false);
+});
+
+test('failed cleanup keeps fallback Acrylic square and the successful retry requests a renderer update', () => {
+  const f = materialFixture(false, '10.0.19045');
+  const start = main.indexOf('function applyNativeMaterial(');
+  const source = main.slice(start, main.indexOf('\n}', start) + 2);
+  const apply = vm.runInNewContext(`${source}\napplyNativeMaterial`, {
+    mainWindow: f.win, dashboardWindow: null, limitsHistoryController: null,
+    windowsAppliedBackdrop, windowsBackdropFallback,
+    nativeBlurEnabled: source => source.systemGlass !== false,
+    syncWindowsBackdrop: (_win, settings) => f.sync(settings),
+    nativeMaterialOptions() {}, syncNativeMaterialVisibility() {}, syncDashboardWindowsBackdrop() {}
+  });
+  const settings = { windowsBackdrop: 'accent' };
+  const render = () => appearanceState(settings, {
+    isWindows: true, osRelease: '10.0.19045', appliedBackdrop: windowsAppliedBackdrop(f.win)
+  });
+  assert.equal(apply(settings), true);
+  assert.equal(windowsBackdropFallback(f.win), true);
+  settings.systemGlass = false;
+  f.api.clear = () => false;
+  assert.equal(apply(settings), false);
+  assert.equal(render().showBackdropControl, false);
+  assert.equal(render().squareCorners, true);
+  f.api.clear = () => true;
+  assert.equal(apply(settings), true);
+  assert.equal(render().squareCorners, false);
+  assert.equal(apply(settings), false);
 });
 
 test('Accent blur passes the native HWND and configured tint to the native adapter', () => {
