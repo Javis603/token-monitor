@@ -250,6 +250,8 @@ Copy that names OS-specific UI (menu bar vs system tray, Dock vs taskbar, Cmd vs
 
 For a shared device ID, headless `notConfigured` reports preserve widget-managed Copilot accounts; widget clear/disable updates remain authoritative.
 
+A device's empty `notConfigured` or `disabled` state does not replace another device's last usable quota in the same provider lane. The retained reading keeps its original timestamp and stale marker. Signing out on the reporting device or deleting its device record removes that device's reading from the aggregate.
+
 Widget and headless HTTP producers negotiate revisioned upload deltas on full ingest, independently of SSE. `uploadDelta.js` owns bounded ephemeral wire baselines; the client keeps only its last acknowledged payload and opaque token. Reconstruct and ingest inside the existing mutation lane, then acknowledge. Never patch normalized storage directly: normalization, retained limits/history and title-policy checks still belong to the normal ingest boundary. Full/legacy writes, deletion and privacy revocation invalidate affected baselines; restart/eviction or a lost ACK recovers through a current full snapshot. A delta is used only when its envelope is smaller than the full payload.
 
 Legacy Hubs retain the History omission optimization: omit only acknowledged unchanged wire content, with complete History on startup, destination/credential/device changes, stream reconnection, failed uploads and periodic reconciliation at the next publication. Changed History and explicit clears are sent immediately. Live Today remains a separate period; renderer overlays never update uploaded History.
