@@ -174,35 +174,48 @@
       };
     }
 
-    function groupAccountPeers(group, accounts) {
-      const bySlot = new Map();
+    function groupAccountPeers(group, accounts = []) {
+      const slots = [];
       for (const { subscription } of group.records) {
         if (!subscriptionApi.isBoundSubscription(subscription)) continue;
-        const slot = accountSlotKey(subscription);
         const matched = subscriptionApi.matchProviderAccount(subscription, accounts);
         const next = accountIdentityFor(subscription, matched);
-        const prev = bySlot.get(slot);
-        bySlot.set(slot, prev ? {
-          ...next,
-          ...prev,
-          provider: prev.provider || next.provider,
-          accountKey: prev.accountKey || next.accountKey,
-          accountName: prev.accountName || next.accountName,
-          accountEmail: prev.accountEmail || next.accountEmail
-        } : next);
+        const key = matched ? '' : accountSlotKey(subscription);
+        const existing = slots.find((slot) => (
+          matched
+            ? (slot.matched === matched || Boolean(slot.matched && accountIdentityApi?.sameAccount?.(slot.matched, matched)))
+            : (!slot.matched && slot.key === key)
+        ));
+        if (existing) {
+          const prev = existing.identity;
+          existing.identity = {
+            ...next,
+            ...prev,
+            provider: prev.provider || next.provider,
+            accountKey: prev.accountKey || next.accountKey,
+            accountName: prev.accountName || next.accountName,
+            accountEmail: prev.accountEmail || next.accountEmail
+          };
+          existing.subIds.push(subscription.id);
+        } else {
+          slots.push({ matched, key, identity: next, subIds: [subscription.id] });
+        }
       }
-      const peers = [...bySlot.values()];
-      const indexBySlot = new Map([...bySlot.keys()].map((slot, index) => [slot, index]));
-      return { bySlot, peers, indexBySlot };
+      const peers = slots.map((slot) => slot.identity);
+      const bySubId = new Map();
+      slots.forEach((slot, index) => {
+        for (const id of slot.subIds) bySubId.set(id, { identity: slot.identity, index });
+      });
+      return { peers, bySubId };
     }
 
     function accountLabel(sub, account, peerGroup = null) {
       if (!subscriptionApi.isBoundSubscription(sub)) return '';
-      const slot = accountSlotKey(sub);
-      const identity = peerGroup?.bySlot?.get(slot) || accountIdentityFor(sub, account);
+      const entry = peerGroup?.bySubId?.get(sub.id);
+      const identity = entry?.identity || accountIdentityFor(sub, account);
       const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
       const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
-      const index = peerGroup?.indexBySlot?.get(slot);
+      const index = entry?.index;
       if (accountIdentityApi?.accountTitleLabel) {
         return accountIdentityApi.accountTitleLabel(identity, resolvedPeers, { maskEmail, index }) || '';
       }
@@ -621,10 +634,10 @@
       return planName ? [subscriptionUi.planTag(planName)] : [];
     }
 
-    function multiAccountIds(groups) {
+    function multiAccountIds(groups, accounts = []) {
       const ids = new Set();
       for (const group of groups) {
-        if (accountCount(group) <= 1) continue;
+        if (accountCount(group, accounts) <= 1) continue;
         for (const { subscription } of group.records) ids.add(subscription.id);
       }
       return ids;
@@ -774,10 +787,10 @@
       return card;
     }
 
-    function accountCount(group) {
-      return new Set(group.records.map(({ subscription }) => (
-        subscriptionApi.isBoundSubscription(subscription) ? accountSlotKey(subscription) : subscription.id
-      ))).size;
+    function accountCount(group, accounts = []) {
+      const { peers } = groupAccountPeers(group, accounts);
+      const unbound = group.records.filter(({ subscription }) => !subscriptionApi.isBoundSubscription(subscription)).length;
+      return peers.length + unbound;
     }
 
     function recordRow(record, accounts, today, peers = null) {
@@ -802,7 +815,6 @@
         const forecast = topUpForecast(sub, account, today, balance);
         if (forecast) parts.push(forecast);
       } else {
-        parts.push(subscriptionText.frequencyText(t, plan));
         if (status === 'ended') {
           const stop = subscriptionApi.coverageStopDate(sub);
           if (stop) parts.push(t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(locale, stop) }));
@@ -896,7 +908,7 @@
       const card = el('section', `subs-card subs-service dash-subs-service${group.ended ? ' is-ended' : ''}`);
       const head = el('div', 'subs-row subs-service-head');
       const facts = [];
-      const count = accountCount(group);
+      const count = accountCount(group, accounts);
       if (count > 1) facts.push(t('subscriptions.group.accounts', { count }));
       if (group.records.length > count) facts.push(t('subscriptions.dashboard.records', { count: group.records.length }));
       if (paidUsd > 0) facts.push(t('subscriptions.group.paidTotal', { total: money(paidUsd) }));
@@ -1057,7 +1069,7 @@
       const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
       const spend = spendTotals(list, today);
       view.accounts = accounts;
-      view.multiAccountIds = multiAccountIds(groups);
+      view.multiAccountIds = multiAccountIds(groups, accounts);
       view.peersBySubId = new Map();
       for (const group of groups) {
         const peers = groupAccountPeers(group, accounts);

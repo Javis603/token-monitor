@@ -531,6 +531,20 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         topUps: [{ id: 't1', date: '2026-08-01', amountMinor: 2000, currency: 'CNY', creditAmountMinor: 2000, creditCurrency: 'CNY' }],
         bindingMode: 'account', binding: { accountKey: 'ds:one', profileName: 'NewName', accountEmail: 'new@example.com' }
       },
+      // Rotated credential key alias: a plan saving an old key and a top-up
+      // saving the new key both resolve to one live account via accountKeyAliases,
+      // so they must count as 1 account and never get #1 / #2 suffixes.
+      {
+        id: 'gk-plan', provider: 'grok', kind: 'plan', planName: 'SuperGrok',
+        amountMinor: 3000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-24', renewalDay: 24,
+        bindingMode: 'account', binding: { accountKey: 'gk:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'gk-topup', provider: 'grok', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-gk', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'gk:new', profileName: '', accountEmail: '' }
+      },
       // S2: low-balance money top-up (<20% urgent) and non-money CREDITS top-up (quiet dash ring).
       {
         id: 'or-low', provider: 'openrouter', kind: 'topup', planName: 'API Credits',
@@ -549,6 +563,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       { provider: 'antigravity', accountKey: 'ag:alpha', status: 'ok', windows: [] },
       { provider: 'antigravity', accountKey: 'ag:beta', accountEmail: 'javis.beta@gmail.com', status: 'ok', windows: [] },
       { provider: 'deepseek', accountKey: 'ds:one', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.86, currency: 'CNY' }] },
+      { provider: 'grok', accountKey: 'gk:new', accountKeyAliases: ['gk:old'], accountName: 'API', status: 'ok', windows: [] },
       { provider: 'openrouter', accountKey: 'or:low', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.5, currency: 'USD' }] },
       { provider: 'minimax', accountKey: 'mm:pts', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 400, currency: 'CREDITS' }] }
     ];
@@ -611,13 +626,22 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.doesNotMatch(dsRow.querySelector('.subs-row-sub').children[0].textContent, /Ends/i);
       assert.equal(dsRow.querySelector('.subs-row-value').textContent, 'Ends');
 
+      // Rotated key alias resolves both Grok records to one live account: upcoming row keeps service name
+      // and both service-card rows render "API" without #1 / #2 disambiguation suffixes.
+      assert.equal(rowsById.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'Grok');
+
       // S2 + S4 on Dashboard service cards.
       const cardRows = new Map(container.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.equal(cardRows.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'API');
+      assert.equal(cardRows.get('gk-topup').querySelector('.subs-row-name').children[0].textContent, 'API');
       assert.equal(cardRows.get('cu-1').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com · #1');
       assert.equal(cardRows.get('cu-2').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com · #2');
       assert.equal(cardRows.get('cx-topup').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-plan').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-other').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com');
+      // Cadence sits on the right beside the price, not repeated in the left subtitle.
+      assert.doesNotMatch(cardRows.get('ag-1').querySelector('.subs-row-sub').textContent, /subscriptions\.editor\.(monthly|yearly)/);
+      assert.match(cardRows.get('ag-1').querySelector('.subs-row-aux').textContent, /\/ settings\.subscriptions\.unitMonth/);
       const dsRing = cardRows.get('ds-topup').querySelector('.subs-ring');
       assert.equal(dsRing.querySelector('.subs-ring-label').textContent, '34%');
       assert.equal(dsRing.classList.contains('is-urgent'), false);
@@ -649,20 +673,26 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       subscriptionText,
       accountIdentityApi,
       clientColors: {},
-      t: (key, vars) => (key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}` : key)
+      currencyApi,
+      currentLocale: () => 'en-US',
+      t: (key, vars) => (key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}`
+        : key === 'settings.subscriptions.renewsOn' ? `Renews ${vars?.date}`
+          : key)
     };
     vm.runInNewContext([
       slice('function subscriptionAccountIdentity(', '\nfunction subscriptionRowMeta('),
+      slice('function subscriptionRecordDetail(', '\n// What a record costs'),
       slice('function subscriptionCycleRing(', '\n// A top-up ledger'),
       slice('function subscriptionAccountSlotKey(', '\nfunction subscriptionUpcomingRow('),
       slice('function subscriptionAccountCount(', '\nfunction subscriptionAccountRow(')
     ].join('\n'), widgetCtx);
 
     const groups = subscriptionApi.groupSubscriptionsByService(subs, currencyApi, '2026-12-09');
-    const multiIds = widgetCtx.subscriptionMultiAccountIds(groups);
+    const multiIds = widgetCtx.subscriptionMultiAccountIds(groups, liveAccounts);
     const peersBySubId = widgetCtx.subscriptionPeerMap(groups, liveAccounts);
     assert.equal(multiIds.has('ag-1'), true);
     assert.equal(multiIds.has('ds-plan'), false);
+    assert.equal(multiIds.has('gk-plan'), false);
     const byId = new Map(subs.map((s) => [s.id, s]));
     const wAg1 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-1'), 'Dec 21', { multiIds, accounts: liveAccounts, peersBySubId });
     const wAg2 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-2'), 'Dec 25', { multiIds, accounts: liveAccounts, peersBySubId });
@@ -683,15 +713,22 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cx-plan'), null, peersBySubId.get('cx-plan')), 'a***e@example.com');
     assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cx-other'), null, peersBySubId.get('cx-other')), 'j***s@example.com');
     assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('ds-plan'), 'Dec 18', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'DeepSeek');
+    assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('gk-plan'), 'Dec 24', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'Grok');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-plan'), liveAccounts[3], peersBySubId.get('gk-plan')), 'API');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-topup'), liveAccounts[3], peersBySubId.get('gk-topup')), 'API');
 
     const wTopupPct = widgetCtx.subscriptionCycleRing(byId.get('ds-topup'), 'topup', '2026-12-09', { text: '¥6.86', fraction: 0.343, days: 67 });
     assert.equal(wTopupPct.querySelector('.subs-ring-label').textContent, '34%');
     const wTopupCredits = widgetCtx.subscriptionCycleRing(byId.get('pts-topup'), 'topup', '2026-12-09', { text: '400 CREDITS', fraction: null, days: null });
     assert.equal(wTopupCredits.querySelector('.subs-ring-label').textContent, '—');
     assert.equal(wTopupCredits.classList.contains('is-quiet'), true);
+    const wDetail = widgetCtx.subscriptionRecordDetail(byId.get('ag-1'), 'active', liveAccounts[0], '2026-12-09');
+    assert.match(wDetail.text, /^Renews /);
+    assert.doesNotMatch(wDetail.text, /subscriptions\.editor\.(monthly|yearly)|·/);
 
-    assert.doesNotMatch(app, /subscriptions\.upcoming\.endsOn|subs-acc-balance/);
-    assert.doesNotMatch(read('dashboard/subscriptionsView.js'), /subscriptions\.upcoming\.endsOn/);
+    assert.doesNotMatch(app, /subscriptions\.upcoming\.endsOn|subs-acc-balance|frequencyText\(/);
+    assert.match(app, /if \(status !== 'topup'\) \{\s*const per = document\.createElement\('span'\);\s*per\.className = 'subs-per';\s*per\.textContent = ` \/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`;/);
+    assert.doesNotMatch(read('dashboard/subscriptionsView.js'), /subscriptions\.upcoming\.endsOn|frequencyText\(/);
     assert.doesNotMatch(read('i18n.js'), /subscriptions\.upcoming\.endsOn/);
     assert.doesNotMatch(read('styles.css'), /\.subs-acc-balance/);
   } finally {
