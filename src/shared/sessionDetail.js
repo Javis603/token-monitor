@@ -12,6 +12,7 @@ const {
 } = require('./providers/codebuddy/transcript');
 const codebuddyExtension = require('./providers/codebuddy/extension');
 const { readAntigravitySessionEvents } = require('./providers/antigravity/sessionDetail');
+const { readCatpawSessionEvents } = require('./providers/catpaw/sessionDetail');
 const { readReasonixSessionEvents } = require('./providers/reasonix/sessionDetail');
 const opencodeSession = require('./providers/opencode/session');
 const { createLocalUsageStore } = require('./providers/codex/localUsageStore');
@@ -688,6 +689,20 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
 function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
+  if (client === 'catpaw') {
+    // CatPaw's transcript JSONL carries no usage, so its detail comes from the
+    // account database, keyed by the conversation segment of the scan id.
+    const { found, events, error } = readCatpawSessionEvents({ sessionId, home, env, useEnvRoots, deps });
+    const now = new Date((deps.now || Date.now)());
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now);
+    distributeCost(exchanges, sessionCost);
+    return {
+      found, client, sessionId, period, exchanges,
+      totals: totalsOf(exchanges, exchanges.some(exchange => exchange.tokens.total > 0) ? sessionCost : 0),
+      tokenDataUnavailable: exchanges.length > 0 && exchanges.every(exchange => exchange.tokens.total === 0),
+      ...(error ? { error } : {})
+    };
+  }
   if (client === 'antigravity') {
     const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
     const now = new Date((deps.now || Date.now)());
