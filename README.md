@@ -116,20 +116,26 @@ Token usage, AI Tool Limits and session details from the AI coding tools and pro
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/limits-view.png" width="250" alt="Limits View"><br><sub>Multiple accounts side by side, one-click switch of the active Codex account</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/tools-view.png" width="250" alt="Tools View"><br><sub>Click any tool to expand input / output and cache-hit detail</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" width="250" alt="Session View"><br><sub>Open a single session to break each prompt into tokens and tools used</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="Limits &amp; Quota History"><br><sub><b>Limits &amp; Quota History</b> — multiple accounts side by side, hover for current-cycle pace and 14-day history, and one-click Codex switching</sub></td>
+<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="Session View"><br><sub><b>Sessions</b> — search, sort by tokens, filter by tool, and open per-prompt detail</sub></td>
 </tr>
 </table>
 
 <details>
-<summary>More views — projects, models and devices</summary>
+<summary>More views — subscriptions, session details, tools, projects, models, devices, trends and status</summary>
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/projects-view.png" width="250" alt="Projects View"><br><sub>Usage and cost per project, aggregated across tools and devices</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/models-view.png" width="250" alt="Models View"><br><sub>Every model's usage and cost, aggregated across tools</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/devices-view.png" width="250" alt="Devices View"><br><sub>Each device's usage, cost, and sync status — expand for per-machine detail</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/subscriptions-view.png" width="195" alt="Subscriptions View"><br><sub><b>Subscriptions</b> — monthly spend, share bar, renewal timeline, cycle rings, and in-place editor</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/session-detail-view.png" width="195" alt="Session Details View"><br><sub><b>Session Details</b> — expand any prompt for per-reply token splits and tools used</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/tools-view.png" width="195" alt="Tools View"><br><sub><b>Tools</b> — click any tool to expand input / output and cache-hit detail</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/projects-view.png" width="195" alt="Projects View"><br><sub><b>Projects</b> — usage and cost per project, aggregated across tools and devices</sub></td>
+</tr>
+<tr>
+<td width="217" align="center"><img src=".github/assets/showcase/models-view.png" width="195" alt="Models View"><br><sub><b>Models</b> — every model's usage and cost, aggregated across tools</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/devices-view.png" width="195" alt="Devices View"><br><sub><b>Devices</b> — per-machine usage, cost, and sync status across your fleet</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/trends-view.png" width="195" alt="Trends View"><br><sub><b>Trends</b> — monthly activity bars, active days, streak, active time, and peak day</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/status-view.png" width="195" alt="Status View"><br><sub><b>Status</b> — official provider status pages at a glance</sub></td>
 </tr>
 </table>
 </details>
@@ -138,8 +144,12 @@ Token usage, AI Tool Limits and session details from the AI coding tools and pro
 
 <table>
 <tr>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.png" width="400" alt="Usage Dashboard Overview"><br><sub>A year of activity heatmap and streaks, aggregated across all devices</sub></td>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub>A year of daily trends, stacked by tool / model, with K-line</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.gif" width="400" alt="Usage Dashboard Overview — Live Neural Flow"><br><sub><b>Overview · Live Neural Flow</b> — live device → workspace → session flow, velocity sparkline, limits, and fleet streaks</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-skyline.png" width="400" alt="Usage Dashboard — 3D Activity Skyline"><br><sub><b>3D Activity Skyline</b> — switch between Live Flow, interactive 3D Skyline, and 2D Heatmap</sub></td>
+</tr>
+<tr>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub><b>Trends</b> — daily tokens or cost stacked by tool / model, K-line mode, filters, and daily breakdown ledger</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="Usage Dashboard Subscriptions"><br><sub><b>Subscriptions</b> — spend KPIs, stacked spend history, interactive billing calendar, and 30-day upcoming renewals</sub></td>
 </tr>
 </table>
 
@@ -177,15 +187,15 @@ Launch the app to start tracking this device locally, with no hub setup required
 
 - **AI Tool Limits detection** — provider-specific session, daily, weekly, billing, and credits windows for Claude Code, Codex, Cursor, OpenRouter, third-party APIs, GLM, Kimi, and 34+ providers, including multiple OpenRouter/third-party profiles and balance-style accounts (Claude credits, DeepSeek prepaid balance and spend history, third-party balances)
 - **Multiple accounts & Codex switching** — track several accounts per provider, each with its own limits; a tracked Codex account can be switched as the active local account in one click, without re-authenticating
-- **Quota history** — hover or click an account in the Limits view for its current-cycle trend and the last 14 days of measured usage; history is recorded locally and never uploaded
-- **Network proxy** — route AI Tool Limits and account requests through a proxy set in Settings → General
+- **Quota history** — hover or click an account in the Limits view or Edge Dock for its current-cycle trend and the last 14 days of measured usage; history is recorded locally and never uploaded
+- **Network proxy** — route AI Tool Limits, account requests, and desktop Hub sync through a proxy set in Settings → General
 - **Codex reset forecast** — an optional third-party forecast below Codex limits, showing the expected reset time, the reset type (Regular or Banked), and when the window last reset
 - **Preserve deleted session usage** — many tools prune old sessions (Claude Code drops transcripts after 30 days by default), losing that history. When enabled, Token Monitor archives observed daily tool/model usage locally so the heatmap and trends survive even after the source files are gone (see [Session data retention](#session-data-retention) below)
-- **Usage Trends & Dashboard** — a home-screen activity heatmap and trend chart, plus a dedicated dashboard window with streaks and stacked per-tool/per-model history (bar and K-line views) across all your devices
-- **Fixed usage ranges** — switch between This week, Last 7 days, and Last 30 days alongside the native day, month, and total periods
+- **Usage Trends & Dashboard** — a dedicated three-tab dashboard (**Overview**, **Trends**, and **Subscriptions**) with Live Neural Flow, interactive 3D Activity Skyline, 2D heatmap, streaks, and stacked per-tool/per-model history (bar and K-line views) across all your devices
+- **Usage ranges** — switch between Day, **Yesterday**, This week, Last 7 days, Last 30 days, Month, and Total
 - **Optional Status view** — official provider status pages, with manual or interval re-checks
 - **Data export** — export usage as tool-agnostic CSV + JSON, manually or auto-written to a folder, for spreadsheets, Obsidian, Grafana, or scripts; see [docs/export.md](docs/export.md)
-- **Subscription records** — record by hand what each AI account actually costs; the plan label's tooltip then reports the price, the next renewal or end date, time subscribed, and the month's usage cost as a multiple of what the plan costs, for recurring plans and top-up ledgers alike
+- **Subscriptions** — track recurring plans, top-ups, and custom services across the widget **Subscriptions** view, Home module, and **Dashboard → Subscriptions** tab — with renewal timelines, billing calendar, and API value & payback multiples
 
 ### Multi-device & deployment
 
@@ -204,7 +214,7 @@ Launch the app to start tracking this device locally, with no hub setup required
 - **Menu bar layout composer** — the menu bar and the floating bubble can use a built-in preset or a layout you build yourself: pick "Custom…" to add AI tool icons, quota bars, percentages, reset times, cost, the live token rate, or custom text, drag to reorder against a live preview, and give each item its own AI tool, account, quota window, and typeface
 - **Floating Bubble mode** — collapses the widget into a draggable mini-window with click or hover preview and tray-style content
 - **Native macOS Widgets** — View token usage and cost, trends, AI tool quota remaining and reset times, activity heatmaps, and breakdowns by tool or model in Small, Medium, and Large layouts on macOS 14+
-- **Breakdown views** — grouped by tool, device, model, session, project, or account limits
+- **Breakdown views** — grouped by limits, subscriptions, sessions, tools, projects, models, devices, trends, or status
 - **Appearance controls** — interface themes (incl. a light mode) with custom colours, per-tool vendor colours, native glass styles on macOS and Windows, a background image, and text size and fonts
 - **Customizable tool list** — hide, pin, and reorder tools in the main dashboard without changing what gets tracked
 - **Recordable global shortcut** — show or hide the window from anywhere
@@ -228,7 +238,7 @@ Token Monitor supports token usage, account-limit checks, and session details se
 | <img src=".github/assets/tools-icon/hermes-agent.png" width="28" alt="Hermes Agent" /> | Hermes Agent | `~/.hermes/state.db` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/openclaw.png" width="28" alt="OpenClaw" /> | OpenClaw | `~/.openclaw/agents/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cursor.png" width="28" alt="Cursor" /> | Cursor IDE / Cursor CLI / Grok Bot | `~/.config/tokscale/cursor-cache/` (account-level usage export) | ✅ | ✅ | — |
-| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | — |
+| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/gemini-cli.png" width="28" alt="Gemini CLI" /> | Gemini CLI | `~/.gemini/tmp/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cline.png" width="28" alt="Cline" /> | Cline | VS Code globalStorage tasks (`.../saoudrizwan.claude-dev/tasks/`), `~/.cline/data/sessions/` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/amp.png" width="28" alt="Amp" /> | Amp | `~/.local/share/amp/threads/` | ✅ | — | — |
@@ -272,7 +282,7 @@ Token Monitor supports token usage, account-limit checks, and session details se
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Ark API key or Volcengine AK/SK (Ark Coding Plan & Agent Plan quota via Volcengine API) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/ollama.png" width="28" alt="Ollama" /> | Ollama | Ollama Cloud API key or Cookie (monthly included usage, legacy session/weekly quotas, and credit balances) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/trae.png" width="28" alt="Trae CN" /> | Trae CN | Trae CN access token (Trae CN / SOLO credits via trae.cn) | — | ✅ | — |
-| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Alibaba Cloud console cookie (Bailian / Model Studio Token Plan quota, Team & Personal) | — | ✅ | — |
+| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Bailian CLI (`bl`) or Alibaba Cloud console cookie (Bailian / Model Studio Token Plan quota, Team & Personal) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/stepfun.png" width="28" alt="StepFun" /> | StepFun | StepFun Oasis-Token (Coding Plan / Token Plan quota) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/notion.png" width="28" alt="Notion AI" /> | Notion AI | Business/Enterprise Standard and Select credits or legacy rolling/monthly allowances; manual token_v2 cookie + explicit workspace ID | — | ✅ | — |
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Manus credits (monthly + daily/periodic refresh + balance); desktop session (macOS/Windows) or manual web session (all OSes) | — | ✅ | — |
@@ -312,8 +322,8 @@ Token Monitor supports token usage, account-limit checks, and session details se
 | Feature | Supported tools/sources | Notes |
 |---------|-------------------------|------------|
 | Session titles | Claude Code, Codex, OpenCode, Cursor, Antigravity, Cline CLI, Factory Droid, Kimi CLI, Grok Build, Pi, Oh My Pi, OmO Native, MiMo, ZCode, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness, Cherry Studio, Devin CLI, fx, MiniMax Code | — |
-| Per-prompt/reply usage and tool calls | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Details are read locally and are not synced. |
-| Context usage/remaining space | Claude Code, Codex, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | Claude Code's context limit is estimated from the model. |
+| Per-prompt/reply usage and tool calls | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Details are read locally and are not synced. Antigravity shows prompt/reply previews and usage without tool calls. |
+| Context usage/remaining space | Claude Code, Codex, Antigravity, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | Claude Code's context limit is estimated from the model. Antigravity covers recent T3 Code ACP and standalone CLI sessions with the status-line hook. |
 | Cache usage/session cache hit rate | Sources exposing cache fields, including Claude Code, Codex, OpenCode, Cursor, Kimi, Pi, Oh My Pi, OmO Native, DeepSeek Harness | Hit rate is shown when cache usage data is available. |
 | Estimated cache time remaining | Claude Code | 5 minutes or 1 hour, based on the recorded cache tier. |
 | Output speed/token consumption rate | Claude Code, Codex, OpenCode, Antigravity, Kimi, GitHub Copilot, Pi, Oh My Pi, OmO Native, Kilo CLI, MiMo Code/MiMo Desktop, Muse Code, ZCode CLI, Kiro, DeepSeek Harness, Devin CLI | Output speed in `tok/s`, total token consumption in `tok/min`; timing can include waiting. |
@@ -474,7 +484,7 @@ This archive only covers days Token Monitor has already observed; data deleted b
 
 There are two places to configure Token Monitor; day-to-day use only needs the first:
 
-- **Widget (GUI)** — click the `⚙` button in the bottom-right corner. Sections, in order: General (language, launch at login, updates, network proxy), Main (view order, Home modules, default usage range, and display currency), Window (window behavior, menu bar and floating-bubble layout, tray mode, Edge Dock and Notch Panel, shortcut), Appearance (theme, glass, text size, and colours), Collection (tracked tools, collection cadence, Preserve deleted session usage, WSL scanning, data export, model aliases and pricing), AI Tool Limits (provider selection, limits, and credentials), Subscriptions (what you pay per account), Multi-device Sync (sync method and saved Hubs), and Plugins (experimental). The `⇧` button in the title bar cycles the window behavior.
+- **Widget (GUI)** — click the `⚙` button in the bottom-right corner. Sections, in order: General (language, launch at login, updates, network proxy), Main (view order, Home modules, default usage range, and display currency), Window (window behavior, menu bar and floating-bubble layout, tray mode, Edge Dock and Notch Panel, shortcut), Appearance (theme, glass, text size, and colours), Collection (tracked tools, collection cadence, Preserve deleted session usage, WSL scanning, data export, model aliases and pricing), AI Tool Limits (provider selection, limits, and credentials), Subscriptions (plans, renewals, custom services, top-ups, and API value), Multi-device Sync (sync method, saved Hubs, device map, and Additional sync), and Plugins (experimental). The `⇧` button in the title bar cycles the window behavior.
 - **Headless agent & hub** — no UI; configured with a `.env` file at the project root (copy from `.env.example`), precedence CLI flag → env var → built-in default. See [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
 
 See the [configuration reference](docs/configuration.md) for every setting and all environment variables.

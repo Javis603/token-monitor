@@ -116,20 +116,26 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/limits-view.png" width="250" alt="Limits View"><br><sub>Várias contas lado a lado e troca da conta ativa do Codex com um clique</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/tools-view.png" width="250" alt="Tools View"><br><sub>Clique em qualquer ferramenta para expandir os detalhes de entrada / saída e acertos de cache</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" width="250" alt="Session View"><br><sub>Abra uma sessão para decompor cada prompt em tokens e ferramentas usadas</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="Limites e histórico de cotas"><br><sub><b>Limites &amp; Histórico de cotas</b> — várias contas lado a lado, passe o mouse para ver o ritmo do ciclo atual e o histórico de 14 dias, e troque o Codex com um clique</sub></td>
+<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="Session View"><br><sub><b>Sessões</b> — busque, ordene por tokens, filtre por ferramenta e decomponha cada prompt</sub></td>
 </tr>
 </table>
 
 <details>
-<summary>Mais visualizações — projetos, modelos e dispositivos</summary>
+<summary>Mais visualizações — assinaturas, detalhes da sessão, ferramentas, projetos, modelos, dispositivos, tendências e status</summary>
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/projects-view.png" width="250" alt="Projects View"><br><sub>Uso e custo por projeto, agregados entre ferramentas e dispositivos</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/models-view.png" width="250" alt="Models View"><br><sub>Uso e custo de cada modelo, agregados entre todas as ferramentas</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/devices-view.png" width="250" alt="Devices View"><br><sub>Uso, custo e status de sincronização de cada dispositivo — expanda para ver os detalhes por máquina</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/subscriptions-view.png" width="195" alt="Subscriptions View"><br><sub><b>Assinaturas</b> — gasto mensal, barra de participação, linha do tempo de renovações, anéis de ciclo e editor no local</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/session-detail-view.png" width="195" alt="Session Details View"><br><sub><b>Detalhes da sessão</b> — expanda qualquer prompt para ver a divisão de tokens e ferramentas por resposta</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/tools-view.png" width="195" alt="Tools View"><br><sub><b>Ferramentas</b> — clique em qualquer ferramenta para expandir detalhes de entrada / saída e acerto de cache</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/projects-view.png" width="195" alt="Projects View"><br><sub><b>Projetos</b> — uso e custo por projeto, agregados em todas as ferramentas e dispositivos</sub></td>
+</tr>
+<tr>
+<td width="217" align="center"><img src=".github/assets/showcase/models-view.png" width="195" alt="Models View"><br><sub><b>Modelos</b> — uso e custo de cada modelo, agregados em todas as ferramentas</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/devices-view.png" width="195" alt="Devices View"><br><sub><b>Dispositivos</b> — uso, custo e status de sincronização por máquina em toda a frota</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/trends-view.png" width="195" alt="Trends View"><br><sub><b>Tendências</b> — barras mensais de atividade, dias ativos, sequência, tempo ativo e dia de pico</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/status-view.png" width="195" alt="Status View"><br><sub><b>Status</b> — páginas oficiais de status dos provedores em um só lugar</sub></td>
 </tr>
 </table>
 </details>
@@ -138,8 +144,12 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 
 <table>
 <tr>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.png" width="400" alt="Usage Dashboard Overview"><br><sub>Um ano de mapa de calor de atividade e sequências, agregado entre todos os dispositivos</sub></td>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub>Um ano de tendências diárias, empilhadas por ferramenta / modelo, com linha K</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.gif" width="400" alt="Usage Dashboard Overview — Live Neural Flow"><br><sub><b>Visão geral · Live Neural Flow</b> — fluxo ao vivo dispositivo → workspace → sessão, velocidade, limites e sequências</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-skyline.png" width="400" alt="Usage Dashboard — 3D Activity Skyline"><br><sub><b>3D Activity Skyline</b> — alterne entre Live Flow, Skyline 3D interativo e Mapa de calor 2D</sub></td>
+</tr>
+<tr>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub><b>Tendências</b> — tokens ou custo diários empilhados por ferramenta / modelo, linha K, filtros e razão diário</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="Usage Dashboard Subscriptions"><br><sub><b>Assinaturas</b> — KPIs de gasto, histórico empilhado, calendário de cobrança interativo e renovações em 30 dias</sub></td>
 </tr>
 </table>
 
@@ -177,15 +187,15 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 
 - **Detecção de Limites de Ferramentas de IA** — janelas de sessão, diária, semanal, de cobrança e de créditos específicas de cada provedor para Claude Code, Codex, Cursor, OpenRouter, APIs de terceiros, GLM, Kimi e 34+ provedores, incluindo vários perfis do OpenRouter/de terceiros e contas no estilo de saldo (créditos do Claude, saldo pré-pago e histórico de gastos do DeepSeek, saldos de terceiros)
 - **Várias contas e troca do Codex** — acompanhe várias contas por provedor, cada uma com seus próprios limites; uma conta do Codex acompanhada pode ser definida como a conta local ativa com um clique, sem precisar autenticar de novo
-- **Histórico de cotas** — passe o mouse ou clique em uma conta na tela de Limites para ver a tendência do ciclo atual e o uso medido nos últimos 14 dias; o histórico fica só no computador e nunca é enviado
-- **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA e de contas por um proxy definido em Configurações → Geral
+- **Histórico de cotas** — passe o mouse ou clique em uma conta na tela de Limites ou no Edge Dock para ver a tendência do ciclo atual e o uso medido nos últimos 14 dias; o histórico fica só no computador e nunca é enviado
+- **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA, de contas e a sincronização de Hub no desktop por um proxy definido em Configurações → Geral
 - **Previsão de reset do Codex** — uma previsão opcional de terceiros abaixo dos limites do Codex, mostrando o horário previsto do reset, o tipo de reset (Regular ou Acumulado) e quando a janela fez o último reset
 - **Preservar o uso de sessões excluídas** — muitas ferramentas eliminam sessões antigas (o Claude Code descarta transcrições após 30 dias por padrão), perdendo esse histórico. Quando ativado, o Token Monitor arquiva localmente o uso diário observado por ferramenta/modelo para que o mapa de calor e as tendências sobrevivam mesmo depois que os arquivos de origem sumirem (veja [Retenção de dados de sessão](#retenção-de-dados-de-sessão) abaixo)
-- **Tendências de Uso e Painel** — um mapa de calor de atividade na tela inicial e um gráfico de tendências, além de uma janela de painel dedicada com sequências e histórico empilhado por ferramenta/modelo (visualizações em barra e linha K) em todos os seus dispositivos
-- **Intervalos de uso fixos** — alterne entre Esta semana, Últimos 7 dias e Últimos 30 dias junto dos períodos nativos de dia, mês e total
-- **Tela de Status opcional** — páginas de status do Claude, OpenAI, Cursor e DeepSeek, com reverificações manuais ou por intervalo
+- **Tendências de Uso e Painel** — um painel dedicado de três abas (**Visão geral**, **Tendências** e **Assinaturas**) com Live Neural Flow, 3D Activity Skyline interativo, mapa de calor 2D, sequências e histórico empilhado por ferramenta/modelo (barras e linha K) em todos os seus dispositivos
+- **Períodos de uso** — alterne entre Dia, **Ontem**, Esta semana, Últimos 7 dias, Últimos 30 dias, Mês e Total
+- **Tela de Status opcional** — páginas oficiais de status de provedores, com reverificações manuais ou por intervalo
 - **Exportação de dados** — exporte o uso como CSV + JSON independente de ferramenta, manualmente ou gravado automaticamente em uma pasta, para planilhas, Obsidian, Grafana ou scripts; veja [docs/export.md](docs/export.md)
-- **Registros de assinaturas** — anote à mão quanto cada conta de IA realmente custa; a dica do rótulo do plano passa a informar o preço, a próxima renovação ou data de término, o tempo de assinatura e o custo de uso do mês como um múltiplo do que o plano custa, tanto para planos recorrentes quanto para livros-caixa de recargas
+- **Assinaturas** — acompanhe planos recorrentes, recargas e serviços personalizados na tela **Assinaturas** do widget, no módulo da Home e na aba **Painel → Assinaturas** — com linha do tempo de renovações, calendário de cobrança e valor de API e múltiplos de retorno
 
 ### Multidispositivo e implantação
 
@@ -204,7 +214,7 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 - **Compositor de layout da barra de menus** — a barra de menus e a bolha flutuante podem usar uma predefinição embutida ou um layout montado por você: escolha "Personalizado…" para adicionar ícones de ferramentas de IA, barras de cota, porcentagens, horários de reset, custo, taxa de tokens ao vivo ou texto personalizado, arraste para reordenar com uma prévia ao vivo e dê a cada item sua própria ferramenta de IA, conta, janela de cota e fonte
 - **Modo Bolha Flutuante** — reduz o widget a uma mini-janela arrastável com prévia ao clicar ou passar o mouse e conteúdo no estilo da bandeja
 - **Widgets nativos do macOS** — veja uso de tokens e custo, tendências, cota restante das ferramentas de IA e horários de reset, mapas de calor de atividade e detalhamentos por ferramenta ou modelo nos layouts Pequeno, Médio e Grande no macOS 14+
-- **Telas de detalhamento** — agrupadas por ferramenta, dispositivo, modelo, sessão, projeto ou limites da conta
+- **Telas de detalhamento** — agrupadas por limites, assinaturas, sessões, ferramentas, projetos, modelos, dispositivos, tendências ou status
 - **Controles de aparência** — temas da interface (inclusive um modo claro) com cores personalizadas, cores por fornecedor de ferramenta, estilos de vidro nativos no macOS e no Windows, imagem de fundo, tamanho do texto e fontes
 - **Lista de ferramentas personalizável** — oculte, fixe e reordene ferramentas no painel principal sem alterar o que é acompanhado
 - **Atalho global gravável** — mostre ou oculte a janela de qualquer lugar
@@ -228,7 +238,7 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | <img src=".github/assets/tools-icon/hermes-agent.png" width="28" alt="Hermes Agent" /> | Hermes Agent | `~/.hermes/state.db` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/openclaw.png" width="28" alt="OpenClaw" /> | OpenClaw | `~/.openclaw/agents/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cursor.png" width="28" alt="Cursor" /> | Cursor IDE / Cursor CLI / Grok Bot | `~/.config/tokscale/cursor-cache/` (account-level usage export) | ✅ | ✅ | — |
-| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | — |
+| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/gemini-cli.png" width="28" alt="Gemini CLI" /> | Gemini CLI | `~/.gemini/tmp/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cline.png" width="28" alt="Cline" /> | Cline | VS Code globalStorage tasks (`.../saoudrizwan.claude-dev/tasks/`), `~/.cline/data/sessions/` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/amp.png" width="28" alt="Amp" /> | Amp | `~/.local/share/amp/threads/` | ✅ | — | — |
@@ -272,7 +282,7 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Chave de API do Ark ou AK/SK da Volcengine (cota do Ark Coding Plan e do Agent Plan via API da Volcengine) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/ollama.png" width="28" alt="Ollama" /> | Ollama | Chave de API ou Cookie do Ollama Cloud (uso mensal incluído, cotas de sessão/semanais antigas e saldo de créditos) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/trae.png" width="28" alt="Trae CN" /> | Trae CN | Token de acesso do Trae CN (créditos do Trae CN / SOLO via trae.cn) | — | ✅ | — |
-| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Cookie do console da Alibaba Cloud (cota do Token Plan do Bailian / Model Studio, Team e Personal) | — | ✅ | — |
+| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Bailian CLI (`bl`) ou cookie do console da Alibaba Cloud (cota do Token Plan do Bailian / Model Studio, Team e Personal) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/stepfun.png" width="28" alt="StepFun" /> | StepFun | Oasis-Token do StepFun (cota do Coding Plan / Token Plan) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/notion.png" width="28" alt="Notion AI" /> | Notion AI | Créditos Standard e Select ou cotas móvel e mensal legadas para Business/Enterprise; cookie token_v2 manual + ID explícito do workspace | — | ✅ | — |
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Créditos do Manus (mensais + recarga diária/periódica + saldo); sessão desktop (macOS/Windows) ou sessão web manual (todos os SOs) | — | ✅ | — |
@@ -312,8 +322,8 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | Recurso | Ferramentas/fontes suportadas | Observações |
 |---------|-------------------------|------------|
 | Títulos de sessão | Claude Code, Codex, OpenCode, Cursor, Antigravity, Cline CLI, Factory Droid, Kimi CLI, Grok Build, Pi, Oh My Pi, OmO Native, MiMo, ZCode, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness, Cherry Studio, Devin CLI, fx, MiniMax Code | — |
-| Uso por prompt/resposta e chamadas de ferramentas | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Os detalhes são lidos localmente e não são sincronizados. |
-| Uso de contexto/espaço restante | Claude Code, Codex, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | O limite de contexto do Claude Code é estimado pelo modelo. |
+| Uso por prompt/resposta e chamadas de ferramentas | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Os detalhes são lidos localmente e não são sincronizados. O Antigravity exibe prévias de prompts/respostas e uso de tokens, sem lista de chamadas de ferramentas. |
+| Uso de contexto/espaço restante | Claude Code, Codex, Antigravity, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | O limite de contexto do Claude Code é estimado pelo modelo. O Antigravity cobre sessões recentes do T3 Code ACP e do CLI autônomo com o hook da barra de status. |
 | Uso de cache/taxa de acerto do cache da sessão | Fontes com campos de cache, por exemplo: Claude Code, Codex, OpenCode, Cursor, Kimi, Pi, Oh My Pi, OmO Native, DeepSeek Harness | A taxa de acerto aparece quando há dados de uso de cache. |
 | Estimativa de tempo restante do cache | Claude Code | 5 minutos ou 1 hora, conforme o tipo de cache registrado. |
 | Velocidade de saída/taxa de consumo de tokens | Claude Code, Codex, OpenCode, Antigravity, Kimi, GitHub Copilot, Pi, Oh My Pi, OmO Native, Kilo CLI, MiMo Code/MiMo Desktop, Muse Code, ZCode CLI, Kiro, DeepSeek Harness, Devin CLI | Saída em `tok/s` e consumo total de tokens em `tok/min`; o tempo pode incluir espera. |
@@ -470,7 +480,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
-- **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (o que você paga por conta), Sincronização multidispositivo (método de sincronização e Hubs salvos) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
+- **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
 - **Agente headless e hub** — sem interface; configurados por um arquivo `.env` na raiz do projeto (copie de `.env.example`), com precedência: flag de CLI → variável de ambiente → padrão interno. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
