@@ -420,6 +420,21 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       this.parentNode = null;
       this.ownerDocument = { activeElement: null };
     }
+    get textContent() {
+      if (this.children?.length) {
+        return this.children.map((c) => (typeof c === 'string' ? c : (c?.textContent || ''))).join('');
+      }
+      return this._text || '';
+    }
+    set textContent(value) {
+      if (this.children) {
+        for (const c of this.children) {
+          if (c && typeof c === 'object') c.parentNode = null;
+        }
+        this.children = [];
+      }
+      this._text = value === null || value === undefined ? '' : String(value);
+    }
     append(...nodes) {
       for (const n of nodes) {
         if (n && typeof n === 'object') n.parentNode = this;
@@ -1056,6 +1071,14 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       rotSoloDash.render(rotSoloEl);
       const rotSoloRows = new Map(rotSoloEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
       assert.doesNotMatch(rotSoloRows.get('rot-plan').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+      const rotSoloChoices = subscriptionEditorApi.accountChoices({
+        observed: rotLive,
+        configured: [],
+        saved: rotSoloSubs,
+        maskEmail: true,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, rotSoloSettings, {})
+      });
+      assert.doesNotMatch(rotSoloChoices.find((c) => c.provider.accountKey === 'cl:rot-new')?.label || '', /Old Rotated Nick/);
 
       const rotSubsWithCollision = [...rotSubs, rotOtherSub];
       const rotSettings = {

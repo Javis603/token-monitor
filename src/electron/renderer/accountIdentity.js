@@ -580,12 +580,24 @@
       const matched = typeof matchAccount === 'function' ? matchAccount(subscription, accounts) : null;
       entries.push({ subscription, matched, savedKey: String(subscription.binding?.accountKey || '').trim() });
     }
-    const decorationPeers = [
-      ...(accounts || []),
-      ...entries
-        .filter((entry) => !entry.matched && entry.savedKey)
-        .map((entry) => ({ provider: entry.subscription.provider, accountKey: entry.savedKey }))
-    ];
+    const matchedEntries = [];
+    const unmatchedEntries = [];
+    for (const entry of entries) {
+      if (entry.matched) matchedEntries.push(entry);
+      else unmatchedEntries.push(entry);
+    }
+    const unmatchedRaw = unmatchedEntries.map(({ subscription, savedKey }) => ({
+      provider: subscription.provider,
+      accountKey: savedKey,
+      accountName: subscription.binding?.profileName || '',
+      accountEmail: subscription.binding?.accountEmail || ''
+    }));
+    const knownCount = (accounts || []).length;
+    const unmatchedDecorated = unmatchedRaw.length > 0
+      ? withAccountDisplayNames([...(accounts || []), ...unmatchedRaw], settings, slotLists)
+        .slice(knownCount)
+        .map((entry) => (entry?.displayNameCleared ? { ...entry, accountName: '' } : entry))
+      : [];
     const mergeInto = (slot, subscription, next, savedKey) => {
       const prev = slot.identity;
       const cleared = slot.matched
@@ -610,18 +622,16 @@
       if (savedKey) slot.savedKeys.add(savedKey);
       slot.subIds.push(subscription.id);
     };
-    for (const { subscription, matched, savedKey } of entries) {
-      if (!matched) continue;
-      const next = subscriptionAccountIdentity(subscription, matched, settings, slotLists, decorationPeers);
+    for (const { subscription, matched, savedKey } of matchedEntries) {
+      const next = subscriptionAccountIdentity(subscription, matched, settings, slotLists);
       const existing = slots.find((slot) => (
         slot.matched === matched || Boolean(slot.matched && sameAccount(slot.matched, matched))
       ));
       if (existing) mergeInto(existing, subscription, next, savedKey);
       else slots.push({ matched, matchedAccountName: String(matched?.accountName || '').trim(), key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
     }
-    for (const { subscription, matched, savedKey } of entries) {
-      if (matched) continue;
-      const next = subscriptionAccountIdentity(subscription, null, settings, slotLists, decorationPeers);
+    unmatchedEntries.forEach(({ subscription, savedKey }, idx) => {
+      const next = unmatchedDecorated[idx];
       const key = subscriptionBindingSlotKey(subscription);
       const resolvedMatches = savedKey ? slots.filter((slot) => slot.matched && slot.savedKeys.has(savedKey)) : [];
       const existing = resolvedMatches.length === 1
@@ -629,7 +639,7 @@
         : slots.find((slot) => !slot.matched && slot.key === key);
       if (existing) mergeInto(existing, subscription, next, savedKey);
       else slots.push({ matched: null, matchedAccountName: '', key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
-    }
+    });
     const peers = slots.map((slot) => slot.identity);
     const bySubId = new Map();
     slots.forEach((slot, index) => {

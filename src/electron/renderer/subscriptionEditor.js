@@ -80,7 +80,14 @@
         return !provider.accountKey && !provider.accountEmail && !provider.email && !provider.accountName;
       });
       if (existing) {
-        if (!existing.accountName && !existing.displayNameCleared) existing.accountName = account.accountName;
+        if (!existing.accountName && !existing.displayNameCleared && account.accountName) {
+          const rotatedClear = Boolean(
+            account.accountKey && account.accountKey !== existing.accountKey
+            && !existing.accountDisplayName && typeof applyDisplayNames === 'function'
+            && applyDisplayNames([...known, account]).at(-1)?.displayNameCleared
+          );
+          if (!rotatedClear) existing.accountName = account.accountName;
+        }
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
       } else {
         // Defer saved-only decoration until the full `visible` pool is built so
