@@ -52,7 +52,7 @@ const supportedToolIds = (text, file) => text
   });
 
 const supportedToolOrder = [
-  'Claude Code',
+  'Claude',
   'Codex',
   'OpenCode',
   'Hermes Agent',
