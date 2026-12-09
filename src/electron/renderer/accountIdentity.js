@@ -536,7 +536,7 @@
   // Resolve one subscription's account identity against a matched live/configured
   // account (or offline saved binding), honoring custom renames and explicit
   // clears on both the current key and a rotated saved binding key.
-  function subscriptionAccountIdentity(subscription, account, settings = null, slotLists = {}) {
+  function subscriptionAccountIdentity(subscription, account, settings = null, slotLists = {}, peers = []) {
     const provider = account?.provider || subscription.provider;
     const savedKey = String(subscription?.binding?.accountKey || '').trim();
     const region = provider === 'alibaba' ? (alibabaRegionOf(account) || 'cn') : '';
@@ -554,7 +554,7 @@
       ...(cleared ? { displayNameCleared: true } : {})
     };
     if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey) {
-      const decorated = withAccountDisplayNames([identity], settings, slotLists)[0];
+      const decorated = withAccountDisplayNames([...(peers || []), identity], settings, slotLists).at(-1);
       return decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated;
     }
     return identity;
@@ -580,6 +580,12 @@
       const matched = typeof matchAccount === 'function' ? matchAccount(subscription, accounts) : null;
       entries.push({ subscription, matched, savedKey: String(subscription.binding?.accountKey || '').trim() });
     }
+    const decorationPeers = [
+      ...(accounts || []),
+      ...entries
+        .filter((entry) => !entry.matched && entry.savedKey)
+        .map((entry) => ({ provider: entry.subscription.provider, accountKey: entry.savedKey }))
+    ];
     const mergeInto = (slot, subscription, next, savedKey) => {
       const prev = slot.identity;
       const cleared = slot.matched
@@ -606,7 +612,7 @@
     };
     for (const { subscription, matched, savedKey } of entries) {
       if (!matched) continue;
-      const next = subscriptionAccountIdentity(subscription, matched, settings, slotLists);
+      const next = subscriptionAccountIdentity(subscription, matched, settings, slotLists, decorationPeers);
       const existing = slots.find((slot) => (
         slot.matched === matched || Boolean(slot.matched && sameAccount(slot.matched, matched))
       ));
@@ -615,7 +621,7 @@
     }
     for (const { subscription, matched, savedKey } of entries) {
       if (matched) continue;
-      const next = subscriptionAccountIdentity(subscription, null, settings, slotLists);
+      const next = subscriptionAccountIdentity(subscription, null, settings, slotLists, decorationPeers);
       const key = subscriptionBindingSlotKey(subscription);
       const resolvedMatches = savedKey ? slots.filter((slot) => slot.matched && slot.savedKeys.has(savedKey)) : [];
       const existing = resolvedMatches.length === 1

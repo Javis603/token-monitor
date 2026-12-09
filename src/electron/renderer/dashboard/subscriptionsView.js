@@ -165,7 +165,7 @@
     }
 
     function accountIdentityFor(sub, account) {
-      return accountIdentityApi.subscriptionAccountIdentity(sub, account, deps.getSettings(), slotLists);
+      return accountIdentityApi.subscriptionAccountIdentity(sub, account, deps.getSettings(), slotLists, view.accounts || []);
     }
 
     function groupAccountPeers(group, accounts = []) {

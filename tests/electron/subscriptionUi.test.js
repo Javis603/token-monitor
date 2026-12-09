@@ -963,6 +963,23 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       });
       assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:live')?.label, 'Live WB');
       assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:old')?.label, 'old@wb.test');
+      // Peer grouping on subscription rows also decorates unmatched saved bindings
+      // against the full account pool so `wb:old` keeps its own identity instead of
+      // inheriting `wb:live`'s slot rename.
+      const wbLiveSub = {
+        id: 'wb-live', provider: 'workbuddy', kind: 'plan', planName: 'Pro',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+        bindingMode: 'account', binding: { accountKey: 'wb:live', profileName: '', accountEmail: 'live@wb.test' }
+      };
+      const wbRowSettings = { subscriptions: [wbLiveSub, wbSub], maskLimitAccountEmails: false, limitAccountPresentation: {} };
+      widgetCtx.state.settings = wbRowSettings;
+      widgetCtx.accountSlotLists = wbSlotLists;
+      widgetCtx.state.stats.limits.providers = wbLive;
+      const wbDisplayAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const wbGroups = subscriptionApi.groupSubscriptionsByService([wbLiveSub, wbSub], currencyApi, '2026-12-09');
+      const wbPeers = widgetCtx.subscriptionGroupAccountPeers(wbGroups[0], wbDisplayAccounts);
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(wbLiveSub, wbDisplayAccounts[0], wbPeers), 'Live WB');
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(wbSub, null, wbPeers), 'old@wb.test');
 
       // Saved-only decoration is deferred to the full pool so ordering `old` before `new`
       // without live readings never leaks the slot's label onto `old`.
