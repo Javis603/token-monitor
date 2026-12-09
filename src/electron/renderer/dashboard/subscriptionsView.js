@@ -180,7 +180,8 @@
         accountEmail: account?.accountEmail || sub.binding?.accountEmail || ''
       };
       if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey && accountIdentityApi?.withAccountDisplayNames) {
-        return accountIdentityApi.withAccountDisplayNames([identity], deps.getSettings(), slotLists)[0];
+        const decorated = accountIdentityApi.withAccountDisplayNames([identity], deps.getSettings(), slotLists)[0];
+        return decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated;
       }
       return identity;
     }
@@ -205,7 +206,7 @@
           accountDisplayName: slot.matched
             ? (prev.accountDisplayName || '')
             : (prev.accountDisplayName || next.accountDisplayName || ''),
-          accountName: prev.accountName || next.accountName,
+          accountName: prev.accountName || (slot.matched && prev.displayNameCleared ? '' : next.accountName),
           accountEmail: prev.accountEmail || next.accountEmail
         };
         if (savedKey) slot.savedKeys.add(savedKey);

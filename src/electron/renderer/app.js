@@ -4154,7 +4154,8 @@ function subscriptionAccountIdentity(subscription, account) {
     accountEmail: account?.accountEmail || subscription.binding?.accountEmail || ''
   };
   if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey && accountIdentityApi?.withAccountDisplayNames) {
-    return accountIdentityApi.withAccountDisplayNames([identity], state.settings, accountSlotLists)[0];
+    const decorated = accountIdentityApi.withAccountDisplayNames([identity], state.settings, accountSlotLists)[0];
+    return decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated;
   }
   return identity;
 }
@@ -4177,13 +4178,13 @@ function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
   });
 }
 
-function subscriptionRowMeta(subscription, account) {
+function subscriptionRowMeta(subscription, account, peers = null) {
   const today = subscriptionApi.todayString();
   // The plan name only earns a slot here when the title did not already fall back
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
   const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
-  const parts = subscriptionRowAccountLabel(subscription, account) && plan.planName
+  const parts = subscriptionRowAccountLabel(subscription, account, peers) && plan.planName
     ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
@@ -4402,7 +4403,7 @@ function renderSubscriptionRows() {
       title.append(titleText, ...subscriptionRowTags(subscription, status));
       const meta = document.createElement('span');
       meta.className = 'subscription-row-meta';
-      const metaParts = [subscriptionRowMeta(subscription, account)];
+      const metaParts = [subscriptionRowMeta(subscription, account, peers)];
       const periodCount = subscriptionApi.subscriptionPeriods(subscription).length;
       if (periodCount > 1) metaParts.push(t('subscriptions.settings.periods', { count: periodCount }));
       meta.textContent = metaParts.filter(Boolean).join(' · ');
@@ -9312,7 +9313,7 @@ function subscriptionGroupAccountPeers(group, accounts = []) {
       accountDisplayName: slot.matched
         ? (prev.accountDisplayName || '')
         : (prev.accountDisplayName || next.accountDisplayName || ''),
-      accountName: prev.accountName || next.accountName,
+      accountName: prev.accountName || (slot.matched && prev.displayNameCleared ? '' : next.accountName),
       accountEmail: prev.accountEmail || next.accountEmail
     };
     if (savedKey) slot.savedKeys.add(savedKey);

@@ -81,6 +81,9 @@
       if (existing) {
         if (!existing.accountName && !existing.displayNameCleared) existing.accountName = account.accountName;
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
+      } else if (typeof applyDisplayNames === 'function') {
+        const decorated = applyDisplayNames([account])[0];
+        known.push(decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated);
       } else known.push(account);
     }
     const visible = known.filter((/** @type {any} */ provider) => {

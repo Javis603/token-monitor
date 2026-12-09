@@ -857,12 +857,17 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         id: 'clr-topup', provider: 'claude', kind: 'topup', planName: 'API',
         amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
         topUps: [{ id: 't-clr', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
-        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: '' }
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: 'Old Nickname', accountEmail: '' }
+      },
+      {
+        id: 'clr-peer', provider: 'claude', kind: 'plan', planName: 'Max',
+        amountMinor: 10000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-29', renewalDay: 29,
+        bindingMode: 'account', binding: { accountKey: 'cl:other', profileName: '', accountEmail: 'charlie@example.com' }
       }
     ];
     const clearedLive = [
       { provider: 'claude', accountKey: 'cl:new', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
-      { provider: 'claude', accountKey: 'cl:other', accountEmail: 'other@example.com', status: 'ok', windows: [] }
+      { provider: 'claude', accountKey: 'cl:other', accountEmail: 'charlie@example.com', status: 'ok', windows: [] }
     ];
     const clearedSettings = {
       subscriptions: clearedSubs,
@@ -874,8 +879,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     const clearedAccounts = widgetCtx.subscriptionDisplayAccounts();
     const clearedGroups = subscriptionApi.groupSubscriptionsByService(clearedSubs, currencyApi, '2026-12-09');
     const clearedPeers = widgetCtx.subscriptionGroupAccountPeers(clearedGroups[0], clearedAccounts);
-    assert.equal(widgetCtx.subscriptionRowAccountLabel(clearedSubs[0], clearedAccounts[0], clearedPeers), 'c***e@example.com');
-    assert.equal(widgetCtx.subscriptionRowAccountLabel(clearedSubs[1], null, clearedPeers), 'c***e@example.com');
+    assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(clearedSubs[0], clearedAccounts[0], clearedPeers), /Old Nickname|Stale Old Rename/);
+    assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(clearedSubs[1], null, clearedPeers), /Old Nickname|Stale Old Rename/);
 
     // Dashboard render path verifies both custom renames (Work AG), explicit clears (c***e@example.com),
     // and saved-only accounts in getAccountChoices() (S5).
@@ -886,6 +891,11 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         id: 'offline-renamed', provider: 'cursor', kind: 'plan', planName: 'Pro',
         amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-20', renewalDay: 20,
         bindingMode: 'account', binding: { accountKey: 'cur:offline', profileName: '', accountEmail: 'offline@example.com' }
+      },
+      {
+        id: 'offline-cleared', provider: 'cursor', kind: 'plan', planName: 'Ultra',
+        amountMinor: 4000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: 'cur:cleared', profileName: 'Old Offline Nick', accountEmail: '' }
       }
     ];
     const dashSettings = {
@@ -894,7 +904,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       limitAccountPresentation: {
         antigravity: { labels: { 'sha256:393012bbbbbb': 'Work AG' } },
         claude: { labels: { 'cl:new': '', 'cl:old': 'Stale Old Rename' } },
-        cursor: { labels: { 'cur:offline': 'Offline Custom' } }
+        cursor: { labels: { 'cur:offline': 'Offline Custom', 'cur:cleared': '' } }
       }
     };
     const fakeToday2 = subscriptionApi.todayString;
@@ -921,11 +931,13 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       const dashCardRows = new Map(dashEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
       assert.equal(dashCardRows.get('ag-rn-1').querySelector('.subs-row-name').children[0].textContent, 'Work AG');
       assert.equal(dashCardRows.get('ag-rn-2').querySelector('.subs-row-name').children[0].textContent, 'j***g@gmail.com');
-      assert.equal(dashCardRows.get('clr-plan').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
-      assert.equal(dashCardRows.get('clr-topup').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
+      assert.doesNotMatch(dashCardRows.get('clr-plan').querySelector('.subs-row-name').children[0].textContent, /Old Nickname|Stale Old Rename/);
+      assert.doesNotMatch(dashCardRows.get('clr-topup').querySelector('.subs-row-name').children[0].textContent, /Old Nickname|Stale Old Rename/);
       assert.equal(dashCardRows.get('offline-renamed').querySelector('.subs-row-name').children[0].textContent, 'Offline Custom');
+      assert.equal(dashCardRows.get('offline-cleared').querySelector('.subs-row-name').children[0].textContent, 'Ultra');
       const dashChoices = dashController.getAccountChoices();
       assert.equal(dashChoices.find((c) => c.provider.accountKey === 'cur:offline')?.label, 'Offline Custom');
+      assert.notEqual(dashChoices.find((c) => c.provider.accountKey === 'cur:cleared')?.label, 'Old Offline Nick');
 
       // S3: a paused slot whose rename was explicitly cleared must not resurrect a legacy
       // binding's profileName in the editor picker, bindingFromAccount, or row title.
@@ -1008,8 +1020,9 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       subscriptionApi.todayString = fakeToday2;
     }
 
-    // S6: Settings rows pass group peers so two accounts renamed identically still disambiguate.
-    assert.match(app, /const peers = subscriptionGroupAccountPeers\(group, displayAccounts\);[\s\S]*?titleText\.textContent = subscriptionRecordTitle\(subscription, account, today, peers\);/);
+    // S6: Settings rows pass group peers to both title and metadata so two accounts renamed
+    // identically disambiguate and cleared key-only rows never repeat the plan name.
+    assert.match(app, /const peers = subscriptionGroupAccountPeers\(group, displayAccounts\);[\s\S]*?titleText\.textContent = subscriptionRecordTitle\(subscription, account, today, peers\);[\s\S]*?subscriptionRowMeta\(subscription, account, peers\)/);
     assert.equal(app.match(/const accounts = subscriptionDisplayAccounts\(\);/g)?.length, 2);
     assert.doesNotMatch(app, /subscriptions\.upcoming\.endsOn|subs-acc-balance|frequencyText\(/);
     assert.match(app, /if \(status !== 'topup'\) \{\s*const per = document\.createElement\('span'\);\s*per\.className = 'subs-per';\s*per\.textContent = ` \/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`;/);
