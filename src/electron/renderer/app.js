@@ -11541,7 +11541,8 @@ function syncSliderRows() {
 function applyAppearanceFromControls() {
   const patch = appearancePatchFromControls();
   appearancePreview = { ...appearancePreview, ...patch };
-  applyAppearanceSettings({ windowsBackdrop: state.settings?.windowsBackdrop, ...patch });
+  const { windowsBackdrop } = Object.assign({}, state.settings, ...pendingSettingsPatches);
+  applyAppearanceSettings({ windowsBackdrop, ...patch });
   syncSliderRows();
   window.tokenMonitor.previewAppearance?.(appearancePreview).catch(() => {});
 }

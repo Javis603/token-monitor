@@ -300,6 +300,29 @@ test('appearance previews preserve fallback warnings unless the supplied patch r
   assert.equal(classes.get('hidden'), true);
 });
 
+test('slider previews prefer the latest pending Windows backdrop over saved settings', () => {
+  const start = app.indexOf('function applyAppearanceFromControls()');
+  const preview = app.slice(start, app.indexOf('\n}', start) + 2);
+  const rendered = [];
+  const pendingSettingsPatches = new Set([{ windowsBackdrop: 'mica' }, { windowsBackdrop: 'accent' }, { zoomFactor: 1 }]);
+  const context = {
+    state: { settings: { windowsBackdrop: 'acrylic' } },
+    pendingSettingsPatches,
+    appearancePreview: {},
+    appearancePatchFromControls: () => ({ glassOpacity: 55 }),
+    applyAppearanceSettings: settings => rendered.push(settings.windowsBackdrop),
+    syncSliderRows() {},
+    window: { tokenMonitor: { previewAppearance: async () => {} } }
+  };
+
+  vm.runInNewContext(`${preview}\napplyAppearanceFromControls();`, context);
+  pendingSettingsPatches.clear();
+  vm.runInNewContext('applyAppearanceFromControls();', context);
+
+  assert.deepEqual(rendered, ['accent', 'acrylic']);
+  assert.equal(context.appearancePreview.windowsBackdrop, undefined);
+});
+
 test('Acrylic and Accent switch both ways on the same window and unchanged preferences do no work', () => {
   const f = materialFixture();
   f.sync({ mode: 'acrylic' });
