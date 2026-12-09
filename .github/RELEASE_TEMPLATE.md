@@ -5,35 +5,38 @@
 <!-- app-update-notes:en:start -->
 ### Added
 
-- **Codex** shows the available top-up credit balance when reported by the account. Hide the Credits row under **Visible usage items**. (#1876)
-- Session counts appear next to tool names in the **Dashboard** breakdown when session data is complete. Live Neural Flow shows run counts for automated groups. (#1874)
+- **Redesigned Subscriptions** in the Widget and Dashboard. Manage subscriptions by service, edit them in place, and track plan changes, custom services, and the amounts paid and credited for top-ups. (#1889)
+- Open local **Antigravity** conversations from Sessions to see prompts, replies, and per-response token usage when available. (#1895)
+- Automatically collect **Antigravity ACP** usage from Orca profiles. (#1915)
+- Read **OpenCode Go** quota from the local OpenCode Console sign-in when no Go API key is detected. (#1908)
+- Use **Turkish lira (TRY)** for the display currency and for subscription prices. (#1898)
 
 ### Changed
 
-- The floating **Widget** on Windows 10 returns to standard window dragging with Accent Blur enabled. (#1882)
+- With **Hub sync**, update the Hub or Cloudflare Worker and the apps that edit subscriptions before saving subscription changes. With **iCloud sync**, update the Macs that edit subscriptions. (#1889)
+- The app uses **Claude** as the display name for Claude Code and Claude Desktop usage. (#1930)
 
 ### Improved
 
-- **Live Velocity** shows how many sessions are running and indicates when they are awaiting output. Hover over a model running on multiple devices to see the rate for each device. (#1874)
-- **Live Neural Flow** cards slide into place when reordered, and their links follow the movement. (#1879)
-- Slim **floating scrollbars** in desktop menus, popovers, and lists fade when idle and leave more room for content. (#1878)
-- **Usage updates** process retained session history faster when large local archives are present. (#1858)
+- **Dashboard Trends** keeps the chart and daily ledger layout when there is no usage. (#1917)
+- The **Cloudflare Worker** uses fewer writes against its daily allowance when only part of a fixed-range upload changes. (#1905)
 
 ### Fixed
 
-- **Codex** reasoning effort stays up to date when a session log is replaced on Windows. (#1881)
-- **Antigravity** shows an empty five-hour quota meter in Limits and Edge Dock when the weekly cap blocks that allowance. (#1888)
-- **Antigravity 2.38** continues syncing usage from available sessions when a past session is missing. (#1892)
-- **Antigravity** usage collection on Windows starts helper processes without opening console windows. (#1890)
-- **Devin Desktop** cache reads are capped at the reported input tokens. Desktop records containing only cache data no longer replace CLI usage. (#1890)
+- **OpenCode 2.x** uses the current Go API key after you sign in again. (#1887)
+- **Codex** sign-in completes in Settings as soon as the account is saved. (#1886)
+- **Live Velocity** keeps the secondary rate visible while active sessions are waiting for output, when a rate is available. (#1900)
+- The Widget's **Tools** and **Models** show a single empty-state line after loading a period with no usage. (#1894)
+- An offline device’s last **quota** reading stays visible and is marked Stale when another device is signed out of the provider or has it disabled. (#1926)
+- **Oh My Pi** sessions show live token rates when request timing is available. (#1927)
 <!-- app-update-notes:en:end -->
 ## Download
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows Installer** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe) (recommended)
-- **Windows Portable** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe) (no install required)
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.109.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.109.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-x64.dmg)
+- **Windows Installer** — [Token-Monitor-Setup-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-Setup-0.109.0.exe) (recommended)
+- **Windows Portable** — [Token-Monitor-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.exe) (no install required)
+- **Linux x64** — [Token-Monitor-0.109.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.AppImage)
 
 <details>
 <summary><strong>First launch and other notes</strong></summary>
@@ -70,36 +73,39 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 <!-- app-update-notes:zh:start -->
 ### 新增
 
-- **Codex** 账户提供加购点数余额时会显示该余额。可在**可见用量项目**中隐藏 Credits。 （#1876）
-- 会话数据完整时，**仪表板**的工具用量明细会在工具名称旁显示会话数。实时流向拓扑会显示自动运行分组的运行次数。 （#1874）
+- 主窗口和仪表板采用**全新设计的订阅界面**，可按服务管理订阅、直接编辑，并记录方案变更、自定义服务以及充值的实付金额与到账额度。 （#1889）
+- 从会话列表打开本地 **Antigravity** 对话，查看提示词、回复，以及可取得的逐条回复 Token 用量。 （#1895）
+- 自动采集 Orca 配置中的 **Antigravity ACP** 用量。 （#1915）
+- 未检测到 Go API 密钥时，通过本机已登录的 OpenCode Console 账户读取 **OpenCode Go** 额度。 （#1908）
+- 显示货币和订阅价格支持**土耳其里拉（TRY）**。 （#1898）
 
 ### 变更
 
-- Windows 10 上启用 Accent Blur 的**悬浮主窗口**恢复使用系统默认的拖动方式。 （#1882）
+- 使用 **Hub 同步**时，请更新 Hub 或 Cloudflare Worker，以及用于编辑订阅的客户端，再保存订阅变更。使用 **iCloud 同步**时，请更新用于编辑订阅的 Mac。 （#1889）
+- 应用统一以 **Claude** 显示 Claude Code 和 Claude Desktop 的用量。 （#1930）
 
 ### 改进
 
-- 仪表板的**实时速率**显示正在运行的会话数，并提示是否正在等待输出。将鼠标悬停在跨设备运行的模型上，可查看各设备的速率。 （#1874）
-- 仪表板的**实时流向拓扑**卡片在重新排序时平滑移动，连线随卡片一起移动。 （#1879）
-- 桌面菜单、弹出面板和列表采用更细的**浮动滚动条**，不操作时会淡出，为内容留出更多空间。 （#1878）
-- 本地保留大量历史记录时，**用量更新**能更快地处理已归档的会话。 （#1858）
+- 没有用量时，**仪表板趋势**仍保留图表和每日明细的布局。 （#1917）
+- 固定时段的上传只有部分内容变更时，**Cloudflare Worker** 会减少写入，节省每日写入额度。 （#1905）
 
 ### 修复
 
-- Windows 上替换 **Codex** 会话日志后，推理强度可正常更新。 （#1881）
-- **Antigravity** 的每周额度用尽并阻止使用 5 小时额度时，额度页面和侧边栏会显示空的 5 小时额度条。 （#1888）
-- **Antigravity 2.38** 缺少历史会话时，仍可继续同步其他会话的用量。 （#1892）
-- Windows 上采集 **Antigravity** 用量时，辅助进程不再打开控制台窗口。 （#1890）
-- **Devin Desktop** 的缓存读取量不会超过报告的输入 Token。仅含缓存的桌面用量记录也不再覆盖 CLI 用量。 （#1890）
+- 重新登录后，**OpenCode 2.x** 会使用当前的 Go API 密钥。 （#1887）
+- **Codex** 账户保存后，设置界面会立即完成登录流程。 （#1886）
+- 会话等待输出时，**实时速率**会继续显示可用的次要速率读数。 （#1900）
+- 时段加载完成且没有用量时，主窗口的**工具**和**模型**各显示一行提示。 （#1894）
+- 其他设备未登录或禁用同一服务时，离线设备上次读取的**额度**仍会显示，并标为“数据过期”。 （#1926）
+- **Oh My Pi** 会话有请求耗时记录时，会显示实时 Token 速率。 （#1927）
 <!-- app-update-notes:zh:end -->
 
 ## 下载
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 安装版** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推荐）
-- **Windows 便携版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（免安装）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.109.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.109.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-x64.dmg)
+- **Windows 安装版** — [Token-Monitor-Setup-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-Setup-0.109.0.exe)（推荐）
+- **Windows 便携版** — [Token-Monitor-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.exe)（免安装）
+- **Linux x64** — [Token-Monitor-0.109.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.AppImage)
 
 <details>
 <summary><strong>首次启动与其他说明</strong></summary>
@@ -130,7 +136,7 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 ---
 
 <details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.107.0...v0.108.0">v0.107.0...v0.108.0</a></summary>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.108.0...v0.109.0">v0.108.0...v0.109.0</a></summary>
 
 <!-- github-generated-release-notes -->
 
@@ -149,36 +155,39 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:zh-TW:start -->
 ### 新增
 
-- **Codex** 帳號有回報加購點數餘額時會顯示該餘額，可在**可見用量項目**中隱藏 Credits。 （#1876）
-- 會話資料完整時，**儀表板**的工具用量明細會在工具名稱旁顯示會話數。即時流向拓撲會顯示自動執行群組的執行次數。 （#1874）
+- 主視窗與儀表板採用**全新設計的訂閱介面**，可按服務管理訂閱、直接編輯，並記錄方案變更、自訂服務及儲值的實付金額與到帳額度。 （#1889）
+- 從會話清單開啟本機 **Antigravity** 對話，查看提示詞、回覆，以及可取得的逐則回覆 Token 用量。 （#1895）
+- 自動收集 Orca 設定檔中的 **Antigravity ACP** 用量。 （#1915）
+- 未偵測到 Go API 金鑰時，可透過本機已登入的 OpenCode Console 帳號讀取 **OpenCode Go** 額度。 （#1908）
+- 顯示貨幣與訂閱價格支援**土耳其里拉（TRY）**。 （#1898）
 
 ### 變更
 
-- Windows 10 上啟用 Accent Blur 的**浮動主視窗**恢復使用系統預設的拖曳方式。 （#1882）
+- 使用 **Hub 同步**時，請更新 Hub 或 Cloudflare Worker，以及用來編輯訂閱的應用程式，再儲存訂閱變更。使用 **iCloud 同步**時，請更新用來編輯訂閱的 Mac。 （#1889）
+- 應用程式統一以 **Claude** 顯示 Claude Code 和 Claude Desktop 的用量。 （#1930）
 
 ### 改進
 
-- 儀表板的**即時速度**會顯示執行中的會話數，並提示是否正在等待輸出。將游標移到跨裝置執行的模型上，即可查看各裝置的速度。 （#1874）
-- 儀表板的**即時流向拓撲**卡片在重新排序時會平順移動，連線也會跟著卡片移動。 （#1879）
-- 桌面選單、彈出面板和清單採用較細的**浮動捲軸**，閒置時會淡出，為內容留出更多空間。 （#1878）
-- 本機保留大量歷史紀錄時，**用量更新**能更快處理已封存的會話。 （#1858）
+- 沒有用量時，**儀表板趨勢**仍保留圖表及每日明細的版面。 （#1917）
+- 固定時段的上傳只有部分內容變更時，**Cloudflare Worker** 會減少寫入，節省每日寫入額度。 （#1905）
 
 ### 修復
 
-- Windows 上替換 **Codex** 會話記錄後，推理強度會正常更新。 （#1881）
-- **Antigravity** 的每週額度用盡並停用 5 小時額度時，額度頁面和側邊欄會顯示空的 5 小時額度條。 （#1888）
-- **Antigravity 2.38** 缺少歷史會話時，仍可繼續同步其他會話的用量。 （#1892）
-- Windows 上收集 **Antigravity** 用量時，輔助程序不再開啟主控台視窗。 （#1890）
-- **Devin Desktop** 的快取讀取量不會超過回報的輸入 Token。只有快取資料的桌面用量紀錄也不再覆蓋 CLI 用量。 （#1890）
+- 重新登入後，**OpenCode 2.x** 會使用目前的 Go API 金鑰。 （#1887）
+- **Codex** 帳號儲存後，設定畫面會立即完成登入流程。 （#1886）
+- 會話等待輸出時，**即時速度**會繼續顯示可用的次要速率讀數。 （#1900）
+- 時段載入完成且沒有用量時，主視窗的**工具**和**模型**各顯示一行提示。 （#1894）
+- 其他裝置未登入或停用同一服務時，離線裝置上次讀取的**額度**仍會顯示，並標為「資料過期」。 （#1926）
+- **Oh My Pi** 會話有請求耗時紀錄時，會顯示即時 Token 速率。 （#1927）
 <!-- app-update-notes:zh-TW:end -->
 
 ## 下載
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 安裝版** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推薦）
-- **Windows 便攜版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（免安裝）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.109.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.109.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-x64.dmg)
+- **Windows 安裝版** — [Token-Monitor-Setup-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-Setup-0.109.0.exe)（推薦）
+- **Windows 便攜版** — [Token-Monitor-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.exe)（免安裝）
+- **Linux x64** — [Token-Monitor-0.109.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.AppImage)
 
 </details>
 
@@ -192,36 +201,39 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ko:start -->
 ### 추가
 
-- **Codex** 계정에서 제공하는 충전 크레딧 잔액을 표시합니다. **표시할 사용량 항목**에서 Credits를 숨길 수 있습니다. (#1876)
-- 세션 데이터가 완전할 때 **대시보드**의 도구별 사용량 내역에서 도구 이름 옆에 세션 수가 표시됩니다. 실시간 플로우에는 자동 실행 그룹의 실행 횟수가 표시됩니다. (#1874)
+- 위젯과 대시보드의 **구독 화면을 새롭게 디자인했습니다**. 서비스별로 구독을 관리하고 바로 편집할 수 있으며, 요금제 변경 이력과 맞춤 서비스, 충전 시 결제 금액과 적립액도 기록할 수 있습니다. (#1889)
+- 세션 목록에서 로컬 **Antigravity** 대화를 열어 프롬프트와 응답, 확인 가능한 응답별 토큰 사용량을 볼 수 있습니다. (#1895)
+- Orca 프로필의 **Antigravity ACP** 사용량을 자동으로 수집합니다. (#1915)
+- Go API 키가 감지되지 않으면 이 기기에 로그인된 OpenCode Console 계정에서 **OpenCode Go** 한도를 불러옵니다. (#1908)
+- 표시 통화와 구독 결제 통화에 **튀르키예 리라(TRY)**를 사용할 수 있습니다. (#1898)
 
 ### 변경
 
-- Windows 10에서 Accent Blur를 켠 **플로팅 위젯**은 다시 Windows 기본 방식으로 이동할 수 있습니다. (#1882)
+- 구독 변경 사항을 저장하려면 **Hub 동기화**에 사용하는 Hub 또는 Cloudflare Worker와 구독을 편집하는 앱을 업데이트하세요. **iCloud 동기화**를 사용하는 경우 구독을 편집하는 Mac의 앱을 업데이트하세요. (#1889)
+- 앱에서 Claude Code와 Claude Desktop의 사용량을 모두 **Claude**라는 이름으로 표시합니다. (#1930)
 
 ### 개선
 
-- 대시보드의 **실시간 속도**에 실행 중인 세션 수와 출력 대기 상태가 표시됩니다. 여러 기기에서 실행 중인 모델에 마우스를 올리면 기기별 속도를 확인할 수 있습니다. (#1874)
-- **실시간 플로우** 카드가 재정렬될 때 부드럽게 이동하고 연결선도 함께 움직입니다. (#1879)
-- 데스크톱 메뉴, 팝오버, 목록에 얇은 **플로팅 스크롤바**를 적용했습니다. 사용하지 않을 때는 서서히 사라져 콘텐츠 공간이 넓어집니다. (#1878)
-- 로컬에 보관한 세션이 많을 때도 **사용량 갱신** 중 보관된 기록을 더 빠르게 처리합니다. (#1858)
+- 사용량이 없어도 **대시보드의 추이** 화면은 차트와 일별 내역의 레이아웃을 유지합니다. (#1917)
+- 고정 기간 업로드에서 일부만 바뀌면 **Cloudflare Worker**의 일일 한도에 반영되는 쓰기 횟수가 줄어듭니다. (#1905)
 
 ### 수정
 
-- Windows에서 **Codex** 세션 로그가 교체된 뒤에도 추론 강도가 정상적으로 갱신됩니다. (#1881)
-- **Antigravity** 주간 한도 소진으로 5시간 한도를 쓸 수 없으면 한도 화면과 가장자리 도크에서 5시간 한도 막대가 비어 있는 상태로 표시됩니다. (#1888)
-- 이전 세션을 찾을 수 없는 경우에도 **Antigravity 2.38**의 다른 세션 사용량은 계속 동기화됩니다. (#1892)
-- Windows에서 **Antigravity** 사용량을 수집할 때 보조 프로세스가 콘솔 창을 띄우지 않습니다. (#1890)
-- 보고된 입력 토큰 수를 기준으로 **Devin Desktop**의 캐시 읽기 토큰 수를 제한합니다. 캐시 데이터만 있는 데스크톱 기록도 CLI 사용량을 덮어쓰지 않습니다. (#1890)
+- 다시 로그인하면 **OpenCode 2.x**에서 현재 Go API 키를 사용합니다. (#1887)
+- **Codex** 계정이 저장되는 즉시 설정 화면에서 로그인이 완료됩니다. (#1886)
+- 세션이 출력을 기다리는 동안에도 **실시간 속도**에 사용 가능한 보조 속도가 표시됩니다. (#1900)
+- 사용량이 없는 기간의 로딩이 끝나면 위젯의 **도구**와 **모델**에 안내 문구를 한 줄씩 표시합니다. (#1894)
+- 다른 기기에서 같은 서비스에 로그인하지 않았거나 서비스를 꺼도, 오프라인 기기의 마지막 **한도** 값은 ‘오래된 데이터’로 표시됩니다. (#1926)
+- 요청 소요 시간이 기록된 **Oh My Pi** 세션에 실시간 토큰 속도를 표시합니다. (#1927)
 <!-- app-update-notes:ko:end -->
 
 ## 다운로드
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 설치 버전** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe) (권장)
-- **Windows 포터블 버전** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe) (설치 필요 없음)
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.109.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.109.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-x64.dmg)
+- **Windows 설치 버전** — [Token-Monitor-Setup-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-Setup-0.109.0.exe) (권장)
+- **Windows 포터블 버전** — [Token-Monitor-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.exe) (설치 필요 없음)
+- **Linux x64** — [Token-Monitor-0.109.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.AppImage)
 
 </details>
 
@@ -235,36 +247,39 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ja:start -->
 ### 追加
 
-- **Codex** アカウントから取得できる追加購入クレジットの残高を表示します。**表示する使用量項目**で Credits を非表示にできます。 (#1876)
-- セッションデータがそろっている場合、**ダッシュボード**のツール別内訳でツール名の横にセッション数を表示します。ライブトポロジーでは自動実行グループの実行回数を確認できます。 (#1874)
+- ウィジェットとダッシュボードの**サブスクリプション画面を一新しました**。サービスごとに管理してその場で編集し、プランの変更履歴、カスタムサービス、チャージの支払額と付与額を記録できます。 (#1889)
+- セッション一覧からローカルの **Antigravity** の会話を開き、プロンプト、応答、取得できる応答ごとのトークン使用量を確認できます。 (#1895)
+- Orca のプロファイルから **Antigravity ACP** の使用量を自動で収集します。 (#1915)
+- Go API キーが検出されない場合、この端末でログイン済みの OpenCode Console アカウントから **OpenCode Go** の利用枠を取得します。 (#1908)
+- 表示通貨とサブスクリプションの料金に**トルコリラ（TRY）**を指定できます。 (#1898)
 
 ### 変更
 
-- Windows 10 で Accent Blur を有効にした**フローティングウィジェット**のドラッグを、Windows 標準の動作に戻しました。 (#1882)
+- **Hub 同期** でサブスクリプションの変更を保存するには、Hub または Cloudflare Worker と、編集に使うアプリを更新してください。**iCloud 同期**では、編集に使う Mac のアプリを更新してください。 (#1889)
+- アプリでは Claude Code と Claude Desktop の使用量を、いずれも **Claude** の名前で表示します。 (#1930)
 
 ### 改善
 
-- ダッシュボードの**ライブ速度**に実行中のセッション数と出力待ちの状態を表示します。複数のデバイスで動作しているモデルにカーソルを合わせると、デバイスごとの速度を確認できます。 (#1874)
-- ダッシュボードの**ライブトポロジー**で並び順が変わると、カードが滑らかに移動し、接続線も追従します。 (#1879)
-- デスクトップ版のメニュー、ポップオーバー、一覧に細い**フローティングスクロールバー**を採用しました。操作していない間は徐々に消え、内容を表示するスペースが広がります。 (#1878)
-- ローカルに多数のセッションを保存している場合、**使用量の更新**時に保存済みの履歴をより速く処理します。 (#1858)
+- 使用量がない場合も、**ダッシュボードのトレンド**ではグラフと日別明細のレイアウトを維持します。 (#1917)
+- 固定期間のアップロードで一部だけが変わった場合、**Cloudflare Worker** の日次上限にカウントされる書き込み回数が減ります。 (#1905)
 
 ### 修正
 
-- Windows で **Codex** のセッションログが置き換わった後も、推論強度が正しく更新されます。 (#1881)
-- **Antigravity** の週次上限に達して 5 時間枠が使えない場合、上限画面とエッジドックで 5 時間枠のバーを空の状態で表示します。 (#1888)
-- **Antigravity 2.38** で過去のセッションが見つからない場合も、ほかのセッションの使用量を引き続き同期します。 (#1892)
-- Windows で **Antigravity** の使用量を収集する際に、補助プロセスのコンソールウィンドウが開かなくなりました。 (#1890)
-- **Devin Desktop** のキャッシュ読み取りトークン数が、報告された入力トークン数を超えなくなりました。キャッシュ情報だけのデスクトップ記録で CLI の使用量が上書きされる問題も修正しました。 (#1890)
+- 再ログイン後、**OpenCode 2.x** で現在の Go API キーが使われます。 (#1887)
+- **Codex** のアカウントが保存されると、設定画面でログインがすぐに完了します。 (#1886)
+- セッションが出力を待っている間も、取得できる場合は**ライブ速度**に補助レートが表示されます。 (#1900)
+- 使用量のない期間の読み込みが終わると、ウィジェットの**ツール**と**モデル**に案内を1行ずつ表示します。 (#1894)
+- 別の端末で同じサービスにログインしていないか無効にしている場合も、オフライン端末の最後の**利用枠**に「データが古い」と表示します。 (#1926)
+- リクエストの所要時間が記録された **Oh My Pi** セッションに、リアルタイムのトークン速度を表示します。 (#1927)
 <!-- app-update-notes:ja:end -->
 
 ## ダウンロード
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows インストーラー** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推奨）
-- **Windows ポータブル版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（インストール不要）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.109.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.109.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0-x64.dmg)
+- **Windows インストーラー** — [Token-Monitor-Setup-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-Setup-0.109.0.exe)（推奨）
+- **Windows ポータブル版** — [Token-Monitor-0.109.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.exe)（インストール不要）
+- **Linux x64** — [Token-Monitor-0.109.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.109.0/Token-Monitor-0.109.0.AppImage)
 
 </details>
 

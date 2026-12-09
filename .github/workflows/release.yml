@@ -195,9 +195,16 @@ jobs:
           # Upload the prepared root so the ZIP preserves application/ as the
           # path required by the SignPath artifact configuration.
           path: ${{ runner.temp }}/signpath-application-input
+      # The run's artifact listing can lag upload finalization.
+      - name: Wait for unsigned Windows application to be listed
+        if: matrix.target == 'win'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload-unsigned-win-app.outputs.artifact-id }}
+        run: node scripts/wait-for-signpath-artifact.js
       - name: Code-sign Windows application (SignPath)
         if: matrix.target == 'win'
-        uses: SignPath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2.2
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: 8bf2856b-5fb0-4c78-ba99-90931fcce837
@@ -262,9 +269,15 @@ jobs:
           path: |
             ${{ runner.temp }}/signpath-artifact-input/installer/${{ steps.prepare-unsigned-win.outputs.installer }}
             ${{ runner.temp }}/signpath-artifact-input/portable/${{ steps.prepare-unsigned-win.outputs.portable }}
+      - name: Wait for unsigned Windows artifacts to be listed
+        if: matrix.target == 'win'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
+        run: node scripts/wait-for-signpath-artifact.js
       - name: Code-sign Windows artifacts (SignPath)
         if: matrix.target == 'win'
-        uses: SignPath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2.2
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: 8bf2856b-5fb0-4c78-ba99-90931fcce837
