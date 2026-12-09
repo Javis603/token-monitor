@@ -4120,6 +4120,15 @@ function subscriptionAccountChoices() {
   });
 }
 
+// Observed + configured accounts for display and slot grouping, matching the
+// Dashboard's getAccounts() pool without saved-binding stubs from the picker.
+function subscriptionDisplayAccounts() {
+  const observed = limitProvidersForSubscriptions()
+    .filter((provider) => !limitProviderPresentationApi.isWorkbuddyPlaceholder(provider));
+  const configured = accountIdentityApi.configuredAccounts(state.settings, accountSlotLists);
+  return accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(observed, configured));
+}
+
 // The plan the account already reports ("Pro", "Plus") is nearly always what the
 // user would type, so the picker seeds it. limitProviderPlan() doubles as the
 // status-label producer, so a provider that is down would otherwise seed the
@@ -9652,7 +9661,7 @@ function renderHomeSubscriptionsModule() {
   runway.append(subscriptionRunway(upcoming));
   body.append(runway);
   // The module itself is the link to the page; rows here are not buttons.
-  const accounts = subscriptionAccountChoices().map((choice) => choice.provider);
+  const accounts = subscriptionDisplayAccounts();
   const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
   const multiIds = subscriptionMultiAccountIds(groups, accounts);
   const peersBySubId = subscriptionPeerMap(groups, accounts);
@@ -9728,7 +9737,7 @@ function renderSubscriptionsPanel() {
     return;
   }
 
-  const accounts = subscriptionAccountChoices().map((choice) => choice.provider);
+  const accounts = subscriptionDisplayAccounts();
   const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
 
   const since = subscriptionApi.firstPaidDate(list, today);

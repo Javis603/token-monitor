@@ -689,7 +689,10 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     const app = read('app.js');
     const slice = (start, end) => app.slice(app.indexOf(start), app.indexOf(end));
     const widgetCtx = {
-      state: { settings: { maskLimitAccountEmails: true } },
+      state: { settings: { subscriptions: subs, maskLimitAccountEmails: true }, stats: { limits: { providers: liveAccounts } } },
+      accountSlotLists: {},
+      localDeviceLimitsProviders: () => [],
+      limitProviderPresentationApi: { isWorkbuddyPlaceholder: () => false },
       subscriptionApi,
       subscriptionUi,
       subscriptionText,
@@ -702,6 +705,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
           : key)
     };
     vm.runInNewContext([
+      slice('function limitProvidersForSubscriptions(', '\nfunction subscriptionAccountChoices('),
+      slice('function subscriptionDisplayAccounts(', '\n// The plan the account already reports'),
       slice('function subscriptionAccountIdentity(', '\nfunction subscriptionRowMeta('),
       slice('function subscriptionRecordDetail(', '\n// What a record costs'),
       slice('function subscriptionCycleRing(', '\n// A top-up ledger'),
@@ -709,9 +714,10 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       slice('function subscriptionAccountCount(', '\nfunction subscriptionAccountRow(')
     ].join('\n'), widgetCtx);
 
+    const widgetAccounts = widgetCtx.subscriptionDisplayAccounts();
     const groups = subscriptionApi.groupSubscriptionsByService(subs, currencyApi, '2026-12-09');
-    const multiIds = widgetCtx.subscriptionMultiAccountIds(groups, liveAccounts);
-    const peersBySubId = widgetCtx.subscriptionPeerMap(groups, liveAccounts);
+    const multiIds = widgetCtx.subscriptionMultiAccountIds(groups, widgetAccounts);
+    const peersBySubId = widgetCtx.subscriptionPeerMap(groups, widgetAccounts);
     assert.equal(multiIds.has('ag-1'), true);
     assert.equal(multiIds.has('ds-plan'), false);
     assert.equal(multiIds.has('gk-plan'), false);
@@ -752,6 +758,55 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     assert.match(wDetail.text, /^Renews /);
     assert.doesNotMatch(wDetail.text, /subscriptions\.editor\.(monthly|yearly)|·/);
 
+    // Widget display accounts match Dashboard's observed+configured pool (no saved-binding stubs):
+    // (1) an unmatched old-key top-up does not hijack a sibling plan matching a live account by profileName;
+    // (2) with no live accounts, two keyless records sharing an email with different profile names stay 2 accounts.
+    const paritySubs = [
+      {
+        id: 'p-topup', provider: 'claude', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-p', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'p-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-28', renewalDay: 28,
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: 'Team', accountEmail: '' }
+      },
+      {
+        id: 'p-cur-1', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: '', profileName: 'OldA', accountEmail: 'same@example.com' }
+      },
+      {
+        id: 'p-cur-2', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-25', renewalDay: 25,
+        bindingMode: 'account', binding: { accountKey: '', profileName: 'OldB', accountEmail: 'same@example.com' }
+      }
+    ];
+    const parityLive = [
+      { provider: 'claude', accountKey: 'cl:new', accountName: 'Team', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:other', accountName: 'Other', accountEmail: 'other@example.com', status: 'ok', windows: [] }
+    ];
+    widgetCtx.state.settings.subscriptions = paritySubs;
+    widgetCtx.state.stats.limits.providers = parityLive;
+    const parityWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const parityDashAccounts = accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(parityLive, []));
+    const parityGroups = subscriptionApi.groupSubscriptionsByService(paritySubs, currencyApi, '2026-12-09');
+    const claudeGroup = parityGroups.find((g) => g.provider === 'claude');
+    const cursorGroup = parityGroups.find((g) => g.provider === 'cursor');
+    assert.equal(widgetCtx.subscriptionAccountCount(claudeGroup, parityWidgetAccounts), 1);
+    assert.equal(widgetCtx.subscriptionAccountCount(claudeGroup, parityDashAccounts), 1);
+    const claudeWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(claudeGroup, parityWidgetAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[0], null, claudeWidgetPeers), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[1], parityLive[0], claudeWidgetPeers), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionAccountCount(cursorGroup, parityWidgetAccounts), 2);
+    assert.equal(widgetCtx.subscriptionAccountCount(cursorGroup, parityDashAccounts), 2);
+    const cursorWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(cursorGroup, parityWidgetAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[2], null, cursorWidgetPeers), 's***e@example.com · OldA');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[3], null, cursorWidgetPeers), 's***e@example.com · OldB');
+
+    assert.equal(app.match(/const accounts = subscriptionDisplayAccounts\(\);/g)?.length, 2);
     assert.doesNotMatch(app, /subscriptions\.upcoming\.endsOn|subs-acc-balance|frequencyText\(/);
     assert.match(app, /if \(status !== 'topup'\) \{\s*const per = document\.createElement\('span'\);\s*per\.className = 'subs-per';\s*per\.textContent = ` \/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`;/);
     assert.doesNotMatch(read('dashboard/subscriptionsView.js'), /subscriptions\.upcoming\.endsOn|frequencyText\(/);
