@@ -115,20 +115,26 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/limits-view.png" width="250" alt="制限ビュー"><br><sub>複数アカウントを並べて表示、Codex はローカルアカウントをワンクリック切り替え</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/tools-view.png" width="250" alt="ツールビュー"><br><sub>任意のツールをクリックして入力／出力とキャッシュヒットの内訳を展開</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" width="250" alt="セッションビュー"><br><sub>単一セッションを開いて、プロンプトごとにトークンと使用ツールを分解</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="制限とクォータ履歴"><br><sub><b>制限 &amp; クォータ履歴</b> — 複数アカウントの並列表示、ホバーで現サイクル推移と過去 14 日間の履歴を確認、Codex のワンクリック切り替え</sub></td>
+<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="セッションビュー"><br><sub><b>セッション</b> — 検索、トークン順ソート、ツール絞り込み、プロンプトごとの詳細分解</sub></td>
 </tr>
 </table>
 
 <details>
-<summary>その他のビュー — プロジェクト、モデル、デバイス</summary>
+<summary>その他のビュー — サブスクリプション、セッション詳細、ツール、プロジェクト、モデル、デバイス、トレンド、ステータス</summary>
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/projects-view.png" width="250" alt="プロジェクトビュー"><br><sub>プロジェクトごとの使用量とコスト、ツール・デバイスをまたいで集計</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/models-view.png" width="250" alt="モデルビュー"><br><sub>ツール横断で各モデルの使用量とコストを集計</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/devices-view.png" width="250" alt="デバイスビュー"><br><sub>各デバイスの使用量・コスト・同期状態、展開でマシン別詳細</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/subscriptions-view.png" width="195" alt="サブスクリプションビュー"><br><sub><b>サブスクリプション</b> — 月額支出、構成比バー、更新タイムライン、サイクルリング、その場編集シート</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/session-detail-view.png" width="195" alt="セッション詳細"><br><sub><b>セッション詳細</b> — プロンプトを展開し、応答ごとのトークン内訳と使用ツールを確認</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/tools-view.png" width="195" alt="ツールビュー"><br><sub><b>ツール</b> — 任意のツールをクリックして入力／出力とキャッシュヒットの内訳を展開</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/projects-view.png" width="195" alt="プロジェクトビュー"><br><sub><b>プロジェクト</b> — ツール・デバイス横断でプロジェクトごとの使用量とコストを集計</sub></td>
+</tr>
+<tr>
+<td width="217" align="center"><img src=".github/assets/showcase/models-view.png" width="195" alt="モデルビュー"><br><sub><b>モデル</b> — ツール横断でモデルごとの使用量とコストを集計</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/devices-view.png" width="195" alt="デバイスビュー"><br><sub><b>デバイス</b> — 各マシンの使用量・コスト・同期状態、展開でマシン別詳細</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/trends-view.png" width="195" alt="トレンドビュー"><br><sub><b>トレンド</b> — 今月のアクティビティ棒グラフ、稼働日数、連続日数、稼働時間、ピーク日</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/status-view.png" width="195" alt="ステータスビュー"><br><sub><b>ステータス</b> — 各 AI プロバイダーの公式稼働状況を一目で確認</sub></td>
 </tr>
 </table>
 </details>
@@ -137,8 +143,12 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 
 <table>
 <tr>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.png" width="400" alt="使用ダッシュボード概要"><br><sub>全デバイス横断の 1 年分アクティビティヒートマップと連続日数</sub></td>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="使用ダッシュボードトレンド"><br><sub>1 年分の日次トレンド、ツール／モデル別に積み上げ、K 線対応</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.gif" width="400" alt="使用ダッシュボード概要 — Live Neural Flow"><br><sub><b>概要 · Live Neural Flow</b> — デバイス → ワークスペース → セッションのリアルタイムフロー、速度推移、制限、連続日数</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-skyline.png" width="400" alt="使用ダッシュボード — 3D アクティビティスカイライン"><br><sub><b>3D アクティビティスカイライン</b> — Live Flow・対話型 3D スカイライン・2D ヒートマップを自在に切り替え</sub></td>
+</tr>
+<tr>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="使用ダッシュボードトレンド"><br><sub><b>トレンド</b> — ツール／モデル別の日次トークン・コスト推移、K 線、フィルター、日次内訳台帳</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="使用ダッシュボード サブスクリプション"><br><sub><b>サブスクリプション</b> — 支出 KPI、積み上げ支出履歴、対話型請求カレンダー、30 日以内の更新予定</sub></td>
 </tr>
 </table>
 
@@ -176,19 +186,19 @@ brew install --cask token-monitor
 
 - **AI ツール制限検出** — Claude Code、Codex、Cursor、OpenRouter、サードパーティAPI、GLM、Kimi など 34+ プロバイダーの session/daily/weekly/billing/credits、複数の OpenRouter／サードパーティプロファイル、残高型アカウント（Claude クレジット、DeepSeek のプリペイド残高と使用履歴、サードパーティ残高）
 - **複数アカウントと Codex 切り替え** — 1 つのプロバイダーで複数アカウントを追跡し、それぞれの制限を表示。追跡済みの Codex アカウントは、再認証なしでローカルアカウントとしてワンクリック切り替え可能
-- **クォータ履歴** — 制限ビューでアカウントにホバーまたはクリックすると、現在のサイクルの推移と過去 14 日間の実測使用量を表示。履歴はローカルにのみ保存され、アップロードされない
-- **ネットワークプロキシ** — 「設定 → 一般」で指定したプロキシ経由で AI ツール制限とアカウントのリクエストを送信
+- **クォータ履歴** — 制限ビューやエッジドックでアカウントにホバーまたはクリックすると、現在のサイクルの推移と過去 14 日間の実測使用量を表示。履歴はローカルにのみ保存され、アップロードされない
+- **ネットワークプロキシ** — 「設定 → 一般」で指定したプロキシ経由で AI ツール制限、アカウント、デスクトップ Hub 同期のリクエストを送信
 - **Codex リセット予測** — 任意で有効にできるサードパーティのリセット予測。予測されるリセット時刻、リセットタイプ（Regular / Banked）、前回のリセット時刻を表示
 - **削除されたセッション使用量を保持** — 多くのツールは古いセッションを削除します（Claude Code はデフォルトで 30 日後にトランスクリプトを削除）。有効にすると、Token Monitor は観測済みの日別ツール/モデル使用量をローカルにアーカイブし、元ファイルが消えてもヒートマップとトレンドを維持します（下記 [セッションデータの保持期間](#セッションデータの保持期間) を参照）
-- **使用トレンド & ダッシュボード** — ホーム画面のアクティビティヒートマップ・トレンドチャート、連続日数・全デバイス横断のツール/モデル別累積使用（棒・K 線）専用ダッシュボードウィンドウ
-- **固定期間レンジ** — ネイティブの日・月・累計に加えて、今週・過去 7 日・過去 30 日を切り替え可能
-- **ステータスビュー**（任意） — Claude、OpenAI、Cursor、DeepSeek のステータスページを手動/定期確認
+- **使用トレンド & ダッシュボード** — 3 タブ構成（**概要**・**トレンド**・**サブスクリプション**）の専用ダッシュボード。Live Neural Flow、対話型 3D アクティビティスカイライン、2D ヒートマップ、連続日数、全デバイス横断のツール／モデル別履歴（棒・K 線）を搭載
+- **使用量期間** — 今日、**昨日**、今週、過去 7 日、過去 30 日、今月、累計を切り替え可能
+- **ステータスビュー**（任意） — 公式プロバイダーのステータスページを手動/定期確認
 - **データエクスポート** — ツール非依存の CSV + JSON で手動エクスポートまたはフォルダへの自動書き込み（スプレッドシート、Obsidian、Grafana、スクリプト用）；[docs/export.md](docs/export.md) を参照
-- **サブスクリプション記録** — 各 AI アカウントの実際の費用を手動で記録します。プランラベルのツールチップに料金、次回更新日または終了日、利用期間、当月の使用量コストが支払額の何倍かが表示され、定期プランとチャージ履歴のどちらにも対応
+- **サブスクリプション管理** — ウィジェットの**サブスクリプション**ビュー、ホームモジュール、**ダッシュボード → サブスクリプション**タブで定期プラン・チャージ・カスタムサービスを管理。更新タイムライン、請求カレンダー、API 価値と回収倍率に対応
 
 ### マルチデバイスとデプロイ
 
-- **マルチデバイス同期** — Hub 同期は Server-Sent Events で数秒以内に他のデバイスへ反映。iCloud Drive 同期は eventual consistency
+- **マルチデバイス同期** — Hub 同期は Server-Sent Events で数秒以内に他のデバイスへ反映；iCloud Drive 同期は eventual consistency
 - **ローカルファースト** — 単一デバイスではサーバー不要
 - **セルフホスト同期** — ウィジェット内 hub、Node CLI hub、Cloudflare Worker
 - **Headless agent** — デスクトップアプリなしでサーバー、SSH ホスト、WSL の使用量を送信。[Headless agent](#headless-agent) を参照
@@ -203,7 +213,7 @@ brew install --cask token-monitor
 - **メニューバーのレイアウト編集** — メニューバーとフローティングバブルは内蔵プリセットのほか、「カスタム…」で自分で組み立て可能。AIツールアイコン、制限バー、パーセント、リセット時間、コスト、トークンレート、カスタムテキストを追加し、ライブプレビューを見ながらドラッグで並べ替え、項目ごとに AIツール・アカウント・制限期間・フォントを指定
 - **フローティングバブル** — ドラッグ可能なミニウィンドウ、クリック/ホバープレビュー
 - **ネイティブ macOS ウィジェット** — macOS 14 以降で、小・中・大サイズのレイアウトにトークン使用量とコスト、推移、AI ツールごとのクォータ残量とリセット時刻、アクティビティヒートマップ、ツール・モデル別の内訳を表示します
-- **内訳ビュー** — ツール、デバイス、モデル、セッション、プロジェクト、アカウント制限別
+- **内訳ビュー** — 制限、サブスクリプション、セッション、ツール、プロジェクト、モデル、デバイス、トレンド、ステータス別
 - **外観** — テーマ（ライトモード含む）とカスタムカラー、ツール別カラー、macOS・Windows のネイティブガラススタイル、背景画像、文字サイズとフォント
 - **ツールリストのカスタマイズ** — 追跡は維持したまま非表示、ピン留め、順序変更
 - **グローバルショートカット** — どこからでもウィンドウの表示/非表示
@@ -227,7 +237,7 @@ Token Monitor は **トークン使用量**、**アカウント制限**、**セ�
 | <img src=".github/assets/tools-icon/hermes-agent.png" width="28" alt="Hermes Agent" /> | Hermes Agent | `~/.hermes/state.db` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/openclaw.png" width="28" alt="OpenClaw" /> | OpenClaw | `~/.openclaw/agents/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cursor.png" width="28" alt="Cursor" /> | Cursor IDE / Cursor CLI / Grok Bot | `~/.config/tokscale/cursor-cache/`（アカウント単位の使用量エクスポート） | ✅ | ✅ | — |
-| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/`（`antigravity/`、`antigravity-ide/`、`antigravity-backup/`、`antigravity-cli/conversations/`） | ✅ | ✅ | — |
+| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/`（`antigravity/`、`antigravity-ide/`、`antigravity-backup/`、`antigravity-cli/conversations/`） | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/gemini-cli.png" width="28" alt="Gemini CLI" /> | Gemini CLI | `~/.gemini/tmp/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cline.png" width="28" alt="Cline" /> | Cline | VS Code globalStorage tasks (`.../saoudrizwan.claude-dev/tasks/`)、`~/.cline/data/sessions/` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/amp.png" width="28" alt="Amp" /> | Amp | `~/.local/share/amp/threads/` | ✅ | — | — |
@@ -270,7 +280,7 @@ Token Monitor は **トークン使用量**、**アカウント制限**、**セ�
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Ark API key または Volcengine AK/SK（Volcengine API で Ark Coding Plan / Agent Plan クォータ取得） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/ollama.png" width="28" alt="Ollama" /> | Ollama | Ollama Cloud API キーまたは Cookie（月間付与枠、旧プランの session／weekly 上限、クレジット残高） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/trae.png" width="28" alt="Trae CN" /> | Trae CN | Trae CN access token（trae.cn で Trae CN／SOLO credits を取得） | — | ✅ | — |
-| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Alibaba Cloud コンソール cookie（Bailian／Model Studio Token Plan のクォータ、Team と Personal） | — | ✅ | — |
+| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Bailian CLI（`bl`）または Alibaba Cloud コンソール cookie（Bailian／Model Studio Token Plan のクォータ、Team と Personal） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/stepfun.png" width="28" alt="StepFun" /> | StepFun | StepFun Oasis-Token（Coding Plan／Token Plan のクォータ） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/notion.png" width="28" alt="Notion AI" /> | Notion AI | Business/Enterprise 向けの Standard／Select クレジット、または従来のローリング／月間使用枠；手動 token_v2 Cookie + 明示的なワークスペース ID | — | ✅ | — |
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Manus クレジット（月間＋毎日／定期リフレッシュ＋残高）；デスクトップセッション（macOS／Windows）または手動 Web セッション（全 OS） | — | ✅ | — |
@@ -310,8 +320,8 @@ Token Monitor は **トークン使用量**、**アカウント制限**、**セ�
 | 機能 | 対応ツール／データソース | 補足 |
 |---------|-------------------------|------------|
 | セッションタイトル | Claude Code, Codex, OpenCode, Cursor, Antigravity, Cline CLI, Factory Droid, Kimi CLI, Grok Build, Pi, Oh My Pi, OmO Native, MiMo, ZCode, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness, Cherry Studio, Devin CLI, fx, MiniMax Code | — |
-| プロンプト／応答ごとの使用量とツール呼び出し | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | 詳細はローカルで読み取り、同期されません。 |
-| コンテキスト使用量／残り容量 | Claude Code, Codex, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | Claude Code のコンテキスト上限はモデルから推定します。 |
+| プロンプト／応答ごとの使用量とツール呼び出し | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | 詳細はローカルで読み取り、同期されません。Antigravity はプロンプト／応答プレビューと使用量のみ（ツール呼び出し一覧なし）。 |
+| コンテキスト使用量／残り容量 | Claude Code, Codex, Antigravity, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | Claude Code のコンテキスト上限はモデルから推定します。Antigravity は最近の T3 Code ACP およびステータスラインフック設定済みの単体 CLI が対象です。 |
 | キャッシュ使用量／セッションのキャッシュヒット率 | キャッシュ項目を提供するデータソース。例： Claude Code, Codex, OpenCode, Cursor, Kimi, Pi, Oh My Pi, OmO Native, DeepSeek Harness | キャッシュ使用量のデータがある場合にヒット率を表示します。 |
 | キャッシュ残存時間の推定 | Claude Code | 記録されたキャッシュの種類に基づき、5 分または 1 時間と推定します。 |
 | 出力速度／トークン消費速度 | Claude Code, Codex, OpenCode, Antigravity, Kimi, GitHub Copilot, Pi, Oh My Pi, OmO Native, Kilo CLI, MiMo Code/MiMo Desktop, Muse Code, ZCode CLI, Kiro, DeepSeek Harness, Devin CLI | 出力速度は `tok/s`、総トークン消費速度は `tok/min`。計測時間には待機を含む場合があります。 |
@@ -468,7 +478,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
-- **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（アカウントごとの支払い額）、マルチデバイス同期（同期方法と保存済みの Hub）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
+- **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
 - **Headless agent と hub** — UI なし。プロジェクトルートの `.env`（`.env.example` をコピー）で設定します。優先順位は CLI フラグ → 環境変数 → 既定値。詳しくは [docs/configuration.md](docs/configuration.md#headless-agent--hub-env) を参照。
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
