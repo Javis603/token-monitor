@@ -74,7 +74,7 @@ test('Discord Rich Presence follows localized compact token units', () => {
     }
   }, 'USD', 'localized', 'zh-TW');
 
-  assert.equal(payload.details, 'Claude Code · 1.5萬 tokens');
+  assert.equal(payload.details, 'Claude · 1.5萬 tokens');
 });
 
 test('Discord Rich Presence uses labels and asset keys for tracked clients', () => {

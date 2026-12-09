@@ -355,8 +355,8 @@ function providerLabel(provider) {
 }
 
 // A tool row is named the way the same id's quota row is, so where an id is
-// both the limits name wins: the widget says "Claude" and "Grok" where the
-// app's usage rows say "Claude Code" and "Grok Build".
+// both the limits name wins: the widget says "Grok" where the app's usage row
+// says "Grok Build".
 function toolLabel(id) {
   return LIMIT_PROVIDER_LABELS[id] || CLIENT_LABELS[id] || id;
 }

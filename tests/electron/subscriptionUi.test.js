@@ -827,6 +827,9 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[2], null, cursorWidgetPeers), 's***e@example.com · OldA');
     assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[3], null, cursorWidgetPeers), 's***e@example.com · OldB');
 
+    assert.equal(subscriptionText.providerLabel('claude'), 'Claude');
+    assert.equal(subscriptionText.providerLabel('zai'), 'Z.ai / GLM');
+
     // User-renamed accounts from limitAccountPresentation replace emails on both Widget and Dashboard,
     // while Antigravity masked collisions never leak Google's profile name (`accountName`) as a suffix.
     const agSubs = [
