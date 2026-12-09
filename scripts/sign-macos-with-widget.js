@@ -91,9 +91,9 @@ function widgetNativeSigningOptions(options) {
   const originalOptionsForFile = options.optionsForFile;
   return {
     ...options,
-    async optionsForFile(filePath) {
+    optionsForFile(filePath) {
       const fileOptions = originalOptionsForFile
-        ? await originalOptionsForFile(filePath)
+        ? originalOptionsForFile(filePath)
         : {};
       if (path.resolve(filePath) === path.resolve(reloaderPath)) {
         return { ...fileOptions, entitlements: reloaderEntitlementsPath() };
@@ -134,9 +134,9 @@ function appSignOptions(options, localDevelopmentSigning) {
       (filePath) => String(filePath).split(path.sep).includes('Current')
         && String(filePath).includes(`${path.sep}Versions${path.sep}Current${path.sep}`)
     ],
-    async optionsForFile(filePath) {
+    optionsForFile(filePath) {
       const fileOptions = originalOptionsForFile
-        ? await originalOptionsForFile(filePath)
+        ? originalOptionsForFile(filePath)
         : {};
       if (!loggedLocalOptions) {
         console.log('[mac-widget] local development signing disables runtime and timestamp');
@@ -196,7 +196,7 @@ function reloaderSignArgs({ identity, entitlements, keychain, app, localDevelopm
 
 async function signReloaderAndContainer(options, localDevelopmentSigning) {
   const mainFileOptions = options.optionsForFile
-    ? await options.optionsForFile(options.app)
+    ? options.optionsForFile(options.app)
     : {};
   if (!mainFileOptions.entitlements) {
     throw new Error('macOS main app entitlements are unavailable after Widget signing');
@@ -297,6 +297,7 @@ function fsSyncExists(filePath) {
 
 module.exports.extensionSignArgs = extensionSignArgs;
 module.exports.appSignOptions = appSignOptions;
+module.exports.widgetNativeSigningOptions = widgetNativeSigningOptions;
 module.exports.localCodesignWrapperScript = localCodesignWrapperScript;
 module.exports.localMainAppSignArgs = localMainAppSignArgs;
 module.exports.formalMainAppSignArgs = formalMainAppSignArgs;
