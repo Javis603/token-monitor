@@ -198,6 +198,31 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
     }
   },
   {
+    client: 'omp',
+    expectedRow: { model: 'claude-sonnet-4-5', input: 160, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 240, clientTokens: 240, clientOutputTokens: 80 },
+    expectedSession: { id: 'omp-contract', totalTokens: 240, outputTokens: 80, reasoningTokens: 0 },
+    expectedPerformance: { totalDurationMs: 2500, sampleCount: 1, timedTokens: 150, timedOutputTokens: 50 },
+    writeFixture(home) {
+      const dir = path.join(home, '.omp', 'agent', 'sessions', '-tmp-omp-contract');
+      fs.mkdirSync(dir, { recursive: true });
+      const assistant = (id, start, duration, input, output) => ({
+        type: 'message', id, timestamp: new Date(start + 2500).toISOString(),
+        message: {
+          role: 'assistant', api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5',
+          timestamp: start, stopReason: 'stop', duration, usage: { input, output }
+        }
+      });
+      const records = [
+        { type: 'session', version: 3, id: 'omp-contract', cwd: '/tmp/omp-contract' },
+        assistant('timed', 1800000000000, 2500.4, 100, 50),
+        assistant('untimed', 1800000005000, undefined, 60, 30)
+      ];
+      fs.writeFileSync(path.join(dir, 'omp-contract.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    }
+  },
+  {
     client: 'kimi',
     expectedRow: { model: 'kimi-for-coding', input: 200, output: 120, cacheRead: 40, cacheWrite: 0, reasoning: 0 },
     hasExplicitTotal: false,
