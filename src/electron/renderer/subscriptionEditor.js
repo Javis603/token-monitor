@@ -60,6 +60,7 @@
     const knownBase = accountIdentityApi.withConfiguredAccounts(live, configured);
     const known = typeof applyDisplayNames === 'function' ? applyDisplayNames(knownBase) : knownBase;
     const knownLive = known.slice(0, live.length);
+    const savedOnly = new Set();
     // A stored binding also names an account while a device or credential is gone.
     for (const subscription of saved) {
       if (!subscription?.provider || !subscription.binding) continue;
@@ -81,10 +82,16 @@
       if (existing) {
         if (!existing.accountName && !existing.displayNameCleared) existing.accountName = account.accountName;
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
-      } else if (typeof applyDisplayNames === 'function') {
-        const decorated = applyDisplayNames([account])[0];
-        known.push(decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated);
-      } else known.push(account);
+      } else {
+        // Resolve display names against already-known accounts so an obsolete alias
+        // on a saved-only row cannot inherit a live or configured slot's rename,
+        // while keeping `accountName` intact on the choice for binding persistence.
+        const entry = typeof applyDisplayNames === 'function'
+          ? applyDisplayNames([...known, account]).at(-1)
+          : account;
+        savedOnly.add(entry);
+        known.push(entry);
+      }
     }
     const visible = known.filter((/** @type {any} */ provider) => {
       if (!provider?.provider) return false;
@@ -93,12 +100,19 @@
       return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
         && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
     });
+    const savedOnlyFlags = visible.map((/** @type {any} */ provider) => savedOnly.has(provider));
     const decorated = typeof applyDisplayNames === 'function' ? applyDisplayNames(visible) : visible;
-    const choices = decorated.map((/** @type {any} */ provider) => {
+    const displayPeers = decorated.map((/** @type {any} */ provider, /** @type {number} */ index) => (
+      savedOnlyFlags[index] && provider?.displayNameCleared
+        ? { ...provider, accountName: '' }
+        : provider
+    ));
+    const choices = decorated.map((/** @type {any} */ provider, /** @type {number} */ index) => {
       // A label only needs to tell apart accounts of the same service: one email
       // on Codex and Grok is two different records, not a collision to hash.
-      const peers = decorated.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
-      const titled = accountIdentityApi.accountTitleLabel(provider, peers, { maskEmail, index: peers.indexOf(provider) });
+      const displayProvider = displayPeers[index];
+      const peers = displayPeers.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
+      const titled = accountIdentityApi.accountTitleLabel(displayProvider, peers, { maskEmail, index: peers.indexOf(displayProvider) });
       // MiniMax lane labels distinguish Code from API when no email or name does.
       const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';
       return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider) };

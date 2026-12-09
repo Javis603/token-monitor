@@ -937,7 +937,83 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(dashCardRows.get('offline-cleared').querySelector('.subs-row-name').children[0].textContent, 'Ultra');
       const dashChoices = dashController.getAccountChoices();
       assert.equal(dashChoices.find((c) => c.provider.accountKey === 'cur:offline')?.label, 'Offline Custom');
-      assert.notEqual(dashChoices.find((c) => c.provider.accountKey === 'cur:cleared')?.label, 'Old Offline Nick');
+      const offlineClearedChoice = dashChoices.find((c) => c.provider.accountKey === 'cur:cleared');
+      assert.notEqual(offlineClearedChoice?.label, 'Old Offline Nick');
+      assert.equal(subscriptionApi.bindingFromAccount(offlineClearedChoice.provider).profileName, 'Old Offline Nick');
+
+      // Saved-only alias of a live slot (e.g. workbuddy, which skips healing) must not
+      // inherit the live slot's rename when decorating choices.
+      const wbSlotLists = {
+        workbuddy: [{ accountKey: 'wb:live', accountKeyAliases: ['wb:old'], label: 'Live WB' }]
+      };
+      const wbLive = [{ provider: 'workbuddy', accountKey: 'wb:live', accountEmail: 'live@wb.test', status: 'ok', windows: [] }];
+      const wbSub = {
+        id: 'wb-old', provider: 'workbuddy', kind: 'plan', planName: 'Pro',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-15', renewalDay: 15,
+        bindingMode: 'account', binding: { accountKey: 'wb:old', profileName: '', accountEmail: 'old@wb.test' }
+      };
+      const wbChoices = subscriptionEditorApi.accountChoices({
+        observed: wbLive,
+        configured: [],
+        saved: [wbSub],
+        maskEmail: false,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, { limitAccountPresentation: {} }, wbSlotLists)
+      });
+      assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:live')?.label, 'Live WB');
+      assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:old')?.label, 'old@wb.test');
+
+      // Rotated binding whose old key was explicitly cleared drops stale binding.profileName
+      // when merged with an unmatched peer sharing that old key, on both Widget and Dashboard.
+      const rotSubs = [
+        {
+          id: 'rot-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-10', renewalDay: 10,
+          bindingMode: 'account', binding: { accountKey: 'cl:rot-old', profileName: 'Old Rotated Nick', accountEmail: 'rot@example.com' }
+        },
+        {
+          id: 'rot-topup', provider: 'claude', kind: 'topup', planName: 'Credits',
+          amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-11-01',
+          topUps: [{ id: 'r1', date: '2026-11-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+          bindingMode: 'account', binding: { accountKey: 'cl:rot-old', profileName: '', accountEmail: '' }
+        }
+      ];
+      const rotLive = [
+        { provider: 'claude', accountKey: 'cl:rot-new', accountEmail: 'rot@example.com', accountName: '', status: 'ok', windows: [] },
+        { provider: 'claude', accountKey: 'cl:rot-other', accountEmail: 'rat@example.com', accountName: '', status: 'ok', windows: [] }
+      ];
+      const rotSubsWithCollision = [
+        ...rotSubs,
+        {
+          id: 'rot-other', provider: 'claude', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+          bindingMode: 'account', binding: { accountKey: 'cl:rot-other', profileName: '', accountEmail: 'rat@example.com' }
+        }
+      ];
+      const rotSettings = {
+        subscriptions: rotSubsWithCollision,
+        maskLimitAccountEmails: true,
+        limitAccountPresentation: { claude: { labels: { 'cl:rot-old': '' } } }
+      };
+      widgetCtx.state.settings = rotSettings;
+      widgetCtx.accountSlotLists = {};
+      widgetCtx.state.stats.limits.providers = rotLive;
+      const rotWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const rotGroups = subscriptionApi.groupSubscriptionsByService(rotSubsWithCollision, currencyApi, '2026-12-09');
+      const rotWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(rotGroups[0], rotWidgetAccounts);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[0], rotWidgetAccounts[0], rotWidgetPeers), /Old Rotated Nick/);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[1], null, rotWidgetPeers), /Old Rotated Nick/);
+      const rotDashController = createDashboardSubscriptionsController({
+        subscriptionApi, subscriptionUi, subscriptionText, currencyApi, accountIdentityApi, balanceDisplayApi,
+        getSettings: () => rotSettings,
+        getStats: () => ({ limits: { providers: rotLive } }),
+        getCurrency: () => 'USD', getLocale: () => 'en-US', t: (key) => key,
+        brandColors: {}, rerender() {}, openSubscriptionDrawer() {}
+      });
+      const rotDashEl = new TestEl('section');
+      rotDashController.render(rotDashEl);
+      const rotDashRows = new Map(rotDashEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.doesNotMatch(rotDashRows.get('rot-plan').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+      assert.doesNotMatch(rotDashRows.get('rot-topup').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
 
       // S3: a paused slot whose rename was explicitly cleared must not resurrect a legacy
       // binding's profileName in the editor picker, bindingFromAccount, or row title.

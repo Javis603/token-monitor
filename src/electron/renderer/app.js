@@ -9303,17 +9303,23 @@ function subscriptionGroupAccountPeers(group, accounts = []) {
   }
   const mergeInto = (slot, subscription, next, savedKey) => {
     const prev = slot.identity;
+    const cleared = slot.matched
+      ? Boolean(!prev.accountDisplayName && (prev.displayNameCleared || next.displayNameCleared))
+      : Boolean(prev.displayNameCleared || next.displayNameCleared);
     slot.identity = {
       ...next,
       ...prev,
       provider: prev.provider || next.provider,
       accountKey: prev.accountKey || next.accountKey,
       // A matched live account's presentation (including an explicit clear)
-      // wins over stale renames attached to an offline saved-key peer.
+      // wins over stale renames attached to an offline saved-key peer; when an
+      // old key was explicitly cleared, drop stale binding profile names while
+      // preserving any live provider-reported accountName.
       accountDisplayName: slot.matched
         ? (prev.accountDisplayName || '')
         : (prev.accountDisplayName || next.accountDisplayName || ''),
-      accountName: prev.accountName || (slot.matched && prev.displayNameCleared ? '' : next.accountName),
+      displayNameCleared: cleared,
+      accountName: cleared ? (slot.matchedAccountName || '') : (prev.accountName || next.accountName),
       accountEmail: prev.accountEmail || next.accountEmail
     };
     if (savedKey) slot.savedKeys.add(savedKey);
@@ -9326,7 +9332,7 @@ function subscriptionGroupAccountPeers(group, accounts = []) {
       slot.matched === matched || Boolean(slot.matched && accountIdentityApi?.sameAccount?.(slot.matched, matched))
     ));
     if (existing) mergeInto(existing, subscription, next, savedKey);
-    else slots.push({ matched, key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
+    else slots.push({ matched, matchedAccountName: String(matched?.accountName || '').trim(), key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
   }
   for (const { subscription, matched, savedKey } of entries) {
     if (matched) continue;
@@ -9337,7 +9343,7 @@ function subscriptionGroupAccountPeers(group, accounts = []) {
       ? resolvedMatches[0]
       : slots.find((slot) => !slot.matched && slot.key === key);
     if (existing) mergeInto(existing, subscription, next, savedKey);
-    else slots.push({ matched: null, key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
+    else slots.push({ matched: null, matchedAccountName: '', key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
   }
   const peers = slots.map((slot) => slot.identity);
   const bySubId = new Map();
