@@ -9,7 +9,8 @@ const { signApp } = require('@electron/osx-sign');
 const {
   normalizeMacDistributionChannel,
   validateAppGroupForDistribution,
-  validateAppGroupSyntax
+  validateAppGroupSyntax,
+  WIDGET_RELOAD_LIBRARY
 } = require('./macos-widget-config');
 const { copyProvisioningProfiles, profileIsRequired } = require('./macos-provisioning');
 
@@ -84,8 +85,9 @@ function widgetExtensionPath(app) {
   return path.join(app, 'Contents', 'PlugIns', 'TokenMonitorWidget.appex');
 }
 
-function reloaderSigningOptions(options) {
+function widgetNativeSigningOptions(options) {
   const reloaderPath = path.join(options.app, 'Contents', 'Resources', 'TokenMonitorWidgetReloader');
+  const reloadLibrary = path.join(options.app, 'Contents', 'Frameworks', WIDGET_RELOAD_LIBRARY);
   const originalOptionsForFile = options.optionsForFile;
   return {
     ...options,
@@ -95,6 +97,9 @@ function reloaderSigningOptions(options) {
         : {};
       if (path.resolve(filePath) === path.resolve(reloaderPath)) {
         return { ...fileOptions, entitlements: reloaderEntitlementsPath() };
+      }
+      if (path.resolve(filePath) === path.resolve(reloadLibrary)) {
+        return { ...fileOptions, entitlements: [] };
       }
       return fileOptions;
     }
@@ -221,7 +226,7 @@ async function signReloaderAndContainer(options, localDevelopmentSigning) {
 }
 
 async function signAppForMode(options, localDevelopmentSigning) {
-  const signingOptions = reloaderSigningOptions(options);
+  const signingOptions = widgetNativeSigningOptions(options);
   if (!localDevelopmentSigning) {
     await signApp(signingOptions);
     await signReloaderAndContainer(signingOptions, false);
