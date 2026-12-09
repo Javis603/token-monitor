@@ -652,6 +652,14 @@ function providerFreshnessKey(provider) {
   return providerPolicies[provider.provider]?.freshnessKey?.(provider) || provider.provider;
 }
 
+function providerFreshnessLane(provider) {
+  return providerFreshnessKey(provider.accountKey ? { ...provider, accountKey: '' } : provider);
+}
+
+function hasQuotaReading(provider) {
+  return provider.windows.length > 0 || provider.balanceUsd !== null;
+}
+
 function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   const aggregate = { updatedAt: new Date(nowMs).toISOString(), providers: [] };
   const multiAccountProviders = new Set((devices || []).flatMap(device =>
@@ -666,6 +674,8 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   // part, so a source-scoped provider keeps its lanes apart and an
   // account-scoped one is still one lane.
   const configuredLanes = new Set();
+  const observations = [];
+  const staleQuotaByLane = new Map();
 
   for (const device of devices || []) {
     const summary = normalizeLimitsSummary(device?.limits);
@@ -675,24 +685,50 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
         sourceDeviceId: String(device?.deviceId || ''),
         stale: isProviderStale(provider, summary, device, staleAfterMs, nowMs)
       };
-      const freshnessKey = providerFreshnessKey(provider);
-      if (isConfiguredProvider(provider)) {
-        providersWithConfiguredAccounts.add(freshnessKey);
-        configuredLanes.add(providerFreshnessKey({ ...provider, accountKey: '' }));
+      observations.push(candidate);
+      if (candidate.stale && candidate.sourceDeviceId && hasQuotaReading(candidate)
+        && (candidate.status === 'ok' || candidate.status === 'rateLimited')) {
+        const lane = providerFreshnessLane(candidate);
+        const rows = staleQuotaByLane.get(lane) || [];
+        rows.push(candidate);
+        staleQuotaByLane.set(lane, rows);
       }
-      if (!candidate.stale) {
-        providersWithFreshObservations.add(freshnessKey);
-        if (isConfiguredProvider(provider)) providersWithFreshConfiguredAccounts.add(freshnessKey);
-      }
-      const key = providerAggregateKey(candidate);
-      if (candidate.provider === 'opencode' && isConfiguredProvider(candidate)) {
-        openCodeCandidates.push(candidate);
-        continue;
-      }
-      const candidates = candidatesByKey.get(key) || [];
-      candidates.push(candidate);
-      candidatesByKey.set(key, candidates);
     }
+  }
+
+  for (const candidate of observations) {
+    const lane = providerFreshnessLane(candidate);
+    const setupOnly = (candidate.status === 'notConfigured' || candidate.status === 'disabled') && !hasQuotaReading(candidate);
+    const otherDeviceQuota = setupOnly && candidate.sourceDeviceId
+      ? staleQuotaByLane.get(lane)?.filter(row => row.sourceDeviceId !== candidate.sourceDeviceId)
+      : undefined;
+    const key = providerAggregateKey(candidate);
+    if (otherDeviceQuota?.length) {
+      // A setup state belongs to its reporting device. Keep a separate known
+      // account's row, but do not use it as evidence of fresh quota in this lane.
+      const multiAccount = multiAccountProviders.has(candidate.provider);
+      const collapseKey = providerCollapseKey(candidate, multiAccount);
+      if (!candidate.accountKey || otherDeviceQuota.some(row => providerAggregateKey(row) === key
+        || providerCollapseKey(row, multiAccount) === collapseKey)) continue;
+    }
+
+    const freshnessKey = providerFreshnessKey(candidate);
+    const configured = isConfiguredProvider(candidate);
+    if (configured) {
+      providersWithConfiguredAccounts.add(freshnessKey);
+      configuredLanes.add(lane);
+    }
+    if (!candidate.stale && !otherDeviceQuota?.length) {
+      providersWithFreshObservations.add(freshnessKey);
+      if (configured) providersWithFreshConfiguredAccounts.add(freshnessKey);
+    }
+    if (candidate.provider === 'opencode' && configured) {
+      openCodeCandidates.push(candidate);
+      continue;
+    }
+    const candidates = candidatesByKey.get(key) || [];
+    candidates.push(candidate);
+    candidatesByKey.set(key, candidates);
   }
 
   for (const [key, candidates] of candidatesByKey) {
@@ -706,8 +742,8 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
 
   // Second pass: collapse device-local credential identities by provider.
   // Portable accounts and explicitly reported multi-account providers keep each
-  // account's best observation, but a stale portable account still yields to a
-  // fresh account of the same provider.
+  // account's best observation, but a stale portable account can still yield to
+  // a fresh quota observation of the same provider.
   const rowsByProvider = new Map();
   for (const row of byKey.values()) {
     const rows = rowsByProvider.get(row.provider) || [];
@@ -728,8 +764,7 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
     const freshnessKey = providerFreshnessKey(candidate);
     // A keyless row says nothing once its lane has a configured account. A lane
     // with no stable identity of its own (Muse Code beside web accounts) stays.
-    if (multiAccount && !candidate.accountKey
-      && configuredLanes.has(providerFreshnessKey({ ...candidate, accountKey: '' }))) continue;
+    if (multiAccount && !candidate.accountKey && configuredLanes.has(providerFreshnessLane(candidate))) continue;
     const hasFreshObservation = providersWithFreshObservations.has(freshnessKey);
     // Fresh siblings cannot establish freshness for a different account. The
     // first pass already chooses the best observation of each exact identity.
