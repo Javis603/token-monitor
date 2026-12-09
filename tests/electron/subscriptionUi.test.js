@@ -380,3 +380,825 @@ test('Settings keeps cents and real ends, custom adds keep their name, and a can
   assert.match(app, /rebase: \(\) => \{\s*const now = subscriptionSettingsVersion\(\);\s*if \(now\.hub === state\.subscriptionFormBase\?\.hub\) state\.subscriptionFormBase = now;/);
   assert.match(read('dashboard/subscriptionsDrawer.js'), /rebase: \(\) => \{\s*const now = version\(deps\.getSettings\(\)\);\s*if \(now\.hub === formBase\.hub\) formBase = now;/);
 });
+
+test('multi-account upcoming rows, email masking, key-first counting, ending labels, and top-up balance rings behave consistently across Dashboard and Widget', () => {
+  const vm = require('node:vm');
+  const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
+  const subscriptionApi = require('../../src/shared/subscriptionDisplay');
+  const subscriptionText = require('../../src/shared/subscriptionText');
+  const limitProviders = require('../../src/shared/limits/providers');
+  const balanceDisplayApi = require('../../src/shared/limits/balanceDisplay');
+  const currencyApi = require('../../src/shared/currency');
+  const subscriptionEditorApi = require('../../src/electron/renderer/subscriptionEditor');
+  const prevGlobals = {
+    TokenMonitorSubscriptionDisplay: globalThis.TokenMonitorSubscriptionDisplay,
+    TokenMonitorSubscriptionText: globalThis.TokenMonitorSubscriptionText,
+    TokenMonitorLimitProviders: globalThis.TokenMonitorLimitProviders,
+    TokenMonitorAccountIdentity: globalThis.TokenMonitorAccountIdentity,
+    TokenMonitorLimitBalanceDisplay: globalThis.TokenMonitorLimitBalanceDisplay,
+    TokenMonitorSubscriptionUi: globalThis.TokenMonitorSubscriptionUi,
+    TokenMonitorSubscriptionEditor: globalThis.TokenMonitorSubscriptionEditor
+  };
+  Object.assign(globalThis, {
+    TokenMonitorSubscriptionDisplay: subscriptionApi,
+    TokenMonitorSubscriptionText: subscriptionText,
+    TokenMonitorLimitProviders: limitProviders,
+    TokenMonitorAccountIdentity: accountIdentityApi,
+    TokenMonitorLimitBalanceDisplay: balanceDisplayApi,
+    TokenMonitorSubscriptionUi: subscriptionUi,
+    TokenMonitorSubscriptionEditor: subscriptionEditorApi
+  });
+  const viewPath = require.resolve('../../src/electron/renderer/dashboard/subscriptionsView');
+  delete require.cache[viewPath];
+  const { createDashboardSubscriptionsController } = require(viewPath);
+
+  // Extend FakeElement minimally for DOM tree traversal in this test only.
+  class TestEl extends FakeElement {
+    constructor(tag) {
+      super(tag);
+      this.dataset = {};
+      this.parentNode = null;
+      this.ownerDocument = { activeElement: null };
+    }
+    get textContent() {
+      if (this.children?.length) {
+        return this.children.map((c) => (typeof c === 'string' ? c : (c?.textContent || ''))).join('');
+      }
+      return this._text || '';
+    }
+    set textContent(value) {
+      if (this.children) {
+        for (const c of this.children) {
+          if (c && typeof c === 'object') c.parentNode = null;
+        }
+        this.children = [];
+      }
+      this._text = value === null || value === undefined ? '' : String(value);
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n && typeof n === 'object') n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+    insertBefore(node, ref) {
+      node.remove?.();
+      node.parentNode = this;
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i === -1) this.children.push(node);
+      else this.children.splice(i, 0, node);
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    findAll(pred, out = []) {
+      for (const c of this.children) {
+        if (c && typeof c === 'object') {
+          if (pred(c)) out.push(c);
+          c.findAll?.(pred, out);
+        }
+      }
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : '';
+      return cls ? this.findAll((n) => n.classList?.contains(cls)) : [];
+    }
+  }
+  const prevDocument = global.document;
+  global.document = {
+    createElement: (tag) => new TestEl(tag),
+    createElementNS: (_, tag) => new TestEl(tag),
+    createTextNode: (text) => ({ textContent: String(text) })
+  };
+
+  try {
+    const subs = [
+      // S1 + S4: two Antigravity accounts whose emails collide under masking;
+      // the first live account has only accountKey (no email/name), so its saved
+      // binding email must still be masked and disambiguated against its peer.
+      {
+        id: 'ag-1', provider: 'antigravity', kind: 'plan', planName: 'Pro',
+        amountMinor: 500, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: 'ag:alpha', profileName: '', accountEmail: 'javis.alpha@gmail.com' }
+      },
+      {
+        id: 'ag-2', provider: 'antigravity', kind: 'plan', planName: 'Pro',
+        amountMinor: 500, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-25', renewalDay: 25,
+        bindingMode: 'account', binding: { accountKey: 'ag:beta', profileName: '', accountEmail: 'javis.beta@gmail.com' }
+      },
+      // S4 (keyless): two distinct emails with no account keys that mask to the
+      // same string ("j***s@example.com") disambiguate with slot index (#1 / #2).
+      {
+        id: 'cu-1', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-22', renewalDay: 22,
+        bindingMode: 'account', binding: { accountKey: '', profileName: '', accountEmail: 'javis@example.com' }
+      },
+      {
+        id: 'cu-2', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-26', renewalDay: 26,
+        bindingMode: 'account', binding: { accountKey: '', profileName: '', accountEmail: 'jonas@example.com' }
+      },
+      // S4 (shared-key multi-record slot + second account): a top-up ledger and
+      // cancelling plan sharing one accountKey with different saved emails must
+      // resolve one canonical slot identity so neither collides with a second
+      // account whose masked email would otherwise match the stale binding.
+      {
+        id: 'cx-topup', provider: 'codex', kind: 'topup', planName: 'Credits',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't0', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cx:shared', profileName: '', accountEmail: 'alice@example.com' }
+      },
+      {
+        id: 'cx-plan', provider: 'codex', kind: 'plan', planName: 'Plus',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-23', renewalDay: 23,
+        endDate: '2026-12-23',
+        bindingMode: 'account', binding: { accountKey: 'cx:shared', profileName: '', accountEmail: 'javis@example.com' }
+      },
+      {
+        id: 'cx-other', provider: 'codex', kind: 'plan', planName: 'Pro',
+        amountMinor: 20000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-27', renewalDay: 27,
+        bindingMode: 'account', binding: { accountKey: '', profileName: '', accountEmail: 'jonas@example.com' }
+      },
+      // S3: recurring plan + top-up ledger sharing ONE accountKey with different
+      // saved emails must count as 1 account (keeping service title on upcoming rows).
+      {
+        id: 'ds-plan', provider: 'deepseek', kind: 'plan', planName: 'Pro',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-18', renewalDay: 18,
+        endDate: '2026-12-18',
+        bindingMode: 'account', binding: { accountKey: 'ds:one', profileName: 'OldName', accountEmail: 'old@example.com' }
+      },
+      {
+        id: 'ds-topup', provider: 'deepseek', kind: 'topup', planName: 'Pay-as-you-go',
+        amountMinor: 2000, currency: 'CNY', billingCycle: 'monthly', startDate: '2026-08-01',
+        topUps: [{ id: 't1', date: '2026-08-01', amountMinor: 2000, currency: 'CNY', creditAmountMinor: 2000, creditCurrency: 'CNY' }],
+        bindingMode: 'account', binding: { accountKey: 'ds:one', profileName: 'NewName', accountEmail: 'new@example.com' }
+      },
+      // Rotated credential key alias: a plan saving an old key and a top-up
+      // saving the new key both resolve to one live account via accountKeyAliases,
+      // so they must count as 1 account and never get #1 / #2 suffixes.
+      {
+        id: 'gk-plan', provider: 'grok', kind: 'plan', planName: 'SuperGrok',
+        amountMinor: 3000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-24', renewalDay: 24,
+        bindingMode: 'account', binding: { accountKey: 'gk:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'gk-topup', provider: 'grok', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-gk', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'gk:new', profileName: '', accountEmail: '' }
+      },
+      // Partial live match with shared saved key across two live accounts:
+      // top-up (unmatched) and plan (matched by email) share savedKey "cl:old",
+      // so the unmatched top-up joins the resolved slot and Claude counts as 1 account.
+      {
+        id: 'cl-topup', provider: 'claude', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-cl', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'cl-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-28', renewalDay: 28,
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: 'claire@example.com' }
+      },
+      // S2: low-balance money top-up (<20% urgent) and non-money CREDITS top-up (quiet dash ring).
+      {
+        id: 'or-low', provider: 'openrouter', kind: 'topup', planName: 'API Credits',
+        amountMinor: 5000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-01',
+        topUps: [{ id: 't2', date: '2026-10-01', amountMinor: 5000, currency: 'USD', creditAmountMinor: 5000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'or:low', profileName: 'API Credits', accountEmail: '' }
+      },
+      {
+        id: 'pts-topup', provider: 'minimax', kind: 'topup', planName: 'Points',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-01',
+        topUps: [{ id: 't3', date: '2026-10-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'CREDITS' }],
+        bindingMode: 'account', binding: { accountKey: 'mm:pts', profileName: 'Points', accountEmail: '' }
+      }
+    ];
+    const liveAccounts = [
+      { provider: 'antigravity', accountKey: 'ag:alpha', status: 'ok', windows: [] },
+      { provider: 'antigravity', accountKey: 'ag:beta', accountEmail: 'javis.beta@gmail.com', status: 'ok', windows: [] },
+      { provider: 'deepseek', accountKey: 'ds:one', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.86, currency: 'CNY' }] },
+      { provider: 'grok', accountKey: 'gk:new', accountKeyAliases: ['gk:old'], accountName: 'API', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:new', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:other', accountEmail: 'other@example.com', status: 'ok', windows: [] },
+      { provider: 'openrouter', accountKey: 'or:low', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.5, currency: 'USD' }] },
+      { provider: 'minimax', accountKey: 'mm:pts', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 400, currency: 'CREDITS' }] }
+    ];
+    const fakeToday = subscriptionApi.todayString;
+    subscriptionApi.todayString = () => '2026-12-09';
+    try {
+      const controller = createDashboardSubscriptionsController({
+        subscriptionApi,
+        subscriptionUi,
+        subscriptionText,
+        currencyApi,
+        accountIdentityApi,
+        balanceDisplayApi,
+        getSettings: () => ({ subscriptions: subs, maskLimitAccountEmails: true }),
+        getStats: () => ({ limits: { providers: liveAccounts } }),
+        getCurrency: () => 'USD',
+        getLocale: () => 'en-US',
+        t: (key, vars) => (key === 'subscriptions.upcoming.ends' ? 'Ends'
+          : key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}`
+            : key),
+        brandColors: {},
+        rerender() {},
+        openSubscriptionDrawer() {}
+      });
+      const container = new TestEl('section');
+      controller.render(container);
+
+      const calList = container.querySelector('.dash-subs-calendar-list');
+      const rowsById = new Map(calList.querySelectorAll('.subs-row').map((r) => [r.dataset.subscriptionId, r]));
+
+      // S1 + S4: neither Antigravity upcoming row leaks a raw email, and both are disambiguated.
+      const ag1Name = rowsById.get('ag-1').querySelector('.subs-row-name').children[0].textContent;
+      const ag2Name = rowsById.get('ag-2').querySelector('.subs-row-name').children[0].textContent;
+      const ag1Sub = rowsById.get('ag-1').querySelector('.subs-row-sub').children[0].textContent;
+      assert.doesNotMatch(ag1Name, /javis\.alpha@gmail\.com/);
+      assert.doesNotMatch(ag2Name, /javis\.beta@gmail\.com/);
+      assert.notEqual(ag1Name, ag2Name);
+      assert.match(ag1Sub, /^Antigravity · /);
+
+      // S4 (keyless masked-email collision): disambiguated with #1 and #2 on
+      // both upcoming rows and service cards.
+      const cu1Name = rowsById.get('cu-1').querySelector('.subs-row-name').children[0].textContent;
+      const cu2Name = rowsById.get('cu-2').querySelector('.subs-row-name').children[0].textContent;
+      assert.equal(cu1Name, 'j***s@example.com · #1');
+      assert.equal(cu2Name, 'j***s@example.com · #2');
+
+      // S4 (shared-key slot consistency): records sharing cx:shared resolve one
+      // canonical display identity across upcoming rows and service cards, never
+      // colliding with cx-other's masked email.
+      const cxPlanUpcoming = rowsById.get('cx-plan').querySelector('.subs-row-name').children[0].textContent;
+      const cxOtherUpcoming = rowsById.get('cx-other').querySelector('.subs-row-name').children[0].textContent;
+      assert.equal(cxPlanUpcoming, 'a***e@example.com');
+      assert.equal(cxOtherUpcoming, 'j***s@example.com');
+      assert.notEqual(cxPlanUpcoming, cxOtherUpcoming);
+
+      // S3 + ending row: DeepSeek has 1 unique accountKey across plan + top-up, so upcoming row keeps service name,
+      // date-only left subtitle (no duplicate "Ends"), and "Ends" only in the right-hand reading.
+      const dsRow = rowsById.get('ds-plan');
+      assert.equal(dsRow.querySelector('.subs-row-name').children[0].textContent, 'DeepSeek');
+      assert.doesNotMatch(dsRow.querySelector('.subs-row-sub').children[0].textContent, /Ends/i);
+      assert.equal(dsRow.querySelector('.subs-row-value').textContent, 'Ends');
+
+      // Rotated key alias resolves both Grok records to one live account: upcoming row keeps service name
+      // and both service-card rows render "API" without #1 / #2 disambiguation suffixes.
+      assert.equal(rowsById.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'Grok');
+
+      // Partial live match with shared saved key: unmatched cl-topup joins cl-plan's resolved slot,
+      // keeping Claude as 1 account with identical canonical label on both service-card rows.
+      assert.equal(rowsById.get('cl-plan').querySelector('.subs-row-name').children[0].textContent, 'Claude');
+
+      // S2 + S4 on Dashboard service cards.
+      const cardRows = new Map(container.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.equal(cardRows.get('cl-topup').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
+      assert.equal(cardRows.get('cl-plan').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
+      assert.equal(cardRows.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'API');
+      assert.equal(cardRows.get('gk-topup').querySelector('.subs-row-name').children[0].textContent, 'API');
+      assert.equal(cardRows.get('cu-1').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com · #1');
+      assert.equal(cardRows.get('cu-2').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com · #2');
+      assert.equal(cardRows.get('cx-topup').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
+      assert.equal(cardRows.get('cx-plan').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
+      assert.equal(cardRows.get('cx-other').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com');
+      // Cadence sits on the right beside the price, not repeated in the left subtitle.
+      const ag1SubText = cardRows.get('ag-1').querySelector('.subs-row-sub').children[0].textContent;
+      assert.match(ag1SubText, /settings\.subscriptions\.renewsOn/);
+      assert.doesNotMatch(ag1SubText, /subscriptions\.editor\.(monthly|yearly)/);
+      assert.match(cardRows.get('ag-1').querySelector('.subs-row-aux').textContent, /\/ settings\.subscriptions\.unitMonth/);
+      const dsRing = cardRows.get('ds-topup').querySelector('.subs-ring');
+      assert.equal(dsRing.querySelector('.subs-ring-label').textContent, '34%');
+      assert.equal(dsRing.classList.contains('is-urgent'), false);
+      assert.equal(dsRing.classList.contains('is-quiet'), false);
+
+      const orRing = cardRows.get('or-low').querySelector('.subs-ring');
+      assert.equal(orRing.querySelector('.subs-ring-label').textContent, '13%');
+      assert.equal(orRing.classList.contains('is-urgent'), true);
+
+      const ptsRing = cardRows.get('pts-topup').querySelector('.subs-ring');
+      assert.equal(ptsRing.querySelector('.subs-ring-label').textContent, '—');
+      assert.equal(ptsRing.classList.contains('is-quiet'), true);
+      assert.match(ptsRing.getAttribute('aria-label'), /Balance/);
+    } finally {
+      subscriptionApi.todayString = fakeToday;
+    }
+
+    // 100% ring label gets the extra-compact class so 4 characters fit inside 22px.
+    const fullRing = subscriptionUi.cycleRing({ fraction: 1, label: '100%' });
+    assert.ok(fullRing.children[1].classList.contains('is-xlong'));
+
+    // Verify Widget's matching helpers (peer disambiguation, masking, and top-up ring) directly.
+    const app = read('app.js');
+    const slice = (start, end) => app.slice(app.indexOf(start), app.indexOf(end));
+    const widgetCtx = {
+      state: { settings: { subscriptions: subs, maskLimitAccountEmails: true }, stats: { limits: { providers: liveAccounts } } },
+      accountSlotLists: {},
+      localDeviceLimitsProviders: () => [],
+      limitProviderPresentationApi: { isWorkbuddyPlaceholder: () => false },
+      subscriptionApi,
+      subscriptionUi,
+      subscriptionText,
+      accountIdentityApi,
+      clientColors: {},
+      currencyApi,
+      currentLocale: () => 'en-US',
+      t: (key, vars) => (key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}`
+        : key === 'settings.subscriptions.renewsOn' ? `Renews ${vars?.date}`
+          : key)
+    };
+    vm.runInNewContext([
+      slice('function limitProvidersForSubscriptions(', '\nfunction subscriptionAccountChoices('),
+      slice('function subscriptionDisplayAccounts(', '\n// The plan the account already reports'),
+      slice('function subscriptionRowAccountLabel(', '\nfunction subscriptionRowMeta('),
+      slice('function subscriptionRecordDetail(', '\n// What a record costs'),
+      slice('function subscriptionCycleRing(', '\n// A top-up ledger'),
+      slice('function subscriptionGroupAccountPeers(', '\nfunction subscriptionUpcomingRow('),
+      slice('function subscriptionAccountCount(', '\nfunction subscriptionAccountRow(')
+    ].join('\n'), widgetCtx);
+
+    const widgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const groups = subscriptionApi.groupSubscriptionsByService(subs, currencyApi, '2026-12-09');
+    const multiIds = widgetCtx.subscriptionMultiAccountIds(groups, widgetAccounts);
+    const peersBySubId = widgetCtx.subscriptionPeerMap(groups, widgetAccounts);
+    assert.equal(multiIds.has('ag-1'), true);
+    assert.equal(multiIds.has('ds-plan'), false);
+    assert.equal(multiIds.has('gk-plan'), false);
+    assert.equal(multiIds.has('cl-plan'), false);
+    const byId = new Map(subs.map((s) => [s.id, s]));
+    const wAg1 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-1'), 'Dec 21', { multiIds, accounts: liveAccounts, peersBySubId });
+    const wAg2 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-2'), 'Dec 25', { multiIds, accounts: liveAccounts, peersBySubId });
+    assert.doesNotMatch(wAg1.title, /javis\.alpha@gmail\.com/);
+    assert.notEqual(wAg1.title, wAg2.title);
+    assert.equal(wAg1.sub, 'Antigravity · Dec 21');
+    const wCu1 = widgetCtx.subscriptionUpcomingLabels(byId.get('cu-1'), 'Dec 22', { multiIds, accounts: liveAccounts, peersBySubId });
+    const wCu2 = widgetCtx.subscriptionUpcomingLabels(byId.get('cu-2'), 'Dec 26', { multiIds, accounts: liveAccounts, peersBySubId });
+    assert.equal(wCu1.title, 'j***s@example.com · #1');
+    assert.equal(wCu2.title, 'j***s@example.com · #2');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cu-1'), null, peersBySubId.get('cu-1')), 'j***s@example.com · #1');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cu-2'), null, peersBySubId.get('cu-2')), 'j***s@example.com · #2');
+    const wCxPlan = widgetCtx.subscriptionUpcomingLabels(byId.get('cx-plan'), 'Dec 23', { multiIds, accounts: liveAccounts, peersBySubId });
+    const wCxOther = widgetCtx.subscriptionUpcomingLabels(byId.get('cx-other'), 'Dec 27', { multiIds, accounts: liveAccounts, peersBySubId });
+    assert.equal(wCxPlan.title, 'a***e@example.com');
+    assert.equal(wCxOther.title, 'j***s@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cx-topup'), null, peersBySubId.get('cx-topup')), 'a***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cx-plan'), null, peersBySubId.get('cx-plan')), 'a***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cx-other'), null, peersBySubId.get('cx-other')), 'j***s@example.com');
+    assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('ds-plan'), 'Dec 18', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'DeepSeek');
+    assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('gk-plan'), 'Dec 24', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'Grok');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-plan'), liveAccounts[3], peersBySubId.get('gk-plan')), 'API');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-topup'), liveAccounts[3], peersBySubId.get('gk-topup')), 'API');
+    assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('cl-plan'), 'Dec 28', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'Claude');
+    assert.equal(subscriptionText.providerLabel('claude'), 'Claude');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cl-topup'), null, peersBySubId.get('cl-topup')), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cl-plan'), liveAccounts[4], peersBySubId.get('cl-plan')), 'c***e@example.com');
+
+    const wTopupPct = widgetCtx.subscriptionCycleRing(byId.get('ds-topup'), 'topup', '2026-12-09', { text: '¥6.86', fraction: 0.343, days: 67 });
+    assert.equal(wTopupPct.querySelector('.subs-ring-label').textContent, '34%');
+    const wTopupCredits = widgetCtx.subscriptionCycleRing(byId.get('pts-topup'), 'topup', '2026-12-09', { text: '400 CREDITS', fraction: null, days: null });
+    assert.equal(wTopupCredits.querySelector('.subs-ring-label').textContent, '—');
+    assert.equal(wTopupCredits.classList.contains('is-quiet'), true);
+    const wDetail = widgetCtx.subscriptionRecordDetail(byId.get('ag-1'), 'active', liveAccounts[0], '2026-12-09');
+    assert.match(wDetail.text, /^Renews /);
+    assert.doesNotMatch(wDetail.text, /subscriptions\.editor\.(monthly|yearly)|·/);
+
+    // Widget display accounts match Dashboard's observed+configured pool (no saved-binding stubs):
+    // (1) an unmatched old-key top-up does not hijack a sibling plan matching a live account by profileName;
+    // (2) with no live accounts, two keyless records sharing an email with different profile names stay 2 accounts.
+    const paritySubs = [
+      {
+        id: 'p-topup', provider: 'claude', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-p', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'p-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-28', renewalDay: 28,
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: 'Team', accountEmail: '' }
+      },
+      {
+        id: 'p-cur-1', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: '', profileName: 'OldA', accountEmail: 'same@example.com' }
+      },
+      {
+        id: 'p-cur-2', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-25', renewalDay: 25,
+        bindingMode: 'account', binding: { accountKey: '', profileName: 'OldB', accountEmail: 'same@example.com' }
+      }
+    ];
+    const parityLive = [
+      { provider: 'claude', accountKey: 'cl:new', accountName: 'Team', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:other', accountName: 'Other', accountEmail: 'other@example.com', status: 'ok', windows: [] }
+    ];
+    widgetCtx.state.settings.subscriptions = paritySubs;
+    widgetCtx.state.stats.limits.providers = parityLive;
+    const parityWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const parityDashAccounts = accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(parityLive, []));
+    const parityGroups = subscriptionApi.groupSubscriptionsByService(paritySubs, currencyApi, '2026-12-09');
+    const claudeGroup = parityGroups.find((g) => g.provider === 'claude');
+    const cursorGroup = parityGroups.find((g) => g.provider === 'cursor');
+    assert.equal(widgetCtx.subscriptionAccountCount(claudeGroup, parityWidgetAccounts), 1);
+    assert.equal(widgetCtx.subscriptionAccountCount(claudeGroup, parityDashAccounts), 1);
+    const claudeWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(claudeGroup, parityWidgetAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[0], null, claudeWidgetPeers), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[1], parityLive[0], claudeWidgetPeers), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionAccountCount(cursorGroup, parityWidgetAccounts), 2);
+    assert.equal(widgetCtx.subscriptionAccountCount(cursorGroup, parityDashAccounts), 2);
+    const cursorWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(cursorGroup, parityWidgetAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[2], null, cursorWidgetPeers), 's***e@example.com · OldA');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(paritySubs[3], null, cursorWidgetPeers), 's***e@example.com · OldB');
+
+    // User-renamed accounts from limitAccountPresentation replace emails on both Widget and Dashboard,
+    // while Antigravity masked collisions never leak Google's profile name (`accountName`) as a suffix.
+    const agSubs = [
+      {
+        id: 'ag-rn-1', provider: 'antigravity', kind: 'plan', planName: 'Pro',
+        amountMinor: 500, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: 'sha256:393012bbbbbb', profileName: 'Javis Ng', accountEmail: 'javis0363ng@gmail.com' }
+      },
+      {
+        id: 'ag-rn-2', provider: 'antigravity', kind: 'plan', planName: 'Pro',
+        amountMinor: 500, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-25', renewalDay: 25,
+        bindingMode: 'account', binding: { accountKey: 'sha256:850ab3cccccc', profileName: '', accountEmail: 'javis2003ng@gmail.com' }
+      }
+    ];
+    const agLive = [
+      { provider: 'antigravity', accountKey: 'sha256:393012bbbbbb', accountName: 'Javis Ng', accountEmail: 'javis0363ng@gmail.com', status: 'ok', windows: [] },
+      { provider: 'antigravity', accountKey: 'sha256:850ab3cccccc', accountName: '', accountEmail: 'javis2003ng@gmail.com', status: 'ok', windows: [] }
+    ];
+    widgetCtx.state.settings.subscriptions = agSubs;
+    widgetCtx.state.stats.limits.providers = agLive;
+    widgetCtx.state.settings.limitAccountPresentation = {};
+    const agUnrenamedAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const agGroups = subscriptionApi.groupSubscriptionsByService(agSubs, currencyApi, '2026-12-09');
+    const agUnrenamedPeers = widgetCtx.subscriptionGroupAccountPeers(agGroups[0], agUnrenamedAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(agSubs[0], agUnrenamedAccounts[0], agUnrenamedPeers), 'j***g@gmail.com · #393012');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(agSubs[1], agUnrenamedAccounts[1], agUnrenamedPeers), 'j***g@gmail.com · #850ab3');
+
+    widgetCtx.state.settings.limitAccountPresentation = {
+      antigravity: { labels: { 'sha256:393012bbbbbb': 'Work AG' } }
+    };
+    const agRenamedAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const agRenamedPeers = widgetCtx.subscriptionGroupAccountPeers(agGroups[0], agRenamedAccounts);
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(agSubs[0], agRenamedAccounts[0], agRenamedPeers), 'Work AG');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(agSubs[1], agRenamedAccounts[1], agRenamedPeers), 'j***g@gmail.com');
+
+    // S2: an explicit clear on a matched live account must not be overwritten by a stale
+    // rename on an unmatched offline peer sharing the old saved key (both Widget and Dashboard).
+    const clearedSubs = [
+      {
+        id: 'clr-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-28', renewalDay: 28,
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: 'claire@example.com' }
+      },
+      {
+        id: 'clr-topup', provider: 'claude', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-clr', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: 'Old Nickname', accountEmail: '' }
+      },
+      {
+        id: 'clr-peer', provider: 'claude', kind: 'plan', planName: 'Max',
+        amountMinor: 10000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-29', renewalDay: 29,
+        bindingMode: 'account', binding: { accountKey: 'cl:other', profileName: '', accountEmail: 'charlie@example.com' }
+      }
+    ];
+    const clearedLive = [
+      { provider: 'claude', accountKey: 'cl:new', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:other', accountEmail: 'charlie@example.com', status: 'ok', windows: [] }
+    ];
+    const clearedSettings = {
+      subscriptions: clearedSubs,
+      maskLimitAccountEmails: true,
+      limitAccountPresentation: { claude: { labels: { 'cl:new': '', 'cl:old': 'Stale Old Rename' } } }
+    };
+    widgetCtx.state.settings = clearedSettings;
+    widgetCtx.state.stats.limits.providers = clearedLive;
+    const clearedAccounts = widgetCtx.subscriptionDisplayAccounts();
+    const clearedGroups = subscriptionApi.groupSubscriptionsByService(clearedSubs, currencyApi, '2026-12-09');
+    const clearedPeers = widgetCtx.subscriptionGroupAccountPeers(clearedGroups[0], clearedAccounts);
+    assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(clearedSubs[0], clearedAccounts[0], clearedPeers), /Old Nickname|Stale Old Rename/);
+    assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(clearedSubs[1], null, clearedPeers), /Old Nickname|Stale Old Rename/);
+
+    // Dashboard render path verifies both custom renames (Work AG), explicit clears (c***e@example.com),
+    // and saved-only accounts in getAccountChoices() (S5).
+    const dashSubs = [
+      ...agSubs,
+      ...clearedSubs,
+      {
+        id: 'offline-renamed', provider: 'cursor', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-20', renewalDay: 20,
+        bindingMode: 'account', binding: { accountKey: 'cur:offline', profileName: '', accountEmail: 'offline@example.com' }
+      },
+      {
+        id: 'offline-cleared', provider: 'cursor', kind: 'plan', planName: 'Ultra',
+        amountMinor: 4000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-21', renewalDay: 21,
+        bindingMode: 'account', binding: { accountKey: 'cur:cleared', profileName: 'Old Offline Nick', accountEmail: '' }
+      }
+    ];
+    const dashSettings = {
+      subscriptions: dashSubs,
+      maskLimitAccountEmails: true,
+      limitAccountPresentation: {
+        antigravity: { labels: { 'sha256:393012bbbbbb': 'Work AG' } },
+        claude: { labels: { 'cl:new': '', 'cl:old': 'Stale Old Rename' } },
+        cursor: { labels: { 'cur:offline': 'Offline Custom', 'cur:cleared': '' } }
+      }
+    };
+    const fakeToday2 = subscriptionApi.todayString;
+    subscriptionApi.todayString = () => '2026-12-09';
+    try {
+      const dashController = createDashboardSubscriptionsController({
+        subscriptionApi,
+        subscriptionUi,
+        subscriptionText,
+        currencyApi,
+        accountIdentityApi,
+        balanceDisplayApi,
+        getSettings: () => dashSettings,
+        getStats: () => ({ limits: { providers: [...agLive, ...clearedLive] } }),
+        getCurrency: () => 'USD',
+        getLocale: () => 'en-US',
+        t: (key) => key,
+        brandColors: {},
+        rerender() {},
+        openSubscriptionDrawer() {}
+      });
+      const dashEl = new TestEl('section');
+      dashController.render(dashEl);
+      const dashCardRows = new Map(dashEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.equal(dashCardRows.get('ag-rn-1').querySelector('.subs-row-name').children[0].textContent, 'Work AG');
+      assert.equal(dashCardRows.get('ag-rn-2').querySelector('.subs-row-name').children[0].textContent, 'j***g@gmail.com');
+      assert.doesNotMatch(dashCardRows.get('clr-plan').querySelector('.subs-row-name').children[0].textContent, /Old Nickname|Stale Old Rename/);
+      assert.doesNotMatch(dashCardRows.get('clr-topup').querySelector('.subs-row-name').children[0].textContent, /Old Nickname|Stale Old Rename/);
+      assert.equal(dashCardRows.get('offline-renamed').querySelector('.subs-row-name').children[0].textContent, 'Offline Custom');
+      assert.equal(dashCardRows.get('offline-cleared').querySelector('.subs-row-name').children[0].textContent, 'Ultra');
+      const dashChoices = dashController.getAccountChoices();
+      assert.equal(dashChoices.find((c) => c.provider.accountKey === 'cur:offline')?.label, 'Offline Custom');
+      const offlineClearedChoice = dashChoices.find((c) => c.provider.accountKey === 'cur:cleared');
+      assert.notEqual(offlineClearedChoice?.label, 'Old Offline Nick');
+      assert.equal(subscriptionApi.bindingFromAccount(offlineClearedChoice.provider).profileName, 'Old Offline Nick');
+
+      // Saved-only alias of a live slot (e.g. workbuddy, which skips healing) must not
+      // inherit the live slot's rename when decorating choices.
+      const wbSlotLists = {
+        workbuddy: [{ accountKey: 'wb:live', accountKeyAliases: ['wb:old'], label: 'Live WB' }]
+      };
+      const wbLive = [{ provider: 'workbuddy', accountKey: 'wb:live', accountEmail: 'live@wb.test', status: 'ok', windows: [] }];
+      const wbSub = {
+        id: 'wb-old', provider: 'workbuddy', kind: 'plan', planName: 'Pro',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-15', renewalDay: 15,
+        bindingMode: 'account', binding: { accountKey: 'wb:old', profileName: '', accountEmail: 'old@wb.test' }
+      };
+      const wbChoices = subscriptionEditorApi.accountChoices({
+        observed: wbLive,
+        configured: [],
+        saved: [wbSub],
+        maskEmail: false,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, { limitAccountPresentation: {} }, wbSlotLists)
+      });
+      assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:live')?.label, 'Live WB');
+      assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:old')?.label, 'old@wb.test');
+      // Peer grouping on subscription rows also decorates unmatched saved bindings
+      // against the full account pool so `wb:old` keeps its own identity instead of
+      // inheriting `wb:live`'s slot rename.
+      const wbLiveSub = {
+        id: 'wb-live', provider: 'workbuddy', kind: 'plan', planName: 'Pro',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+        bindingMode: 'account', binding: { accountKey: 'wb:live', profileName: '', accountEmail: 'live@wb.test' }
+      };
+      const wbRowSettings = { subscriptions: [wbLiveSub, wbSub], maskLimitAccountEmails: false, limitAccountPresentation: {} };
+      widgetCtx.state.settings = wbRowSettings;
+      widgetCtx.accountSlotLists = wbSlotLists;
+      widgetCtx.state.stats.limits.providers = wbLive;
+      const wbDisplayAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const wbGroups = subscriptionApi.groupSubscriptionsByService([wbLiveSub, wbSub], currencyApi, '2026-12-09');
+      const wbPeers = widgetCtx.subscriptionGroupAccountPeers(wbGroups[0], wbDisplayAccounts);
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(wbLiveSub, wbDisplayAccounts[0], wbPeers), 'Live WB');
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(wbSub, null, wbPeers), 'old@wb.test');
+
+      // Saved-only decoration is deferred to the full pool so ordering `old` before `new`
+      // without live readings never leaks the slot's label onto `old`.
+      const orderSlotLists = {
+        cursor: [{ accountKey: 'cur:new', accountKeyAliases: ['cur:old'], label: 'Work' }]
+      };
+      const orderSubs = [
+        {
+          id: 'ord-old', provider: 'cursor', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-10', renewalDay: 10,
+          bindingMode: 'account', binding: { accountKey: 'cur:old', profileName: 'Legacy', accountEmail: 'old@cur.test' }
+        },
+        {
+          id: 'ord-new', provider: 'cursor', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+          bindingMode: 'account', binding: { accountKey: 'cur:new', profileName: '', accountEmail: 'new@cur.test' }
+        }
+      ];
+      const orderChoices = subscriptionEditorApi.accountChoices({
+        observed: [],
+        configured: [],
+        saved: orderSubs,
+        maskEmail: false,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, { limitAccountPresentation: {} }, orderSlotLists)
+      });
+      assert.equal(orderChoices.find((c) => c.provider.accountKey === 'cur:new')?.label, 'Work');
+      assert.equal(orderChoices.find((c) => c.provider.accountKey === 'cur:old')?.label, 'old@cur.test');
+
+      // Rotated binding whose old key was explicitly cleared drops stale binding.profileName
+      // both on its own (no second subscription) and when merged with an unmatched peer.
+      const rotSubs = [
+        {
+          id: 'rot-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-10', renewalDay: 10,
+          bindingMode: 'account', binding: { accountKey: 'cl:rot-old', profileName: 'Old Rotated Nick', accountEmail: 'rot@example.com' }
+        },
+        {
+          id: 'rot-topup', provider: 'claude', kind: 'topup', planName: 'Credits',
+          amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-11-01',
+          topUps: [{ id: 'r1', date: '2026-11-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+          bindingMode: 'account', binding: { accountKey: 'cl:rot-old', profileName: '', accountEmail: '' }
+        }
+      ];
+      const rotLive = [
+        { provider: 'claude', accountKey: 'cl:rot-new', accountEmail: 'rot@example.com', accountName: '', status: 'ok', windows: [] },
+        { provider: 'claude', accountKey: 'cl:rot-other', accountEmail: 'rat@example.com', accountName: '', status: 'ok', windows: [] }
+      ];
+      const rotOtherSub = {
+        id: 'rot-other', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+        bindingMode: 'account', binding: { accountKey: 'cl:rot-other', profileName: '', accountEmail: 'rat@example.com' }
+      };
+      const rotSoloSubs = [rotSubs[0], rotOtherSub];
+      const rotSoloSettings = {
+        subscriptions: rotSoloSubs,
+        maskLimitAccountEmails: true,
+        limitAccountPresentation: { claude: { labels: { 'cl:rot-old': '' } } }
+      };
+      widgetCtx.state.settings = rotSoloSettings;
+      widgetCtx.accountSlotLists = {};
+      widgetCtx.state.stats.limits.providers = rotLive;
+      const rotSoloWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const rotSoloGroups = subscriptionApi.groupSubscriptionsByService(rotSoloSubs, currencyApi, '2026-12-09');
+      const rotSoloPeers = widgetCtx.subscriptionGroupAccountPeers(rotSoloGroups[0], rotSoloWidgetAccounts);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[0], rotSoloWidgetAccounts[0], rotSoloPeers), /Old Rotated Nick/);
+      const rotSoloDash = createDashboardSubscriptionsController({
+        subscriptionApi, subscriptionUi, subscriptionText, currencyApi, accountIdentityApi, balanceDisplayApi,
+        getSettings: () => rotSoloSettings,
+        getStats: () => ({ limits: { providers: rotLive } }),
+        getCurrency: () => 'USD', getLocale: () => 'en-US', t: (key) => key,
+        brandColors: {}, rerender() {}, openSubscriptionDrawer() {}
+      });
+      const rotSoloEl = new TestEl('section');
+      rotSoloDash.render(rotSoloEl);
+      const rotSoloRows = new Map(rotSoloEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.doesNotMatch(rotSoloRows.get('rot-plan').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+      const rotSoloChoices = subscriptionEditorApi.accountChoices({
+        observed: rotLive,
+        configured: [],
+        saved: rotSoloSubs,
+        maskEmail: true,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, rotSoloSettings, {})
+      });
+      assert.doesNotMatch(rotSoloChoices.find((c) => c.provider.accountKey === 'cl:rot-new')?.label || '', /Old Rotated Nick/);
+
+      const rotSubsWithCollision = [...rotSubs, rotOtherSub];
+      const rotSettings = {
+        subscriptions: rotSubsWithCollision,
+        maskLimitAccountEmails: true,
+        limitAccountPresentation: { claude: { labels: { 'cl:rot-old': '' } } }
+      };
+      widgetCtx.state.settings = rotSettings;
+      widgetCtx.accountSlotLists = {};
+      widgetCtx.state.stats.limits.providers = rotLive;
+      const rotWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const rotGroups = subscriptionApi.groupSubscriptionsByService(rotSubsWithCollision, currencyApi, '2026-12-09');
+      const rotWidgetPeers = widgetCtx.subscriptionGroupAccountPeers(rotGroups[0], rotWidgetAccounts);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[0], rotWidgetAccounts[0], rotWidgetPeers), /Old Rotated Nick/);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[1], null, rotWidgetPeers), /Old Rotated Nick/);
+      const rotDashController = createDashboardSubscriptionsController({
+        subscriptionApi, subscriptionUi, subscriptionText, currencyApi, accountIdentityApi, balanceDisplayApi,
+        getSettings: () => rotSettings,
+        getStats: () => ({ limits: { providers: rotLive } }),
+        getCurrency: () => 'USD', getLocale: () => 'en-US', t: (key) => key,
+        brandColors: {}, rerender() {}, openSubscriptionDrawer() {}
+      });
+      const rotDashEl = new TestEl('section');
+      rotDashController.render(rotDashEl);
+      const rotDashRows = new Map(rotDashEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.doesNotMatch(rotDashRows.get('rot-plan').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+      assert.doesNotMatch(rotDashRows.get('rot-topup').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+
+      // S3: a paused slot whose rename was explicitly cleared must not resurrect a legacy
+      // binding's profileName in the editor picker, bindingFromAccount, or row title.
+      const s3SlotLists = {
+        openrouter: [{ accountKey: 'or:paused', enabled: false, label: 'Old Nickname', accountEmail: 'or@example.com', accountName: '' }]
+      };
+      const s3Sub = {
+        id: 'or-s3', provider: 'openrouter', kind: 'plan', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-15', renewalDay: 15,
+        bindingMode: 'account', binding: { accountKey: 'or:paused', profileName: 'Old Nickname', accountEmail: 'or@example.com' }
+      };
+      const s3Settings = {
+        subscriptions: [s3Sub],
+        maskLimitAccountEmails: true,
+        limitAccountPresentation: { openrouter: { labels: { 'or:paused': '' } } }
+      };
+      const s3Configured = accountIdentityApi.configuredAccounts(s3Settings, s3SlotLists);
+      const s3Choices = subscriptionEditorApi.accountChoices({
+        observed: [],
+        configured: s3Configured,
+        saved: [s3Sub],
+        maskEmail: true,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, s3Settings, s3SlotLists)
+      });
+      const s3Choice = s3Choices.find((c) => c.provider.accountKey === 'or:paused');
+      assert.equal(s3Choice.label, 'o***r@example.com');
+      assert.equal(subscriptionApi.bindingFromAccount(s3Choice.provider).profileName, '');
+      // S3 (locally paused slot + remote reading): remote live row also honors the clear
+      // before saved binding fallback runs, so picker never copies Old Nickname back.
+      const s3RemoteChoices = subscriptionEditorApi.accountChoices({
+        observed: [{ provider: 'openrouter', accountKey: 'or:paused', accountEmail: 'or@example.com', status: 'ok', windows: [] }],
+        configured: s3Configured,
+        saved: [s3Sub],
+        maskEmail: true,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, s3Settings, s3SlotLists)
+      });
+      const s3RemoteChoice = s3RemoteChoices.find((c) => c.provider.accountKey === 'or:paused');
+      assert.equal(s3RemoteChoice.label, 'o***r@example.com');
+      assert.equal(subscriptionApi.bindingFromAccount(s3RemoteChoice.provider).profileName, '');
+
+      // S1 (matched live slotless B with no custom label): Widget and Dashboard rows
+      // keep the full-list ownership decision and never rerun alias lookup on B alone.
+      const s1SlotLists = {
+        claude: [{ accountKey: 'cl:key-A', accountKeyAliases: ['cl:key-B'], label: 'Account A' }]
+      };
+      const s1Live = [
+        { provider: 'claude', accountKey: 'cl:key-A', accountEmail: 'alice@example.com', status: 'ok', windows: [] },
+        { provider: 'claude', accountKey: 'cl:key-B', accountEmail: 'bob@example.com', status: 'ok', windows: [] }
+      ];
+      const s1Subs = [
+        {
+          id: 's1-a', provider: 'claude', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-10', renewalDay: 10,
+          bindingMode: 'account', binding: { accountKey: 'cl:key-A', profileName: '', accountEmail: 'alice@example.com' }
+        },
+        {
+          id: 's1-b', provider: 'claude', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+          bindingMode: 'account', binding: { accountKey: 'cl:key-B', profileName: '', accountEmail: 'bob@example.com' }
+        }
+      ];
+      const s1Settings = { subscriptions: s1Subs, maskLimitAccountEmails: false, limitAccountPresentation: {} };
+      widgetCtx.state.settings = s1Settings;
+      widgetCtx.accountSlotLists = s1SlotLists;
+      widgetCtx.state.stats.limits.providers = s1Live;
+      const s1WidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const s1Groups = subscriptionApi.groupSubscriptionsByService(s1Subs, currencyApi, '2026-12-09');
+      const s1Peers = widgetCtx.subscriptionGroupAccountPeers(s1Groups[0], s1WidgetAccounts);
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(s1Subs[0], s1WidgetAccounts[0], s1Peers), 'Account A');
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(s1Subs[1], s1WidgetAccounts[1], s1Peers), 'bob@example.com');
+
+      widgetCtx.state.settings = s3Settings;
+      widgetCtx.accountSlotLists = s3SlotLists;
+      widgetCtx.state.stats.limits.providers = [];
+      const s3WidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const s3Groups = subscriptionApi.groupSubscriptionsByService([s3Sub], currencyApi, '2026-12-09');
+      const s3Peers = widgetCtx.subscriptionGroupAccountPeers(s3Groups[0], s3WidgetAccounts);
+      assert.equal(widgetCtx.subscriptionRowAccountLabel(s3Sub, s3WidgetAccounts[0], s3Peers), 'o***r@example.com');
+    } finally {
+      subscriptionApi.todayString = fakeToday2;
+    }
+
+    // S6: Settings rows pass group peers to both title and metadata so two accounts renamed
+    // identically disambiguate and cleared key-only rows never repeat the plan name.
+    assert.match(app, /const peers = subscriptionGroupAccountPeers\(group, displayAccounts\);[\s\S]*?titleText\.textContent = subscriptionRecordTitle\(subscription, account, today, peers\);[\s\S]*?subscriptionRowMeta\(subscription, account, peers\)/);
+    assert.equal(app.match(/const accounts = subscriptionDisplayAccounts\(\);/g)?.length, 2);
+    assert.doesNotMatch(app, /subscriptions\.upcoming\.endsOn|subs-acc-balance|frequencyText\(/);
+    assert.match(app, /if \(status !== 'topup'\) \{\s*const per = document\.createElement\('span'\);\s*per\.className = 'subs-per';\s*per\.textContent = ` \/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`;/);
+    assert.doesNotMatch(read('dashboard/subscriptionsView.js'), /subscriptions\.upcoming\.endsOn|frequencyText\(/);
+    assert.doesNotMatch(read('i18n.js'), /subscriptions\.upcoming\.endsOn/);
+    assert.doesNotMatch(read('styles.css'), /\.subs-acc-balance/);
+  } finally {
+    global.document = prevDocument;
+    Object.assign(globalThis, prevGlobals);
+  }
+});

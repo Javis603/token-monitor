@@ -81,8 +81,8 @@
   // plan not started yet draws a broken track around the days until it starts;
   // a finished one an empty track around a stop mark, so every record keeps its
   // state in the same place at the end of its row.
-  function cycleRing({ fraction = 0, label = '', urgent = false, ended = false, scheduled = false, color = '', title = '' } = {}) {
-    const ring = el('span', `subs-ring${urgent ? ' is-urgent' : ''}${ended ? ' is-ended' : ''}${scheduled ? ' is-scheduled' : ''}`);
+  function cycleRing({ fraction = 0, label = '', urgent = false, ended = false, scheduled = false, quiet = false, color = '', title = '' } = {}) {
+    const ring = el('span', `subs-ring${urgent ? ' is-urgent' : ''}${ended ? ' is-ended' : ''}${scheduled ? ' is-scheduled' : ''}${quiet ? ' is-quiet' : ''}`);
     setBrand(ring, color);
     if (title) ring.setAttribute('aria-label', title);
     else ring.setAttribute('aria-hidden', 'true');
@@ -100,12 +100,14 @@
     }
     track.setAttribute('class', 'subs-ring-track');
     arc.setAttribute('class', 'subs-ring-arc');
-    const clamped = ended || scheduled ? 0 : Math.max(0, Math.min(1, Number(fraction) || 0));
+    const clamped = ended || scheduled || quiet ? 0 : Math.max(0, Math.min(1, Number(fraction) || 0));
     arc.setAttribute('stroke-dasharray', circumference.toFixed(2));
     arc.setAttribute('stroke-dashoffset', (circumference * (1 - clamped)).toFixed(2));
     svg.append(track, arc);
     const text = el('span', 'subs-ring-label', label);
-    if (String(label).length > 2) text.classList.add('is-long');
+    const textLen = String(label).length;
+    if (textLen > 3) text.classList.add('is-xlong');
+    else if (textLen > 2) text.classList.add('is-long');
     ring.append(svg, text);
     return ring;
   }

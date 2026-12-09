@@ -11542,6 +11542,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
    plain track around a stop mark. */
 .subs-ring.is-scheduled .subs-ring-track { stroke: rgba(var(--line-rgb), 0.32); stroke-dasharray: 2.2 2.4; }
 .subs-ring.is-scheduled .subs-ring-label { color: var(--readable-muted); }
+.subs-ring.is-quiet .subs-ring-track { stroke: rgba(var(--line-rgb), 0.18); }
+.subs-ring.is-quiet .subs-ring-label { color: var(--muted); }
 .subs-ring.is-ended .subs-ring-track { stroke: rgba(var(--line-rgb), 0.22); }
 .subs-ring.is-ended .subs-ring-label::before {
   display: block;
@@ -11560,6 +11562,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   line-height: 1;
 }
 .subs-ring-label.is-long { font-size: 0.4375rem; letter-spacing: -0.02em; }
+.subs-ring-label.is-xlong { font-size: 0.375rem; letter-spacing: -0.04em; }
 .subs-ring.is-urgent .subs-ring-label { color: var(--yellow); }
 /* The Dashboard hero's ribbon at the widget's thickness: a pill track whose
    segments keep their own softened corners. */
@@ -12137,15 +12140,6 @@ button.subs-row:focus-visible,
 .subs-acc.is-ended,
 .subs-acc.is-scheduled { opacity: 0.5; }
 .subs-acc .is-unbound { color: var(--yellow); }
-.subs-acc-balance {
-  height: 3px;
-  margin-top: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: rgba(var(--line-rgb), 0.08);
-}
-.subs-acc-balance > span { display: block; height: 100%; border-radius: 2px; background: var(--blue); }
-.subs-acc-balance.is-low > span { background: var(--yellow); }
 .subs-ring-spacer { width: 26px; }
 .subs-fold {
   display: flex;

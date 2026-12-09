@@ -291,7 +291,9 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   assert.match(appSource, /const row = editingId \? subscriptionEditedRow\(editingId\) : null;\s*if \(row && row\.getClientRects\?\.\(\)\.length !== 0\) return row;\s*return els\.subscriptionsPanel\?\.querySelector\(/);
   assert.match(appSource, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*if \(activeClass\) \{/);
   assert.match(appSource, /const hadFocus = panel\.contains\(document\.activeElement\);\s*panel\.replaceChildren\(frag\);\s*if \(hadFocus\) add\.focus\(\{ preventScroll: true \}\);/);
-  assert.match(appSource, /return binding\.accountKey \? `key\\0\$\{binding\.accountKey\}` :/);
+  const accountIdentitySource = fs.readFileSync(path.join(renderer, 'accountIdentity.js'), 'utf8');
+  assert.match(accountIdentitySource, /return binding\.accountKey\s*\?\s*`key\\0\$\{binding\.accountKey\}`\s*:/);
+  assert.match(appSource, /accountIdentityApi\.groupSubscriptionAccountPeers\(/);
   // Nor does a delete land on the hub it moved to.
   assert.match(drawer, /if \(live && version\(deps\.getSettings\(\)\)\.hub !== formBase\.hub\) return deps\.t\('settings\.subscriptions\.errorHubChanged'\);\s*const result = await deps\.saveList/);
 });

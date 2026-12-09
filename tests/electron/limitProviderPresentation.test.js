@@ -4092,7 +4092,8 @@ test('the settings row is titled by account and carries the plan name in its met
     }
   );
   const named = { provider: 'codex', planName: 'Plus', startDate: '2026-06-08', autoRenew: true, binding: { accountEmail: 'b@example.com' } };
-  assert.match(metaFor(named, null), /^Plus · Monthly/);
+  assert.match(metaFor(named, null), /^Plus · settings\.subscriptions\.renewsOn\(/);
+  assert.doesNotMatch(metaFor(named, null), /Monthly/);
   assert.doesNotMatch(metaFor({ ...named, binding: {} }, null), /^Plus/);
 
   // The date reads as a renewal, a coming stop, or a stop already past.
