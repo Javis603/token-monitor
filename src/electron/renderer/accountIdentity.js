@@ -525,6 +525,113 @@
     });
   }
 
+  function hasClearedPresentationLabel(providerId, accountKey, settings, region = '') {
+    const provider = String(providerId || '').trim().toLowerCase();
+    const key = presentationSelectionKey(provider, accountKey, provider === 'alibaba' ? (region || 'cn') : '');
+    if (!provider || !key) return false;
+    const labels = settings?.limitAccountPresentation?.[provider]?.labels;
+    return Boolean(labels && Object.hasOwn(labels, key) && !String(labels[key] || '').trim());
+  }
+
+  // Resolve one subscription's account identity against a matched live/configured
+  // account (or offline saved binding), honoring custom renames and explicit
+  // clears on both the current key and a rotated saved binding key.
+  function subscriptionAccountIdentity(subscription, account, settings = null, slotLists = {}) {
+    const provider = account?.provider || subscription.provider;
+    const savedKey = String(subscription?.binding?.accountKey || '').trim();
+    const region = provider === 'alibaba' ? (alibabaRegionOf(account) || 'cn') : '';
+    const savedKeyCleared = Boolean(
+      account && !account.accountDisplayName && savedKey
+      && hasClearedPresentationLabel(provider, savedKey, settings, region)
+    );
+    const cleared = Boolean(account?.displayNameCleared || savedKeyCleared);
+    const identity = {
+      ...(account || {}),
+      provider,
+      accountKey: account?.accountKey || savedKey,
+      accountName: account?.accountName || (cleared ? '' : subscription.binding?.profileName || ''),
+      accountEmail: account?.accountEmail || subscription.binding?.accountEmail || '',
+      ...(cleared ? { displayNameCleared: true } : {})
+    };
+    if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey) {
+      const decorated = withAccountDisplayNames([identity], settings, slotLists)[0];
+      return decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated;
+    }
+    return identity;
+  }
+
+  function subscriptionBindingSlotKey(subscription) {
+    const binding = subscription?.binding || {};
+    // A key is the account; the email or name it carried can go stale.
+    return binding.accountKey
+      ? `key\0${binding.accountKey}`
+      : ['', binding.accountEmail, binding.profileName].join('\0');
+  }
+
+  // Group a service's bound subscription records into canonical account slots
+  // (resolved live accounts first via sameAccount, then unmatched saved-key
+  // peers), returning the deduplicated peer list and per-subscription lookup.
+  function groupSubscriptionAccountPeers(records, { accounts = [], settings = null, slotLists = {}, isBound, matchAccount } = {}) {
+    const slots = [];
+    const entries = [];
+    for (const record of records || []) {
+      const subscription = record?.subscription || record;
+      if (!subscription || (typeof isBound === 'function' && !isBound(subscription))) continue;
+      const matched = typeof matchAccount === 'function' ? matchAccount(subscription, accounts) : null;
+      entries.push({ subscription, matched, savedKey: String(subscription.binding?.accountKey || '').trim() });
+    }
+    const mergeInto = (slot, subscription, next, savedKey) => {
+      const prev = slot.identity;
+      const cleared = slot.matched
+        ? Boolean(!prev.accountDisplayName && (prev.displayNameCleared || next.displayNameCleared))
+        : Boolean(prev.displayNameCleared || next.displayNameCleared);
+      slot.identity = {
+        ...next,
+        ...prev,
+        provider: prev.provider || next.provider,
+        accountKey: prev.accountKey || next.accountKey,
+        // A matched live account's presentation (including an explicit clear)
+        // wins over stale renames attached to an offline saved-key peer; when an
+        // old key was explicitly cleared, drop stale binding profile names while
+        // preserving any live provider-reported accountName.
+        accountDisplayName: slot.matched
+          ? (prev.accountDisplayName || '')
+          : (prev.accountDisplayName || next.accountDisplayName || ''),
+        displayNameCleared: cleared,
+        accountName: cleared ? (slot.matchedAccountName || '') : (prev.accountName || next.accountName),
+        accountEmail: prev.accountEmail || next.accountEmail
+      };
+      if (savedKey) slot.savedKeys.add(savedKey);
+      slot.subIds.push(subscription.id);
+    };
+    for (const { subscription, matched, savedKey } of entries) {
+      if (!matched) continue;
+      const next = subscriptionAccountIdentity(subscription, matched, settings, slotLists);
+      const existing = slots.find((slot) => (
+        slot.matched === matched || Boolean(slot.matched && sameAccount(slot.matched, matched))
+      ));
+      if (existing) mergeInto(existing, subscription, next, savedKey);
+      else slots.push({ matched, matchedAccountName: String(matched?.accountName || '').trim(), key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
+    }
+    for (const { subscription, matched, savedKey } of entries) {
+      if (matched) continue;
+      const next = subscriptionAccountIdentity(subscription, null, settings, slotLists);
+      const key = subscriptionBindingSlotKey(subscription);
+      const resolvedMatches = savedKey ? slots.filter((slot) => slot.matched && slot.savedKeys.has(savedKey)) : [];
+      const existing = resolvedMatches.length === 1
+        ? resolvedMatches[0]
+        : slots.find((slot) => !slot.matched && slot.key === key);
+      if (existing) mergeInto(existing, subscription, next, savedKey);
+      else slots.push({ matched: null, matchedAccountName: '', key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
+    }
+    const peers = slots.map((slot) => slot.identity);
+    const bySubId = new Map();
+    slots.forEach((slot, index) => {
+      for (const id of slot.subIds) bySubId.set(id, { identity: slot.identity, index });
+    });
+    return { peers, bySubId };
+  }
+
   // Default account title for providers that identify accounts by email or name.
   function accountTitleLabel(account, peers = [account], options = {}) {
     const resolvedPeers = Array.isArray(peers) && peers.length > 0 ? peers : [account];
@@ -609,11 +716,13 @@
     codexManagedAccountPlanLabel,
     configuredAccounts,
     dedupeAccounts,
+    groupSubscriptionAccountPeers,
     isCodexLiveAccount,
     localDeviceLimitsProviders,
     localLiveCodexProvider,
     maskEmailAddress,
     sameAccount,
+    subscriptionAccountIdentity,
     withAccountDisplayNames,
     withConfiguredAccounts
   };

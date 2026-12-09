@@ -164,86 +164,18 @@
       return subscriptionText.usdText(deps.currencyApi, deps.getCurrency(), usd, { whole: true });
     }
 
-    function accountSlotKey(sub) {
-      const binding = sub.binding || {};
-      return binding.accountKey
-        ? `key\0${binding.accountKey}`
-        : ['', binding.accountEmail, binding.profileName].join('\0');
-    }
-
     function accountIdentityFor(sub, account) {
-      const identity = {
-        ...(account || {}),
-        provider: account?.provider || sub.provider,
-        accountKey: account?.accountKey || sub.binding?.accountKey || '',
-        accountName: account?.accountName || (account?.displayNameCleared ? '' : sub.binding?.profileName || ''),
-        accountEmail: account?.accountEmail || sub.binding?.accountEmail || ''
-      };
-      if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey && accountIdentityApi?.withAccountDisplayNames) {
-        const decorated = accountIdentityApi.withAccountDisplayNames([identity], deps.getSettings(), slotLists)[0];
-        return decorated?.displayNameCleared ? { ...decorated, accountName: '' } : decorated;
-      }
-      return identity;
+      return accountIdentityApi.subscriptionAccountIdentity(sub, account, deps.getSettings(), slotLists);
     }
 
     function groupAccountPeers(group, accounts = []) {
-      const slots = [];
-      const entries = [];
-      for (const { subscription } of group.records) {
-        if (!subscriptionApi.isBoundSubscription(subscription)) continue;
-        const matched = subscriptionApi.matchProviderAccount(subscription, accounts);
-        entries.push({ subscription, matched, savedKey: String(subscription.binding?.accountKey || '').trim() });
-      }
-      const mergeInto = (slot, subscription, next, savedKey) => {
-        const prev = slot.identity;
-        const cleared = slot.matched
-          ? Boolean(!prev.accountDisplayName && (prev.displayNameCleared || next.displayNameCleared))
-          : Boolean(prev.displayNameCleared || next.displayNameCleared);
-        slot.identity = {
-          ...next,
-          ...prev,
-          provider: prev.provider || next.provider,
-          accountKey: prev.accountKey || next.accountKey,
-          // A matched live account's presentation (including an explicit clear)
-          // wins over stale renames attached to an offline saved-key peer; when an
-          // old key was explicitly cleared, drop stale binding profile names while
-          // preserving any live provider-reported accountName.
-          accountDisplayName: slot.matched
-            ? (prev.accountDisplayName || '')
-            : (prev.accountDisplayName || next.accountDisplayName || ''),
-          displayNameCleared: cleared,
-          accountName: cleared ? (slot.matchedAccountName || '') : (prev.accountName || next.accountName),
-          accountEmail: prev.accountEmail || next.accountEmail
-        };
-        if (savedKey) slot.savedKeys.add(savedKey);
-        slot.subIds.push(subscription.id);
-      };
-      for (const { subscription, matched, savedKey } of entries) {
-        if (!matched) continue;
-        const next = accountIdentityFor(subscription, matched);
-        const existing = slots.find((slot) => (
-          slot.matched === matched || Boolean(slot.matched && accountIdentityApi?.sameAccount?.(slot.matched, matched))
-        ));
-        if (existing) mergeInto(existing, subscription, next, savedKey);
-        else slots.push({ matched, matchedAccountName: String(matched?.accountName || '').trim(), key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
-      }
-      for (const { subscription, matched, savedKey } of entries) {
-        if (matched) continue;
-        const next = accountIdentityFor(subscription, null);
-        const key = accountSlotKey(subscription);
-        const resolvedMatches = savedKey ? slots.filter((slot) => slot.matched && slot.savedKeys.has(savedKey)) : [];
-        const existing = resolvedMatches.length === 1
-          ? resolvedMatches[0]
-          : slots.find((slot) => !slot.matched && slot.key === key);
-        if (existing) mergeInto(existing, subscription, next, savedKey);
-        else slots.push({ matched: null, matchedAccountName: '', key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
-      }
-      const peers = slots.map((slot) => slot.identity);
-      const bySubId = new Map();
-      slots.forEach((slot, index) => {
-        for (const id of slot.subIds) bySubId.set(id, { identity: slot.identity, index });
+      return accountIdentityApi.groupSubscriptionAccountPeers(group.records, {
+        accounts,
+        settings: deps.getSettings(),
+        slotLists,
+        isBound: subscriptionApi.isBoundSubscription,
+        matchAccount: subscriptionApi.matchProviderAccount
       });
-      return { peers, bySubId };
     }
 
     function accountLabel(sub, account, peerGroup = null) {

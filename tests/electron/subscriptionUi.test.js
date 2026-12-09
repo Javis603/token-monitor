@@ -665,7 +665,9 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(cardRows.get('cx-plan').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-other').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com');
       // Cadence sits on the right beside the price, not repeated in the left subtitle.
-      assert.doesNotMatch(cardRows.get('ag-1').querySelector('.subs-row-sub').textContent, /subscriptions\.editor\.(monthly|yearly)/);
+      const ag1SubText = cardRows.get('ag-1').querySelector('.subs-row-sub').children[0].textContent;
+      assert.match(ag1SubText, /settings\.subscriptions\.renewsOn/);
+      assert.doesNotMatch(ag1SubText, /subscriptions\.editor\.(monthly|yearly)/);
       assert.match(cardRows.get('ag-1').querySelector('.subs-row-aux').textContent, /\/ settings\.subscriptions\.unitMonth/);
       const dsRing = cardRows.get('ds-topup').querySelector('.subs-ring');
       assert.equal(dsRing.querySelector('.subs-ring-label').textContent, '34%');
@@ -710,10 +712,10 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     vm.runInNewContext([
       slice('function limitProvidersForSubscriptions(', '\nfunction subscriptionAccountChoices('),
       slice('function subscriptionDisplayAccounts(', '\n// The plan the account already reports'),
-      slice('function subscriptionAccountIdentity(', '\nfunction subscriptionRowMeta('),
+      slice('function subscriptionRowAccountLabel(', '\nfunction subscriptionRowMeta('),
       slice('function subscriptionRecordDetail(', '\n// What a record costs'),
       slice('function subscriptionCycleRing(', '\n// A top-up ledger'),
-      slice('function subscriptionAccountSlotKey(', '\nfunction subscriptionUpcomingRow('),
+      slice('function subscriptionGroupAccountPeers(', '\nfunction subscriptionUpcomingRow('),
       slice('function subscriptionAccountCount(', '\nfunction subscriptionAccountRow(')
     ].join('\n'), widgetCtx);
 
@@ -962,8 +964,35 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:live')?.label, 'Live WB');
       assert.equal(wbChoices.find((c) => c.provider.accountKey === 'wb:old')?.label, 'old@wb.test');
 
+      // Saved-only decoration is deferred to the full pool so ordering `old` before `new`
+      // without live readings never leaks the slot's label onto `old`.
+      const orderSlotLists = {
+        cursor: [{ accountKey: 'cur:new', accountKeyAliases: ['cur:old'], label: 'Work' }]
+      };
+      const orderSubs = [
+        {
+          id: 'ord-old', provider: 'cursor', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-10', renewalDay: 10,
+          bindingMode: 'account', binding: { accountKey: 'cur:old', profileName: 'Legacy', accountEmail: 'old@cur.test' }
+        },
+        {
+          id: 'ord-new', provider: 'cursor', kind: 'plan', planName: 'Pro',
+          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+          bindingMode: 'account', binding: { accountKey: 'cur:new', profileName: '', accountEmail: 'new@cur.test' }
+        }
+      ];
+      const orderChoices = subscriptionEditorApi.accountChoices({
+        observed: [],
+        configured: [],
+        saved: orderSubs,
+        maskEmail: false,
+        applyDisplayNames: (list) => accountIdentityApi.withAccountDisplayNames(list, { limitAccountPresentation: {} }, orderSlotLists)
+      });
+      assert.equal(orderChoices.find((c) => c.provider.accountKey === 'cur:new')?.label, 'Work');
+      assert.equal(orderChoices.find((c) => c.provider.accountKey === 'cur:old')?.label, 'old@cur.test');
+
       // Rotated binding whose old key was explicitly cleared drops stale binding.profileName
-      // when merged with an unmatched peer sharing that old key, on both Widget and Dashboard.
+      // both on its own (no second subscription) and when merged with an unmatched peer.
       const rotSubs = [
         {
           id: 'rot-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
@@ -981,14 +1010,37 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         { provider: 'claude', accountKey: 'cl:rot-new', accountEmail: 'rot@example.com', accountName: '', status: 'ok', windows: [] },
         { provider: 'claude', accountKey: 'cl:rot-other', accountEmail: 'rat@example.com', accountName: '', status: 'ok', windows: [] }
       ];
-      const rotSubsWithCollision = [
-        ...rotSubs,
-        {
-          id: 'rot-other', provider: 'claude', kind: 'plan', planName: 'Pro',
-          amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
-          bindingMode: 'account', binding: { accountKey: 'cl:rot-other', profileName: '', accountEmail: 'rat@example.com' }
-        }
-      ];
+      const rotOtherSub = {
+        id: 'rot-other', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-12', renewalDay: 12,
+        bindingMode: 'account', binding: { accountKey: 'cl:rot-other', profileName: '', accountEmail: 'rat@example.com' }
+      };
+      const rotSoloSubs = [rotSubs[0], rotOtherSub];
+      const rotSoloSettings = {
+        subscriptions: rotSoloSubs,
+        maskLimitAccountEmails: true,
+        limitAccountPresentation: { claude: { labels: { 'cl:rot-old': '' } } }
+      };
+      widgetCtx.state.settings = rotSoloSettings;
+      widgetCtx.accountSlotLists = {};
+      widgetCtx.state.stats.limits.providers = rotLive;
+      const rotSoloWidgetAccounts = widgetCtx.subscriptionDisplayAccounts();
+      const rotSoloGroups = subscriptionApi.groupSubscriptionsByService(rotSoloSubs, currencyApi, '2026-12-09');
+      const rotSoloPeers = widgetCtx.subscriptionGroupAccountPeers(rotSoloGroups[0], rotSoloWidgetAccounts);
+      assert.doesNotMatch(widgetCtx.subscriptionRowAccountLabel(rotSubs[0], rotSoloWidgetAccounts[0], rotSoloPeers), /Old Rotated Nick/);
+      const rotSoloDash = createDashboardSubscriptionsController({
+        subscriptionApi, subscriptionUi, subscriptionText, currencyApi, accountIdentityApi, balanceDisplayApi,
+        getSettings: () => rotSoloSettings,
+        getStats: () => ({ limits: { providers: rotLive } }),
+        getCurrency: () => 'USD', getLocale: () => 'en-US', t: (key) => key,
+        brandColors: {}, rerender() {}, openSubscriptionDrawer() {}
+      });
+      const rotSoloEl = new TestEl('section');
+      rotSoloDash.render(rotSoloEl);
+      const rotSoloRows = new Map(rotSoloEl.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.doesNotMatch(rotSoloRows.get('rot-plan').querySelector('.subs-row-name').children[0].textContent, /Old Rotated Nick/);
+
+      const rotSubsWithCollision = [...rotSubs, rotOtherSub];
       const rotSettings = {
         subscriptions: rotSubsWithCollision,
         maskLimitAccountEmails: true,

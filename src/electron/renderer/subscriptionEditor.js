@@ -83,14 +83,11 @@
         if (!existing.accountName && !existing.displayNameCleared) existing.accountName = account.accountName;
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
       } else {
-        // Resolve display names against already-known accounts so an obsolete alias
-        // on a saved-only row cannot inherit a live or configured slot's rename,
-        // while keeping `accountName` intact on the choice for binding persistence.
-        const entry = typeof applyDisplayNames === 'function'
-          ? applyDisplayNames([...known, account]).at(-1)
-          : account;
-        savedOnly.add(entry);
-        known.push(entry);
+        // Defer saved-only decoration until the full `visible` pool is built so
+        // binding order never changes slot ownership; keep `accountName` intact
+        // on the choice for binding persistence and mask cleared names for display.
+        savedOnly.add(account);
+        known.push(account);
       }
     }
     const visible = known.filter((/** @type {any} */ provider) => {
