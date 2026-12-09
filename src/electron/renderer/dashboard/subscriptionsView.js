@@ -176,30 +176,44 @@
 
     function groupAccountPeers(group, accounts = []) {
       const slots = [];
+      const entries = [];
       for (const { subscription } of group.records) {
         if (!subscriptionApi.isBoundSubscription(subscription)) continue;
         const matched = subscriptionApi.matchProviderAccount(subscription, accounts);
+        entries.push({ subscription, matched, savedKey: String(subscription.binding?.accountKey || '').trim() });
+      }
+      const mergeInto = (slot, subscription, next, savedKey) => {
+        const prev = slot.identity;
+        slot.identity = {
+          ...next,
+          ...prev,
+          provider: prev.provider || next.provider,
+          accountKey: prev.accountKey || next.accountKey,
+          accountName: prev.accountName || next.accountName,
+          accountEmail: prev.accountEmail || next.accountEmail
+        };
+        if (savedKey) slot.savedKeys.add(savedKey);
+        slot.subIds.push(subscription.id);
+      };
+      for (const { subscription, matched, savedKey } of entries) {
+        if (!matched) continue;
         const next = accountIdentityFor(subscription, matched);
-        const key = matched ? '' : accountSlotKey(subscription);
         const existing = slots.find((slot) => (
-          matched
-            ? (slot.matched === matched || Boolean(slot.matched && accountIdentityApi?.sameAccount?.(slot.matched, matched)))
-            : (!slot.matched && slot.key === key)
+          slot.matched === matched || Boolean(slot.matched && accountIdentityApi?.sameAccount?.(slot.matched, matched))
         ));
-        if (existing) {
-          const prev = existing.identity;
-          existing.identity = {
-            ...next,
-            ...prev,
-            provider: prev.provider || next.provider,
-            accountKey: prev.accountKey || next.accountKey,
-            accountName: prev.accountName || next.accountName,
-            accountEmail: prev.accountEmail || next.accountEmail
-          };
-          existing.subIds.push(subscription.id);
-        } else {
-          slots.push({ matched, key, identity: next, subIds: [subscription.id] });
-        }
+        if (existing) mergeInto(existing, subscription, next, savedKey);
+        else slots.push({ matched, key: '', savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
+      }
+      for (const { subscription, matched, savedKey } of entries) {
+        if (matched) continue;
+        const next = accountIdentityFor(subscription, null);
+        const key = accountSlotKey(subscription);
+        const resolvedMatches = savedKey ? slots.filter((slot) => slot.matched && slot.savedKeys.has(savedKey)) : [];
+        const existing = resolvedMatches.length === 1
+          ? resolvedMatches[0]
+          : slots.find((slot) => !slot.matched && slot.key === key);
+        if (existing) mergeInto(existing, subscription, next, savedKey);
+        else slots.push({ matched: null, key, savedKeys: new Set(savedKey ? [savedKey] : []), identity: next, subIds: [subscription.id] });
       }
       const peers = slots.map((slot) => slot.identity);
       const bySubId = new Map();

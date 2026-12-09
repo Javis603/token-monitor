@@ -545,6 +545,20 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         topUps: [{ id: 't-gk', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
         bindingMode: 'account', binding: { accountKey: 'gk:new', profileName: '', accountEmail: '' }
       },
+      // Partial live match with shared saved key across two live accounts:
+      // top-up (unmatched) and plan (matched by email) share savedKey "cl:old",
+      // so the unmatched top-up joins the resolved slot and Claude counts as 1 account.
+      {
+        id: 'cl-topup', provider: 'claude', kind: 'topup', planName: 'API',
+        amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-09-01',
+        topUps: [{ id: 't-cl', date: '2026-09-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'USD' }],
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: '' }
+      },
+      {
+        id: 'cl-plan', provider: 'claude', kind: 'plan', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-28', renewalDay: 28,
+        bindingMode: 'account', binding: { accountKey: 'cl:old', profileName: '', accountEmail: 'claire@example.com' }
+      },
       // S2: low-balance money top-up (<20% urgent) and non-money CREDITS top-up (quiet dash ring).
       {
         id: 'or-low', provider: 'openrouter', kind: 'topup', planName: 'API Credits',
@@ -564,6 +578,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       { provider: 'antigravity', accountKey: 'ag:beta', accountEmail: 'javis.beta@gmail.com', status: 'ok', windows: [] },
       { provider: 'deepseek', accountKey: 'ds:one', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.86, currency: 'CNY' }] },
       { provider: 'grok', accountKey: 'gk:new', accountKeyAliases: ['gk:old'], accountName: 'API', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:new', accountEmail: 'claire@example.com', status: 'ok', windows: [] },
+      { provider: 'claude', accountKey: 'cl:other', accountEmail: 'other@example.com', status: 'ok', windows: [] },
       { provider: 'openrouter', accountKey: 'or:low', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 6.5, currency: 'USD' }] },
       { provider: 'minimax', accountKey: 'mm:pts', status: 'ok', windows: [{ id: 'bal', metric: 'credits', remaining: 400, currency: 'CREDITS' }] }
     ];
@@ -630,8 +646,14 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       // and both service-card rows render "API" without #1 / #2 disambiguation suffixes.
       assert.equal(rowsById.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'Grok');
 
+      // Partial live match with shared saved key: unmatched cl-topup joins cl-plan's resolved slot,
+      // keeping Claude as 1 account with identical canonical label on both service-card rows.
+      assert.equal(rowsById.get('cl-plan').querySelector('.subs-row-name').children[0].textContent, 'Claude Code');
+
       // S2 + S4 on Dashboard service cards.
       const cardRows = new Map(container.querySelectorAll('.subs-acc').map((r) => [r.dataset.subscriptionId, r]));
+      assert.equal(cardRows.get('cl-topup').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
+      assert.equal(cardRows.get('cl-plan').querySelector('.subs-row-name').children[0].textContent, 'c***e@example.com');
       assert.equal(cardRows.get('gk-plan').querySelector('.subs-row-name').children[0].textContent, 'API');
       assert.equal(cardRows.get('gk-topup').querySelector('.subs-row-name').children[0].textContent, 'API');
       assert.equal(cardRows.get('cu-1').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com · #1');
@@ -693,6 +715,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     assert.equal(multiIds.has('ag-1'), true);
     assert.equal(multiIds.has('ds-plan'), false);
     assert.equal(multiIds.has('gk-plan'), false);
+    assert.equal(multiIds.has('cl-plan'), false);
     const byId = new Map(subs.map((s) => [s.id, s]));
     const wAg1 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-1'), 'Dec 21', { multiIds, accounts: liveAccounts, peersBySubId });
     const wAg2 = widgetCtx.subscriptionUpcomingLabels(byId.get('ag-2'), 'Dec 25', { multiIds, accounts: liveAccounts, peersBySubId });
@@ -716,6 +739,9 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('gk-plan'), 'Dec 24', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'Grok');
     assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-plan'), liveAccounts[3], peersBySubId.get('gk-plan')), 'API');
     assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('gk-topup'), liveAccounts[3], peersBySubId.get('gk-topup')), 'API');
+    assert.equal(widgetCtx.subscriptionUpcomingLabels(byId.get('cl-plan'), 'Dec 28', { multiIds, accounts: liveAccounts, peersBySubId }).title, 'Claude Code');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cl-topup'), null, peersBySubId.get('cl-topup')), 'c***e@example.com');
+    assert.equal(widgetCtx.subscriptionRowAccountLabel(byId.get('cl-plan'), liveAccounts[4], peersBySubId.get('cl-plan')), 'c***e@example.com');
 
     const wTopupPct = widgetCtx.subscriptionCycleRing(byId.get('ds-topup'), 'topup', '2026-12-09', { text: '¥6.86', fraction: 0.343, days: 67 });
     assert.equal(wTopupPct.querySelector('.subs-ring-label').textContent, '34%');
