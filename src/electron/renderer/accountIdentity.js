@@ -239,19 +239,27 @@
     for (const [provider, slots] of Object.entries(slotLists || {})) {
       for (const slot of slots || []) {
         if (slot?.enabled !== false || slot.credentialFor) continue;
+        const region = provider === 'alibaba' ? (String(slot.region || slot.formValues?.alibabaVariant || '').trim() || 'cn') : '';
+        const slotLabel = String(slot.label || '').trim();
         rows.push({
           provider,
           accountKey: String(slot.accountKey || '').trim(),
           accountKeyAliases: Array.isArray(slot.accountKeyAliases) ? slot.accountKeyAliases : [],
           accountEmail: accountEmailOf(slot),
-          accountName: String(slot.label || slot.accountName || '').trim(),
+          // Keep the provider-reported identity here; user-chosen slot renames
+          // belong only on `accountDisplayName` so explicit clears stay cleared
+          // and renames never leak into saved subscription bindings.
+          accountName: String(slot.accountName || '').trim(),
+          ...(slotLabel ? { accountDisplayName: slotLabel } : {}),
+          ...(region ? { region } : {}),
           paused: true
         });
       }
     }
-    return rows
+    const configured = rows
       .filter((row) => row.accountKey || row.accountEmail)
       .map((row) => ({ ...row, status: 'notConfigured', windows: [] }));
+    return withAccountDisplayNames(configured, settings, slotLists);
   }
 
   // The observed pool plus every configured account it does not already hold.
@@ -404,15 +412,132 @@
     return list.map((record, index) => survivors.get(index)).filter(Boolean);
   }
 
+  function alibabaRegionOf(entry) {
+    return String(entry?.region || entry?.formValues?.alibabaVariant || '').trim();
+  }
+
+  function presentationSelectionKey(provider, accountKey, region) {
+    const key = String(accountKey || '').trim();
+    return key && provider === 'alibaba' ? `${key}:${String(region || '').trim() || 'cn'}` : key;
+  }
+
+  // Apply user-chosen account renames (`limitAccountPresentation` and local slot
+  // `label`s) onto provider rows so Subscriptions, pickers and Limits agree on
+  // custom names while keeping provider-reported `accountName` untouched.
+  function withAccountDisplayNames(records, settings, slotLists = {}) {
+    if (!Array.isArray(records) || records.length === 0) return [];
+    const presentation = settings?.limitAccountPresentation || {};
+    const managedByProvider = new Map();
+    for (const [provider, key] of MANAGED_ACCOUNT_SETTINGS) {
+      const entries = settings?.[key];
+      if (Array.isArray(entries) && entries.length > 0) managedByProvider.set(provider, entries);
+    }
+    const ownersByProvider = new Map();
+    const ownersFor = (provider) => {
+      if (ownersByProvider.has(provider)) return ownersByProvider.get(provider);
+      const list = [
+        ...(slotLists?.[provider] || []).filter((slot) => slot && !slot.credentialFor),
+        ...(managedByProvider.get(provider) || []).filter(Boolean)
+      ];
+      ownersByProvider.set(provider, list);
+      return list;
+    };
+    const regionMatches = (provider, rowRegion, candidate) => (
+      provider !== 'alibaba' || !rowRegion || (alibabaRegionOf(candidate) || 'cn') === rowRegion
+    );
+    return records.map((row) => {
+      const provider = String(row?.provider || '').trim().toLowerCase();
+      if (!provider) return row;
+      const rowKey = String(row?.accountKey || '').trim();
+      const rowAliases = [
+        row?.webAccountKey,
+        ...(Array.isArray(row?.accountKeyAliases) ? row.accountKeyAliases : [])
+      ].map((key) => String(key === null || key === undefined ? '' : key).trim()).filter((key) => key && key !== rowKey);
+      const rowRegion = provider === 'alibaba' ? (alibabaRegionOf(row) || 'cn') : '';
+      const owners = ownersFor(provider).filter((entry) => regionMatches(provider, rowRegion, entry));
+
+      // Current keys owned by *other* live rows in this pass: an alias slot
+      // whose own current key belongs to another live row must never claim this row.
+      const otherRecordCurrentKeys = new Set();
+      for (const peer of records) {
+        if (peer === row || String(peer?.provider || '').trim().toLowerCase() !== provider) continue;
+        const peerKey = presentationSelectionKey(provider, peer.accountKey, provider === 'alibaba' ? (alibabaRegionOf(peer) || 'cn') : '');
+        if (peerKey && peerKey !== presentationSelectionKey(provider, rowKey, rowRegion)) {
+          otherRecordCurrentKeys.add(peerKey);
+        }
+      }
+      const isOwnedByOtherRecord = (entry) => {
+        const entryKey = presentationSelectionKey(provider, entry?.accountKey, provider === 'alibaba' ? (alibabaRegionOf(entry) || 'cn') : '');
+        return Boolean(entryKey && otherRecordCurrentKeys.has(entryKey));
+      };
+
+      // Prefer exact current-key ownership before falling back to aliases so a
+      // reused alias on another slot can never hijack the current owner's label.
+      const otherOwnersCurrentKeys = new Set(otherRecordCurrentKeys);
+      const owner = (rowKey && owners.find((entry) => String(entry.accountKey || '').trim() === rowKey))
+        || (rowKey && owners.find((entry) => !isOwnedByOtherRecord(entry) && accountKeyFamily(entry).has(rowKey)))
+        || (rowAliases.length > 0 && owners.find((entry) => {
+          if (isOwnedByOtherRecord(entry)) return false;
+          const entryKey = String(entry.accountKey || '').trim();
+          const entryFamily = accountKeyFamily(entry);
+          return rowAliases.some((alias) => alias === entryKey || entryFamily.has(alias));
+        }))
+        || null;
+
+      const region = rowRegion || (provider === 'alibaba' ? (alibabaRegionOf(owner) || 'cn') : '');
+      for (const entry of owners) {
+        if (entry === owner) continue;
+        const key = presentationSelectionKey(provider, entry.accountKey, provider === 'alibaba' ? (alibabaRegionOf(entry) || 'cn') : '');
+        if (key) otherOwnersCurrentKeys.add(key);
+      }
+
+      const labels = presentation[provider]?.labels;
+      const candidateKeys = [];
+      const addCurrent = (raw) => {
+        const key = presentationSelectionKey(provider, raw, region);
+        if (key && !candidateKeys.includes(key)) candidateKeys.push(key);
+      };
+      const addAlias = (raw) => {
+        const key = presentationSelectionKey(provider, raw, region);
+        if (key && !otherOwnersCurrentKeys.has(key) && !candidateKeys.includes(key)) candidateKeys.push(key);
+      };
+      addCurrent(owner?.accountKey);
+      addCurrent(rowKey);
+      for (const key of accountKeyFamily(owner)) addAlias(key);
+      for (const key of rowAliases) addAlias(key);
+
+      const labelKey = labels && candidateKeys.find((key) => Object.hasOwn(labels, key));
+      if (labelKey) {
+        const chosen = String(labels[labelKey] || '').trim();
+        if (chosen) {
+          const { displayNameCleared: _cleared, ...rest } = row;
+          return { ...rest, accountDisplayName: chosen };
+        }
+        const { accountDisplayName: _previous, ...cleared } = row;
+        return { ...cleared, displayNameCleared: true };
+      }
+      const ownerLabel = String(owner?.label || '').trim();
+      if (ownerLabel) {
+        const { displayNameCleared: _cleared, ...rest } = row;
+        return { ...rest, accountDisplayName: ownerLabel };
+      }
+      return row;
+    });
+  }
+
   // Default account title for providers that identify accounts by email or name.
   function accountTitleLabel(account, peers = [account], options = {}) {
     const resolvedPeers = Array.isArray(peers) && peers.length > 0 ? peers : [account];
     const baseLabelFor = (peer) => {
       if (peer?.accountDisplayName) return peer.accountDisplayName;
       const name = String(peer?.accountName || '').trim();
+      // Antigravity stores the Google profile display name in `accountName`,
+      // not an organization/workspace — never append it to a colliding or
+      // masked email; let uniqueAccountLabel use the opaque key fingerprint.
+      const suffix = String(peer?.provider || '').trim().toLowerCase() === 'antigravity' ? '' : name;
       return accountEmailLabel(peer, resolvedPeers, {
         maskEmail: options.maskEmail === true,
-        suffix: name
+        suffix
       }) || name;
     };
     return uniqueAccountLabel(account, resolvedPeers, baseLabelFor, { index: options.index });
@@ -489,6 +614,7 @@
     localLiveCodexProvider,
     maskEmailAddress,
     sameAccount,
+    withAccountDisplayNames,
     withConfiguredAccounts
   };
 });

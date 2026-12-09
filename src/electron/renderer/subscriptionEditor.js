@@ -53,11 +53,13 @@
   // account still names a plan the user may be paying for. Balance accounts are
   // included; the record kind says which shape is being recorded.
   /**
-   * @param {{ observed?: any[], configured?: any[], saved?: any[], maskEmail?: boolean, isPlaceholder?: (account: any) => boolean }} [input]
+   * @param {{ observed?: any[], configured?: any[], saved?: any[], maskEmail?: boolean, isPlaceholder?: (account: any) => boolean, applyDisplayNames?: ((accounts: any[]) => any[]) | null }} [input]
    */
-  function accountChoices({ observed = [], configured = [], saved = [], maskEmail = false, isPlaceholder = () => false } = {}) {
+  function accountChoices({ observed = [], configured = [], saved = [], maskEmail = false, isPlaceholder = () => false, applyDisplayNames = null } = {}) {
     const live = observed.filter((account) => !isPlaceholder(account)).map((account) => ({ ...account }));
-    const known = accountIdentityApi.withConfiguredAccounts(live, configured);
+    const knownBase = accountIdentityApi.withConfiguredAccounts(live, configured);
+    const known = typeof applyDisplayNames === 'function' ? applyDisplayNames(knownBase) : knownBase;
+    const knownLive = known.slice(0, live.length);
     // A stored binding also names an account while a device or credential is gone.
     for (const subscription of saved) {
       if (!subscription?.provider || !subscription.binding) continue;
@@ -68,7 +70,7 @@
       // Token/cookie-based providers heal rotated keys against the observed pool
       // before a saved-only row can claim the obsolete exact key.
       const healed = subscription.provider === 'workbuddy' ? null
-        : subscriptionApi.matchProviderAccount(subscription, live);
+        : subscriptionApi.matchProviderAccount(subscription, knownLive);
       const existing = healed || known.find((/** @type {any} */ provider) => {
         if (provider.provider !== account.provider) return false;
         if (account.accountKey) return accountIdentityApi.accountKeyFamily(provider).has(account.accountKey);
@@ -77,7 +79,7 @@
         return !provider.accountKey && !provider.accountEmail && !provider.email && !provider.accountName;
       });
       if (existing) {
-        if (!existing.accountName) existing.accountName = account.accountName;
+        if (!existing.accountName && !existing.displayNameCleared) existing.accountName = account.accountName;
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
       } else known.push(account);
     }
@@ -88,10 +90,11 @@
       return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
         && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
     });
-    const choices = visible.map((/** @type {any} */ provider) => {
+    const decorated = typeof applyDisplayNames === 'function' ? applyDisplayNames(visible) : visible;
+    const choices = decorated.map((/** @type {any} */ provider) => {
       // A label only needs to tell apart accounts of the same service: one email
       // on Codex and Grok is two different records, not a collision to hash.
-      const peers = visible.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
+      const peers = decorated.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
       const titled = accountIdentityApi.accountTitleLabel(provider, peers, { maskEmail, index: peers.indexOf(provider) });
       // MiniMax lane labels distinguish Code from API when no email or name does.
       const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';

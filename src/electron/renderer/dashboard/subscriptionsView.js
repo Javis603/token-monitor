@@ -79,9 +79,13 @@
     // Every account the user configured, paused ones included, beside what
     // reports right now — the same pool the widget's account picker offers.
     function getAccounts() {
+      const settings = deps.getSettings();
       const combined = accountIdentityApi.withConfiguredAccounts(deps.getStats()?.limits?.providers || [],
-        accountIdentityApi.configuredAccounts(deps.getSettings(), slotLists));
-      return accountIdentityApi.dedupeAccounts(combined);
+        accountIdentityApi.configuredAccounts(settings, slotLists));
+      const deduped = accountIdentityApi.dedupeAccounts(combined);
+      return accountIdentityApi?.withAccountDisplayNames
+        ? accountIdentityApi.withAccountDisplayNames(deduped, settings, slotLists)
+        : deduped;
     }
 
     // What the editor offers to bind a record to, by the rules Settings uses.
@@ -91,7 +95,10 @@
         observed: accountIdentityApi.dedupeAccounts(deps.getStats()?.limits?.providers || []),
         configured: accountIdentityApi.configuredAccounts(settings, slotLists),
         saved: settings?.subscriptions || [],
-        maskEmail: settings?.maskLimitAccountEmails === true
+        maskEmail: settings?.maskLimitAccountEmails === true,
+        applyDisplayNames: accountIdentityApi?.withAccountDisplayNames
+          ? (list) => accountIdentityApi.withAccountDisplayNames(list, settings, slotLists)
+          : null
       });
     }
 
@@ -165,13 +172,17 @@
     }
 
     function accountIdentityFor(sub, account) {
-      return {
+      const identity = {
         ...(account || {}),
         provider: account?.provider || sub.provider,
         accountKey: account?.accountKey || sub.binding?.accountKey || '',
-        accountName: account?.accountName || sub.binding?.profileName || '',
+        accountName: account?.accountName || (account?.displayNameCleared ? '' : sub.binding?.profileName || ''),
         accountEmail: account?.accountEmail || sub.binding?.accountEmail || ''
       };
+      if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey && accountIdentityApi?.withAccountDisplayNames) {
+        return accountIdentityApi.withAccountDisplayNames([identity], deps.getSettings(), slotLists)[0];
+      }
+      return identity;
     }
 
     function groupAccountPeers(group, accounts = []) {
@@ -189,6 +200,11 @@
           ...prev,
           provider: prev.provider || next.provider,
           accountKey: prev.accountKey || next.accountKey,
+          // A matched live account's presentation (including an explicit clear)
+          // wins over stale renames attached to an offline saved-key peer.
+          accountDisplayName: slot.matched
+            ? (prev.accountDisplayName || '')
+            : (prev.accountDisplayName || next.accountDisplayName || ''),
           accountName: prev.accountName || next.accountName,
           accountEmail: prev.accountEmail || next.accountEmail
         };

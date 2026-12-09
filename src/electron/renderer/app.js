@@ -4116,7 +4116,10 @@ function subscriptionAccountChoices() {
     configured: accountIdentityApi.configuredAccounts(state.settings, accountSlotLists),
     saved: state.settings?.subscriptions || [],
     maskEmail: state.settings?.maskLimitAccountEmails === true,
-    isPlaceholder: (provider) => limitProviderPresentationApi.isWorkbuddyPlaceholder(provider)
+    isPlaceholder: (provider) => limitProviderPresentationApi.isWorkbuddyPlaceholder(provider),
+    applyDisplayNames: accountIdentityApi?.withAccountDisplayNames
+      ? (list) => accountIdentityApi.withAccountDisplayNames(list, state.settings, accountSlotLists)
+      : null
   });
 }
 
@@ -4126,7 +4129,10 @@ function subscriptionDisplayAccounts() {
   const observed = limitProvidersForSubscriptions()
     .filter((provider) => !limitProviderPresentationApi.isWorkbuddyPlaceholder(provider));
   const configured = accountIdentityApi.configuredAccounts(state.settings, accountSlotLists);
-  return accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(observed, configured));
+  const deduped = accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(observed, configured));
+  return accountIdentityApi?.withAccountDisplayNames
+    ? accountIdentityApi.withAccountDisplayNames(deduped, state.settings, accountSlotLists)
+    : deduped;
 }
 
 // The plan the account already reports ("Pro", "Plus") is nearly always what the
@@ -4140,13 +4146,17 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionAccountIdentity(subscription, account) {
-  return {
+  const identity = {
     ...(account || {}),
     provider: account?.provider || subscription.provider,
     accountKey: account?.accountKey || subscription.binding?.accountKey || '',
-    accountName: account?.accountName || subscription.binding?.profileName || '',
+    accountName: account?.accountName || (account?.displayNameCleared ? '' : subscription.binding?.profileName || ''),
     accountEmail: account?.accountEmail || subscription.binding?.accountEmail || ''
   };
+  if (!account && !identity.accountDisplayName && !identity.displayNameCleared && identity.accountKey && accountIdentityApi?.withAccountDisplayNames) {
+    return accountIdentityApi.withAccountDisplayNames([identity], state.settings, accountSlotLists)[0];
+  }
+  return identity;
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
@@ -4364,9 +4374,11 @@ function renderSubscriptionRows() {
   }
 
   const providers = subscriptionAccountChoices().map((choice) => choice.provider);
+  const displayAccounts = subscriptionDisplayAccounts();
   for (const group of groups) {
     const records = group.records.filter(({ subscription, status }) => subscriptionSettingsShowsRecord(subscription, status));
     if (records.length === 0) continue;
+    const peers = subscriptionGroupAccountPeers(group, displayAccounts);
     listEl.append(subscriptionSettingsGroupLabel(group, records));
     for (const { subscription, status } of records) {
       const account = subscriptionApi.isBoundSubscription(subscription)
@@ -4385,7 +4397,7 @@ function renderSubscriptionRows() {
       const title = document.createElement('span');
       title.className = 'subscription-row-title';
       const titleText = document.createElement('span');
-      titleText.textContent = subscriptionRecordTitle(subscription, account, today);
+      titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
       if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
       title.append(titleText, ...subscriptionRowTags(subscription, status));
       const meta = document.createElement('span');
@@ -9295,6 +9307,11 @@ function subscriptionGroupAccountPeers(group, accounts = []) {
       ...prev,
       provider: prev.provider || next.provider,
       accountKey: prev.accountKey || next.accountKey,
+      // A matched live account's presentation (including an explicit clear)
+      // wins over stale renames attached to an offline saved-key peer.
+      accountDisplayName: slot.matched
+        ? (prev.accountDisplayName || '')
+        : (prev.accountDisplayName || next.accountDisplayName || ''),
       accountName: prev.accountName || next.accountName,
       accountEmail: prev.accountEmail || next.accountEmail
     };

@@ -25,16 +25,14 @@
 })(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionTextApi(limitProviders, subscriptionApi) {
   const CATALOG = limitProviders?.LIMIT_PROVIDER_CATALOG || [];
 
-  // The provider's own name, preferring the `settingsLabel` a provider carries
-  // only when it differs from its display label (Claude Code vs Claude). The
-  // catalog's LIMIT_PROVIDER_LABELS map drops that distinction, so it is read
-  // off the entries here instead.
+  // The provider's display name (Claude rather than the Claude Code CLI
+  // settings label — a paid Claude subscription covers the whole service).
   function providerLabel(providerId, t) {
     if (subscriptionApi?.isCustomProvider?.(providerId)) {
       return typeof t === 'function' ? t('settings.subscriptions.customService') : 'Custom';
     }
     const entry = CATALOG.find((provider) => provider.id === providerId);
-    return entry?.settingsLabel || entry?.label || providerId;
+    return entry?.label || providerId;
   }
 
   function serviceLabel(subscription, t) {
