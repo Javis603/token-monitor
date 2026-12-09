@@ -509,7 +509,7 @@
     const { clientLabel, titleParts, modelLabel } = sessionTitleParts(
       { ...session, client },
       labels,
-      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude Code' : client,
+      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude' : client,
       session?.model
     );
     const cacheLabel = tokenDataUnavailable ? '' : cacheHitLabel(session);

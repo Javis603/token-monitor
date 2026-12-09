@@ -46,7 +46,7 @@
   // not honour TOKSCALE_EXTRA_DIRS. This is an axis of its own, not a
   // collection "mode": self-synced clients are tracked in selfSyncThrottle.js.
   const CLIENT_CATALOG = Object.freeze([
-    { id: 'claude', label: 'Claude Code' },
+    { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
     { id: 'opencode', label: 'OpenCode' },
     { id: 'hermes', label: 'Hermes Agent' },
