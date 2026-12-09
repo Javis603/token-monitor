@@ -53,11 +53,14 @@
   // account still names a plan the user may be paying for. Balance accounts are
   // included; the record kind says which shape is being recorded.
   /**
-   * @param {{ observed?: any[], configured?: any[], saved?: any[], maskEmail?: boolean, isPlaceholder?: (account: any) => boolean }} [input]
+   * @param {{ observed?: any[], configured?: any[], saved?: any[], maskEmail?: boolean, isPlaceholder?: (account: any) => boolean, applyDisplayNames?: ((accounts: any[]) => any[]) | null }} [input]
    */
-  function accountChoices({ observed = [], configured = [], saved = [], maskEmail = false, isPlaceholder = () => false } = {}) {
+  function accountChoices({ observed = [], configured = [], saved = [], maskEmail = false, isPlaceholder = () => false, applyDisplayNames = null } = {}) {
     const live = observed.filter((account) => !isPlaceholder(account)).map((account) => ({ ...account }));
-    const known = accountIdentityApi.withConfiguredAccounts(live, configured);
+    const knownBase = accountIdentityApi.withConfiguredAccounts(live, configured);
+    const known = typeof applyDisplayNames === 'function' ? applyDisplayNames(knownBase) : knownBase;
+    const knownLive = known.slice(0, live.length);
+    const savedOnly = new Set();
     // A stored binding also names an account while a device or credential is gone.
     for (const subscription of saved) {
       if (!subscription?.provider || !subscription.binding) continue;
@@ -68,7 +71,7 @@
       // Token/cookie-based providers heal rotated keys against the observed pool
       // before a saved-only row can claim the obsolete exact key.
       const healed = subscription.provider === 'workbuddy' ? null
-        : subscriptionApi.matchProviderAccount(subscription, live);
+        : subscriptionApi.matchProviderAccount(subscription, knownLive);
       const existing = healed || known.find((/** @type {any} */ provider) => {
         if (provider.provider !== account.provider) return false;
         if (account.accountKey) return accountIdentityApi.accountKeyFamily(provider).has(account.accountKey);
@@ -77,9 +80,22 @@
         return !provider.accountKey && !provider.accountEmail && !provider.email && !provider.accountName;
       });
       if (existing) {
-        if (!existing.accountName) existing.accountName = account.accountName;
+        if (!existing.accountName && !existing.displayNameCleared && account.accountName) {
+          const rotatedClear = Boolean(
+            account.accountKey && account.accountKey !== existing.accountKey
+            && !existing.accountDisplayName && typeof applyDisplayNames === 'function'
+            && applyDisplayNames([...known, account]).at(-1)?.displayNameCleared
+          );
+          if (!rotatedClear) existing.accountName = account.accountName;
+        }
         if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
-      } else known.push(account);
+      } else {
+        // Defer saved-only decoration until the full `visible` pool is built so
+        // binding order never changes slot ownership; keep `accountName` intact
+        // on the choice for binding persistence and mask cleared names for display.
+        savedOnly.add(account);
+        known.push(account);
+      }
     }
     const visible = known.filter((/** @type {any} */ provider) => {
       if (!provider?.provider) return false;
@@ -88,11 +104,19 @@
       return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
         && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
     });
-    const choices = visible.map((/** @type {any} */ provider) => {
+    const savedOnlyFlags = visible.map((/** @type {any} */ provider) => savedOnly.has(provider));
+    const decorated = typeof applyDisplayNames === 'function' ? applyDisplayNames(visible) : visible;
+    const displayPeers = decorated.map((/** @type {any} */ provider, /** @type {number} */ index) => (
+      savedOnlyFlags[index] && provider?.displayNameCleared
+        ? { ...provider, accountName: '' }
+        : provider
+    ));
+    const choices = decorated.map((/** @type {any} */ provider, /** @type {number} */ index) => {
       // A label only needs to tell apart accounts of the same service: one email
       // on Codex and Grok is two different records, not a collision to hash.
-      const peers = visible.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
-      const titled = accountIdentityApi.accountTitleLabel(provider, peers, { maskEmail, index: peers.indexOf(provider) });
+      const displayProvider = displayPeers[index];
+      const peers = displayPeers.filter((/** @type {any} */ peer) => peer.provider === provider.provider);
+      const titled = accountIdentityApi.accountTitleLabel(displayProvider, peers, { maskEmail, index: peers.indexOf(displayProvider) });
       // MiniMax lane labels distinguish Code from API when no email or name does.
       const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';
       return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider) };

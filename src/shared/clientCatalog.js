@@ -50,7 +50,7 @@
   // (providers/<id>/usage.js) and no tokscale build accepts its id, so the
   // collector keeps it out of every --client list (tokscaleClientFilter).
   const CLIENT_CATALOG = Object.freeze([
-    { id: 'claude', label: 'Claude Code' },
+    { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
     { id: 'opencode', label: 'OpenCode' },
     { id: 'hermes', label: 'Hermes Agent' },

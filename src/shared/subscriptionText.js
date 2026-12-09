@@ -25,10 +25,8 @@
 })(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionTextApi(limitProviders, subscriptionApi) {
   const CATALOG = limitProviders?.LIMIT_PROVIDER_CATALOG || [];
 
-  // The provider's own name, preferring the `settingsLabel` a provider carries
-  // only when it differs from its display label (Claude Code vs Claude). The
-  // catalog's LIMIT_PROVIDER_LABELS map drops that distinction, so it is read
-  // off the entries here instead.
+  // Configured/paid provider name (uses `settingsLabel` when present, e.g.
+  // "Z.ai / GLM", and falls back to the catalog's display `label`).
   function providerLabel(providerId, t) {
     if (subscriptionApi?.isCustomProvider?.(providerId)) {
       return typeof t === 'function' ? t('settings.subscriptions.customService') : 'Custom';
