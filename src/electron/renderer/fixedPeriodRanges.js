@@ -3,12 +3,13 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorFixedPeriodRanges = api;
 })(typeof window !== 'undefined' ? window : null, function createFixedPeriodRangesApi() {
-  const MONTH_MODES = Object.freeze(['month', 'yesterday', 'week', 'last7', 'last30']);
-  const PERIOD_TAB_OPTIONS = Object.freeze(['today', 'yesterday', 'week', 'last7', 'month', 'last30', 'allTime']);
+  const MONTH_MODES = Object.freeze(['month', 'last24h', 'yesterday', 'week', 'last7', 'last30']);
+  const PERIOD_TAB_OPTIONS = Object.freeze(['today', 'last24h', 'yesterday', 'week', 'last7', 'month', 'last30', 'allTime']);
   const MIN_PERIOD_TABS = 3;
   const MAX_PERIOD_TABS = 6;
   const LABELS = Object.freeze({
     today: 'DAY',
+    last24h: '24H',
     month: 'MONTH',
     allTime: 'TOTAL',
     yesterday: 'YDAY',
@@ -89,8 +90,30 @@
     return true;
   }
 
+  function isRolling24h(value) {
+    return value === 'last24h';
+  }
+
   function isDerived(value) {
-    return value === 'yesterday' || value === 'week' || value === 'last7' || value === 'last30';
+    return value === 'last24h' || value === 'yesterday' || value === 'week' || value === 'last7' || value === 'last30';
+  }
+
+  function rolling24hWindowMatches(window, options = {}) {
+    if (!window || typeof window !== 'object') return false;
+    const nowDate = options.now instanceof Date
+      ? options.now
+      : Number.isFinite(Number(options.now))
+        ? new Date(Number(options.now))
+        : new Date();
+    if (Number.isNaN(nowDate.getTime())) return false;
+    const todayKey = normalizeDateKey(options.todayKey) || localDayKey(nowDate);
+    if (!todayKey || window.todayKey !== todayKey) return false;
+    const hour = Number(window.hour);
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) return false;
+    if (options.now !== undefined || !options.todayKey || options.todayKey === localDayKey(nowDate)) {
+      return hour === nowDate.getHours();
+    }
+    return true;
   }
 
   function slotForSelection(value) {
@@ -556,6 +579,9 @@
 
   function fixedPeriodSnapshotFromDevices(selection, sources, options = {}) {
     if (!isDerived(selection)) return { status: 'native', period: null, range: null, devices: [] };
+    if (isRolling24h(selection)) {
+      return { status: 'unavailable', reason: 'last24hLocalOnly', period: null, range: null, devices: [] };
+    }
     if (options.historyEnabled === false) {
       return { status: 'unavailable', reason: 'historyDisabled', period: null, range: null, devices: [] };
     }
@@ -713,6 +739,9 @@
 
   function fixedPeriodSnapshot(selection, options = {}) {
     if (!isDerived(selection)) return { status: 'native', selection, period: null, range: null };
+    if (isRolling24h(selection)) {
+      return { status: 'unavailable', selection, reason: 'last24hUnavailable', period: null, range: null };
+    }
     if (options.historyEnabled === false) return { status: 'unavailable', selection, reason: 'historyDisabled', period: null, range: null };
     if (options.historyAvailable !== true) return { status: 'unavailable', selection, reason: 'historyUnavailable', period: null, range: null };
     const range = rangeForSelection(selection, options);
@@ -729,12 +758,35 @@
     };
   }
 
-  // Local mode publishes this machine's Yesterday / Week / Last 7 days / Last 30 days as
-  // scanned periods with sessions and projects (collector.js). Use one only
-  // for the range this calendar would draw: a locale or date the collector did
-  // not compose for falls back to the History-derived snapshot.
+  // Local mode publishes this machine's Last 24 hours / Yesterday / Week /
+  // Last 7 days / Last 30 days as scanned periods (collector.js). Use one only
+  // for the range this calendar (or local hour, for last24h) would draw.
   function nativeRangeSnapshot(selection, stats, options = {}) {
     if (!isDerived(selection)) return null;
+    if (isRolling24h(selection)) {
+      const window = stats?.rolling24hWindow;
+      const period = stats?.periods?.last24h;
+      if (!window || !period || typeof period !== 'object') return null;
+      if (!rolling24hWindowMatches(window, options)) return null;
+      return {
+        status: 'ready',
+        selection: 'last24h',
+        reason: '',
+        native: true,
+        detailsAvailable: period.last24hSessionsExact === true,
+        range: {
+          start: window.yesterdayKey,
+          end: window.todayKey,
+          startHourKey: window.startHourKey,
+          endHourKey: window.endHourKey,
+          startsAt: window.startsAt,
+          endsAt: window.endsAt,
+          startsAtMs: window.startsAtMs,
+          endsAtMs: window.endsAtMs
+        },
+        period
+      };
+    }
     const window = stats?.nativeRangeWindows?.[selection];
     const period = stats?.periods?.[selection];
     if (!window || !period || typeof period !== 'object') return null;
@@ -768,7 +820,10 @@
 
   function supportsBreakdown(selection, breakdown, options = {}) {
     if (!isDerived(selection)) return true;
-    if (breakdown === 'session' || breakdown === 'project') return options.native === true;
+    if (breakdown === 'session' || breakdown === 'project') {
+      if (isRolling24h(selection)) return options.detailsAvailable === true;
+      return options.native === true;
+    }
     if (breakdown === 'device') return options.deviceRowsAvailable === true;
     return true;
   }
@@ -791,6 +846,7 @@
     fixedPeriodSnapshot,
     fixedPeriodSnapshotFromDevices,
     isDerived,
+    isRolling24h,
     joinDeviceHistorySources,
     localDayKey,
     nativeRangeSnapshot,
@@ -798,6 +854,7 @@
     handlePeriodMenuNavigation,
     normalizeMonthMode,
     normalizePeriodTabOrder,
+    rolling24hWindowMatches,
     periodMenuTargetIndex,
     readySnapshotForSelection,
     rangeForSelection,

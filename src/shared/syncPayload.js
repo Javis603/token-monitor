@@ -243,6 +243,8 @@ function buildSyncPayload(summary, {
   // shape and every Hub keep deriving ranges from History.
   delete payload.nativeRanges;
   delete payload.nativeRangeWindows;
+  delete payload.rolling24hPeriod;
+  delete payload.rolling24hWindow;
   delete payload.nativeRangeDays;
   delete payload.dailySessionPeriods;
   const projectsEnabled = summary.projectsEnabled !== false;

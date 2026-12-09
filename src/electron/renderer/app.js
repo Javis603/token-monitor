@@ -5731,11 +5731,13 @@ function applySessionDetailResult(request, options) {
   renderSessionDetail(options);
 }
 
-// A native range's turns are its days; other periods keep their names.
+// A native range's turns are its days (or exact hour window for last24h);
+// other periods keep their names.
 function sessionDetailPeriod() {
   const range = currentNativeRangeSnapshot()?.range
     || (state.fixedPeriodSnapshot?.selection === state.period && state.fixedPeriodSnapshot.detailsAvailable && state.fixedPeriodSnapshot.devices
       .find(device => device.deviceId === state.settings?.deviceId)?.range);
+  if (range?.startsAtMs && range?.endsAtMs) return `time:${range.startsAtMs}:${range.endsAtMs}`;
   return range ? `range:${range.start}:${range.end}` : state.period;
 }
 
@@ -5803,7 +5805,7 @@ function sessionDetailLiveSignature() {
   return JSON.stringify([
     Number(entry.totalTokens) || 0,
     Number(entry.costUsd) || 0,
-    ...(String(detailPeriod || '').startsWith('range:') ? [detailPeriod] : [])
+    ...(String(detailPeriod || '').startsWith('range:') || String(detailPeriod || '').startsWith('time:') ? [detailPeriod] : [])
   ]);
 }
 
@@ -6793,6 +6795,7 @@ function canRenderNativeDevices() {
 }
 
 function syncedFixedPeriodKey(period = state.period) {
+  if (fixedPeriodRangesApi.isRolling24h?.(period)) return '';
   const stats = state.stats;
   const revisionMap = stats?.fixedRangeRevisions || {};
   const revisions = Object.entries(revisionMap).sort();
@@ -6956,6 +6959,19 @@ function requestSyncedFixedPeriod() {
 
 function buildFixedPeriodSnapshot() {
   if (!fixedPeriodRangesApi.isDerived(state.period)) return { status: 'native', period: null };
+  if (fixedPeriodRangesApi.isRolling24h?.(state.period)) {
+    const native = currentNativeRangeSnapshot('last24h');
+    if (native) return native;
+    if (state.stats?.nativeRangesPending) {
+      return { status: 'loading', selection: 'last24h', reason: 'loading', period: null };
+    }
+    return {
+      status: 'unavailable',
+      selection: 'last24h',
+      reason: state.mode === 'sync' ? 'last24hLocalOnly' : 'last24hUnavailable',
+      period: null
+    };
+  }
   const key = syncedFixedPeriodKey();
   const request = state.syncedFixedPeriod?.key === key ? state.syncedFixedPeriod : null;
   const cached = state.syncedFixedPeriodCache?.get(state.period);
@@ -7153,6 +7169,8 @@ function fixedPeriodMessageKey(snapshot, breakdown = '') {
     return breakdown === 'session' ? 'periodRange.sessionLoading' : 'periodRange.projectLoading';
   }
   if (snapshot?.status === 'loading') return 'periodRange.loading';
+  if (snapshot?.reason === 'last24hLocalOnly') return 'periodRange.last24hLocalOnly';
+  if (snapshot?.reason === 'last24hUnavailable') return 'periodRange.last24hUnavailable';
   if (breakdown === 'session') return 'periodRange.sessionUnavailable';
   if (breakdown === 'project') return 'periodRange.projectUnavailable';
   if (snapshot?.reason === 'historyDisabled') return 'periodRange.historyDisabled';
@@ -9876,7 +9894,8 @@ function periodContentAvailability() {
     detailUnavailable: derived && !fixedPeriodRangesApi.supportsBreakdown(state.period, state.breakdown, {
       deviceRowsAvailable: Array.isArray(state.fixedPeriodHistory?.deviceHistories)
         || (state.breakdown === 'device' && fixedPeriodDevices().length > 0),
-      native: state.fixedPeriodSnapshot?.native === true || state.fixedPeriodSnapshot?.detailsAvailable === true
+      native: state.fixedPeriodSnapshot?.native === true || state.fixedPeriodSnapshot?.detailsAvailable === true,
+      detailsAvailable: state.fixedPeriodSnapshot?.detailsAvailable === true
     })
   };
 }
@@ -9966,15 +9985,17 @@ function renderAppContent({ fromSearch = false } = {}) {
   renderViewSwitcher();
   const derivedPeriod = fixedPeriodRangesApi.isDerived(state.period);
   if (derivedPeriod) {
-    const signature = fixedPeriodHistorySignature();
-    if (!state.fixedPeriodHistoryRequested
-      || state.fixedPeriodHistorySignature !== signature
-      || state.fixedPeriodHistoryBusy) {
-      // Joining an existing background preload upgrades its completion into a
-      // visible repaint, so switching to a fixed range cannot remain on loading.
-      void loadFixedPeriodHistory();
+    if (!fixedPeriodRangesApi.isRolling24h?.(state.period)) {
+      const signature = fixedPeriodHistorySignature();
+      if (!state.fixedPeriodHistoryRequested
+        || state.fixedPeriodHistorySignature !== signature
+        || state.fixedPeriodHistoryBusy) {
+        // Joining an existing background preload upgrades its completion into a
+        // visible repaint, so switching to a fixed range cannot remain on loading.
+        void loadFixedPeriodHistory();
+      }
+      requestSyncedFixedPeriod();
     }
-    requestSyncedFixedPeriod();
     state.fixedPeriodSnapshot = buildFixedPeriodSnapshot();
     showFixedPeriod(state.fixedPeriodSnapshot);
   } else {
@@ -10318,7 +10339,7 @@ async function refreshStats(options = {}) {
     }
     applyCodexActiveAccountFromStats();
     const fixedPeriodRefresh = { force: forceFixedPeriodHistory, retryFailed: feedback || forceFixedPeriodHistory };
-    if (fixedPeriodRangesApi.isDerived(state.period)) {
+    if (fixedPeriodRangesApi.isDerived(state.period) && !fixedPeriodRangesApi.isRolling24h?.(state.period)) {
       if (syncedFixedPeriodKey() || canRenderNativeDevices()) statsRenderScheduler.request();
       await warmFixedPeriodHistory(fixedPeriodRefresh);
       statsRenderScheduler.request();
@@ -17158,8 +17179,10 @@ async function init() {
 // An open session follows a period change when the new period lists sessions,
 // re-reading its detail for the new period (and range); otherwise it closes.
 function followOpenSessionToPeriod() {
+  const nativeRange = currentNativeRangeSnapshot();
   if (state.openSession && fixedPeriodRangesApi.supportsBreakdown(state.period, 'session', {
-    native: Boolean(currentNativeRangeSnapshot())
+    native: Boolean(nativeRange),
+    detailsAvailable: nativeRange?.detailsAvailable === true
   })) {
     if (state.openSession.kind === 'session-group') {
       const period = state.stats?.periods?.[state.period];
@@ -18800,7 +18823,7 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     void syncContentForm?.refresh();
   }
   if (incomingStats) {
-    if (fixedPeriodRangesApi.isDerived(state.period)) {
+    if (fixedPeriodRangesApi.isDerived(state.period) && !fixedPeriodRangesApi.isRolling24h?.(state.period)) {
       // Keep the currently rendered range stable while a new History revision is
       // fetched; repaint once with the coherent snapshot instead of flashing an
       // intermediate loading layout.

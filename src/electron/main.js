@@ -598,7 +598,7 @@ if (!gotLock) app.exit(0);
 
 const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
+const PERIOD_MONTH_MODES = new Set(['month', 'last24h', 'yesterday', 'week', 'last7', 'last30']);
 
 function normalizePeriodMonthMode(value) {
   return PERIOD_MONTH_MODES.has(value) ? value : 'month';
@@ -6128,12 +6128,14 @@ function updateDesktopLiveRate(
 let edgeDockPeriodRead = null;
 let edgeDockPeriodTimer = null;
 
-function scheduleEdgeDockPeriodRollover(devices) {
+function scheduleEdgeDockPeriodRollover(devices, visibleStats = null) {
   clearTimeout(edgeDockPeriodTimer);
   edgeDockPeriodTimer = null;
   if (!devices) return;
   const now = Date.now();
   let deadline = new Date(now).setHours(24, 0, 0, 0);
+  const rollingEndsAt = Date.parse(visibleStats?.rolling24hWindow?.endsAt || '');
+  if (rollingEndsAt > now && rollingEndsAt < deadline) deadline = rollingEndsAt;
   for (const device of devices) {
     const boundary = fixedPeriodRangesApi.nextDeviceDayBoundary(device, now);
     if (boundary > now) deadline = Math.min(deadline, boundary);
@@ -6172,17 +6174,16 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
     return {};
   }
 
-  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || []);
+  scheduleEdgeDockPeriodRollover(mode === 'local' ? [] : visibleStats.devices || [], visibleStats);
   const todayKey = fixedPeriodRangesApi.localDayKey();
   const locale = collectorCalendarLocale();
   const native = {};
-  if (mode === 'local') {
-    for (const selection of selections) {
-      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
-      if (snapshot) native[selection] = snapshot.period;
-    }
+  for (const selection of selections) {
+    if (mode !== 'local' && selection !== 'last24h') continue;
+    const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+    if (snapshot) native[selection] = snapshot.period;
   }
-  const missing = selections.filter(selection => !native[selection]);
+  const missing = selections.filter(selection => selection !== 'last24h' && !native[selection]);
   const historyEnabled = settings?.historyEnabled !== false;
   // Use the captured stats, which owns the local scan reference used by the
   // sync resolver. Quota and presentation projections can copy that object.

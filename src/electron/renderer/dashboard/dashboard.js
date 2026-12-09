@@ -134,7 +134,7 @@ contentBlurApi?.create?.({
   root: els.shell || els.body
 });
 
-const PERIODS = ['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime'];
+const PERIODS = ['today', 'last24h', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime'];
 const dashboardSettings = {
   popover: document.getElementById('dashSettings'),
   trigger: document.getElementById('dashSettingsTrigger'),
@@ -3523,13 +3523,17 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   const nativeWindow = deviceWindows ? (Object.hasOwn(deviceWindows, owner) ? deviceWindows[owner] : null)
     : state.stats?.nativeRangeWindows?.[periodKey];
   const fixedRange = fixedPeriodRangesApi?.isDerived?.(periodKey)
-    ? (nativeWindow?.start && nativeWindow?.end
-      ? nativeWindow
-      : fixedPeriodRangesApi.rangeForSelection?.(periodKey, { locale: state.settings?.locale || state.locale }))
+    ? (fixedPeriodRangesApi.isRolling24h?.(periodKey)
+      ? state.stats?.rolling24hWindow
+      : (nativeWindow?.start && nativeWindow?.end
+        ? nativeWindow
+        : fixedPeriodRangesApi.rangeForSelection?.(periodKey, { locale: state.settings?.locale || state.locale })))
     : null;
-  const detailPeriod = fixedRange?.start && fixedRange?.end
-    ? `range:${fixedRange.start}:${fixedRange.end}`
-    : (periodKey === 'allTime' ? 'total' : periodKey);
+  const detailPeriod = fixedRange?.startsAtMs && fixedRange?.endsAtMs
+    ? `time:${fixedRange.startsAtMs}:${fixedRange.endsAtMs}`
+    : fixedRange?.start && fixedRange?.end
+      ? `range:${fixedRange.start}:${fixedRange.end}`
+      : (periodKey === 'allTime' ? 'total' : periodKey);
   void window.tokenMonitor.getSessionDetail({
     client: s.client,
     sessionId: s.sessionId,
@@ -3910,7 +3914,11 @@ function applyLocalSessionActivity(stats) {
 }
 
 function isSyncedDerivedPeriod(periodKey) {
-  return Boolean(typeof fixedPeriodRangesApi !== 'undefined' && fixedPeriodRangesApi?.isDerived?.(periodKey));
+  return Boolean(
+    typeof fixedPeriodRangesApi !== 'undefined'
+    && fixedPeriodRangesApi?.isDerived?.(periodKey)
+    && !fixedPeriodRangesApi?.isRolling24h?.(periodKey)
+  );
 }
 
 function isSyncedSessionPeriodKey(periodKey) {
@@ -3988,6 +3996,14 @@ function revalidateSyncedPeriodOnRender() {
   const stats = latestBaseStats;
   if (!isSyncedDerivedPeriod(periodKey)) {
     renderedFixedCalendar = null;
+    if (typeof fixedPeriodRangesApi !== 'undefined' && fixedPeriodRangesApi?.isRolling24h?.(periodKey)) {
+      const now = Date.now();
+      const endsAt = Date.parse(stats?.rolling24hWindow?.endsAt || '');
+      if (endsAt > now) return endsAt;
+      const nextHour = new Date(now);
+      nextHour.setMinutes(60, 0, 0);
+      return nextHour.getTime();
+    }
     const entry = syncedSessionPagesByPeriod.get(periodKey);
     if (stats && entry && entry.revisionsKey !== syncedSessionPagesRevisionsKey(stats, periodKey)) {
       const base = allTimeSessions ? allTimeSessions.attach(stats) : stats;

@@ -22,12 +22,25 @@ function attachLocalNativeRanges(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   const ranges = localDevice?.nativeRanges;
   const windows = localDevice?.nativeRangeWindows;
-  if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return stats;
+  const hasRanges = ranges && typeof ranges === 'object' && windows && typeof windows === 'object';
+  const hasRolling24h = Boolean(
+    localDevice?.rolling24hPeriod
+    && typeof localDevice.rolling24hPeriod === 'object'
+    && localDevice?.rolling24hWindow
+    && typeof localDevice.rolling24hWindow === 'object'
+  );
+  if (!hasRanges && !hasRolling24h) return stats;
   stats.periods = { ...stats.periods };
-  for (const [name, period] of Object.entries(ranges)) {
-    if (period && typeof period === 'object' && windows[name]) stats.periods[name] = period;
+  if (hasRanges) {
+    for (const [name, period] of Object.entries(ranges)) {
+      if (period && typeof period === 'object' && windows[name]) stats.periods[name] = period;
+    }
+    stats.nativeRangeWindows = windows;
   }
-  stats.nativeRangeWindows = windows;
+  if (hasRolling24h) {
+    stats.periods.last24h = localDevice.rolling24hPeriod;
+    stats.rolling24hWindow = localDevice.rolling24hWindow;
+  }
   return stats;
 }
 
@@ -233,6 +246,19 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     hubStats?.deviceHistoryRevision || hubStats?.historyRevision || ''
   )}:${deviceHistoryRevision([localDevice])}`;
   attachLocalNativeViews(displayStats, localDevice);
+  if (displayStats.devices.length === 1
+    && String(displayStats.devices[0]?.deviceId || '') === localDeviceId
+    && localDevice.rolling24hPeriod && typeof localDevice.rolling24hPeriod === 'object'
+    && localDevice.rolling24hWindow && typeof localDevice.rolling24hWindow === 'object') {
+    displayStats.periods = { ...displayStats.periods, last24h: localDevice.rolling24hPeriod };
+    displayStats.rolling24hWindow = localDevice.rolling24hWindow;
+  } else {
+    delete displayStats.rolling24hWindow;
+    if (displayStats.periods && hasOwn(displayStats.periods, 'last24h')) {
+      displayStats.periods = { ...displayStats.periods };
+      delete displayStats.periods.last24h;
+    }
+  }
 
   for (const key of ['sessionDetailsOmitted', 'periodProjectsOmitted']) {
     if (hasOwn(aggregate, key)) displayStats[key] = aggregate[key];

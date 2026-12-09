@@ -13,6 +13,13 @@ const { abortReason, throwIfAborted } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
+const {
+  activeClientsInPeriod,
+  composeRolling24h,
+  matchingYesterdayHourly,
+  nextLocalHourBoundaryMs,
+  parseHourlyClientEntries
+} = require('./usage/rolling24h');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
 const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
@@ -488,6 +495,7 @@ function resetTokscaleCapabilityCache() {
   // Leaving it behind would keep a replaced binary pinned to the fallback grouping.
   tokscaleWorkspaceGroupBySupport.clear();
   tokscaleWindowSupport.clear();
+  tokscaleHourlyUnsupported.clear();
 }
 
 // Exit code 2 alone is clap's generic "argument parsing failed" code, not a
@@ -663,6 +671,7 @@ function runTokscale({
 // binary: an older build rejects the flag, and that answer is cached per binary
 // identity so later ticks go straight to the serial scans.
 const tokscaleWindowSupport = new Map();
+const tokscaleHourlyUnsupported = new Set();
 const TOKSCALE_WINDOW_SCHEMA_VERSION = 1;
 // `--window` accepts only real calendar days. A plain `--since` compares day
 // strings, so a start such as 2026-02-30 keeps working through the serial scans.
@@ -785,6 +794,88 @@ async function runTokscaleWindows({ windows, ...input }) {
     throw new Error('tokscale --window output has an unsupported shape');
   }
   return json.windows;
+}
+
+function isUnknownTokscaleHourlyError(error) {
+  return Boolean(error) && /unrecognized subcommand 'hourly'|unexpected argument/i.test(error?.tokscaleStderr || '');
+}
+
+// Reads a single closed day's per-hour breakdown for one client via
+// `tokscale hourly --json`. Never passes `--bucket-timezone` because tokscale
+// rejects that flag on the `hourly` subcommand; local system timezone matches
+// local collection.
+async function runTokscaleHourly({
+  clients,
+  day,
+  commandTimeoutMs,
+  signal,
+  terminationOptions,
+  onTerminationUnconfirmed,
+  customScanPaths,
+  antigravityAcpPaths,
+  homeDir,
+  offline = false,
+  cursorLifecycleHeld = false,
+  offlinePricing = false
+}) {
+  throwIfAborted(signal);
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  if (tokscaleHourlyUnsupported.has(command.identity)) return null;
+  const requested = tokscaleClientFilter(clients);
+  if (!requested) return { entries: [] };
+  const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
+  if (!clientFilter) return { entries: [] };
+  const runArgs = (filter) => [
+    ...(offline || offlinePricing ? ['--offline'] : []),
+    'hourly', '--json', '--since', day, '--until', day,
+    '--client', filter, '--no-spinner'
+  ];
+  const subprocessOptions = {
+    operation: 'tokscale hourly',
+    terminationOptions,
+    onTerminationUnconfirmed
+  };
+  try {
+    return await runCursorAwareTokscale(clientFilter, () => (
+      spawnTokscaleJson(runArgs(clientFilter), commandTimeoutMs, command, signal, subprocessOptions).catch((error) => (
+        retryWithKnownCapabilities(error, requested, command, { entries: [] }, (filtered) => (
+          spawnTokscaleJson(runArgs(filtered), commandTimeoutMs, command, signal, subprocessOptions)
+        ), signal, {
+          terminationOptions,
+          onTerminationUnconfirmed
+        })
+      ))
+    ), signal, cursorLifecycleHeld);
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
+    if (isUnknownTokscaleHourlyError(error)) {
+      tokscaleHourlyUnsupported.add(command.identity);
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function collectYesterdayHourly({ yesterdayPeriod, yesterdayKey, options, runHourlyFn, commandTimeoutMs }) {
+  if (!yesterdayPeriod || typeof yesterdayPeriod !== 'object') return null;
+  const activeClients = activeClientsInPeriod(yesterdayPeriod);
+  if (!activeClients.length) return { dayKey: yesterdayKey, clients: {} };
+  // Unit tests stubbing runTokscale / runTokscaleWindows without runTokscaleHourly
+  // must not spawn the real vendored binary.
+  if ((options.runTokscale || options.runTokscaleWindows) && !options.runTokscaleHourly) return null;
+  const clients = {};
+  for (const clientId of activeClients) {
+    throwIfAborted(options.signal);
+    const json = await runHourlyFn({
+      clients: clientId,
+      day: yesterdayKey,
+      commandTimeoutMs,
+      signal: options.signal
+    });
+    if (!json || !Array.isArray(json.entries)) return null;
+    clients[clientId] = parseHourlyClientEntries(json, yesterdayKey, clientId);
+  }
+  return { dayKey: yesterdayKey, clients };
 }
 
 function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
@@ -1417,6 +1508,15 @@ async function collectUsageOnce(options) {
     assertCollectionCalendar();
     return graph;
   };
+  const runHourlyFn = options.runTokscaleHourly || ((input) => runTokscaleHourly({
+    ...input,
+    offlinePricing: options.offlinePricing,
+    customScanPaths: options.customScanPaths,
+    antigravityAcpPaths,
+    homeDir: options.homeDir,
+    terminationOptions: options.subprocessTerminationOptions,
+    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-hourly')
+  }));
   const collectWsl = options.collectWslUsage || collectWslUsageImpl;
   const probeWslStateFn = options.probeWslState || probeWslStateImpl;
   // Injectable only for the WSL-status gate, so tests can exercise the win32
@@ -1736,6 +1836,8 @@ async function collectUsageOnce(options) {
     ? options.weekStartsOn
     : 1;
   const todayKey = localTodayKey(collectedAt);
+  const yesterdayKey = dayKeyAddDays(todayKey, -1);
+  let yesterdayHourly = null;
   const upgradeRangeLinks = anchorUsed && sessionIdentitiesComplete && anchor.sessionIdentityVersion !== SESSION_IDENTITY_VERSION;
   const changedT3ThreadKeys = localSessionMetadataDeps.changedT3ThreadKeys;
   const refreshRangeLinks = changedT3ThreadKeys.size || localSessionMetadataDeps.revokedT3ThreadKeys.size;
@@ -1748,6 +1850,7 @@ async function collectUsageOnce(options) {
     const revokedLinks = localSessionMetadataDeps.revokedT3ThreadKeys;
     nativePastRanges = matchingNativePastRanges(anchor.nativePastRanges, todayKey,
       upgradeRangeLinks || refreshRangeLinks ? anchor.nativePastRanges?.weekStartsOn : weekStartsOn);
+    yesterdayHourly = matchingYesterdayHourly(anchor.yesterdayHourly, yesterdayKey);
     if ((upgradeRangeLinks || refreshRangeLinks) && nativePastRanges) {
       const periods = Object.fromEntries(Object.entries(nativePastRanges.periods).map(([name, period]) => [name, {
         ...period,
@@ -1779,6 +1882,21 @@ async function collectUsageOnce(options) {
     propagateTodayProjects(allTime, current, { ...localSessionMetadataDeps, projectsFromToday: true });
     propagateIdentity(allTime, { yesterday }, { ...localSessionMetadataDeps, projectsFromToday: true });
     nativePastRanges = { todayKey, weekStartsOn, starts, periods };
+  }
+  if (options.nativeRangesEnabled === true && nativePastRanges?.periods?.yesterday && !yesterdayHourly) {
+    try {
+      yesterdayHourly = await collectYesterdayHourly({
+        yesterdayPeriod: nativePastRanges.periods.yesterday,
+        yesterdayKey,
+        options,
+        runHourlyFn,
+        commandTimeoutMs
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw abortReason(options.signal);
+      if (typeof options.logger === 'function') options.logger(`yesterday hourly scan failed: ${error.message}`);
+      yesterdayHourly = null;
+    }
   }
 
   // WSL contribution (Windows only; no-op elsewhere). Full tick scans running WSL
@@ -1931,6 +2049,27 @@ async function collectUsageOnce(options) {
     const { yesterday, ...current } = nativeRangeSnapshot.nativeRanges;
     projectRetainedAntigravityTurns(today, Object.values(current), retainedAntigravityTurns);
   }
+  const rolling24hSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.periods?.yesterday
+    ? composeRolling24h({
+      yesterday: nativePastRanges.periods.yesterday,
+      yesterdayHourly,
+      today,
+      now: collectedAt,
+      allTimeSince,
+      wslAllTime: wslBundle.allTime,
+      codexDotsUsage,
+      projectsEnabled,
+      propagateTodayMetadata: (todayPeriod, targetPeriod) => {
+        propagateTodayProjects(todayPeriod, { last24h: targetPeriod }, {
+          ...localSessionMetadataDeps,
+          t3Titles: anchor?.t3Titles,
+          scanTitleClears
+        });
+        if (retainedAntigravityTurns) {
+          projectRetainedAntigravityTurns(todayPeriod, [targetPeriod], retainedAntigravityTurns);
+        }
+      }
+    }) : null;
 
   // One filesystem probe per tick, shared by the legacy status and the health
   // record below. Probing twice cost a second pass over every client's roots —
@@ -1968,6 +2107,7 @@ async function collectUsageOnce(options) {
     allTime,
     // Local only: syncPayload keeps these off the wire.
     ...nativeRangeSnapshot,
+    ...rolling24hSnapshot,
     // A full tick's past days, for the session archive only (usageTransform).
     ...(nativeRangeSnapshot && nativeDays && !anchorUsed
       ? { nativeRangeDays: Object.fromEntries(Object.entries(nativeDays).map(([key, period]) => [key, { sessions: period.sessions }])) }
@@ -2036,6 +2176,7 @@ async function collectUsageOnce(options) {
         // hidden or could not be read.
         nativePastRanges: { ...nativePastRanges, codexDotsUsage: codexLocalView ? codexDotsUsage : undefined }
       } : {}),
+      ...(yesterdayHourly ? { yesterdayHourly } : {}),
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
       ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {}),
       ...(options.dailySessionSyncEnabled === true && nativeDays ? { dailySessionPastDays: nativeDays } : {})
@@ -2550,6 +2691,7 @@ function startCollector(options) {
   let lastHistoryScanDurationMs = null;
   let rolloverHistoryPending = false;
   let rolloverHistoryRetryTimer = null;
+  let hourRolloverTimer = null;
   // Last full-scan snapshot; lets watch ticks scan only --today and derive
   // month/allTime exactly (applyPeriodDelta). Reset by every full tick.
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
@@ -2816,6 +2958,7 @@ function startCollector(options) {
           catalogProjects: saved.catalogProjects,
           ...(typeof saved.cursorSnapshotKey === 'string' ? { cursorSnapshotKey: saved.cursorSnapshotKey } : {}),
           ...(saved.nativePastRanges && typeof saved.nativePastRanges === 'object' ? { nativePastRanges: saved.nativePastRanges } : {}),
+          ...(saved.yesterdayHourly && typeof saved.yesterdayHourly === 'object' ? { yesterdayHourly: saved.yesterdayHourly } : {}),
           ...(options.dailySessionSyncEnabled === true && saved.dailySessionPastDays
             && typeof saved.dailySessionPastDays === 'object' && !Array.isArray(saved.dailySessionPastDays)
             ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
@@ -2891,6 +3034,7 @@ function startCollector(options) {
         // Watch ticks after a restart reuse the anchor; without its past days
         // the native ranges would wait for the next full scan.
         ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
+        ...(anchor.yesterdayHourly ? { yesterdayHourly: anchor.yesterdayHourly } : {}),
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
@@ -2901,6 +3045,31 @@ function startCollector(options) {
 
   function resolveWaiters(waiters, result) {
     for (const resolve of waiters) resolve(result);
+  }
+
+  function clearHourRolloverTimer() {
+    if (hourRolloverTimer) { clearTimeout(hourRolloverTimer); hourRolloverTimer = null; }
+  }
+
+  // Rolling 24h drops one closed yesterday hour at each local top of the hour.
+  // Schedule a lightweight anchored tick at that boundary so idle surfaces stay
+  // fresh without waiting for file activity or the next full scan.
+  function scheduleHourRollover() {
+    clearHourRolloverTimer();
+    if (stopped || options.nativeRangesEnabled !== true || !anchor?.yesterdayHourly) return;
+    const now = new Date();
+    const todayKey = localTodayKey(now);
+    if (anchor.dateKey !== todayKey) return;
+    const nextHourMs = nextLocalHourBoundaryMs(now);
+    const delayMs = Math.max(50, nextHourMs - now.getTime() + 50);
+    hourRolloverTimer = setTimeout(() => {
+      hourRolloverTimer = null;
+      if (stopped || !anchor?.yesterdayHourly) return;
+      const firedDay = localTodayKey(new Date());
+      if (anchor.dateKey !== firedDay) return;
+      void runTick('hour-rollover', { todayOnly: true });
+    }, delayMs);
+    hourRolloverTimer.unref?.();
   }
 
   function clearRolloverHistoryRetry() {
@@ -3249,6 +3418,7 @@ function startCollector(options) {
           ...(captured.nativeSessions ? { nativeSessions: captured.nativeSessions } : {}),
           ...(captured.nativeProjects ? { nativeProjects: captured.nativeProjects } : {}),
           ...(captured.nativePastRanges ? { nativePastRanges: captured.nativePastRanges } : {}),
+          ...(captured.yesterdayHourly ? { yesterdayHourly: captured.yesterdayHourly } : {}),
           ...(captured.dailySessionPastDays ? { dailySessionPastDays: captured.dailySessionPastDays } : {}),
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
@@ -3334,7 +3504,11 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
+        if (captured.yesterdayHourly && !anchor.yesterdayHourly) {
+          anchor.yesterdayHourly = captured.yesterdayHourly;
+          anchorChanged = true;
+        }
+        anchorChanged = anchorChanged || titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) return true;
@@ -3355,6 +3529,7 @@ function startCollector(options) {
       }
       cachedAntigravityToday = captured?.scannedAntigravityToday ?? cachedAntigravityToday;
       publishedAntigravityMetadata = antigravityMetadata;
+      scheduleHourRollover();
       if (includeHistory) {
         // Only restore the old baseline when publication kept the old History.
         const reconciled = nextHistoryBaseline || (summary.history ? null : baseline);
@@ -4087,6 +4262,7 @@ function startCollector(options) {
     if (deferredAnchorWrite) queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
     activityScheduler?.stop();
     clearRolloverHistoryRetry();
+    clearHourRolloverTimer();
     sourceSyncQueue.stop();
     closeWatchers({ skipClose: options.skipCloseWatchers === true });
     watchedDirectoryKey = null;
