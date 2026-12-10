@@ -50,6 +50,19 @@ test('checks later pages and resets the confirmation after a transient GitHub re
   assert.deepEqual(pages, ['1', '2', '1', '1', '2', '1', '2']);
 });
 
+test('resets the confirmation and retries after a transient fetch error', async () => {
+  let reads = 0;
+  await waitForSignPathArtifact({
+    ...options,
+    fetchImpl: async () => {
+      reads += 1;
+      if (reads === 2) throw new TypeError('fetch failed');
+      return githubResponse(uploadedArtifact);
+    }
+  });
+  assert.equal(reads, 4);
+});
+
 test('a rejected token fails immediately', async () => {
   let reads = 0;
   await assert.rejects(waitForSignPathArtifact({

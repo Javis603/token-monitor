@@ -8,7 +8,13 @@ const PAGE_SIZE = 100;
 async function artifactIsListed(url, artifactId, request, fetchImpl) {
   for (let page = 1; ; page += 1) {
     url.searchParams.set('page', String(page));
-    const response = await fetchImpl(url, request);
+    let response;
+    try {
+      response = await fetchImpl(url, request);
+    } catch (error) {
+      if (!(error instanceof TypeError) || request.signal.aborted) throw error;
+      return false;
+    }
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 429 || response.status >= 500) return false;
