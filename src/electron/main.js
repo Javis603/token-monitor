@@ -721,6 +721,7 @@ function defaultSettings() {
     notchSize: 'medium',
     notchCustomScale: 1,
     edgeDockEnabled: false,
+    edgeDockAllDisplays: false,
     edgeDockRefreshEnabled: false,
     edgeDockRunningIndicatorEnabled: true,
     edgeDockMode: 'autoHide',
@@ -892,7 +893,7 @@ function resettableSettingsDefaults() {
     'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
     'windowBehavior', 'keepAboveTaskbar', 'floatingBubbleTrigger', 'floatingBubbleContent',
     'hideAppIcon', 'trayContent', 'showTrayProviderBadge',
-    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
+    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockAllDisplays', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
     'edgeDockBubbleSize', 'edgeDockBubbleCustomScale', 'edgeDockMacBackdrop', 'edgeDockWindowsBackdrop',
     'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHistoryOpenMode', 'edgeDockHaptic',
     'notchHoverAction', 'notchShape', 'notchSize', 'notchCustomScale',
@@ -2362,6 +2363,7 @@ function readSettings() {
     merged.notchCustomLayout = normalizeTrayLayout(merged.notchCustomLayout);
     merged.notchDisplayId = normalizeEdgeDockDisplayId(merged.notchDisplayId);
     merged.edgeDockEnabled = parseBoolean(merged.edgeDockEnabled, false);
+    merged.edgeDockAllDisplays = parseBoolean(merged.edgeDockAllDisplays, false);
     merged.edgeDockRefreshEnabled = parseBoolean(merged.edgeDockRefreshEnabled, false);
     merged.edgeDockRunningIndicatorEnabled = parseBoolean(merged.edgeDockRunningIndicatorEnabled, true);
     merged.edgeDockSide = normalizeEdgeDockSide(merged.edgeDockSide);
@@ -6700,7 +6702,7 @@ function setEdgeDockFromMenu(patch = {}) {
   if (patch.edgeDockMode !== undefined) settings.edgeDockMode = normalizeEdgeDockMode(patch.edgeDockMode);
   if (patch.edgeDockSide !== undefined) {
     settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
-    settings.edgeDockFloatingX = null;
+    if (settings.edgeDockAllDisplays !== true) settings.edgeDockFloatingX = null;
   }
   saveSettings();
   // Also re-syncs the dock itself (pushSettingsToRenderer → syncEdgeDock).
@@ -8975,6 +8977,7 @@ app.whenReady().then(() => {
     // The history card writes its own window choice per provider; anything else
     // saved here keeps the stored value rather than clearing it.
     if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
+    const edgeDockAllDisplays = parseBoolean(patch.edgeDockAllDisplays ?? settings.edgeDockAllDisplays, false);
     settings = normalizeWindowBehaviorSettings({
       ...settings,
       ...normalizedPatch,
@@ -9049,10 +9052,11 @@ app.whenReady().then(() => {
       notchCustomLayout: normalizeTrayLayout(patch.notchCustomLayout ?? settings.notchCustomLayout),
       notchDisplayId: normalizeEdgeDockDisplayId(patch.notchDisplayId ?? settings.notchDisplayId),
       edgeDockEnabled: parseBoolean(patch.edgeDockEnabled ?? settings.edgeDockEnabled, false),
+      edgeDockAllDisplays,
       edgeDockRefreshEnabled: parseBoolean(patch.edgeDockRefreshEnabled ?? settings.edgeDockRefreshEnabled, false),
       edgeDockRunningIndicatorEnabled: parseBoolean(patch.edgeDockRunningIndicatorEnabled ?? settings.edgeDockRunningIndicatorEnabled, true),
       edgeDockSide: normalizeEdgeDockSide(patch.edgeDockSide ?? settings.edgeDockSide),
-      edgeDockFloatingX: patch.edgeDockSide !== undefined ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
+      edgeDockFloatingX: patch.edgeDockSide !== undefined && !edgeDockAllDisplays ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
       edgeDockOffset: normalizeEdgeDockOffset(patch.edgeDockOffset ?? settings.edgeDockOffset),
       edgeDockDisplayId: normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? settings.edgeDockDisplayId),
       edgeDockMode: normalizeEdgeDockMode(patch.edgeDockMode ?? settings.edgeDockMode),

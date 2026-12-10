@@ -502,6 +502,7 @@ Object.assign(els, {
   edgeDockComposerRow: document.getElementById('edgeDockComposerRow'),
   edgeDockFeature: document.getElementById('edgeDockFeature'),
   edgeDockInput: document.getElementById('edgeDockInput'),
+  edgeDockAllDisplaysInput: document.getElementById('edgeDockAllDisplaysInput'),
   edgeDockOptions: document.getElementById('edgeDockOptions'),
   edgeDockMoreOptionsGroup: document.getElementById('edgeDockMoreOptionsGroup'),
   edgeDockMoreOptionsToggle: document.getElementById('edgeDockMoreOptionsToggle'),
@@ -12775,7 +12776,8 @@ function setupSettingResets() {
     let read = () => state.settings[key];
     let save = value => saveSettings({ [key]: value });
     if (key === 'edgeDockSide') {
-      read = () => Number.isFinite(state.settings.edgeDockFloatingX) ? 'floating' : state.settings.edgeDockSide;
+      read = () => state.settings.edgeDockAllDisplays !== true && Number.isFinite(state.settings.edgeDockFloatingX)
+        ? 'floating' : state.settings.edgeDockSide;
     }
     if (key === 'periodMonthMode') save = saveDefaultUsageRange;
     if (key === 'liveTokenRateScope') save = saveLiveTokenRateScope;
@@ -18176,7 +18178,9 @@ function syncDockControls() {
   els.edgeDockInput.checked = enabled;
   els.edgeDockOptions?.classList.toggle('hidden', !enabled);
   const side = state.settings?.edgeDockSide === 'left' ? 'left' : 'right';
-  const floating = Number.isFinite(state.settings?.edgeDockFloatingX);
+  const allDisplays = state.settings?.edgeDockAllDisplays === true;
+  if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
+  const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);
   for (const input of els.edgeDockSideInputs || []) input.checked = !floating && input.value === side;
   const modes = (els.edgeDockModeInputs || []).map((input) => input.value);
   const mode = modes.includes(state.settings?.edgeDockMode) ? state.settings.edgeDockMode : 'autoHide';
@@ -18339,6 +18343,9 @@ els.edgeDockInput?.addEventListener('change', () => {
   state.settings.edgeDockEnabled = els.edgeDockInput.checked;
   syncDockControls();
   void saveSettings({ edgeDockEnabled: els.edgeDockInput.checked });
+});
+els.edgeDockAllDisplaysInput?.addEventListener('change', () => {
+  void saveSettings({ edgeDockAllDisplays: els.edgeDockAllDisplaysInput.checked });
 });
 for (const input of els.edgeDockSideInputs || []) {
   input.addEventListener('change', () => {

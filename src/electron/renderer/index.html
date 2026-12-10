@@ -327,7 +327,7 @@
               <div id="edgeDockFeature" class="presence-feature">
                 <div class="checkbox-label settings-item"><span class="settings-item-text"><label for="edgeDockInput" class="settings-item-title" data-i18n="settings.display.edgeDock">Edge Dock</label></span><input id="edgeDockInput" type="checkbox" /></div>
                 <div id="edgeDockOptions" class="presence-feature-body hidden">
-                  <p class="settings-note" data-i18n="settings.display.edgeDockNote">A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it, drag to move or switch sides.</p>
+                  <p class="settings-note" data-i18n="settings.display.edgeDockNote">A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. In single-display mode, drag to move or switch sides.</p>
                   <div class="settings-item">
                     <span class="settings-item-text" data-reset-setting="edgeDockMode"><span id="edgeDockModeLabel" class="settings-item-title" data-i18n="settings.edgeDock.mode">Visibility</span></span>
                     <div class="inline-options" role="radiogroup" aria-labelledby="edgeDockModeLabel">
@@ -342,6 +342,11 @@
                       <label class="inline-option"><input type="radio" name="edgeDockTriggerRange" value="rail" /><span data-i18n="settings.edgeDock.triggerRange.rail">Dock span</span></label>
                       <label class="inline-option"><input type="radio" name="edgeDockTriggerRange" value="handle" /><span data-i18n="settings.edgeDock.triggerRange.handle">Near the handle only</span></label>
                     </div>
+                  </div>
+                  <div class="checkbox-label settings-item">
+                    <span class="settings-item-text" data-reset-setting="edgeDockAllDisplays"><label for="edgeDockAllDisplaysInput" class="settings-item-title" data-i18n="settings.display.edgeDockAllDisplays">Show on all displays</label></span>
+                    <input id="edgeDockAllDisplaysInput" type="checkbox" aria-describedby="edgeDockAllDisplaysNote" />
+                    <span id="edgeDockAllDisplaysNote" class="settings-item-desc" data-i18n="settings.display.edgeDockAllDisplaysNote">Use Screen edge to position the Dock on all displays.</span>
                   </div>
                   <div class="settings-item">
                     <span class="settings-item-text" data-reset-setting="edgeDockSide"><span id="edgeDockSideLabel" class="settings-item-title" data-i18n="settings.display.edgeDockSide">Screen edge</span></span>
