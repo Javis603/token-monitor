@@ -6,6 +6,7 @@ const test = require('node:test');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
+const { createFullScreenProbe } = require('../../src/electron/edgeDock/fullScreenProbe');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
 const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
 
@@ -1875,10 +1876,171 @@ test('a peek payload carries the handle, and an open rail keeps it away', (t) =>
   assert.equal(sentPayload(peek, 'peek').peeking, true);
 });
 
-test('always-except-full-screen keeps the rail up on the desktop and auto-hides over a full-screen app', async (t) => {
+test('Windows full-screen auto-hide does not raise the handle over the game', (t) => {
+  const advance = mockDockClock(t);
+  let fullScreen = false;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: () => fullScreen
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const surfaces = ['peek', 'rail', 'bubble'].map(fixture.windowFor);
+  const counts = surfaces.map(win => win.zOrderCalls.length);
+  const game = new FakeBrowserWindow({ width: 1200, height: 900 });
+  game.showInactive();
+
+  fullScreen = true;
+  advance(650);
+  fixture.paintPeek();
+  assert.equal(fixture.windowFor('rail').opacity, 0);
+  assert.equal(fixture.windowFor('peek').opacity, 1, 'the auto-hide handle remains available');
+  assert.deepEqual(surfaces.map(win => win.zOrderCalls.length), counts,
+    'automatic full-screen hiding must not raise a dock surface');
+  assert.equal(FakeBrowserWindow.zOrder.at(-1), game);
+
+  fixture.ipcMain.emit('edgeDock:click', { sender: fixture.windowFor('peek').webContents });
+  assert.equal(fixture.windowFor('rail').opacity, 1, 'the user can still deliberately open the dock');
+  assert.equal(FakeBrowserWindow.zOrder.at(-1), fixture.windowFor('rail'));
+});
+
+test('Windows full-screen auto-hide waits for a stable exit before restoring the rail', (t) => {
+  const advance = mockDockClock(t);
+  let fullScreen = true;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: () => fullScreen
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  const count = rail.zOrderCalls.length;
+
+  for (let transition = 0; transition < 3; transition += 1) {
+    fullScreen = false;
+    advance(650);
+    fixture.controller.sync();
+    assert.equal(rail.opacity, 0, 'a brief window or display transition must not reveal the rail');
+    fullScreen = true;
+    advance(650);
+  }
+  assert.equal(rail.zOrderCalls.length, count);
+  fullScreen = false;
+  advance(1800);
+  assert.equal(rail.opacity, 1, 'a sustained exit restores normal desktop visibility');
+
+  fullScreen = true;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'entering full screen remains prompt');
+  fixture.settings.edgeDockMode = 'always';
+  fixture.controller.sync();
+  assert.equal(rail.opacity, 1, 'an explicit mode change does not wait for the exit delay');
+});
+
+test('a failing full-screen probe does not restore the rail over a game', (t) => {
+  const advance = mockDockClock(t);
+  let probe = () => true;
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: display => probe(display)
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0);
+
+  probe = () => { throw new Error('probe failed'); };
+  advance(3000);
+  assert.equal(rail.opacity, 0, 'repeated probe failures must not count as a full-screen exit');
+
+  probe = () => false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the sustained-exit window restarts once the probe recovers');
+  advance(1800);
+  assert.equal(rail.opacity, 1, 'a sustained exit after recovery restores the rail');
+});
+
+test('a failing production probe read does not restore the rail over a game', (t) => {
+  const advance = mockDockClock(t);
+  const monitor = { x: 0, y: 0, width: 1200, height: 900 };
+  const rect = ({ x, y, width, height }) => ({ left: x, top: y, right: x + width, bottom: y + height });
+  let readFails = false;
+  let gamePresent = true;
+  const exported = {
+    GetTopWindow: () => {
+      if (readFails) throw new Error('reader failed');
+      return gamePresent ? 'game' : null;
+    },
+    GetWindow: () => null,
+    IsWindowVisible: () => true,
+    IsIconic: () => false,
+    GetWindowLongPtrW: () => 0,
+    DwmGetWindowAttribute: (_hwnd, _attribute, out) => { out[0] = 0; return 0; },
+    GetWindowThreadProcessId: (_hwnd, pid) => { pid[0] = 42; return 1; },
+    GetClassNameW: (_hwnd, buffer) => buffer.write('GameWindow', 'utf16le') / 2,
+    GetWindowRect: (_hwnd, out) => { Object.assign(out, rect(monitor)); return true; },
+    MonitorFromWindow: () => 'monitor',
+    GetMonitorInfoW: (_monitor, info) => { info.rcMonitor = rect(monitor); return true; }
+  };
+  const fakeKoffi = {
+    load() {
+      return {
+        func(signature, ...rest) {
+          const name = rest.length ? signature : signature.match(/(\w+)\(/)[1];
+          if (!exported[name]) throw new Error(`Cannot find function '${name}'`);
+          return exported[name];
+        }
+      };
+    },
+    struct: (name) => name,
+    sizeof: () => 40
+  };
+  const fixture = createFixture({
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockRefreshEnabled: false },
+    isFullScreen: createFullScreenProbe({ platform: 'win32', pid: 1, koffi: fakeKoffi })
+  });
+  t.after(() => fixture.controller.stop());
+  fixture.screen.point = { x: 600, y: 400 };
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.opacity, 0, 'the game fills the display');
+
+  readFails = true;
+  advance(3000);
+  assert.equal(rail.opacity, 0, 'failed reads must not count as a full-screen exit');
+
+  readFails = false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the game is still full screen after the reads recover');
+
+  gamePresent = false;
+  advance(650);
+  assert.equal(rail.opacity, 0, 'the sustained-exit window starts after a real exit');
+  advance(1800);
+  assert.equal(rail.opacity, 1);
+});
+
+test('moving the dock to a desktop display clears the Windows full-screen exit delay', (t) => {
+  const fixture = createFixture({
+    displays: [
+      { id: 1, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 0, width: 1200, height: 860 } },
+      { id: 2, bounds: { x: 1200, y: 0, width: 1200, height: 900 }, workArea: { x: 1200, y: 0, width: 1200, height: 860 } }
+    ],
+    settings: { edgeDockMode: 'alwaysExceptFullScreen' },
+    isFullScreen: display => display.id === 1
+  });
+  t.after(() => fixture.controller.stop());
+  assert.equal(fixture.windowFor('rail').opacity, 0);
+  fixture.settings.edgeDockDisplayId = '2';
+  fixture.controller.sync();
+  assert.equal(fixture.windowFor('rail').opacity, 1);
+});
+
+test('macOS keeps the rail up on the desktop and auto-hides over a full-screen app', (t) => {
+  const advance = mockDockClock(t);
   let fullScreen = false;
   const probed = [];
   const fixture = createFixture({
+    platform: 'darwin',
     settings: { edgeDockMode: 'alwaysExceptFullScreen' },
     isFullScreen: (display) => {
       probed.push(display);
@@ -1896,13 +2058,13 @@ test('always-except-full-screen keeps the rail up on the desktop and auto-hides 
   // The pointer is away from the edge; the poll alone notices the full-screen app.
   fixture.screen.point = { x: 10, y: 10 };
   fullScreen = true;
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  advance(650);
   assert.equal(rail.opacity, 0, 'a full-screen app retracts the rail');
   assert.equal(sentPayload(rail, 'rail').always, false);
   assert.equal(sentPayload(peek, 'peek').peeking, true);
 
   fullScreen = false;
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  advance(650);
   assert.equal(rail.opacity, 1, 'back on the desktop the rail returns');
   assert.equal(sentPayload(rail, 'rail').always, true);
   assert.equal(sentPayload(peek, 'peek').peeking, false);
