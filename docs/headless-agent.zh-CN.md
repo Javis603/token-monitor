@@ -18,6 +18,8 @@ Headless agent 就是去掉界面的 widget 采集器。它扫描本机上的 AI
 - Node.js 22.22.0 或更高版本，以及 npm 和 git。
 - 一个 agent 能访问到的 hub：widget 内置 hub、Node hub 或 Cloudflare Worker（见 [多设备同步](../README.zh-CN.md#多设备同步)），并准备好它的 URL 与共享密钥。
 
+请使用仍受支持的 [Node.js 版本系列](https://nodejs.org/en/about/previous-releases)中的最新安全补丁。升级 Node.js 后，请重启这台机器上的 agent 和独立运行的 Node hub。如果服务使用包含具体 Node 版本号的路径，请先更新路径再重启。
+
 ## 安装
 
 ```bash

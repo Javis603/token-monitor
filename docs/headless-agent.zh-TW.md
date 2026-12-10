@@ -18,6 +18,8 @@ Headless agent 就是拿掉介面的小工具採集器。它掃描本機上的 A
 - Node.js 22.22.0 或更新版本，以及 npm 和 git。
 - 一個 agent 連得到的 hub：小工具內建 hub、Node hub 或 Cloudflare Worker（見[多裝置同步](../README.zh-TW.md#多裝置同步)），並準備好它的 URL 與共享密鑰。
 
+請使用仍受支援的 [Node.js 版本系列](https://nodejs.org/en/about/previous-releases)中的最新安全修補。升級 Node.js 後，請重新啟動這台機器上的 agent 和獨立執行的 Node hub。如果服務使用含有特定 Node 版本號的路徑，請先更新路徑再重新啟動。
+
 ## 安裝
 
 ```bash
