@@ -5,26 +5,47 @@ const { setTimeout: delay } = require('node:timers/promises');
 const TIMEOUT_MS = 120_000;
 const PAGE_SIZE = 100;
 
-async function artifactIsListed(url, artifactId, request, fetchImpl) {
+async function rateLimitDelay(response, signal) {
+  const retryAfter = response.headers.get('retry-after');
+  const retryAfterMs = /^\d+$/.test(retryAfter || '') ? Number(retryAfter) * 1000 : undefined;
+  const primaryLimitReached = response.headers.get('x-ratelimit-remaining') === '0';
+  if (primaryLimitReached) {
+    const reset = response.headers.get('x-ratelimit-reset');
+    if (/^\d+$/.test(reset || '')) return Math.max(retryAfterMs ?? 0, Number(reset) * 1000 - Date.now());
+  }
+  if (retryAfterMs !== undefined) return retryAfterMs;
+  if (primaryLimitReached || response.status === 429) return 60_000;
+  // Secondary limits can return a 403 with only an error message.
+  try {
+    if (/\bsecondary rate limit\b/i.test(await response.text())) return 60_000;
+  } catch (error) {
+    if (!(error instanceof TypeError) || signal.aborted) throw error;
+    // An unreadable error body cannot establish that this 403 is a rate limit.
+  }
+  return undefined;
+}
+
+async function checkArtifactListing(url, artifactId, request, fetchImpl) {
   for (let page = 1; ; page += 1) {
     url.searchParams.set('page', String(page));
-    let response;
     let listing;
     try {
-      response = await fetchImpl(url, request);
-      if (response.ok) listing = await response.json();
+      const response = await fetchImpl(url, request);
+      if (!response.ok) {
+        const { status } = response;
+        const retryAfterMs = status === 403 || status === 429 ? await rateLimitDelay(response, request.signal) : undefined;
+        if (!response.bodyUsed) await response.body?.cancel();
+        if (retryAfterMs !== undefined || status >= 500) return { listed: false, retryAfterMs };
+        throw new Error(`GitHub artifact listing returned HTTP ${status}`);
+      }
+      listing = await response.json();
     } catch (error) {
       if (!(error instanceof TypeError) || request.signal.aborted) throw error;
-      return false;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (response.status === 429 || response.status >= 500) return false;
-      throw new Error(`GitHub artifact listing returned HTTP ${response.status}`);
+      return { listed: false };
     }
     const { artifacts } = listing;
-    if (artifacts.some(artifact => String(artifact.id) === artifactId && !artifact.expired)) return true;
-    if (artifacts.length < PAGE_SIZE) return false;
+    if (artifacts.some(artifact => String(artifact.id) === artifactId && !artifact.expired)) return { listed: true };
+    if (artifacts.length < PAGE_SIZE) return { listed: false };
   }
 }
 
@@ -53,9 +74,12 @@ async function waitForSignPathArtifact({
     // One read can hit a replica that saw the upload before the others.
     while (consecutiveListings < 2) {
       signal.throwIfAborted();
-      const listed = await artifactIsListed(url, artifactId, request, fetchImpl);
+      const { listed, retryAfterMs = 0 } = await checkArtifactListing(url, artifactId, request, fetchImpl);
       consecutiveListings = listed ? consecutiveListings + 1 : 0;
-      if (consecutiveListings < 2) await delay(pollMs, undefined, { signal });
+      if (consecutiveListings < 2) {
+        // The wait deadline aborts the timer when GitHub asks us to wait longer.
+        await delay(Math.max(pollMs, Math.min(retryAfterMs, TIMEOUT_MS)), undefined, { signal });
+      }
     }
   } catch (error) {
     if (!signal.aborted) throw error;

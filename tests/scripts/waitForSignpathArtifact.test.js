@@ -102,6 +102,62 @@ test('a rejected token fails immediately', async () => {
   assert.equal(reads, 1);
 });
 
+test('a 403 with an unreadable error body still fails immediately', async () => {
+  let reads = 0;
+  await assert.rejects(waitForSignPathArtifact({
+    ...options,
+    fetchImpl: async () => {
+      reads += 1;
+      if (reads !== 1) return githubResponse(uploadedArtifact);
+      return new Response(new ReadableStream({
+        start(controller) { controller.error(new TypeError('terminated')); }
+      }), { status: 403 });
+    }
+  }), /HTTP 403/);
+  assert.equal(reads, 1);
+});
+
+test('a rate-limited 403 resets the confirmation and resumes once the limit clears', async () => {
+  for (const headers of [{ 'Retry-After': '0' }, {
+    'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1'
+  }]) {
+    let reads = 0;
+    await waitForSignPathArtifact({
+      ...options,
+      signal: AbortSignal.timeout(1_000),
+      fetchImpl: async () => {
+        reads += 1;
+        if (reads === 2) return new Response(null, { status: 403, headers });
+        return githubResponse(uploadedArtifact);
+      }
+    });
+    assert.equal(reads, 4);
+  }
+});
+
+test('the deadline stops polling before a rate-limit delay elapses', async () => {
+  for (const blockedResponse of [
+    new Response(null, { status: 429, headers: { 'Retry-After': '60' } }),
+    new Response(null, { status: 403, headers: {
+      'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(Math.ceil(Date.now() / 1000) + 60)
+    } }),
+    new Response(null, { status: 429, headers: {
+      'Retry-After': '0',
+      'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(Math.ceil(Date.now() / 1000) + 60)
+    } }),
+    Response.json({ message: 'You have exceeded a secondary rate limit.' }, { status: 403 }),
+    new Response(null, { status: 429 })
+  ]) {
+    let reads = 0;
+    await assert.rejects(waitForSignPathArtifact({
+      ...options,
+      signal: AbortSignal.timeout(30),
+      fetchImpl: async () => ++reads === 1 ? blockedResponse : githubResponse(uploadedArtifact)
+    }), /Timed out waiting for GitHub run 42/);
+    assert.equal(reads, 1);
+  }
+});
+
 test('sends the wait deadline to GitHub and fails when the listing never settles', async () => {
   const controller = new AbortController();
   await assert.rejects(waitForSignPathArtifact({
