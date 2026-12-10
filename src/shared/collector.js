@@ -459,9 +459,11 @@ async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
-    // A pre-CatPaw fork can still accept the existing client batch. Probe
-    // CatPaw separately without changing the other clients' batch rule.
-    const clientGroups = [FORK_ONLY_CLIENT_IDS.filter(client => client !== 'catpaw'), ['catpaw']];
+    // Older forks can still accept a subset of fork-only clients. Probe legacy
+    // fork clients together and newer opt-in clients individually so an older
+    // fork retains the clients it supports.
+    const legacy = FORK_ONLY_CLIENT_IDS.filter(client => client !== 'catpaw' && client !== 'magpie');
+    const clientGroups = [legacy, ['catpaw'], ['magpie']].filter(group => group.length > 0);
     for (const clients of clientGroups) {
       if (await forkOnlyClientsAccepted(command, options, clients)) {
         for (const client of clients) supported.add(client);
@@ -2396,9 +2398,11 @@ function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, cus
   // common case.
   const qoderPart = normalizeClientsCsv(clientsCsv).split(',').includes('qoder')
     ? `|qoder:${clientSourceRoots('qoder', sourceOptions).qoder[0].dir}` : '';
+  const magpiePart = normalizeClientsCsv(clientsCsv).split(',').includes('magpie')
+    ? `|magpieUsage:${clientSourceRoots('magpie', sourceOptions).magpie[0].sourcePath}` : '';
   const scanKey = customScanPathsFingerprint(customScanPaths);
   const scanPart = scanKey ? `|scan:${scanKey}` : '';
-  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
+  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${magpiePart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
 }
 
 // The one place that decides whether a persisted anchor may be reused, shared by

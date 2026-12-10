@@ -11,6 +11,7 @@ const { claudeSessionRoots } = require('./providers/claude/paths');
 const { hermesProfileWatchDirs, resolveHermesHome } = require('./providers/hermes/profiles');
 const { kimiCodeSessionsHome, kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
 const { catpawDataSources, nativeWindowsFolders } = require('./providers/catpaw/paths');
+const { MAGPIE_USAGE_CHECK_ID, resolveMagpieUsagePath } = require('./providers/magpie/paths');
 const { primeAgentSessionRoots } = require('./providers/prime-agent/paths');
 const { MCODE_SOURCE_CHECK_ID, mcodeSessionDirs } = require('./providers/mcode/paths');
 const { resolveReasonixStatsDir, REASONIX_SOURCE_CHECK_ID } = require('./providers/reasonix/paths');
@@ -474,6 +475,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const qoderCnProjects = String(env.TOKEN_MONITOR_QODER_CN_PROJECTS_PATH || '').trim();
   add('qodercn', ['qodercn-projects', qoderCnProjects ? path.resolve(qoderCnProjects)
     : qoderCnConfig ? path.resolve(qoderCnConfig, 'projects') : path.join(tokscaleHome, '.qoder-cn', 'projects')]);
+  const magpieUsagePath = resolveMagpieUsagePath({ ...options, homeDir: tokscaleHome, platform, env });
+  add('magpie', [MAGPIE_USAGE_CHECK_ID, path.dirname(magpieUsagePath), magpieUsagePath]);
   // MiniMax Code — upstream reads only captured `tokscale headless mcode exec`
   // streams; the fork adds the CLI and desktop runtime store from tokscale's
   // effective home (providers/mcode/paths.js). Only the default `.minimax`
