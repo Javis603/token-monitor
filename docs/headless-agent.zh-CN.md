@@ -15,13 +15,13 @@ Headless agent 就是去掉界面的 widget 采集器。它扫描本机上的 AI
 
 ## 前置条件
 
-- Node.js 请选用[仍受支持的版本系列](https://nodejs.org/en/about/previous-releases)及其最新安全补丁。22.x 至少需要 22.24.0，24.x 至少需要 24.24.0。另需 npm 和 git。
+- Node.js 22.24.0 或更高版本，以及 npm 和 git。
 - 一个 agent 能访问到的 hub：widget 内置 hub、Node hub 或 Cloudflare Worker（见 [多设备同步](../README.zh-CN.md#多设备同步)），并准备好它的 URL 与共享密钥。
 
 ## 安装
 
 ```bash
-node --version
+node --version   # 必须是 v22.24.0 或更高
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci

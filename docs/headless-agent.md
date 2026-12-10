@@ -15,13 +15,13 @@ A machine that already runs the widget does not need the agent: the widget contr
 
 ## Requirements
 
-- Node.js with the latest security patch for your [supported release line](https://nodejs.org/en/about/previous-releases). Use at least 22.24.0 on Node.js 22 or 24.24.0 on Node.js 24. You also need npm and git.
+- Node.js 22.24.0 or newer, plus npm and git.
 - A running hub the agent can reach: the in-widget hub, a Node hub, or a Cloudflare Worker (see [Multi-device sync](../README.md#multi-device-sync)), with its URL and shared secret.
 
 ## Install
 
 ```bash
-node --version
+node --version   # must report v22.24.0 or newer
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci

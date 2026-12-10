@@ -15,13 +15,13 @@ Headless agent 就是拿掉介面的小工具採集器。它掃描本機上的 A
 
 ## 前置需求
 
-- Node.js 請選用[仍受支援的版本系列](https://nodejs.org/en/about/previous-releases)及其最新安全修補。22.x 至少需要 22.24.0，24.x 至少需要 24.24.0。另需 npm 和 git。
+- Node.js 22.24.0 或更新版本，以及 npm 和 git。
 - 一個 agent 連得到的 hub：小工具內建 hub、Node hub 或 Cloudflare Worker（見[多裝置同步](../README.zh-TW.md#多裝置同步)），並準備好它的 URL 與共享密鑰。
 
 ## 安裝
 
 ```bash
-node --version
+node --version   # 必須是 v22.24.0 或更新
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
