@@ -10575,7 +10575,7 @@ function applyAppearanceSettings(settings) {
   const windowsGlass = windowsGlassApi.appearanceState(settings, {
     isWindows,
     osRelease: state.appInfo?.osRelease,
-    accentActive: (settings?.windowsAccentActive ?? state.settings?.windowsAccentActive) === true
+    appliedBackdrop: settings?.windowsAppliedBackdrop ?? state.settings?.windowsAppliedBackdrop
   });
   const macGlass = macBackdropApi.appearanceState(settings, {
     liquidGlassSupported: nativeMaterialState.liquidGlassSupported
@@ -10606,6 +10606,7 @@ function applyAppearanceSettings(settings) {
   els.windowsBackdropRow?.classList.toggle('hidden', !windowsGlass.showBackdropControl);
   if (els.windowsBackdropInput) {
     els.windowsBackdropInput.value = windowsGlass.backdropMode;
+    if (!els.windowsBackdropInput.value) els.windowsBackdropInput.value = 'acrylic';
   }
   if (els.windowsBackdropNote) {
     const accentFallback = windowsGlass.showAccentNote
@@ -10664,7 +10665,7 @@ function applyAppearanceSettings(settings) {
   document.body.classList.remove('is-windows-glass');
   
   document.documentElement.classList.toggle('is-windows', isWindows);
-  document.documentElement.classList.toggle('windows-accent-square', windowsGlass.squareCorners);
+  document.documentElement.classList.toggle('windows-glass-square', windowsGlass.squareCorners);
   document.body.classList.toggle('is-windows', isWindows);
   
   document.documentElement.classList.toggle('is-mac-legacy', isMacLegacyRadius);
@@ -11476,7 +11477,6 @@ function appearancePatchFromControls() {
   const systemGlass = els.systemGlassInputs?.find((input) => input.checked)?.value !== 'off';
   return {
     systemGlass,
-    windowsBackdrop: windowsGlassApi.normalizeWindowsBackdropMode(els.windowsBackdropInput?.value),
     macBackdrop: macBackdropApi.normalizeMacBackdropMode(els.macBackdropInput?.value),
     reduceMotion: els.reduceMotionInputs?.find((input) => input.checked)?.value || 'system',
     tokenNumberAnimation: tokenNumberAnimationApi.normalize(els.tokenNumberAnimationInput?.value),
@@ -11617,7 +11617,8 @@ function syncSliderRows() {
 function applyAppearanceFromControls() {
   const patch = appearancePatchFromControls();
   appearancePreview = { ...appearancePreview, ...patch };
-  applyAppearanceSettings(patch);
+  const { windowsBackdrop } = Object.assign({}, state.settings, ...pendingSettingsPatches);
+  applyAppearanceSettings({ windowsBackdrop, ...patch });
   syncSliderRows();
   window.tokenMonitor.previewAppearance?.(appearancePreview).catch(() => {});
 }
@@ -12884,7 +12885,6 @@ function syncSettingsForm() {
   renderWslPanel();
   const systemGlass = state.settings.systemGlass === false ? 'off' : 'system';
   for (const input of els.systemGlassInputs || []) input.checked = input.value === systemGlass;
-  if (els.windowsBackdropInput) els.windowsBackdropInput.value = windowsGlassApi.normalizeWindowsBackdropMode(state.settings.windowsBackdrop);
   if (els.macBackdropInput) els.macBackdropInput.value = macBackdropApi.normalizeMacBackdropMode(state.settings.macBackdrop);
   const reduceMotion = motionPreferenceApi.normalize(state.settings.reduceMotion);
   for (const input of els.reduceMotionInputs || []) input.checked = input.value === reduceMotion;
@@ -17151,6 +17151,9 @@ async function init() {
   });
   window.tokenMonitor.onSystemUiThemePush?.((payload) => applySystemUiTheme(payload?.dark === true));
   try { state.appInfo = await window.tokenMonitor.getAppInfo?.(); } catch (_) {}
+  if (!windowsBackdropApi.supportsWindowsMica(state.appInfo?.osRelease)) {
+    els.windowsBackdropInput?.querySelectorAll('option[value="mica"], option[value="mica-alt"]').forEach(option => option.remove());
+  }
   setupSettingResets();
   if (!notchCapabilitiesSeeded) state.notchCapabilities = state.appInfo?.notchCapabilities || null;
   syncNotchCapabilities();
@@ -17982,7 +17985,9 @@ for (const input of els.systemGlassInputs || []) {
     if (input.checked) saveAppearanceFromControls();
   });
 }
-els.windowsBackdropInput?.addEventListener('change', saveAppearanceFromControls);
+els.windowsBackdropInput?.addEventListener('change', () => saveSettings({
+  windowsBackdrop: windowsGlassApi.normalizeWindowsBackdropMode(els.windowsBackdropInput.value)
+}));
 els.macBackdropInput?.addEventListener('change', saveAppearanceFromControls);
 for (const input of els.reduceMotionInputs || []) {
   input.addEventListener('change', async () => {

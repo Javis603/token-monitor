@@ -191,9 +191,8 @@ function syncWindowsBackdrop(win, { enabled = true, mode = 'acrylic' } = {}, opt
 // (or after its predecessor is destroyed) until the material is applied again.
 function refreshWindowsBackdrop(win, options = {}) {
   if ((options.platform || process.platform) !== 'win32' || !win || win.isDestroyed?.()) return false;
-  const state = windowStates.get(win);
-  const material = state?.fallback === true ? 'acrylic'
-    : state?.mode === 'mica-alt' ? 'tabbed' : state?.mode;
+  const applied = windowsAppliedBackdrop(win);
+  const material = applied === 'mica-alt' ? 'tabbed' : applied;
   if (!['acrylic', 'mica', 'tabbed'].includes(material)) return false;
   win.setBackgroundMaterial('none');
   win.setBackgroundColor('#00000000');
@@ -201,9 +200,9 @@ function refreshWindowsBackdrop(win, options = {}) {
   return true;
 }
 
-function windowsAccentActive(win) {
+function windowsAppliedBackdrop(win) {
   const state = windowStates.get(win);
-  return state?.mode === 'accent' && !state.fallback;
+  return state?.fallback ? 'acrylic' : state?.mode || 'transparent';
 }
 
 function windowsBackdropFallback(win) {
@@ -216,6 +215,6 @@ module.exports = {
   createAccentApi,
   refreshWindowsBackdrop,
   syncWindowsBackdrop,
-  windowsAccentActive,
+  windowsAppliedBackdrop,
   windowsBackdropFallback
 };
