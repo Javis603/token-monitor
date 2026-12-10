@@ -36,6 +36,8 @@ for (const page of ['index.html', 'edgeDock/index.html']) {
     }
     assert.equal(browser.limitProviderPlanDisplayLabel('zed', 'Zed Pro'), 'Pro');
     assert.equal(browser.limitProviderPlanDisplayLabel('zai', 'GLM Coding Max'), 'Max');
+    assert.equal(browser.limitProviderPlanDisplayLabel({ provider: 'muse', source: 'web' }, 'Muse Power'), 'Power');
+    assert.equal(browser.limitProviderPlanDisplayLabel({ provider: 'muse', source: 'cli' }, 'Muse Code High Usage'), 'Muse Code High Usage');
     assert.equal(browser.limitProviderSourceLabel({ provider: 'codex', source: 'rpc', sourceDetail: 'managed' }), 'Managed');
   });
 }

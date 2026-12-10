@@ -133,6 +133,8 @@ The desktop records successful displayed quota observations in its own bounded h
 
 `limits/core.js` owns normalization. It has no directory index because the Worker imports it as ESM. `limits/providers.js` and `limits/balanceDisplay.js` also support renderer script loading; keep that portable boundary.
 
+Desktop plan abbreviations belong to each provider's `planLabel` presentation policy. A provider can declare where it reports a legacy plan label. `statsPublisher.js` applies these rules to aggregate and device rows in desktop payloads, including the immediate Settings refresh. The shared Limits renderer uses the same policies for rows passed directly to it. Provider readings and synced user-defined names keep their original values.
+
 ### Outbound transport
 
 `src/electron/limits/fetch.js` injects the same transport into collection and credential probes, with app settings taking precedence over environment proxies, then OS routing. `src/electron/networkProxy.js` owns the app proxy policy: while set, it replaces environment proxy and bypass settings with consistent Node/Chromium routes, preserving native local-host bypasses and supported app bypass entries. Empty settings preserve existing env/OS routing. Providers must preserve the injected transport; custom transports must document their exceptions in the provider note.

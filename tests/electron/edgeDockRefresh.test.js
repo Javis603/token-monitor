@@ -622,7 +622,7 @@ test('runtime replacement without a mode change invalidates the dock manual sour
 test('Settings gets completed local quotas before Host, iCloud, or cold Client stats', () => {
   const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
   const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
-  const { projectMusePlanLabels, rendererStats } = require('../../src/electron/statsPublisher');
+  const { projectDesktopPlanLabels, rendererStats } = require('../../src/electron/statsPublisher');
   const app = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
   const scope = { provider: 'antigravity', account: null };
   const reading = { provider: 'antigravity', status: 'ok' };
@@ -652,7 +652,7 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     const microtasks = [];
     const mainContext = vm.createContext({
       settings: { deviceId: 'here', hubMode }, edgeDockController: null,
-      projectMusePlanLabels,
+      projectDesktopPlanLabels,
       mainWindow: { isDestroyed: () => false, webContents: { send(_channel, { probes, local }) {
         renderer.setLimitProbes(probes, local);
       } } },
