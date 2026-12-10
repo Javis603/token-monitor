@@ -191,7 +191,7 @@ jobs:
           name: unsigned-windows-application
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
+          compression-level: 6
           # Upload the prepared root so the ZIP preserves application/ as the
           # path required by the SignPath artifact configuration.
           path: ${{ runner.temp }}/signpath-application-input
