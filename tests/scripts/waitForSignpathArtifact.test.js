@@ -63,6 +63,33 @@ test('resets the confirmation and retries after a transient fetch error', async 
   assert.equal(reads, 4);
 });
 
+test('resets the confirmation when a successful response loses its body connection', async () => {
+  let reads = 0;
+  await waitForSignPathArtifact({
+    ...options,
+    fetchImpl: async () => {
+      reads += 1;
+      if (reads !== 2) return githubResponse(uploadedArtifact);
+      return new Response(new ReadableStream({
+        start(controller) { controller.error(new TypeError('terminated')); }
+      }));
+    }
+  });
+  assert.equal(reads, 4);
+});
+
+test('malformed JSON fails immediately', async () => {
+  let reads = 0;
+  await assert.rejects(waitForSignPathArtifact({
+    ...options,
+    fetchImpl: async () => {
+      reads += 1;
+      return new Response('{"artifacts":');
+    }
+  }), SyntaxError);
+  assert.equal(reads, 1);
+});
+
 test('a rejected token fails immediately', async () => {
   let reads = 0;
   await assert.rejects(waitForSignPathArtifact({

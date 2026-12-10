@@ -9,8 +9,10 @@ async function artifactIsListed(url, artifactId, request, fetchImpl) {
   for (let page = 1; ; page += 1) {
     url.searchParams.set('page', String(page));
     let response;
+    let listing;
     try {
       response = await fetchImpl(url, request);
+      if (response.ok) listing = await response.json();
     } catch (error) {
       if (!(error instanceof TypeError) || request.signal.aborted) throw error;
       return false;
@@ -20,7 +22,7 @@ async function artifactIsListed(url, artifactId, request, fetchImpl) {
       if (response.status === 429 || response.status >= 500) return false;
       throw new Error(`GitHub artifact listing returned HTTP ${response.status}`);
     }
-    const { artifacts } = await response.json();
+    const { artifacts } = listing;
     if (artifacts.some(artifact => String(artifact.id) === artifactId && !artifact.expired)) return true;
     if (artifacts.length < PAGE_SIZE) return false;
   }
