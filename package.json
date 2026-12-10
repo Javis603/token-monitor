@@ -45,6 +45,15 @@
     "directories": {
       "output": "dist"
     },
+    "electronLanguages": [
+      "en",
+      "zh-TW",
+      "zh-CN",
+      "ko",
+      "ja",
+      "pt-BR",
+      "es"
+    ],
     "files": [
       "src/electron/**/*",
       "src/shared/**/*",
@@ -52,13 +61,28 @@
       "src/hub/**/*",
       "assets/icon.png",
       "assets/icons/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.d.{cts,mts}",
+      "!node_modules/koffi/{lib,vendor,doc}/**/*",
+      "!node_modules/koffi/cnoke.cjs",
+      "!node_modules/koffi/src/koffi/CMakeLists.txt",
+      "!node_modules/koffi/src/koffi/src/abi/**/*",
+      "!node_modules/koffi/src/koffi/src/trampolines.cjs",
+      "!node_modules/koffi/src/koffi/src/**/*.{hh,h,c,inc,S,asm,def}",
+      "!node_modules/markdown-it/dist/browser/**/*",
+      "!node_modules/markdown-it/dist/markdown-it.mjs",
+      "!node_modules/js-yaml/dist/**/*",
+      "!node_modules/undici/docs/**/*"
     ],
     "asarUnpack": [
       "node_modules/@tokscale/**/*",
       "node_modules/tokscale/**/*",
-      "node_modules/koffi/**/*"
+      "node_modules/@koromix/koffi-*/**/*.node"
     ],
+    "dmg": {
+      "format": "ULFO"
+    },
     "mac": {
       "artifactName": "Token-Monitor-${version}-${arch}.${ext}",
       "target": [
@@ -162,7 +186,6 @@
     "url": "https://github.com/Javis603/token-monitor/issues"
   },
   "dependencies": {
-    "@xhayper/discord-rpc": "^1.5.1",
     "chokidar": "6.0.0",
     "chokidar-macos": "npm:chokidar@4.0.3",
     "dotenv": "^17.4.2",
