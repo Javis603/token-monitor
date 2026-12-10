@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
   createUpdateInstallQuitGuard,
@@ -512,6 +513,36 @@ test('an outstanding install is the only thing driving the updater', () => {
   const verify = install.indexOf('await verifyPendingWindowsInstaller(');
   assert.ok(verify > join, 'Windows verification has to run after the in-flight check');
   assert.ok(verify < install.indexOf('updateInstallQuit.request()'), 'verification finishes before claiming the quit flags');
+});
+
+test('an active signed Windows download defers checks until its installer has been verified', async () => {
+  let providerChecks = 0;
+  const state = { installPhase: 'downloading' };
+  const context = {
+    updateInstallQuit: { isOutstanding: () => false },
+    appUpdateInstallerChecking: false,
+    verifyPendingWindowsInstaller: async () => {},
+    appUpdateNativeBusy: true,
+    appUpdateCheckPromise: null,
+    settings: {},
+    sendAppUpdatePush() {},
+    deriveAppUpdateState: () => state,
+    maybeDownloadAutomaticAppUpdate: (value) => value,
+    async checkAppUpdateProvider() {
+      providerChecks++;
+      return { ok: true, newer: false, latest: null };
+    },
+    rememberSuccessfulAppUpdateCheck() {}
+  };
+  const check = vm.runInNewContext(`${functionSource('async function runAppUpdateCheck(')}\nrunAppUpdateCheck`, context);
+
+  assert.equal(await check({ bypassCooldown: true }), state);
+  assert.equal(await check({ force: true, bypassCooldown: true }), state);
+  assert.equal(providerChecks, 0);
+
+  context.appUpdateNativeBusy = false;
+  await check({ bypassCooldown: true });
+  assert.equal(providerChecks, 1);
 });
 
 test('all three terminal failures ask the same question the same way', () => {

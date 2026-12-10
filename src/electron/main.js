@@ -7723,6 +7723,9 @@ async function runAppUpdateCheck({ force = false, bypassCooldown = false } = {})
   // is worth less than that: after a spent attempt it can only find a version this
   // process is already refusing to download.
   if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();
+  // A signed Windows download uses the provider's current manifest until it
+  // finishes verification. A separate check could replace that manifest.
+  if (verifyPendingWindowsInstaller && appUpdateNativeBusy) return deriveAppUpdateState();
   if (appUpdateCheckPromise) {
     if (force) sendAppUpdatePush();
     const activeResult = await appUpdateCheckPromise;
