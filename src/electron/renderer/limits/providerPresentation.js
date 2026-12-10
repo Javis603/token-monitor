@@ -100,7 +100,7 @@
 
   function limitProviderPlanDisplayLabel(providerOrId, value) {
     const label = limitProviderDisplayLabel(value);
-    return policies[providerId(providerOrId)]?.planLabel?.(label) || label;
+    return policies[providerId(providerOrId)]?.planLabel?.(label, providerOrId) || label;
   }
 
   const codexAdditionalQuotaDisplayName = policies.codex.codexAdditionalQuotaDisplayName;
