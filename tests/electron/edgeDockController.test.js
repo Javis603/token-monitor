@@ -2029,6 +2029,23 @@ test('changing one display work area keeps the other display card open', (t) => 
   assert.equal(controller.webSurface(card.webContents).visible, true);
 });
 
+test('the all-displays edge is independent of the single-display edge', (t) => {
+  const { controller, settings, windowFor } = createFixture({ displays: dualDisplays(), settings: { edgeDockAllDisplays: true } });
+  t.after(() => controller.stop());
+  const rails = FakeBrowserWindow.instances.filter(win => win.surface === 'rail');
+  assert.ok(rails.every(rail => sentPayload(rail, 'rail').side === 'right'), 'inherits the single edge before any choice');
+
+  settings.edgeDockAllDisplaysSide = 'left';
+  controller.sync();
+  assert.ok(rails.every(rail => sentPayload(rail, 'rail').side === 'left'));
+
+  settings.edgeDockAllDisplays = false;
+  controller.sync();
+  const single = windowFor('rail');
+  single.webContents.emit('did-finish-load');
+  assert.equal(sentPayload(single, 'rail').side, 'right');
+});
+
 test('each dock tracks its own display metrics and full-screen state and restores legacy placement on exit', (t) => {
   const displays = dualDisplays();
   const fixture = createFixture({ displays, isFullScreen: display => display.id === 2, settings: {

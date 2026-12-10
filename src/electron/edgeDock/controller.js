@@ -31,7 +31,7 @@ const {
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
-  normalizeEdgeDockSide,
+  edgeDockSideForMode,
   rectContains,
   scaledEdgeDockMetrics
 } = require('./geometry');
@@ -420,7 +420,7 @@ function createDisplayDock(deps, fixedDisplay) {
     if (placementOverride) return placementOverride;
     const current = settings();
     return {
-      side: normalizeEdgeDockSide(current.edgeDockSide),
+      side: edgeDockSideForMode(current, Boolean(fixedDisplay)),
       offset: fixedDisplay ? null : normalizeEdgeDockOffset(current.edgeDockOffset),
       floatingX: fixedDisplay ? null : normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
       displayId: normalizeEdgeDockDisplayId(fixedDisplay?.id ?? current.edgeDockDisplayId)

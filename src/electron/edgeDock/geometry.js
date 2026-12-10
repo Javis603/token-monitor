@@ -96,6 +96,10 @@ function normalizeEdgeDockSide(value) {
   return EDGE_DOCK_SIDES.includes(value) ? value : 'right';
 }
 
+function edgeDockSideForMode(settings = {}, allDisplays = settings.edgeDockAllDisplays === true) {
+  return normalizeEdgeDockSide(allDisplays ? settings.edgeDockAllDisplaysSide ?? settings.edgeDockSide : settings.edgeDockSide);
+}
+
 function normalizeEdgeDockOffset(value) {
   const number = Number(value);
   if (value === null || value === undefined || value === '' || !Number.isFinite(number)) {
@@ -632,6 +636,7 @@ module.exports = {
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
+  edgeDockSideForMode,
   normalizeEdgeDockSize,
   normalizeEdgeDockTriggerRange,
   railLength,

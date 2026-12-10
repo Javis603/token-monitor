@@ -173,7 +173,7 @@ Native reparenting can scroll a previously focused input into view. Capture focu
 
 ## Edge Dock displays
 
-On macOS and Windows, the optional all-displays mode places an Edge Dock on the selected edge of each connected display. Each display tracks its own reveal, detail card and full-screen state. Content and refresh requests are shared. In single-display mode the dock can be dragged between displays or floated, and its saved position is restored when switching back from all-displays mode.
+On macOS and Windows, the optional all-displays mode places an Edge Dock on the selected edge of each connected display. Each display tracks its own reveal, detail card and full-screen state. Content and refresh requests are shared. In single-display mode the dock can be dragged between displays or floated. Switching back from all-displays mode restores the single dock's saved edge and position.
 
 ## Windows Edge Dock material
 
