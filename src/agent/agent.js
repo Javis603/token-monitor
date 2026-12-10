@@ -23,6 +23,7 @@ const { HUB_RESPONSE_HEADER, HUB_RESPONSE_MINIMAL } = require('../shared/hubProt
 const { applyProjectRollups } = require('../shared/usage');
 const { runAgent, runAgentOnce } = require('./runtime');
 const {
+  applySessionDayArchive,
   applySessionUsageArchive,
   sessionUsageArchiveDate,
   updateSessionUsageArchive
@@ -31,6 +32,7 @@ const {
   createSessionUsageArchiveStore,
   readSessionUsageArchiveSnapshot
 } = require('../shared/usage/sessionUsageArchiveStore');
+const { projectDailySessionPeriods } = require('../shared/usage/usageTransform');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 
 loadDotEnv();
@@ -100,6 +102,7 @@ const usageOptions = {
   agentRuntime: 'headless-agent',
   projectsEnabled,
   nativeRangesEnabled: true,
+  dailySessionSyncEnabled: !dryRun,
   weekStartsOn: SYNC_WEEK_STARTS_ON,
   historyEnabled,
   historyIntervalMs: normalizeHistoryIntervalMs(process.env.TOKEN_MONITOR_HISTORY_INTERVAL_MS),
@@ -128,9 +131,11 @@ const cursorUsageEvents = createCursorUsageEventIndex();
 const sessionUsageArchiveStore = dryRun ? null : createSessionUsageArchiveStore({ cursorUsageEvents });
 
 function summaryWithSessionUsageArchive(summary, now = new Date()) {
-  let visibleSummary = summary;
+  const archiveDate = sessionUsageArchiveDate(summary, now);
+  const archiveOptions = { now: archiveDate, canonical: !dryRun, activeClients: clients };
+  const { dailySessionPeriods, ...scannedSummary } = summary;
+  let visibleSummary = scannedSummary;
   if (sessionUsageArchiveEnabled) {
-    const archiveDate = sessionUsageArchiveDate(summary, now);
     if (dryRun) {
       sessionUsageArchive = updateSessionUsageArchive(
         sessionUsageArchive || readSessionUsageArchiveSnapshot(),
@@ -146,12 +151,15 @@ function summaryWithSessionUsageArchive(summary, now = new Date()) {
       }
       sessionUsageArchive = result.archive;
     }
-    visibleSummary = applySessionUsageArchive(summary, sessionUsageArchive, {
-      now: archiveDate,
-      canonical: !dryRun
-    });
+    visibleSummary = applySessionDayArchive(
+      applySessionUsageArchive(scannedSummary, sessionUsageArchive, archiveOptions),
+      sessionUsageArchive,
+      archiveOptions
+    );
   }
   delete visibleSummary.sessionUsageArchiveFullScan;
+  projectDailySessionPeriods(dailySessionPeriods, visibleSummary,
+    sessionUsageArchiveEnabled ? sessionUsageArchive : null, { ...archiveOptions, projectsEnabled });
   return projectsEnabled ? applyProjectRollups(visibleSummary) : visibleSummary;
 }
 

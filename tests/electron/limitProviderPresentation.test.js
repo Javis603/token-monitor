@@ -530,7 +530,7 @@ test('capability tags explain how each provider is collected in settings', () =>
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
   assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
-  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
+  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/OAuth/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('unknown'), []);
@@ -2027,6 +2027,49 @@ test('a saved credential folds its panel only once a fresh record confirms the a
   assert.equal(typeof limitProviderEntry('ollama').limits.rememberOllamaValidation, 'function');
 });
 
+test('the Volcengine settings pill shows the local arkcli setup hint when there are no accounts', () => {
+  const app = readRendererFile('app.js');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const attrs = new Map();
+  const pill = {
+    textContent: '',
+    getAttribute: key => attrs.get(key),
+    setAttribute: (key, value) => attrs.set(key, value)
+  };
+  const localCli = { provider: 'volcengine', source: 'cli', status: 'notConfigured' };
+  const context = vm.createContext({
+    state: { settings: { deviceId: 'desktop' } },
+    document: { getElementById: id => id === 'volcengineAccountStatus' ? pill : null },
+    limitAccountForm: () => ({ accountSlots: true, emptyKey: 'settings.volcengine.statusNotSet' }),
+    accountSlotPanels: new Map([['volcengine', { summary: () => context.summary }]]),
+    limitProviderEnabled: () => context.enabled,
+    settingsLocalDeviceLimitsProviders: () => context.localRows,
+    limitProviderPresentationApi: { limitProviderStatusLabel },
+    t: (key, params) => translate('zh-TW', key, params)
+  });
+  const [tagKeys] = app.match(/const LIMIT_CAPABILITY_TAG_KEYS = \{[\s\S]*?\n\};/);
+  const names = ['translatedLimitCapabilityTag', 'translatedLimitProviderTag', 'setCursorStatusText',
+    'strictLocalProviderStatuses', 'renderExternalProviderStatus'];
+  vm.runInContext([tagKeys, ...names.map(name => functionBody(app, name))].join('\n'), context);
+
+  function render(localRows, summary = { total: 0, linked: 0 }, enabled = true) {
+    Object.assign(context, { localRows, summary, enabled });
+    vm.runInContext("renderExternalProviderStatus('volcengine')", context);
+    assert.equal(attrs.get('aria-label'), pill.textContent);
+    return pill.textContent;
+  }
+
+  const empty = translate('zh-TW', 'settings.volcengine.statusNotSet');
+  assert.equal(render([localCli]), '檢查 arkcli 登入和套餐');
+  assert.equal(render([]), empty);
+  assert.equal(render([{ ...localCli, source: 'api' }]), empty);
+  assert.equal(render([{ ...localCli, stale: true }]), empty);
+  assert.equal(render([{ ...localCli, sourceDeviceId: 'office-pc' }]), empty);
+  assert.equal(render([localCli], undefined, false), empty);
+  const summary = { total: 1, linked: 1 };
+  assert.equal(render([localCli], summary), translate('zh-TW', 'settings.slots.connectedCount', summary));
+});
+
 test('account validation reads the local device raw limits, not the collapsed aggregate', () => {
   const app = readRendererFile('app.js');
   const rawHelper = functionBody(app, 'localDeviceLimitsProviders', 'localProviderStatus');
@@ -2556,7 +2599,7 @@ test('empty OpenCode profiles retain the shared list and refresh a localized sum
   const renderProfiles = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
   // The common list writes the header, including its localized empty state.
   assert.match(renderProfiles, /empty: \(\) => t\('settings\.opencode\.statusNotSet'\)/);
-  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbient \? 1 : 0\);/);
   assert.match(renderProfiles, /accountList\.update\([\s\S]*updateOpenCodeProfilesStatus\(\);/);
   assert.doesNotMatch(renderProfiles, /if \(entries\.length === 0[\s\S]*?return;/);
 });
@@ -3208,6 +3251,14 @@ test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama so
     { label: 'Update API key', tone: 'setup' }
   );
   assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'cli', status: 'notConfigured' }),
+    { label: 'Check arkcli login and plan', tone: 'setup' }
+  );
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'api', status: 'notConfigured' }),
+    { label: 'Add API key', tone: 'setup' }
+  );
+  assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'qoder', status: 'notConfigured' }),
     { label: 'Sign in', tone: 'setup' }
   );
@@ -3337,47 +3388,46 @@ test('an attached subscription adds no resting decoration to the plan label', ()
   assert.doesNotMatch(cssBlock(styles, '.subscription-plan-trigger'), /border-bottom/);
 });
 
-test('subscription form controls stay shrinkable so a long option cannot overflow the panel', () => {
-  const styles = readRendererFile('styles.css');
-  const block = cssBlock(styles, '.subscription-add-body .settings-row > :is(input, select, .select-control-trigger)');
-  assert.match(block, /flex: 1 1 0;/);
-  assert.match(block, /min-width: 0;/);
-  // Descendant, not child: each kind of record wraps its own rows, so a child
-  // selector would stop reaching most of the form.
-  assert.doesNotMatch(styles, /\.subscription-add-body > \.settings-row/);
-});
-
-test('subscription field groups keep their rows separated', () => {
-  const styles = readRendererFile('styles.css');
-  const fields = cssBlock(styles, '.subscription-add-body .subscription-kind-fields');
-  assert.match(fields, /display: flex;/);
-  assert.match(fields, /flex-direction: column;/);
-  assert.match(fields, /gap: 8px;/);
-  assert.doesNotMatch(cssBlock(styles, '.subscription-topup-heading-row'), /margin-bottom/);
-  assert.doesNotMatch(styles, /\.subscription-topup-add-row\s*\{\s*margin-top/);
-});
-
-test('subscription validation errors stay inside the active editor', () => {
-  const html = readRendererFile('index.html');
-  assert.match(html, /id="subscriptionErrorMessage" class="settings-note error subscription-form-error hidden" role="alert"/);
-  assert.match(html, /subscriptionErrorMessage[\s\S]*subscriptionSubmit/);
-  assert.doesNotMatch(html, /subscriptionTotalRow[\s\S]*subscriptionErrorMessage/);
-});
-
 test('the add action switches directly from editing to a new editor', () => {
   const app = readRendererFile('app.js');
-  const beginAdd = functionBody(app, 'beginSubscriptionAdd', 'beginSubscriptionEdit');
-
-  assert.match(beginAdd, /resetSubscriptionForm\(\);/);
-  assert.match(beginAdd, /renderSubscriptionRows\(\);/);
-  assert.match(beginAdd, /openSubscriptionAddEditor\(\);/);
-  assert.match(app, /if \(state\.subscriptionEditingId\) \{\s*closeSubscriptionEditor\(\{ onClosed: openSubscriptionAddEditor \}\);/);
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
+  const opened = [];
+  const mounted = [];
+  const details = { hidden: false, classList: { contains: () => details.hidden } };
+  const editor = { root: { children: [] } };
+  const state = { subscriptionFormBase: { hub: 'https://hub.example', updatedAt: 'v1' } };
+  let version = { hub: 'https://hub.example', updatedAt: 'v2' };
+  const context = {
+    els: { subscriptionAddDetails: details },
+    state,
+    subscriptionSettingsVersion: () => version,
+    cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
+    mountSubscriptionEditor: (start) => { mounted.push({ ...start }); return editor; },
+    positionSubscriptionEditor() {},
+    openSubscriptionEditor: () => opened.push(true),
+    prefersReducedMotion: () => true
+  };
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  // Already up: the editor in the sheet moves to the new record in place,
+  // rather than the sheet closing and opening again, and rebases on the same hub.
+  assert.deepEqual(mounted, [{}]);
+  assert.equal(opened.length, 0);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
+  // If the hub changed underneath, keep the old base so the stale sheet cannot write there.
+  version = { hub: 'https://other.example', updatedAt: 'v9' };
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
+  details.hidden = true;
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  assert.equal(opened.length, 1);
+  assert.match(app, /els\.subscriptionAddDetails\?\.classList\.contains\('hidden'\) \|\| state\.subscriptionEditingId\) \{\s*beginSubscriptionAdd\(\);/);
 });
 
 test('subscription editor captures its version before the opening animation', () => {
   const app = readRendererFile('app.js');
   const open = functionBody(app, 'openSubscriptionEditor', 'closeSubscriptionEditor');
-  const setOpen = functionBody(app, 'setSubscriptionFormOpen', 'seedSubscriptionPlanName');
+  const setOpen = functionBody(app, 'setSubscriptionFormOpen');
   const frames = [];
   const details = {
     classList: { add() {} },
@@ -3398,6 +3448,7 @@ test('subscription editor captures its version before the opening animation', ()
     `${open}\nopenSubscriptionEditor();`,
     {
       cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
       els,
       requestAnimationFrame: (callback) => frames.push(callback),
       setSubscriptionFormOpen(open, formBase) {
@@ -3416,7 +3467,7 @@ test('subscription editor captures its version before the opening animation', ()
 
 test('closing the subscription editor restores focus to the rebuilt row action', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const input = {};
   const oldEdit = { focus() {} };
   const newEdit = { focused: false, focus() { this.focused = true; } };
@@ -3443,8 +3494,9 @@ test('closing the subscription editor restores focus to the rebuilt row action',
     rowFor,
     finalEdit,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() { state.subscriptionEditingId = ''; },
+    unmountSubscriptionEditor() { state.subscriptionEditingId = ''; },
     renderSubscriptionRows() { dom.rows = [rowFor(newEdit)]; },
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3461,9 +3513,58 @@ test('closing the subscription editor restores focus to the rebuilt row action',
   assert.equal(finalEdit.focused, true);
 });
 
+test('the subscriptions page opens the sheet in place and takes focus back to its row', () => {
+  const app = readRendererFile('app.js');
+  const open = functionBody(app, 'openSubscriptionSheet', 'subscriptionTotalText');
+  // No detour through Settings: the sheet sits over the page that opened it.
+  assert.doesNotMatch(open, /settingsPanel|setSettingsSectionExpanded|syncSettingsForm/);
+  assert.doesNotMatch(app, /openSubscriptionInSettings/);
+  // A save redraws the page even while Settings is closed.
+  const written = functionBody(app, 'renderSubscriptionWrite', 'saveSubscriptions');
+  assert.match(written, /if \(isSettingsPanelOpen\(\)\) renderSubscriptionSettings\(\);\s*else render\(\);/);
+  assert.equal((app.match(/renderSubscriptionWrite\(\);/g) || []).length, 2);
+  assert.match(app, /const settle = \(\) => preserveSettingsPanelScroll\(renderSubscriptionWrite\);/);
+
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
+  const rowFor = () => ({ focused: false, focus() { this.focused = true; } });
+  const dom = { row: rowFor() };
+  const opener = dom.row;
+  let finish;
+  const details = {
+    classList: { contains: () => false },
+    contains: () => false,
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  const state = { subscriptionEditingId: 'subscription-1', subscriptionEditorTransitionId: 0 };
+  const context = vm.createContext({
+    document: { activeElement: opener, body: {} },
+    els: { subscriptionAddDetails: details, subscriptionList: { querySelectorAll: () => [] } },
+    state,
+    dom,
+    rowFor,
+    isSettingsPanelOpen: () => false,
+    subscriptionEditedRow: (id) => (id === 'subscription-1' ? dom.row : null),
+    cancelSubscriptionEditorClose() {},
+    setSubscriptionFormOpen() {},
+    unmountSubscriptionEditor() {},
+    renderSubscriptionRows() {},
+    clearTimeout() {},
+    setTimeout(callback) { finish = callback; return 1; }
+  });
+  vm.runInContext(
+    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\n${close}\ncloseSubscriptionEditor({ onClosed: () => { dom.row = rowFor(); } });`,
+    context
+  );
+  finish();
+  // The page was redrawn after the save; focus lands on the new row.
+  assert.equal(opener.focused, false);
+  assert.equal(dom.row.focused, true);
+});
+
 test('closing the subscription editor does not steal focus moved to another control', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const oldEdit = { focus() {} };
   const otherControl = {};
   const finalEdit = { focused: false, focus() { this.focused = true; } };
@@ -3490,8 +3591,9 @@ test('closing the subscription editor does not steal focus moved to another cont
     rowFor,
     finalEdit,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() { state.subscriptionEditingId = ''; },
+    unmountSubscriptionEditor() { state.subscriptionEditingId = ''; },
     renderSubscriptionRows() { dom.rows = [rowFor(finalEdit)]; },
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3510,7 +3612,7 @@ test('closing the subscription editor does not steal focus moved to another cont
 
 test('closing a new subscription editor restores focus to the Add action', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const input = {};
   const addToggle = { focused: false, focus() { this.focused = true; } };
   const documentState = { activeElement: input, body: {} };
@@ -3527,8 +3629,9 @@ test('closing a new subscription editor restores focus to the Add action', () =>
     els: { subscriptionAddDetails: details, subscriptionAddToggle: addToggle },
     state,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3546,7 +3649,7 @@ test('closing a new subscription editor restores focus to the Add action', () =>
 test('canceling a close settles its deferred render exactly once', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const details = {
     classList: { contains: () => false },
     contains: () => false,
@@ -3558,8 +3661,9 @@ test('canceling a close settles its deferred render exactly once', () => {
     document: { activeElement: null, body: {} },
     els: { subscriptionAddDetails: details },
     state,
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout() { return 1; },
@@ -3579,7 +3683,7 @@ test('canceling a close settles its deferred render exactly once', () => {
 test('canceling an edit-to-add close does not run its stale onClosed callback', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const details = {
     classList: { contains: () => false },
     contains: () => false,
@@ -3592,8 +3696,9 @@ test('canceling an edit-to-add close does not run its stale onClosed callback', 
     els: { subscriptionAddDetails: details },
     state,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout() { return 1; },
@@ -3611,169 +3716,107 @@ test('canceling an edit-to-add close does not run its stale onClosed callback', 
   assert.equal(context.canceledCallbackCalls, 1);
 });
 
-test('switching to another edit preserves its form values during a canceled close', () => {
+test('switching to another edit during a close keeps the new editor and drops the stale callback', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
+  const open = functionBody(app, 'openSubscriptionEditor', 'closeSubscriptionEditor');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
+  const beginEdit = functionBody(app, 'beginSubscriptionEdit');
   const details = {
-    classList: { contains: () => false },
+    hidden: false,
+    classList: { contains: () => details.hidden, add: () => { details.hidden = true; } },
     contains: () => false,
+    getBoundingClientRect() {},
     addEventListener: () => {},
     removeEventListener: () => {}
   };
-  const fields = {
-    provider: { value: '' },
-    account: { value: '' },
-    kind: '',
-    plan: { value: '' },
-    amount: { value: '' },
-    currency: { value: '' },
-    intervalCount: { value: '' },
-    interval: { value: '' },
-    startDate: { value: '' },
-    nextRenewal: { value: '' },
-    autoRenew: { checked: false },
-    submit: { textContent: '' },
-    cancel: { classList: { add() {}, remove() {} } }
-  };
-  const kindInputs = [
-    { value: 'subscription', checked: false },
-    { value: 'topup', checked: false }
-  ];
-  const account = { provider: 'codex', accountKey: 'acct-b', accountName: 'B' };
-  const records = [
-    { id: 'subscription-a', provider: 'codex', kind: 'subscription', planName: 'A plan', amountMinor: 1000, currency: 'USD', intervalCount: 1, interval: 'month', startDate: '2026-01-01', autoRenew: true, nextRenewalOverride: '', endDate: null, topUps: [] },
-    { id: 'subscription-b', provider: 'codex', kind: 'topup', planName: 'B plan', amountMinor: 2000, currency: 'HKD', intervalCount: 1, interval: 'month', startDate: '2026-02-01', autoRenew: true, nextRenewalOverride: '2026-03-01', endDate: null, topUps: [{ id: 'topup-b', date: '2026-02-01', amountMinor: 2000 }] }
-  ];
-  const state = { subscriptionEditingId: 'subscription-a', subscriptionEditorTransitionId: 0, subscriptionTopUps: [] };
+  const log = [];
+  const timers = [];
+  const frames = [];
   const context = vm.createContext({
     document: { activeElement: null, body: {} },
-    els: {
-      subscriptionAddDetails: details,
-      subscriptionList: { querySelectorAll: () => [] },
-      subscriptionProviderInput: fields.provider,
-      subscriptionAccountInput: fields.account,
-      subscriptionPlanNameInput: fields.plan,
-      subscriptionAmountInput: fields.amount,
-      subscriptionCurrencyInput: fields.currency,
-      subscriptionIntervalCountInput: fields.intervalCount,
-      subscriptionIntervalInput: fields.interval,
-      subscriptionStartDateInput: fields.startDate,
-      subscriptionNextRenewalInput: fields.nextRenewal,
-      subscriptionAutoRenewInput: fields.autoRenew,
-      subscriptionSubmit: fields.submit,
-      subscriptionCancelEdit: fields.cancel,
-      subscriptionKindInputs: kindInputs
-    },
-    fields,
-    kindInputs,
-    state,
-    subscriptionList: () => records,
-    subscriptionApi: {
-      matchProviderAccount: () => account,
-      amountUnits: (subscription) => subscription.amountMinor / 100
-    },
-    currencyApi: { normalizeCurrency: (value) => value || 'USD', currencyFractionDigits: () => 2 },
-    subscriptionAccountChoices: () => [],
-    subscriptionAccountValue: () => 'acct-b',
-    renderSubscriptionPickers() {},
-    setSubscriptionFormMode: () => {},
-    syncSubscriptionDateBounds: () => {},
-    positionSubscriptionEditor: () => {},
-    setSubscriptionError: () => {},
-    t: () => 'Update subscription',
-    setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    els: { subscriptionAddDetails: details, subscriptionList: { querySelectorAll: () => [] } },
+    state: { subscriptionEditingId: 'subscription-a', subscriptionEditorTransitionId: 0 },
+    subscriptionList: () => [{ id: 'subscription-a' }, { id: 'subscription-b' }],
+    subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v1' }),
+    isSettingsPanelOpen: () => true,
+    setSubscriptionFormOpen(open) { details.hidden = !open; },
+    mountSubscriptionEditor: (start) => { log.push(`mount ${start.id}`); return null; },
+    unmountSubscriptionEditor: () => log.push('unmount'),
+    positionSubscriptionEditor() {},
+    prefersReducedMotion: () => true,
     renderSubscriptionRows() {},
+    requestAnimationFrame: (callback) => frames.push(callback),
     clearTimeout() {},
-    setTimeout() { return 1; },
-    staleCallbackCalls: 0
+    setTimeout(callback) { timers.push(callback); return timers.length; }
   });
 
   vm.runInContext(
-    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\nlet subscriptionEditorCloseOnCanceled = null;\n${cancel}\n${close}\nfunction openSubscriptionEditor() { cancelSubscriptionEditorClose(); }\n${beginEdit}\ncloseSubscriptionEditor({ onClosed: () => { staleCallbackCalls += 1; fields.plan.value = 'Add default'; kindInputs[0].checked = true; kindInputs[1].checked = false; } });\nbeginSubscriptionEdit('subscription-b');`,
+    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\nlet subscriptionEditorCloseOnCanceled = null;\n${cancel}\n${open}\n${close}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\n${show}\n${beginEdit}\ncloseSubscriptionEditor({ onClosed: () => log.push('stale onClosed') });\nbeginSubscriptionEdit('subscription-b');`,
     context
   );
+  frames.forEach((frame) => frame());
+  // The close's own timer firing late must not tear the new editor down.
+  timers.forEach((timer) => timer());
 
-  assert.equal(context.staleCallbackCalls, 0);
-  assert.equal(context.fields.plan.value, 'B plan');
-  assert.equal(context.kindInputs[0].checked, false);
-  assert.equal(context.kindInputs[1].checked, true);
-  assert.equal(context.fields.amount.value, '20');
+  assert.deepEqual(log, ['mount subscription-b']);
+  assert.equal(details.hidden, false);
 });
 
 test('a successful subscription save defers the full render until close completes', async () => {
   const app = readRendererFile('app.js');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const account = { provider: 'codex', accountKey: 'acct-1', accountName: 'acct' };
-  const list = [{
-    id: 'subscription-1',
-    provider: 'codex',
-    binding: { accountKey: 'acct-1', accountEmail: 'acct@example.com' },
-    planName: 'Old plan',
-    amountMinor: 1000,
-    currency: 'USD',
-    interval: 'month',
-    intervalCount: 1,
-    startDate: '2026-01-01',
-    topUps: [],
-    autoRenew: true,
-    nextRenewalOverride: null,
-    endDate: null
-  }];
-  const els = {
-    subscriptionProviderInput: { value: 'codex' },
-    subscriptionAccountInput: { value: 'acct-1' },
-    subscriptionAmountInput: { value: '10' },
-    subscriptionStartDateInput: { value: '2026-01-01' },
-    subscriptionAutoRenewInput: { checked: true },
-    subscriptionNextRenewalInput: { value: '' },
-    subscriptionPlanNameInput: { value: 'Updated plan' },
-    subscriptionCurrencyInput: { value: 'USD' },
-    subscriptionIntervalInput: { value: 'month' },
-    subscriptionIntervalCountInput: { value: '1' }
-  };
-  const state = { subscriptionEditingId: 'subscription-1', subscriptionFormBase: { updatedAt: 'v1' } };
-  const context = vm.createContext({
-    els,
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
+  let options;
+  const calls = [];
+  const state = { settings: {}, subscriptionFormBase: { hub: '', updatedAt: 'v1' } };
+  const context = {
+    els: { subscriptionEditorHost: {} },
     state,
-    subscriptionApi: {
-      todayString: () => '2026-02-01',
-      bindingFromAccount: () => ({ accountKey: 'acct-1' }),
-      normalizeSubscription: (value) => value
-    },
-    currencyApi: require('../../src/shared/currency'),
-    subscriptionFormTopUps: () => [],
-    subscriptionFormIsTopUp: () => false,
-    subscriptionAccountChoices: () => [{ value: 'acct-1', provider: account }],
-    subscriptionList: () => list,
-    subscriptionForAccount: () => null,
-    saveCompleted: false,
-    saveOptions: null,
-    closeOptions: null,
-    renderCount: 0,
-    saveSubscriptions: async (updated, base, options) => {
-      context.saveOptions = options;
-      context.saveCompleted = true;
-      return true;
-    },
-    closeSubscriptionEditor: (options) => {
-      assert.equal(context.saveCompleted, true);
-      context.closeOptions = options;
-    },
-    renderSubscriptionSettings() { context.renderCount += 1; },
-    setSubscriptionError() {},
-    Promise
-  });
+    t: (key) => key,
+    currencyApi: {},
+    currentLocale: () => 'en',
+    LIMIT_PROVIDERS: [],
+    subscriptionList: () => [],
+    subscriptionAccountChoices: () => [],
+    subscriptionTile() {},
+    subscriptionText: { serviceColor() {} },
+    clientColors: {},
+    subscriptionSuggestedPlanName() {},
+    beginSubscriptionEdit() {},
+    beginSubscriptionAddFor() {},
+    prefersReducedMotion: () => false,
+    subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v2' }),
+    subscriptionEditorApi: { mount: (_host, given) => { options = given; return { root: { isConnected: true } }; } },
+    saveSubscriptions: async (list, base, saveOptions) => { calls.push(['save', { ...base }, { ...saveOptions }]); return true; },
+    closeSubscriptionEditor: (closeOptions) => calls.push(['close', closeOptions]),
+    preserveSettingsPanelScroll: (render) => { calls.push(['preserve']); render(); },
+    renderSubscriptionWrite: () => calls.push(['render'])
+  };
+  runViewFixture(`${mount}\nmountSubscriptionEditor({ id: 'subscription-1' });`, context);
 
-  await vm.runInContext(`async ${submit}\nsubmitSubscription();`, context);
-
-  assert.equal(context.saveOptions?.render, false);
-  assert.equal(context.renderCount, 0);
-  assert.equal(typeof context.closeOptions?.onClosed, 'function');
-  context.closeOptions.onClosed();
-  assert.equal(context.renderCount, 1);
+  assert.equal(await options.save([]), true);
+  // Saved against what the form opened on, without redrawing the list under
+  // the sheet while it is still up.
+  assert.deepEqual(calls[0], ['save', { hub: '', updatedAt: 'v1' }, { render: false }]);
+  // A delete reads the list at the click, so it names the version of that moment.
+  await options.save([], { live: true });
+  assert.deepEqual(calls.pop(), ['save', { hub: '', updatedAt: 'v2' }, { render: false }]);
+  options.close();
+  const closeOptions = calls[1][1];
+  assert.equal(calls.length, 2);
+  closeOptions.onClosed();
+  assert.deepEqual(calls.slice(2).map(([name]) => name), ['preserve', 'render']);
+  // A close cancelled by the next editor settles the deferred render too.
+  assert.equal(closeOptions.onCanceled, closeOptions.onClosed);
+  // If the submitting form was detached mid-save (e.g. replaced by Cancel),
+  // refresh immediately instead of deferring to a close that will never run.
+  state.subscriptionEditor.root.isConnected = false;
+  state.subscriptionSaved = false;
+  calls.length = 0;
+  assert.equal(await options.save([]), true);
+  assert.equal(state.subscriptionSaved, false);
+  assert.deepEqual(calls.slice(1).map(([name]) => name), ['preserve', 'render']);
 });
 
 test('subscription row rerenders keep the live editor node attached', () => {
@@ -3825,23 +3868,33 @@ test('the add control is a disclosure only in add mode', () => {
   assert.equal(form.classList.expanded, true);
 });
 
-test('subscription rows carry the glyph actions the profile rows above them use', () => {
+test('a subscription row is one edit disclosure, and delete waits in the editor behind a second press', () => {
   const app = readRendererFile('app.js');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  assert.match(rows, /edit\.textContent = editOpen \? '×' : '✎';/);
+  const editor = readRendererFile('subscriptionEditor.js');
+  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionTotal');
+  const sync = functionBody(app, 'syncSubscriptionEditControls', 'subscriptionTile');
+  assert.match(rows, /edit\.className = 'subscription-row-edit';/);
   assert.match(rows, /edit\.setAttribute\('aria-expanded', editOpen \? 'true' : 'false'\);/);
-  assert.match(rows, /remove\.textContent = '✕';/);
-  assert.match(rows, /remove\.textContent = '✓';/);
+  assert.match(rows, /edit\.setAttribute\('aria-controls', 'subscriptionAddDetails'\);/);
+  // The row's label is its content; the disclosure state lives in ARIA only.
+  assert.doesNotMatch(sync, /textContent/);
+  assert.doesNotMatch(rows, /subscription-row-delete|saveSubscriptions/);
+  assert.match(editor, /if \(!armed\) \{\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
 });
 
 test('deleting a subscription preserves the settings scroll position and renders once', () => {
   const app = readRendererFile('app.js');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
+  const editor = readRendererFile('subscriptionEditor.js');
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
   const settingsPush = app.match(/window\.tokenMonitor\.onSettingsPush\?\.\(\(next\) => \{[\s\S]*?\n\}\);/)?.[0] || '';
   const preserve = functionBody(app, 'preserveSettingsPanelScroll', 'saveSettings');
 
-  assert.match(rows, /subscriptionSettingsVersion\(\),\s*\{ render: false \}\s*\)\)/);
-  assert.match(rows, /preserveSettingsPanelScroll\(renderSubscriptionSettings\);/);
+  // Delete goes through the same save and close as an edit, so it too renders
+  // once, after the sheet has gone, with the panel's scroll kept.
+  assert.match(editor, /await finishSave\(options\.getList\(\)\.filter\(\(entry\) => entry\.id !== editing\.id\), \{ live: true \}\);/);
+  assert.match(functionBody(editor, 'finishSave'), /if \(result === true\) options\.close\(\);/);
+  assert.match(mount, /\{ render: false \}/);
+  assert.match(mount, /preserveSettingsPanelScroll\(renderSubscriptionWrite\)/);
   assert.match(settingsPush, /preserveSettingsPanelScroll\(syncSettingsForm\);/);
 
   const frames = [];
@@ -3871,53 +3924,34 @@ test('deleting a subscription preserves the settings scroll position and renders
   assert.equal(panel.scrollTop, 240);
 });
 
-test('editing a subscription moves only the editor beneath its row', () => {
+test('editing a subscription opens one bottom sheet and marks its row', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const reset = functionBody(app, 'resetSubscriptionForm', 'beginSubscriptionEdit');
+  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionTotal');
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
 
   assert.match(rows, /row\.dataset\.subscriptionId = subscription\.id;/);
   assert.match(rows, /positionSubscriptionEditor\(\);/);
-  assert.match(beginEdit, /positionSubscriptionEditor\(\);\s*openSubscriptionEditor\(\);/);
-  assert.match(reset, /positionSubscriptionEditor\(\);/);
-  assert.match(app, /editingRow\.after\(details\);/);
-  assert.match(app, /else form\.append\(details\);/);
-  assert.doesNotMatch(app, /editingRow\.after\(form\)/);
+  assert.match(show, /mountSubscriptionEditor\(start\);\s*positionSubscriptionEditor\(\);\s*openSubscriptionEditor\(\);/);
+  // Adding and editing share one sheet, kept outside the transformed settings
+  // panel so its fixed host covers the window instead of the panel.
+  assert.match(app, /if \(host && details\.parentElement !== host\) host\.append\(details\);/);
+  assert.doesNotMatch(app, /editingRow\.after\((details|form)\)/);
+  const sheet = functionBody(app, 'setSubscriptionSheetOpen', 'setSubscriptionFormOpen');
+  // Settings, or the subscriptions page it was opened over, is inert behind it.
+  assert.match(sheet, /for \(const node of els\.shell\?\.children \|\| \[\]\) \{\s*if \(node\.inert\) continue;\s*node\.inert = true;/);
+  assert.match(sheet, /details\.inert = !open;/);
   assert.match(app, /details\.getBoundingClientRect\(\);/);
-  assert.match(app, /setSubscriptionFormOpen\(false\);[\s\S]*resetSubscriptionForm\(\);/);
-  assert.match(app, /state\.subscriptionEditingId === subscription\.id[\s\S]*closeSubscriptionEditor\(\);/);
-  assert.match(app, /els\.subscriptionCancelEdit\?\.addEventListener\('click', \(\) => closeSubscriptionEditor\(\)\);/);
-  assert.match(submit, /saveSubscriptions\(updated, state\.subscriptionFormBase, \{ render: false \}\)/);
-  assert.match(submit, /closeSubscriptionEditor\(\{\s*onClosed: renderSubscriptionSettings,\s*onCanceled: renderSubscriptionSettings\s*\}\);/);
-  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /border-color/);
+  assert.match(app, /setSubscriptionFormOpen\(false\);\s*unmountSubscriptionEditor\(\);/);
+  assert.match(rows, /state\.subscriptionEditingId === subscription\.id[\s\S]*closeSubscriptionEditor\(\);/);
+  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /background-color/);
   assert.match(styles, /\.subscription-row\.is-editing \.subscription-row-edit/);
-  assert.match(styles, /#subscriptionList > #subscriptionAddDetails/);
-});
-
-test('the plan-name seed never runs from a render, so it cannot wipe what is being typed', () => {
-  const app = readRendererFile('app.js');
-  const renderPickers = functionBody(app, 'renderSubscriptionPickers', 'renderSubscriptionTotal');
-  const renderSettings = functionBody(app, 'renderSubscriptionSettings', 'setSubscriptionError');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-
-  assert.doesNotMatch(renderPickers, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  assert.doesNotMatch(renderSettings, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  // Opening an edit assigns the selects programmatically, which fires no change
-  // event — that is what preserves the saved plan name without a mode guard.
-  assert.doesNotMatch(beginEdit, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  assert.match(beginEdit, /els\.subscriptionPlanNameInput\.value = subscription\.planName;/);
-});
-
-test('switching the account mid-edit re-seeds the plan name and relabels the form', () => {
-  const app = readRendererFile('app.js');
-  const apply = functionBody(app, 'applySubscriptionAccountSelection', 'syncSubscriptionDateBounds');
-
-  assert.match(apply, /seedSubscriptionPlanName\(\);/);
-  assert.match(apply, /setSubscriptionFormMode\(\);/);
-  assert.match(app, /els\.subscriptionAccountInput\?\.addEventListener\('change', applySubscriptionAccountSelection\);/);
+  assert.match(styles, /#subscriptionAddDetails\.subscription-sheet\.hidden \{ transform: translateY\(105%\);/);
+  const html = readRendererFile('index.html');
+  // Outside .shell: its clip-path is a backdrop root and would starve the
+  // sheet's blur.
+  assert.match(html, /<\/main>\s*<div id="subscriptionSheet" class="subscription-sheet-host">/);
+  assert.match(styles, /\.subscription-sheet,\n\.settings-help-popover,/);
 });
 
 test('the subscription list shrinks with the panel instead of widening its section', () => {
@@ -3930,66 +3964,8 @@ test('the subscription list shrinks with the panel instead of widening its secti
   const row = cssBlock(styles, '.subscription-row');
   assert.match(row, /display: grid;/);
   assert.match(row, /grid-template-columns: minmax\(0, 1fr\) auto;/);
-  assert.match(cssBlock(styles, '.subscription-topup-row'), /grid-template-columns: minmax\(0, 1fr\) auto auto;/);
+  assert.match(cssBlock(styles, '.subs-editor-topup'), /grid-template-columns: minmax\(0, 1fr\) auto auto;/);
   assert.match(cssBlock(styles, '.opencode-profile-item'), /minmax\(0, 1fr\)/);
-});
-
-test('every account is offered, and one record keeps one currency', () => {
-  const app = readRendererFile('app.js');
-  const html = readRendererFile('index.html');
-  const choices = functionBody(app, 'subscriptionAccountChoices', 'subscriptionAccountValue');
-  const mode = functionBody(app, 'setSubscriptionFormMode', 'subscriptionFormIsTopUp');
-
-  // The record kind made "include balance accounts" redundant: the form can
-  // describe either shape now, so hiding the accounts only hid them.
-  assert.doesNotMatch(choices, /isCreditsProvider/);
-  assert.doesNotMatch(app, /subscriptionShowAllAccounts/);
-  assert.doesNotMatch(html, /subscriptionShowAllAccountsInput/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /settings\.subscriptions\.showAllAccounts/);
-
-  // The select moves between the two money fields rather than being duplicated
-  // or taking a labelled row of its own.
-  assert.match(mode, /slot\.append\(els\.subscriptionCurrencyInput\)/);
-  assert.equal((html.match(/id="subscriptionCurrencyInput"/g) || []).length, 1);
-  assert.match(html, /id="subscriptionAmountRow"/);
-  assert.match(html, /id="subscriptionTopUpHeadingRow"/);
-
-  // A bare <button> falls outside this stylesheet's button allow-list and lands
-  // on the unstyled UA control.
-  assert.match(html, /id="subscriptionTopUpAddButton"[^>]*class="icon-button subscription-topup-add"/);
-  assert.match(readRendererFile('styles.css'), /\.icon-button, \.refresh-button, \.settings-actions button/);
-});
-
-test('the record kind swaps whole field groups, and the user has the last word', () => {
-  const app = readRendererFile('app.js');
-  const html = readRendererFile('index.html');
-  const mode = functionBody(app, 'setSubscriptionFormMode', 'subscriptionFormIsTopUp');
-  const isTopUp = functionBody(app, 'subscriptionFormIsTopUp', 'setSubscriptionFormKind');
-  const apply = functionBody(app, 'applySubscriptionAccountSelection', 'subscriptionFormTopUps');
-
-  // The kind is read from the radio the user can change, never re-derived from
-  // the account at render time.
-  assert.match(isTopUp, /els\.subscriptionKindInputs/);
-  assert.doesNotMatch(isTopUp, /isCreditsProvider/);
-  // The balance marker only seeds it, on an explicit account change.
-  assert.match(apply, /setSubscriptionFormKind\(isCreditsProvider\(subscriptionSelectedAccount\(\)\) \? 'topup' : 'subscription'\)/);
-  assert.match(mode, /els\.subscriptionPlanFields\?\.classList\.toggle\('hidden', topUp\)/);
-  assert.match(mode, /els\.subscriptionTopUpFields\?\.classList\.toggle\('hidden', !topUp\)/);
-  // Hiding is the stylesheet's one blanket rule; what matters here is which of
-  // the two groups the markup starts on.
-  assert.match(html, /id="subscriptionPlanFields" class="subscription-kind-fields"/);
-  assert.match(html, /id="subscriptionTopUpFields" class="subscription-kind-fields hidden"/);
-
-  // Both groups carry their own data-i18n now that neither is relabelled, which
-  // is what keeps them correct across a language change.
-  assert.match(html, /id="subscriptionStartDateInput"/);
-  assert.match(html, /data-i18n="settings\.subscriptions\.startDateNote"/);
-  assert.match(html, /data-i18n="settings\.subscriptions\.topUpEntriesNote"/);
-  // The wording the old single-shape form needed is gone from every locale.
-  const i18n = readRendererFile('i18n.js');
-  for (const key of ['topUpInterval', 'topUpRecurring', 'topUpNext', 'topUpNextNote', 'topsUpOn']) {
-    assert.doesNotMatch(i18n, new RegExp(`settings\\.subscriptions\\.${key}'`), `${key} should be gone`);
-  }
 });
 
 test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
@@ -3997,7 +3973,6 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
   const rows = viewBody('topUpTooltipRows', 'topUpRollupRows');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
 
   const ledger = subscriptionApi.normalizeSubscription({
     provider: 'openrouter',
@@ -4039,18 +4014,15 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
     'subscription.tooltip.exhausts'
   ]);
 
-  // The settings row summarises the same ledger, and a ledger with nothing in it
-  // never saves.
+  // The settings row summarises the same ledger. (That an empty ledger never
+  // saves is checked with the editor, in subscriptionEditor.test.js.)
   assert.match(meta, /subscriptionApi\.isTopUp\(subscription\)/);
   assert.match(meta, /settings\.subscriptions\.topUpMonthMeta/);
-  assert.match(submit, /topUps\.length === 0/);
-  assert.match(submit, /settings\.subscriptions\.errorTopUpEntries/);
 
   // Entries are normalized as they enter form state. normalizeTopUps() mints an
   // id for anything lacking one, so raw entries would be re-identified on every
   // render and the delete button would never match its own row.
-  const add = functionBody(app, 'addSubscriptionTopUpEntry', 'setSubscriptionDateBound');
-  assert.match(add, /state\.subscriptionTopUps = subscriptionApi\.normalizeTopUps\(\[/);
+  assert.match(readRendererFile('subscriptionEditor.js'), /draft\.topUps = subscriptionApi\.normalizeTopUps\(\[\.\.\.draft\.topUps, result\.entry\]/);
   const raw = subscriptionApi.normalizeTopUps([
     { date: '2026-07-08', amountMinor: 10000 },
     { date: '2026-08-01', amountMinor: 9996 }
@@ -4066,16 +4038,21 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
 
 test('the settings row is titled by account and carries the plan name in its meta', () => {
   const app = readRendererFile('app.js');
-  const title = functionBody(app, 'subscriptionRowTitle', 'subscriptionRowMeta');
-  const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
+  const accountLabel = functionBody(app, 'subscriptionRowAccountLabel', 'subscriptionRowMeta');
+  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRecordDetail')}`;
+  const meta = functionBody(app, 'subscriptionRowMeta', 'subscriptionSettingsGroupLabel');
 
+  // The service heading above the rows names the provider, so a row leads with
+  // what tells it from its siblings.
   const run = (subscription, account) => runViewFixture(
-    `${title}\nsubscriptionRowTitle(subscription, account);`,
+    `${title}\nsubscriptionRecordTitle(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
-      subscriptionText: { providerLabel: (id) => id },
+      t: (key) => key,
+      subscriptionApi: require('../../src/shared/subscriptionDisplay'),
+      subscriptionText: { serviceLabel: (entry) => entry.provider },
       accountIdentityApi: {
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
@@ -4083,24 +4060,25 @@ test('the settings row is titled by account and carries the plan name in its met
   );
 
   const record = { provider: 'codex', planName: 'Plus', binding: { accountEmail: 'b@example.com' } };
-  assert.equal(run(record, { provider: 'codex', accountEmail: 'live@example.com' }), 'codex · live@example.com');
+  assert.equal(run(record, { provider: 'codex', accountEmail: 'live@example.com' }), 'live@example.com');
   // No live account yet — the record's own binding still tells the rows apart,
-  // where the plan name would have made all three of them read "codex · Plus".
-  assert.equal(run(record, null), 'codex · b@example.com');
-  assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'codex · Plus');
+  // where the plan name would have made all three of them read "Plus".
+  assert.equal(run(record, null), 'b@example.com');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'subscriptions.binding.unbound');
 
   // Which leaves the plan name a place of its own — except on the row where the
   // title already spent itself on it. The second line is the one that runs out of
   // room, so it never repeats what the first line just said.
   const metaFor = (subscription, account) => runViewFixture(
-    `${title}\n${meta}\nsubscriptionRowMeta(subscription, account);`,
+    `${accountLabel}\n${meta}\nsubscriptionRowMeta(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
       subscriptionText: {
         providerLabel: (id) => id,
-        priceText: () => '$20.00 / mo',
+        frequencyText: () => 'Monthly',
         shortDateText: (_locale, date) => date,
         topUpMinorText: (_currencyApi, _subscription, minor) => `$${minor / 100}`
       },
@@ -4114,8 +4092,16 @@ test('the settings row is titled by account and carries the plan name in its met
     }
   );
   const named = { provider: 'codex', planName: 'Plus', startDate: '2026-06-08', autoRenew: true, binding: { accountEmail: 'b@example.com' } };
-  assert.match(metaFor(named, null), /^Plus · \$20\.00 \/ mo/);
+  assert.match(metaFor(named, null), /^Plus · settings\.subscriptions\.renewsOn\(/);
+  assert.doesNotMatch(metaFor(named, null), /Monthly/);
   assert.doesNotMatch(metaFor({ ...named, binding: {} }, null), /^Plus/);
+
+  // The date reads as a renewal, a coming stop, or a stop already past.
+  const today = require('../../src/shared/subscriptionDisplay').todayString();
+  assert.match(metaFor(named, null), /settings\.subscriptions\.renewsOn\(/);
+  assert.match(metaFor({ ...named, startDate: today, autoRenew: false }, null), /settings\.subscriptions\.endsOn\(/);
+  assert.match(metaFor({ ...named, startDate: '2025-01-01', autoRenew: false }, null), /subscriptions\.record\.endedOn\(2025-02-01\)/);
+  assert.match(metaFor({ ...named, startDate: '2099-12-20', autoRenew: false }, null), /subscriptions\.record\.startsOn\(2099-12-20\)/);
 });
 
 test('a subscription card belongs to one account, and a group header summarises', () => {
@@ -4271,6 +4257,23 @@ test('the subscription card carries no heading of its own', () => {
   assert.doesNotMatch(readRendererFile('i18n.js'), /'subscription\.tooltip\.(topUp)?[Tt]itle'/);
 });
 
+test('the subscription currency picker uses the shared currency codes as labels', () => {
+  const editor = readRendererFile('subscriptionEditor.js');
+  const helpers = `${functionBody(editor, 'el', 'field')}\n${functionBody(editor, 'currencySelect', 'enterStep')}`;
+  const { createDocument } = require('./accountOwnerDom.fixture.cjs');
+  const currencyApi = require('../../src/shared/currency');
+  const currency = runViewFixture(`${helpers}\ncurrencySelect(currencyApi.CURRENCY_CODES, currencyApi.normalizeCurrency('TRY'));`, {
+    document: createDocument(),
+    currencyApi
+  });
+
+  assert.deepEqual(currency.options.map(option => option.value), currencyApi.CURRENCY_CODES);
+  assert.deepEqual(currency.options.map(option => option.textContent), currencyApi.CURRENCY_CODES);
+  assert.equal(currency.value, 'TRY');
+  // A new record starts in the display currency.
+  assert.match(editor, /currencySelect\(currencyApi\.CURRENCY_CODES, editing\?\.currency \|\| currencyApi\.normalizeCurrency\(options\.defaultCurrency\)\)/);
+});
+
 test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
   const currencyApi = require('../../src/shared/currency');
   const text = require('../../src/shared/subscriptionText');
@@ -4281,7 +4284,8 @@ test('recorded subscription prices, paid totals and top-ups use fixed currency p
     ['KRW', 1500000, '₩15000'],
     ['JPY', 150000, 'JP¥1500'],
     ['EUR', 599, '€5.99'],
-    ['BRL', 1234, 'R$12.34']
+    ['BRL', 1234, 'R$12.34'],
+    ['TRY', 49999, '₺499.99']
   ]) {
     const startDate = '2026-07-08';
     const subscription = { currency, amountMinor, startDate, interval: 'month' };
@@ -4290,67 +4294,6 @@ test('recorded subscription prices, paid totals and top-ups use fixed currency p
     assert.equal(text.topUpMinorText(currencyApi, subscription, amountMinor), expected);
   }
 });
-
-for (const wholeCurrency of ['JPY', 'KRW']) {
-  test(wholeCurrency + ' form rejects fractional plans, new top-ups and existing top-ups after a currency switch', async () => {
-    const app = readRendererFile('app.js');
-    const add = functionBody(app, 'addSubscriptionTopUpEntry', 'setSubscriptionDateBound');
-    const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-    const state = { subscriptionTopUps: [] };
-    const els = {
-      subscriptionProviderInput: { value: 'codex' },
-      subscriptionAccountInput: { value: 'acct-1' },
-      subscriptionCurrencyInput: { value: wholeCurrency },
-      subscriptionAmountInput: { value: '0.49' },
-      subscriptionStartDateInput: { value: '2026-07-08' },
-      subscriptionTopUpAmountInput: { value: '0.49' },
-      subscriptionTopUpDateInput: { value: '2026-07-08' }
-    };
-    let error;
-    let isTopUp = false;
-    const context = vm.createContext({
-      els, state,
-      subscriptionApi: require('../../src/shared/subscriptionDisplay'),
-      subscriptionFormTopUps: () => state.subscriptionTopUps,
-      subscriptionFormIsTopUp: () => isTopUp,
-      subscriptionAccountChoices: () => [],
-      subscriptionList: () => [],
-      subscriptionForAccount: () => null,
-      currencyApi: require('../../src/shared/currency'),
-      saveSubscriptions: () => assert.fail('fractional amount reached the save boundary'),
-      setSubscriptionError: (message) => { error = message; },
-      renderSubscriptionTopUpEntries() {},
-      t: (key) => key
-    });
-    vm.runInContext(`${add}\nasync ${submit}`, context);
-    const addEntry = () => vm.runInContext('addSubscriptionTopUpEntry()', context);
-    const save = () => vm.runInContext('submitSubscription()', context);
-    const wholeAmount = 'settings.subscriptions.errorWholeAmount';
-
-    await save();
-    assert.equal(error, wholeAmount);
-    error = '';
-    addEntry();
-    assert.equal(error, wholeAmount);
-    assert.equal(state.subscriptionTopUps.length, 0);
-
-    els.subscriptionCurrencyInput.value = 'USD';
-    addEntry();
-    assert.equal(error, '');
-    assert.equal(state.subscriptionTopUps[0].amountMinor, 49);
-    els.subscriptionCurrencyInput.value = wholeCurrency;
-    isTopUp = true;
-    await save();
-    assert.equal(error, wholeAmount);
-
-    state.subscriptionTopUps = [];
-    els.subscriptionTopUpAmountInput.value = '15000';
-    els.subscriptionTopUpDateInput.value = '2026-07-08';
-    addEntry();
-    assert.equal(error, '');
-    assert.equal(state.subscriptionTopUps[0].amountMinor, 1500000);
-  });
-}
 
 test('elapsed subscription time never reads as zero months', () => {
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
@@ -4390,78 +4333,6 @@ test('elapsed subscription time never reads as zero months', () => {
   }
 });
 
-test('a date bound is only written when it actually changes', () => {
-  const app = readRendererFile('app.js');
-  const setBound = functionBody(app, 'setSubscriptionDateBound', 'syncSubscriptionDateBounds');
-  const sync = functionBody(app, 'syncSubscriptionDateBounds', 'resetSubscriptionForm');
-
-  // Rewriting min/max rebuilds Chromium's date editor and drops the segment
-  // being typed, and this runs on the input's own change event.
-  const input = {
-    writes: 0,
-    attrs: { max: '2026-08-01' },
-    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
-    setAttribute(name, value) { this.writes += 1; this.attrs[name] = value; }
-  };
-  runViewFixture(
-    `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-01');`,
-    { input }
-  );
-  assert.equal(input.writes, 0);
-  runViewFixture(
-    `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-02');`,
-    { input }
-  );
-  assert.equal(input.writes, 1);
-  assert.match(sync, /setSubscriptionDateBound\(els\.subscriptionStartDateInput, 'max', today\)/);
-  assert.doesNotMatch(sync, /\.max = /);
-});
-
-test('one account holds one subscription record', () => {
-  const app = readRendererFile('app.js');
-  const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const forAccount = functionBody(app, 'subscriptionForAccount', 'subscriptionRowTitle');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-
-  const accounts = [
-    { provider: 'codex', accountKey: 'k1', accountEmail: 'a@example.com' },
-    { provider: 'codex', accountKey: 'k2', accountEmail: 'b@example.com' }
-  ];
-  const existing = [{ id: 's1', provider: 'codex', binding: { accountEmail: 'b@example.com' } }];
-  const clash = (target, excludeId) => runViewFixture(
-    `${forAccount}\nsubscriptionForAccount(list, 'codex', target, excludeId)?.id || null;`,
-    {
-      subscriptionApi,
-      accountIdentityApi: require('../../src/electron/renderer/accountIdentity'),
-      subscriptionAccountChoices: () => accounts.map((provider) => ({ provider })),
-      list: existing,
-      target,
-      excludeId
-    }
-  );
-
-  assert.equal(clash(accounts[1]), 's1');
-  // A sibling account is free, and editing the record does not clash with itself.
-  assert.equal(clash(accounts[0]), null);
-  assert.equal(clash(accounts[1], 's1'), null);
-  // The account a record resolved to and the choice the user picked are two
-  // records of one account, and the aggregate's copy can read under another
-  // display name — the duplicate this check exists to refuse.
-  assert.equal(clash({ ...accounts[1], accountName: 'work' }), 's1');
-  assert.match(submit, /settings\.subscriptions\.errorDuplicate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorDuplicate':").length - 1, 6);
-});
-
-test('a first charge or last top-up cannot be dated in the future', () => {
-  const app = readRendererFile('app.js');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  // `max` on a date input only marks an out-of-range value invalid; typing one
-  // still submits it, and a future anchor makes every derived figure nonsense.
-  assert.match(submit, /startDate > subscriptionApi\.todayString\(\)/);
-  assert.match(submit, /settings\.subscriptions\.errorFutureDate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorFutureDate':").length - 1, 6);
-});
-
 test('the subscription card is revealed by having a record, not by a preference', () => {
   // A second switch on top of "did you enter the data" only made it possible to
   // fill the form in and see nothing happen. An account with no record still
@@ -4477,48 +4348,6 @@ test('the subscription card is revealed by having a record, not by a preference'
   assert.doesNotMatch(main, /showSubscriptionInfo/);
 });
 
-test('a plan that does not auto-renew asks when it ends, and stores it there', () => {
-  const app = readRendererFile('app.js');
-  const fieldMode = functionBody(app, 'setSubscriptionRenewalFieldMode', 'subscriptionFormIsTopUp');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-
-  // One field, two meanings — so a language switch later has to land on the key
-  // the field currently means, not the one the markup shipped with.
-  const label = { dataset: {}, textContent: '' };
-  const note = { dataset: {}, textContent: '' };
-  const run = (checked) => runViewFixture(
-    `${fieldMode}\nsetSubscriptionRenewalFieldMode();`,
-    {
-      t: (key) => `t:${key}`,
-      els: {
-        subscriptionAutoRenewInput: { checked },
-        subscriptionNextRenewalLabel: label,
-        subscriptionNextRenewalNote: note
-      }
-    }
-  );
-
-  run(true);
-  assert.equal(label.dataset.i18n, 'settings.subscriptions.nextRenewal');
-  assert.equal(note.dataset.i18n, 'settings.subscriptions.nextRenewalNote');
-  assert.equal(label.textContent, 't:settings.subscriptions.nextRenewal');
-  run(false);
-  assert.equal(label.dataset.i18n, 'settings.subscriptions.coverageEnd');
-  assert.equal(note.dataset.i18n, 'settings.subscriptions.coverageEndNote');
-  assert.equal(label.textContent, 't:settings.subscriptions.coverageEnd');
-
-  // The saved record must never carry both dates: a stale override left behind
-  // by the toggle would keep scheduling charges on a cancelled plan.
-  assert.match(submit, /nextRenewalOverride: kind === 'topup' \|\| !autoRenew \? null : renewalDate \|\| null/);
-  assert.match(submit, /endDate: kind === 'topup' \|\| autoRenew \? null : renewalDate \|\| null/);
-  assert.match(submit, /settings\.subscriptions\.errorRenewalDate/);
-  assert.match(beginEdit, /subscription\.autoRenew \? subscription\.nextRenewalOverride : subscription\.endDate/);
-  for (const key of ['coverageEnd', 'coverageEndNote', 'errorRenewalDate']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
-  }
-});
-
 test('a lapsed plan reads as ended rather than counting days backwards', () => {
   const rows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
   const elapsed = functionBody(readSharedFile('subscriptionText.js'), 'elapsedText', 'topUpMinorText');
@@ -4530,18 +4359,6 @@ test('a lapsed plan reads as ended rather than counting days backwards', () => {
   assert.match(elapsed, /stop && stop < today \? stop : today/);
 });
 
-test('removing a ledger entry has to be confirmed, like the rows above it', () => {
-  const app = readRendererFile('app.js');
-  const render = functionBody(app, 'renderSubscriptionTopUpEntries', 'addSubscriptionTopUpEntry');
-  // A mis-click rewrites the month total the ledger exists to report, and the
-  // entry is recorded nowhere else.
-  assert.match(render, /if \(!armed\) \{/);
-  assert.match(render, /remove\.textContent = '✓'/);
-  assert.match(render, /settings\.subscriptions\.topUpRemoveConfirm/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.topUpRemoveConfirm':").length - 1, 6);
-  assert.ok(cssBlock(readRendererFile('styles.css'), '.subscription-topup-row .subscription-topup-remove.is-armed'));
-});
-
 test('every provider a subscription can name has a mark to identify it by', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
@@ -4550,19 +4367,16 @@ test('every provider a subscription can name has a mark to identify it by', () =
   // catalog in limitProviderPresentationCoverage.test.js. What is subscription
   // wiring, and lives here, is that a subscription row asks for one.
   const iconClass = functionBody(app, 'subscriptionProviderIconClass', 'isCreditsProvider');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
+  const label = functionBody(app, 'subscriptionSettingsGroupLabel', 'renderSubscriptionRows');
   // Unknown ids are the case the mask list cannot cover: a record stays bound to
   // its provider even after that provider leaves the list.
   assert.match(iconClass, /LIMIT_PROVIDERS\.some\(/);
-  assert.match(rows, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
-  assert.match(rows, /subscriptionProviderIconClass\(subscription\.provider\)/);
-  // The gutter only exists when something occupies it.
-  assert.match(
-    cssBlock(styles, '.subscription-row:has(.subscription-row-icon)'),
-    /grid-template-columns: auto minmax\(0, 1fr\) auto/
-  );
-  assert.ok(cssBlock(styles, '.subscription-row-icon'));
+  // Rows are grouped by service, and the group heading carries the mark.
+  assert.match(label, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
+  assert.match(label, /subscriptionProviderIconClass\(lead\.provider\)/);
+  assert.ok(cssBlock(styles, '.subscription-group-icon'));
 });
+
 
 test('the settings rows date themselves in short form, the tooltip in full', () => {
   const app = readRendererFile('app.js');
@@ -4600,12 +4414,11 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'preload.js'), 'utf8');
 
-  // Both mutation sites go through the one function that knows the write can be
-  // refused. saveSettings() would write settings.json and fork the shared list.
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  assert.match(rows, /if \(!await saveSubscriptions\(/);
-  assert.match(submit, /if \(!await saveSubscriptions\(/);
+  // The editor's save and delete both go through the one function that knows
+  // the write can be refused. saveSettings() would write settings.json and fork
+  // the shared list.
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
+  assert.match(mount, /await saveSubscriptions\(list, /);
   assert.doesNotMatch(app, /saveSettings\(\{ subscriptions/);
 
   // The version the list was built from travels with it, so the write can be
@@ -4613,11 +4426,11 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(preload, /saveSubscriptions: \(subscriptions, base\) => ipcRenderer\.invoke\('subscriptions:save', subscriptions, base\)/);
   // An edit says what it was made on, and that is what the form was opened with —
   // not whatever a push has left in state.settings since.
-  assert.match(submit, /saveSubscriptions\(updated, state\.subscriptionFormBase(?:, \{ render: false \})?\)/);
-  // A row action has no form, so it reads the list and what it was taken from
-  // together at the click rather than reusing the list the row was drawn with.
-  assert.doesNotMatch(rows, /saveSubscriptions\(list\.filter/);
-  assert.match(rows, /subscriptionSettingsVersion\(\)/);
+  // A delete writes none of the record's fields, so it pairs the list it reads
+  // at the click with the version on screen at the click instead.
+  assert.match(mount, /saveSubscriptions\(list, live \? subscriptionSettingsVersion\(\) : state\.subscriptionFormBase, \{ render: false \}\)/);
+  // The Dashboard's drawer holds both versions the same way.
+  assert.match(readRendererFile('dashboard/subscriptionsDrawer.js'), /deps\.saveList\(list, live \? version\(deps\.getSettings\(\)\) : formBase\)/);
   // The hub is checked on its own rather than left to the version, which cannot
   // answer for it: two hubs nobody has written to report the same nothing.
   // Checked before the modes divide, or a form opened on a hub would be written
@@ -4641,7 +4454,8 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   // A refused write must leave the screen showing what is actually stored.
   const save = functionBody(app, 'saveSubscriptions', 'renderSubscriptionSyncError');
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
-  assert.match(save, /stale_write/);
+  assert.match(save, /subscriptionWriteErrorKey\(error\)/);
+  assert.equal(require('../../src/shared/subscriptionText').writeErrorKey('stale_write'), 'settings.subscriptions.errorStaleWrite');
   for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
@@ -4858,9 +4672,7 @@ test('joining a hub that already has records sets this device aside, never over'
 
 test('a refused write says which problem it was', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const app = readRendererFile('app.js');
   const mapCode = functionBody(main, 'subscriptionWriteFailureCode', 'discardOrphanedSubscriptions');
-  const mapKey = functionBody(app, 'subscriptionWriteErrorKey', 'renderSubscriptionOrphanNotice');
 
   const code = (error) => runViewFixture(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
   // A hub that answered 401 is reachable — telling the user to check their
@@ -4868,15 +4680,19 @@ test('a refused write says which problem it was', () => {
   assert.equal(code({ code: 'rejected', status: 401 }), 'hub_rejected');
   assert.equal(code({ code: 'stale_write' }), 'stale_write');
   assert.equal(code({ code: 'write_failed' }), 'write_failed');
+  assert.equal(code({ code: 'hub_outdated' }), 'hub_outdated');
   assert.equal(code(new TypeError('fetch failed')), 'hub_unreachable');
 
-  const key = (message) => runViewFixture(`${mapKey}\nsubscriptionWriteErrorKey({ message });`, { message });
+  // One mapping for the widget, Settings and the Dashboard.
+  const key = require('../../src/shared/subscriptionText').writeErrorKey;
   assert.match(key("Error invoking remote method 'subscriptions:save': Error: hub_rejected"), /errorHubRejected$/);
   assert.match(key('Error: write_failed'), /errorWriteFailed$/);
   assert.match(key('Error: icloud_write_failed'), /errorIcloudWrite$/);
   assert.match(key('Error: icloud_adoption_unconfirmed'), /errorIcloudAdoptionUnconfirmed$/);
   assert.match(key('Error: stale_write'), /errorStaleWrite$/);
   assert.match(key('Error: hub_unreachable'), /errorHubWrite$/);
+  assert.match(key('Error: hub_outdated'), /errorHubOutdated$/);
+  assert.match(readRendererFile('dashboard/subscriptionsView.js'), /viewState\.syncError = subscriptionText\.writeErrorKey\(msg\);/);
 
   // A local save that was rolled back is not a save.
   const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
@@ -4884,6 +4700,40 @@ test('a refused write says which problem it was', () => {
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
+});
+
+test('a hub without the version 2 route is never sent a list it would strip', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const write = async (v2Status) => {
+    const context = vm.createContext({
+      settings: { hubMode: 'client' },
+      hubSubscriptions: null,
+      hubSubscriptionsHub: '',
+      sent: [],
+      subscriptionsDocumentFor: () => null,
+      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
+      fetchFromHub: async (url) => {
+        context.sent.push(url);
+        return { ok: v2Status === 200, status: v2Status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
+      },
+      subscriptionOpIsCurrent: () => true,
+      cacheSharedSubscriptions: () => true,
+      AbortSignal: { timeout: () => null },
+      Promise,
+      JSON
+    });
+    vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`, context);
+    let error = null;
+    await vm.runInContext('writeSharedSubscriptionsNow([{ id: "sub_1" }], "hub", "")', context).catch((caught) => { error = caught; });
+    return { sent: [...context.sent], error: error?.code || null };
+  };
+  // A current hub takes the write on the version 2 route.
+  assert.deepEqual(await write(200), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
+  // An older hub has no such route and stores nothing; its old route is never
+  // tried, because it would keep the latest plan only.
+  assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  // A refused seed puts back only the document it installed, never another hub's.
+  assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
 });
 
 test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {
@@ -5027,36 +4877,6 @@ test('limitProvidersForSubscriptions keeps anonymous Muse accounts from every de
   assert.equal(singlePool.length, 1);
   assert.equal(matchProviderAccount(anonymous, singlePool), singlePool[0]);
   assert.equal(needsRebinding(anonymous, singlePool), false);
-});
-
-test('the account picker tells two address-only accounts apart', () => {
-  const app = readRendererFile('app.js');
-  const source = functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName');
-  const value = (provider) => runViewFixture(`${source}\nsubscriptionAccountValue(__provider)`, {
-    __provider: provider
-  });
-
-  // The select compares these strings, so two accounts a provider reports by
-  // address alone have to differ here or the user is offered one entry for two
-  // accounts — and picking it records the wrong one.
-  assert.notEqual(
-    value({ provider: 'codex', accountEmail: 'a@example.com' }),
-    value({ provider: 'codex', accountEmail: 'b@example.com' })
-  );
-  // One record keeps one value, so reopening the form lands back on the choice
-  // the record was saved against rather than on the first account in the list.
-  assert.equal(value({ provider: 'codex', accountKey: 'k' }), value({ provider: 'codex', accountKey: 'k' }));
-  // Keys are only unique within a provider, and the same address signed into two
-  // providers is two accounts.
-  assert.notEqual(
-    value({ provider: 'codex', accountEmail: 'a@example.com' }),
-    value({ provider: 'claude', accountEmail: 'a@example.com' })
-  );
-  // `email` is the field the matcher reads, so it has to count here too.
-  assert.notEqual(
-    value({ provider: 'codex', email: 'a@example.com' }),
-    value({ provider: 'codex', accountEmail: 'b@example.com' })
-  );
 });
 
 test('a hub timestamp that cannot be parsed does not turn a save into a crash', () => {
@@ -5212,13 +5032,14 @@ test('a rejection from the hub the user just left does not empty the one they ar
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
     settings: { hubMode: 'client' },
     hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
     hub: 'https://a.example',
     currentHubIdentity: () => context.hub,
     embeddedHub: null,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
     // Hub A rejects the write as stale, and the user switches to hub B before the
     // rejection arrives. Its body is hub A's list; caching it would describe hub
     // B with hub A's records — or, as here, with an empty list hub B never had.
@@ -5259,6 +5080,8 @@ test('hub reads and writes run one at a time, in the order they were asked for',
 
   const build = () => {
     const context = vm.createContext({
+      subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+      normalizeCurrency: (value) => value || 'USD',
       settings: {
         hubMode: 'client',
         subscriptions: [],
@@ -5275,7 +5098,7 @@ test('hub reads and writes run one at a time, in the order they were asked for',
       // The hub's state, so a read really does observe whatever the last write left.
       server: { updatedAt: 'v0', subscriptions: [] },
       log: [],
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
+      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
       // Deliberately slow, so an unserialized read would have every chance to
       // overtake a write and observe the state before it.
       fetchSharedSubscriptions: async () => {
@@ -5370,7 +5193,7 @@ test('a hub that accepts the connection and stops answering does not wedge the l
     embeddedHub: null,
     subscriptionQueues: new Map(),
     currentHubIdentity: () => 'https://hub.example',
-    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
     // Records the deadline each request was given, and stands in for a socket
     // that stays open: the first request ends only because the deadline ends it.
     AbortSignal: { timeout: (ms) => ({ ms }) },
@@ -5414,7 +5237,7 @@ test('a save queued against one hub is not written to the one the user moved to'
     currentHubIdentity: () => context.hub,
     hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
+    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     written: [],
     fetchFromHub: async (url) => {
@@ -5607,8 +5430,8 @@ test('a stats frame stamped with a newer subscription version is read back, once
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)\);/);
-  assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
+  const statsRead = main.slice(main.indexOf("ipcMain.handle('stats:get',"), main.indexOf("ipcMain.handle('devices:delete',"));
+  assert.match(statsRead, /maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.
@@ -5626,6 +5449,8 @@ test('coming back to a hub does not write against the other hub token', async ()
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+    normalizeCurrency: (value) => value || 'USD',
     settings: { hubMode: 'client' },
     embeddedHub: null,
     subscriptionQueues: new Map(),
@@ -5636,7 +5461,7 @@ test('coming back to a hub does not write against the other hub token', async ()
     // in front of the user — and only the document says otherwise.
     hubSubscriptions: { updatedAt: 'b-v9', subscriptions: [{ id: 'b-record' }] },
     hubSubscriptionsHub: 'https://b.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
+    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
     fetchFromHub: async (url, init) => {
@@ -5665,7 +5490,7 @@ test('coming back to a hub does not write against the other hub token', async ()
   context.hubSubscriptions = { updatedAt: 'a-v1', subscriptions: [] };
   context.hubSubscriptionsHub = 'https://a.example';
   await vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context);
-  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/subscriptions', base: 'a-v1' }]);
+  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/v2/subscriptions', base: 'a-v1' }]);
 
   // And an edit built on a version this device has already moved past is stale
   // for the same reason another device's write is, without a round trip to hear it.
@@ -5687,7 +5512,7 @@ test('coming back to a hub does not write against the other hub token', async ()
 test('an edit is saved against the version its form was opened on', async () => {
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
   const source = [
-    functionBody(app, 'setSubscriptionFormOpen', 'seedSubscriptionPlanName'),
+    functionBody(app, 'setSubscriptionFormOpen'),
     functionBody(app, 'subscriptionSettingsVersion', 'applySubscriptionSettings'),
     functionBody(app, 'applySubscriptionSettings', 'saveSubscriptions'),
     `async ${functionBody(app, 'saveSubscriptions', 'subscriptionWriteErrorKey')}`,
@@ -5695,6 +5520,7 @@ test('an edit is saved against the version its form was opened on', async () => 
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionText: require('../../src/shared/subscriptionText'),
     els: {},
     state: { settings: { subscriptionsHub: 'https://a.example', subscriptionsUpdatedAt: 'v1' }, subscriptionFormBase: null },
     hub: 'https://a.example',
@@ -5714,9 +5540,10 @@ test('an edit is saved against the version its form was opened on', async () => 
         getSettings: async () => ({ subscriptionsHub: context.hub, subscriptionsUpdatedAt: context.onHub })
       }
     },
-    renderSubscriptionSettings: () => {},
+    renderSubscriptionWrite: () => {},
     syncSubscriptionAddControl: () => {},
-    resetSubscriptionForm: () => { context.formReset = true; },
+    setSubscriptionSheetOpen: () => {},
+    unmountSubscriptionEditor: () => { context.formReset = true; },
     Promise
   });
   vm.runInContext(source, context);
@@ -5843,6 +5670,60 @@ test('a form opened on a hub is not written into this device own list instead', 
   assert.equal(context.settings.subscriptionsCacheHub, '');
 });
 
+test('local-mode saves reject a stale snapshot when another window saved first', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const source = [
+    'let localSubscriptionsSeq = 0;',
+    "let localSubscriptionsVersion = '';",
+    functionBody(main, 'subscriptionDocumentVersion', 'orphanedSubscriptions'),
+    functionBody(main, 'hubChangedError', 'subscriptionsEndpoint'),
+    `async ${functionBody(main, 'saveSubscriptions', 'stopSyncCollector')}`
+  ].join('\n');
+
+  let persistOk = true;
+  const context = vm.createContext({
+    pluginRuntime: null,
+    settings: { hubMode: 'local', subscriptions: [], subscriptionsCacheHub: '' },
+    subscriptionsAreShared: () => false,
+    currentHubIdentity: () => '',
+    subscriptionDisplay: { normalizeSubscriptions: (list) => list },
+    normalizeCurrency: (value) => value,
+    saveSettings: () => persistOk,
+    settingsForRenderer: () => ({ subscriptionsUpdatedAt: vm.runInContext('subscriptionDocumentVersion(null)', context) }),
+    Promise,
+    String,
+    Object,
+    Error
+  });
+  vm.runInContext(source, context);
+
+  // Two windows start from the initial empty version; Window A saves first.
+  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), '');
+  const afterA = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }], { hub: '', updatedAt: '' });", context);
+  assert.equal(afterA.subscriptionsUpdatedAt, 'local:1');
+
+  // Window B saves with its stale empty version: refused, leaving Window A's list intact.
+  await assert.rejects(
+    () => vm.runInContext("saveSubscriptions([{ id: 'from-b' }], { hub: '', updatedAt: '' });", context),
+    { code: 'stale_write' }
+  );
+  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }]);
+
+  // A failed disk write does not bump the local version token.
+  persistOk = false;
+  await assert.rejects(
+    () => vm.runInContext("saveSubscriptions([{ id: 'failed' }], { hub: '', updatedAt: 'local:1' });", context),
+    { code: 'write_failed' }
+  );
+  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), 'local:1');
+
+  // Re-saving against the reloaded version succeeds and advances the token.
+  persistOk = true;
+  const afterB = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }, { id: 'from-b' }], { hub: '', updatedAt: 'local:1' });", context);
+  assert.equal(afterB.subscriptionsUpdatedAt, 'local:2');
+  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }, { id: 'from-b' }]);
+});
+
 test('adopting set-aside records keeps whatever the hub gained while it waited', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const source = [
@@ -5854,6 +5735,8 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
+    normalizeCurrency: (value) => value || 'USD',
     settings: { hubMode: 'client', subscriptionsOrphaned: { hubUrl: 'https://a.example', records: [{ id: 'mine' }] } },
     embeddedHub: null,
     subscriptionQueues: new Map(),
@@ -5861,7 +5744,7 @@ test('adopting set-aside records keeps whatever the hub gained while it waited',
     hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
     hubSubscriptionsHub: 'https://a.example',
     pendingOrphanedSubscriptions: () => context.settings.subscriptionsOrphaned.records,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
+    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
     AbortSignal: { timeout: () => null },
     sent: [],
     fetchFromHub: async (_url, init) => {

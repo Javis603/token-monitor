@@ -123,6 +123,35 @@ app.whenReady().then(async () => {
       console.log(await win.webContents.executeJavaScript(fs.readFileSync(path.join(root, 'tests/fixtures/quota-dom-regression.cjs'), 'utf8')));
       fs.writeFileSync(path.join(evidence, `${kind}-dom-quotas.png`), (await win.webContents.capturePage()).toPNG());
     }
+    const { normalizeLimitProvider } = require('../src/shared/limits/core');
+    const antigravityAccounts = [
+      { accountKey: 'free', accountName: 'Free account', source: 'cli', planLabel: '免費方案個人帳戶用量配額監控測試標籤只供本機用量查詢' },
+      { accountKey: 'paid', accountEmail: 'paid@example.com', source: 'oauth', planLabel: 'Pro' }
+    ].map(account => normalizeLimitProvider({
+      ...account, provider: 'antigravity', status: 'ok', windows: [
+        { kind: 'session', label: 'Gemini 5-hour', usedPercent: 25 },
+        { kind: 'weekly', label: 'Gemini weekly', usedPercent: 35 }
+      ]
+    }));
+    const bubble = windows.get('bubble');
+    const bubblePayload = payloads.get('bubble');
+    for (const accounts of [antigravityAccounts, antigravityAccounts.toReversed()]) {
+      const [cell] = buildEdgeDockCells({ limits: { providers: accounts } }, { items: [{ type: 'limit', provider: 'antigravity' }] });
+      Object.assign(bubblePayload, { cell, reveal: (bubblePayload.reveal ?? 0) + 1, appearance: { ...appearance, reduceMotion: 'on' } });
+      delete bubblePayload.placed;
+      push('bubble');
+      await wait(bubble, `document.querySelector('.edge-dock-content .edge-dock-card')?.dataset.reveal === '${bubblePayload.reveal}'`, 'Antigravity quota card');
+      const paidWeekly = await bubble.webContents.executeJavaScript(`(() => {
+        const list = document.querySelector('.edge-dock-content .edge-dock-accounts');
+        const paid = [...list.querySelectorAll('.limit-account-row')].find(row => row.querySelector('.limit-name-title').textContent === 'paid@example.com');
+        const weekly = paid.querySelectorAll('.limit-window-group-items .limit-window')[1];
+        const value = weekly.querySelector('[data-limit-motion-value]');
+        const right = list.getBoundingClientRect().left + list.clientWidth;
+        return { remaining: value.textContent, overflow: Math.max(value.getBoundingClientRect().right, weekly.querySelector('.limit-meter').getBoundingClientRect().right) - right };
+      })()`);
+      assert.match(paidWeekly.remaining, /65%/);
+      assert.ok(paidWeekly.overflow <= 1, `Antigravity weekly quota overflows by ${paidWeekly.overflow}px with ${accounts[0].accountKey} first`);
+    }
     assert.deepEqual(errors.filter(text => !text.includes('Electron Security Warning') && !text.includes('Autofill.')), []);
     await runtime.dispose(); clearTimeout(deadline); for (const win of windows.values()) win.destroy(); main.destroy(); app.exit(0); return;
   }

@@ -557,6 +557,12 @@ const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
   activeKey: () => inlineHistory?.data.key,
   switchImmediately: false,
   open: openDockHistory,
+  rememberWindow(_provider, windowKey) {
+    if (!inlineHistory) return;
+    const { cell, reveal } = state.payload;
+    const { data, interactive } = inlineHistory;
+    bridge.rememberLimitHistoryWindow?.({ key: data.key, cellId: cell.id, reveal, interactive, windowKey });
+  },
   // Entering another account switches to it, so only leaving towards something
   // else folds a hover expansion away; a clicked one stays until clicked again.
   enter() { clearTimeout(historyCollapseTimer); },
@@ -732,6 +738,15 @@ function updateShape(payload) {
   if (shapeLayer.dataset.key === key) return;
   shapeLayer.dataset.key = key;
   shapeLayer.replaceChildren();
+  if (surface === 'rail') {
+    // While the rail unfurls, its cells fade in at the body's growing ends
+    // rather than sitting past the silhouette's edge on bare desktop.
+    const body = shape?.body;
+    const zoom = payload.zoom || 1;
+    contentLayer.classList.toggle('is-unfurling', Boolean(body));
+    contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
+    contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
+  }
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
     // into the same local space, so content cannot vanish between distant cells.
@@ -980,11 +995,14 @@ function providerCellNode(cell) {
   const color = limitProviderColor(cell.provider);
   const shown = presentation.displayPercent(cell.remainingPercent, appearance().showLimitUsed === true);
   const value = el('span', 'edge-dock-value');
+  const unlimited = cell.creditsUnlimited ? t('settings.thirdparty.unlimited') : '';
   const hasCreditsAmount = Boolean(cell.credits) && cell.credits.amount !== null && cell.credits.amount !== undefined;
   if (hasCreditsAmount) {
     value.textContent = balanceDisplay.formatCompactMoney(
       cell.credits.amount, cell.credits.currency, appearance().compactTokenUnits, state.locale
     );
+  } else if (unlimited) {
+    value.textContent = '∞';
   } else {
     value.textContent = shown === null ? '--' : `${Math.round(shown)}%`;
   }
@@ -1009,13 +1027,13 @@ function providerCellNode(cell) {
   // so it keeps the normal ink; a balance that does carry a reading — OpenRouter's
   // derived percentage — is still coloured by how tight that reading is.
   const severitySource = cell.severityPercent ?? cell.remainingPercent;
-  value.dataset.severity = hasCreditsAmount && (severitySource === null || severitySource === undefined)
+  value.dataset.severity = (hasCreditsAmount || unlimited) && (severitySource === null || severitySource === undefined)
     ? 'ok'
     : displaySeverity(severitySource);
   node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider)), value);
   // The spinner is decorative and carries no text, so the state it announces is
   // spoken here instead, from the same reading it is drawn from.
-  const spoken = [providerLabel(cell.provider), value.textContent];
+  const spoken = [providerLabel(cell.provider), unlimited || value.textContent];
   if (running > 0) spoken.push(t('edgeDock.runningCount', { count: running }));
   if (waiting > 0) spoken.push(t('edgeDock.waitingCount', { count: waiting }));
   node.setAttribute('aria-label', spoken.join(' '));
@@ -1451,6 +1469,54 @@ let railNode = null;
 // not seen, so a page that loads with the rail already up shows it instead of
 // replaying the slide.
 let railReveal = null;
+// The reveal whose unfurl has already swept the rings in, so the renders that
+// follow it during the motion do not start the sweep again.
+let sweptReveal = null;
+
+// An unfurl ends on the quota rings filling in from empty, from the middle of
+// the rail outward as one wave. Only the arcs move: each figure is already its
+// reading and settles in once its arc is under way, since a column of counting
+// numbers reads as busy rather than finished. Kept apart from the refill
+// animations: the render that closes the unfurl lands mid-sweep, and
+// captureRingResetMotion would otherwise cut every arc short.
+const RING_SWEEP_DELAY_MS = 140;
+const RING_SWEEP_SPREAD_MS = 160;
+const RING_SWEEP_MS = 560;
+const RING_SWEEP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const RING_FIGURE_LEAD = 0.4;
+const RING_FIGURE_MS = 280;
+
+// Built paused, before the opening paint, so that paint already shows empty
+// arcs and hidden figures; the returned start sets their clocks from the frame
+// that shows the reveal.
+function sweepRingsIn() {
+  if (prefersReducedMotion() || !railNode) return () => {};
+  const half = root.clientHeight / 2 || 1;
+  const runs = [];
+  const hold = (animation, delay) => {
+    animation.pause();
+    runs.push({ animation, delay });
+  };
+  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
+    const circle = cell.querySelector('.edge-dock-ring-fill');
+    const remaining = Number(cell.dataset.ringRemaining);
+    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
+    // An empty ring has no arc to draw, but its figure still arrives with the wave.
+    if (circle?.animate && remaining > 0) hold(circle.animate([
+      { strokeDashoffset: `${RING_CIRCUMFERENCE}px` },
+      { strokeDashoffset: `${RING_CIRCUMFERENCE * (1 - Math.min(100, remaining) / 100)}px` }
+    ], { duration: RING_SWEEP_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay);
+    const figure = cell.querySelector('.edge-dock-value');
+    if (figure?.animate) hold(figure.animate([
+      { opacity: 0, transform: 'translateY(2px)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: RING_FIGURE_MS, easing: RING_SWEEP_EASING, fill: 'backwards' }), delay + RING_SWEEP_MS * RING_FIGURE_LEAD);
+  }
+  return (now) => {
+    for (const { animation, delay } of runs) animation.startTime = now + delay;
+  };
+}
 
 // The motion itself is CSS (`edge-dock-rail-in`); this only decides when it
 // plays. The root wraps both the silhouette and the cells, so sliding it moves
@@ -1478,7 +1544,9 @@ function renderRail(payload) {
   // count moves only on a real reveal, and this plays when it has moved on.
   const reveal = payload.reveal;
   const revealing = railReveal !== null && reveal !== railReveal;
-  if (revealing) playRailReveal();
+  // An unfurling rail grows out of the edge where it stands; the slide is the
+  // entrance of one the pointer pulled out.
+  if (revealing && payload.unfurling !== true) playRailReveal();
   railReveal = reveal;
   if (!railNode) {
     railNode = el('div', 'edge-dock-rail');
@@ -1521,6 +1589,18 @@ function renderRail(payload) {
   pluginContent?.retain(targets);
   pluginHost?.refreshDemand();
   const refilling = animateRingResets(ringSnapshot);
+  if (payload.unfurling === true && payload.reveal !== sweptReveal) {
+    // The rail holds on its nub until this reveal is on screen, so both the
+    // growth and the rings start from the frame that shows it.
+    const reveal = payload.reveal;
+    sweptReveal = reveal;
+    const startSweep = sweepRingsIn();
+    requestAnimationFrame(() => requestAnimationFrame((now) => {
+      // Started either way: a paused sweep left behind would hold its rings empty.
+      startSweep(now);
+      if (state.payload?.reveal === reveal) bridge.railPainted?.(reveal);
+    }));
+  }
   // A retracted rail is not repainted, so a reveal shows the latest readings at
   // once rather than rolling from ones left on screen minutes ago. A refill's
   // count-up owns its figure.
@@ -1577,7 +1657,15 @@ function bindRailGestures(rail) {
     // A later move can prove release even if capture was lost and the native
     // button reader is unavailable. Capture loss alone still proves nothing.
     if (event.buttons === 0) {
-      finish(event);
+      if (gesture.dragging && state.payload?.platform === 'darwin') {
+        // A queued move can report button-up before pointerup supplies the drop.
+        if (!gesture.releaseReported) {
+          gesture.releaseReported = true;
+          bridge.dragEnd(gesture.id);
+        }
+      } else {
+        finish(event);
+      }
       return;
     }
     if (gesture.dragging) return;
@@ -1592,8 +1680,11 @@ function bindRailGestures(rail) {
     const ended = gesture;
     gesture = null;
     rail.classList.remove('is-dragging');
-    if (ended.dragging) bridge.dragEnd();
-    else if (event.type === 'pointerup') bridge.click(ended.cellIndex);
+    if (ended.dragging) {
+      // An unpressed move can end a drag, but its coordinates belong to hover.
+      const releasePoint = event.type === 'pointerup' ? { x: event.screenX, y: event.screenY } : undefined;
+      bridge.dragEnd(ended.id, releasePoint);
+    } else if (event.type === 'pointerup') bridge.click(ended.cellIndex);
   };
   rail.addEventListener('pointerup', finish);
   // Cancellation and capture loss do not prove physical release. Main continues
@@ -1924,114 +2015,34 @@ function providerUsageNode(usage) {
   return node;
 }
 
-function liveRateChartNode(cell) {
-  const chart = el('div', 'edge-dock-rate-chart');
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '-3 0 150 64');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', t('edgeDock.rate.history', {
-    unit: t(cell.rateMode === 'burn' ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit')
-  }));
-  const { points } = window.TokenMonitorTokenRate.liveTokenRateChart(cell.rateHistory, Date.now(), cell.rateMode);
-  const baseline = document.createElementNS(SVG_NS, 'path');
-  baseline.setAttribute('d', 'M0 59H144');
-  baseline.setAttribute('class', 'edge-dock-rate-chart-baseline');
-  svg.append(baseline);
-  if (points.length > 1) {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', points.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '));
-    svg.append(path);
-  }
-  const latest = points.at(-1);
-  if (latest) {
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('cx', latest.x);
-    dot.setAttribute('cy', latest.y);
-    dot.setAttribute('r', '2');
-    svg.append(dot);
-  }
-  chart.append(svg);
-  return chart;
-}
-
-// Selected measure and recent sample trend, with model/device detail underneath.
-// Pressing the figure retains the existing tok/s ↔ TPM toggle.
-function appendLiveRate(card, head, cell) {
-  const hasSample = cell.rate !== null && cell.rate !== undefined;
-  const burnMode = cell.rateMode === 'burn';
-
-  const status = el('span', 'edge-dock-rate-status');
-  const live = hasSample && !cell.idle;
-  status.classList.toggle('is-live', live);
-  const dot = el('span', 'edge-dock-rate-dot');
-  dot.setAttribute('aria-hidden', 'true');
-  status.append(dot, el('span', '', t(!hasSample ? 'edgeDock.rate.noSample' : live ? 'edgeDock.rate.live' : 'edgeDock.rate.idle')));
-  head.append(status);
-
-  const headline = el('div', 'edge-dock-stat-headline edge-dock-rate-headline');
-  const figure = el('button', 'edge-dock-rate-figure');
-  figure.type = 'button';
-  figure.dataset.rateMode = cell.rateMode;
-  figure.setAttribute('aria-description', t('edgeDock.rate.switch'));
-  const unit = el('span', 'edge-dock-rate-unit', t(burnMode ? 'edgeDock.rate.burnUnit' : 'edgeDock.rate.speedUnit'));
-  figure.append(el('strong', '', hasSample ? formatRate(cell.rate) : '—'), unit, el('span', 'edge-dock-rate-swap', '⇄'));
-  // Start the mode change on press, retaining keyboard-click activation.
+function appendLiveRate(card, cell) {
+  card.classList.add('live-rate-card');
+  const sample = cell.rate === null || cell.rate === undefined ? null : {
+    speed: cell.speed, burn: cell.burn, idle: cell.idle,
+    devices: cell.rateDevices, deviceCount: cell.deviceCount
+  };
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({
+    t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
+    sample, mode: cell.rateMode
+  });
+  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory });
+  // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
-    const burnMode = figure.dataset.rateMode === 'burn';
-    unit.textContent = t(burnMode ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
+    unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
     bridge.toggleRateMode();
   });
-  headline.append(figure);
-  const other = burnMode ? cell.speed : cell.burn;
-  const secondary = [];
-  if (hasSample && other !== null && other !== undefined) {
-    secondary.push(`≈ ${formatRate(other)} ${t(burnMode ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit')}`);
-  }
-  // Named device groups already describe the scope. Keep a count only when
-  // some contributing devices lack model attribution and cannot be listed.
-  if (cell.deviceCount > 1 && cell.rateDevices.length < cell.deviceCount) secondary.push(t('edgeDock.rate.devices', { count: cell.deviceCount }));
-  if (secondary.length) headline.append(el('span', '', secondary.join(' · ')));
-  const overview = el('div', 'edge-dock-rate-overview');
-  overview.classList.toggle('is-idle', !hasSample || cell.idle);
-  overview.classList.toggle('is-burn', burnMode);
-  overview.append(headline, liveRateChartNode(cell));
-  card.append(overview);
-  appendLiveRateDetails(card, cell);
-}
-
-function appendLiveRateDetails(card, cell) {
-  const entries = window.TokenMonitorTokenRate.liveTokenRateTooltipEntries(
-    { devices: cell.rateDevices, deviceCount: cell.deviceCount }, cell.rateMode, formatRate
-  );
-  if (!entries.length) return;
-  const list = el('div', 'edge-dock-accounts edge-dock-clients edge-dock-rate-details');
-  for (const entry of entries) {
-    if (!Array.isArray(entry)) {
-      const heading = el('div', 'edge-dock-rate-device', entry.full);
-      heading.classList.toggle('is-separated', entry.separated === true);
-      list.append(heading);
-      continue;
-    }
-    const row = el('div', 'edge-dock-rate-model');
-    row.dataset.key = entry[0];
-    const mark = markNode(modelVendorFor(entry[0]) || 'token-monitor', null, true);
-    mark.setAttribute('aria-hidden', 'true');
-    row.append(mark, el('span', 'edge-dock-rate-model-name', entry[0]), el('span', 'edge-dock-rate-model-value', entry[1]));
-    list.append(row);
-  }
-  card.append(list);
 }
 
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
+  if (cell.metric === 'liveRate') {
+    appendLiveRate(card, cell);
+    return card;
+  }
   const head = el('header', 'edge-dock-card-head');
   head.append(el('span', 'edge-dock-stat-caption', statLabel(cell.metric)));
   card.append(head);
-  if (cell.metric === 'liveRate') {
-    head.classList.add('is-inline');
-    appendLiveRate(card, head, cell);
-    return card;
-  }
   if (cell.metric === presentation.SESSIONS_METRIC) return sessionsCard(cell, card, head);
   if (cell.metric === 'cacheHit') {
     head.classList.add('is-inline');
@@ -2240,7 +2251,7 @@ function sessionsCard(cell, card, head) {
 
 // New cards stage until the main process accepts their measured size; live
 // readings reconcile in place. Switch motion keeps text unscaled inside the clip.
-const CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list';
+const CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list, .live-rate-models';
 
 let observedResizableCard = null;
 const stagingLayer = document.createElement('div');
@@ -2279,7 +2290,7 @@ function commitCard(card, cellId) {
 // rows avoids baking the current font metrics and meter spacing into a second
 // magic pixel height.
 function clampBreakdownList(card) {
-  const list = card.querySelector('.edge-dock-clients, .edge-dock-cache-hit-sessions');
+  const list = card.querySelector('.edge-dock-clients, .edge-dock-cache-hit-sessions, .live-rate-models');
   const rows = Array.from(list?.children || []);
   if (rows.length <= BREAKDOWN_VISIBLE_ROWS) return;
   const first = rows[0].getBoundingClientRect();
@@ -2463,16 +2474,17 @@ function renderBubble(payload) {
   const historyHost = dockHistory && card.querySelector('.edge-dock-history[data-dom-island]');
   if (historyHost) {
     if (!inlineHistoryView) {
-      inlineHistoryView = window.TokenMonitorLimitsHistoryView.create({ layout: 'dock' });
+      inlineHistoryView = window.TokenMonitorLimitsHistoryView.create({ layout: 'dock', rememberWindow: dockHistory.rememberWindow });
       // The section sits inside the row; its clicks must not toggle the row.
       inlineHistoryView.element.addEventListener('click', event => event.stopPropagation());
     }
     const entering = inlineHistoryView.element.parentNode !== historyHost;
     if (entering) historyHost.replaceChildren(inlineHistoryView.element);
     historyHost.style.setProperty('--quota-history-accent', limitProviderColor(cell.provider));
-    if (paintedHistory?.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
-      paintedHistory = { data: inlineHistory.data, locale: state.locale };
-      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale });
+    const opening = paintedHistory?.expansion !== inlineHistory;
+    if (opening || paintedHistory.data !== inlineHistory.data || paintedHistory.locale !== state.locale) {
+      paintedHistory = { expansion: inlineHistory, data: inlineHistory.data, locale: state.locale };
+      inlineHistoryView.update({ ...paintedHistory.data, locale: paintedHistory.locale }, { opening });
     } else inlineHistoryView.drawTrend();
     if (entering && card.parentNode === contentLayer && !prefersReducedMotion()) {
       animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);
@@ -2530,7 +2542,7 @@ function render(payload) {
   state.payload = payload;
   applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
-  if (surface === 'notch') notchRenderer.applyMotion(payload.motion);
+  if (surface === 'notch') notchRenderer.applyMotion(payload.motion, { syncWave: deferBubbleRender() });
   else updateShape(payload);
   if (surface === 'peek') renderPeek(payload);
   else if (surface === 'rail') renderRail(payload);

@@ -491,7 +491,7 @@
   }
 
   function sessionRowDetailAvailable(row) {
-    return ['claude', 'codebuddy', 'codex', 'opencode', 'dsh', 'workbuddy', 'pi', 'omp', 'senpi'].includes(row?.client)
+    return ['antigravity', 'claude', 'codebuddy', 'codex', 'opencode', 'dsh', 'workbuddy', 'pi', 'omp', 'senpi'].includes(row?.client)
       || (row?.client === 'reasonix' && row.sessionDetailAvailable === true);
   }
 
@@ -509,7 +509,7 @@
     const { clientLabel, titleParts, modelLabel } = sessionTitleParts(
       { ...session, client },
       labels,
-      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude Code' : client,
+      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude' : client,
       session?.model
     );
     const cacheLabel = tokenDataUnavailable ? '' : cacheHitLabel(session);

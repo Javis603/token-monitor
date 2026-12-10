@@ -634,6 +634,9 @@
         liveTokPerSec: Math.max(0, n(liveRatesByDevice[deviceId])),
         activeSessionCount: runningCount,
         sessionCount: devSessions.length,
+        // Rows carried over from an earlier period prove nothing about this
+        // period's session detail.
+        periodSessionCount: devSessions.filter((s) => !s.resumedFromPriorPeriod).length,
         activeWorkspace,
         cardProject: deviceCardProject(devSessions),
         topClients,
@@ -1477,6 +1480,30 @@
   }
 
   /**
+   * Counts the rows `buildSessionList` returned. A conversation is a top-level
+   * row (subagents already fold into their parent); background-review and Grok
+   * bot groups are automated runs, never conversations. A conversation whose
+   * subagents ran in another tool counts once under each tool.
+   *
+   * @param {any[]} sessions
+   */
+  function summarizeSessionRows(sessions) {
+    let conversations = 0;
+    /** @type {Record<string, { conversations: number }>} */
+    const byClient = Object.create(null);
+    for (const s of sessions) {
+      if (s.backgroundReview || s.grokBot) continue;
+      conversations += 1;
+      const clients = new Set((s.groupRows || [s]).map((/** @type {any} */ member) => String(member.client || '')));
+      for (const client of clients) {
+        const bucket = byClient[client] || (byClient[client] = { conversations: 0 });
+        bucket.conversations += 1;
+      }
+    }
+    return { conversations, byClient };
+  }
+
+  /**
    * Builds ranked workspace/project rows for the selected period and machine scope.
    *
    * @param {{
@@ -1688,6 +1715,7 @@
         if (!m?.model || value <= 0) continue;
         rawModels.push({
           id: String(m.model),
+          deviceKey: String(dev?.id || dev?.name || ''),
           deviceName: String(dev?.name || ''),
           value,
           speed: n(m?.speed),
@@ -1697,18 +1725,28 @@
     }
 
     // Fold duplicate models across multiple devices when viewing All Devices.
-    /** @type {Map<string, { id: string, value: number, speed: number, burn: number, deviceName: string }>} */
+    // The model total leads; each device's share stays for the row's device label.
+    /** @type {Map<string, { id: string, value: number, speed: number, burn: number, deviceName: string, deviceRates: Map<string, { name: string, value: number }> }>} */
     const folded = new Map();
     for (const item of rawModels) {
       const existing = folded.get(item.id);
-      if (existing) {
-        existing.value += item.value;
-        existing.speed += item.speed;
-        existing.burn += item.burn;
-      } else {
-        folded.set(item.id, { ...item });
+      const target = existing || { id: item.id, deviceName: item.deviceName, value: 0, speed: 0, burn: 0, deviceRates: new Map() };
+      target.value += item.value;
+      target.speed += item.speed;
+      target.burn += item.burn;
+      if (item.deviceKey) {
+        const device = target.deviceRates.get(item.deviceKey);
+        if (device) device.value += item.value;
+        else target.deviceRates.set(item.deviceKey, { name: item.deviceName, value: item.value });
       }
+      if (!existing) folded.set(item.id, target);
     }
+    // Labels only distinguish rows when more than one device is producing. A
+    // fleet sample lists only devices with a model breakdown; its deviceCount
+    // includes the rest.
+    const producingDevices = matchingDevices.filter((/** @type {any} */ dev) => n(burn ? dev?.burn : dev?.speed) > 0
+      || (dev?.models || []).some((/** @type {any} */ m) => n(burn ? m?.burn : m?.speed) > 0)).length;
+    const multiDevice = Math.max(producingDevices, selectedDeviceId === 'all' ? n(sample?.deviceCount) : 0) > 1;
 
     const models = Array.from(folded.values())
       .sort((a, b) => b.value - a.value || a.id.localeCompare(b.id))
@@ -1716,6 +1754,7 @@
         const vendor = usageCharts?.modelVendorFor?.(entry.id) || '';
         return {
           ...entry,
+          deviceRates: multiDevice ? [...entry.deviceRates.values()].sort((a, b) => b.value - a.value || a.name.localeCompare(b.name)) : [],
           vendor,
           color: modelColor(entry.id),
           iconClass: vendor && hasBrandMask(vendor) ? `row-icon-${vendor} model-icon` : ''
@@ -2842,6 +2881,78 @@
   }
 
   /**
+   * @param {any} row
+   * @param {'client' | 'model'} axis
+   * @returns {Record<string, any>}
+   */
+  function trendSeriesMap(row, axis) {
+    return (axis === 'model' ? row?.perModel : usageCharts.foldClientMap(row?.perClient)) || {};
+  }
+
+  /**
+   * Project accounting before padding the calendar so an absent day stays
+   * distinct from a recorded day with zero usage for the selected series.
+   * @param {any[]} daily
+   * @param {'client' | 'model'} axis
+   * @param {Set<string>} selected
+   */
+  function filterTrendDaily(daily, axis, selected) {
+    if (!selected.size) return daily;
+    const field = axis === 'model' ? 'perModel' : 'perClient';
+    return daily.map(row => {
+      const entries = Object.entries(trendSeriesMap(row, axis)).filter(([id]) => selected.has(id));
+      let tokens = 0;
+      let cost = 0;
+      let unpricedTokens = 0;
+      for (const [, value] of entries) {
+        tokens += n(value?.tokens);
+        cost += n(value?.cost);
+        unpricedTokens += n(value?.unpricedTokens);
+      }
+      return { date: row.date, tokens, cost, unpricedTokens, [field]: Object.fromEntries(entries) };
+    });
+  }
+
+  /**
+   * @param {any[]} daily
+   * @param {'client' | 'model'} [axis]
+   */
+  function buildDailyLedger(daily, axis = 'client') {
+    return daily
+      .slice()
+      .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
+      .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
+        const curDate = String(row?.date || '').slice(0, 10);
+        const prev = list[index + 1];
+        const prevDate = String(prev?.date || '').slice(0, 10);
+        const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
+        const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
+        const prevTokens = n(prev?.tokens);
+        const curTokens = n(row?.tokens);
+        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
+        const tokensBySeries = Object.fromEntries(Object.entries(axis === 'model' ? row?.perModel || {} : row?.perClient || {})
+          .map(([id, value]) => [id, n(/** @type {any} */ (value)?.tokens)]));
+        const topEntry = Object.entries(axis === 'model' ? tokensBySeries : foldClientNumbers(tokensBySeries))
+          .sort(([, a], [, b]) => b - a)[0];
+        const topId = topEntry && topEntry[1] > 0 ? topEntry[0] : '';
+        const topClient = topId ? {
+          id: topId,
+          label: axis === 'model' ? topId : clientDisplayLabel(topId),
+          color: axis === 'model' ? modelColor(topId) : clientColor(topId)
+        } : null;
+        return {
+          date: curDate,
+          tokens: curTokens,
+          cost: n(row?.cost),
+          unpricedTokens: n(row?.unpricedTokens),
+          topClient,
+          deltaPercent,
+          raw: row
+        };
+      });
+  }
+
+  /**
    * Builds the full overview projection for the selected machine & period.
    *
    * @param {{
@@ -2852,11 +2963,13 @@
    *   settings?: any,
    *   statsMode?: string,
    *   liveRatesByDevice?: Record<string, number>,
+   *   desktopLiveRates?: { all: { sample: any, history: any[] } | null, devices: Record<string, { sample: any, history: any[] }> } | null,
    *   rateSample?: any,
    *   deviceRateSamples?: Record<string, any> | Map<string, any>,
    *   rateSamples?: any[],
    *   rateSamplesByDevice?: Record<string, any[]> | Map<string, any[]>,
    *   syncedPagesLoaded?: boolean,
+   *   sessionsPending?: boolean,
    *   rateMode?: 'speed' | 'burn',
    *   sessionLabels?: any,
    *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger', workspaceFlowOffsets?: Map<string, number> },
@@ -3048,13 +3161,30 @@
     });
     const quotas = buildQuotaAccounts(stats, settings, nowMs);
 
+    const desktopLiveRates = options.desktopLiveRates;
+    // With only the local machine visible, the device picker is unavailable
+    // and the local and fleet scopes cover the same live usage.
+    const [firstMachine] = fleet.machines;
+    const singleLocalScope = !fleet.isFleetMode && firstMachine?.isLocal && firstMachine.online
+      && settings.liveTokenRateScope === 'device';
+    const rateDeviceId = activeMachine?.deviceId || (singleLocalScope ? firstMachine.deviceId : null);
+    let scopedRate = desktopLiveRates?.all;
+    if (desktopLiveRates && rateDeviceId) {
+      const { devices } = desktopLiveRates;
+      scopedRate = Object.hasOwn(devices, rateDeviceId) ? devices[rateDeviceId] : null;
+    }
     const velocity = buildLiveVelocityModel({
-      sample: options.rateSample || null,
-      deviceRateSamples: options.deviceRateSamples,
-      rateSamples: options.rateSamples || [],
-      rateSamplesByDevice: options.rateSamplesByDevice,
+      ...(desktopLiveRates ? {
+        sample: scopedRate?.sample,
+        rateSamples: scopedRate?.history
+      } : {
+        sample: options.rateSample,
+        deviceRateSamples: options.deviceRateSamples,
+        rateSamples: options.rateSamples,
+        rateSamplesByDevice: options.rateSamplesByDevice,
+        selectedDeviceId: activeMachine?.deviceId
+      }),
       rateMode: options.rateMode === 'burn' ? 'burn' : 'speed',
-      selectedDeviceId: activeMachine ? activeMachine.deviceId : 'all',
       now: nowMs
     });
 
@@ -3066,31 +3196,52 @@
       : Math.max(0, n(stats?.sessionDetailsOmitted?.[periodKey]));
     const sessionsIncomplete = (omittedSessionCount > 0 && options.syncedPagesLoaded !== true) || derivedIncomplete;
 
-    const dailyLedger = (scopedHistory.daily || [])
-      .slice()
-      .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
-      .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
-        const curDate = String(row?.date || '').slice(0, 10);
-        const prev = list[index + 1];
-        const prevDate = String(prev?.date || '').slice(0, 10);
-        const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
-        const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
-        const prevTokens = n(prev?.tokens);
-        const curTokens = n(row?.tokens);
-        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
-        const topClientEntry = Object.entries(foldClientNumbers(
-          Object.fromEntries(Object.entries(row?.perClient || {}).map(([k, v]) => [k, /** @type {any} */ (v)?.tokens]))
-        )).sort((a, b) => b[1] - a[1])[0];
-        return {
-          date: curDate,
-          tokens: curTokens,
-          cost: n(row?.cost),
-          unpricedTokens: n(row?.unpricedTokens),
-          topClient: topClientEntry ? { id: topClientEntry[0], label: clientDisplayLabel(topClientEntry[0]), color: clientColor(topClientEntry[0]) } : null,
-          deltaPercent,
-          raw: row
-        };
-      });
+    // Only a complete list is counted. A device with usage but no rows did not
+    // deliver its session detail (an all-time list still loading, a Hub record
+    // without detail). A synced all-time list joins the Hub's month sessions to
+    // this machine's history, so other devices' older sessions are missing.
+    const scopeMachines = activeMachine ? [activeMachine] : fleet.machines;
+    const sessionSummary = {
+      status: !periodData || sessionsIncomplete || accountingExpired || options.sessionsPending === true
+        || (synced && periodKey === 'allTime')
+        || (sessions.length === 0 && periodHasUsage(periodData))
+        || scopeMachines.some((m) => (m.tokens > 0 || m.cost > 0) && m.periodSessionCount === 0)
+        ? 'unavailable'
+        : 'ready',
+      ...summarizeSessionRows(sessions)
+    };
+    // The live card reports what runs now, whatever period is selected, counted
+    // per device as the fleet does for Today. Off Today, the rows behind that
+    // count are returned so their status changes can be scheduled too.
+    /** @type {any[]} */
+    let liveSessions = [];
+    let runningSessions;
+    if (periodKey === 'today') {
+      runningSessions = scopeMachines.length
+        ? scopeMachines.reduce((sum, m) => sum + m.activeSessionCount, 0)
+        : sessions.filter((s) => s.isActive).length;
+    } else {
+      liveSessions = (scopeMachines.length ? scopeMachines.map((m) => m.deviceId) : ['all']).flatMap((deviceId) => buildSessionList({
+        stats,
+        periodData: stats?.periods?.today,
+        periodKey: 'today',
+        selectedDeviceId: deviceId,
+        settings,
+        statsMode,
+        nowMs
+      }));
+      runningSessions = liveSessions.filter((s) => s.isActive).length;
+    }
+    const toolRows = sessionSummary.status === 'ready'
+      ? tools.map((row) => {
+        const bucket = sessionSummary.byClient[row.id];
+        return bucket?.conversations > 0
+          ? { ...row, sessionCount: bucket.conversations }
+          : row;
+      })
+      : tools;
+
+    const dailyLedger = buildDailyLedger(scopedHistory.daily);
 
     const baseOverview = {
       fleet: { ...fleet, aggregateAccounting },
@@ -3119,9 +3270,12 @@
           : fleet.machines.reduce((sum, m) => sum + n(m.liveTokPerSec), 0)
       },
       velocity,
-      tools,
+      tools: toolRows,
       models,
       sessions,
+      sessionSummary,
+      runningSessions,
+      liveSessions,
       workspaces,
       quotas,
       dailyLedger
@@ -3155,6 +3309,10 @@
     buildTopologyGraph,
     isometricHeatmapSvg,
     buildActivityInsights,
+    buildDailyLedger,
+    clientDisplayLabel,
+    filterTrendDaily,
+    trendSeriesMap,
     buildScopedOverview
   };
 });

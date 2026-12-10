@@ -12,7 +12,9 @@ const {
   accountEmailLabel,
   accountTitleLabel,
   codexAccountDisplayLabel,
-  maskEmailAddress
+  configuredAccounts,
+  maskEmailAddress,
+  withAccountDisplayNames
 } = require('../../src/electron/renderer/accountIdentity');
 const limitWindowLabels = require('../../src/shared/limits/windowLabels');
 
@@ -243,4 +245,131 @@ test('accountEmailLabel keeps duplicate addresses apart regardless of masking', 
     }),
     'solo@example.com'
   );
+});
+
+test('Antigravity masked email collisions use opaque key fingerprints instead of leaking Google profile names', () => {
+  const peers = [
+    { provider: 'antigravity', accountEmail: 'javisclaude@gmail.com', accountName: 'Javis Ng', accountKey: 'sha256:111111aaaaaa' },
+    { provider: 'antigravity', accountEmail: 'javis0363ng@gmail.com', accountName: 'Javis Ng', accountKey: 'sha256:393012bbbbbb' },
+    { provider: 'antigravity', accountEmail: 'javis2003ng@gmail.com', accountName: '', accountKey: 'sha256:850ab3cccccc' }
+  ];
+  assert.deepEqual(
+    peers.map((peer, index) => accountTitleLabel(peer, peers, { maskEmail: true, index })),
+    ['j***e@gmail.com', 'j***g@gmail.com · #393012', 'j***g@gmail.com · #850ab3']
+  );
+  // Explicit user rename (accountDisplayName) replaces the email completely.
+  const renamed = [
+    peers[0],
+    { ...peers[1], accountDisplayName: 'Work AG' },
+    peers[2]
+  ];
+  assert.deepEqual(
+    renamed.map((peer, index) => accountTitleLabel(peer, renamed, { maskEmail: true, index })),
+    ['j***e@gmail.com', 'Work AG', 'j***g@gmail.com']
+  );
+  // Without an email (e.g. local CLI row), accountName still serves as the fallback title.
+  assert.equal(
+    accountTitleLabel({ provider: 'antigravity', accountName: 'This device', accountKey: 'ag:cli' }, [], { maskEmail: true }),
+    'This device'
+  );
+});
+
+test('withAccountDisplayNames applies limitAccountPresentation renames, alias keys, explicit clears, and slot labels', () => {
+  const settings = {
+    antigravityManagedAccounts: [
+      { accountKey: 'ag:local', accountEmail: 'local@gmail.com', label: 'Slot Label' }
+    ],
+    limitAccountPresentation: {
+      antigravity: {
+        labels: {
+          'ag:renamed': 'Primary AG',
+          'ag:cleared': ''
+        }
+      },
+      alibaba: {
+        labels: {
+          'ali:1:intl': 'Alibaba Global'
+        }
+      }
+    }
+  };
+  const slotLists = {
+    antigravity: [
+      { accountKey: 'ag:cleared', label: 'Old Slot Name' }
+    ]
+  };
+  const rows = [
+    { provider: 'antigravity', accountKey: 'ag:new', accountKeyAliases: ['ag:renamed'], accountEmail: 'a@gmail.com' },
+    { provider: 'antigravity', accountKey: 'ag:cleared', accountEmail: 'b@gmail.com', accountDisplayName: 'Stale' },
+    { provider: 'antigravity', accountKey: 'ag:local', accountEmail: 'local@gmail.com' },
+    { provider: 'alibaba', accountKey: 'ali:1', region: 'intl', accountEmail: 'c@example.com' }
+  ];
+  const decorated = withAccountDisplayNames(rows, settings, slotLists);
+  assert.equal(decorated[0].accountDisplayName, 'Primary AG');
+  assert.equal(decorated[1].accountDisplayName, undefined);
+  assert.equal(decorated[2].accountDisplayName, 'Slot Label');
+  assert.equal(decorated[3].accountDisplayName, 'Alibaba Global');
+
+  // S1: exact current-key ownership beats another slot's reused alias, and an
+  // account never borrows a shared rename through an alias currently owned by another slot.
+  const aliasConflictSlots = {
+    claude: [
+      { accountKey: 'key-A', accountKeyAliases: ['key-old'], label: 'Slot A' },
+      { accountKey: 'key-old', label: 'Slot B' }
+    ]
+  };
+  const aliasConflictSettings = {
+    limitAccountPresentation: {
+      claude: { labels: { 'key-old': 'Shared B' } }
+    }
+  };
+  const aliasDecorated = withAccountDisplayNames([
+    { provider: 'claude', accountKey: 'key-A', accountKeyAliases: ['key-old'], accountEmail: 'a@example.com' },
+    { provider: 'claude', accountKey: 'key-old', accountEmail: 'b@example.com' }
+  ], aliasConflictSettings, aliasConflictSlots);
+  assert.equal(aliasDecorated[0].accountDisplayName, 'Slot A');
+  assert.equal(aliasDecorated[1].accountDisplayName, 'Shared B');
+
+  // S1 (no local slot for B): slot A carries B's current key as an alias while
+  // live row A owns slot A's current key. Live row B must not be claimed by slot A.
+  const remoteBDecorated = withAccountDisplayNames([
+    { provider: 'claude', accountKey: 'key-A', accountEmail: 'a@example.com' },
+    { provider: 'claude', accountKey: 'key-B', accountEmail: 'b@example.com' }
+  ], {
+    limitAccountPresentation: { claude: { labels: { 'key-B': 'Account B' } } }
+  }, {
+    claude: [{ accountKey: 'key-A', accountKeyAliases: ['key-B'], label: 'Account A' }]
+  });
+  assert.equal(remoteBDecorated[0].accountDisplayName, 'Account A');
+  assert.equal(remoteBDecorated[1].accountDisplayName, 'Account B');
+
+  // S3 + S4: paused slots keep provider accountName clean (never copying slot.label into
+  // accountName so an explicit clear stays cleared) and default legacy Alibaba slots to cn.
+  const pausedSlots = {
+    alibaba: [
+      { accountKey: 'ali-uid', region: 'intl', enabled: false, label: 'Global Plan', accountEmail: 'ali@example.com', accountName: '' },
+      { accountKey: 'ali-uid', enabled: false, label: 'China Plan', accountEmail: 'ali@example.com', accountName: '' }
+    ],
+    claude: [
+      { accountKey: 'cl-paused', enabled: false, label: 'Cached Rename', accountEmail: 'p@example.com', accountName: '' }
+    ]
+  };
+  const pausedSettings = {
+    limitAccountPresentation: {
+      alibaba: { labels: { 'ali-uid:cn': 'CN Shared', 'ali-uid:intl': 'Intl Shared' } },
+      claude: { labels: { 'cl-paused': '' } }
+    }
+  };
+  const pausedConfigured = configuredAccounts(pausedSettings, pausedSlots);
+  const pausedClaude = pausedConfigured.find((row) => row.provider === 'claude');
+  const pausedAlibabaCn = pausedConfigured.find((row) => row.provider === 'alibaba' && row.region === 'cn');
+  const pausedAlibabaIntl = pausedConfigured.find((row) => row.provider === 'alibaba' && row.region === 'intl');
+  assert.equal(pausedClaude.accountName, '');
+  assert.equal(pausedClaude.displayNameCleared, true);
+  assert.ok(pausedAlibabaCn);
+  assert.ok(pausedAlibabaIntl);
+  const pausedDecorated = withAccountDisplayNames(pausedConfigured, pausedSettings, pausedSlots);
+  assert.equal(pausedDecorated.find((row) => row.provider === 'claude').accountDisplayName, undefined);
+  assert.equal(pausedDecorated.find((row) => row.provider === 'alibaba' && row.region === 'cn').accountDisplayName, 'CN Shared');
+  assert.equal(pausedDecorated.find((row) => row.provider === 'alibaba' && row.region === 'intl').accountDisplayName, 'Intl Shared');
 });

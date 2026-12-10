@@ -28,6 +28,14 @@
             <button id="monthPeriodTab" class="tab" data-period="month" data-period-slot="month" aria-haspopup="menu" aria-expanded="false">MONTH</button>
             <button class="tab" data-period="allTime" data-period-slot="allTime">TOTAL</button>
           </nav>
+          <!-- The subscriptions page asks a different time question — what it
+               costs a month, this year, to date — in the same place. -->
+          <nav id="subscriptionScopeTabs" class="tabs subscription-scope-tabs" aria-label="Spending range" data-i18n-aria-label="subscriptions.hero.scopeLabel">
+            <span class="tab-indicator" aria-hidden="true"></span>
+            <button class="tab" type="button" data-scope="month" aria-label="Monthly" data-i18n-aria-label="subscriptions.hero.scopeMonth">MONTH</button>
+            <button class="tab" type="button" data-scope="year" aria-label="This year" data-i18n-aria-label="subscriptions.hero.scopeYear">YEAR</button>
+            <button class="tab" type="button" data-scope="all" aria-label="All time" data-i18n-aria-label="subscriptions.hero.scopeAll">TOTAL</button>
+          </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" popover="manual" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="yesterday"><span class="view-switcher-menu-label" data-i18n="periodRange.yesterday">Yesterday</span></button>
@@ -268,6 +276,7 @@
                   <option value="JPY" data-i18n="settings.currency.jpy">JPY - Japanese Yen</option>
                   <option value="KRW" data-i18n="settings.currency.krw">KRW - South Korean Won</option>
                   <option value="SGD" data-i18n="settings.currency.sgd">SGD - Singapore Dollar</option>
+                  <option value="TRY" data-i18n="settings.currency.try">TRY - Turkish Lira</option>
                   <option value="TWD" data-i18n="settings.currency.twd">TWD - New Taiwan Dollar</option>
                 </select>
               </div>
@@ -1394,105 +1403,38 @@
             <div id="subscriptionOrphanNotice" class="subscription-orphan-notice hidden">
               <p id="subscriptionOrphanText" class="settings-note"></p>
               <div class="subscription-orphan-actions">
-                <button id="subscriptionOrphanAdopt" type="button" class="subscription-orphan-adopt" data-i18n="settings.subscriptions.orphanAdopt">Add them to the shared list</button>
-                <button id="subscriptionOrphanDiscard" type="button" class="subscription-orphan-discard" data-i18n="settings.subscriptions.orphanDiscard">Discard</button>
+                <button id="subscriptionOrphanAdopt" data-icon="plus" type="button" class="subscription-orphan-adopt" data-i18n="settings.subscriptions.orphanAdopt">Add them to the shared list</button>
+                <button id="subscriptionOrphanDiscard" data-icon="trash" type="button" class="subscription-orphan-discard" data-i18n="settings.subscriptions.orphanDiscard">Discard</button>
               </div>
             </div>
-            <div id="subscriptionList" class="opencode-profile-list"></div>
-            <div id="subscriptionAddForm" class="opencode-add-form">
-              <button id="subscriptionAddToggle" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="subscriptionAddDetails">
-                <svg class="add-icon" width="14" height="14" viewBox="0 0 14 14" fill="none">
-                  <path d="M7 1v12M1 7h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                </svg>
-                <span data-i18n="settings.subscriptions.add">Add subscription</span>
-              </button>
-              <div id="subscriptionAddDetails" class="opencode-add-details accordion-animated-container hidden">
-                <div class="accordion-animation-inner opencode-add-body subscription-add-body">
-                  <div class="settings-row">
-                    <label for="subscriptionProviderInput" data-i18n="settings.subscriptions.provider">Provider</label>
-                    <select id="subscriptionProviderInput"></select>
-                  </div>
-                  <div class="settings-row">
-                    <label for="subscriptionAccountInput" data-i18n="settings.subscriptions.account">Account</label>
-                    <select id="subscriptionAccountInput"></select>
-                  </div>
-                  <!-- What is being recorded. A subscription is one recurring
-                       charge; a top-up is a ledger of irregular payments. The
-                       account's balance marker only seeds this — z.ai bills a
-                       plan and API credits through one account, so the user has
-                       the last word. -->
-                  <div class="settings-item">
-                    <span id="subscriptionKindLabel" class="settings-item-text"><span class="settings-item-title" data-i18n="settings.subscriptions.kind">Record</span></span>
-                    <div class="inline-options" role="radiogroup" aria-labelledby="subscriptionKindLabel">
-                      <label class="inline-option"><input type="radio" name="subscriptionKind" value="subscription" id="subscriptionKindSubscription" checked /><span data-i18n="settings.subscriptions.kindSubscription">Subscription</span></label>
-                      <label class="inline-option"><input type="radio" name="subscriptionKind" value="topup" id="subscriptionKindTopUp" /><span data-i18n="settings.subscriptions.kindTopUp">Top-ups</span></label>
-                    </div>
-                  </div>
-                  <div class="settings-row">
-                    <label for="subscriptionPlanNameInput" data-i18n="settings.subscriptions.planName">Plan name</label>
-                    <input id="subscriptionPlanNameInput" type="text" data-i18n-placeholder="settings.subscriptions.planNamePlaceholder" placeholder="optional, e.g. Plus">
-                  </div>
-                  <div id="subscriptionPlanFields" class="subscription-kind-fields">
-                    <!-- The currency select is moved between here and the ledger
-                         heading by setSubscriptionFormMode(): one record has one
-                         currency, and it belongs beside whichever money field is
-                         on screen rather than on a row of its own. -->
-                    <div id="subscriptionAmountRow" class="settings-row subscription-pair-row">
-                      <label for="subscriptionAmountInput" data-i18n="settings.subscriptions.amount">Amount</label>
-                      <input id="subscriptionAmountInput" type="number" min="0" step="0.01" placeholder="0.00">
-                      <select id="subscriptionCurrencyInput" data-i18n-aria-label="settings.subscriptions.currency" aria-label="Currency"></select>
-                    </div>
-                    <div class="settings-row subscription-pair-row">
-                      <label for="subscriptionIntervalCountInput" data-i18n="settings.subscriptions.interval">Interval</label>
-                      <input id="subscriptionIntervalCountInput" type="number" min="1" max="24" step="1" value="1" data-i18n-aria-label="settings.subscriptions.every" aria-label="Every">
-                      <select id="subscriptionIntervalInput" data-i18n-aria-label="settings.subscriptions.interval" aria-label="Interval">
-                        <option value="month" data-i18n="settings.subscriptions.intervalMonth">Month</option>
-                        <option value="year" data-i18n="settings.subscriptions.intervalYear">Year</option>
-                      </select>
-                    </div>
-                    <div class="settings-row">
-                      <label for="subscriptionStartDateInput" data-i18n="settings.subscriptions.startDate">First charge</label>
-                      <input id="subscriptionStartDateInput" type="date">
-                    </div>
-                    <p class="settings-note subscription-field-note" data-i18n="settings.subscriptions.startDateNote">The date money first left your account. A free trial start does not count.</p>
-                    <label class="checkbox-label settings-item">
-                      <span class="settings-item-text">
-                        <span class="settings-item-title" data-i18n="settings.subscriptions.autoRenew">Auto-renews</span>
-                      </span>
-                      <input id="subscriptionAutoRenewInput" type="checkbox" checked />
-                    </label>
-                    <!-- One date field, two meanings. While the plan renews it
-                         is the next charge; with auto-renew off there is no next
-                         charge and the same date is where coverage ends, so
-                         setSubscriptionRenewalFieldMode() retargets the label,
-                         the note and the stored field rather than showing a
-                         second input that is dead half the time. -->
-                    <div class="settings-row">
-                      <label id="subscriptionNextRenewalLabel" for="subscriptionNextRenewalInput" data-i18n="settings.subscriptions.nextRenewal">Next charge</label>
-                      <input id="subscriptionNextRenewalInput" type="date">
-                    </div>
-                    <p id="subscriptionNextRenewalNote" class="settings-note subscription-field-note" data-i18n="settings.subscriptions.nextRenewalNote">Leave empty to work it out from the first charge. Set it only when a trial, plan change or promotion shifted the date once.</p>
-                  </div>
-                  <div id="subscriptionTopUpFields" class="subscription-kind-fields hidden">
-                    <div id="subscriptionTopUpHeadingRow" class="subscription-topup-heading-row">
-                      <span class="subscription-topup-heading" data-i18n="settings.subscriptions.topUpEntries">Top-ups</span>
-                    </div>
-                    <div id="subscriptionTopUpList" class="subscription-topup-list"></div>
-                    <div class="settings-row subscription-topup-add-row">
-                      <input id="subscriptionTopUpDateInput" type="date" data-i18n-aria-label="settings.subscriptions.topUpDate" aria-label="Date">
-                      <input id="subscriptionTopUpAmountInput" type="number" min="0" step="0.01" placeholder="0.00" data-i18n-aria-label="settings.subscriptions.topUpAmount" aria-label="Amount">
-                      <button id="subscriptionTopUpAddButton" type="button" class="icon-button subscription-topup-add" data-i18n-aria-label="settings.subscriptions.topUpAdd" aria-label="Add">+</button>
-                    </div>
-                    <p class="settings-note subscription-field-note" data-i18n="settings.subscriptions.topUpEntriesNote">Record every top-up. This month's total is what gets compared against this month's usage.</p>
-                  </div>
-                  <p id="subscriptionErrorMessage" class="settings-note error subscription-form-error hidden" role="alert" aria-atomic="true"></p>
-                  <div class="settings-actions">
-                    <button id="subscriptionSubmit" data-i18n="settings.subscriptions.save">Save subscription</button>
-                    <button id="subscriptionCancelEdit" class="hidden" data-i18n="settings.subscriptions.cancelEdit">Cancel</button>
-                  </div>
+            <!-- The toolbar holds the add control, so the add editor (with its
+                 service picker) opens right under it; an edit opens the same
+                 editor beneath its row instead (positionSubscriptionEditor). -->
+            <div id="subscriptionAddForm" class="opencode-add-form subscription-add-form">
+              <div class="subscription-toolbar">
+                <button id="subscriptionAddToggle" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="subscriptionAddDetails">
+                  <svg class="add-icon" width="14" height="14" viewBox="0 0 14 14" fill="none">
+                    <path d="M7 1v12M1 7h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                  </svg>
+                  <span data-i18n="settings.subscriptions.add">Add subscription</span>
+                </button>
+                <button id="subscriptionEndedToggle" data-icon="archive" type="button" class="subscription-tool is-end hidden" aria-pressed="false"></button>
+              </div>
+              <!-- The editor opens as a sheet over the window: positionSubscriptionEditor()
+                   moves it into #subscriptionSheet, outside the transformed settings
+                   panel, so the list behind it stays where it was. What it holds is
+                   the shared editor (subscriptionEditor.js), the same one the
+                   Dashboard's drawer opens. -->
+              <div id="subscriptionAddDetails" class="opencode-add-details accordion-animated-container subscription-sheet hidden" popover="manual" role="dialog" aria-modal="true" data-i18n-aria-label="settings.subscriptions.title" aria-label="Subscriptions" tabindex="-1">
+                <div class="subscription-sheet-grabber" aria-hidden="true"></div>
+                <div class="accordion-animation-inner subscription-add-body">
+                  <!-- The title bar's close button, on the first line of every step. -->
+                  <button id="subscriptionCloseEditor" type="button" class="icon-button subscription-close" aria-label="Close" data-i18n-aria-label="subscriptions.summary.close">×</button>
+                  <div id="subscriptionEditorHost" class="subscription-editor-host"></div>
                 </div>
               </div>
             </div>
+            <div id="subscriptionList" class="opencode-profile-list"></div>
             <div id="subscriptionTotalRow" class="subscription-total hidden"></div>
           </div>
         </div>
@@ -1694,6 +1636,8 @@
         </div>
       </section>
 
+      <section id="subscriptionTotalPanel" class="total-panel subscription-total-panel hidden"></section>
+
       <div id="viewBackRow" class="view-back-row hidden">
         <button id="backHomeButton" type="button" class="back-home-button" aria-label="Back to Home" data-i18n-aria-label="views.backHome">
           <span class="back-home-icon" aria-hidden="true"></span>
@@ -1731,6 +1675,7 @@
       <section id="serviceStatusPanel" class="service-status-panel hidden"></section>
       <section id="limitsPanel" class="limits-panel hidden"></section>
       <section id="trendsPanel" class="trends-panel hidden"></section>
+      <section id="subscriptionsPanel" class="subscriptions-panel hidden"></section>
       <div id="sessionToolFilter" class="session-tool-filter hidden" role="group">
         <button id="sessionToolPrevious" class="session-tool-scroll" type="button" disabled><span class="session-page-icon" aria-hidden="true"></span></button>
         <div id="sessionToolFilterItems" class="session-tool-filter-items"></div>
@@ -1751,6 +1696,9 @@
           <span class="live-token-rate-icon" aria-hidden="true"></span>
           <span id="liveTokenRateValue" class="live-token-rate-value">— tok/s</span>
         </button>
+        <div id="liveTokenRateCard" class="limit-detail-tooltip live-token-rate-card" popover="manual" role="dialog" aria-labelledby="liveTokenRateCardTitle">
+          <div id="liveTokenRateCardBody" class="live-rate-card live-token-rate-card-body" tabindex="-1"></div>
+        </div>
         <div class="footer-update-actions">
           <div id="appUpdatePill" class="update-pill hidden">
             <button id="appUpdatePillAction" type="button" class="update-pill-action" data-status="available">
@@ -1778,6 +1726,9 @@
         <div id="appUpdatePopoverBody" class="app-update-popover-body" tabindex="0"></div>
       </div>
     </main>
+    <div id="subscriptionSheet" class="subscription-sheet-host">
+      <div class="subscription-sheet-scrim"></div>
+    </div>
     <div id="syncContentTitleHelpPopover" class="settings-help-popover" popover="auto" role="tooltip">
       <strong data-i18n="settings.sync.content.helpTitle">Enable title sync on the server</strong>
       <dl>
@@ -1958,6 +1909,8 @@
     <script src="../../shared/currency.js"></script>
     <script src="../../shared/subscriptionDisplay.js"></script>
     <script src="../../shared/subscriptionText.js"></script>
+    <script src="subscriptionUi.js"></script>
+    <script src="subscriptionEditor.js"></script>
     <script src="../../shared/compactMoney.js"></script>
     <script src="../../shared/fontSettings.js"></script>
     <script src="../../shared/trayText.js"></script>
@@ -1967,6 +1920,7 @@
     <script src="edgeDock/composer.js"></script>
     <script src="../../shared/trayLayout.js"></script>
     <script src="tokenRatePresentation.js"></script>
+    <script src="liveRateCard.js"></script>
     <script src="../motionPreference.js"></script>
     <script src="../tokenNumberAnimation.js"></script>
     <script src="edgeDock/railNumberRoll.js"></script>
@@ -1997,6 +1951,7 @@
   <script src="limits/providerOwners/opencode.js"></script>
   <script src="limits/providerOwners/thirdparty.js"></script>
   <script src="limits/providerOwners/workbuddy.js"></script>
+  <script src="overlayScrollbar.js" data-surfaces="widget"></script>
   <script src="app.js"></script>
   </body>
 </html>

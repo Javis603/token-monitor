@@ -66,6 +66,22 @@ function dailySessionsCoverSummary(days, summary) {
   return true;
 }
 
+function projectDailySessionPeriods(days, summary, archive, { projectsEnabled, ...archiveOptions }) {
+  if (!days) return;
+  const windows = Object.fromEntries(Object.keys(days).map(day => [day, { start: day, end: day }]));
+  const restored = archive
+    ? applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, archiveOptions).nativeRanges
+    : days;
+  if (dailySessionsCoverSummary(restored, summary)) {
+    summary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {
+      ...period,
+      projects: projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions)
+    }]));
+  } else {
+    delete summary.dailySessionPeriods;
+  }
+}
+
 // The widget's usage transform: every collected summary passes through here on
 // its way to DeviceState. It owns the in-memory session archive and reads the
 // settings it depends on through `getSettings()` at call time, so it holds no
@@ -128,14 +144,16 @@ function createUsageTransform(options = {}) {
   // retained sessions add to the period totals, not just to the breakdowns, so
   // anything rendered without this reads low. Takes the session archive as an
   // argument because capturing into it is a separate decision, see below.
-  function project(summary, archive, now) {
+  function projectSummary(summary, archive, now, live = false) {
     const settings = getSettings() || {};
-    // Past-day sessions are capture input only; no record carries them.
-    const { nativeRangeDays: _days, ...published } = summary;
+    const archiveOptions = { now, canonical: true, activeClients: settings.clients };
+    // Past-day sessions are capture input only; dailySessionPeriods is rebuilt below.
+    const { nativeRangeDays: _days, dailySessionPeriods: days, ...published } = summary;
     const withArchivedClients = applyArchivedClientUsage(published, settings.archivedClientUsage, {
       activeClients: settings.clients,
       now,
-      shareSessions: true
+      shareSessions: true,
+      canonicalSummary: live
     });
     const visibleSummary = settings.sessionUsageArchiveEnabled === false
       ? withArchivedClients
@@ -143,32 +161,24 @@ function createUsageTransform(options = {}) {
           now,
           canonical: true,
           canonicalSummary: true,
-          mutate: true
-        }), archive, { now, canonical: true, activeClients: settings.clients });
+          mutate: true,
+          shareSessions: live
+        }), archive, archiveOptions);
     delete visibleSummary.sessionUsageArchiveFullScan;
-    const days = summary.dailySessionPeriods;
-    if (days) {
-      const windows = Object.fromEntries(Object.keys(days).map(day => [day, { start: day, end: day }]));
-      const restored = settings.sessionUsageArchiveEnabled === false ? days
-        : applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, {
-          now, canonical: true, activeClients: settings.clients
-        }).nativeRanges;
-      if (dailySessionsCoverSummary(restored, visibleSummary)) {
-        visibleSummary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {
-          ...period,
-          projects: settings.projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions)
-        }]));
-      } else {
-        delete visibleSummary.dailySessionPeriods;
-      }
-    }
+    projectDailySessionPeriods(days, visibleSummary,
+      settings.sessionUsageArchiveEnabled === false ? null : archive,
+      { ...archiveOptions, projectsEnabled: settings.projectsEnabled });
     return settings.projectsEnabled === false ? visibleSummary : applyProjectRollups(visibleSummary);
   }
 
+  // Public project() may receive disk-loaded anchors and hand its return value
+  // outside DeviceState, so only live transform() opts into canonical sharing.
+  const project = (summary, archive, now) => projectSummary(summary, archive, now, false);
+
   function transform(summary, _reason, meta = {}) {
     const now = sessionUsageArchiveDate(summary);
-    if (getSettings()?.sessionUsageArchiveEnabled === false) return project(summary, null, now);
-    if (meta.preview === true) return project(summary, readSnapshot({ strict: true }), now);
+    if (getSettings()?.sessionUsageArchiveEnabled === false) return projectSummary(summary, null, now, meta.preview !== true);
+    if (meta.preview === true) return projectSummary(summary, readSnapshot({ strict: true }), now, false);
     if (isExternalAgentActive()) {
       try {
         sessionArchive = store.refresh(now, { strict: true });
@@ -176,9 +186,9 @@ function createUsageTransform(options = {}) {
         log(`[session-archive] refresh failed: ${error.message}`);
         throw error;
       }
-      return project(summary, sessionArchive, now);
+      return projectSummary(summary, sessionArchive, now, true);
     }
-    return project(summary, capture(summary, now), now);
+    return projectSummary(summary, capture(summary, now), now, true);
   }
 
   return {
@@ -212,5 +222,6 @@ function createUsageTransform(options = {}) {
 module.exports = {
   USAGE_TRANSFORM_SETTING_KEYS,
   createUsageTransform,
+  projectDailySessionPeriods,
   usageTransformSettings
 };

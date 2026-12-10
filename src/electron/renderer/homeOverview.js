@@ -171,7 +171,9 @@
               // Credits windows carry money; their meter percentage is derived
               // here rather than read off the wire.
               remainingPercent: credits
-                ? balanceDisplay.creditsMeterPercent(account, window, { inferBalance: providerId !== 'ollama' || window.showMeter !== false })
+                ? balanceDisplay.creditsMeterPercent(account, window, {
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)

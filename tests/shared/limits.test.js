@@ -16,6 +16,7 @@ const { codexAccountKey } = require('../../src/shared/providers/codex/auth');
 const { hashKey } = require('../../src/shared/hashKey');
 const { aggregateDevices: aggregateNodeDevices } = require('../../src/shared/usage');
 const { aggregateDevices: aggregateWorkerDevices } = require('../../worker/src/shared/usage');
+const { aggregateLimits: aggregateWorkerLimits } = require('../../worker/src/shared/limits/core');
 
 function codexProvider(accountKey, accountEmail, remainingPercent, updatedAt) {
   return {
@@ -490,43 +491,63 @@ test('aggregateLimits keeps Codex quota windows over a newer empty transient sna
   assert.equal(accountA.windows[0].remainingPercent, 50);
 });
 
-test('aggregateLimits prefers a fresh notConfigured state over stale configured Codex quota', () => {
-  const staleProvider = codexProvider(
-    'sha256:codex-a',
-    'a@example.com',
-    41,
-    '2026-07-08T13:04:49.000Z'
-  );
-  const aggregate = aggregateLimits([
-    {
-      deviceId: 'old-device-id',
-      stale: true,
-      limits: {
-        updatedAt: '2026-07-08T13:04:49.000Z',
-        providers: [staleProvider]
-      }
-    },
-    {
-      deviceId: 'current-device-id',
-      stale: false,
-      limits: {
-        updatedAt: '2026-07-10T02:55:17.000Z',
-        providers: [{
-          provider: 'codex',
-          status: 'notConfigured',
-          updatedAt: '2026-07-10T02:55:17.000Z',
-          windows: []
-        }]
+test('aggregateLimits keeps usable quota when another device reports no setup', () => {
+  const staleAt = '2026-07-10T02:48:00.000Z';
+  const freshAt = '2026-07-10T02:59:00.000Z';
+  const now = Date.parse('2026-07-10T03:00:00.000Z');
+  const accountKey = 'sha256:codex-a';
+  for (const [provider, readingKey, setupKey, readingStatus] of [
+    ['codex', accountKey, '', 'ok'],
+    ['codex', accountKey, accountKey, 'ok'],
+    ['deepseek', '', '', 'ok'],
+    ['antigravity', '', '', 'ok'],
+    ['opencode', 'sha256:opencode-a', '', 'rateLimited']
+  ]) {
+    for (const setupStatus of ['notConfigured', 'disabled']) {
+      const reading = { provider, accountKey: readingKey, status: readingStatus, updatedAt: staleAt,
+        windows: [{ kind: 'weekly', usedPercent: 41 }] };
+      const setup = { provider, accountKey: setupKey, status: setupStatus, updatedAt: freshAt, windows: [] };
+      const devices = [
+        { deviceId: 'reading-device', limits: { providers: [reading] } },
+        { deviceId: 'setup-device', limits: { providers: [setup] } }
+      ];
+      for (const aggregate of [aggregateLimits, aggregateWorkerLimits]) {
+        for (const order of [devices, [...devices].reverse()]) {
+          const { providers } = aggregate(order, 600_000, now);
+          assert.deepEqual(providers.map(row => [row.sourceDeviceId, row.status, row.stale, row.updatedAt, row.windows[0]?.usedPercent]),
+            [['reading-device', readingStatus, true, staleAt, 41]], `${provider}: ${readingStatus} vs ${setupStatus}`);
+        }
       }
     }
-  ], 10 * 60 * 1000, Date.parse('2026-07-10T03:00:00.000Z'));
+  }
+});
 
-  const codexProviders = aggregate.providers.filter((provider) => provider.provider === 'codex');
-  assert.equal(codexProviders.length, 1);
-  assert.equal(codexProviders[0].status, 'notConfigured');
-  assert.equal(codexProviders[0].sourceDeviceId, 'current-device-id');
-  assert.equal(codexProviders[0].stale, false);
-  assert.deepEqual(codexProviders[0].windows, []);
+test('aggregateLimits keeps separate account state and prefers a fresh quota observation', () => {
+  const staleAt = '2026-07-10T02:48:00.000Z';
+  const freshAt = '2026-07-10T02:59:00.000Z';
+  const now = Date.parse('2026-07-10T03:00:00.000Z');
+  const accountA = codexProvider('sha256:codex-a', 'a@example.com', 41, staleAt);
+  const accountB = { provider: 'codex', accountKey: 'sha256:codex-b', status: 'disabled', updatedAt: freshAt, windows: [] };
+  const offline = { deviceId: 'offline', limits: { providers: [accountA] } };
+  const online = { deviceId: 'online', limits: { multiAccountProviders: ['codex'], providers: [accountB] } };
+  const { providers } = aggregateLimits([offline, online], 600_000, now);
+  assert.deepEqual(providers.map(row => [row.accountKey, row.status, row.stale]).sort(), [
+    [accountA.accountKey, 'ok', true], [accountB.accountKey, 'disabled', false]
+  ]);
+
+  for (const status of ['ok', 'error', 'rateLimited', 'sourceRateLimited']) {
+    const fresh = { ...accountA, updatedAt: freshAt, status, windows: [{ kind: 'weekly', usedPercent: 55 }] };
+    const { providers: merged } = aggregateLimits([offline, { ...online, limits: { providers: [fresh] } }], 600_000, now);
+    assert.deepEqual(merged.map(row => [row.sourceDeviceId, row.status, row.stale, row.windows[0].usedPercent]),
+      [['online', status, false, 55]]);
+  }
+
+  const missingQuota = { ...accountA, status: 'rateLimited', windows: [] };
+  const { providers: withoutReading } = aggregateLimits([
+    { ...offline, limits: { providers: [missingQuota] } },
+    { ...online, limits: { providers: [{ ...accountB, accountKey: '' }] } }
+  ], 600_000, now);
+  assert.deepEqual(withoutReading.map(row => [row.sourceDeviceId, row.status]), [['online', 'disabled']]);
 });
 
 test('aggregateLimits still exposes stale configured Codex quota when no fresh observation exists', () => {

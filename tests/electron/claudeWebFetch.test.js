@@ -92,6 +92,26 @@ test('Claude Web Electron fetch aborts the native request', async () => {
   assert.equal(aborted, true);
 });
 
+test('Claude Web uses the environment proxy transport with browser headers and raw cookies', async () => {
+  const url = 'https://claude.ai/api/organizations';
+  const controller = new AbortController();
+  const response = Response.json({ ok: true }, { headers: [
+    ['Set-Cookie', 'other=value; Path=/'],
+    ['Set-Cookie', 'sessionKey=sk-ant-renewed; Path=/; Secure']
+  ] });
+  const fetch = createClaudeWebFetch({ request: () => assert.fail('request bypassed the environment proxy') },
+    () => async (input, init) => {
+      assert.equal(input, url);
+      assert.equal(init.headers.cookie, 'sessionKey=sk-ant-test');
+      assert.match(init.headers['user-agent'], /^Mozilla/);
+      assert.equal(init.signal, controller.signal);
+      return response;
+    });
+  const result = await fetch(url, { signal: controller.signal, headers: { cookie: 'sessionKey=sk-ant-test' } });
+  assert.equal(result, response);
+  assert.equal(result.headers.getSetCookie().length, 2);
+});
+
 test('fetchJson preserves the caller deadline through the Claude Web Electron adapter', async () => {
   const request = new EventEmitter();
   request.end = () => {};

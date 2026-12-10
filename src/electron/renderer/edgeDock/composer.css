@@ -299,7 +299,6 @@
   border-radius: 12px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
 }
 .notch-limits-composer .edge-dock-composer-item {
   flex: 0 0 34px;

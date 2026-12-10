@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { EventEmitter, once } = require('node:events');
+const { installInProcessWatchHost } = require('../helpers/watchHost');
 const { discoverAntigravityAcpPaths, ANTIGRAVITY_ACP_SOURCE_ID } = require('../../src/shared/providers/antigravity/acpPaths');
 const { clientSourceChecks, visibleDiagnosticRoots } = require('../../src/shared/clientSourceObservations');
 const { tokscaleExtraDirsEnv } = require('../../src/shared/customScanPaths');
@@ -16,8 +18,11 @@ const {
   clientsForWatchPath, selfSyncSourceRootsForClients, isSelfWatchSqliteSidecarEvent
 } = require('../../src/shared/watchPolicy');
 
+installInProcessWatchHost(test);
+
 function fixture(t) {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-acp-'));
+  // Use the same long, real paths the Windows watcher emits for temp roots.
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-acp-')));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const env = { T3CODE_HOME: '~/t3 profiles' };
   const addProfile = (profile, create = true) => {
@@ -79,8 +84,76 @@ test('automatically discovered ACP roots overlap safely with manually configured
   assert.deepEqual(cliRoots([]), []);
 });
 
-test('a newly discovered ACP profile invalidates the Today anchor and reaches all windows and History', async t => {
+test('Orca ACP discovers the platform profile and watches it under Antigravity', t => {
+  const { addProfile, homeDir, env } = fixture(t);
+  const t3 = addProfile('first');
+  const roaming = path.join(homeDir, 'redirected AppData');
+  const xdgConfig = path.join(homeDir, 'xdg');
+  const orcaDir = root => {
+    const dir = path.join(root, 'agy-sessions', 'slot-1', 'conversations');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const mac = orcaDir(path.join(homeDir, 'Library', 'Application Support', 'orca'));
+  const win = orcaDir(path.join(roaming, 'orca'));
+  const linux = orcaDir(path.join(xdgConfig, 'orca'));
+  const custom = orcaDir(path.join(homeDir, 'custom Orca'));
+  const windowsOptions = { homeDir, platform: 'win32', env: { ...env, APPDATA: roaming } };
+  const linuxOptions = { homeDir, platform: 'linux', env: { ...env, XDG_CONFIG_HOME: xdgConfig } };
+
+  assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env, platform: 'darwin' }), [t3, mac]);
+  assert.deepEqual(discoverAntigravityAcpPaths(windowsOptions), [t3, win]);
+  assert.deepEqual(discoverAntigravityAcpPaths(linuxOptions), [t3, linux]);
+  assert.deepEqual(discoverAntigravityAcpPaths({
+    ...linuxOptions, env: { ...linuxOptions.env, ORCA_USER_DATA_PATH: path.join(homeDir, 'custom Orca') }
+  }), [t3, custom]);
+
+  const roots = watchClientRootsForClients('antigravity', windowsOptions);
+  assert.ok(roots.antigravity.includes(win));
+  const sources = visibleDiagnosticRoots('antigravity', windowsOptions).antigravity;
+  assert.deepEqual(sources.filter(source => source.id === ANTIGRAVITY_ACP_SOURCE_ID).map(source => source.dir), [t3, win]);
+  const attribution = watchAttributionRootsForClients('antigravity', roots, windowsOptions);
+  const ignore = watchIgnoreMatcher('antigravity', windowsOptions);
+  for (const wal of [path.join(win, 'session.db-wal'), path.join(path.dirname(win), 'conversation_summaries.db-wal')]) {
+    assert.deepEqual(clientsForWatchPath(wal, attribution, { antigravity: ignore }), ['antigravity']);
+  }
+  assert.equal(ignore(path.join(win, 'chat.db-shm')), true);
+  assert.equal(ignore(path.join(path.dirname(win), 'brain', 'attachment.db')), true);
+  assert.equal(ignore(path.join(roaming, 'orca', 'unrelated.db')), true);
+});
+
+test('ACP watches a profile with a comma without sending it through the extra-dir transport', t => {
   const { addProfile, ...options } = fixture(t);
+  const dir = addProfile('one,two');
+  const discovered = discoverAntigravityAcpPaths(options);
+  assert.deepEqual(discovered, [dir]);
+  assert.ok(watchClientRootsForClients('antigravity', options).antigravity.includes(dir));
+  assert.equal(tokscaleExtraDirsEnv({}, '', { antigravityAcpPaths: discovered }), '');
+});
+
+test('an Orca slot under a shared catalog root refreshes all windows and History', async t => {
+  const { homeDir } = fixture(t);
+  const orcaRoot = path.join(homeDir, 'orca');
+  // The watch host must use the collector's resolved Orca root when their
+  // platform options differ.
+  const options = process.platform === 'linux'
+    ? { homeDir, platform: 'win32', env: { APPDATA: homeDir, ANTIGRAVITY_HOME: orcaRoot } }
+    : { homeDir, platform: 'linux', env: { XDG_CONFIG_HOME: homeDir, ANTIGRAVITY_HOME: orcaRoot } };
+  const sessions = path.join(orcaRoot, 'agy-sessions');
+  const first = path.join(sessions, 'first', 'conversations');
+  const second = path.join(sessions, 'second', 'conversations');
+  fs.mkdirSync(first, { recursive: true });
+  const chokidar = require('../../src/shared/fileWatcher');
+  const watcher = new EventEmitter();
+  watcher.close = async () => {};
+  let watchDirs;
+  let ignored;
+  t.mock.method(chokidar, 'watch', (dirs, options) => {
+    watchDirs = dirs;
+    ignored = options.ignored;
+    return watcher;
+  });
+  const updates = new EventEmitter();
   const scans = [];
   const graphs = [];
   const errors = [];
@@ -90,7 +163,8 @@ test('a newly discovered ACP profile invalidates the Today anchor and reaches al
     allTimeSince: '2024-01-01',
     anchorPersistenceEnabled: false,
     dailyHistoryArchiveEnabled: false,
-    watchEnabled: false,
+    watchEnabled: true,
+    watchDebounceMs: 100,
     sessionActivityPolling: false,
     intervalMs: 3600000,
     pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
@@ -102,18 +176,29 @@ test('a newly discovered ACP profile invalidates the Today anchor and reaches al
       graphs.push(antigravityAcpPaths);
       return { contributions: [] };
     },
+    onUpdate: (_summary, reason) => {
+      if (reason.startsWith('watch:')) updates.emit('watch');
+    },
     onError: error => errors.push(error)
   });
   try {
     await runtime.whenIdle();
     assert.equal(scans.length, 3);
-    const first = addProfile('first');
-    await runtime.refreshClient('antigravity');
+    assert.ok(watchDirs.includes(orcaRoot), 'Orca root is watched before its new slot exists');
+    fs.mkdirSync(second, { recursive: true });
+    const chat = path.join(second, 'chat.db');
+    fs.writeFileSync(chat, 'fixture');
+    for (const entry of [sessions, path.dirname(second), second, chat]) assert.equal(ignored?.(entry), false);
+    assert.equal(ignored?.(path.join(path.dirname(second), 'brain', 'attachment.db')), true);
+    const nextScan = once(updates, 'watch', { signal: AbortSignal.timeout(8000) });
+    watcher.emit('all', 'add', chat);
+    await nextScan;
+    await runtime.whenIdle();
     assert.deepEqual(errors, []);
     assert.deepEqual(scans.slice(3), [
-      [['--today'], [first]], [['--month'], [first]], [['--since', '2024-01-01'], [first]]
+      [['--today'], [first, second]], [['--month'], [first, second]], [['--since', '2024-01-01'], [first, second]]
     ]);
-    assert.deepEqual(graphs, [[], [first]]);
+    assert.deepEqual(graphs, [[first], [first, second]]);
   } finally {
     runtime.stop();
     await runtime.whenIdle();

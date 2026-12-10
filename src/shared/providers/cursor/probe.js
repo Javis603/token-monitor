@@ -264,8 +264,34 @@ function dashboardRpc(url, sessionToken, opts, configuredTimeoutMs) {
   });
 }
 
+async function fetchRequestJson(fetchFn, url, { method, headers, body, timeoutMs, signal }) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const referer = new URL(headers.Referer);
+  if (referer.origin !== new URL(url).origin) headers.Referer = `${referer.origin}/`;
+  try {
+    const response = await fetchFn(url, {
+      method, headers, body, signal: requestSignal, credentials: 'omit', redirect: 'manual'
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      const kind = response.status === 401 || response.status === 403 ? 'unauthorized' : 'network';
+      return { ok: false, error: { kind, message: `HTTP ${response.status}` } };
+    }
+    const text = await response.text();
+    try {
+      return { ok: true, json: JSON.parse(text) };
+    } catch (error) {
+      return { ok: false, error: { kind: 'parse', message: error.message } };
+    }
+  } catch (error) {
+    return { ok: false, error: { kind: 'network', message: error.message } };
+  }
+}
+
 function requestJson(url, sessionToken, {
   timeoutMs = 15000,
+  fetch: fetchFn,
   httpsLib = https,
   signal,
   method = 'GET',
@@ -274,6 +300,14 @@ function requestJson(url, sessionToken, {
   bearerToken = ''
 } = {}) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
+  const requestHeaders = {
+    ...DEFAULT_HEADERS,
+    ...headers,
+    ...(bearerToken
+      ? { Authorization: `Bearer ${bearerToken}` }
+      : { Cookie: `WorkosCursorSessionToken=${sessionToken}` })
+  };
+  if (fetchFn) return fetchRequestJson(fetchFn, url, { method, headers: requestHeaders, body, timeoutMs, signal });
   return new Promise((resolve) => {
     const parsed = new URL(url);
     let settled = false;
@@ -293,13 +327,7 @@ function requestJson(url, sessionToken, {
       method,
       hostname: parsed.hostname,
       path: `${parsed.pathname}${parsed.search}`,
-      headers: {
-        ...DEFAULT_HEADERS,
-        ...headers,
-        ...(bearerToken
-          ? { Authorization: `Bearer ${bearerToken}` }
-          : { Cookie: `WorkosCursorSessionToken=${sessionToken}` })
-      }
+      headers: requestHeaders
     }, (res) => {
       // Short-circuit on auth failures so we don't depend on the response stream emitting 'end'.
       if (res.statusCode === 401 || res.statusCode === 403) {

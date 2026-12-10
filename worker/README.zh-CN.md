@@ -92,13 +92,7 @@ npm run agent
 
 Worker 以开放 CORS 的纯 JSON 暴露 `GET /api/stats`，所以 iOS 小部件运行时可以直接调用。当 `PUBLIC_STATS_ENABLED=1` 时，它也能暴露无需鉴权的 `GET /api/public/stats` 供公开看板使用；该响应会省略每设备记录和账号标识。
 
-开启公开端点：
-
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
-```
-
-不设置则保持 `/api/public/stats` 关闭。
+开启公开端点：在 Cloudflare dashboard 打开这个 Worker，进入 **Settings → Variables and Secrets → Add**，类型选 **Text**，把 `PUBLIC_STATS_ENABLED` 设为 `1`，再点 **Deploy**。dashboard 会直接显示当前值，`keep_vars = true` 会在重新部署时保留它。不设置则保持 `/api/public/stats` 关闭。
 
 ### Widgy
 
@@ -255,11 +249,7 @@ iOS 小部件没有省电的推送通道，所以运行时会自行每隔几分�
 
 ## 存储与成本
 
-设备记录存放在 Durable Object 的 SQLite 存储里，以 `dev:<deviceId>` 为键。每次 ingest 写一行；读取时在内存中聚合所有行。对于小团队（≤ 10 台设备，每台每分钟一次 ingest），这远在免费计划限额之内：
-
-- Worker 请求：≤ 15k/天，免费额度为 100k/天
-- DO SQL 读/写：≤ 30k/天，免费额度为数百万
-- DO 存储：总共几 KB
+设备记录存放在 Durable Object 的 SQLite 存储中，以 `dev:<deviceId>` 为键。同步上传也可能存储会话和项目详情。当前限额和费率请参阅 [Cloudflare Durable Object 存储定价](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)。
 
 ## Tail 日志
 

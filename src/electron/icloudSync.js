@@ -24,6 +24,12 @@ const {
 } = require('../shared/subscriptionDisplay');
 
 const ICLOUD_SCHEMA_VERSION = 1;
+// Subscription snapshots carry plan history, explicit unbinding, custom
+// services and credited top-ups from version 2. A build that predates them
+// cannot read such a snapshot, and refuses to write while one is unreadable, so
+// it cannot publish a list without them; version 1 snapshots are still read, and
+// any version 2 snapshot outranks them.
+const SUBSCRIPTION_SCHEMA_VERSION = 2;
 const ICLOUD_SYNC_DIR = 'Token Monitor';
 const ICLOUD_SYNC_VERSION_DIR = 'sync-v1';
 const DEVICE_FILE_RE = /^device-([a-f0-9]{64})\.json$/;
@@ -380,6 +386,11 @@ function revisionToken(revision) {
   return `${Number(revision.counter)}:${revision.writerId}`;
 }
 
+function compareSubscriptionDocuments(left, right) {
+  return (Number(left?.schemaVersion) - Number(right?.schemaVersion))
+    || compareSubscriptionRevision(left?.revision, right?.revision);
+}
+
 function compareSubscriptionRevision(left, right) {
   const counterDiff = Number(left?.counter || 0) - Number(right?.counter || 0);
   if (counterDiff) return counterDiff;
@@ -390,7 +401,8 @@ function compareSubscriptionRevision(left, right) {
 
 function validSubscriptionDocument(document, expectedFilename) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
-  if (document.schemaVersion !== ICLOUD_SCHEMA_VERSION || document.kind !== 'subscriptions') return null;
+  const schemaVersion = document.schemaVersion;
+  if (![ICLOUD_SCHEMA_VERSION, SUBSCRIPTION_SCHEMA_VERSION].includes(schemaVersion) || document.kind !== 'subscriptions') return null;
   const writerId = cleanId(document.writerId, MAX_WRITER_ID_LENGTH);
   if (!writerId || writerFilenameForId(writerId) !== expectedFilename) return null;
   const counter = Number(document.revision?.counter);
@@ -408,7 +420,7 @@ function validSubscriptionDocument(document, expectedFilename) {
     normalized.push(subscription);
   }
   return {
-    schemaVersion: ICLOUD_SCHEMA_VERSION,
+    schemaVersion,
     kind: 'subscriptions',
     writerId,
     revision: { counter, writerId },
@@ -861,7 +873,7 @@ function createIcloudSyncStore(options = {}) {
     return allocateRevision(async (ledger) => {
       const counter = Math.max(ledger.subscriptionCounter, observedCounter) + 1;
       const document = {
-        schemaVersion: ICLOUD_SCHEMA_VERSION,
+        schemaVersion: SUBSCRIPTION_SCHEMA_VERSION,
         kind: 'subscriptions',
         writerId,
         revision: { counter, writerId },
@@ -1229,9 +1241,13 @@ function createIcloudSyncStore(options = {}) {
     const pathToOwnSnapshot = path.join(available.paths.subscriptionsRoot, filename);
     const result = await readJsonFile(fsApi, pathToOwnSnapshot, MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
     const visible = result.ok ? validSubscriptionDocument(result.value, filename) : null;
-    if (visible?.revision.counter >= pending.revision.counter) {
-      if (visible.revision.counter === pending.revision.counter
-        && stableSerialize(visible.subscriptions) !== stableSerialize(validSubscriptionDocument(pending, filename).subscriptions)) {
+    const candidate = validSubscriptionDocument(pending, filename);
+    // Schema version first, as discovery ranks them: a version 1 copy with a
+    // higher counter neither settles a version 2 candidate nor gets replaced by
+    // an older version 1 one.
+    const order = visible ? compareSubscriptionDocuments(visible, candidate) : -1;
+    if (order >= 0) {
+      if (order === 0 && stableSerialize(visible.subscriptions) !== stableSerialize(candidate.subscriptions)) {
         throw Object.assign(new Error('The pending iCloud subscription snapshot differs from the visible copy'), { code: 'subscription-snapshot-unavailable' });
       }
       subscriptionCache.set(filename, visible);
@@ -1242,7 +1258,7 @@ function createIcloudSyncStore(options = {}) {
       throw Object.assign(new Error('The pending iCloud subscription snapshot cannot be verified'), { code: 'subscription-snapshot-unavailable' });
     }
     const cached = subscriptionCache.get(filename);
-    if (cached?.revision.counter > pending.revision.counter) {
+    if (cached && compareSubscriptionDocuments(cached, candidate) > 0) {
       throw Object.assign(new Error('A newer iCloud subscription snapshot was already observed'), { code: 'subscription-snapshot-unavailable' });
     }
     // Re-publish only the exact candidate persisted before the interrupted write.
@@ -1251,7 +1267,7 @@ function createIcloudSyncStore(options = {}) {
     await atomicWriteJson(fsApi, pathToOwnSnapshot, pending, {
       platform, hostPlatform, maxBytes: MAX_ICLOUD_DOCUMENT_BYTES
     });
-    subscriptionCache.set(filename, validSubscriptionDocument(pending, filename));
+    subscriptionCache.set(filename, candidate);
     await markPublishedSubscription(pending.revision.counter);
   }
 
@@ -1259,7 +1275,7 @@ function createIcloudSyncStore(options = {}) {
     const available = await availablePaths();
     if (available.error || !available.paths.available) {
       const documents = [...subscriptionCache.values()];
-      const winner = documents.slice().sort((left, right) => compareSubscriptionRevision(left.revision, right.revision)).at(-1) || null;
+      const winner = documents.slice().sort(compareSubscriptionDocuments).at(-1) || null;
       return {
         documents,
         winner,
@@ -1292,12 +1308,12 @@ function createIcloudSyncStore(options = {}) {
         continue;
       }
       const prior = subscriptionCache.get(filename);
-      if (!prior || compareSubscriptionRevision(document.revision, prior.revision) > 0) {
+      if (!prior || compareSubscriptionDocuments(document, prior) > 0) {
         subscriptionCache.set(filename, document);
       }
     }
     const documents = [...subscriptionCache.values()];
-    const winner = documents.slice().sort((left, right) => compareSubscriptionRevision(left.revision, right.revision)).at(-1) || null;
+    const winner = documents.slice().sort(compareSubscriptionDocuments).at(-1) || null;
     // A pending counter means the file may have landed before its success
     // marker. A failed write clears it; an interrupted write stays conservative
     // until its own snapshot is visible again.
@@ -1306,7 +1322,9 @@ function createIcloudSyncStore(options = {}) {
     if (ownCounter > 0
       && !documents.some((document) => document.writerId === writerId
         && document.revision.counter >= ownCounter)
-      && compareSubscriptionRevision(winner?.revision, { counter: ownCounter, writerId }) < 0) {
+      // Only a current snapshot can stand in for this writer's own: a version 1
+      // one, whatever its counter, may be a list without plan history.
+      && compareSubscriptionDocuments(winner, { schemaVersion: SUBSCRIPTION_SCHEMA_VERSION, revision: { counter: ownCounter, writerId } }) < 0) {
       errors.push({ category: 'subscription-snapshot-unavailable' });
       return { documents, winner: null, revisionToken: '', status: status(), errors };
     }

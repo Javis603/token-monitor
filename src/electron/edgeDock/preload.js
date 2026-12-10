@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   pointer: () => ipcRenderer.send('edgeDock:pointer'),
   dragStart: (grabOffsetY, grabOffsetX, gestureId) => ipcRenderer.send('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
   dragFrame: (gestureId) => ipcRenderer.send('edgeDock:dragFrame', { gestureId }),
-  dragEnd: () => ipcRenderer.send('edgeDock:dragEnd'),
+  dragEnd: (gestureId, releasePoint) => ipcRenderer.send('edgeDock:dragEnd', { gestureId, releasePoint }),
   dragCaptureLost: (gestureId) => ipcRenderer.send('edgeDock:dragCaptureLost', { gestureId }),
   onDragEnded: (callback) => {
     const listener = (_event, payload) => callback(payload);
@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   reportBubbleSize: (cellId, height, historyExpanded, historyAnimating) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height, historyExpanded, historyAnimating }),
   // Read history on demand for an account in the currently open quota card.
   readLimitHistory: (request) => ipcRenderer.invoke('edgeDock:readLimitHistory', request),
+  rememberLimitHistoryWindow: (request) => ipcRenderer.send('edgeDock:rememberLimitHistoryWindow', request),
   onLimitHistoryChanged(callback) {
     const listener = () => callback();
     ipcRenderer.on('edgeDock:limitHistoryChanged', listener);
@@ -42,6 +43,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   toggleRateMode: () => ipcRenderer.send('edgeDock:toggleRateMode'),
   refreshLimits: () => ipcRenderer.invoke('edgeDock:refreshLimits'),
   peekPainted: (mode, shapeKey) => ipcRenderer.send('edgeDock:peekPainted', { mode, shapeKey }),
+  railPainted: (reveal) => ipcRenderer.send('edgeDock:railPainted', { reveal }),
   // Switching the local Codex account runs through the same action as the widget; it
   // is the same call the Limits view's Switch button makes, and the main
   // process re-projects the cards once it lands.

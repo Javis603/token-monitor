@@ -103,13 +103,11 @@ widget runtimes can call it directly. It can also expose `GET /api/public/stats`
 without auth for public dashboards when `PUBLIC_STATS_ENABLED=1`; that response
 omits per-device records and account identifiers.
 
-To enable the public endpoint:
-
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
-```
-
-Leave it unset to keep `/api/public/stats` disabled.
+To enable the public endpoint, open the Worker in the Cloudflare dashboard,
+go to **Settings → Variables and Secrets → Add**, choose type **Text**, and set
+`PUBLIC_STATS_ENABLED` to `1`, then select **Deploy**. The dashboard shows the
+current value, and `keep_vars = true` preserves it across deployments. Leave it
+unset to keep `/api/public/stats` disabled.
 
 ### Widgy
 
@@ -290,13 +288,9 @@ returns `503 secret_required` — only `/api/health` and the opt-in
 ## Storage and cost
 
 Device records live in the Durable Object's SQLite storage, keyed by
-`dev:<deviceId>`. Each ingest writes one row; reads aggregate all rows in
-memory. For a small team (≤ 10 devices, one ingest per minute per device),
-this stays well inside the free plan limits:
-
-- Worker requests: ≤ 15k/day vs free quota of 100k/day
-- DO SQL reads/writes: ≤ 30k/day vs free quota of millions
-- DO storage: a few KB total
+`dev:<deviceId>`. Sync uploads can also store session and project details.
+See [Cloudflare's Durable Object storage pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)
+for current limits and rates.
 
 ## Tail logs
 

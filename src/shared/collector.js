@@ -46,6 +46,7 @@ const {
   clientWatchCandidates,
   selfSyncSourceRootsForClients,
   antigravityMetadataWatchSources,
+  qoderMigrationWatchSources,
   watchClientRootsForClients,
   watchPathsForClients,
   watchAttributionRootsForClients,
@@ -76,7 +77,7 @@ const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -1220,6 +1221,8 @@ async function collectHistoryOnce(options) {
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
+      const reconcileQoderHistory = !failureCode && (options.qoderHistoryChanged
+        || (clients.split(',').includes('qoder') && qoderMigrationWatchSources(options).some(({ file }) => fs.existsSync(file))));
       const retainedGraph = retainDailyHistory(rawGraphs, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: options.dailyHistoryLiveDays,
@@ -1228,6 +1231,8 @@ async function collectHistoryOnce(options) {
         customPricingActive: options.customPricingActive,
         todayKey,
         capDays,
+        reconcileQoderHistory,
+        onQoderLiveDays: options.onQoderLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
@@ -1456,6 +1461,7 @@ async function collectUsageOnce(options) {
   const targetRequested = targetClients.length > 0;
   const targetClientSet = new Set(targetClients);
   const targetClientsCsv = targetClients.join(',');
+  const cachedAntigravityToday = targetClientsCsv === 'antigravity' ? options.cachedAntigravityToday : null;
   let today = emptyPeriod();
   let month = emptyPeriod();
   let allTime = emptyPeriod();
@@ -1466,6 +1472,7 @@ async function collectUsageOnce(options) {
   let retainedAntigravityTurns;
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
   let todayPartitions = null;
+  let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
   const anchorUsed = Boolean(
     anchor
@@ -1522,6 +1529,7 @@ async function collectUsageOnce(options) {
     }
     throwIfAborted(options.signal);
     throwIfAborted(options.signal);
+    let antigravityScanned = !anchorUsed;
     if (anchorUsed) {
       // Anchored ticks ask for Today only and update broader windows exactly
       // via applyPeriodDelta. A full tick can also use one spawn with --window,
@@ -1529,7 +1537,9 @@ async function collectUsageOnce(options) {
       const scanClients = targetRequested ? targetClientsCsv : normalizedClients;
       let freshPartitions = Object.create(null);
       let useTargetedPartitions = targetRequested;
-      if (scanClients) {
+      if (cachedAntigravityToday) {
+        freshPartitions.antigravity = copyAntigravityUsage(cachedAntigravityToday);
+      } else if (scanClients) {
         const todayJson = await runTokscaleFn({ clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
         const bundle = extractScanBundle(todayJson);
@@ -1579,6 +1589,7 @@ async function collectUsageOnce(options) {
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
         : completeTodayPartitions(freshPartitions, normalizedClients);
+      antigravityScanned = !cachedAntigravityToday && (!useTargetedPartitions || targetClientSet.has('antigravity'));
       today = mergeTodayPartitions(todayPartitions);
       if (useTargetedPartitions) {
         for (const [key, session] of Object.entries(today.sessions || {})) {
@@ -1627,6 +1638,9 @@ async function collectUsageOnce(options) {
         throwIfAborted(options.signal);
         allTime = extractScanBundle(allTimeJson, { partitions: false }).period;
       }
+    }
+    if (antigravityScanned && trackedClientSet.has('antigravity') && options.onAnchorComputed) {
+      scannedAntigravityToday = copyAntigravityUsage(todayPartitions?.antigravity || emptyPeriod());
     }
     // Always decorate: session timestamps drive the recency sort regardless of the
     // Projects opt-out (issue #182). decorateLocalPeriods gates only project identity
@@ -2008,6 +2022,7 @@ async function collectUsageOnce(options) {
       sessionIdentityVersion: sessionIdentitiesComplete ? SESSION_IDENTITY_VERSION : (anchor?.sessionIdentityVersion || 1),
       windowsPeriods,
       todayPartitions,
+      ...(scannedAntigravityToday ? { scannedAntigravityToday } : {}),
       t3Titles,
       catalogTitleSources,
       revokedT3ThreadKeys: [...localSessionMetadataDeps.revokedT3ThreadKeys],
@@ -2051,6 +2066,11 @@ async function collectUsageOnce(options) {
       dailyHistoryArchiveWriteEnabled: options.dailyHistoryArchiveWriteEnabled,
       dailyHistoryArchiveOptions: options.dailyHistoryArchiveOptions,
       dailyHistoryLiveDays,
+      homeDir: options.homeDir,
+      env: options.env || options.sessionMetadataDeps?.env,
+      platform: options.platform,
+      qoderHistoryChanged: options.qoderHistoryChanged,
+      onQoderLiveDays: options.onQoderLiveDays,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
@@ -2300,6 +2320,19 @@ function mergeTodayPartitions(partitions) {
   return mergePeriods(...Object.values(partitions || {}));
 }
 
+// Keep scanner-native fields available when a catalog removes an override.
+// Decoration changes the session rows, so the saved partition owns its rows.
+function copyAntigravityUsage(period) {
+  return { ...period, sessions: Object.fromEntries(Object.entries(period.sessions).map(([key, row]) => [key, { ...row }])) };
+}
+
+function antigravityMetadataStamp(summary) {
+  return JSON.stringify(['today', 'month', 'allTime'].map(period =>
+    Object.entries(summary[period].sessions).filter(([, row]) => row.client === 'antigravity')
+      .map(([key, row]) => [key, row.title, row.projectId, row.projectLabel, row.lastUsedAt, row.turnEnded,
+        row.parentSessionId, row.parentClient, row.t3ThreadId, row.t3ParentLink, row.contextTokens, row.contextWindow])));
+}
+
 function periodHasUsage(period) {
   if (!period) return false;
   return Number(period.totalTokens || 0) > 0
@@ -2522,6 +2555,8 @@ function startCollector(options) {
   // anchor holds Windows-only periods; wslAnchor is the WSL contribution frozen
   // between full ticks (WSL is not scanned on watch ticks).
   let anchor = null;
+  let cachedAntigravityToday;
+  let publishedAntigravityMetadata;
   let wslAnchor = null;
   let wslStatusAnchor = null;
   // The last-activity days a history refresh produced, carried across the ticks
@@ -2571,6 +2606,9 @@ function startCollector(options) {
   let antigravityStartupSync = null;
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
+  let scheduledUsageWatch = false;
+  let qoderMigrationRevision = 0;
+  let publishedQoderMigrationRevision = 0;
   // Source events waiting on the shared throttle, and the timer that comes back
   // for them. Built here rather than at module scope because its timer has to
   // die with this collector; the throttle it reads deadlines from is shared, so
@@ -2767,9 +2805,11 @@ function startCollector(options) {
           dateKey: saved.dateKey,
           calendarKey: saved.calendarKey,
           sessionIdentityVersion: saved.sessionIdentityVersion,
-          today: saved.today,
-          month: saved.month,
-          allTime: saved.allTime,
+          // Normalize persisted periods once at the disk boundary so warm ticks
+          // and downstream archive replay never see legacy aliases or missing maps.
+          today: normalizePeriod(saved.today, { projectsEnabled: options.projectsEnabled }),
+          month: normalizePeriod(saved.month, { projectsEnabled: options.projectsEnabled }),
+          allTime: normalizePeriod(saved.allTime, { projectsEnabled: options.projectsEnabled }),
           t3Titles: saved.t3Titles,
           todayT3Titles: saved.todayT3Titles,
           catalogTitleSources: saved.catalogTitleSources,
@@ -2790,9 +2830,11 @@ function startCollector(options) {
         // re-merge the old WSL totals before the first full tick clears them.
         wslAnchor = options.wslScanEnabled === true ? (saved.wslBundle || null) : null;
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
-        // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
-        // a full scan on the first interval tick (see loop()).
-        if (trust.capturedAtMs !== null) lastFullScanAt = trust.capturedAtMs;
+        // A saved legacy range has no extra day for daily publication. Keep the
+        // anchor for previews and let the first interval tick rebuild it.
+        const needsDailyRescan = options.dailySessionSyncEnabled === true
+          && anchor.nativePastRanges && !anchor.dailySessionPastDays;
+        if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
       }
     } catch (_) {}
   }
@@ -2897,9 +2939,11 @@ function startCollector(options) {
     const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
     const ampHistoryChanged = !ampImportInProgress
       && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
-    if (ampHistoryChanged) {
-      // An export can update older threads. Keep demanding a full scan until
-      // the import has been published, even if the first scan fails.
+    const tickQoderMigrationRevision = qoderMigrationRevision;
+    const qoderHistoryChanged = tickQoderMigrationRevision !== publishedQoderMigrationRevision;
+    if (ampHistoryChanged || qoderHistoryChanged) {
+      // A source import can change older usage. Keep the full scan due until
+      // those changes have been published, including after a failed scan.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
     }
     // A startup scan can read the existing cache while the deferred sync
@@ -2926,6 +2970,7 @@ function startCollector(options) {
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
       anchor = null;
+      cachedAntigravityToday = undefined;
       wslAnchor = null;
       wslStatusAnchor = null;
       liveDailyHistoryDays = {};
@@ -2957,7 +3002,7 @@ function startCollector(options) {
     const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
       || pricingChanged || sourcesChanged || timezoneChanged;
     if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
-      || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+      || ampHistoryChanged || qoderHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
     const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
       || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
     // Leave scheduled reconciliation due when a manual refresh has a usable baseline.
@@ -3006,7 +3051,12 @@ function startCollector(options) {
       let tickLocalView = null;
       let sourceChangeObserved = false;
       const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
-      const scansAntigravity = trackedClients.has('antigravity')
+      // A catalog write can refresh metadata alone once real usage and the
+      // current Today anchor are available and no reconciliation is due.
+      const catalogOnly = Boolean(tickOptions.antigravityCatalogOnly && cachedAntigravityToday
+        && !includeHistory && !refreshTodayHistory && !refreshWsl && !antigravitySourceScanDue
+        && targetClients.length === 1 && targetClients[0] === 'antigravity');
+      const scansAntigravity = !catalogOnly && trackedClients.has('antigravity')
         && (targetClients.length === 0 || targetClients.includes('antigravity'));
       const antigravityAcknowledged = !skipAntigravitySync
         && scansAntigravity
@@ -3039,6 +3089,7 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        qoderHistoryChanged,
         historyBaseline: refreshTodayHistory ? baseline : null,
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
@@ -3048,6 +3099,7 @@ function startCollector(options) {
         // liveDays overlay is passed into any graph scan that happens first.
         deferLiveHistoryCapture: true,
         dailyHistoryLiveDays: liveDailyHistoryDays,
+        onQoderLiveDays: (days) => { liveDailyHistoryDays = days; },
         onHistoryStatus: includeHistory ? (status) => {
           lastHistoryAttemptAt = Date.parse(status.attemptedAt) || lastHistoryAttemptAt;
           const successAt = Date.parse(status.successAt);
@@ -3058,7 +3110,7 @@ function startCollector(options) {
         } : null,
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
-        skipAntigravitySync,
+        skipAntigravitySync: skipAntigravitySync || catalogOnly,
         onAntigravitySynced: () => {
           if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
         },
@@ -3074,6 +3126,7 @@ function startCollector(options) {
         // the other — so either is a legitimate restore.
         onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
         targetClients,
+        cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         wslAnchor: anchored ? wslAnchor : null,
@@ -3177,6 +3230,7 @@ function startCollector(options) {
       for (const [client, entry] of Object.entries(summary.clientHealth?.clients || {})) {
         if (entry.data?.lastActivityDay) activityDaysAnchor[client] = entry.data.lastActivityDay;
       }
+      const antigravityMetadata = trackedClients.has('antigravity') ? antigravityMetadataStamp(summary) : undefined;
       let anchorChanged = false;
       if (!anchored && captured) {
         const cursorSnapshotKey = snapshotUsageKey(tickCursorSnapshot);
@@ -3283,6 +3337,7 @@ function startCollector(options) {
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
+      if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) return true;
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.
       if (includeHistory) historyBaseline = null;
@@ -3298,6 +3353,8 @@ function startCollector(options) {
           queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
         }
       }
+      cachedAntigravityToday = captured?.scannedAntigravityToday ?? cachedAntigravityToday;
+      publishedAntigravityMetadata = antigravityMetadata;
       if (includeHistory) {
         // Only restore the old baseline when publication kept the old History.
         const reconciled = nextHistoryBaseline || (summary.history ? null : baseline);
@@ -3311,6 +3368,7 @@ function startCollector(options) {
         publishedAmpCacheRevision = tickAmpCacheRevision;
         publishedAmpCacheMarker = tickAmpCacheMarker;
       }
+      if (historyScanSucceeded) publishedQoderMigrationRevision = tickQoderMigrationRevision;
       publishedCodexVisibilityRevision = visibilityRevision;
       const visibleSummary = transformedSummary && typeof transformedSummary === 'object'
         ? transformedSummary
@@ -3605,8 +3663,9 @@ function startCollector(options) {
     return targetClients;
   }
 
-  function scheduleTick(reason, eventClients) {
+  function scheduleTick(reason, eventClients, catalogOnly = false) {
     if (stopped) return;
+    if (Array.isArray(eventClients) && !catalogOnly) scheduledUsageWatch = true;
     recordWatchClients(eventClients);
     // The first event of a run pins the deadline; every re-arm after it waits
     // out whichever of the debounce and the remaining ceiling comes first, so a
@@ -3637,10 +3696,13 @@ function startCollector(options) {
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
       const targetClients = takeWatchClients();
+      const antigravityCatalogOnly = !scheduledUsageWatch && targetClients.length === 1 && targetClients[0] === 'antigravity';
+      scheduledUsageWatch = false;
       runTick(reason, {
         todayOnly: true,
         targetClients,
-        sourceSelfSync: sourceSyncQueue.takeDue(targetClients)
+        antigravityCatalogOnly,
+        sourceSelfSync: antigravityCatalogOnly ? null : sourceSyncQueue.takeDue(targetClients)
       });
     }, delayMs);
   }
@@ -3708,7 +3770,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
+      ...(trackedClients.has('antigravity') ? { orcaUserDataDir: orcaUserDataDir(sourceOptions) } : {}),
       codexHomes: customCodexHomes(),
+      qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
     };
     // Canonicalise before anything derives from these roots, so the paths handed
@@ -3745,6 +3809,8 @@ function startCollector(options) {
     );
     const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
+    const qoderMigrationFiles = new Set(watchOptions.qoderMigrationSources
+      .flatMap(({ file }) => [file, `${file}-wal`].map(comparablePath)));
     const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
     const activitySources = options.sessionActivityPolling === false ? [] : activityWatchSources(trackedClients, {
       ...options.sessionMetadataDeps, ...sourceOptions, homeDir: options.homeDir || os.homedir()
@@ -3753,7 +3819,7 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
-    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes]);
+    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
@@ -3774,22 +3840,35 @@ function startCollector(options) {
       log('No watchable client data directories found; relying on fallback interval only.');
       return;
     }
+    const emptyAntigravityWals = new Set();
     function handleWatchEvent(event, filePath, unlinkedExporter) {
       // The quit path leaves the watcher open (see stop), so events can still
       // arrive after the collector is done with them.
       if (stopped) return;
-      // Drop the wal-index sidecar of clients whose own scan recreates it, so
+      // Drop SQLite sidecar events generated by the scanner, so
       // the collector cannot re-trigger itself. See
       // SELF_WATCHED_SQLITE_SIDECAR_CLIENTS for the measured per-client evidence.
-      if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient, event)) return;
-      const eventClients = clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
+      let eventClients;
+      if (trackedClients.has('antigravity') && filePath?.endsWith('.db-wal')) {
+        eventClients = clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
+      }
+      // An Antigravity catalog directory can overlap another client's usage root.
+      const emptyWals = eventClients?.length === 1 && eventClients[0] === 'antigravity' ? emptyAntigravityWals : null;
+      if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient, event, emptyWals)) return;
+      eventClients ??= clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
+      const eventPath = comparablePath(path.resolve(filePath || '.'));
+      if (qoderMigrationFiles.has(eventPath)) {
+        // An imported prefix can change the attribution of an old turn.
+        qoderMigrationRevision += 1;
+        if (!eventClients.includes('qoder')) eventClients.push('qoder');
+      }
       const activityClients = activityClientsForPath(filePath, activitySources);
       if (activityClients.length || eventClients.some(isSessionActivityClient)) {
         activityScheduler?.request();
       }
       // T3 also writes activity and other providers to this database. Refresh
       // Antigravity usage metadata only when its context projection changes.
-      const contextFile = t3ContextFiles.get(comparablePath(path.resolve(filePath || '.')));
+      const contextFile = t3ContextFiles.get(eventPath);
       if (contextFile) {
         const stamp = readT3AntigravityContextStamp(contextFile, options.sessionMetadataDeps);
         if (stamp !== undefined && stamp !== t3ContextStamps.get(contextFile)) {
@@ -3827,7 +3906,8 @@ function startCollector(options) {
       if (watchTriggersCollection) {
         scheduleTick(
           `watch:${event}:${path.basename(filePath || '')}`,
-          eventClients
+          eventClients,
+          antigravityMetadataFiles.has(path.resolve(filePath))
         );
       } else recordWatchClients(eventClients);
     }
@@ -3842,12 +3922,14 @@ function startCollector(options) {
           clients,
           customScanPaths: sourceOptions.customScanPaths,
           antigravityAcpPaths,
+          orcaUserDataDir: watchOptions.orcaUserDataDir,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
           env: sourceOptions.env,
           cwdDir: sourceOptions.cwdDir,
           codexHomes: watchOptions.codexHomes,
           senpiSources: watchOptions.senpiSources,
+          qoderMigrationSources: watchOptions.qoderMigrationSources,
           usePolling,
           pollingEntryLimit: watchPollingEntryLimit
         },
@@ -3921,12 +4003,14 @@ function startCollector(options) {
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
     const activityGated = intervalRequiresActivity && !watchIntervalFallback;
+    const qoderHistoryChanged = qoderMigrationRevision !== publishedQoderMigrationRevision;
     if (
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
+      !qoderHistoryChanged &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
@@ -3937,7 +4021,7 @@ function startCollector(options) {
     // does not drift from reality over a long-running session.
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
-    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
+    const anchorToday = Boolean(!qoderHistoryChanged && !fullScanDue && anchor && anchor.dateKey === localTodayKey());
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync

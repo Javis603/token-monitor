@@ -187,6 +187,8 @@ const subscriptionApi = window.TokenMonitorSubscriptionDisplay;
 // the same sentences into the plan cell's tooltip — so this page and that one
 // cannot describe one record two ways.
 const subscriptionText = window.TokenMonitorSubscriptionText;
+const subscriptionUi = window.TokenMonitorSubscriptionUi;
+const subscriptionEditorApi = window.TokenMonitorSubscriptionEditor;
 const compactTokenApi = window.TokenMonitorCompactTokens;
 const detailTokenDisplayApi = window.TokenMonitorDetailTokenDisplay;
 const trayLayoutApi = window.TokenMonitorTrayLayout;
@@ -252,6 +254,7 @@ const LIMIT_CAPABILITY_TAG_KEYS = {
   'Sign in again': 'settings.limits.status.signInAgain',
   'Run grok login': 'settings.limits.status.runGrokLogin',
   'Run kiro-cli login': 'settings.limits.status.runKiroLogin',
+  'Check arkcli login and plan': 'settings.limits.status.checkArkcliSetup',
   'Install Muse Code': 'settings.limits.status.installMuseCode',
   'Run muse login': 'settings.limits.status.runMuseLogin',
   'Open Cline': 'settings.limits.status.openCline',
@@ -274,17 +277,19 @@ const VIEW_DISPLAY_OPTIONS = [
   { id: 'session', labelKey: 'views.session' },
   { id: 'device', labelKey: 'views.device' },
   { id: 'trends', labelKey: 'views.trends' },
+  { id: 'subscriptions', labelKey: 'views.subscriptions' },
   { id: 'status', labelKey: 'views.status' }
 ];
 const viewPeriodValues = new Set(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS);
-const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'limits', 'trends']);
+const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'limits', 'trends', 'subscriptions']);
 const HOME_MODULE_OPTIONS = [
   { id: 'limits', labelKey: 'home.limits', viewId: 'limits' },
   { id: 'tool', labelKey: 'home.tools', viewId: 'tool' },
   { id: 'model', labelKey: 'home.models', viewId: 'model' },
   { id: 'session', labelKey: 'home.sessions', viewId: 'session' },
   { id: 'device', labelKey: 'home.devices', viewId: 'device' },
-  { id: 'trends', labelKey: 'home.activity', viewId: 'trends' }
+  { id: 'trends', labelKey: 'home.activity', viewId: 'trends' },
+  { id: 'subscriptions', labelKey: 'home.subscriptions', viewId: 'subscriptions' }
 ];
 const pluginViewsApi = window.TokenMonitorPluginViews;
 const pluginPlacementsApi = window.TokenMonitorPluginPlacements;
@@ -307,7 +312,8 @@ const VIEW_ICON_CLASSES = {
   project: 'view-icon-project',
   session: 'view-icon-session',
   limits: 'view-icon-limits',
-  trends: 'view-icon-trends'
+  trends: 'view-icon-trends',
+  subscriptions: 'view-icon-subscriptions'
 };
 // Mirrors SERVICE_STATUS_PROVIDERS in src/electron/serviceStatus.js — same ids,
 // labels and order — so the rows and the settings list render before the first
@@ -346,7 +352,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionTopUps: [], subscriptionFormBase: null, subscriptionEditorTransitionId: 0, serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionEditor: null, subscriptionSaved: false, subscriptionFormBase: null, subscriptionEditorTransitionId: 0, subscriptionsShowEnded: false, subscriptionsEndedOpen: new Set(), subscriptionsHeroScope: 'month', serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -427,13 +433,15 @@ let viewSwitcherLongPressTriggered = false;
 let viewSwitcherHoverCloseTimer = null;
 let viewSwitcherRenderKey = '';
 const els = {
+  liveTokenRateCard: document.getElementById('liveTokenRateCard'),
+  liveTokenRateCardBody: document.getElementById('liveTokenRateCardBody'),
   sessionToolSubtotal: document.getElementById('sessionToolSubtotal'),
   sessionToolSubtotalLabel: document.getElementById('sessionToolSubtotalLabel'),
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
-  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionProviderInput: document.getElementById('subscriptionProviderInput'), subscriptionAccountInput: document.getElementById('subscriptionAccountInput'), subscriptionPlanNameInput: document.getElementById('subscriptionPlanNameInput'), subscriptionAmountInput: document.getElementById('subscriptionAmountInput'), subscriptionCurrencyInput: document.getElementById('subscriptionCurrencyInput'), subscriptionIntervalCountInput: document.getElementById('subscriptionIntervalCountInput'), subscriptionIntervalInput: document.getElementById('subscriptionIntervalInput'), subscriptionStartDateInput: document.getElementById('subscriptionStartDateInput'), subscriptionAutoRenewInput: document.getElementById('subscriptionAutoRenewInput'), subscriptionNextRenewalInput: document.getElementById('subscriptionNextRenewalInput'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionNextRenewalLabel: document.getElementById('subscriptionNextRenewalLabel'), subscriptionNextRenewalNote: document.getElementById('subscriptionNextRenewalNote'), subscriptionSubmit: document.getElementById('subscriptionSubmit'), subscriptionCancelEdit: document.getElementById('subscriptionCancelEdit'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionErrorMessage: document.getElementById('subscriptionErrorMessage'), subscriptionPlanFields: document.getElementById('subscriptionPlanFields'), subscriptionTopUpFields: document.getElementById('subscriptionTopUpFields'), subscriptionTopUpList: document.getElementById('subscriptionTopUpList'), subscriptionTopUpDateInput: document.getElementById('subscriptionTopUpDateInput'), subscriptionTopUpAmountInput: document.getElementById('subscriptionTopUpAmountInput'), subscriptionTopUpAddButton: document.getElementById('subscriptionTopUpAddButton'), subscriptionAmountRow: document.getElementById('subscriptionAmountRow'), subscriptionTopUpHeadingRow: document.getElementById('subscriptionTopUpHeadingRow'), subscriptionKindInputs: [...document.querySelectorAll('input[name="subscriptionKind"]')]
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
   sessionSortToggle: document.getElementById('sessionSortToggle'),
@@ -849,7 +857,6 @@ function applySettingsTranslations() {
   if (els.languageInput) els.languageInput.value = currentLanguage();
   i18n.applyTranslations(document, currentLocale(), state.appInfo?.platform);
   setThirdPartyAdapterFields();
-  setSubscriptionFormMode();
   diagnosticsPanel?.render();
   renderAboutStars();
 }
@@ -1173,51 +1180,20 @@ const tokenRateBoost = tokenRateApi.createTokenRateBoostController({
   readValue: currentTokenRateValue,
   canStart: () => els.shell?.classList.contains('title-icon-only') || els.shell?.classList.contains('title-collapsed'),
   prefersReducedMotion,
-  onChange: () => renderTokenRate()
+  onChange: renderTitleTokenRate
 });
-const liveTokenRateTracker = tokenRateApi.createLiveTokenRateGroupTracker({
-  now: () => Date.now(),
-  activeMs: LIVE_TOKEN_RATE_ACTIVE_MS,
-  clearMs: LIVE_TOKEN_RATE_CLEAR_MS
-});
+let widgetLiveRate = { sample: null, history: [] };
+let liveTokenRateRenderPending = false;
 const displayLiveTokenRateTrackers = new Map();
 const displayLiveTokenRateContexts = new Map();
 let displayLiveTokenRateExpiryTimer = null;
-let liveTokenRateContext = '';
-let liveTokenRateIdleTimer = null;
 let liveTokenRateAnimationTimer = null;
 let liveTokenRateRenderedRevision = 0;
-
-function liveTokenRateSourceKey(periodSource) {
-  return [
-    state.mode,
-    state.settings?.hubMode || '',
-    state.settings?.hubUrl || '',
-    state.settings?.deviceId || '',
-    state.settings?.clients || '',
-    effectiveLiveTokenRateScope(),
-    periodSource
-  ].join('|');
-}
 
 function effectiveLiveTokenRateScope() {
   const hubMode = state.settings?.hubMode;
   const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
   return syncMode && state.settings?.liveTokenRateScope !== 'device' ? 'all' : 'device';
-}
-
-function clearLiveTokenRateTimers() {
-  if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
-  if (liveTokenRateAnimationTimer) clearTimeout(liveTokenRateAnimationTimer);
-  liveTokenRateIdleTimer = null;
-  liveTokenRateAnimationTimer = null;
-}
-
-function resetLiveTokenRateTracking() {
-  liveTokenRateContext = '';
-  liveTokenRateRenderedRevision = 0;
-  liveTokenRateTracker.reset();
-  clearLiveTokenRateTimers();
 }
 
 function displayLiveTokenRateItems() {
@@ -1332,40 +1308,6 @@ function displayLiveTokenRateSamples() {
   return { all, device };
 }
 
-function scheduleLiveTokenRateExpiry() {
-  if (liveTokenRateIdleTimer) clearTimeout(liveTokenRateIdleTimer);
-  liveTokenRateIdleTimer = null;
-  const expiresAt = liveTokenRateTracker.nextExpiryAt();
-  if (!expiresAt) return;
-  liveTokenRateIdleTimer = setTimeout(() => {
-    liveTokenRateIdleTimer = null;
-    renderLiveTokenRate();
-    scheduleLiveTokenRateExpiry();
-  }, Math.max(0, expiresAt - Date.now()) + 10);
-}
-
-function observeLiveTokenRate(stats) {
-  if (state.settings?.showLiveTokenRate !== true) return;
-  const selection = tokenRateApi.selectLiveTokenRatePeriods(
-    stats,
-    state.settings?.deviceId,
-    state.settings?.hubMode,
-    effectiveLiveTokenRateScope()
-  );
-  const sourceKey = liveTokenRateSourceKey(selection.source);
-  if (sourceKey !== liveTokenRateContext) {
-    liveTokenRateContext = sourceKey;
-    liveTokenRateTracker.reset(selection.entries);
-    clearLiveTokenRateTimers();
-    renderLiveTokenRate();
-    return;
-  }
-  const result = liveTokenRateTracker.observe(selection.entries);
-  if (!result.changed) return;
-  scheduleLiveTokenRateExpiry();
-  renderLiveTokenRate();
-}
-
 function formatLiveTokenRate(value) {
   const rate = Math.max(0, Number(value) || 0);
   if (rate > 0 && rate < 0.1) return '<0.1';
@@ -1375,26 +1317,84 @@ function formatLiveTokenRate(value) {
   return formatCompact(rate, effectiveCompactTokenUnits(), currentLocale());
 }
 
-function renderLiveTokenRate() {
+function bindLiveTokenRateCard(button, card, body, prepareCard) {
+  let pointerInteraction = false;
+  const matches = selector => button.matches(selector) || card.matches(selector);
+  const open = () => {
+    if (card.matches(':popover-open')) return;
+    prepareCard();
+    card.showPopover();
+  };
+  const dismiss = () => {
+    if (card.contains(button.ownerDocument.activeElement)) button.focus({ preventScroll: true });
+    card.hidePopover();
+  };
+  const closeOutside = ({ relatedTarget, type }) => {
+    if (relatedTarget instanceof Node && (button.contains(relatedTarget) || card.contains(relatedTarget))) return;
+    const keepOpen = type === 'pointerleave'
+      ? !pointerInteraction && matches(':focus-visible, :has(:focus-visible)')
+      : matches(':hover');
+    if (keepOpen) return;
+    if (type === 'pointerleave') dismiss();
+    else card.hidePopover();
+  };
+  const onKeyDown = event => {
+    pointerInteraction = false;
+    if (!card.matches(':popover-open')) return;
+    if (body.scrollHeight <= body.clientHeight) return;
+    const offsets = { ArrowUp: -24, ArrowDown: 24, PageUp: -body.clientHeight, PageDown: body.clientHeight };
+    const offset = offsets[event.key];
+    if (typeof offset !== 'number') return;
+    event.preventDefault();
+    body.scrollTop += offset;
+  };
+  button.addEventListener('pointerenter', open);
+  button.addEventListener('focusin', () => {
+    pointerInteraction = false;
+    open();
+  });
+  const onPointerDown = () => { pointerInteraction = true; };
+  // Hover can open the card while a different control owns keyboard focus.
+  button.ownerDocument.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || !card.matches(':popover-open')) return;
+    dismiss();
+  }, true);
+  for (const target of [button, card]) {
+    target.addEventListener('pointerdown', onPointerDown);
+    target.addEventListener('pointerleave', closeOutside);
+    target.addEventListener('focusout', closeOutside);
+    target.addEventListener('keydown', onKeyDown);
+  }
+}
+
+function renderLiveTokenRate(openingCard = false) {
+  liveTokenRateRenderPending = isRendererWindowHidden();
+  if (liveTokenRateRenderPending) return;
   if (!els.liveTokenRate || !els.liveTokenRateValue) return;
   const enabled = state.settings?.showLiveTokenRate === true;
-  if (!enabled) {
-    resetLiveTokenRateTracking();
-    limitWindowsView.setDetailTooltip(els.liveTokenRate, null);
-  }
   els.liveTokenRate.classList.toggle('hidden', !enabled);
   syncLiveTokenRateFooterState();
   if (!enabled) return;
 
   const burn = state.settings?.tokenRateMode === 'burn';
-  const sample = liveTokenRateTracker.getSample();
-  const unit = burn ? 'TPM' : 'tok/s';
-  const rate = sample ? (burn ? sample.burn : sample.speed) : null;
-  const value = rate === null ? '—' : formatLiveTokenRate(rate);
-  const text = `${value} ${unit}`;
+  const { sample, history } = widgetLiveRate;
+  const mode = burn ? 'burn' : 'speed';
+  const cardApi = window.TokenMonitorLiveRateCard;
+  const details = cardApi.describe({ t, locale: currentLocale(), compactUnits: effectiveCompactTokenUnits(), sample, mode });
+  if (openingCard || els.liveTokenRateCard.matches(':popover-open')) {
+    const body = els.liveTokenRateCardBody;
+    const scrollTop = openingCard ? 0 : body.scrollTop;
+    const next = body.ownerDocument.createElement('div');
+    const { figure, title } = cardApi.render(next, { t, details, history });
+    title.id = 'liveTokenRateCardTitle';
+    window.TokenMonitorPressActivation.activateOnPress(figure, toggleTokenRateMode);
+    rendererDom.reconcileChildren(body, [...next.childNodes]);
+    body.scrollTop = scrollTop;
+  }
+  const { reading, secondary, entries } = details;
   const idle = !sample || sample.idle === true;
-  els.liveTokenRateValue.textContent = text;
-  els.liveTokenRate.dataset.mode = burn ? 'burn' : 'speed';
+  els.liveTokenRateValue.textContent = reading;
+  els.liveTokenRate.dataset.mode = mode;
   els.liveTokenRate.classList.toggle('is-idle', idle);
   if (idle) els.liveTokenRate.classList.remove('is-fresh');
   const scope = t(effectiveLiveTokenRateScope() === 'all'
@@ -1403,26 +1403,11 @@ function renderLiveTokenRate() {
   const labelKey = idle && sample
     ? (burn ? 'home.liveTokenRate.burnIdleTitle' : 'home.liveTokenRate.speedIdleTitle')
     : (burn ? 'home.liveTokenRate.burnTitle' : 'home.liveTokenRate.speedTitle');
-  const label = t(labelKey, { value: text, scope });
-  const detailEntries = tokenRateApi.liveTokenRateTooltipEntries(
-    sample, burn ? 'burn' : 'speed', formatLiveTokenRate
-  );
-  limitWindowsView.setDetailTooltip(els.liveTokenRate, detailEntries.length ? detailEntries : null);
-  for (const cell of els.liveTokenRate.querySelectorAll('.limit-detail-tooltip-row span:first-child')) {
-    const model = cell.textContent;
-    const icon = document.createElement('span');
-    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
-    icon.setAttribute('aria-hidden', 'true');
-    const name = document.createElement('span');
-    name.className = 'live-token-rate-model-label';
-    name.textContent = model;
-    cell.classList.add('live-token-rate-model-name');
-    cell.replaceChildren(icon, name);
-  }
-  els.liveTokenRate.setAttribute('aria-label', [label, ...detailEntries.map((entry) =>
-    Array.isArray(entry) ? entry.join(': ') : entry.full)].join(', '));
-  syncLiveTokenRateFooterState();
+  const label = t(labelKey, { value: reading, scope });
+  els.liveTokenRate.setAttribute('aria-label', [label, secondary, ...entries.map((entry) =>
+    Array.isArray(entry) ? entry.join(': ') : entry.full)].filter(Boolean).join(', '));
 
+  if (!sample) liveTokenRateRenderedRevision = 0;
   if (!idle && sample.revision !== liveTokenRateRenderedRevision) {
     liveTokenRateRenderedRevision = sample.revision;
     els.liveTokenRate.classList.remove('is-fresh');
@@ -1447,6 +1432,7 @@ function syncLiveTokenRateFooterState() {
   footer.classList.toggle('live-token-rate-obscured', enabled && obscured);
   els.liveTokenRate.tabIndex = enabled && !obscured ? 0 : -1;
   els.liveTokenRate.setAttribute('aria-hidden', String(!enabled || obscured));
+  if (!enabled || obscured) els.liveTokenRateCard?.hidePopover();
 }
 
 function tokenRateText(rate, burn) {
@@ -1458,18 +1444,20 @@ function tokenRateText(rate, burn) {
     })
     : '';
 }
+function renderTitleTokenRate() {
+  if (!els.tokenRateReveal) return;
+  tokenRateBoost.refresh();
+  const { burn, rate } = currentTokenRateValue();
+  const boost = tokenRateBoost.getSnapshot();
+  const displayRate = boost ? boost.displayRate : rate;
+  const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
+  els.tokenRateReveal.textContent = text;
+  els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
+  els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
+  els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
+}
 function renderTokenRate() {
-  if (els.tokenRateReveal) {
-    tokenRateBoost.refresh();
-    const { burn, rate } = currentTokenRateValue();
-    const boost = tokenRateBoost.getSnapshot();
-    const displayRate = boost ? boost.displayRate : rate;
-    const text = tokenRateText(displayRate, boost ? boost.mode === 'burn' : burn);
-    els.tokenRateReveal.textContent = text;
-    els.tokenRateReveal.classList.toggle('has-value', Boolean(text));
-    els.tokenRateReveal.classList.toggle('boosting', boost?.phase === 'boosting');
-    els.tokenRateReveal.classList.toggle('settling', boost?.phase === 'settling');
-  }
+  renderTitleTokenRate();
   renderLiveTokenRate();
 }
 function startTokenRateBoost(event) {
@@ -4038,7 +4026,7 @@ function effectiveViewDisplayOrderValue() {
 }
 
 function availableBreakdownIds() {
-  const order = ['home', baseBreakdownOrder[0], 'status', 'trends', ...baseBreakdownOrder.slice(1)];
+  const order = ['home', baseBreakdownOrder[0], 'status', 'trends', 'subscriptions', ...baseBreakdownOrder.slice(1)];
   let available = state.settings?.historyEnabled === false ? order.filter((id) => id !== 'trends') : order;
   if (state.settings?.projectsEnabled === false) available = available.filter((id) => id !== 'project');
   return [...(limitViewAvailable() ? [...available, 'limits'] : available), ...pluginPageOptions().map(page => page.id)];
@@ -4102,10 +4090,6 @@ function subscriptionProviderIconClass(providerId) {
   return known ? `row-icon row-icon-${providerId}` : '';
 }
 
-function isCreditsProvider(provider) {
-  return subscriptionApi.isBalanceOnlyAccount(provider);
-}
-
 // Every account the limits page renders, which is the cross-device aggregate —
 // a shared list names accounts that may be signed in on another machine.
 // Preferring this device's own list hid those rows, and worse, left a single
@@ -4127,92 +4111,32 @@ function limitProvidersForSubscriptions() {
   ]);
 }
 
-// Every configured account, balance ones included. They used to be hidden behind
-// a toggle because the form could only describe a subscription; now the record
-// kind says which shape is being recorded, so hiding the accounts only got in
-// the way of reaching them.
+// Every account a record can be bound to; the rules live with the editor
+// (subscriptionEditor.accountChoices) so the Dashboard's drawer offers the
+// same accounts.
 function subscriptionAccountChoices() {
-  const observed = limitProvidersForSubscriptions()
-    .filter((provider) => !limitProviderPresentationApi.isWorkbuddyPlaceholder(provider))
-    .map((provider) => ({ ...provider }));
-  const known = [...observed];
-  // Managed identities remain selectable before a first successful quota read.
-  for (const account of state.settings?.workbuddyManagedAccounts || []) {
-    if (!account.accountKey) continue;
-    const existing = known.find((provider) => provider.provider === 'workbuddy' && provider.accountKey === account.accountKey);
-    if (existing) {
-      if (!existing.accountName) existing.accountName = account.accountName;
-      if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
-    } else {
-      known.push({ provider: 'workbuddy', status: 'notConfigured', accountKey: account.accountKey,
-        accountName: account.accountName, accountEmail: account.accountEmail, windows: [] });
-    }
-  }
-  const saved = state.settings?.subscriptions || [];
-  // A stored binding also names an account while a device or credential is gone.
-  for (const subscription of saved) {
-    if (!subscription.provider || !subscription.binding) continue;
-    const binding = subscription.binding;
-    const account = { provider: subscription.provider, status: 'notConfigured', windows: [],
-      accountKey: binding.accountKey || '', accountEmail: binding.accountEmail || '', accountName: binding.profileName || '' };
-    // Token/cookie-based providers heal rotated keys against the observed pool
-    // before a saved-only virtual row can claim the obsolete exact key.
-    const healed = subscription.provider === 'workbuddy' ? null
-      : subscriptionApi.matchProviderAccount(subscription, observed);
-    const existing = healed || known.find((provider) => {
-      if (provider.provider !== account.provider) return false;
-      if (account.accountKey) return accountIdentityApi.accountKeyFamily(provider).has(account.accountKey);
-      if (account.accountEmail) return String(provider.accountEmail || provider.email || '').toLowerCase() === account.accountEmail.toLowerCase();
-      if (account.accountName) return provider.accountName === account.accountName;
-      return !provider.accountKey && !provider.accountEmail && !provider.email && !provider.accountName;
-    });
-    if (existing) {
-      if (!existing.accountName) existing.accountName = account.accountName;
-      if (!existing.accountEmail) existing.accountEmail = account.accountEmail;
-    } else known.push(account);
-  }
-  const visible = known.filter((provider) => {
-    if (!provider?.provider) return false;
-    if (provider.status === 'ok') return true;
-    if (provider.accountKey || provider.accountEmail || provider.email || provider.accountName) return true;
-    return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
-      && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
+  return subscriptionEditorApi.accountChoices({
+    observed: limitProvidersForSubscriptions(),
+    configured: accountIdentityApi.configuredAccounts(state.settings, accountSlotLists),
+    saved: state.settings?.subscriptions || [],
+    maskEmail: state.settings?.maskLimitAccountEmails === true,
+    isPlaceholder: (provider) => limitProviderPresentationApi.isWorkbuddyPlaceholder(provider),
+    applyDisplayNames: accountIdentityApi?.withAccountDisplayNames
+      ? (list) => accountIdentityApi.withAccountDisplayNames(list, state.settings, accountSlotLists)
+      : null
   });
-  const choices = visible.map((provider, index) => {
-    const titled = accountIdentityApi.accountTitleLabel(provider, visible, {
-      maskEmail: state.settings?.maskLimitAccountEmails === true,
-      index
-    });
-    // MiniMax lane labels distinguish Code from API when no email or name does.
-    const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';
-    return {
-      provider,
-      value: subscriptionAccountValue(provider),
-      label: titled || lane || subscriptionText.providerLabel(provider.provider)
-    };
-  });
-  const seenLabels = new Map();
-  for (const choice of choices) {
-    if (choice.provider.provider !== 'minimax') continue;
-    const count = (seenLabels.get(choice.label) || 0) + 1;
-    seenLabels.set(choice.label, count);
-    if (count > 1) choice.label = `${choice.label} (${count})`;
-  }
-  return choices;
 }
 
-// A known key stays stable through renamed profiles, changed email metadata and
-// failed quota reads. Address-only accounts retain the legacy disambiguation.
-function subscriptionAccountValue(provider) {
-  const id = String(provider?.provider || '').trim().toLowerCase();
-  const key = String(provider?.accountKey || '').trim();
-  if (key) return [id, key].join('\0');
-  return [
-    String(provider?.provider || '').trim().toLowerCase(),
-    String(provider?.accountKey || '').trim(),
-    String(provider?.accountEmail || provider?.email || '').trim(),
-    String(provider?.accountName || '').trim()
-  ].join('\0');
+// Observed + configured accounts for display and slot grouping, matching the
+// Dashboard's getAccounts() pool without saved-binding stubs from the picker.
+function subscriptionDisplayAccounts() {
+  const observed = limitProvidersForSubscriptions()
+    .filter((provider) => !limitProviderPresentationApi.isWorkbuddyPlaceholder(provider));
+  const configured = accountIdentityApi.configuredAccounts(state.settings, accountSlotLists);
+  const deduped = accountIdentityApi.dedupeAccounts(accountIdentityApi.withConfiguredAccounts(observed, configured));
+  return accountIdentityApi?.withAccountDisplayNames
+    ? accountIdentityApi.withAccountDisplayNames(deduped, state.settings, accountSlotLists)
+    : deduped;
 }
 
 // The plan the account already reports ("Pro", "Plus") is nearly always what the
@@ -4225,58 +4149,32 @@ function subscriptionSuggestedPlanName(provider) {
   return limitProviderPlan(provider);
 }
 
-function subscriptionSelectedAccount() {
-  const value = String(els.subscriptionAccountInput?.value || '');
-  return subscriptionAccountChoices().find((choice) => choice.value === value)?.provider || null;
-}
-
-// The record already held against an account, if any. One account holds one
-// record: a second one saved without complaint and then never appeared — the
-// card resolves the first match and stops — which read as the new entry having
-// replaced the old one.
-function subscriptionForAccount(list, providerId, account, excludeId) {
-  if (!account) return null;
-  const accounts = subscriptionAccountChoices().map((choice) => choice.provider);
-  return list.find((entry) => {
-    if (entry.id === excludeId || entry.provider !== providerId) return false;
-    const bound = subscriptionApi.matchProviderAccount(entry, accounts);
-    return Boolean(bound) && accountIdentityApi.sameAccount(bound, account);
-  }) || null;
-}
-
-// The title's job is to say WHICH record this is, so it names the account. The
-// plan name is not an identity — three Codex rows all reading "Codex · Plus"
-// name nothing — so it moved to the meta line, where it always shows.
-//
-// When the live account list cannot resolve the row, the fallback is the record's
-// own stored binding rather than the plan name: the binding is what the user
-// picked, it survives the provider being signed out or still loading, and it
-// keeps sibling rows distinct in exactly the moment the plan name could not.
-function subscriptionRowTitle(subscription, account) {
-  const providerLabel = subscriptionText.providerLabel(subscription.provider);
-  return [providerLabel, subscriptionRowAccountLabel(subscription, account) || subscription.planName]
-    .filter(Boolean)
-    .join(' · ');
-}
-
-function subscriptionRowAccountLabel(subscription, account) {
-  const identity = account || {
-    provider: subscription.provider,
-    accountName: subscription.binding?.profileName,
-    accountEmail: subscription.binding?.accountEmail
+function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
+  if (subscription?.bindingMode === 'none' || subscription?.provider === 'custom') return '';
+  const entry = peerGroup?.bySubId?.get(subscription.id);
+  const identity = entry?.identity || {
+    ...(account || {}),
+    provider: account?.provider || subscription.provider,
+    accountKey: account?.accountKey || subscription.binding?.accountKey || '',
+    accountName: account?.accountName || subscription.binding?.profileName || '',
+    accountEmail: account?.accountEmail || subscription.binding?.accountEmail || ''
   };
-  return accountIdentityApi.accountTitleLabel(identity, [identity], {
-    maskEmail: state.settings?.maskLimitAccountEmails === true
+  const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
+  const index = entry?.index;
+  return accountIdentityApi.accountTitleLabel(identity, resolvedPeers, {
+    maskEmail: state.settings?.maskLimitAccountEmails === true,
+    index
   });
 }
 
-function subscriptionRowMeta(subscription, account) {
+function subscriptionRowMeta(subscription, account, peers = null) {
   const today = subscriptionApi.todayString();
   // The plan name only earns a slot here when the title did not already fall back
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
-  const parts = subscriptionRowAccountLabel(subscription, account) && subscription.planName
-    ? [subscription.planName]
+  const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
+  const parts = subscriptionRowAccountLabel(subscription, account, peers) && plan.planName
+    ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
     const monthMinor = subscriptionApi.topUpMonthMinor(subscription, today);
@@ -4289,11 +4187,18 @@ function subscriptionRowMeta(subscription, account) {
     }
     return parts.join(' · ');
   }
-  parts.push(subscriptionText.priceText(t, currencyApi, subscription));
-  const endDate = subscriptionApi.coverageEndDate(subscription, today);
-  if (endDate) {
-    const date = subscriptionText.shortDateText(currentLocale(), endDate);
-    parts.push(t(subscription.autoRenew ? 'settings.subscriptions.renewsOn' : 'settings.subscriptions.endsOn', { date }));
+  // The right edge carries the price and cadence, so the detail line only states
+  // when the plan starts, renews, or ends.
+  const status = subscriptionApi.subscriptionStatus(subscription, today);
+  const shownDate = status === 'scheduled'
+    ? subscriptionApi.scheduledStartDate(subscription, today)
+    : subscriptionApi.coverageEndDate(subscription, today);
+  if (shownDate) {
+    const date = subscriptionText.shortDateText(currentLocale(), shownDate);
+    const key = status === 'scheduled' ? 'subscriptions.record.startsOn'
+      : status === 'ended' ? 'subscriptions.record.endedOn'
+        : status === 'cancelling' ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn';
+    parts.push(t(key, { date }));
   }
   return parts.join(' · ');
 }
@@ -4331,18 +4236,18 @@ function clearSubscriptionListChildren(listEl, preservedNode) {
   }
 }
 
+// The editor is a sheet over the window rather than a row that pushes the list
+// apart: it lives in #subscriptionSheet, a child of <body>. Inside the settings
+// panel its transform would trap a fixed-position child, and inside .shell the
+// clip-path would leave the shared glass blur nothing to sample.
 function positionSubscriptionEditor() {
   const listEl = els.subscriptionList;
-  const form = els.subscriptionAddForm;
   const details = els.subscriptionAddDetails;
-  if (!listEl || !form || !details) return;
+  if (!listEl || !details) return;
 
   const editingId = String(state.subscriptionEditingId || '');
-  const editingRow = editingId
-    ? [...listEl.children].find((child) => child.dataset?.subscriptionId === editingId)
-    : null;
-  if (editingRow) editingRow.after(details);
-  else form.append(details);
+  const host = els.subscriptionSheet;
+  if (host && details.parentElement !== host) host.append(details);
 
   for (const row of listEl.querySelectorAll('[data-subscription-id]')) {
     row.classList.toggle('is-editing', row.dataset.subscriptionId === editingId);
@@ -4351,6 +4256,8 @@ function positionSubscriptionEditor() {
   syncSubscriptionEditControls();
 }
 
+// The whole row is the edit control, so its state lives in ARIA rather than in
+// a glyph that flips between a pencil and a cross.
 function syncSubscriptionEditControls() {
   const listEl = els.subscriptionList;
   const details = els.subscriptionAddDetails;
@@ -4361,11 +4268,83 @@ function syncSubscriptionEditControls() {
     const edit = row.querySelector('.subscription-row-edit');
     if (!edit) continue;
     const editOpen = editorOpen && row.dataset.subscriptionId === editingId;
-    const editLabel = editOpen ? t('settings.subscriptions.cancelEdit') : t('settings.subscriptions.edit');
-    edit.textContent = editOpen ? '×' : '✎';
-    edit.setAttribute('aria-label', editLabel);
     edit.setAttribute('aria-expanded', editOpen ? 'true' : 'false');
   }
+}
+
+// A service's tile wherever subscriptions are drawn: its glyph when tool icons
+// are on, else its initial, on a quiet tint of its brand colour.
+function subscriptionTile(subscription, size = 'md') {
+  const custom = subscriptionApi.isCustomProvider(subscription.provider);
+  const iconClass = !custom && toolIconsEnabled(state.settings?.showToolIcons)
+    ? subscriptionProviderIconClass(subscription.provider)
+    : '';
+  return subscriptionUi.brandTile({
+    iconClass,
+    color: subscriptionText.serviceColor(subscription, clientColors),
+    label: subscriptionText.serviceLabel(subscription, t),
+    size
+  });
+}
+
+// The settings list is the managing view of the same records the widget reads:
+// one card, a header per service (with its own add), then a row per record.
+// Rows stay direct children of the list so the editor can open beneath one.
+function subscriptionSettingsGroupLabel(group, records = group.records) {
+  const lead = group.records[0].subscription;
+  const label = document.createElement('div');
+  label.className = 'settings-list-group-label subscription-group-label';
+  const iconClass = toolIconsEnabled(state.settings?.showToolIcons) && !subscriptionApi.isCustomProvider(lead.provider)
+    ? subscriptionProviderIconClass(lead.provider)
+    : '';
+  const tile = subscriptionUi.brandTile({
+    iconClass,
+    color: subscriptionText.serviceColor(lead, clientColors),
+    label: subscriptionText.serviceLabel(lead, t),
+    size: 'sm'
+  });
+  tile.classList.add('subscription-group-icon');
+  const name = document.createElement('span');
+  name.className = 'subscription-group-name';
+  name.textContent = subscriptionText.serviceLabel(lead, t);
+  const total = document.createElement('span');
+  total.className = 'subscription-group-total';
+  // Counts the rows shown under it: hidden ended records are left out.
+  const facts = [String(records.length)];
+  // Settings shows cents, as its rows do; the subscription pages round.
+  if (group.monthlyUsd > 0) facts.push(`${subscriptionText.usdText(currencyApi, currentCurrency(), group.monthlyUsd)} / ${t('settings.subscriptions.unitMonth')}`);
+  total.textContent = facts.join(' · ');
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'subscription-group-add';
+  add.textContent = '+';
+  add.setAttribute('aria-label', t('subscriptions.settings.addFor', { service: name.textContent }));
+  add.addEventListener('click', () => beginSubscriptionAddFor(lead.provider, lead));
+  label.append(tile, name, total, add);
+  return label;
+}
+
+function subscriptionRowTags(subscription, status) {
+  const tags = [];
+  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (status === 'ended' || status === 'scheduled') tags.push(subscriptionUi.planTag(t(`subscriptions.status.${status}`), 'ended'));
+  if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
+    tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+  }
+  return tags;
+}
+
+function subscriptionSettingsShowsRecord(subscription, status) {
+  if (status !== 'ended') return true;
+  return state.subscriptionSettingsShowEnded === true || state.subscriptionEditingId === subscription.id;
+}
+
+function renderSubscriptionEndedToggle(endedCount) {
+  const toggle = els.subscriptionEndedToggle;
+  if (!toggle) return;
+  toggle.classList.toggle('hidden', endedCount === 0);
+  toggle.textContent = t('subscriptions.settings.endedCount', { count: endedCount });
+  toggle.setAttribute('aria-pressed', state.subscriptionSettingsShowEnded === true ? 'true' : 'false');
 }
 
 function renderSubscriptionRows() {
@@ -4376,153 +4355,103 @@ function renderSubscriptionRows() {
     : null;
   clearSubscriptionListChildren(listEl, editor);
   const list = subscriptionList();
+  const today = subscriptionApi.todayString();
+  const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
+  renderSubscriptionEndedToggle(list.filter((entry) => subscriptionApi.subscriptionStatus(entry, today) === 'ended').length);
   if (list.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'opencode-empty';
-    empty.textContent = t('settings.subscriptions.emptyList');
-    listEl.append(empty);
     positionSubscriptionEditor();
     return;
   }
 
   const providers = subscriptionAccountChoices().map((choice) => choice.provider);
-  for (const subscription of list) {
-    const account = subscriptionApi.matchProviderAccount(subscription, providers);
-    const row = document.createElement('div');
-    row.className = `subscription-row${state.subscriptionEditingId === subscription.id ? ' is-editing' : ''}`;
-    row.dataset.subscriptionId = subscription.id;
+  const displayAccounts = subscriptionDisplayAccounts();
+  for (const group of groups) {
+    const records = group.records.filter(({ subscription, status }) => subscriptionSettingsShowsRecord(subscription, status));
+    if (records.length === 0) continue;
+    const peers = subscriptionGroupAccountPeers(group, displayAccounts);
+    listEl.append(subscriptionSettingsGroupLabel(group, records));
+    for (const { subscription, status } of records) {
+      const account = subscriptionApi.isBoundSubscription(subscription)
+        ? subscriptionApi.matchProviderAccount(subscription, providers)
+        : null;
+      const row = document.createElement('div');
+      row.className = `subscription-row is-${status}${state.subscriptionEditingId === subscription.id ? ' is-editing' : ''}`;
+      row.dataset.subscriptionId = subscription.id;
 
-    // The provider name is in the title too, but these rows are a dense stack of
-    // near-identical text — four Codex accounts read as one block until the mark
-    // in front of them differs. Gated on the same preference as every other tool
-    // icon in the app, so turning icons off turns them off here as well.
-    const iconClass = toolIconsEnabled(state.settings?.showToolIcons)
-      ? subscriptionProviderIconClass(subscription.provider)
-      : '';
-    if (iconClass) {
-      const icon = document.createElement('span');
-      icon.className = `subscription-row-icon ${iconClass}`;
-      row.append(icon);
-    }
-
-    const main = document.createElement('div');
-    main.className = 'subscription-row-main';
-    const title = document.createElement('span');
-    title.className = 'subscription-row-title';
-    title.textContent = subscriptionRowTitle(subscription, account);
-    const meta = document.createElement('span');
-    meta.className = 'subscription-row-meta';
-    meta.textContent = subscriptionRowMeta(subscription, account);
-    main.append(title, meta);
-
-    // Only a real ambiguity is surfaced. A provider that is simply not signed in
-    // right now keeps its subscription quietly; the data is never dropped.
-    if (subscriptionApi.needsRebinding(subscription, providers)) {
-      const warn = document.createElement('span');
-      warn.className = 'subscription-row-warn';
-      warn.textContent = t('settings.subscriptions.needsRebind');
-      main.append(warn);
-    }
-
-    // Keep the edit control as a disclosure toggle: the active row gets an
-    // explicit cancel state, and the accessible state follows the editor.
-    const actions = document.createElement('div');
-    actions.className = 'subscription-row-actions';
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'subscription-row-edit';
-    const editing = state.subscriptionEditingId === subscription.id;
-    const editOpen = editing && Boolean(els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden'));
-    const editLabel = editOpen ? t('settings.subscriptions.cancelEdit') : t('settings.subscriptions.edit');
-    edit.textContent = editOpen ? '×' : '✎';
-    edit.setAttribute('aria-label', editLabel);
-    edit.setAttribute('aria-expanded', editOpen ? 'true' : 'false');
-    edit.setAttribute('aria-controls', 'subscriptionAddDetails');
-    edit.addEventListener('click', () => {
-      if (state.subscriptionEditingId === subscription.id && els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden')) {
-        closeSubscriptionEditor();
-        return;
+      // The group heading already names the service, so the row leads with what
+      // tells its siblings apart: the paying account, else the plan.
+      const main = document.createElement('div');
+      main.className = 'subscription-row-main';
+      const text = document.createElement('div');
+      text.className = 'subscription-row-text';
+      const title = document.createElement('span');
+      title.className = 'subscription-row-title';
+      const titleText = document.createElement('span');
+      titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
+      if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
+      title.append(titleText, ...subscriptionRowTags(subscription, status));
+      const meta = document.createElement('span');
+      meta.className = 'subscription-row-meta';
+      const metaParts = [subscriptionRowMeta(subscription, account, peers)];
+      const periodCount = subscriptionApi.subscriptionPeriods(subscription).length;
+      if (periodCount > 1) metaParts.push(t('subscriptions.settings.periods', { count: periodCount }));
+      meta.textContent = metaParts.filter(Boolean).join(' · ');
+      text.append(title, meta);
+      if (subscription.note) {
+        const note = document.createElement('span');
+        note.className = 'subscription-row-meta subscription-row-note';
+        note.textContent = subscription.note;
+        text.append(note);
       }
-      beginSubscriptionEdit(subscription.id);
-    });
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'subscription-row-delete';
-    remove.textContent = '✕';
-    remove.setAttribute('aria-label', t('settings.subscriptions.delete'));
-    let armed = false;
-    remove.addEventListener('click', async () => {
-      if (!armed) {
-        armed = true;
-        remove.textContent = '✓';
-        remove.setAttribute('aria-label', t('settings.subscriptions.deleteConfirm'));
-        remove.classList.add('is-armed');
-        setTimeout(() => {
-          armed = false;
-          remove.textContent = '✕';
-          remove.setAttribute('aria-label', t('settings.subscriptions.delete'));
-          remove.classList.remove('is-armed');
-        }, 4000);
-        return;
+
+      // Only a real ambiguity is surfaced. A provider that is simply not signed in
+      // right now keeps its subscription quietly; the data is never dropped.
+      if (subscriptionApi.isBoundSubscription(subscription) && subscriptionApi.needsRebinding(subscription, providers)) {
+        const warn = document.createElement('span');
+        warn.className = 'subscription-row-warn';
+        warn.textContent = t('settings.subscriptions.needsRebind');
+        text.append(warn);
       }
-      // Read now rather than reused from the render this row was drawn in, so the
-      // list and the version sent with it come from the same moment.
-      const current = subscriptionList();
-      if (!await saveSubscriptions(
-        current.filter((entry) => entry.id !== subscription.id),
-        subscriptionSettingsVersion(),
-        { render: false }
-      )) return;
-      if (state.subscriptionEditingId === subscription.id) resetSubscriptionForm();
-      preserveSettingsPanelScroll(renderSubscriptionSettings);
-    });
-    actions.append(edit, remove);
-    row.append(main, actions);
-    listEl.append(row);
+      main.append(text);
+
+      const side = document.createElement('div');
+      side.className = 'subscription-row-side';
+      const amount = document.createElement('span');
+      amount.className = 'subscription-row-amount';
+      const plan = subscriptionCurrentPlan(subscription, today);
+      amount.textContent = status === 'topup'
+        ? subscriptionText.priceMinorText(currencyApi, subscription.currency, subscriptionApi.topUpTotalMinor(subscription))
+        : subscriptionText.priceMinorText(currencyApi, plan.currency, plan.amountMinor);
+      if (status !== 'topup') {
+        const per = document.createElement('span');
+        per.className = 'subs-per';
+        per.textContent = ` / ${subscriptionText.cadenceText(t, plan)}`;
+        amount.append(per);
+      }
+      side.append(amount);
+
+      // The row opens the editor sheet; its accessible state follows the sheet
+      // (syncSubscriptionEditControls).
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'subscription-row-edit';
+      const editing = state.subscriptionEditingId === subscription.id;
+      const editOpen = editing && Boolean(els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden'));
+      edit.setAttribute('aria-label', t('subscriptions.settings.editRecord', { record: [subscriptionText.serviceLabel(subscription, t), titleText.textContent].join(' · ') }));
+      edit.setAttribute('aria-expanded', editOpen ? 'true' : 'false');
+      edit.setAttribute('aria-controls', 'subscriptionAddDetails');
+      edit.addEventListener('click', () => {
+        if (state.subscriptionEditingId === subscription.id && els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden')) {
+          closeSubscriptionEditor();
+          return;
+        }
+        beginSubscriptionEdit(subscription.id);
+      });
+      row.append(edit, main, side);
+      listEl.append(row);
+    }
   }
   positionSubscriptionEditor();
-}
-
-function renderSubscriptionPickers() {
-  const providerSelect = els.subscriptionProviderInput;
-  const accountSelect = els.subscriptionAccountInput;
-  if (!providerSelect || !accountSelect) return;
-
-  const choices = subscriptionAccountChoices();
-  const providerIds = [...new Set(choices.map((choice) => choice.provider.provider))];
-  const previousProvider = providerSelect.value;
-  providerSelect.replaceChildren();
-  for (const id of providerIds) {
-    const option = document.createElement('option');
-    option.value = id;
-    option.textContent = subscriptionText.providerLabel(id);
-    providerSelect.append(option);
-  }
-  if (providerIds.includes(previousProvider)) providerSelect.value = previousProvider;
-
-  const activeProvider = providerSelect.value;
-  const previousAccount = accountSelect.value;
-  accountSelect.replaceChildren();
-  for (const choice of choices.filter((entry) => entry.provider.provider === activeProvider)) {
-    const option = document.createElement('option');
-    option.value = choice.value;
-    option.textContent = choice.label;
-    accountSelect.append(option);
-  }
-  if ([...accountSelect.options].some((option) => option.value === previousAccount)) {
-    accountSelect.value = previousAccount;
-  }
-
-  const currencySelect = els.subscriptionCurrencyInput;
-  if (currencySelect && currencySelect.options.length === 0) {
-    for (const code of currencyApi.CURRENCY_CODES) {
-      const option = document.createElement('option');
-      option.value = code;
-      option.textContent = code;
-      currencySelect.append(option);
-    }
-    currencySelect.value = currencyApi.normalizeCurrency(state.settings?.currency);
-  }
 }
 
 function renderSubscriptionTotal() {
@@ -4532,7 +4461,8 @@ function renderSubscriptionTotal() {
   totalEl.classList.toggle('hidden', list.length === 0);
   if (list.length === 0) return;
   totalEl.textContent = t('settings.subscriptions.total', {
-    total: formatCost(subscriptionApi.monthlyTotalUsd(list, currencyApi))
+    // The rows show cents, so the total under them does too.
+    total: subscriptionText.usdText(currencyApi, currentCurrency(), subscriptionApi.monthlyTotalUsd(list, currencyApi))
   });
 }
 
@@ -4542,9 +4472,17 @@ function renderSubscriptionSettings() {
   renderSubscriptionOrphanNotice();
   renderSubscriptionSyncError();
   renderSubscriptionRows();
-  renderSubscriptionPickers();
   renderSubscriptionTotal();
   renderSettingsSummaries();
+  if (state.breakdown === 'subscriptions') renderSubscriptionsPanel();
+  else if (state.breakdown === 'home') renderHome();
+}
+
+// After the list is written or refused: Settings when it is open, else the
+// page the sheet was opened over, through the main render and its own gates.
+function renderSubscriptionWrite() {
+  if (isSettingsPanelOpen()) renderSubscriptionSettings();
+  else render();
 }
 
 // The list may live on a hub shared with other devices, so writing it is a
@@ -4582,7 +4520,7 @@ function applySubscriptionSettings(settings) {
       closeSubscriptionEditor();
     } else {
       setSubscriptionFormOpen(false);
-      resetSubscriptionForm();
+      unmountSubscriptionEditor();
     }
     return;
   }
@@ -4596,7 +4534,7 @@ async function saveSubscriptions(list, base, { render = true } = {}) {
   try {
     applySubscriptionSettings(await window.tokenMonitor.saveSubscriptions(list, base));
     state.subscriptionSyncError = '';
-    if (render) renderSubscriptionSettings();
+    if (render) renderSubscriptionWrite();
     return true;
   } catch (error) {
     // Four different problems with four different answers: look at what changed,
@@ -4608,22 +4546,13 @@ async function saveSubscriptions(list, base, { render = true } = {}) {
     // save again; keeping the version they opened on would refuse the second
     // attempt too, and every one after it.
     try { applySubscriptionSettings(await window.tokenMonitor.getSettings()); } catch (_) {}
-    renderSubscriptionSettings();
+    renderSubscriptionWrite();
     return false;
   }
 }
 
 function subscriptionWriteErrorKey(error) {
-  const message = error?.message || '';
-  if (/stale_write/.test(message)) return 'settings.subscriptions.errorStaleWrite';
-  if (/icloud_adoption_unconfirmed/.test(message)) return 'settings.subscriptions.errorIcloudAdoptionUnconfirmed';
-  if (/hub_rejected/.test(message)) return 'settings.subscriptions.errorHubRejected';
-  if (/icloud_(?:unavailable|stopped)|icloud_write_failed|root-create-failed|subscription-write-failed/.test(message)) {
-    return 'settings.subscriptions.errorIcloudWrite';
-  }
-  if (/write_failed/.test(message)) return 'settings.subscriptions.errorWriteFailed';
-  if (/hub_changed/.test(message)) return 'settings.subscriptions.errorHubChanged';
-  return 'settings.subscriptions.errorHubWrite';
+  return subscriptionText.writeErrorKey(error?.message || '');
 }
 
 // This device joined a hub that already had a list, so its own records are not
@@ -4663,15 +4592,61 @@ function renderSubscriptionNote() {
   el.textContent = t(key);
 }
 
-function setSubscriptionError(message) {
-  const errorEl = els.subscriptionErrorMessage;
-  if (!errorEl) return;
-  errorEl.textContent = message || '';
-  errorEl.classList.toggle('hidden', !message);
+/** @type {Set<Element & { inert: boolean }>} */
+const subscriptionSheetInert = new Set();
+// The sheet's modal half: the scrim, and the settings behind it taken out of
+// the tab order and the accessibility tree while it is up. Focus moves into the
+// sheet unless a caller already put it on a field there.
+function setSubscriptionSheetOpen(open) {
+  const host = els.subscriptionSheet;
+  const details = els.subscriptionAddDetails;
+  if (!host || !details) return;
+  host.classList.toggle('is-open', open);
+  details.inert = !open;
+  // Whatever the sheet covers — the whole window under it, title bar and
+  // footer included — is out of reach while it is up, so Tab cannot walk out of
+  // a dialog that says it is modal. Only what this made inert is given back.
+  if (open) {
+    for (const node of els.shell?.children || []) {
+      if (node.inert) continue;
+      node.inert = true;
+      subscriptionSheetInert.add(node);
+    }
+  } else {
+    for (const node of subscriptionSheetInert) node.inert = false;
+    subscriptionSheetInert.clear();
+  }
+  details.style.transform = '';
+  // A top-layer popover like the app's other menus, so the shared content blur
+  // and glass apply. Its exit transition keeps it there while it slides away.
+  // While the widget is collapsed into the Floating Bubble, keep the top-layer
+  // popover hidden until expansion so it never covers the bubble.
+  const shown = details.matches(':popover-open');
+  const showNow = open && !state.floatingBubble.collapsed;
+  if (showNow && !shown) details.showPopover();
+  else if (!showNow && shown) details.hidePopover();
+  if (!open) return;
+  if (!details.contains(document.activeElement)) details.focus({ preventScroll: true });
+  // Keep the row being edited in sight above the sheet, so it is clear which
+  // record is open.
+  const panel = isSettingsPanelOpen() ? els.settingsPanel : els.subscriptionsPanel;
+  const row = subscriptionEditedRow(String(state.subscriptionEditingId || ''));
+  if (!panel || !row) return;
+  const sheetTop = host.getBoundingClientRect().bottom - details.offsetHeight;
+  const overlap = row.getBoundingClientRect().bottom - (sheetTop - 12);
+  if (overlap > 0) panel.scrollTo({ top: panel.scrollTop + overlap, behavior: 'smooth' });
+}
+
+// The row of the record open in the sheet, on whichever surface opened it.
+function subscriptionEditedRow(id) {
+  if (!id) return null;
+  if (isSettingsPanelOpen()) return els.subscriptionList?.querySelector(`[data-subscription-id="${CSS.escape(id)}"]`) || null;
+  return els.subscriptionsPanel?.querySelector(`.subs-acc[data-key="${CSS.escape(id)}"]`) || null;
 }
 
 function setSubscriptionFormOpen(open, formBase = null) {
   els.subscriptionAddDetails?.classList.toggle('hidden', !open);
+  setSubscriptionSheetOpen(open);
   syncSubscriptionAddControl();
   if (typeof syncSubscriptionEditControls === 'function') syncSubscriptionEditControls();
   // What the form was filled from, held for as long as it stays open. A push
@@ -4735,7 +4710,17 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
       .find((row) => row.dataset?.subscriptionId === editingId)
     : null;
   const editingButton = editingRow?.querySelector('.subscription-row-edit');
-  const returnFocusTarget = editingId ? editingButton : els.subscriptionAddToggle;
+  // Opened from the subscriptions page, focus goes back to the page: the
+  // record's row, or the add button when the row is gone or folded away (a
+  // deleted record, or one now ended inside a closed fold). Both are redrawn
+  // after a save, so they are looked up again when focus returns.
+  const fromPage = !isSettingsPanelOpen();
+  const pageTarget = () => {
+    const row = editingId ? subscriptionEditedRow(editingId) : null;
+    if (row && row.getClientRects?.().length !== 0) return row;
+    return els.subscriptionsPanel?.querySelector('.subs-head-add, .home-empty-action');
+  };
+  const returnFocusTarget = fromPage ? pageTarget() : editingId ? editingButton : els.subscriptionAddToggle;
   // Keep the focus contract of a disclosure: when the editor closes, keyboard
   // users return to the control that opened it. Do not steal focus from a user
   // who moved elsewhere while the close animation ran.
@@ -4756,10 +4741,15 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
       || current === details
       || details?.contains?.(current);
     if (!stillInClosingContext) return;
+    if (fromPage) {
+      pageTarget()?.focus({ preventScroll: true });
+      return;
+    }
     if (editingId) {
       const row = [...(els.subscriptionList?.querySelectorAll?.('[data-subscription-id]') || [])]
         .find((candidate) => candidate.dataset?.subscriptionId === editingId);
-      row?.querySelector('.subscription-row-edit')?.focus();
+      // A deleted record has no row to return to; Add stands in its place.
+      (row?.querySelector('.subscription-row-edit') || els.subscriptionAddToggle)?.focus();
       return;
     }
     returnFocusTarget?.focus();
@@ -4769,7 +4759,7 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
 
   if (!details || details.classList.contains('hidden')) {
     setSubscriptionFormOpen(false);
-    resetSubscriptionForm();
+    unmountSubscriptionEditor();
     if (typeof renderSubscriptionRows === 'function') renderSubscriptionRows();
     onClosed?.();
     restoreFocus();
@@ -4781,7 +4771,7 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
   let finished = false;
   let timer = null;
   const onTransitionEnd = (event) => {
-    if (event.target === details && event.propertyName === 'grid-template-rows') finish();
+    if (event.target === details && (event.propertyName === 'transform' || event.propertyName === 'grid-template-rows')) finish();
   };
   const cleanup = () => {
     details.removeEventListener('transitionend', onTransitionEnd);
@@ -4796,7 +4786,7 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
     finished = true;
     cleanup();
     if (transitionId !== state.subscriptionEditorTransitionId) return;
-    resetSubscriptionForm();
+    unmountSubscriptionEditor();
     if (typeof renderSubscriptionRows === 'function') renderSubscriptionRows();
     onClosed?.();
     restoreFocus();
@@ -4806,373 +4796,117 @@ function closeSubscriptionEditor({ onClosed, onCanceled } = {}) {
   timer = setTimeout(finish, SUBSCRIPTION_EDITOR_TRANSITION_MS + 50);
 }
 
-// Seeded on explicit picker changes and on opening the form — never from a
-// render, which runs again on every settings save and would wipe whatever the
-// user is halfway through typing. Editing is not exempt: switching the account
-// mid-edit is exactly as deliberate as switching it while adding, and leaving
-// the previous account's plan name behind is the surprising outcome.
-// beginSubscriptionEdit assigns the selects programmatically, which fires no
-// change event, so the saved plan name still survives opening an edit.
-function seedSubscriptionPlanName() {
-  const input = els.subscriptionPlanNameInput;
-  if (!input) return;
-  input.value = subscriptionSuggestedPlanName(subscriptionSelectedAccount());
-}
-
-// The money inputs are typed in the record's own currency, so their precision
-// follows the selected currency's precision.
-function syncSubscriptionAmountPrecision() {
-  const digits = currencyApi.currencyFractionDigits(els.subscriptionCurrencyInput?.value);
-  for (const input of [els.subscriptionAmountInput, els.subscriptionTopUpAmountInput]) {
-    if (!input) continue;
-    input.step = digits === 0 ? '1' : `0.${'0'.repeat(digits - 1)}1`;
-    input.placeholder = digits === 0 ? '0' : `0.${'0'.repeat(digits)}`;
-  }
-}
-
-// A top-up is not a subscription with different words on it — it is a ledger of
-// irregular payments — so the form swaps whole field groups rather than
-// relabelling one set. Both groups live in the markup with their own data-i18n,
-// which is what keeps them correct across a language change.
-function setSubscriptionFormMode() {
-  const topUp = subscriptionFormIsTopUp();
-  els.subscriptionPlanFields?.classList.toggle('hidden', topUp);
-  els.subscriptionTopUpFields?.classList.toggle('hidden', !topUp);
-  // One record, one currency — so the select is moved to sit beside whichever
-  // money field is on screen rather than taking a labelled row of its own. It is
-  // a static element that nothing re-renders, so relocating it is safe.
-  const slot = topUp ? els.subscriptionTopUpHeadingRow : els.subscriptionAmountRow;
-  if (slot && els.subscriptionCurrencyInput && els.subscriptionCurrencyInput.parentElement !== slot) {
-    slot.append(els.subscriptionCurrencyInput);
-  }
-  renderSubscriptionTopUpEntries();
-  syncSubscriptionAmountPrecision();
-  setSubscriptionRenewalFieldMode();
-}
-
-// Auto-renew off means there is no next charge, so the date field stops asking
-// for one and asks when the plan runs out instead — the one thing that cannot be
-// derived once a plan has been cancelled after several renewals. Retargeting
-// data-i18n as well as the text keeps a later language switch on the right key.
-function setSubscriptionRenewalFieldMode() {
-  const renewing = els.subscriptionAutoRenewInput?.checked !== false;
-  const labelKey = renewing ? 'settings.subscriptions.nextRenewal' : 'settings.subscriptions.coverageEnd';
-  const noteKey = renewing ? 'settings.subscriptions.nextRenewalNote' : 'settings.subscriptions.coverageEndNote';
-  if (els.subscriptionNextRenewalLabel) {
-    els.subscriptionNextRenewalLabel.dataset.i18n = labelKey;
-    els.subscriptionNextRenewalLabel.textContent = t(labelKey);
-  }
-  if (els.subscriptionNextRenewalNote) {
-    els.subscriptionNextRenewalNote.dataset.i18n = noteKey;
-    els.subscriptionNextRenewalNote.textContent = t(noteKey);
-  }
-}
-
-function subscriptionFormIsTopUp() {
-  return (els.subscriptionKindInputs || []).some((input) => input.checked && input.value === 'topup');
-}
-
-function setSubscriptionFormKind(kind) {
-  for (const input of els.subscriptionKindInputs || []) input.checked = input.value === kind;
-}
-
-// The account's balance marker picks the kind, but only as a starting point —
-// the same rule the plan name follows. Both are seeded on an explicit picker
-// change, never from a render, so neither can overwrite a deliberate choice
-// made after that.
-function applySubscriptionAccountSelection() {
-  seedSubscriptionPlanName();
-  setSubscriptionFormKind(isCreditsProvider(subscriptionSelectedAccount()) ? 'topup' : 'subscription');
-  setSubscriptionFormMode();
-}
-
-// The ledger being edited, held in form state until the record is saved so that
-// adding a row is not itself a settings write.
-function subscriptionFormTopUps() {
-  return subscriptionApi.normalizeTopUps(state.subscriptionTopUps);
-}
-
-function renderSubscriptionTopUpEntries() {
-  const listEl = els.subscriptionTopUpList;
-  if (!listEl) return;
-  listEl.replaceChildren();
-  const entries = subscriptionFormTopUps();
-  if (entries.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'opencode-empty';
-    empty.textContent = t('settings.subscriptions.topUpEmpty');
-    listEl.append(empty);
-    return;
-  }
-  const code = currencyApi.normalizeCurrency(els.subscriptionCurrencyInput?.value);
-  for (const entry of entries) {
-    const row = document.createElement('div');
-    row.className = 'subscription-topup-row';
-    const date = document.createElement('span');
-    date.className = 'subscription-topup-date';
-    date.textContent = subscriptionText.dateText(currentLocale(), entry.date);
-    const amount = document.createElement('span');
-    amount.className = 'subscription-topup-amount';
-    amount.textContent = subscriptionText.minorText(currencyApi, code, entry.amountMinor);
-    // Armed the same way as the record rows above: a mis-click here silently
-    // rewrites the month total the ledger exists to report, and the entry cannot
-    // be recovered from anywhere else.
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'subscription-topup-remove';
-    remove.textContent = '✕';
-    remove.setAttribute('aria-label', t('settings.subscriptions.topUpRemove'));
-    let armed = false;
-    remove.addEventListener('click', () => {
-      if (!armed) {
-        armed = true;
-        remove.textContent = '✓';
-        remove.setAttribute('aria-label', t('settings.subscriptions.topUpRemoveConfirm'));
-        remove.classList.add('is-armed');
-        setTimeout(() => {
-          armed = false;
-          remove.textContent = '✕';
-          remove.setAttribute('aria-label', t('settings.subscriptions.topUpRemove'));
-          remove.classList.remove('is-armed');
-        }, 4000);
+// The editor itself is shared with the Dashboard's drawer
+// (subscriptionEditor.js); Settings only frames it in the sheet. `start` is
+// what it opens on: `{}` the service picker, `{ provider, kind, account }` a new
+// record already on a service, `{ id }` a saved record.
+function mountSubscriptionEditor(start = {}) {
+  const host = els.subscriptionEditorHost;
+  if (!host) return null;
+  state.subscriptionEditingId = start.id || '';
+  state.subscriptionSaved = false;
+  /** @type {any} */
+  let mounted = null;
+  mounted = state.subscriptionEditor = subscriptionEditorApi.mount(host, {
+    t,
+    currencyApi,
+    locale: currentLocale(),
+    start,
+    providers: LIMIT_PROVIDERS.map((provider) => provider.id),
+    getList: subscriptionList,
+    getChoices: subscriptionAccountChoices,
+    defaultCurrency: state.settings?.currency,
+    tile: subscriptionTile,
+    serviceColor: (record) => subscriptionText.serviceColor(record, clientColors),
+    suggestedPlan: subscriptionSuggestedPlanName,
+    // An edit names the version the form was filled from, not the one on screen
+    // now: a push landing mid-edit must not make it look like it saw that
+    // change. A delete reads the list now and names the version on screen now.
+    save: async (list, { live = false } = {}) => {
+      const saved = await saveSubscriptions(list, live ? subscriptionSettingsVersion() : state.subscriptionFormBase, { render: false });
+      // Closing the sheet shows what was saved. If it was dismissed or replaced
+      // (e.g. by Cancel) while the write was in flight, nothing will close this
+      // form anymore, so refresh immediately instead.
+      if (saved && state.subscriptionEditor === mounted && mounted?.root?.isConnected !== false) state.subscriptionSaved = true;
+      else if (saved) preserveSettingsPanelScroll(renderSubscriptionWrite);
+      // The reason goes into the sheet: the Settings banner is behind it, and
+      // on the Subscriptions page it is not on screen at all.
+      return saved || t(state.subscriptionSyncError || 'settings.subscriptions.errorHubWrite');
+    },
+    rebase: () => {
+      const now = subscriptionSettingsVersion();
+      if (now.hub === state.subscriptionFormBase?.hub) state.subscriptionFormBase = now;
+    },
+    close: () => {
+      if (!state.subscriptionSaved) {
+        closeSubscriptionEditor();
         return;
       }
-      state.subscriptionTopUps = subscriptionFormTopUps().filter((other) => other.id !== entry.id);
-      renderSubscriptionTopUpEntries();
-      setSubscriptionError('');
-    });
-    row.append(date, amount, remove);
-    listEl.append(row);
-  }
+      const settle = () => preserveSettingsPanelScroll(renderSubscriptionWrite);
+      closeSubscriptionEditor({ onClosed: settle, onCanceled: settle });
+    },
+    openRecord: (id) => beginSubscriptionEdit(id),
+    startAdd: (preset) => beginSubscriptionAddFor(preset.provider, null, preset),
+    prefersReducedMotion
+  });
+  return state.subscriptionEditor;
 }
 
-function addSubscriptionTopUpEntry() {
-  const date = String(els.subscriptionTopUpDateInput?.value || '').trim();
-  const amount = Number(els.subscriptionTopUpAmountInput?.value);
-  if (!date) {
-    setSubscriptionError(t('settings.subscriptions.errorTopUpDate'));
-    return;
-  }
-  if (date > subscriptionApi.todayString()) {
-    setSubscriptionError(t('settings.subscriptions.errorFutureDate'));
-    return;
-  }
-  if (!Number.isFinite(amount) || amount <= 0) {
-    setSubscriptionError(t('settings.subscriptions.errorAmount'));
-    return;
-  }
-  if (currencyApi.currencyFractionDigits(els.subscriptionCurrencyInput?.value) === 0 && !Number.isInteger(amount)) {
-    setSubscriptionError(t('settings.subscriptions.errorWholeAmount', { currency: els.subscriptionCurrencyInput?.value }));
-    return;
-  }
-  // Normalized on the way in, not on the way out: normalizeTopUps() mints an id
-  // for any entry lacking one, so leaving raw entries in state re-minted every
-  // id on every render and the delete button never matched the row it was on.
-  //
-  // Two top-ups on one day is a real thing, so entries are never merged by date.
-  state.subscriptionTopUps = subscriptionApi.normalizeTopUps([
-    ...subscriptionFormTopUps(),
-    { date, amountMinor: Math.round(amount * 100) }
-  ]);
-  if (els.subscriptionTopUpDateInput) els.subscriptionTopUpDateInput.value = '';
-  if (els.subscriptionTopUpAmountInput) els.subscriptionTopUpAmountInput.value = '';
-  renderSubscriptionTopUpEntries();
-  setSubscriptionError('');
-}
-
-// Writing min/max on a date input rebuilds its internal editor, which throws
-// away the segment the user is halfway through typing. This runs on the input's
-// own change event — which fires the moment the year reaches one digit — so an
-// unconditional write restarted the year field mid-entry, and the next keystroke
-// produced year 0000 and blanked the whole value. Only write a bound that
-// actually changed.
-function setSubscriptionDateBound(input, attribute, value) {
-  if (!input || input.getAttribute(attribute) === value) return;
-  input.setAttribute(attribute, value);
-}
-
-// A first charge cannot be in the future, and a next-charge override only means
-// anything at or after it. Bounding the native picker is most of what makes it
-// usable: its "today" button then lands on a date the form will accept.
-function syncSubscriptionDateBounds() {
-  const today = subscriptionApi.todayString();
-  setSubscriptionDateBound(els.subscriptionStartDateInput, 'max', today);
-  setSubscriptionDateBound(
-    els.subscriptionNextRenewalInput,
-    'min',
-    String(els.subscriptionStartDateInput?.value || '') || today
-  );
-}
-
-function resetSubscriptionForm() {
+function unmountSubscriptionEditor() {
   state.subscriptionEditingId = '';
-  state.subscriptionTopUps = [];
-  if (els.subscriptionTopUpDateInput) els.subscriptionTopUpDateInput.value = '';
-  if (els.subscriptionTopUpAmountInput) els.subscriptionTopUpAmountInput.value = '';
-  if (els.subscriptionPlanNameInput) els.subscriptionPlanNameInput.value = '';
-  if (els.subscriptionAmountInput) els.subscriptionAmountInput.value = '';
-  if (els.subscriptionIntervalCountInput) els.subscriptionIntervalCountInput.value = '1';
-  if (els.subscriptionIntervalInput) els.subscriptionIntervalInput.value = 'month';
-  if (els.subscriptionStartDateInput) els.subscriptionStartDateInput.value = '';
-  if (els.subscriptionNextRenewalInput) els.subscriptionNextRenewalInput.value = '';
-  if (els.subscriptionAutoRenewInput) els.subscriptionAutoRenewInput.checked = true;
-  if (els.subscriptionSubmit) els.subscriptionSubmit.textContent = t('settings.subscriptions.save');
-  els.subscriptionCancelEdit?.classList.add('hidden');
-  setSubscriptionFormMode();
-  syncSubscriptionDateBounds();
-  positionSubscriptionEditor();
-  setSubscriptionError('');
+  state.subscriptionEditor = null;
+  els.subscriptionEditorHost?.replaceChildren();
 }
 
-function openSubscriptionAddEditor() {
-  renderSubscriptionPickers();
-  applySubscriptionAccountSelection();
+function subscriptionEditorOpen() {
+  return Boolean(els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden'));
+}
+
+// Opens the sheet on `start`, or, when it is already up, moves the editor in
+// it to `start` the way a step inside it moves.
+function showSubscriptionEditor(start) {
+  if (subscriptionEditorOpen()) {
+    cancelSubscriptionEditorClose();
+    // A replacement form reads the current list, so capture the current write
+    // base on the same hub (if the hub changed underneath, keep the old base so
+    // the stale sheet cannot write into the new hub).
+    const now = subscriptionSettingsVersion();
+    if (!state.subscriptionFormBase || now.hub === state.subscriptionFormBase.hub) state.subscriptionFormBase = now;
+    const editor = mountSubscriptionEditor(start);
+    positionSubscriptionEditor();
+    if (editor && !prefersReducedMotion()) {
+      for (const child of editor.root.children) {
+        if (child.classList.contains('subs-editor-footer') || !child.getClientRects().length) continue;
+        child.animate([{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+      }
+    }
+    return;
+  }
+  mountSubscriptionEditor(start);
+  positionSubscriptionEditor();
   openSubscriptionEditor();
 }
 
 function beginSubscriptionAdd() {
-  resetSubscriptionForm();
-  renderSubscriptionRows();
-  openSubscriptionAddEditor();
+  showSubscriptionEditor({});
+}
+
+// A service's own "+" (with a custom service's colour), or a record's "Add
+// top-up" / "Add plan" for the account it is bound to (`preset`).
+function beginSubscriptionAddFor(providerId, lead = null, preset = null) {
+  showSubscriptionEditor({
+    provider: providerId,
+    customColor: subscriptionApi.isCustomProvider(providerId) ? lead?.customColor || '' : '',
+    // Adding to a custom service keeps its name, or the record would start a new group.
+    customName: subscriptionApi.isCustomProvider(providerId) ? lead?.customName || '' : '',
+    kind: preset?.kind || '',
+    account: preset?.account || ''
+  });
 }
 
 function beginSubscriptionEdit(id) {
-  const subscription = subscriptionList().find((entry) => entry.id === id);
-  if (!subscription) return;
-  if (state.subscriptionEditingId === id && els.subscriptionAddDetails && !els.subscriptionAddDetails.classList.contains('hidden')) {
-    closeSubscriptionEditor();
-    return;
-  }
-  state.subscriptionEditingId = id;
-
-  const account = subscriptionApi.matchProviderAccount(subscription, subscriptionAccountChoices().map((choice) => choice.provider));
-  if (els.subscriptionProviderInput) els.subscriptionProviderInput.value = subscription.provider;
-  renderSubscriptionPickers();
-  if (account && els.subscriptionAccountInput) {
-    els.subscriptionAccountInput.value = subscriptionAccountValue(account);
-  }
-  setSubscriptionFormKind(subscription.kind);
-  state.subscriptionTopUps = subscription.topUps;
-  if (els.subscriptionPlanNameInput) els.subscriptionPlanNameInput.value = subscription.planName;
-  if (els.subscriptionAmountInput) els.subscriptionAmountInput.value = String(subscriptionApi.amountUnits(subscription));
-  if (els.subscriptionCurrencyInput) els.subscriptionCurrencyInput.value = subscription.currency;
-  if (els.subscriptionIntervalCountInput) els.subscriptionIntervalCountInput.value = String(subscription.intervalCount);
-  if (els.subscriptionIntervalInput) els.subscriptionIntervalInput.value = subscription.interval;
-  if (els.subscriptionStartDateInput) els.subscriptionStartDateInput.value = subscription.startDate;
-  // One field, whichever date the record actually carries.
-  if (els.subscriptionNextRenewalInput) {
-    els.subscriptionNextRenewalInput.value =
-      (subscription.autoRenew ? subscription.nextRenewalOverride : subscription.endDate) || '';
-  }
-  if (els.subscriptionAutoRenewInput) els.subscriptionAutoRenewInput.checked = subscription.autoRenew;
-  if (els.subscriptionSubmit) els.subscriptionSubmit.textContent = t('settings.subscriptions.update');
-  els.subscriptionCancelEdit?.classList.remove('hidden');
-  setSubscriptionFormMode();
-  syncSubscriptionDateBounds();
-  positionSubscriptionEditor();
-  openSubscriptionEditor();
-  setSubscriptionError('');
-}
-
-async function submitSubscription() {
-  const providerId = String(els.subscriptionProviderInput?.value || '').trim();
-  const accountValue = String(els.subscriptionAccountInput?.value || '').trim();
-  const amount = Number(els.subscriptionAmountInput?.value);
-  const currency = String(els.subscriptionCurrencyInput?.value || 'USD');
-  const startDate = String(els.subscriptionStartDateInput?.value || '').trim();
-  const autoRenew = els.subscriptionAutoRenewInput?.checked !== false;
-  const renewalDate = String(els.subscriptionNextRenewalInput?.value || '').trim();
-
-  if (!providerId || !accountValue) {
-    setSubscriptionError(t('settings.subscriptions.errorAccount'));
-    return;
-  }
-  const topUps = subscriptionFormTopUps();
-  const kind = subscriptionFormIsTopUp() ? 'topup' : 'subscription';
-  if (kind === 'topup') {
-    if (topUps.length === 0) {
-      setSubscriptionError(t('settings.subscriptions.errorTopUpEntries'));
-      return;
-    }
-    if (currencyApi.currencyFractionDigits(currency) === 0 && topUps.some((entry) => entry.amountMinor % 100 !== 0)) {
-      setSubscriptionError(t('settings.subscriptions.errorWholeAmount', { currency: els.subscriptionCurrencyInput?.value }));
-      return;
-    }
-  } else {
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setSubscriptionError(t('settings.subscriptions.errorAmount'));
-      return;
-    }
-    if (currencyApi.currencyFractionDigits(currency) === 0 && !Number.isInteger(amount)) {
-      setSubscriptionError(t('settings.subscriptions.errorWholeAmount', { currency: els.subscriptionCurrencyInput?.value }));
-      return;
-    }
-    if (!startDate) {
-      setSubscriptionError(t('settings.subscriptions.errorStartDate'));
-      return;
-    }
-    // The input's `max` only styles an out-of-range value as invalid; it never
-    // blocks one from being typed. A first charge is an event that has already
-    // happened, and a future one makes every figure derived from it meaningless.
-    if (startDate > subscriptionApi.todayString()) {
-      setSubscriptionError(t('settings.subscriptions.errorFutureDate'));
-      return;
-    }
-    // Whichever meaning the field currently carries, a date at or before the
-    // first charge describes coverage that ends before it begins.
-    if (renewalDate && renewalDate <= startDate) {
-      setSubscriptionError(t('settings.subscriptions.errorRenewalDate'));
-      return;
-    }
-  }
-
-  const account = subscriptionAccountChoices().find((choice) => choice.value === accountValue)?.provider;
-  const list = subscriptionList();
-  const editing = state.subscriptionEditingId
-    ? list.find((entry) => entry.id === state.subscriptionEditingId)
-    : null;
-
-  if (subscriptionForAccount(list, providerId, account, editing?.id)) {
-    setSubscriptionError(t('settings.subscriptions.errorDuplicate'));
-    return;
-  }
-
-  const next = subscriptionApi.normalizeSubscription({
-    ...(editing || {}),
-    id: editing?.id,
-    provider: providerId,
-    kind,
-    binding: account ? subscriptionApi.bindingFromAccount(account) : editing?.binding,
-    planName: String(els.subscriptionPlanNameInput?.value || '').trim(),
-    amountMinor: Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) : 0,
-    currency,
-    interval: String(els.subscriptionIntervalInput?.value || 'month'),
-    intervalCount: Number(els.subscriptionIntervalCountInput?.value) || 1,
-    // Each kind keeps only its own anchor, so switching kind on an existing
-    // record cannot leave the other one's stale dates behind it.
-    startDate: kind === 'topup' ? null : startDate,
-    topUps: kind === 'topup' ? topUps : [],
-    autoRenew,
-    // The one date field feeds whichever of the two dates it currently means,
-    // and always clears the other — a stale override left behind by a toggle
-    // would silently keep scheduling charges on a cancelled plan.
-    nextRenewalOverride: kind === 'topup' || !autoRenew ? null : renewalDate || null,
-    endDate: kind === 'topup' || autoRenew ? null : renewalDate || null,
-    updatedAt: new Date().toISOString()
-  }, { currencyApi });
-  if (!next) {
-    setSubscriptionError(t(kind === 'topup' ? 'settings.subscriptions.errorTopUpEntries' : 'settings.subscriptions.errorStartDate'));
-    return;
-  }
-
-  const updated = editing
-    ? list.map((entry) => (entry.id === editing.id ? next : entry))
-    : [...list, next];
-  if (!await saveSubscriptions(updated, state.subscriptionFormBase, { render: false })) return;
-  closeSubscriptionEditor({
-    onClosed: renderSubscriptionSettings,
-    onCanceled: renderSubscriptionSettings
-  });
+  if (!subscriptionList().some((entry) => entry.id === id)) return;
+  showSubscriptionEditor({ id });
 }
 
 function pluginLimitMetadata(id) {
@@ -6609,6 +6343,12 @@ function turnNode(turn) {
   el.innerHTML = '<div class="detail-turn-label"><span class="detail-turn-title"></span><span class="detail-turn-split"></span><span class="detail-turn-tools"></span></div>'
     + '<div class="detail-turn-metrics"><span class="detail-turn-value"></span><span class="detail-turn-cost"></span></div>';
   el.querySelector('.detail-turn-title').textContent = `AI ${turn.label}`;
+  if (turn.replyText) {
+    const reply = document.createElement('span');
+    reply.className = 'detail-reply-text';
+    reply.textContent = turn.replyText;
+    el.querySelector('.detail-turn-label').append(reply);
+  }
   const tokensAvailable = turn.tokensAvailable !== false;
   const splitEl = el.querySelector('.detail-turn-split');
   splitEl.textContent = tokensAvailable
@@ -7037,7 +6777,7 @@ async function loadHomeHistory() {
         void loadHomeHistory();
       }, HOME_HISTORY_RETRY_MS);
     }
-    if (state.breakdown === 'home') render();
+    if (state.breakdown === 'home' || state.breakdown === 'subscriptions') render();
   }
 }
 
@@ -7069,7 +6809,8 @@ function showFixedPeriod(snapshot) {
 function currentNativeRangeSnapshot(period = state.period) {
   return fixedPeriodRangesApi.nativeRangeSnapshot(period, statsWithNativeRangePeriods(state.stats), {
     todayKey: fixedPeriodTodayKey(),
-    locale: currentCalendarLocale()
+    locale: currentCalendarLocale(),
+    cycleStartDay: state.settings?.billingCycleStartDay
   });
 }
 
@@ -7078,6 +6819,7 @@ function canRenderNativeDevices() {
 }
 
 function syncedFixedPeriodKey(period = state.period) {
+  if (period === 'cycle') return '';
   const stats = state.stats;
   const revisionMap = stats?.fixedRangeRevisions || {};
   const revisions = Object.entries(revisionMap).sort();
@@ -7109,6 +6851,7 @@ function syncedFixedPeriodScope() {
 }
 
 function readSyncedFixedPeriod(period, key) {
+  if (period === 'cycle') return Promise.resolve(null);
   const { id, source } = state.stats.snapshot;
   if (!fixedPeriodRangesApi.isDerived(period)) return window.tokenMonitor.getSyncedFixedPeriod(id, source, period);
   const scope = syncedFixedPeriodScope();
@@ -7163,7 +6906,7 @@ function warmSyncedFixedPeriod() {
     || visibleStatsSurface() !== 'main' || state.syncedFixedPeriodWarmup || state.syncedFixedPeriod?.pending) return;
   const scope = syncedFixedPeriodScope();
   const period = shownPeriodOrder().find(candidate => {
-    if (candidate === state.period || !fixedPeriodRangesApi.isDerived(candidate)) return false;
+    if (candidate === state.period || candidate === 'cycle' || !fixedPeriodRangesApi.isDerived(candidate)) return false;
     const cached = state.syncedFixedPeriodCache.get(candidate);
     return cached?.scope !== scope || (!cached.snapshot && cached.key !== syncedFixedPeriodKey(candidate));
   });
@@ -7285,7 +7028,7 @@ function buildFixedPeriodSnapshot() {
     const history = state.settings?.historyEnabled === false || !state.fixedPeriodHistoryRequested || state.fixedPeriodHistoryFailed
       ? null
       : state.fixedPeriodHistoryBusy
-        ? fixedPeriodRangesApi.readySnapshotForSelection(state.fixedPeriodSnapshot, state.period)
+        ? fixedPeriodRangesApi.readySnapshotForSelection(state.fixedPeriodSnapshot, state.period, { cycleStartDay: state.settings?.billingCycleStartDay })
         : buildFixedPeriodSourcesSnapshot();
     return fixedPeriodRangesApi.nativeRangeWithHistory(native, history, state.settings?.deviceId);
   }
@@ -7446,8 +7189,8 @@ function fixedPeriodMessageKey(snapshot, breakdown = '') {
 }
 
 const PERIOD_LOADING_KEYS = new Set(['periodRange.loading', 'periodRange.sessionLoading', 'periodRange.projectLoading']);
-// Limits and Status read nothing from the selected range.
-const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'status']);
+// Limits, Subscriptions and Status read nothing from the selected range.
+const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'subscriptions', 'status']);
 function hidePeriodContentForMessage(message) {
   hideHomeTrendTooltip();
   els.fixedPeriodMessage.textContent = message;
@@ -7457,6 +7200,7 @@ function hidePeriodContentForMessage(message) {
   els.serviceStatusPanel?.classList.add('hidden');
   els.limitsPanel.classList.add('hidden');
   els.trendsPanel.classList.add('hidden');
+  els.subscriptionsPanel?.classList.add('hidden');
   els.sessionDetail.classList.add('hidden');
   els.sessionDetailHead.classList.add('hidden');
   els.sessionSearchHost?.classList.add('hidden');
@@ -8355,10 +8099,21 @@ function homeGhostModule(kind, title, viewId, { reason, pending = false, count =
 
 // A cold start publishes each scan window as it lands, so until the full
 // record is in, an empty usage module may only be waiting for its window.
-function homeUsageGhostModule(kind, title, emptyKey) {
+function homeEmptyUsageModule(kind, title, emptyKey) {
   const pending = state.stats?.nativeRangesPending === true;
+  const reason = t(pending ? 'home.usageCollecting' : emptyKey);
+  if (!pending && (kind === 'tool' || kind === 'model')) {
+    const { module, body } = homeModuleShell(kind, title, kind);
+    module.classList.add('home-module-compact-empty');
+    const empty = document.createElement('div');
+    empty.className = 'home-module-subtitle';
+    empty.textContent = reason;
+    body.append(empty);
+    module.setAttribute('aria-description', reason);
+    return module;
+  }
   return homeGhostModule(kind, title, kind, {
-    reason: t(pending ? 'home.usageCollecting' : emptyKey),
+    reason,
     pending,
     count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, kind))
   });
@@ -8387,7 +8142,7 @@ function homeSplitRow(className, row, iconKind) {
 
 function renderHomeModelModule(period) {
   const rows = homeOverviewApi.homeModelRows(modelRowsForPeriod(period, 'tokens'), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'model'));
-  if (rows.length === 0) return homeUsageGhostModule('model', t('home.models'), 'home.noModels');
+  if (rows.length === 0) return homeEmptyUsageModule('model', t('home.models'), 'home.noModels');
   const { module, body } = homeModuleShell('model', t('home.models'), 'model');
   for (const row of rows) {
     body.append(homeSplitRow('home-model-row', row, iconKindFor({ key: row.key || row.name, modelSource: row.modelSource }, 'model')));
@@ -8406,7 +8161,7 @@ function homeToolSourceRows(period) {
 
 function renderHomeToolModule(period) {
   const rows = homeOverviewApi.homeToolRows(homeToolSourceRows(period), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'tool'));
-  if (rows.length === 0) return homeUsageGhostModule('tool', t('home.tools'), 'home.noTools');
+  if (rows.length === 0) return homeEmptyUsageModule('tool', t('home.tools'), 'home.noTools');
   const { module, body } = homeModuleShell('tool', t('home.tools'), 'tool');
   for (const row of rows) {
     body.append(homeSplitRow('home-tool-row', row, iconKindFor({ key: row.key }, 'tool')));
@@ -8477,7 +8232,7 @@ function scheduleSessionStatusRepaint(period, incompleteHint = '') {
 
 function renderHomeSessionModule(rows) {
   rows ||= window.TokenMonitorEdgeDockPresentation.recentSessionRows(state.stats, homeModulePreferencesApi.homeModuleCount(state.settings, 'session'), { ...sessionPresentationOptions(), includeRunningBeyondCap: true });
-  if (rows.length === 0) return homeUsageGhostModule('session', t('home.sessions'), 'home.noSessions');
+  if (rows.length === 0) return homeEmptyUsageModule('session', t('home.sessions'), 'home.noSessions');
   const runningCount = window.TokenMonitorEdgeDockPresentation.runningSessionSummary(rows).count;
   const meta = runningCount > 0 ? t('home.runningSessions', { count: runningCount }) : '';
   const { module, body } = homeModuleShell('session', t('home.sessions'), 'session', meta);
@@ -8609,7 +8364,7 @@ function renderHomeDeviceModule() {
     limit: Infinity
   });
   const rows = allRows.slice(0, homeModulePreferencesApi.homeModuleCount(state.settings, 'device'));
-  if (rows.length === 0) return homeUsageGhostModule('device', t('home.devices'), 'home.noDevices');
+  if (rows.length === 0) return homeEmptyUsageModule('device', t('home.devices'), 'home.noDevices');
   const { module, body } = homeModuleShell('device', t('home.devices'), 'device');
   // Devices take the same rows as Tools and Models, with the local device
   // badged and offline ones muted. A lone device owns 100%, which says
@@ -9249,6 +9004,779 @@ const HOME_PERIOD_MODULE_TITLES = { tool: 'home.tools', model: 'home.models', de
 // Before the first snapshot every usage module waits on it; limits and plugins stay live.
 const HOME_USAGE_MODULE_TITLES = { ...HOME_PERIOD_MODULE_TITLES, session: 'home.sessions', trends: 'home.activity' };
 
+function widgetSubscriptionUsageCostUsd(providerId) {
+  const id = String(providerId || '').trim().toLowerCase();
+  if (!id || subscriptionApi.isCustomProvider(id)) return null;
+  const costs = state.stats?.periods?.month?.clientCosts || {};
+  let total = 0;
+  for (const [client, value] of Object.entries(costs)) {
+    if (window.TokenMonitorLimitProviders.limitProviderForClient(client) !== id) continue;
+    total += Number(value) || 0;
+  }
+  return total > 0 ? total : null;
+}
+
+// Usage at API prices behind the subscriptions, over the window the hero shows.
+// A year or the whole span reads the monthly history; until that has loaded the
+// line is left out rather than set against a single month of usage.
+function widgetSubscriptionValue(list, today, scope) {
+  const monthly = state.homeHistory?.monthly;
+  if (scope !== 'month') {
+    // Asks only when the history signature has moved, so it is safe on every render.
+    void loadHomeHistory();
+    if (!(Array.isArray(monthly) && monthly.length > 0)) return null;
+  }
+  const monthClientCosts = state.stats?.periods?.month?.clientCosts || {};
+  const providerOf = (client) => window.TokenMonitorLimitProviders.limitProviderForClient(client);
+  return subscriptionApi.subscriptionValue(list, {
+    scope,
+    today,
+    currencyApi,
+    usageUsd: (providerId, from) => subscriptionApi.providerUsageUsd({ providerId, from, today, monthClientCosts, monthly, daily: state.homeHistory?.daily, providerOf })
+  });
+}
+
+// The hero's figures follow a scope switch the way the headline follows a
+// period switch: counted or rolled, per the number-animation setting. The page
+// is rebuilt on every render, so what each figure last read is kept by name and
+// the motion starts once the new page is in place.
+const subscriptionFigures = new Map();
+let subscriptionFigurePlays = [];
+function subscriptionFigure(el, key, value, format = subscriptionTotalText) {
+  const text = format(value);
+  const previous = subscriptionFigures.get(key);
+  subscriptionFigures.set(key, { value, text });
+  el.textContent = text;
+  if (!previous || previous.text === text || prefersReducedMotion()) return;
+  subscriptionFigurePlays.push(() => {
+    if (!el.isConnected) return;
+    const settle = tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'count'
+      ? tokenNumberAnimationApi.beginCount(el, previous.value, value, format, { toText: text })
+      : (() => {
+          el.textContent = previous.text;
+          return tokenNumberAnimationApi.beginRoll(el, previous.text, text, value > previous.value, null, null, { period: true });
+        })();
+    setTimeout(settle, tokenNumberAnimationApi.duration);
+  });
+}
+function playSubscriptionFigures() {
+  const plays = subscriptionFigurePlays;
+  subscriptionFigurePlays = [];
+  for (const play of plays) play();
+}
+
+// The editor is a sheet over the whole window, so the page opens it where it
+// is rather than sending the user to Settings first.
+function openSubscriptionSheet(action, id = '') {
+  hideHomeTrendTooltip();
+  if (action === 'add') beginSubscriptionAdd();
+  else if (action === 'edit' && id) beginSubscriptionEdit(id);
+}
+
+// Subscriptions read in the display currency: headline totals as whole units,
+// a single record at its own currency's precision.
+function subscriptionTotalText(usd) {
+  return subscriptionText.usdText(currencyApi, currentCurrency(), usd, { whole: true });
+}
+
+function subscriptionSectionHead(label, meta = '', action = null) {
+  const head = document.createElement('div');
+  head.className = 'subs-head';
+  const title = document.createElement('span');
+  title.className = 'subs-head-title';
+  title.textContent = label;
+  head.append(title);
+  if (meta) {
+    const metaEl = document.createElement('span');
+    metaEl.className = 'subs-head-meta';
+    metaEl.textContent = meta;
+    head.append(metaEl);
+  }
+  if (action) head.append(action);
+  return head;
+}
+
+// What a record's own line says: the account it is paid from, or the plan when
+// there is no account to name.
+function subscriptionRecordTitle(subscription, account, today, peers = null) {
+  if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
+    return t('subscriptions.binding.unbound');
+  }
+  return subscriptionRowAccountLabel(subscription, account, peers) || subscriptionCurrentPlan(subscription, today).planName || subscriptionText.serviceLabel(subscription, t);
+}
+
+function subscriptionTitleIsPlan(subscription, account, peers = null) {
+  return !subscriptionRowAccountLabel(subscription, account, peers) && subscriptionApi.isBoundSubscription(subscription);
+}
+
+// The plan a record is on today; its top-level fields are the latest plan,
+// which a scheduled switch has not reached yet.
+function subscriptionCurrentPlan(subscription, today) {
+  return subscriptionApi.currentPeriod(subscription, today) || subscription;
+}
+
+// The detail line: the next date that matters (cadence already sits beside the
+// price on the right), or for a ledger this month's top-ups and the last one.
+function subscriptionRecordDetail(subscription, status, account, today) {
+  const locale = currentLocale();
+  const parts = [];
+  if (status === 'topup') {
+    parts.push(t('settings.subscriptions.topUpMonthMeta', {
+      total: subscriptionText.priceMinorText(currencyApi, subscription.currency, subscriptionApi.topUpMonthMinor(subscription, today))
+    }));
+    const last = subscriptionApi.lastTopUp(subscription);
+    if (last) parts.push(t('settings.subscriptions.topUpLastMeta', { date: subscriptionText.shortDateText(locale, last.date) }));
+    return { text: parts.join(' · '), urgent: false };
+  }
+  if (status === 'ended') {
+    const stop = subscriptionApi.coverageStopDate(subscription);
+    if (stop) parts.push(t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(locale, stop) }));
+    return { text: parts.join(' · '), urgent: false };
+  }
+  if (status === 'scheduled') {
+    parts.push(t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(locale, subscriptionApi.scheduledStartDate(subscription, today)) }));
+    return { text: parts.join(' · '), urgent: false };
+  }
+  const endDate = subscriptionApi.coverageEndDate(subscription, today);
+  const days = subscriptionApi.daysUntilRenewal(subscription, today);
+  if (endDate) {
+    const date = subscriptionText.shortDateText(locale, endDate);
+    parts.push(t(status === 'cancelling' ? 'settings.subscriptions.endsOn' : 'settings.subscriptions.renewsOn', { date }));
+  }
+  return { text: parts.join(' · '), urgent: days !== null && days <= 3 };
+}
+
+// What a record costs, in its own currency, and per what.
+function subscriptionRecordReading(subscription, status, today) {
+  if (status === 'topup') {
+    const total = subscriptionApi.topUpTotalMinor(subscription);
+    return { value: subscriptionText.priceMinorText(currencyApi, subscription.currency, total), aux: t('subscriptions.record.topUpTotal') };
+  }
+  const plan = subscriptionCurrentPlan(subscription, today);
+  return {
+    value: subscriptionText.priceMinorText(currencyApi, plan.currency, plan.amountMinor),
+    aux: `/ ${subscriptionText.cadenceText(t, plan)}`
+  };
+}
+
+function subscriptionDatePlusDays(date, days) {
+  const [year, month, day] = date.split('-').map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  return shifted.toISOString().slice(0, 10);
+}
+
+// The current cycle as a ring with the days left inside; yellow inside three
+// days. A plan yet to start counts down to its first day, and a finished one
+// shows a stop mark, so the state always sits in the ring's place.
+function subscriptionCycleRing(subscription, status, today, balance = null) {
+  const color = subscriptionText.serviceColor(subscription, clientColors);
+  if (status === 'topup') {
+    if (balance?.fraction !== null && balance?.fraction !== undefined) {
+      return subscriptionUi.cycleRing({
+        fraction: balance.fraction,
+        label: `${Math.round(balance.fraction * 100)}%`,
+        urgent: balance.fraction < 0.2,
+        color,
+        title: t('subscriptions.record.balance', { balance: balance.text })
+      });
+    }
+    return subscriptionUi.cycleRing({
+      fraction: 0,
+      label: '—',
+      quiet: true,
+      color,
+      title: balance?.text ? t('subscriptions.record.balance', { balance: balance.text }) : t('settings.subscriptions.kindTopUp')
+    });
+  }
+  if (status === 'ended') {
+    const stop = subscriptionApi.coverageStopDate(subscription);
+    return subscriptionUi.cycleRing({
+      ended: true,
+      color,
+      title: stop ? t('subscriptions.record.endedOn', { date: subscriptionText.shortDateText(currentLocale(), stop) }) : t('subscriptions.status.ended')
+    });
+  }
+  if (status === 'scheduled') {
+    const start = subscriptionApi.scheduledStartDate(subscription, today);
+    return subscriptionUi.cycleRing({
+      scheduled: true,
+      label: String(subscriptionApi.daysBetween(today, start)),
+      color,
+      title: t('subscriptions.record.startsOn', { date: subscriptionText.shortDateText(currentLocale(), start) })
+    });
+  }
+  if (status !== 'active' && status !== 'cancelling') return null;
+  const progress = subscriptionApi.currentCycleProgress(subscription, today);
+  const days = subscriptionApi.daysUntilRenewal(subscription, today);
+  if (!progress || days === null) return null;
+  return subscriptionUi.cycleRing({
+    fraction: progress.elapsedDays / progress.totalDays,
+    label: String(days),
+    urgent: days <= 3,
+    color,
+    title: subscriptionText.daysText(t, days)
+  });
+}
+
+// A top-up ledger's remaining balance against what was put in, when the limits
+// page reads a balance for the bound account.
+function subscriptionBalanceReading(subscription, account, today) {
+  const win = (account?.windows || []).find((entry) => isCreditsWindow(entry));
+  const balance = win ? creditsAmount(account, win) : null;
+  if (balance === null || balance === undefined) return null;
+  const currency = String(win.currency || account?.balance?.currency || subscription.currency);
+  const poured = subscriptionApi.topUpCreditTotalInCurrency(subscription, currency, currencyApi);
+  const projection = subscriptionApi.topUpProjection(subscription, balance, today, { currencyApi, balanceCurrency: currency });
+  return {
+    text: formatMoney(balance, currency),
+    // Points cannot be set against money put in; the balance still shows.
+    fraction: poured > 0 && subscriptionApi.isMoneyCurrency(currency, currencyApi) ? Math.max(0, Math.min(1, balance / poured)) : null,
+    days: projection?.daysRemaining ?? null
+  };
+}
+
+function subscriptionRowNode(interactive) {
+  const row = document.createElement(interactive ? 'button' : 'div');
+  if (interactive) row.type = 'button';
+  row.className = 'subs-row';
+  return row;
+}
+
+function subscriptionRowText(nameText, subText, { nameClass = '', tags = [], urgent = false } = {}) {
+  const main = document.createElement('span');
+  main.className = 'subs-row-main';
+  const name = document.createElement('span');
+  name.className = 'subs-row-name';
+  const label = document.createElement('span');
+  label.textContent = nameText;
+  if (nameClass) label.className = nameClass;
+  name.append(label, ...tags);
+  main.append(name);
+  if (subText) {
+    const sub = document.createElement('span');
+    sub.className = 'subs-row-sub';
+    const text = document.createElement('span');
+    text.textContent = subText;
+    if (urgent) text.className = 'is-urgent';
+    sub.append(text);
+    main.append(sub);
+  }
+  return main;
+}
+
+function subscriptionReadingNode(value, aux, { urgent = false } = {}) {
+  const reading = document.createElement('span');
+  reading.className = 'subs-row-reading';
+  const valueEl = document.createElement('span');
+  valueEl.className = 'subs-row-value';
+  valueEl.textContent = value;
+  reading.append(valueEl);
+  if (aux) {
+    const auxEl = document.createElement('span');
+    auxEl.className = `subs-row-aux${urgent ? ' is-urgent' : ''}`;
+    auxEl.textContent = aux;
+    reading.append(auxEl);
+  }
+  return reading;
+}
+
+function subscriptionGroupAccountPeers(group, accounts = []) {
+  return accountIdentityApi.groupSubscriptionAccountPeers(group.records, {
+    accounts,
+    settings: state.settings,
+    slotLists: accountSlotLists,
+    isBound: subscriptionApi.isBoundSubscription,
+    matchAccount: subscriptionApi.matchProviderAccount
+  });
+}
+
+function subscriptionPeerMap(groups, accounts = []) {
+  const map = new Map();
+  for (const group of groups) {
+    const peers = subscriptionGroupAccountPeers(group, accounts);
+    for (const { subscription } of group.records) map.set(subscription.id, peers);
+  }
+  return map;
+}
+
+function subscriptionMultiAccountIds(groups, accounts = []) {
+  const ids = new Set();
+  for (const group of groups) {
+    if (subscriptionAccountCount(group, accounts) <= 1) continue;
+    for (const { subscription } of group.records) ids.add(subscription.id);
+  }
+  return ids;
+}
+
+function subscriptionUpcomingLabels(subscription, baseSub, { multiIds = null, accounts = [], peersBySubId = null } = {}) {
+  const service = subscriptionText.serviceLabel(subscription, t);
+  if (!multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
+  const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
+  const peers = peersBySubId?.get(subscription.id) || null;
+  const label = subscriptionRowAccountLabel(subscription, account, peers) || String(subscription.note || '').trim();
+  if (!label || label === service) return { title: service, sub: baseSub };
+  return { title: label, sub: [service, baseSub].filter(Boolean).join(' · ') };
+}
+
+function subscriptionUpcomingRow(item, { interactive = true, multiIds = null, accounts = [], peersBySubId = null } = {}) {
+  const { subscription } = item;
+  const row = subscriptionRowNode(interactive);
+  row.dataset.key = `${subscription.id}:${item.date}`;
+  const day = subscriptionText.dayText(currentLocale(), item.date);
+  const { title, sub } = subscriptionUpcomingLabels(
+    subscription,
+    day,
+    { multiIds, accounts, peersBySubId }
+  );
+  const main = subscriptionRowText(
+    title,
+    sub,
+    { tags: item.planName ? [subscriptionUi.planTag(item.planName)] : [] }
+  );
+  const value = item.ends ? t('subscriptions.upcoming.ends') : subscriptionText.priceMinorText(currencyApi, item.currency, item.amountMinor);
+  row.append(subscriptionTile(subscription, 'sm'), main, subscriptionReadingNode(value, subscriptionText.daysText(t, item.days), { urgent: item.days <= 3 }));
+  if (interactive) row.addEventListener('click', () => openSubscriptionSheet('edit', subscription.id));
+  return row;
+}
+
+
+// The next 30 days as a line: today at the left, a pin per charge day.
+function subscriptionRunway(items, horizonDays = 30) {
+  const today = subscriptionApi.todayString();
+  const locale = currentLocale();
+  const mid = Math.round(horizonDays / 2);
+  return subscriptionUi.runway({
+    horizonDays,
+    todayLabel: t('subscriptions.editor.today'),
+    ticks: [
+      { days: mid, label: subscriptionText.shortDateText(locale, subscriptionDatePlusDays(today, mid)) },
+      { days: horizonDays, label: subscriptionText.shortDateText(locale, subscriptionDatePlusDays(today, horizonDays)) }
+    ],
+    items: items.map((item) => ({
+      days: item.days,
+      urgent: item.days <= 3,
+      tiles: [subscriptionTile(item.subscription, 'sm')]
+    })),
+    ariaLabel: t('subscriptions.upcoming.title')
+  });
+}
+
+function subscriptionAccountCount(group, accounts = []) {
+  // Records resolving to one account count once; an unbound record is its own.
+  const { peers } = subscriptionGroupAccountPeers(group, accounts);
+  const unbound = group.records.filter(({ subscription }) => !subscriptionApi.isBoundSubscription(subscription)).length;
+  return peers.length + unbound;
+}
+
+function subscriptionAccountRow(record, accounts, today, peers = null) {
+  const { subscription, status } = record;
+  const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
+  const unbound = !subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider);
+  const row = subscriptionRowNode(true);
+  row.classList.add('subs-acc', `is-${status}`);
+  row.dataset.key = subscription.id;
+  const tags = [];
+  const planName = subscriptionCurrentPlan(subscription, today).planName;
+  if (planName && !subscriptionTitleIsPlan(subscription, account, peers)) tags.push(subscriptionUi.planTag(planName));
+  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+  const detail = subscriptionRecordDetail(subscription, status, account, today);
+  let detailText = detail.text;
+  const balance = status === 'topup' ? subscriptionBalanceReading(subscription, account, today) : null;
+  if (balance) {
+    detailText = [t('subscriptions.record.balance', { balance: balance.text }),
+      balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
+  }
+  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account, today, peers), detailText, {
+    nameClass: unbound ? 'is-unbound' : '',
+    tags,
+    urgent: detail.urgent
+  });
+  if (subscription.note) {
+    const note = document.createElement('span');
+    note.className = 'subs-row-sub';
+    note.textContent = subscription.note;
+    main.append(note);
+  }
+  const reading = subscriptionRecordReading(subscription, status, today);
+  const end = document.createElement('span');
+  end.className = 'subs-row-end';
+  end.append(subscriptionReadingNode(reading.value, reading.aux));
+  const ring = subscriptionCycleRing(subscription, status, today, balance);
+  if (ring) end.append(ring);
+  else {
+    const spacer = document.createElement('span');
+    spacer.className = 'subs-ring-spacer';
+    end.append(spacer);
+  }
+  row.append(main, end);
+  row.setAttribute('aria-label', [subscriptionText.serviceLabel(subscription, t), main.textContent, reading.value].join(', '));
+  row.addEventListener('click', () => openSubscriptionSheet('edit', subscription.id));
+  return row;
+}
+
+function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
+  const lead = group.records[0].subscription;
+  const card = document.createElement('section');
+  card.className = `subs-card subs-service${group.ended ? ' is-ended' : ''}`;
+  card.dataset.key = group.key;
+  const head = document.createElement('div');
+  head.className = 'subs-row subs-service-head';
+  const facts = [];
+  const accountCount = subscriptionAccountCount(group, accounts);
+  if (accountCount > 1) facts.push(t('subscriptions.group.accounts', { count: accountCount }));
+  const usage = group.ended ? null : widgetSubscriptionUsageCostUsd(group.provider);
+  const multiple = usage === null ? null : subscriptionApi.valueMultiple(group.monthlyUsd, usage);
+  if (multiple !== null) facts.push(t('subscriptions.group.value', { multiple: multiple.toFixed(1) }));
+  // What this service has cost so far, beside what it costs a month; for a
+  // finished service that total is the only figure left to show.
+  if (paidUsd > 0 && group.monthlyUsd > 0) facts.push(t('subscriptions.group.paidTotal', { total: subscriptionTotalText(paidUsd) }));
+  const main = subscriptionRowText(subscriptionText.serviceLabel(lead, t), facts.join(' · '));
+  head.append(subscriptionTile(lead, 'md'), main);
+  if (group.monthlyUsd > 0) {
+    head.append(subscriptionReadingNode(subscriptionTotalText(group.monthlyUsd), `/ ${t('settings.subscriptions.unitMonth')}`));
+  } else if (paidUsd > 0) {
+    head.append(subscriptionReadingNode(subscriptionTotalText(paidUsd), t('subscriptions.group.paidLabel')));
+  } else {
+    head.append(document.createElement('span'));
+  }
+  card.append(head);
+  // A live service folds its finished records under a count at its foot, as
+  // the page folds finished services; a finished service shows them all.
+  const peers = subscriptionGroupAccountPeers(group, accounts);
+  const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
+  for (const record of group.records) {
+    if (!ended.includes(record)) card.append(subscriptionAccountRow(record, accounts, today, peers));
+  }
+  if (ended.length) {
+    const { toggle, body } = subscriptionUi.foldSection({
+      label: t('subscriptions.view.endedServices', { count: ended.length }),
+      open: state.subscriptionsEndedOpen.has(group.key),
+      className: 'subs-acc-fold',
+      reducedMotion: prefersReducedMotion,
+      onToggle: (open) => {
+        if (open) state.subscriptionsEndedOpen.add(group.key);
+        else state.subscriptionsEndedOpen.delete(group.key);
+      }
+    });
+    for (const record of ended) body.append(subscriptionAccountRow(record, accounts, today, peers));
+    card.append(toggle, body);
+  }
+  return card;
+}
+
+// The hero answers one of three questions — what this costs a month, what has
+// gone out this year, what has gone out since the first payment — chosen in the
+// title bar's range tabs; the primary total pins above Back to Home like
+// TOTAL TOKENS while the share bar, legend and value row scroll with the page.
+function subscriptionHero(list, groups, today, spend) {
+  const scope = ['month', 'year', 'all'].includes(state.subscriptionsHeroScope) ? state.subscriptionsHeroScope : 'month';
+  const monthlyUsd = groups.reduce((total, group) => total + group.monthlyUsd, 0);
+  const roi = widgetSubscriptionValue(list, today, scope);
+  const [year, month] = today.split('-').map(Number);
+  const paid = scope === 'year' ? spend.year : spend.all;
+  const totalUsd = scope === 'month' ? monthlyUsd : paid.totalUsd;
+  const groupUsd = (group) => (scope === 'month' ? group.monthlyUsd : paid.byGroup[group.key] || 0);
+  const eyebrow = document.createElement('div');
+  eyebrow.className = 'subs-eyebrow';
+  const eyebrowLabel = document.createElement('span');
+  eyebrowLabel.textContent = t({ month: 'subscriptions.hero.monthlySpend', year: 'subscriptions.dashboard.yearToDate', all: 'subscriptions.dashboard.lifetime' }[scope]);
+  eyebrow.append(eyebrowLabel);
+  if (scope === 'month') {
+    const eyebrowMonth = document.createElement('span');
+    eyebrowMonth.textContent = subscriptionUi.monthTitle(currentLocale(), year, month);
+    eyebrow.append(eyebrowMonth);
+  }
+
+  const figure = document.createElement('div');
+  figure.className = 'subs-hero-figure';
+  const amount = document.createElement('div');
+  amount.className = 'subs-amount';
+  const amountValue = document.createElement('span');
+  amountValue.className = 'subs-amount-value';
+  subscriptionFigure(amountValue, 'total', totalUsd);
+  amount.append(amountValue);
+  if (scope === 'month') {
+    const amountUnit = document.createElement('span');
+    amountUnit.className = 'subs-amount-unit';
+    amountUnit.textContent = `/ ${t('settings.subscriptions.unitMonth')}`;
+    amount.append(amountUnit);
+  }
+  const statuses = list.map((entry) => subscriptionApi.subscriptionStatus(entry, today));
+  const live = statuses.filter((status) => status === 'active' || status === 'cancelling').length;
+  const ledgers = statuses.filter((status) => status === 'topup').length;
+  const sub = document.createElement('div');
+  sub.className = 'subs-hero-sub';
+  const since = spend.since ? spend.since.split('-').map(Number) : null;
+  sub.textContent = (scope === 'month'
+    ? [
+        t('subscriptions.hero.annualized', { total: subscriptionTotalText(monthlyUsd * 12) }),
+        t('subscriptions.hero.liveCount', { count: live }),
+        ledgers ? t('subscriptions.hero.ledgerCount', { count: ledgers }) : ''
+      ]
+    : [
+        scope === 'year'
+          ? t('subscriptions.dashboard.yearToDateSub', { year })
+          : since ? t('subscriptions.hero.paidSince', { date: subscriptionUi.monthTitle(currentLocale(), since[0], since[1]) }) : '',
+        t('subscriptions.hero.paymentCount', { count: paid.count })
+      ]).filter(Boolean).join(' · ');
+  figure.append(amount, sub);
+
+  const summary = [eyebrow, figure];
+  const paying = groups.filter((group) => groupUsd(group) > 0).sort((a, b) => groupUsd(b) - groupUsd(a));
+  if (paying.length) {
+    summary.push(subscriptionUi.shareBar(paying.map((group) => ({
+      weight: groupUsd(group),
+      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
+    }))));
+    const legend = document.createElement('div');
+    legend.className = 'subs-legend';
+    for (const group of paying.slice(0, 4)) {
+      const item = document.createElement('span');
+      item.className = 'subs-legend-item';
+      const label = document.createElement('span');
+      label.textContent = subscriptionTotalText(groupUsd(group));
+      item.append(subscriptionTile(group.records[0].subscription, 'xs'), label);
+      item.setAttribute('aria-label', `${subscriptionText.serviceLabel(group.records[0].subscription, t)} ${label.textContent}`);
+      legend.append(item);
+    }
+    if (paying.length > 4) {
+      const more = document.createElement('span');
+      more.className = 'subs-legend-item subs-legend-more';
+      more.textContent = `+${paying.length - 4}`;
+      legend.append(more);
+    }
+    summary.push(legend);
+  }
+
+  const details = document.createElement('section');
+  details.className = 'subs-card subs-hero';
+
+  if (roi) {
+    const row = document.createElement('div');
+    row.className = 'subs-roi';
+    const label = document.createElement('span');
+    label.className = 'subs-roi-label';
+    const labelText = document.createElement('span');
+    labelText.textContent = t('subscriptions.hero.usageValue');
+    const labelValue = document.createElement('strong');
+    subscriptionFigure(labelValue, 'usage', roi.usageUsd);
+    label.append(labelText, labelValue);
+    const value = document.createElement('span');
+    value.className = `subs-roi-value${roi.multiple >= 1 ? ' is-good' : ''}`;
+    const multiple = document.createElement('strong');
+    subscriptionFigure(multiple, 'multiple', roi.multiple, (current) => `${current.toFixed(1)}×`);
+    const caption = document.createElement('span');
+    caption.textContent = t('subscriptions.hero.valueMultiple');
+    value.append(multiple, caption);
+    row.append(label, value);
+    details.append(row);
+  }
+  return { summary, details: details.childNodes.length ? details : null };
+}
+
+// The last twelve months as each month's share of what was running, stacked by
+// service in the colours the hero uses.
+function subscriptionSpendBars(list, groups, today) {
+  const colorByKey = new Map(groups.map((group) => [group.key, subscriptionText.serviceColor(group.records[0].subscription, clientColors)]));
+  const history = subscriptionApi.monthlySpendHistory(list, currencyApi, 12, today);
+  return subscriptionUi.spendBars({
+    ariaLabel: t('subscriptions.chart.title'),
+    columns: history.map((bucket, index) => {
+      const month = Number(bucket.month.slice(5, 7));
+      return {
+        value: bucket.totalUsd,
+        valueText: bucket.totalUsd > 0 ? subscriptionTotalText(bucket.totalUsd) : '',
+        label: String(month),
+        current: index === history.length - 1,
+        segments: Object.entries(bucket.byProvider || {}).map(([key, usd]) => ({
+          weight: usd,
+          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || ''
+        }))
+      };
+    })
+  });
+}
+
+function renderHomeSubscriptionsModule() {
+  const list = subscriptionList();
+  // Unobtrusive when empty: don't take space on Home until the user records a subscription.
+  if (list.length === 0) return null;
+  const today = subscriptionApi.todayString();
+  const monthlyUsd = subscriptionApi.monthlyTotalUsd(list, currencyApi, today);
+  const meta = `${subscriptionTotalText(monthlyUsd)} / ${t('settings.subscriptions.unitMonth')}`;
+  const { module, body } = homeModuleShell('subscriptions', t('home.subscriptions'), 'subscriptions', meta);
+  const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
+  if (upcoming.length === 0) {
+    const quiet = document.createElement('div');
+    quiet.className = 'subs-row subs-upcoming-empty';
+    const text = document.createElement('span');
+    text.className = 'subs-row-sub';
+    text.textContent = t('subscriptions.upcoming.empty');
+    quiet.append(text);
+    body.append(quiet);
+    return module;
+  }
+  const runway = document.createElement('div');
+  runway.className = 'home-subs-runway';
+  runway.append(subscriptionRunway(upcoming));
+  body.append(runway);
+  // The module itself is the link to the page; rows here are not buttons.
+  const accounts = subscriptionDisplayAccounts();
+  const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
+  const multiIds = subscriptionMultiAccountIds(groups, accounts);
+  const peersBySubId = subscriptionPeerMap(groups, accounts);
+  const count = homeModulePreferencesApi.homeModuleCount(state.settings, 'subscriptions') || 3;
+  for (const item of upcoming.slice(0, count)) body.append(subscriptionUpcomingRow(item, { interactive: false, multiIds, accounts, peersBySubId }));
+  return module;
+}
+
+function syncSubscriptionScopeTabs() {
+  const nav = els.subscriptionScopeTabs;
+  if (!nav) return;
+  const tabs = [...nav.querySelectorAll('.tab')];
+  const index = Math.max(0, tabs.findIndex((tab) => tab.dataset.scope === state.subscriptionsHeroScope));
+  tabs.forEach((tab, i) => {
+    tab.classList.toggle('active', i === index);
+    tab.setAttribute('aria-pressed', String(i === index));
+  });
+  nav.style.setProperty('--period-index', String(index));
+}
+
+function renderSubscriptionsPanel() {
+  const panel = els.subscriptionsPanel;
+  if (!panel) return;
+  syncSubscriptionScopeTabs();
+  const today = subscriptionApi.todayString();
+  const list = subscriptionList();
+  const frag = document.createDocumentFragment();
+
+  if (list.length === 0) {
+    const emptySpend = {
+      since: null,
+      year: { totalUsd: 0, count: 0, byGroup: {} },
+      all: { totalUsd: 0, count: 0, byGroup: {} }
+    };
+    const { summary } = subscriptionHero(list, [], today, emptySpend);
+    els.subscriptionTotalPanel?.replaceChildren(...summary);
+    els.subscriptionTotalPanel?.classList.remove('hidden');
+
+    const empty = document.createElement('section');
+    empty.className = 'subs-card subs-empty-card';
+    const title = document.createElement('div');
+    title.className = 'home-empty-title';
+    title.textContent = t('subscriptions.empty.title');
+    const body = document.createElement('div');
+    body.className = 'home-empty-body';
+    body.textContent = t('subscriptions.empty.body');
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'home-empty-action';
+    add.dataset.icon = 'plus';
+    add.textContent = t('settings.subscriptions.add');
+    add.addEventListener('click', () => openSubscriptionSheet('add'));
+    empty.append(title, body, add);
+
+    const ghostWrap = document.createElement('div');
+    ghostWrap.className = 'subs-empty-ghost';
+    ghostWrap.setAttribute('aria-hidden', 'true');
+    ghostWrap.append(subscriptionSectionHead(t('subscriptions.view.services'), ''));
+    const ghostList = document.createElement('div');
+    ghostList.className = 'ghost-list subs-ghost-list';
+    ghostList.append(
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 2 }),
+      subscriptionUi.ghostServiceCard({ size: 'md', rows: 1 })
+    );
+    ghostWrap.append(ghostList);
+
+    frag.append(empty, ghostWrap);
+    // Focus on a record that is gone moves to the one thing left to do.
+    const hadFocus = panel.contains(document.activeElement);
+    panel.replaceChildren(frag);
+    if (hadFocus) add.focus({ preventScroll: true });
+    playSubscriptionFigures();
+    return;
+  }
+
+  const accounts = subscriptionDisplayAccounts();
+  const groups = subscriptionApi.groupSubscriptionsByService(list, currencyApi, today);
+
+  const since = subscriptionApi.firstPaidDate(list, today);
+  const spend = {
+    since,
+    year: subscriptionApi.paidBetween(list, currencyApi, `${today.slice(0, 4)}-01-01`, today, today),
+    all: subscriptionApi.paidBetween(list, currencyApi, since || today, today, today)
+  };
+
+  // The money at a glance — a month, this year or to date — pins above Back to
+  // Home like TOTAL TOKENS so it stays anchored while scrolling or opening
+  // Settings; the value row stays in the scrollable panel.
+  const { summary, details } = subscriptionHero(list, groups, today, spend);
+  els.subscriptionTotalPanel?.replaceChildren(...summary);
+  els.subscriptionTotalPanel?.classList.remove('hidden');
+  if (details) frag.append(details);
+
+  const upcoming = subscriptionApi.upcomingCharges(list, today, 30);
+  if (upcoming.length) {
+    const multiIds = subscriptionMultiAccountIds(groups, accounts);
+    const peersBySubId = subscriptionPeerMap(groups, accounts);
+    frag.append(subscriptionSectionHead(t('subscriptions.upcoming.title'), t('subscriptions.upcoming.next30', { total: subscriptionTotalText(subscriptionApi.upcomingChargesUsd(list, currencyApi, today, 30)) })));
+    const card = document.createElement('section');
+    card.className = 'subs-card subs-upcoming';
+    card.append(subscriptionRunway(upcoming));
+    for (const item of upcoming.slice(0, 3)) card.append(subscriptionUpcomingRow(item, { multiIds, accounts, peersBySubId }));
+    frag.append(card);
+  }
+
+  const live = groups.filter((group) => !group.ended);
+  const ended = groups.filter((group) => group.ended);
+  // Adding sits on the list it adds to, small like a service group's own add,
+  // rather than as a button at the foot of a long page.
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'subscription-group-add subs-head-add';
+  add.textContent = '+';
+  add.setAttribute('aria-label', t('settings.subscriptions.add'));
+  add.addEventListener('click', () => openSubscriptionSheet('add'));
+  frag.append(subscriptionSectionHead(t('subscriptions.view.services'), t('subscriptions.view.servicesMeta', { services: live.length, records: list.length }), add));
+  for (const group of live) frag.append(subscriptionServiceCard(group, accounts, today, spend.all.byGroup[group.key]));
+  if (ended.length) {
+    const { toggle, body } = subscriptionUi.foldSection({
+      label: t('subscriptions.view.endedServices', { count: ended.length }),
+      lead: subscriptionUi.tileStack(ended.map((group) => subscriptionTile(group.records[0].subscription, 'xs')), 4),
+      open: state.subscriptionsShowEnded === true,
+      className: 'subs-services-fold',
+      reducedMotion: prefersReducedMotion,
+      onToggle: (open) => { state.subscriptionsShowEnded = open; }
+    });
+    for (const group of ended) body.append(subscriptionServiceCard(group, accounts, today, spend.all.byGroup[group.key]));
+    frag.append(toggle, body);
+  }
+
+  frag.append(subscriptionSectionHead(t('subscriptions.chart.title'), t('subscriptions.chart.months', { count: 12 })));
+  const chartCard = document.createElement('section');
+  chartCard.className = 'subs-card subs-spend';
+  chartCard.append(subscriptionSpendBars(list, groups, today));
+  frag.append(chartCard);
+
+
+  // A redraw replaces every control; keyboard focus stays on the same one,
+  // found by the record it belongs to, or by its place among its kind.
+  const active = panel.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+  const activeKey = active?.closest('[data-key]')?.getAttribute('data-key') || '';
+  const activeClass = active?.classList.length ? `.${[...active.classList].map((name) => CSS.escape(name)).join('.')}` : '';
+  const activeIndex = activeClass ? [...panel.querySelectorAll(activeClass)].indexOf(/** @type {HTMLElement} */ (active)) : -1;
+  const scrollTop = panel.scrollTop;
+  panel.replaceChildren(frag);
+  panel.scrollTop = scrollTop;
+  if (activeClass) {
+    const scope = activeKey ? panel.querySelector(`[data-key="${CSS.escape(activeKey)}"]`) : null;
+    const same = scope ? (scope.matches(activeClass) ? scope : scope.querySelector(activeClass)) : panel.querySelectorAll(activeClass)[activeIndex];
+    /** @type {HTMLElement | null | undefined} */ (same)?.focus({ preventScroll: true });
+  }
+  playSubscriptionFigures();
+}
+
 function renderHome() {
   if (!els.homePanel) return;
   const period = state.stats?.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
@@ -9278,31 +9806,44 @@ function renderHome() {
   }
   let sessionRows;
   const limitMotion = homeLimitMotion.capture(els.homePanel);
-  const nodes = moduleIds.map((id) => {
-    if (id === 'limits') return renderHomeLimitModule();
-    if (state.periodLoadingReason && heldTitles[id]) {
-      return homeGhostModule(id, t(heldTitles[id]), id, {
+  const renderedModules = [];
+  for (const id of moduleIds) {
+    let node;
+    if (id === 'limits') node = renderHomeLimitModule();
+    else if (id === 'subscriptions') node = renderHomeSubscriptionsModule();
+    else if (state.periodLoadingReason && heldTitles[id]) {
+      node = homeGhostModule(id, t(heldTitles[id]), id, {
         reason: state.periodLoadingReason,
         pending: true,
         count: Math.min(HOME_GHOST_ROWS, homeModulePreferencesApi.homeModuleCount(state.settings, id))
       });
-    }
-    if (id === 'tool') return renderHomeToolModule(period);
-    if (id === 'device') return renderHomeDeviceModule();
-    if (id === 'model') return renderHomeModelModule(period);
-    if (id === 'session') {
+    } else if (id === 'tool') node = renderHomeToolModule(period);
+    else if (id === 'device') node = renderHomeDeviceModule();
+    else if (id === 'model') node = renderHomeModelModule(period);
+    else if (id === 'session') {
       sessionRows = window.TokenMonitorEdgeDockPresentation.recentSessionRows(state.stats, homeModulePreferencesApi.homeModuleCount(state.settings, 'session'), { ...sessionPresentationOptions(), includeRunningBeyondCap: true });
-      return renderHomeSessionModule(sessionRows);
-    }
-    if (homeModulePreferencesApi.isPluginModuleId(id)) return renderHomePluginModule(id);
-    return renderHomeTrendsModule();
-  });
-  for (let index = 0; index < nodes.length; index++) {
-    const next = nodes[index];
-    if (next.dataset.pluginRef) continue;
-    const current = [...els.homePanel.children].find(node => node.classList.contains(`home-module-${moduleIds[index]}`));
-    nodes[index] = rendererDom.reconcile(current, next);
+      node = renderHomeSessionModule(sessionRows);
+    } else if (homeModulePreferencesApi.isPluginModuleId(id)) node = renderHomePluginModule(id);
+    else node = renderHomeTrendsModule();
+    if (node) renderedModules.push({ id, node });
   }
+  const usageHeightChanges = [];
+  const nodes = renderedModules.map(({ id, node }, index) => {
+    if (node.dataset.pluginRef) return node;
+    const current = [...els.homePanel.children].find((candidate) => candidate.classList.contains(`home-module-${id}`));
+    if (current && (id === 'tool' || id === 'model') && !prefersReducedMotion()) {
+      const changed = current.classList.contains('home-module-compact-empty') !== node.classList.contains('home-module-compact-empty');
+      const running = current.getAnimations().find(animation => animation.id === 'home-usage-height');
+      if (changed || running) {
+        // Rows can arrive during expansion. Retarget from the measured height
+        // and keep the original deadline unless the empty state changes again.
+        const duration = changed ? 180 : Number(running.effect.getTiming().duration) - Number(running.currentTime);
+        usageHeightChanges.push({ index, from: current.getBoundingClientRect().height, duration });
+        running?.cancel();
+      }
+    }
+    return rendererDom.reconcile(current, node);
+  });
   // Reconcile siblings without detaching retained plugin controls. Collector
   // pushes must not discard focused drafts or cancel captured drawing gestures.
   // A module-level selector places author controls beside the module. Reorder
@@ -9318,6 +9859,16 @@ function renderHome() {
   // must never observe the page with its retained content/scroll range missing.
   for (const child of [...els.homePanel.children]) {
     if (!ordered.includes(child)) child.remove();
+  }
+  // Animate the layout itself so following modules move with it and rows stay clipped.
+  for (const { index, from, duration } of usageHeightChanges) {
+    const module = nodes[index];
+    const to = module.getBoundingClientRect().height;
+    if (duration <= 0 || Math.abs(to - from) < 1) continue;
+    const frame = (height) => ({ height: `${height}px`, minHeight: '0px', overflow: 'clip', alignContent: 'start' });
+    module.animate([frame(from), frame(to)], {
+      id: 'home-usage-height', duration, easing: 'cubic-bezier(.25,.6,.3,1)'
+    });
   }
   // Attached now, so meters and readings can measure and animate. Page entry
   // grows the meters from zero like the other breakdowns' bars.
@@ -9422,7 +9973,7 @@ function render({ fromSearch = false } = {}) {
   pluginViewHost?.refreshContext({ includeContent: false });
   if (pluginContent) {
     const target = `main.${state.breakdown}.content`;
-    const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, status: els.serviceStatusPanel };
+    const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
     const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
     const visible = visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed;
     pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
@@ -9446,14 +9997,16 @@ function renderStatsPending() {
   els.sessionToolSubtotal?.classList.add('hidden');
   els.shell.classList.toggle('session-mode', state.breakdown === 'session');
   els.shell.classList.toggle('home-mode', state.breakdown === 'home');
+  els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
   renderViewSwitcher();
   els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
-  const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, status: els.serviceStatusPanel };
+  const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
   for (const [id, panel] of Object.entries(panels)) panel?.classList.toggle('hidden', id !== state.breakdown);
   els.breakdown.classList.toggle('hidden', Boolean(panels[state.breakdown]));
   if (state.breakdown === 'home') renderHome();
   else if (state.breakdown === 'limits') renderLimits();
   else if (state.breakdown === 'trends') renderTrends();
+  else if (state.breakdown === 'subscriptions') renderSubscriptionsPanel();
   else if (state.breakdown === 'status') { ensureServiceStatusTicker(); renderServiceStatus(); }
   else renderPeriodLoadingRows(state.periodLoadingReason);
 }
@@ -9477,7 +10030,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     stopHomeSessionRepaint(); stopSessionStatusRepaint(); stopServiceStatusTicker(); hideHomeActivityTooltip(); hideHomeTrendTooltip();
     cancelNumberAnimation();
     state.openSession = null;
-    for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.serviceStatusPanel,
+    for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.subscriptionsPanel, els.serviceStatusPanel,
       els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.viewBackRow]) panel?.classList.add('hidden');
     els.shell.classList.remove('home-mode', 'session-mode');
     renderViewSwitcher(); signalContentReady();
@@ -9539,6 +10092,8 @@ function renderAppContent({ fromSearch = false } = {}) {
     state.currentTotal = totalUnknown ? 0 : Number(period.totalTokens || 0);
   }
   if (messageKey && !state.periodLoadingReason) {
+    // Leaving Subscriptions for a held view still swaps its scope tabs back.
+    els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
     els.sessionSortToggle.classList.add('hidden');
     els.sessionSearchToggle.classList.add('hidden');
     els.sessionSearchHost.classList.add('hidden');
@@ -9585,6 +10140,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (!state.refreshBusy && !state.refreshFeedbackTimer) setRefreshButtonState('idle');
   els.shell.classList.toggle('session-mode', state.breakdown === 'session');
   els.shell.classList.toggle('home-mode', state.breakdown === 'home');
+  els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
   syncSessionSearchChrome();
   if (state.breakdown !== 'session' || state.openSession) els.sessionPagerHost.classList.add('hidden');
   els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
@@ -9597,6 +10153,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
     els.limitsPanel.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.homePanel.classList.remove('hidden');
     renderHome();
   } else if (state.breakdown === 'limits') {
@@ -9604,6 +10161,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.breakdown.classList.add('hidden');
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.limitsPanel.classList.remove('hidden');
     maybeFetchCodexResetForecast();
     renderLimits();
@@ -9612,13 +10170,23 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.breakdown.classList.add('hidden');
     els.limitsPanel.classList.add('hidden');
     els.serviceStatusPanel?.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.trendsPanel.classList.remove('hidden');
     renderTrends();
+  } else if (state.breakdown === 'subscriptions') {
+    els.homePanel.classList.add('hidden');
+    els.breakdown.classList.add('hidden');
+    els.limitsPanel.classList.add('hidden');
+    els.trendsPanel.classList.add('hidden');
+    els.serviceStatusPanel?.classList.add('hidden');
+    els.subscriptionsPanel?.classList.remove('hidden');
+    renderSubscriptionsPanel();
   } else if (state.breakdown === 'status') {
     els.homePanel.classList.add('hidden');
     els.breakdown.classList.add('hidden');
     els.limitsPanel.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.serviceStatusPanel?.classList.remove('hidden');
     renderServiceStatus();
   } else if (state.openSession) {
@@ -9627,6 +10195,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.limitsPanel.classList.add('hidden');
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.homePanel.classList.add('hidden');
     els.breakdown.classList.add('hidden');
     if (state.openSession.kind === 'session-group') {
@@ -9655,6 +10224,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.limitsPanel.classList.add('hidden');
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
+    els.subscriptionsPanel?.classList.add('hidden');
     els.breakdown.classList.remove('hidden');
     if (state.periodLoadingReason) {
       renderPeriodLoadingRows(state.periodLoadingReason);
@@ -9809,7 +10379,6 @@ async function refreshStats(options = {}) {
   }
   try {
     const nextStats = await window.tokenMonitor.getStats(options);
-    observeLiveTokenRate(nextStats);
     allTimeSessions.invalidate();
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(nextStats));
     observeDisplayLiveTokenRates(nextStats);
@@ -9898,7 +10467,7 @@ function setPeriod(period) {
 
 function setBreakdown(breakdown, options = {}) {
   const next = normalizeInitialViewValue(breakdown, viewBreakdownValues, state.breakdown);
-  directBreakdownOverride = options.allowHidden === true ? next : null;
+  directBreakdownOverride = options.allowHidden === true || options.fromHome === true ? next : null;
   if (next === state.breakdown) {
     publishViewState();
     return false;
@@ -10657,6 +11226,20 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   document.documentElement.classList.toggle('floating-bubble-collapsed-right', side === 'right');
   document.body.classList.toggle('floating-bubble-collapsed-left', side === 'left');
   document.body.classList.toggle('floating-bubble-collapsed-right', side === 'right');
+  // Suspend an open subscription sheet popover while collapsed to the bubble so
+  // its top-layer dialog and scrim never cover the bubble's expand button, and
+  // restore it on expansion without disturbing the draft or its write base.
+  if (els.subscriptionAddDetails && subscriptionEditorOpen()) {
+    const shown = els.subscriptionAddDetails.matches(':popover-open');
+    if (state.floatingBubble.collapsed && shown) {
+      els.subscriptionAddDetails.hidePopover();
+    } else if (!state.floatingBubble.collapsed) {
+      if (!shown) els.subscriptionAddDetails.showPopover();
+      if (els.subscriptionAddDetails.matches(':popover-open') && !els.subscriptionAddDetails.contains(document.activeElement)) {
+        els.subscriptionAddDetails.focus({ preventScroll: true });
+      }
+    }
+  }
   const title = t('floatingBubble.expand');
   if (els.floatingBubbleTab) {
     els.floatingBubbleTab.setAttribute('aria-label', title);
@@ -14201,7 +14784,7 @@ function antigravityAcpSourceGroup(sources) {
   disclosure.className = 'tool-health-auto-source';
   disclosure.open = antigravityAcpDisclosureOpen;
   const summary = document.createElement('summary');
-  summary.textContent = 'T3 Code ACP';
+  summary.textContent = 'Antigravity ACP';
   summary.addEventListener('click', (event) => {
     event.preventDefault();
     antigravityAcpDisclosureOpen = !disclosure.open;
@@ -17014,6 +17597,9 @@ els.appTitleMark?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.liveDot?.addEventListener('click', suppressTokenRateClickAfterHold);
 els.appTitleMark?.addEventListener('click', toggleTokenRateMode);
 els.liveDot?.addEventListener('click', toggleTokenRateMode);
+if (els.liveTokenRate && els.liveTokenRateCard && els.liveTokenRateCardBody) {
+  bindLiveTokenRateCard(els.liveTokenRate, els.liveTokenRateCard, els.liveTokenRateCardBody, () => renderLiveTokenRate(true));
+}
 els.liveTokenRate?.addEventListener('click', toggleTokenRateMode);
 
 els.languageInput?.addEventListener('change', async () => {
@@ -17092,25 +17678,15 @@ els.maskLimitAccountEmailsInput.addEventListener('change', async () => {
   await saveSettings({ maskLimitAccountEmails: els.maskLimitAccountEmailsInput.checked });
   renderLimits();
 });
+// While a record is open the add button starts a new one in its place; over
+// a new one it closes the sheet.
 els.subscriptionAddToggle?.addEventListener('click', () => {
-  const opening = els.subscriptionAddDetails?.classList.contains('hidden');
-  if (opening) {
+  if (els.subscriptionAddDetails?.classList.contains('hidden') || state.subscriptionEditingId) {
     beginSubscriptionAdd();
-    return;
-  }
-  if (state.subscriptionEditingId) {
-    closeSubscriptionEditor({ onClosed: openSubscriptionAddEditor });
     return;
   }
   closeSubscriptionEditor();
 });
-els.subscriptionProviderInput?.addEventListener('change', () => {
-  renderSubscriptionPickers();
-  applySubscriptionAccountSelection();
-});
-els.subscriptionAccountInput?.addEventListener('change', applySubscriptionAccountSelection);
-els.subscriptionStartDateInput?.addEventListener('change', syncSubscriptionDateBounds);
-els.subscriptionAutoRenewInput?.addEventListener('change', setSubscriptionRenewalFieldMode);
 els.subscriptionOrphanAdopt?.addEventListener('click', async () => {
   try {
     applySubscriptionSettings(await window.tokenMonitor.adoptOrphanedSubscriptions());
@@ -17135,18 +17711,80 @@ els.subscriptionOrphanDiscard?.addEventListener('click', async () => {
   }
   renderSubscriptionSettings();
 });
-for (const input of els.subscriptionKindInputs || []) {
-  input.addEventListener('change', setSubscriptionFormMode);
-}
-// The ledger prints its amounts in the picked currency, so it has to redraw when
-// that changes.
-els.subscriptionCurrencyInput?.addEventListener('change', () => {
-  syncSubscriptionAmountPrecision();
-  renderSubscriptionTopUpEntries();
+els.subscriptionScopeTabs?.addEventListener('click', (event) => {
+  const tab = event.target.closest('.tab[data-scope]');
+  if (!tab || tab.dataset.scope === state.subscriptionsHeroScope) return;
+  state.subscriptionsHeroScope = tab.dataset.scope;
+  renderSubscriptionsPanel();
 });
-els.subscriptionTopUpAddButton?.addEventListener('click', addSubscriptionTopUpEntry);
-els.subscriptionSubmit?.addEventListener('click', submitSubscription);
-els.subscriptionCancelEdit?.addEventListener('click', () => closeSubscriptionEditor());
+els.subscriptionCloseEditor?.addEventListener('click', () => closeSubscriptionEditor());
+// Whatever a press inside the open sheet changes (Edit, Cancel, a plan card, a
+// picked service) resizes it on the settings accordion's curve instead of
+// jumping; the editor moves its own content between steps. Measured on the
+// next frame, after every handler of the event has run and before it is painted.
+function morphSubscriptionSheet() {
+  const sheet = els.subscriptionAddDetails;
+  const sheetSettled = () => sheet.matches(':popover-open') && !sheet.classList.contains('hidden') && !sheet.classList.contains('is-dragging');
+  if (!sheet || !sheetSettled() || prefersReducedMotion()) return;
+  const from = sheet.getBoundingClientRect().height;
+  requestAnimationFrame(() => {
+    if (!sheetSettled()) return;
+    // A block inside easing its own height open or shut (subscriptionUi.reveal)
+    // sits at its first frame now; the sheet is measured with those blocks at
+    // their last, or it would ease towards a height it then jumps past.
+    const easing = sheet.getAnimations({ subtree: true }).filter((animation) => animation.effect?.target !== sheet
+      && animation.effect?.getKeyframes?.().some((frame) => 'height' in frame));
+    const times = easing.map((animation) => animation.currentTime);
+    for (const animation of easing) animation.currentTime = animation.effect.getComputedTiming().endTime;
+    const to = sheet.getBoundingClientRect().height;
+    easing.forEach((animation, index) => { animation.currentTime = times[index]; });
+    if (Math.abs(to - from) >= 1) {
+      sheet.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' });
+    }
+  });
+}
+els.subscriptionAddDetails?.addEventListener('click', morphSubscriptionSheet, true);
+els.subscriptionAddDetails?.addEventListener('change', morphSubscriptionSheet, true);
+// A sheet goes away the ways sheets do: a press on the dimmed list, Escape, or
+// a pull down on its grabber past a short threshold.
+els.subscriptionSheet?.querySelector('.subscription-sheet-scrim')?.addEventListener('click', () => closeSubscriptionEditor());
+els.subscriptionAddDetails?.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeSubscriptionEditor();
+});
+(() => {
+  const details = els.subscriptionAddDetails;
+  const grabber = details?.querySelector('.subscription-sheet-grabber');
+  if (!details || !grabber) return;
+  let startY = null;
+  grabber.addEventListener('pointerdown', (event) => {
+    startY = event.clientY;
+    grabber.setPointerCapture(event.pointerId);
+    details.classList.add('is-dragging');
+  });
+  grabber.addEventListener('pointermove', (event) => {
+    if (startY === null) return;
+    details.style.transform = `translateY(${Math.max(0, event.clientY - startY)}px)`;
+  });
+  /** @param {PointerEvent} event @param {boolean} completed */
+  const release = (event, completed) => {
+    if (startY === null) return;
+    const pulled = event.clientY - startY;
+    startY = null;
+    details.classList.remove('is-dragging');
+    // Only a finished swipe dismisses: a cancelled one must not drop the draft.
+    if (completed && pulled > 80) closeSubscriptionEditor();
+    else details.style.transform = '';
+  };
+  grabber.addEventListener('pointerup', (event) => release(event, true));
+  grabber.addEventListener('pointercancel', (event) => release(event, false));
+})();
+els.subscriptionEndedToggle?.addEventListener('click', () => {
+  state.subscriptionSettingsShowEnded = state.subscriptionSettingsShowEnded !== true;
+  renderSubscriptionRows();
+});
 for (const input of els.showLimitUsedInputs || []) {
   input.addEventListener('change', async () => {
     if (input.checked) await saveSettings({ showLimitUsed: input.value === 'used' });
@@ -17454,17 +18092,12 @@ els.showLiveTokenRateInput.addEventListener('change', async () => {
   const liveRateHasScope = state.settings.showLiveTokenRate
     && tokenRateApi.isSharedSyncMode(state.settings.hubMode);
   els.liveTokenRateScopeRow?.classList.toggle('hidden', !liveRateHasScope);
-  if (state.settings.showLiveTokenRate) observeLiveTokenRate(state.stats);
   renderLiveTokenRate();
   await saveAppearanceFromControls();
-  if (state.settings.showLiveTokenRate) observeLiveTokenRate(state.stats);
   renderLiveTokenRate();
 });
-async function saveLiveTokenRateScope(scope) {
-  await saveSettings({ liveTokenRateScope: scope });
-  resetLiveTokenRateTracking();
-  observeLiveTokenRate(state.stats);
-  renderLiveTokenRate();
+function saveLiveTokenRateScope(scope) {
+  return saveSettings({ liveTokenRateScope: scope });
 }
 els.liveTokenRateScopeInput?.addEventListener('change', () => saveLiveTokenRateScope(
   els.liveTokenRateScopeInput.value === 'device' ? 'device' : 'all'
@@ -18188,6 +18821,7 @@ function handleWindowVisibilityChange() {
   const settingsVisible = isSettingsSurfaceVisible();
   if (settingsDomSyncPending || (settingsVisible && !isNativeWindowTransfer())) syncSettingsForm();
   statsRenderScheduler.flush();
+  if (liveTokenRateRenderPending && !isRendererWindowHidden()) renderLiveTokenRate();
   if (settingsVisible) {
     renderConnectionStatus();
     // syncSettingsForm() is not a stats render, so a window revealed straight
@@ -18208,6 +18842,10 @@ window.tokenMonitor.onWindowVisibilityPush?.((visible) => {
 window.tokenMonitor.onWindowSummoned(() => windowActivationFocus.summon());
 window.tokenMonitor.onWindowSummonCancelled(() => windowActivationFocus.cancel());
 
+window.tokenMonitor.onLiveTokenRatePush?.((reading) => {
+  widgetLiveRate = reading;
+  renderLiveTokenRate();
+});
 window.tokenMonitor.onStatsPush?.((payload) => {
   if (!payload) return;
   if (payload.event === 'session-activity') {
@@ -18255,7 +18893,6 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     if (payload.data?.icloud) state.icloudStatus = payload.data.icloud;
     allTimeSessions.invalidate();
     state.stats = sessionStatsForDisplay(allTimeSessions.attach(incomingStats));
-    observeLiveTokenRate(state.stats);
     observeDisplayLiveTokenRates(state.stats);
     if (typeof signalHibernateRevealIfReady === 'function') signalHibernateRevealIfReady();
     applyCodexActiveAccountFromStats();
@@ -19875,7 +20512,15 @@ function renderExternalProviderStatus(providerName) {
   }
   if (!retained && statusEl && limitAccountForm(providerName)?.accountSlots && !limitAccountForm(providerName)?.accountSlotOwner) {
     const summary = accountSlotPanels.get(providerName)?.summary();
-    setCursorStatusText(statusEl, summary?.total ? t('settings.slots.connectedCount', summary) : t(limitAccountForm(providerName).emptyKey));
+    if (summary?.total) {
+      setCursorStatusText(statusEl, t('settings.slots.connectedCount', summary));
+      return;
+    }
+    const cliSetup = providerName === 'volcengine' && limitProviderEnabled(providerName)
+      && strictLocalProviderStatuses(providerName).find(row => row.source === 'cli' && row.status === 'notConfigured' && !row.stale);
+    setCursorStatusText(statusEl, cliSetup
+      ? translatedLimitProviderTag(limitProviderPresentationApi.limitProviderStatusLabel(cliSetup))
+      : t(limitAccountForm(providerName).emptyKey));
     return;
   }
   if (!config || !statusEl || !openBtn || !logoutBtn || !manualPanel || !errorEl) return;

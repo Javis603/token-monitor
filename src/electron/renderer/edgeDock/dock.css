@@ -40,7 +40,6 @@ html, body.edge-dock {
 .edge-dock-stat-label,
 .edge-dock-stat-headline strong,
 .edge-dock-usage-tokens,
-.edge-dock-rate-figure,
 .edge-dock-plugin-cell .pv-compact-label,
 .edge-dock-plugin-cell .pv-compact-value,
 .edge-dock-plugin-cell .pv-compact-caption {
@@ -867,6 +866,11 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
    widget stylesheet this page also loads — including the two-column grid, so a
    card pairs Session with Weekly exactly as the page does. What is left here is
    what a 280px card needs that a resizable page does not. */
+/* Let a plan label truncate within the card instead of growing the shared
+   account column and pushing every account's weekly quota past the edge. */
+.edge-dock-accounts :is(.limit-row, .limit-account-list) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .edge-dock-accounts .limit-windows {
   gap: 9px 12px;
 }
@@ -1006,76 +1010,18 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 .edge-dock-cache-hit-value { font-size: 12px; }
 .edge-dock-cache-hit-details { border-top: 1px solid var(--line); padding-top: 10px; }
 
-.edge-dock-rate-figure {
-  position: relative;
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  width: fit-content;
-  margin: -2px -6px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-.edge-dock-rate-figure:hover { background: rgba(var(--overlay-rgb), 0.07); }
-.edge-dock-rate-swap {
-  position: absolute;
-  right: -12px;
-  top: 0;
-  color: var(--muted);
-  font-size: 12px;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-.edge-dock-rate-figure:hover .edge-dock-rate-swap { opacity: 1; }
-.edge-dock-rate-headline .edge-dock-rate-unit { color: var(--muted); font-size: 13px; font-weight: 600; }
+.edge-dock-card.live-rate-card { padding: var(--live-rate-card-padding); }
 .edge-dock-card-head.is-inline {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
 }
-.edge-dock-rate-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 10.5px;
-  min-width: 0;
-  max-width: 55%;
+.edge-dock-card .live-rate-models {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
-.edge-dock-rate-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edge-dock-rate-dot {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 5px;
-  border-radius: 50%;
-  background: var(--muted);
-  opacity: 0.5;
-}
-.edge-dock-rate-status.is-live .edge-dock-rate-dot { background: var(--success); opacity: 1; }
-.edge-dock-rate-overview {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 42%;
-  align-items: center;
-  gap: 12px;
-  margin: 2px 0;
-}
-.edge-dock-rate-overview.is-idle .edge-dock-rate-headline { color: var(--muted); }
-.edge-dock-rate-overview.is-burn .edge-dock-rate-figure strong { font-size: 24px; }
-.edge-dock-rate-overview.is-burn .edge-dock-rate-unit { font-size: 11px; }
-.edge-dock-rate-chart { min-width: 0; color: color-mix(in srgb, var(--text) 65%, var(--accent)); }
-.edge-dock-rate-chart svg { display: block; width: 100%; height: 52px; overflow: visible; }
-.edge-dock-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-.edge-dock-rate-overview.is-idle .edge-dock-rate-chart { opacity: 0.7; }
-.edge-dock-rate-chart .edge-dock-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
-.edge-dock-rate-chart circle { fill: currentColor; }
-.edge-dock-rate-figure:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* ---- Type scale ----------------------------------------------------------
    Only the card's own blocks are sized here. Its Limits rows are the view's,
@@ -1101,7 +1047,6 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 .edge-dock-stat-headline { gap: 6px; margin: -2px 0 2px; }
 .edge-dock-stat-headline strong { font-size: 30px; font-weight: 500; line-height: 1.05; }
 .edge-dock-stat-headline span { font-size: 11px; line-height: 1.2; }
-.edge-dock-rate-status { font-size: 10px; }
 
 /* ---- Motion -------------------------------------------------------------- */
 
@@ -1115,6 +1060,19 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
 }
 .edge-dock-root[data-side="left"] { --edge-dock-rail-shift: -14px; }
 .edge-dock-root.is-revealing { animation: edge-dock-rail-in 150ms cubic-bezier(0.33, 1, 0.68, 1) both; }
+
+/* An always-visible rail unfurls instead: the main process grows its silhouette
+   from the centre outward, and the cells fade in where the body has reached. */
+.edge-dock-content.is-unfurling {
+  /* The fade sits in the shoulders, outside the body, so the mask is fully
+     opaque over every cell by the last frame and dropping it changes nothing. */
+  --edge-dock-unfurl-feather: 24px;
+  mask-image: linear-gradient(to bottom,
+    transparent calc(var(--edge-dock-unfurl-top) - var(--edge-dock-unfurl-feather)),
+    #000 var(--edge-dock-unfurl-top),
+    #000 var(--edge-dock-unfurl-bottom),
+    transparent calc(var(--edge-dock-unfurl-bottom) + var(--edge-dock-unfurl-feather)));
+}
 
 @keyframes edge-dock-card-in {
   from { opacity: 0; transform: translateY(var(--edge-dock-card-enter-shift)); }
@@ -1152,23 +1110,6 @@ html.edge-dock-reduced-motion .edge-dock-root * {
   white-space: nowrap;
   border: 0;
 }
-
-.edge-dock-rate-details {
-  gap: 8px;
-}
-.edge-dock-rate-model {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) max-content;
-  align-items: center;
-  column-gap: 7px;
-  font-size: 11px;
-  line-height: 1.4;
-}
-.edge-dock-rate-model .edge-dock-mark { width: 12px; height: 12px; }
-.edge-dock-rate-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edge-dock-rate-model-value { color: var(--muted); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.edge-dock-rate-device { color: var(--muted); font-size: 10px; line-height: 1.4; }
-.edge-dock-rate-device.is-separated { margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--row-divider); }
 
 .edge-dock-cost-reading { display: inline-flex; align-items: center; gap: 3px; }
 

@@ -155,15 +155,17 @@ test('fetchVolcengineLimits posts the signed Volcengine Coding Plan request', as
   assert.match(requests[0].init.headers.Authorization, /^HMAC-SHA256 Credential=AKLT-test\//);
 });
 
-test('fetchVolcengineLimits probes Ark API key request headers', async () => {
+test('fetchVolcengineLimits probes Ark API key request headers with current Coding Plan models', async () => {
   const requests = [];
   const [provider] = await fetchVolcengineLimits(
-    { volcengineAccessKeyId: 'ark-test' },
+    { volcengineApiKey: 'ark-test' },
     {
       env: {},
       now: () => Date.parse('2026-07-06T00:00:00Z'),
       fetch: async (url, init) => {
-        requests.push({ url: String(url), init });
+        const { model } = JSON.parse(init.body);
+        requests.push({ url: String(url), init, model });
+        if (model !== 'doubao-seed-2.1-lite') return new Response(null, { status: 404 });
         return {
           ok: true,
           status: 200,
@@ -192,7 +194,7 @@ test('fetchVolcengineLimits probes Ark API key request headers', async () => {
   assert.equal(provider.windows[0].usedPercent, 30);
   assert.equal(provider.windows[0].resetsAt, '2026-07-06T02:00:00.000Z');
   assert.equal(requests[0].url, 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions');
-  assert.equal(JSON.parse(requests[0].init.body).model, 'doubao-seed-2.0-code');
+  assert.deepEqual(requests.map(request => request.model), ['ark-code-latest', 'doubao-seed-2.1-lite']);
   assert.equal(requests[0].init.headers.Authorization, 'Bearer ark-test');
 });
 

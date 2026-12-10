@@ -225,16 +225,32 @@ code { font-family: var(--mono); }
   .nav { gap: 10px; }
   .brand { gap: 8px; }
   .nav-actions { gap: 4px; }
-  .nav-docs-link, .nav-github-label { display: none; }
-  .nav-github-link, .nav-icon-btn { padding: 0 8px; }
-  .nav-cta { padding: 0 12px; margin-left: 0; }
+  .nav-github-label { display: none; }
+  .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 8px; }
+  .nav-cta { display: none; }
 }
 
-@media (max-width: 370px) {
+@media (max-width: 520px) {
   .nav .brand span { display: none; }
+}
+
+@media (max-width: 390px) {
+  .nav-docs-link { font-size: 12.5px; }
   .nav { position: relative; }
   .lang-menu { position: static; }
 }
+
+.noscript-note {
+  margin-top: 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+.noscript-note a { color: var(--mint); text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- Buttons ---------- */
 .btn {

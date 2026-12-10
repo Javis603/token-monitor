@@ -861,3 +861,32 @@ test('edge dock billing cycle alone has no synced read without History', () => {
   assert.equal(context.edgeDockPeriodRead, null);
   assert.equal(reads, 1);
 });
+
+test('native billing-cycle range uses the configured start day', () => {
+  const source = read('app.js');
+  const fn = source.match(/function currentNativeRangeSnapshot\([^)]*\) \{[\s\S]*?\n\}/)[0];
+  const state = { period: 'cycle', stats: {}, settings: { billingCycleStartDay: 15 } };
+  const context = {
+    state, statsWithNativeRangePeriods: stats => stats,
+    fixedPeriodRangesApi: { nativeRangeSnapshot: (_period, _stats, options) => options.cycleStartDay },
+    fixedPeriodTodayKey: () => '2026-11-25', currentCalendarLocale: () => 'en-GB'
+  };
+  vm.runInNewContext(fn, context);
+  assert.equal(context.currentNativeRangeSnapshot(), 15);
+});
+
+test('synced billing-cycle reads never replace the configured History total', async () => {
+  const { context, state, reads } = syncedRangeHarness();
+  state.period = 'cycle';
+  state.settings.billingCycleStartDay = 15;
+  assert.equal(context.syncedFixedPeriodKey(), '');
+  context.requestSyncedFixedPeriod();
+  assert.equal(await context.readSyncedFixedPeriod('cycle', 'cycle-key'), null);
+  assert.equal(reads.length, 0);
+
+  state.period = 'today';
+  context.shownPeriodOrder = () => ['cycle', 'week'];
+  context.warmSyncedFixedPeriod();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].period, 'week');
+});

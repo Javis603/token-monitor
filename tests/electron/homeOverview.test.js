@@ -436,6 +436,7 @@ function fakeElement() {
     children: [],
     attributes: {},
     classList: { add: (name) => classes.add(name), contains: (name) => classes.has(name) },
+    addEventListener() {},
     append(...children) { this.children.push(...children); },
     setAttribute(name, value) { this.attributes[name] = value; }
   };
@@ -483,31 +484,47 @@ for (const { name, settings, mode = 'local', expected, pending } of [
   });
 }
 
-for (const { name, nativeRangesPending, expected } of [
-  { name: 'the first scan is still landing', nativeRangesPending: true, expected: 'home.usageCollecting' },
-  { name: 'the scan settled with no usage', nativeRangesPending: undefined, expected: 'home.noTools' }
+for (const { kind, render, title, empty } of [
+  { kind: 'tool', render: 'renderHomeToolModule', title: 'home.tools', empty: 'home.noTools' },
+  { kind: 'model', render: 'renderHomeModelModule', title: 'home.models', empty: 'home.noModels' }
 ]) {
-  test(`Home usage modules say why they are empty when ${name}`, () => {
-    const { shell, homeModuleShell } = fakeHomeShell();
-    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeUsageGhostModule'])}\nhomeUsageGhostModule('tool', 'home.tools', 'home.noTools');`, {
-      state: { settings: { homeModuleCounts: { tool: 5 } }, stats: { nativeRangesPending } },
+  test(`Home ${kind} replaces loading ghosts with one empty line when the scan settles`, () => {
+    const state = { settings: { homeModuleCounts: { [kind]: 5 } }, stats: { nativeRangesPending: true } };
+    const renderModule = vm.runInNewContext(`${appConstants(['HOME_GHOST_ROWS'])}\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeEmptyUsageModule', 'homeModuleShell', render])}\n${render};`, {
+      state,
       homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
-      homeModuleShell,
+      homeOverviewApi: { homeToolRows, homeModelRows },
+      homeToolSourceRows: () => [],
+      modelRowsForPeriod: () => [],
+      VIEW_ICON_CLASSES: {},
       document: { createElement: fakeElement },
       t: (key) => key
     });
-    assert.equal(shell.meta, expected);
-    assert.equal(shell.module.classList.contains('is-pending'), nativeRangesPending === true);
-    const [list] = shell.body.children;
+
+    const period = { totalTokens: 0 };
+    const loading = renderModule(period);
+    assert.equal(loading.attributes['aria-label'], `${title}: home.usageCollecting`);
+    assert.equal(loading.classList.contains('is-pending'), true);
+    const [list] = loading.children[1].children;
     assert.equal(list.children.length, 3, 'ghosts cap at three rows');
-    assert.ok(list.children.every((row) => row.className === 'home-list-row home-tool-row is-ghost'));
+    assert.ok(list.children.every((row) => row.className === `home-list-row home-${kind}-row is-ghost`));
+
+    state.stats = {};
+    const settled = renderModule(period);
+    assert.equal(settled.classList.contains('is-pending'), false);
+    const [heading, body] = settled.children;
+    const [titleWrap, headingEnd] = heading.children;
+    assert.equal(titleWrap.children[0].textContent, title);
+    assert.equal(headingEnd.children.length, 1, 'only the jump icon shares the heading');
+    assert.deepEqual(body.children.map((row) => row.textContent), [empty]);
+    assert.equal(settled.attributes['aria-description'], empty);
   });
 }
 
 for (const { mode, compact } of [{ mode: 'compact', compact: true }, { mode: 'detailed', compact: false }]) {
   test(`Home session ghosts follow the ${mode} session layout`, () => {
     const { shell, homeModuleShell } = fakeHomeShell();
-    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeUsageGhostModule'])}\nhomeUsageGhostModule('session', 'home.sessions', 'home.noSessions');`, {
+    vm.runInNewContext(`const HOME_GHOST_ROWS = 3;\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeEmptyUsageModule'])}\nhomeEmptyUsageModule('session', 'home.sessions', 'home.noSessions');`, {
       state: { settings: { homeSessionDisplayMode: mode }, stats: {} },
       homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
       homeModuleShell,
@@ -1405,6 +1422,52 @@ test('Home drops the rows unchecked on a provider\'s usage-item list, MiMo\'s sy
   const byProvider = Object.fromEntries(rows.map((row) => [row.providerId, row.windows.map((window) => window.label)]));
   assert.deepEqual(byProvider.claude, ['Session']);
   assert.deepEqual(byProvider.mimo, ['Balance']);
+});
+
+test('Home displays Codex credits without inferring a quota percentage and respects hiding credits', () => {
+  const usageItems = require('../../src/shared/limits/usageItems');
+  const codexProvider = {
+    provider: 'codex',
+    windows: [
+      { kind: 'session', label: 'Session', remainingPercent: 85 },
+      { kind: 'weekly', label: 'Weekly', remainingPercent: 60 },
+      { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 0, currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const [shown] = homeLimitAccountsForProviders({
+    providers: [codexProvider],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5
+  });
+  assert.equal(shown.lowestRemaining, 60, 'zero top-up credits must not fabricate an exhausted 0% quota');
+  const credits = shown.windows.find((window) => window.metric === 'credits');
+  assert.equal(credits.remaining, 0);
+  assert.equal(credits.currency, 'CREDITS');
+  assert.equal(credits.remainingPercent, null);
+  assert.equal(credits.showMeter, false);
+
+  const [hidden] = homeLimitAccountsForProviders({
+    providers: [codexProvider],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5,
+    isWindowHidden: (providerId, window) => usageItems.isLimitWindowHidden({ codex: ['credits'] }, providerId, window)
+  });
+  assert.deepEqual(hidden.windows.map((window) => window.label), ['Session', 'Weekly']);
+
+  const [unlimited] = homeLimitAccountsForProviders({
+    providers: [{
+      provider: 'codex',
+      windows: [{ kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }]
+    }],
+    providerOptions: [{ id: 'codex', label: 'Codex' }],
+    enabledProviderIds: ['codex'],
+    limit: 5
+  });
+  assert.equal(unlimited.windows.length, 1);
+  assert.equal(unlimited.windows[0].detail, 'Unlimited');
+  assert.equal(unlimited.windows[0].remainingPercent, null);
 });
 
 test('Home withholds a year count until full history is available', () => {

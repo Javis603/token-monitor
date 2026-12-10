@@ -6,6 +6,7 @@ import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
 import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import dashboardModel from "../src/electron/renderer/dashboard/dashboardModel.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
 import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
 
@@ -508,6 +509,107 @@ test("demo preview speed and burn match the dashboard across variable ticks and 
   }
 });
 
+test("the built widget demo sends a live reading when enabled and extends its chart on the next tick", async () => {
+  const { runInNewContext } = await import("node:vm");
+  let now = new Date(2026, 11, 2, 12).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  let refresh;
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.html"),
+    setTimeout() {},
+    clearInterval() {},
+    addEventListener() {}
+  };
+  let snapshot = demoStats(new Date(now));
+  window.parent = { tokenMonitorSiteDemo: {
+    read: () => snapshot,
+    subscribe(callback) { refresh = callback; return () => {}; }
+  } };
+  const tick = () => { snapshot = demoStats(new Date(now), snapshot); refresh(snapshot); };
+  const document = { hidden: false };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, Date: Clock, console
+  });
+  const readings = [];
+  window.tokenMonitor.onLiveTokenRatePush(reading => readings.push(reading));
+  assert.equal(readings.length, 0, "live rate is opt-in");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings.length, 1);
+  assert.ok(readings[0].sample.speed > 0);
+  assert.equal(readings[0].sample.deviceCount, 1, "the local-mode footer reads this device only");
+  assert.ok(readings[0].sample.devices.every(device => device.id === `device:${snapshot.stats.localDeviceId}`));
+  assert.equal(readings[0].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 2);
+  assert.equal(readings[1].history.length, 2);
+  assert.equal(readings[1].history[1].speed, readings[1].sample.speed);
+  refresh({ ...snapshot, liveRate: null, localLiveRate: null });
+  assert.equal(readings[2].sample, null);
+  assert.deepEqual(readings[2].history, readings[1].history, "a missing reading keeps recent chart points");
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: false });
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings.length, 3);
+  await window.tokenMonitor.updateSettings({ showLiveTokenRate: true });
+  assert.equal(readings[3].history.length, 1);
+  await window.tokenMonitor.updateSettings({ hubMode: "client" });
+  assert.equal(readings[4].sample.speed, snapshot.liveRate.speed, "shared mode reads the fleet");
+  assert.ok(readings[4].sample.deviceCount > 1);
+  assert.equal(readings[4].history.length, 1);
+  now += DEMO_UPDATE_MS;
+  tick();
+  assert.equal(readings[5].history.length, 2);
+  await window.tokenMonitor.updateSettings({ liveTokenRateScope: "device" });
+  assert.equal(readings[6].sample.deviceCount, 1);
+  assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
+});
+
+test("the homepage Dashboard finishes its first paint before restoring normal motion", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const frames = [];
+  const messages = [];
+  const listeners = new Map();
+  const style = {};
+  const parent = { postMessage: message => messages.push(message) };
+  const window = {
+    parent,
+    location: new URL("https://example.test/app/src/electron/renderer/dashboard/dashboard.html?embed=hero"),
+    frameElement: { closest: () => ({}) },
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    setTimeout() {}
+  };
+  const document = {
+    createElement: () => style,
+    head: { appendChild() {} },
+    addEventListener() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document, URLSearchParams, console, performance,
+    requestAnimationFrame: callback => frames.push(callback)
+  });
+
+  const { tokenMonitor } = window;
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+  tokenMonitor.dashboard.ready();
+  assert.equal(messages.length, 0);
+  frames.shift()();
+  assert.equal(messages.length, 0, "give the populated frame a paint before revealing it");
+  frames.shift()();
+  assert.deepEqual(messages.map(message => message.event), ["heroReady"]);
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
+
+  listeners.get("message")({
+    source: parent,
+    origin: window.location.origin,
+    data: { type: "tm-demo-hero-visible" }
+  });
+  assert.equal((await tokenMonitor.getSettings()).reduceMotion, "system");
+});
+
 test("homepage captures and new preview frames start from the same demo reading", () => {
   const capture = homepageDemoStats(new Date(2026, 11, 4, 17, 15));
   const visitorTime = new Date(2027, 0, 12, 3, 45);
@@ -527,6 +629,44 @@ test("homepage captures and new preview frames start from the same demo reading"
   assert.ok(next.stats.periods.today.totalTokens > visitor.stats.periods.today.totalTokens);
   assert.equal(next.rateBaselineAt, visitor.sampleAt);
   assert.ok(next.liveRate.speed > 0);
+});
+
+test("homepage Live Flow has no crossing links and staggers the routes from a shared device", () => {
+  const now = new Date(2026, 11, 4, 17, 15);
+  const { stats, history } = homepageDemoStats(now);
+  const { topology } = dashboardModel.buildScopedOverview({
+    stats,
+    history,
+    nowMs: now.getTime(),
+    settings: { dashboardFlowMode: "stagger" }
+  });
+  const { devices, hubs, endpoints, devToHub, hubToEnd } = topology;
+  assert.deepEqual(topology.counts, { devices: 3, hubs: 3, endpoints: 5, activeEdges: 9 });
+  assert.deepEqual(devices.map(({ id }) => id), ["macbook-pro", "mac-mini", "windows-pc"]);
+  assert.deepEqual(hubs.map(({ name }) => name), ["checkout-web", "mobile-app", "data-pipeline"]);
+  assert.deepEqual(devToHub.map(({ id }) => id).sort(), [
+    "d2h:mac-mini->ws:checkout-web",
+    "d2h:mac-mini->ws:mobile-app",
+    "d2h:macbook-pro->ws:checkout-web",
+    "d2h:windows-pc->ws:data-pipeline"
+  ]);
+
+  for (const [links, fromNodes, toNodes] of [[devToHub, devices, hubs], [hubToEnd, hubs, endpoints]]) {
+    const fromRank = new Map(fromNodes.map(({ id }, index) => [id, index]));
+    const toRank = new Map(toNodes.map(({ id }, index) => [id, index]));
+    for (const [index, link] of links.entries()) {
+      for (const other of links.slice(index + 1)) {
+        const fromOrder = fromRank.get(link.from) - fromRank.get(other.from);
+        const toOrder = toRank.get(link.to) - toRank.get(other.to);
+        assert.ok(fromOrder * toOrder >= 0, `${link.id} crosses ${other.id}`);
+      }
+    }
+  }
+
+  const sharedDevice = devices.find(({ flowPhase }) => flowPhase === null);
+  assert.equal(sharedDevice?.id, "mac-mini");
+  const branches = devToHub.filter(({ from }) => from === sharedDevice.id);
+  assert.equal(new Set(branches.map(({ flowPhase }) => flowPhase)).size, 2);
 });
 
 test("homepage daily counters reset at the visitor's midnight", () => {
@@ -576,16 +716,42 @@ test("download prompts recommend macOS on Apple devices and a release chooser on
   }
 });
 
-test("the homepage ships a first frame for each demo locale, size and appearance", async () => {
+test("the homepage preloads the poster for its viewport, platform and language", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await readFile(new URL("_site/index.html", root), "utf8");
+  const boot = html.match(/<script\s*>([\s\S]*?)<\/script>/i)[1];
+  for (const [platform, compact, expected] of [
+    ["Win32", false, "hero-dashboard-zh-TW-windows.webp"],
+    ["MacIntel", false, "hero-dashboard-zh-TW.webp"],
+    ["Win32", true, "hero-widget-zh-TW.webp"]
+  ]) {
+    const links = [];
+    const documentElement = { dataset: {}, classList: { add() {} } };
+    const navigator = { platform };
+    const window = { navigator, location: { search: "?lang=zh-TW", hash: "" } };
+    const document = {
+      documentElement,
+      createElement: () => ({ setAttribute() {} }),
+      head: { append: link => links.push(link) }
+    };
+    const posterUrl = runInNewContext(boot + "\nheroPosterUrl", {
+      document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: compact })
+    });
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href.split("?")[0], `assets/${expected}`);
+    assert.equal(links[0].href, posterUrl(compact ? "widget" : "dashboard", "zh-TW"));
+  }
+});
+
+test("the homepage ships only the dark first frames for each demo locale and size", async () => {
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
   for (const lang of languages) {
-    for (const view of ["dashboard", "widget"]) {
-      for (const suffix of ["", "-light"]) {
-        const image = await readFile(new URL(`_site/assets/hero-${view}-${lang}${suffix}.webp`, root));
-        assert.equal(image.toString("ascii", 8, 12), "WEBP", `${view}-${lang}${suffix}`);
-      }
+    for (const poster of [`dashboard-${lang}`, `dashboard-${lang}-windows`, `widget-${lang}`]) {
+      const image = await readFile(new URL(`_site/assets/hero-${poster}.webp`, root));
+      assert.equal(image.toString("ascii", 8, 12), "WEBP", poster);
+      await assert.rejects(stat(new URL(`_site/assets/hero-${poster}-light.webp`, root)), { code: "ENOENT" });
     }
   }
 });
@@ -595,9 +761,9 @@ test("homepage assets resolve from source stylesheets and from the Pages bundle"
     "site/styles/site/surfaces.css", "_site/site.css"]) {
     const url = new URL(path, root);
     const css = await readFile(url, "utf8");
-    const assets = [...css.matchAll(/url\("((?:\.\.\/)*assets\/[^"]+)"\)/g)];
+    const assets = [...css.matchAll(/url\((["']?)((?:\.\.\/)*assets\/[^"')]+)\1\)/g)];
     assert.ok(assets.length > 0, path);
-    for (const [, source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
+    for (const [, , source] of assets) assert.ok((await stat(new URL(source, url))).isFile(), source);
   }
 });
 
@@ -629,6 +795,7 @@ test("the live preview pages preserve synchronous bootstrap and defer subsequent
     if (headBoot) {
       assert.ok(bootIndex > 0, page);
       assert.ok(tags[bootIndex].index < html.indexOf('<link rel="stylesheet"'), page);
+      assert.ok(html.slice(0, tags[bootIndex].index).includes('<meta name="color-scheme" content="dark">'), page);
     }
     for (const [index, tag] of tags.entries()) {
       assert.equal(tag[0].includes('" defer>'), index !== bootIndex, tag[1]);
@@ -663,4 +830,106 @@ test("archived periods include today's attribution and report only observed thro
   assert.equal(stats.periods.today.capabilities.throughput, true);
   assert.equal(stats.periods.month.capabilities.throughput, false);
   assert.equal(stats.periods.allTime.capabilities.throughput, false);
+});
+
+function pngDimensions(buffer) {
+  assert.equal(buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(buffer.subarray(12, 16).toString("ascii"), "IHDR");
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+test("built pages include absolute social metadata, canonical links, favicons, and early js/lang boot", async () => {
+  const output = new URL("_site/", root);
+  const rootPkg = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+  const ogUrl = "https://javis-ai.com/token-monitor/assets/og-card.png";
+
+  const landing = await readFile(new URL("index.html", output), "utf8");
+  assert.ok(landing.includes('<link rel="canonical" href="https://javis-ai.com/token-monitor/">'));
+  assert.ok(landing.includes('<meta property="og:url" content="https://javis-ai.com/token-monitor/">'));
+  assert.ok(landing.includes(`<meta property="og:image" content="${ogUrl}">`));
+  assert.ok(landing.includes('<meta name="twitter:card" content="summary_large_image">'));
+  assert.ok(landing.includes(`<meta name="twitter:image" content="${ogUrl}">`));
+  assert.ok(landing.includes('href="favicon.ico"'));
+  assert.ok(landing.includes('href="assets/apple-touch-icon.png"'));
+  assert.ok(landing.includes('href="site.webmanifest"'));
+  assert.ok(landing.includes(`>v${rootPkg.version}</span>`));
+
+  const ldMatch = landing.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  assert.ok(ldMatch);
+  const ld = JSON.parse(ldMatch[1]);
+  assert.equal(ld["@type"], "SoftwareApplication");
+  assert.equal(ld.softwareVersion, rootPkg.version);
+  assert.equal(ld.image, ogUrl);
+
+  const legacyRoutes = new Set(["plugin-ui.html", "plugin-data.html", "plugin-share.html"]);
+  const docsFiles = (await readdir(new URL("docs/", output))).filter(name => name.endsWith(".html"));
+  for (const name of docsFiles) {
+    const html = await readFile(new URL(`docs/${name}`, output), "utf8");
+    assert.ok(html.includes(`<meta property="og:image" content="${ogUrl}">`), name);
+    assert.ok(html.includes('<meta name="twitter:card" content="summary_large_image">'), name);
+    assert.ok(html.includes('href="../favicon.ico"'), name);
+    assert.ok(html.includes('href="../assets/apple-touch-icon.png"'), name);
+    assert.ok(html.includes('href="../site.webmanifest"'), name);
+    assert.ok(html.includes('src="../assets/brand-small.png"'), name);
+    assert.ok(!html.includes("../assets/icon.png"), name);
+    assert.ok(html.includes('documentElement.classList.add("js")'), name);
+    assert.ok(html.includes("preferredLanguage()"), name);
+    if (legacyRoutes.has(name)) {
+      assert.ok(html.includes('<meta name="robots" content="noindex">'), name);
+      assert.ok(html.includes('<link rel="canonical" href="https://javis-ai.com/token-monitor/docs/plugin-quickstart.html">'), name);
+    } else {
+      const expectedPath = name === "index.html" ? "" : name;
+      assert.ok(html.includes(`<link rel="canonical" href="https://javis-ai.com/token-monitor/docs/${expectedPath}">`), name);
+      assert.ok(html.includes(`<meta property="og:url" content="https://javis-ai.com/token-monitor/docs/${expectedPath}">`), name);
+    }
+  }
+
+  for (const reference of references) {
+    const html = await readFile(new URL(`docs/${reference.page}.html`, output), "utf8");
+    const desc = html.match(/<meta name="description" content="([^"]+)">/)?.[1];
+    const ogDesc = html.match(/<meta property="og:description" content="([^"]+)">/)?.[1];
+    assert.ok(desc && desc !== reference.title && desc.length > reference.title.length, reference.page);
+    assert.equal(ogDesc, desc, reference.page);
+  }
+
+  for (const frame of ["index.html", "dashboard/dashboard.html", "edgeDock/index.html", "limits/history.html"]) {
+    const html = await readFile(new URL(`app/src/electron/renderer/${frame}`, output), "utf8");
+    assert.ok(html.includes('<meta name="robots" content="noindex, nofollow">'), frame);
+  }
+});
+
+test("social image, favicons, manifest, crawl metadata, 404, and trimmed docs CSS exist cleanly", async () => {
+  const output = new URL("_site/", root);
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/og-card.png", output))), { width: 1200, height: 630 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/apple-touch-icon.png", output))), { width: 180, height: 180 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/icon-192.png", output))), { width: 192, height: 192 });
+  assert.deepEqual(pngDimensions(await readFile(new URL("assets/icon-512.png", output))), { width: 512, height: 512 });
+
+  const ico = await readFile(new URL("favicon.ico", output));
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.ok(ico.readUInt16LE(4) >= 1);
+
+  const manifest = JSON.parse(await readFile(new URL("site.webmanifest", output), "utf8"));
+  assert.equal(manifest.name, "Token Monitor");
+  for (const icon of manifest.icons) assert.ok((await stat(new URL(icon.src, output))).isFile(), icon.src);
+
+  const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
+  assert.ok(sitemap.includes("<loc>https://javis-ai.com/token-monitor/</loc>"));
+  assert.ok(!sitemap.includes("plugin-ui.html"));
+  assert.ok(!sitemap.includes("/app/"));
+  for (const reference of references) assert.ok(sitemap.includes(`docs/${reference.page}.html`), reference.page);
+
+  const llms = await readFile(new URL("llms.txt", output), "utf8");
+  assert.ok(llms.split("\n").includes("- Homepage: https://javis-ai.com/token-monitor/"));
+  for (const reference of references) assert.ok(llms.includes(reference.source), reference.source);
+
+  const notFound = await readFile(new URL("404.html", output), "utf8");
+  assert.ok(notFound.includes('<meta name="robots" content="noindex">'));
+  assert.ok(notFound.includes('href="/token-monitor/favicon.ico"'));
+  assert.ok(notFound.includes('href="/token-monitor/site.webmanifest"'));
+  assert.ok(notFound.includes('href="/token-monitor/"'));
+
+  assert.ok((await stat(new URL("styles.css", output))).size < 15 * 1024);
+  assert.match(await readFile(new URL("site.css", output), "utf8"), /html:not\(\.js\)\s+\.desk-screen\{display:none\}/);
 });

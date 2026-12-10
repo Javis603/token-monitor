@@ -75,6 +75,42 @@ test('Codex failed commit rolls managed auth and saved identity back together', 
   assert.equal(fs.readFileSync(path.join(homePath, 'auth.json'), 'utf8'), 'original-auth');
   assert.deepEqual(fs.readdirSync(path.dirname(homePath)), ['existing']);
 });
+test('Codex login returns the saved account and refreshes limits when settings publication fails', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const identity = { email: 'user@example.com', chatgpt_account_id: 'acct_fixture' };
+  const idToken = `e30.${Buffer.from(JSON.stringify(identity)).toString('base64url')}.`;
+  const auth = { tokens: { id_token: idToken } };
+  const calls = [];
+  const invalidations = [];
+  const h = codex(t, {
+    runLogin: async ({ homePath }) => {
+      fs.writeFileSync(path.join(homePath, 'auth.json'), JSON.stringify(auth));
+      return { outcome: 'success' };
+    },
+    listWorkspaces: async () => [],
+    saveSettings() { calls.push('save'); },
+    pushSettingsToRenderer() {
+      calls.push('publish');
+      throw new Error('fixture publication failed');
+    },
+    queueLimitInvalidation: async (scope, reason) => { invalidations.push({ scope, reason }); }
+  });
+
+  const result = await h.service.login({ flowId: 'flow' }, { ownerId: 7, onStatus() {} });
+
+  assert.deepEqual(calls, ['save', 'publish']);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(result.ok, true);
+  assert.equal(result.flowId, 'flow');
+  assert.deepEqual(result.accounts, [result.account]);
+  const [stored] = h.deps.getCodexManagedAccounts();
+  assert.equal(stored.id, result.account.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stored.authPath, 'utf8')), auth);
+  assert.deepEqual(invalidations, [{
+    scope: { provider: 'codex', accountId: stored.id, accountKey: stored.accountKey },
+    reason: 'account-added'
+  }]);
+});
 test('Codex workspace selection rejects another sender, stale flow and unknown workspace', async t => {
   const jwt = payload => 'e30.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.';
   let selection;
@@ -123,7 +159,10 @@ test('Cursor external agent is authoritative and prevents login, discovery and l
 test('OpenCode pairing requires explicit merge and projections omit both credentials', async () => {
   let profiles = { fixture: { cookie: 'private-cookie', enabled: true } };
   const service = createOpencodeAccountService({ getOpencodeProfiles: () => profiles, setOpencodeProfiles: value => { profiles = value; },
-    getOpencodeAmbientEnabled: () => true, env: {}, goApi: { readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture' },
+    getOpencodeAmbientEnabled: () => true, env: {}, goApi: {
+      readGoCredentials: () => ({ apiKey: 'private-key', oauth: null }),
+      readGoApiKey: () => 'private-key', goApiIdentity: () => 'sha256:fixture'
+    },
     saveSettings() {}, queueLimitInvalidation: async () => {} });
   const refused = await service.saveProfile('fixture', '', 'ambient');
   assert.equal(refused.ok, false);
