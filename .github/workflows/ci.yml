@@ -20,6 +20,7 @@ defaults:
     shell: bash
 
 env:
+  NODE_24_VERSION: '^24.24.0'
   TEST_REPORTERS: >-
     --test-reporter=spec --test-reporter-destination=stdout
     --test-reporter=./scripts/ci/test-timing-reporter.js
@@ -44,7 +45,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_24_VERSION }}
       - id: plan
         run: node scripts/ci/plan.js
 
@@ -65,7 +66,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ matrix.node-version == '24' && env.NODE_24_VERSION || matrix.node-version }}
           cache: npm
       - run: npm ci
       - name: Verify vendored worker shared code is in sync
@@ -130,7 +131,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_24_VERSION }}
           cache: npm
       - run: npm ci
       - name: Confirm the time-zone guard rejects an unknown zone
@@ -184,7 +185,7 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_24_VERSION }}
           cache: npm
       - run: npm ci
       - name: Package and verify a complete arm64 local Widget app
