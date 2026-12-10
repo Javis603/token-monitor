@@ -188,6 +188,25 @@ test('the all-time session list stays out of the renderer copy in every mode', (
   assert.equal(rendererStats(null), null);
 });
 
+test('widget and dashboard snapshots omit the Muse brand from displayed plan labels', () => {
+  const providers = [
+    { provider: 'muse', source: 'web', planLabel: 'Muse Free', windows: [{ label: 'Additional balance' }] },
+    { provider: 'muse', source: 'web', accountKey: 'power', planLabel: 'Muse Power' },
+    { provider: 'muse', source: 'web', planLabel: 'Maximum' },
+    { provider: 'muse', source: 'cli', planLabel: 'Muse Code High Usage' },
+    { provider: 'codex', planLabel: 'ChatGPT Plus' }
+  ];
+  const stats = { limits: { providers }, devices: [{ deviceId: 'local', limits: { providers: [providers[1]] } }] };
+  const original = structuredClone(stats);
+  for (const dashboard of [false, true]) {
+    const result = rendererStats(stats, { dashboard });
+    assert.deepEqual(result.limits.providers.map(row => row.planLabel), ['Free', 'Power', 'Maximum', 'Muse Code High Usage', 'ChatGPT Plus']);
+    assert.equal(result.limits.providers[0].windows, providers[0].windows);
+    assert.deepEqual(result.devices[0].limits.providers[0], { ...providers[1], planLabel: 'Power' });
+  }
+  assert.deepEqual(stats, original);
+});
+
 test('every stats payload sent to the renderer goes through rendererStats and names its snapshot', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   assert.equal(

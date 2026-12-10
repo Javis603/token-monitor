@@ -86,6 +86,19 @@ function withoutSessionDetail(period, keepProjects = false) {
   return summary;
 }
 
+function projectMusePlanLabels(record) {
+  const providers = record?.limits?.providers;
+  if (!Array.isArray(providers)) return record;
+  const projectedProviders = providers.map(provider => {
+    if (provider?.provider !== 'muse' || provider.source !== 'web' || typeof provider.planLabel !== 'string') return provider;
+    const planLabel = provider.planLabel.replace(/^Muse\s+/iu, '');
+    return planLabel === provider.planLabel ? provider : { ...provider, planLabel };
+  });
+  return projectedProviders.some((provider, index) => provider !== providers[index])
+    ? { ...record, limits: { ...record.limits, providers: projectedProviders } }
+    : record;
+}
+
 // The shape the renderer receives, cut at the IPC boundary because structured
 // clone copies every byte on the main thread. Main keeps the full snapshot: the
 // exporter, tray, edge dock and Widget read it there.
@@ -97,14 +110,16 @@ function withoutSessionDetail(period, keepProjects = false) {
 //   every publish would clone it for nothing nearly every time.
 function rendererStats(stats, { dashboard = false } = {}) {
   if (!stats || typeof stats !== 'object') return stats;
-  const result = { ...stats };
+  const result = { ...projectMusePlanLabels(stats) };
   const allTime = stats.periods?.allTime;
   if (allTime && typeof allTime === 'object' && 'sessions' in allTime) {
     const { sessions: _sessions, ...summary } = allTime;
     result.periods = { ...stats.periods, allTime: summary };
   }
   if (Array.isArray(stats.devices)) {
-    result.devices = stats.devices.map((device) => {
+    result.devices = stats.devices.map((record) => {
+      // Account controls can prefer their own device's reading to the aggregate.
+      const device = projectMusePlanLabels(record);
       if (!device?.periods || typeof device.periods !== 'object') return device;
       const periods = {};
       for (const [name, period] of Object.entries(device.periods)) periods[name] = withoutSessionDetail(period, dashboard);
@@ -169,4 +184,4 @@ function createRendererSnapshots(options = {}) {
   };
 }
 
-module.exports = { createRendererSnapshots, createStatsPresentationCache, createStatsPublicationBatcher, rendererStats };
+module.exports = { createRendererSnapshots, createStatsPresentationCache, createStatsPublicationBatcher, projectMusePlanLabels, rendererStats };
