@@ -174,19 +174,21 @@ test('long-running agent batches limits uploads while keeping usage delivery imm
   harness.limitsUpdate({ updatedAt: 'next', providers: [] });
   harness.usageUpdate(usageSummary(11));
   await new Promise(setImmediate);
-  t.mock.timers.tick(3000);
-  await new Promise(setImmediate);
   assert.equal(delivered.length, 3);
   assert.equal(delivered[2].today.totalTokens, 11);
   assert.equal(delivered[2].limits.updatedAt, 'next');
+  t.mock.timers.tick(3000);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 3);
 
   harness.limitsUpdate({ updatedAt: 'waiting', providers: [] });
   harness.limitsUpdate({ updatedAt: 'cleared', providers: [] }, false);
   await new Promise(setImmediate);
+  assert.equal(delivered.length, 4);
+  assert.equal(delivered[3].limits.updatedAt, 'cleared');
   t.mock.timers.tick(3000);
   await new Promise(setImmediate);
   assert.equal(delivered.length, 4);
-  assert.equal(delivered[3].limits.updatedAt, 'cleared');
 });
 
 test('normal once posts usage immediately and a changed limits record second', async () => {
