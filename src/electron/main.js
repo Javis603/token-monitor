@@ -4463,10 +4463,11 @@ function startSyncCollector() {
   const syncUploadScheduler = createSyncUploadScheduler({
     intervalMs: syncUploadIntervalMs(),
     upload: postToHub,
+    canUpload: () => !isExternalAgentActive(),
     onError: (error) => console.log(`[sync-collector] post failed: ${error.message}`)
   });
   const sink = {
-    async enqueue(summary, revision) {
+    async enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       if (isExternalAgentActive()) { usageTransform.forget(); return; }
       const visibleSummary = {
@@ -4480,7 +4481,7 @@ function startSyncCollector() {
         generation: hubModeGeneration,
         widgetProducerOwner
       });
-      await syncUploadScheduler.enqueue(visibleSummary, revision);
+      await syncUploadScheduler.enqueue(visibleSummary, revision, deferUpload);
     },
     flush: () => syncUploadScheduler.flush(),
     stop: () => syncUploadScheduler.stop()

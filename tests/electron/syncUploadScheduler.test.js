@@ -53,7 +53,7 @@ test('normalizeSyncUploadIntervalMs accepts live and fixed interval choices', ()
   assert.equal(normalizeSyncUploadIntervalMs('bad', 1200000), 1200000);
 });
 
-test('live upload mode posts every summary immediately', async () => {
+test('live upload mode posts usage immediately', async () => {
   const uploads = [];
   const clock = createManualClock();
   const scheduler = createSyncUploadScheduler({
@@ -64,11 +64,92 @@ test('live upload mode posts every summary immediately', async () => {
     upload: async (summary) => uploads.push(summary.id)
   });
 
-  await scheduler.enqueue({ id: 'first' });
-  await scheduler.enqueue({ id: 'second' });
+  await scheduler.enqueue({ id: 'first' }, 1);
+  await scheduler.enqueue({ id: 'second' }, 2);
 
   assert.deepEqual(uploads, ['first', 'second']);
   assert.equal(clock.timerCount(), 0);
+});
+
+test('live upload sends the latest quota record at the deadline during continuous updates', async () => {
+  const uploads = [];
+  const clock = createManualClock();
+  const scheduler = createSyncUploadScheduler({
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    upload: async (summary) => uploads.push(summary.id)
+  });
+  await scheduler.enqueue({ id: 'initial' }, 1);
+  let lastUpload;
+  for (let revision = 2; revision <= 5; revision += 1) {
+    lastUpload = scheduler.enqueue({ id: revision }, revision, true);
+    await clock.advance(800);
+  }
+  await lastUpload;
+  assert.deepEqual(uploads, ['initial', 5]);
+  assert.equal(clock.timerCount(), 0);
+});
+
+test('live upload flush reports a delayed failure and stop cancels a waiting quota upload', async () => {
+  const clock = createManualClock();
+  const uploads = [];
+  const scheduler = createSyncUploadScheduler({
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    async upload(summary) {
+      uploads.push(summary.id);
+      if (summary.id === 'failed') throw new Error('offline');
+    }
+  });
+  const failed = assert.rejects(scheduler.enqueue({ id: 'failed' }, 1, true), /offline/);
+  await scheduler.flush();
+  await failed;
+
+  const waiting = scheduler.enqueue({ id: 'waiting' }, 2, true);
+  scheduler.stop();
+  await waiting;
+  await clock.advance(3000);
+  assert.deepEqual(uploads, ['failed']);
+  assert.equal(clock.timerCount(), 0);
+});
+
+test('live upload rejects stale revisions before they can replace a waiting quota record', async () => {
+  const uploads = [];
+  const clock = createManualClock();
+  const scheduler = createSyncUploadScheduler({
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    upload: async (summary) => uploads.push(summary.id)
+  });
+  await scheduler.enqueue({ id: 'initial' }, 1);
+  const newest = scheduler.enqueue({ id: 'latest' }, 4, true);
+  await clock.advance(500);
+  await scheduler.enqueue({ id: 'stale quota' }, 3, true);
+  await scheduler.enqueue({ id: 'stale usage' }, 2);
+  await clock.advance(500);
+  await newest;
+  assert.deepEqual(uploads, ['initial', 'latest']);
+});
+
+test('desktop checks if the headless agent owns uploads when a waiting record is due', async () => {
+  let agentActive = false;
+  const uploads = [];
+  const clock = createManualClock();
+  const scheduler = createSyncUploadScheduler({
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    canUpload: () => !agentActive,
+    upload: async (summary) => uploads.push(summary.id)
+  });
+  await scheduler.enqueue({ id: 'initial' }, 1);
+  const pending = scheduler.enqueue({ id: 'older widget quota' }, 2, true);
+  agentActive = true;
+  await clock.advance(1000);
+  await pending;
+  assert.deepEqual(uploads, ['initial']);
+  agentActive = false;
+  await scheduler.enqueue({ id: 'fresh widget state' }, 3);
+  assert.deepEqual(uploads, ['initial', 'fresh widget state']);
 });
 
 test('interval mode uploads the first summary immediately and coalesces later updates', async () => {
@@ -83,8 +164,8 @@ test('interval mode uploads the first summary immediately and coalesces later up
   });
 
   await scheduler.enqueue({ id: 'initial' });
-  await scheduler.enqueue({ id: 'mid-1' });
-  await scheduler.enqueue({ id: 'mid-2' });
+  await scheduler.enqueue({ id: 'mid-1' }, 2, true);
+  await scheduler.enqueue({ id: 'mid-2' }, 3, true);
   await clock.advance(599999);
 
   assert.deepEqual(uploads, ['initial']);
