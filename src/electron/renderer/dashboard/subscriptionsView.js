@@ -42,6 +42,7 @@
     const viewState = {
       chartMonths: 6,
       chartMode: 'amortized',
+      chartHighlightKey: null,
       calendarMonth: '',
       calendarDay: '',
       filter: 'all',
@@ -374,6 +375,10 @@
       return rgb ? `rgba(${rgb}, 0.55)` : 'rgba(255, 255, 255, 0.55)';
     }
 
+    function chartServiceColor(subscription) {
+      return subscriptionUi.usableBrandColor(subscriptionText.serviceColor(subscription, deps.brandColors));
+    }
+
     function monthName(locale, ym) {
       const [year, month] = String(ym).split('-').map(Number);
       return subscriptionUi.monthTitle(locale, year, month);
@@ -458,7 +463,7 @@
       const labelByKey = new Map([['cashflow', t('subscriptions.chart.cashflow')]]);
       for (const group of groups) {
         const lead = group.records[0].subscription;
-        colorByKey.set(group.key, subscriptionUi.usableBrandColor(subscriptionText.serviceColor(lead, deps.brandColors)) || ink);
+        colorByKey.set(group.key, chartServiceColor(lead) || ink);
         labelByKey.set(group.key, subscriptionText.serviceLabel(lead, t));
       }
       const series = history.map((bucket) => {
@@ -490,7 +495,9 @@
       const marks = model.bars.filter((bar) => changes.has(bar.label))
         .map((bar) => `<circle class="dash-subs-change-dot" cx="${(bar.x + (bar.width / 2)).toFixed(1)}" cy="${(model.plot.y + model.plot.h + 7).toFixed(1)}" r="2.25"></circle>`)
         .join('');
-      const html = deps.charts.barsChartSvg(model, { colorFor, yTicks: 4, formatTick: (value) => money(value), axisLabel })
+      const html = deps.charts.barsChartSvg(model, {
+        colorFor, yTicks: 4, formatTick: (value) => money(value), axisLabel, highlightKey: viewState.chartHighlightKey
+      })
         .replace(/<\/svg>$/, `${marks}</svg>`);
       chart.model = model;
       chart.colorFor = colorFor;
@@ -556,6 +563,7 @@
       const chart = chartNodes();
       chart.title.textContent = t('subscriptions.chart.title');
       if (list.length === 0) {
+        viewState.chartHighlightKey = null;
         chart.controls.replaceChildren();
         const history = subscriptionApi.monthlySpendHistory(list, deps.currencyApi, 12, today);
         view.chartInput = { list, groups, history };
@@ -579,6 +587,7 @@
       view.chartInput = { list, groups, history };
       const items = [];
       if (viewState.chartMode !== 'cashflow') {
+        const existing = new Map([...chart.legend.children].map((item) => [item.dataset.legendKey, item]));
         // Every service with a bar in the range, including one that has since
         // ended or a ledger topped up back then.
         const stacked = new Set();
@@ -586,12 +595,31 @@
           for (const [rawKey, usd] of Object.entries(bucket.byProvider || {})) if (usd > 0) stacked.add(chartKey(rawKey));
         }
         for (const group of groups.filter((entry) => stacked.has(entry.key))) {
-          const item = el('span', 'subs-legend-item');
-          item.append(tile(group.records[0].subscription, 'xs'), el('span', '', subscriptionText.serviceLabel(group.records[0].subscription, t)));
+          let item = existing.get(group.key);
+          if (!item) {
+            item = el('button', 'subs-legend-item');
+            item.type = 'button';
+            item.dataset.legendKey = group.key;
+            const swatch = el('span', 'dash-legend-swatch');
+            swatch.setAttribute('aria-hidden', 'true');
+            item.append(swatch, el('span'));
+            item.addEventListener('click', () => {
+              viewState.chartHighlightKey = viewState.chartHighlightKey === group.key ? null : group.key;
+              for (const sibling of chart.legend.children) {
+                sibling.setAttribute('aria-pressed', String(sibling.dataset.legendKey === viewState.chartHighlightKey));
+              }
+              drawChart();
+            });
+          }
+          const lead = group.records[0].subscription;
+          item.setAttribute('aria-pressed', String(group.key === viewState.chartHighlightKey));
+          item.children[0].style.setProperty('--legend-swatch', chartServiceColor(lead));
+          item.children[1].textContent = subscriptionText.serviceLabel(lead, t);
           items.push(item);
         }
       }
-      chart.legend.replaceChildren(...items);
+      if (!items.some((item) => item.dataset.legendKey === viewState.chartHighlightKey)) viewState.chartHighlightKey = null;
+      placeChildren(chart.legend, items);
       // Kept in the layout when empty, so the plot keeps its height and the
       // bars move rather than jump when the mode changes.
       chart.legend.classList.toggle('is-empty', items.length === 0);
@@ -961,14 +989,16 @@
       return grid;
     }
 
-    // Puts `nodes` in `parent` in order, leaving any already in place where it
-    // is: a node taken out and put back loses its running transitions.
+    // Keep existing nodes mounted to preserve transitions and keyboard presses.
     function placeChildren(parent, nodes) {
       for (const child of [...parent.children]) {
         if (!nodes.includes(child)) child.remove();
       }
       nodes.forEach((node, index) => {
-        if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null);
+        const before = parent.children[index] || null;
+        if (before === node) return;
+        if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, before);
+        else parent.insertBefore(node, before);
       });
     }
 
