@@ -7500,6 +7500,8 @@ let appUpdateLastAttemptAt = null;
 let appUpdateBackgroundTimer = null;
 let appUpdateNativeBusy = false;
 let appUpdateNativeConfigured = false;
+let appUpdateInstallerChecking = false;
+let verifyPendingWindowsInstaller = null;
 let appUpdateNativeState = {
   phase: 'idle',
   version: null,
@@ -7536,16 +7538,21 @@ function setNativeAppUpdateState(patch = {}) {
 
 function configureNativeAppUpdater() {
   if (appUpdateNativeConfigured) return;
-  appUpdateNativeConfigured = true;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
-  if (process.platform === 'win32' && appUpdateInstallSupport({
-    isPackaged: app.isPackaged, platform: process.platform, env: process.env
-  }).supported) {
-    // Keep NSIS updates in the running installation even if its registry records
-    // are missing. NsisUpdater forwards this through the installer's /D= option.
-    autoUpdater.installDirectory = path.dirname(process.execPath);
+  if (process.platform === 'win32' && app.isPackaged) {
+    if (appUpdateInstallSupport({ isPackaged: app.isPackaged, platform: process.platform, env: process.env }).supported) {
+      // Keep NSIS updates in the running installation even if its registry records
+      // are missing. NsisUpdater forwards this through the installer's /D= option.
+      autoUpdater.installDirectory = path.dirname(process.execPath);
+    }
+    const { windowsUpdatePublicKey } = require('../../package.json');
+    if (windowsUpdatePublicKey) {
+      const { configureWindowsUpdateProvider } = require('./windowsUpdateProvider');
+      verifyPendingWindowsInstaller = configureWindowsUpdateProvider(autoUpdater, windowsUpdatePublicKey);
+    }
   }
+  appUpdateNativeConfigured = true;
   // Notes for every release between this version and the latest, not only the
   // latest's, so the update card covers everything the user is about to receive.
   autoUpdater.fullChangelog = true;
@@ -7715,7 +7722,7 @@ async function runAppUpdateCheck({ force = false, bypassCooldown = false } = {})
   // owning the exit -- the one outcome this whole path exists to prevent. Checking
   // is worth less than that: after a spent attempt it can only find a version this
   // process is already refusing to download.
-  if (updateInstallQuit.isOutstanding()) return deriveAppUpdateState();
+  if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();
   if (appUpdateCheckPromise) {
     if (force) sendAppUpdatePush();
     const activeResult = await appUpdateCheckPromise;
@@ -7841,7 +7848,7 @@ async function downloadAndPrepareAppUpdate() {
   // Every entry point uses the same rule, for the same reason (see
   // runAppUpdateCheck): while the guard holds anything, nothing else drives the
   // updater.
-  if (updateInstallQuit.isOutstanding()) return deriveAppUpdateState();
+  if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();
   if (appUpdateCheckPromise) await appUpdateCheckPromise;
   if (appUpdateNativeBusy) return deriveAppUpdateState();
   const latest = settings?.appUpdate?.lastKnownLatest || null;
@@ -7886,12 +7893,24 @@ async function installDownloadedAppUpdate() {
   // Waiting rather than refusing, since this one is a button press: the checks
   // below are read afterwards, when the update it is about to install is settled.
   if (appUpdateCheckPromise) await appUpdateCheckPromise;
+  if (appUpdateInstallerChecking) return deriveAppUpdateState();
   const latest = settings?.appUpdate?.lastKnownLatest || null;
   if (!downloadedAppUpdateMatchesLatest({
     phase: appUpdateNativeState.phase,
     downloadedVersion: appUpdateNativeState.version,
     latest
   })) return deriveAppUpdateState();
+  if (verifyPendingWindowsInstaller && !updateInstallQuit.isOutstanding()) {
+    appUpdateInstallerChecking = true;
+    try {
+      await verifyPendingWindowsInstaller(appUpdateNativeState.version);
+    } catch (error) {
+      setNativeAppUpdateState({ phase: 'error', progress: null, error: error?.message || String(error) });
+      return deriveAppUpdateState();
+    } finally {
+      appUpdateInstallerChecking = false;
+    }
+  }
   // quitAndInstall goes through before-quit, and electron-updater owns the
   // restart from there. Stand the forced exit down or the installer never runs.
   // Refused while an earlier request is still outstanding, and permanently once an

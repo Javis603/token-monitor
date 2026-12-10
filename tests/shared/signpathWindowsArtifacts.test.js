@@ -62,6 +62,10 @@ test('SignPath configurations restrict every signed PE to the release product me
     path.join(PROJECT_ROOT, '.github', 'signpath', 'artifact-configuration.xml'),
     'utf8'
   );
+  const installerXml = fs.readFileSync(
+    path.join(PROJECT_ROOT, '.github', 'signpath', 'installer-only-artifact-configuration.xml'),
+    'utf8'
+  );
   const applicationXml = fs.readFileSync(
     path.join(PROJECT_ROOT, '.github', 'signpath', 'application-artifact-configuration.xml'),
     'utf8'
@@ -82,6 +86,11 @@ test('SignPath configurations restrict every signed PE to the release product me
       'product-version': '${version}'
     }
   ]);
+  assert.deepEqual(openingTagAttributes(installerXml, 'parameter'), [
+    { name: 'version', required: 'true' }
+  ]);
+  assert.deepEqual(openingTagAttributes(installerXml, 'pe-file'),
+    openingTagAttributes(artifactXml, 'pe-file').slice(0, 1));
   assert.deepEqual(openingTagAttributes(applicationXml, 'parameter'), [
     { name: 'version', required: 'true' }
   ]);
@@ -102,23 +111,39 @@ test('release workflow signs the application before packaging and signs public a
     'utf8'
   );
   const unpacked = workflow.indexOf('npm run dist:win:dir');
+  const uploadApplication = workflow.indexOf('name: Upload unsigned Windows application');
   const signApplication = workflow.indexOf('artifact-configuration-slug: application');
-  const prepackaged = workflow.indexOf('npm run dist:win:prepackaged');
-  const signArtifacts = workflow.indexOf('artifact-configuration-slug: initial');
+  const applyApplication = workflow.indexOf('name: Apply signed Windows application');
+  const prepackaged = workflow.indexOf('name: Package Windows application');
+  const signArtifacts = workflow.indexOf('name: Code-sign Windows artifacts (SignPath)');
   const rebuildBlockmap = workflow.indexOf('node scripts/signpath-windows-artifacts.js apply-artifacts');
 
   assert.ok(unpacked >= 0);
-  assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/signpath-application-input\s/);
+  for (const step of [
+    'Prepare Windows application for signing',
+    'Upload unsigned Windows application',
+    'Wait for unsigned Windows application to be listed',
+    'Code-sign Windows application (SignPath)',
+    'Apply signed Windows application',
+    'Verify Windows application Authenticode signature'
+  ]) {
+    assert.ok(workflow.includes(`- name: ${step}\n        if: matrix.target == 'win' && steps.windows-update-policy.outputs.sign_application == 'true'`), step);
+  }
+  assert.ok(workflow.includes("- name: Code-sign Windows artifacts (SignPath)\n        if: matrix.target == 'win' && steps.windows-update-policy.outputs.authenticode == 'true'"));
   assert.match(
     workflow,
     /artifact-configuration-slug: application[\s\S]*?version: \$\{\{ toJSON\(steps\.prepare-unsigned-win-app\.outputs\.product_version\) \}\}/
   );
   assert.match(
     workflow,
-    /artifact-configuration-slug: initial[\s\S]*?version: \$\{\{ toJSON\(steps\.prepare-unsigned-win\.outputs\.version\) \}\}/
+    /artifact-configuration-slug: \$\{\{ steps\.windows-update-policy\.outputs\.artifact_configuration \}\}[\s\S]*?version: \$\{\{ toJSON\(steps\.prepare-unsigned-win\.outputs\.version\) \}\}/
   );
-  assert.ok(unpacked < signApplication);
-  assert.ok(signApplication < prepackaged);
+  assert.match(workflow, /installer_only == 'true' && 'dist:win:prepackaged:installer' \|\| 'dist:win:prepackaged'/);
+  assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/signpath-artifact-input\s/);
+  assert.ok(unpacked < uploadApplication);
+  assert.ok(uploadApplication < signApplication);
+  assert.ok(signApplication < applyApplication);
+  assert.ok(applyApplication < prepackaged);
   assert.ok(prepackaged < signArtifacts);
   assert.ok(signArtifacts < rebuildBlockmap);
 });
@@ -457,6 +482,25 @@ test('applySignedWindowsArtifacts replaces both exes and repairs installer updat
   assert.match(patchedYaml, /Signed updater notes survive metadata processing/);
   assert.doesNotMatch(patchedYaml, /blockMapSize/);
   assert.doesNotMatch(patchedYaml, new RegExp(PORTABLE.replaceAll('.', '\\.')));
+});
+
+test('installer-only signing excludes portable builds and repairs the same updater metadata', async (t) => {
+  const fixture = { ...makeFixture(t), installerOnly: true };
+  writeUnsignedArtifacts(fixture);
+  writeSignedArtifacts(fixture);
+
+  assert.throws(() => prepareUnsignedWindowsArtifacts(fixture), new RegExp(PORTABLE));
+  fs.rmSync(path.join(fixture.distDir, PORTABLE));
+  const staged = prepareUnsignedWindowsArtifacts(fixture);
+  assert.deepEqual(staged.relativePaths, { installer: `installer/${INSTALLER}` });
+  assert.deepEqual(fs.readdirSync(fixture.inputDir), ['installer']);
+
+  await assert.rejects(() => applySignedWindowsArtifacts(fixture), /must contain exactly/);
+  fs.rmSync(path.join(fixture.signedDir, 'portable', PORTABLE));
+  const applied = await applySignedWindowsArtifacts(fixture);
+  assert.deepEqual(applied.patchedYmlFiles, ['latest.yml']);
+  assert.equal(fs.readFileSync(path.join(fixture.distDir, INSTALLER), 'utf8'), 'signed-installer-bytes');
+  assert.ok(fs.existsSync(path.join(fixture.distDir, `${INSTALLER}.blockmap`)));
 });
 
 test('applySignedWindowsArtifacts rejects missing or extra signed executables before replacing output', async (t) => {

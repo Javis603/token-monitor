@@ -483,7 +483,8 @@ test('an outstanding install is the only thing driving the updater', () => {
   assert.deepEqual([...new Set(callers)], ['runAppUpdateCheck']);
 
   const check = functionSource('async function runAppUpdateCheck(');
-  const gate = check.indexOf('if (updateInstallQuit.isOutstanding()) return deriveAppUpdateState();');
+  const exclusiveGate = 'if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();';
+  const gate = check.indexOf(exclusiveGate);
   assert.ok(gate >= 0, 'a check must not start while an install is outstanding');
   // Ahead of the in-flight join, or a check already running would be awaited and
   // its result reported as though this call had made it.
@@ -495,7 +496,7 @@ test('an outstanding install is the only thing driving the updater', () => {
   // predicate both decline it too, but an IPC action queued before the attempt
   // ended arrives here regardless -- this is the boundary, they are the policy.
   const download = functionSource('async function downloadAndPrepareAppUpdate()');
-  assert.match(download, /if \(updateInstallQuit\.isOutstanding\(\)\) return deriveAppUpdateState\(\);/);
+  assert.ok(download.includes(exclusiveGate));
   // Both use the same predicate. An earlier revision let the check through on
   // `spent`, to keep checking available for the session, and that is the hole the
   // test below describes: `spent` is not terminal, so "the install is over" and
@@ -508,7 +509,9 @@ test('an outstanding install is the only thing driving the updater', () => {
   const install = functionSource('async function installDownloadedAppUpdate()');
   const join = install.indexOf('await appUpdateCheckPromise');
   assert.ok(join >= 0, 'an install has to let an in-flight check finish first');
-  assert.ok(join < install.indexOf('updateInstallQuit.request()'), 'and before it claims the flags');
+  const verify = install.indexOf('await verifyPendingWindowsInstaller(');
+  assert.ok(verify > join, 'Windows verification has to run after the in-flight check');
+  assert.ok(verify < install.indexOf('updateInstallQuit.request()'), 'verification finishes before claiming the quit flags');
 });
 
 test('all three terminal failures ask the same question the same way', () => {
