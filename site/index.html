@@ -43,16 +43,20 @@
         return "generic";
       }
       document.documentElement.dataset.platform = recommendedDownloadPlatform(navigator);
-      function heroPosterUrl(kind, lang) {
-        // The embedded Dashboard uses native system fonts.
-        var suffix = kind === "dashboard" && document.documentElement.dataset.platform === "windows" ? "-windows" : "";
-        return "assets/hero-" + kind + "-" + lang + suffix + ".webp?v=hero-sample";
+      function heroPosterUrl(kind, lang, density = 1) {
+        // The embedded App uses native system fonts.
+        var suffix = document.documentElement.dataset.platform === "windows" ? "-windows" : "";
+        return "assets/hero-" + kind + "-" + lang + suffix + (density === 2 ? "-2x" : "") + ".webp?v=hero-sample";
+      }
+      function heroPosterSrcset(kind, lang) {
+        return heroPosterUrl(kind, lang) + " 1x, " + heroPosterUrl(kind, lang, 2) + " 2x";
       }
       var heroPosterPreload = document.createElement("link");
       heroPosterPreload.rel = "preload";
       heroPosterPreload.as = "image";
       heroPosterPreload.setAttribute("fetchpriority", "high");
-      heroPosterPreload.href = heroPosterUrl(
+      // Without href, browsers without responsive preload can select the image from the picture.
+      heroPosterPreload.imageSrcset = heroPosterSrcset(
         matchMedia("(max-width: 759px)").matches ? "widget" : "dashboard",
         document.documentElement.lang
       );
@@ -190,8 +194,8 @@
                 <div class="hero-poster">
                   <noscript>
                     <picture>
-                      <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp?v=hero-sample" width="340" height="650">
-                      <img src="assets/hero-dashboard-en.webp?v=hero-sample" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
+                      <source media="(max-width: 759px)" srcset="assets/hero-widget-en.webp?v=hero-sample 1x, assets/hero-widget-en-2x.webp?v=hero-sample 2x" width="340" height="650">
+                      <img src="assets/hero-dashboard-en.webp?v=hero-sample" srcset="assets/hero-dashboard-en.webp?v=hero-sample 1x, assets/hero-dashboard-en-2x.webp?v=hero-sample 2x" alt="Token Monitor app preview" width="1180" height="760" fetchpriority="high">
                     </picture>
                   </noscript>
                   <script>
@@ -200,7 +204,9 @@
                       picture.lang = lang;
                       var source = document.createElement("source");
                       source.media = "(max-width: 759px)";
-                      source.srcset = heroPosterUrl("widget", lang);
+                      source.srcset = heroPosterSrcset("widget", lang);
+                      source.width = 340;
+                      source.height = 650;
                       picture.append(source);
                       var img = document.createElement("img");
                       img.alt = "Token Monitor";
@@ -208,7 +214,8 @@
                       img.height = 760;
                       img.setAttribute("fetchpriority", "high");
                       picture.append(img);
-                      // Set the fallback after adding the responsive source so only one image is fetched.
+                      // Set the dashboard candidates after adding the compact source.
+                      img.srcset = heroPosterSrcset("dashboard", lang);
                       img.src = heroPosterUrl("dashboard", lang);
                       return picture;
                     }
