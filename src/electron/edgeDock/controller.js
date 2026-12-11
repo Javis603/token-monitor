@@ -1662,6 +1662,7 @@ function createDisplayDock(deps, fixedDisplay) {
     hideBubble();
     syncRefresh();
     intent.tick({ dragging: true }, Date.now());
+    onWebSurfaceChanged();
     schedulePoll();
   }
 
@@ -1685,6 +1686,8 @@ function createDisplayDock(deps, fixedDisplay) {
     positionRail();
     render('rail');
     render('peek');
+    // Dragging suspends foreground plugin demand even when the render payload is unchanged.
+    onWebSurfaceChanged();
   }
 
   function registerIpc(ipc) {

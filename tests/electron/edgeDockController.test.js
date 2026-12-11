@@ -2071,6 +2071,42 @@ for (const platform of ['darwin', 'win32']) {
   });
 }
 
+test('all-displays dragging suspends and restores web surface demand', (t) => {
+  let rail;
+  let visible;
+  const fixture = createFixture({
+    displays: dualDisplays(),
+    settings: { edgeDockAllDisplays: true, edgeDockMode: 'autoHide', edgeDockRefreshEnabled: false },
+    onWebSurfaceChanged: () => {
+      if (rail) visible = fixture.controller.webSurface(rail.webContents)?.visible;
+    }
+  });
+  const { controller, ipcMain, screen } = fixture;
+  t.after(() => controller.stop());
+  rail = fixture.windowFor('rail');
+  const peek = fixture.windowFor('peek');
+  const card = fixture.windowFor('bubble');
+  const event = { sender: rail.webContents };
+  ipcMain.emit('edgeDock:click', { sender: peek.webContents });
+  ipcMain.emit('edgeDock:click', event, { cellIndex: 1 });
+  ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 180 });
+  assert.equal(card.opacity, 1);
+  assert.equal(visible, true);
+
+  ipcMain.emit('edgeDock:dragStart', event, { gestureId: 1, grabOffsetX: 32, grabOffsetY: 10 });
+  assert.equal(visible, false, 'the foreground surface is suspended during the drag');
+  screen.point = { x: -4, y: 360 };
+  ipcMain.emit('edgeDock:dragEnd', event, { gestureId: 1 });
+  assert.equal(controller.webSurface(rail.webContents).visible, true);
+  assert.equal(visible, true, 'subscribers see the foreground surface again');
+
+  ipcMain.emit('edgeDock:dragStart', event, { gestureId: 2, grabOffsetX: 32, grabOffsetY: 10 });
+  assert.equal(controller.webSurface(rail.webContents).visible, false);
+  assert.equal(visible, false, 'subscribers see the suspension even without an open card');
+  ipcMain.emit('edgeDock:dragEnd', event, { gestureId: 2 });
+  assert.equal(visible, true);
+});
+
 test('changing one display work area keeps the other display card open', (t) => {
   const displays = dualDisplays();
   const { controller, ipcMain, screen } = createFixture({ displays, settings: { edgeDockAllDisplays: true } });
