@@ -6217,7 +6217,10 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
   const signature = JSON.stringify([
     scope, visibleStats.deviceHistoryRevision || visibleStats.historyRevision,
     revisions, source.localFixedRangeRevision,
-    useSyncedRanges ? devices.map(device => device.updatedAt) : null
+    useSyncedRanges ? devices.map(device => device.updatedAt) : null,
+    // A Today-only tick can raise live tokens while History stays put; the
+    // cached History-derived cycle total must not survive that observation.
+    visibleStats.updatedAt, visibleStats.periods?.today?.totalTokens
   ]);
   if (edgeDockPeriodRead?.signature !== signature) {
     const periods = edgeDockPeriodRead?.scope === scope ? edgeDockPeriodRead.periods : {};

@@ -862,6 +862,53 @@ test('edge dock billing cycle alone has no synced read without History', () => {
   assert.equal(reads, 1);
 });
 
+test('edge dock cycle cache invalidates when a Today-only tick raises live tokens', () => {
+  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
+  const start = main.indexOf('function refreshEdgeDockDerivedPeriods(');
+  const end = main.indexOf('\n// The Codex reset forecast', start);
+  assert.ok(start >= 0 && end > start);
+  const makeStats = (todayTokens, updatedAt) => ({
+    devices: [], fixedRangeRevisions: {}, historyRevision: 7,
+    updatedAt, periods: { today: { totalTokens: todayTokens } }
+  });
+  const context = {
+    edgeDockDerivedSelections: () => ['cycle'],
+    edgeDockHasCurrentManualStats: () => false,
+    latestStatsMatchCurrentSource: () => true,
+    scheduleEdgeDockPeriodRollover() {},
+    mode: 'sync',
+    settings: { historyEnabled: true, billingCycleStartDay: 15 },
+    fixedPeriodRangesApi: { localDayKey: () => '2026-11-30', deviceDayState: () => null },
+    collectorCalendarLocale: () => 'en',
+    repaintDockSurfaces() {},
+    edgeDockStats: () => context.stats,
+    hubModeGeneration: 1,
+    edgeDockPeriodRead: null,
+    resolveSyncedPeriodForStats: async () => null,
+    getDashboardHistory: async () => null,
+    electronPresentationStats: s => s,
+    historyResolverOptions: () => ({}),
+    resolveCompleteHistoryWithDevices: async () => null,
+    SYNC_WEEK_STARTS_ON: 1,
+    console: { log() {} },
+    setTimeout: () => ({ unref() {} }),
+    Promise,
+    Date,
+    JSON,
+    Object
+  };
+  vm.runInNewContext(main.slice(start, end), context);
+  context.stats = makeStats(100, '2026-11-30T10:00:00Z');
+  context.refreshEdgeDockDerivedPeriods(context.stats);
+  const first = context.edgeDockPeriodRead;
+  assert.ok(first, 'the first tick opens a read request');
+  // History revision unchanged, but a Today-only tick raised live tokens.
+  context.stats = makeStats(200, '2026-11-30T10:00:05Z');
+  context.refreshEdgeDockDerivedPeriods(context.stats);
+  assert.notEqual(context.edgeDockPeriodRead, first,
+    'a Today-only observation must invalidate the cached cycle read');
+});
+
 test('native billing-cycle range uses the configured start day', () => {
   const source = read('app.js');
   const fn = source.match(/function currentNativeRangeSnapshot\([^)]*\) \{[\s\S]*?\n\}/)[0];
