@@ -9,11 +9,13 @@
   const { windowForKind, limitWindowNode, providerWindowLabel } = deps;
 
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) {
-    // Grok exposes a single billing window. Render it full-width.
+    // Grok exposes a single Monthly billing window (no session/weekly). Render it
+    // full-width so it doesn't share a row with an empty placeholder. This mirrors
+    // how Cursor's billing cycle and OpenCode's Monthly are handled.
     windows.classList.add('limit-windows-grok');
-    const billing = windowForKind(provider, 'billing');
-    if (billing) {
-      const node = limitWindowNode(providerWindowLabel(provider, billing), billing, color, 0.68);
+    const monthly = windowForKind(provider, 'billing');
+    if (monthly) {
+      const node = limitWindowNode(providerWindowLabel(provider, monthly), monthly, color, 0.68);
       node.classList.add('limit-window-wide');
       windows.append(node);
     }

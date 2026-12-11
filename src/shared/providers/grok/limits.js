@@ -709,7 +709,7 @@ async function fetchGrokCliBilling(options, deps, credential) {
     const body = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
     return { windows: parseGrokBilling(body), credential };
   } catch (error) {
-    if (deps.signal?.aborted || deps.fetchRpcBilling || error?.code === 'ENOENT' || classifyGrokRpcError(error) === 'unauthorized') throw error;
+    if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT' || classifyGrokRpcError(error) === 'unauthorized') throw error;
     const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
     if (deps.signal?.aborted) throw abortError(deps.signal);
     if (reading) return reading;
