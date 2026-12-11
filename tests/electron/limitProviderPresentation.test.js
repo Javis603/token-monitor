@@ -1140,16 +1140,24 @@ test('provider tray badges are opt-in and keep monochrome assets visible', () =>
   assert.match(app, /globalCompositeOperation = 'destination-out'/);
 });
 
-test('Grok renders its single Monthly billing window full-width instead of an empty session/weekly pair', () => {
-  // Grok only exposes a billing window. The default render branch draws
-  // session+weekly, which would leave Grok with no visible bar. A dedicated
-  // grok branch must surface the billing window as a wide row.
-  const renderProviderWindows = functionBody(windowOwnerSource('grok'), 'renderWindows');
-
-  assert.equal(typeof require('../../src/electron/renderer/providers/grok/windows')({}).renderWindows, 'function');
-  assert.match(renderProviderWindows, /windowForKind\(provider, 'billing'\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
-  assert.match(renderProviderWindows, /limit-window-wide/);
+test('Grok renders its single Weekly or Monthly billing window full-width with its own label', () => {
+  const { renderWindows } = require('../../src/electron/renderer/providers/grok/windows')({
+    windowForKind: (provider, kind) => provider.windows.find(window => window.kind === kind),
+    providerWindowLabel: (provider, window) => limitWindowLabel(provider.provider, window),
+    limitWindowNode: (label, window) => ({ label, window, classList: new Set() })
+  });
+  for (const label of ['Weekly', 'Monthly']) {
+    const billing = { kind: 'billing', label, usedPercent: 47 };
+    const rows = [];
+    renderWindows({ provider: 'grok', windows: [billing] }, 'red', {
+      classList: new Set(),
+      append: row => rows.push(row)
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].label, label);
+    assert.equal(rows[0].window, billing);
+    assert.ok(rows[0].classList.has('limit-window-wide'));
+  }
 });
 
 test('Zed renders unlimited Edit Predictions plus a percent-led Token Spend with a Limits icon', () => {

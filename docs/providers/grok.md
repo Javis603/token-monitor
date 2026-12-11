@@ -54,4 +54,4 @@ Grok quota history keys xAI OIDC credentials by the `https://auth.x.ai` issuer a
 
 ## Collection sources
 
-Collection tries CLI RPC first and falls back to Web billing when an `auth.json` credential is available and RPC fails for a reason other than authorization. RPC remains unavailable for an environment credential or WSL credential where the CLI cannot authenticate the resolved account. Both paths retain the existing subject-based identity rule.
+With a local `auth.json` login, collection tries CLI RPC first. If RPC is unavailable, Grok CLI 2.0.7 or newer can supply a plan and billing window through `grok usage --json`. If the CLI paths yield no usable reading, collection falls back to web billing. A failed RPC authorization still prompts for sign-in. Environment credentials, WSL credentials, and installs with a `GROK_AUTH` override use web billing to keep the reading bound to the resolved account. All paths use the same subject-based history key.

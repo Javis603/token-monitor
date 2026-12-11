@@ -698,6 +698,113 @@ test('fetchGrokLimits prefers Grok CLI RPC billing before bearer web fallback', 
   assert.ok(!JSON.stringify(r).includes('eyJsecret'));
 });
 
+const unifiedGrokQuota = {
+  status: 'ok',
+  plan: 'Premium',
+  period: 'weekly',
+  usedPercent: 47.32394366197183,
+  resetsAt: '2026-12-16T02:06:43Z',
+  payAsYouGo: { mode: 'unlimited', usedCents: 0 },
+  partialFailure: null
+};
+
+function unifiedGrokFixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-unified-quota-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  writeAuthJson(home, { 'https://auth.x.ai::client': { key: 'fixture-token', email: 'user@example.com' } });
+  const calls = [];
+  const deps = {
+    env: { GROK_HOME: home, GROK_CLI_PATH: 'grok-fixture' },
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
+    spawn(command, args) {
+      assert.equal(command, 'grok-fixture');
+      assert.deepEqual(args, ['agent', 'stdio']);
+      const child = new EventEmitter();
+      child.kill = () => {};
+      child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      setImmediate(() => child.emit('exit', 2));
+      return child;
+    },
+    execFile(command, args, options, callback) {
+      assert.equal(command, 'grok-fixture');
+      assert.equal(options.env.GROK_HOME, home);
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
+      assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+      calls.push(args);
+      const stdout = args[0] === '--version' ? 'grok 2.0.7 (fixture) [unified]' : JSON.stringify(unifiedGrokQuota);
+      queueMicrotask(() => callback(null, stdout));
+      return {};
+    }
+  };
+  return { calls, deps };
+}
+
+test('fetchGrokLimits recovers the Grok 2.0.7 weekly quota when legacy RPC cannot serve it', async (t) => {
+  const { calls, deps } = unifiedGrokFixture(t);
+  const legacy = await fetchGrokLimits({}, {
+    ...deps,
+    fetchRpcBilling: async () => ({ monthlyLimit: { val: 100 }, usage: { totalUsed: { val: 25 } } })
+  });
+  let webCalls = 0;
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    fetchWebGrpcBilling: async () => { webCalls += 1; throw new Error('old web billing is unavailable'); }
+  });
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'rpc');
+  assert.equal(row.accountKey, legacy.accountKey);
+  assert.equal(row.accountEmail, 'user@example.com');
+  assert.equal(row.planLabel, 'Premium');
+  assert.equal(row.windows.length, 1);
+  assert.equal(row.windows[0].kind, 'billing');
+  assert.equal(row.windows[0].label, 'Weekly');
+  assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+  assert.equal(row.windows[0].resetsAt, '2026-12-16T02:06:43.000Z');
+  assert.equal(row.windows[0].windowMinutes, 7 * 24 * 60);
+  assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+  assert.equal(webCalls, 0);
+});
+
+test('fetchGrokLimits uses web billing for older Grok CLIs and malformed unified quota', async (t) => {
+  for (const [version, expected] of [['grok 2.0.6', ['--version']], ['grok 2.0.7', ['--version', 'usage']]]) {
+    const { calls, deps } = unifiedGrokFixture(t);
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      execFile(_command, args, _options, callback) {
+        calls.push(args[0]);
+        const stdout = args[0] === '--version' ? version : JSON.stringify({ ...unifiedGrokQuota, usedPercent: null });
+        queueMicrotask(() => callback(null, stdout));
+        return {};
+      },
+      fetchWebGrpcBilling: async () => [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }]
+    });
+    assert.equal(row.status, 'ok');
+    assert.equal(row.source, 'web');
+    assert.equal(row.windows[0].usedPercent, 67);
+    assert.deepEqual(calls, expected);
+  }
+});
+
+test('aborting Grok usage kills the child and skips web billing', async (t) => {
+  const { deps } = unifiedGrokFixture(t);
+  const controller = new AbortController();
+  let webCalls = 0;
+  let killSignal;
+  const pending = fetchGrokLimits({}, {
+    ...deps,
+    signal: controller.signal,
+    execFile(command, args, options, callback) {
+      if (args[0] === '--version') return deps.execFile(command, args, options, callback);
+      queueMicrotask(() => controller.abort(new Error('quota probe superseded')));
+      return { kill(signal) { killSignal = signal; callback(new Error('child stopped')); } };
+    },
+    fetchWebGrpcBilling: async () => { webCalls += 1; return []; }
+  });
+  await assert.rejects(pending, /quota probe superseded/);
+  assert.equal(killSignal, 'SIGKILL');
+  assert.equal(webCalls, 0);
+});
+
 test('fetchGrokLimits falls back to CodexBar grok.com grpc-web billing when CLI RPC is unavailable', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-rpc-fallback-'));
   writeAuthJson(home, { 'https://auth.x.ai::client': { key: 'eyJsecret.signature' } });

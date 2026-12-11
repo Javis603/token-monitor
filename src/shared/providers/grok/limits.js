@@ -3,8 +3,8 @@
 // Grok (xAI) SuperGrok subscription usage lookup.
 //
 // Primary path: Grok CLI's `grok agent stdio` JSON-RPC extension method
-// `x.ai/billing`. Web fallback mirrors CodexBar/tokscale's grok.com
-// gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
+// `x.ai/billing`, then `grok usage --json` on supported CLIs. Web fallback
+// mirrors CodexBar/tokscale's grok.com gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
 // (written by `grok login`) or GROK_BEARER_TOKEN env var.
 //
 // The CLI RPC may return a JSON `config` envelope; the web fallback returns
@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { normalizeLimitProvider } = require('../../limits/core');
 const {
   cleanSecret,
@@ -651,6 +651,64 @@ function shouldTryGrokRpc(credential, deps = {}) {
     && typeof credential.source === 'string' && credential.source.startsWith('auth.json');
 }
 
+function runGrokQuotaCommand(command, args, env, timeout, deps) {
+  const { signal } = deps;
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => child.kill('SIGKILL');
+    const child = (deps.execFile || execFile)(command, args, {
+      env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true
+    }, (error, stdout) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) reject(abortError(signal));
+      else if (error) reject(error);
+      else resolve(stdout);
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    child.stdin?.end();
+  });
+}
+
+async function readGrokCliQuota(options, deps, credential) {
+  // Use the same local login that supplied the history key.
+  const env = { ...(deps.env || process.env), GROK_HOME: path.dirname(credential.path) };
+  const command = grokRpcCommand(env, options);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = withGrokPathHints(routedEnv, options, deps);
+  const version = await runGrokQuotaCommand(command, ['--version'], childEnv, 2000, deps);
+  const match = /^grok (\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(version.trim());
+  if (!match) return null;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  // 2.0.7 is the first version verified to expose this read-only subcommand.
+  if (major < 2 || (major === 2 && minor === 0 && patch < 7)) return null;
+
+  const stdout = await runGrokQuotaCommand(command, ['usage', '--json'], childEnv, 5000, deps);
+  const data = JSON.parse(stdout);
+  const { period, usedPercent, resetsAt, plan } = data || {};
+  const label = period === 'weekly' ? 'Weekly' : period === 'monthly' ? 'Monthly' : null;
+  if (data?.status !== 'ok' || !label || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return null;
+  const reset = normalizeIsoReset(resetsAt);
+  if (resetsAt != null && !reset) return null;
+  return {
+    windows: [buildWindow(label, usedPercent, 100, reset, period === 'weekly' ? 7 * 24 * 60 : null)],
+    planLabel: typeof plan === 'string' ? plan : ''
+  };
+}
+
+async function fetchGrokCliBilling(options, deps, credential) {
+  try {
+    const body = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
+    return { windows: parseGrokBilling(body) };
+  } catch (error) {
+    if (deps.signal?.aborted || deps.fetchRpcBilling || error?.code === 'ENOENT' || classifyGrokRpcError(error) === 'unauthorized') throw error;
+    const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    if (reading) return reading;
+    throw error;
+  }
+}
+
 function grokAccountKey(credential) {
   if (!credential) return '';
   // Identity only: billing still authenticates the credential. xAI OIDC tokens
@@ -763,8 +821,8 @@ async function fetchGrokLimits(options = {}, deps = {}) {
   const credential = await resolveGrokCredential(env, options, deps);
   if (shouldTryGrokRpc(credential, deps)) {
     try {
-      const rpcBody = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
-      const windows = parseGrokBilling(rpcBody);
+      const billing = await fetchGrokCliBilling(options, deps, credential);
+      if (deps.signal?.aborted) throw abortError(deps.signal);
       return normalizeLimitProvider({
         provider: 'grok',
         accountKey: grokAccountKey(credential),
@@ -774,7 +832,7 @@ async function fetchGrokLimits(options = {}, deps = {}) {
         sourceDetail: 'cli',
         status: 'ok',
         updatedAt,
-        windows
+        ...billing
       });
     } catch (error) {
       if (deps.signal?.aborted) throw abortError(deps.signal);
