@@ -114,6 +114,8 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 
 The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
+On macOS, when the probe inherits `ANTIGRAVITY_AGENT`, it drops `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` from the `agy` subprocess so that `agy` uses its normal credential store for quota collection.
+
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
 1. app

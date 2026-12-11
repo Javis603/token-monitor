@@ -44,10 +44,14 @@ function findAgy(env) {
 /** @param {string} command @param {string[]} args @param {number} timeout @param {CliDeps} deps */
 function runAgy(command, args, timeout, deps) {
   if (deps.signal?.aborted) return Promise.reject(abortError(deps.signal));
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...deps.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+  // Use the normal macOS CLI login when the quota probe inherits an agent session's environment.
+  if (process.platform === 'darwin' && env.ANTIGRAVITY_AGENT) delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
   return new Promise((resolve, reject) => {
     const child = (deps.execFile || execFile)(command, args, {
       cwd: os.tmpdir(),
-      env: { ...deps.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      env,
       encoding: 'utf8',
       timeout,
       killSignal: 'SIGKILL',
