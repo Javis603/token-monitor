@@ -1245,7 +1245,7 @@ test('the sessions rate line carries no unreachable tooltip', () => {
   const liveRateCard = dock.slice(dock.indexOf('function appendLiveRate('), dock.indexOf('function statCard('));
   assert.match(liveRateCard, /const cardApi = window\.TokenMonitorLiveRateCard;[\s\S]*cardApi\.render\(card,/);
   assert.match(readRendererFile('liveRateCard.js'), /t\('edgeDock\.rate\.switch'\)/);
-  const toggle = controller.slice(controller.indexOf("ipcMain.on('edgeDock:click'"), controller.indexOf("ipcMain.on('edgeDock:dragStart'"));
+  const toggle = controller.slice(controller.indexOf("ipc.on('edgeDock:click'"), controller.indexOf("ipc.on('edgeDock:dragStart'"));
   assert.match(toggle, /metric === 'liveRate'/);
   assert.doesNotMatch(toggle, /cellDetail/);
   // And the retired key is gone from every locale rather than left as dead copy.

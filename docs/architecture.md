@@ -171,6 +171,10 @@ The view's current host owns its cleanup. Closing an obsolete host must not clos
 
 Native reparenting can scroll a previously focused input into view. Capture focus and scroll positions inside the retained page before moving it, including scrollable containers at zero offsets, and restore before the next visible paint. Keep the expanded snapshot while a floating bubble is collapsed or awaiting its hidden host's first show; release its DOM references after the visible viewport is restored. Host replacements are serialized and superseded requests are discarded before transfer, including when an in-place expansion cancels a pending collapse. A new capture must not overwrite a viewport still awaiting restoration. If animation frames pause, an immediate page restore completes before the queue advances and cancels the old frame callback. Visibility changes during transfer must not redundantly refill settings forms and discard drafts. Ordinary hidden windows remain suspended.
 
+## Edge Dock displays
+
+On macOS and Windows, the optional all-displays mode places an Edge Dock on each connected display. Each dock can be dragged within its display and remembers its position when that display reconnects. The selected screen edge is the default for displays without a saved position. Each display tracks its own reveal, detail card and full-screen state. Content and refresh requests are shared. Switching back to single-display mode restores the single dock's saved position and allows dragging between displays.
+
 ## Windows Edge Dock material
 
 Windows 11 Edge Dock uses a single helper with HostBackdrop clipped to the renderer's curves; HWND-wide Acrylic/Accent cannot preserve the concave outline. Electron owns input. Native underlays stay disabled, nonactivating and directly below their content windows.
