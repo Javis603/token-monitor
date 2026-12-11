@@ -171,6 +171,24 @@ test('stats reads adopt the published snapshot used by subsequent activity patch
   }
 });
 
+test('iCloud stats use captured live ranges for this Mac while cloud publication is pending', () => {
+  const f = mainActivityHarness('icloud');
+  f.local.nativeRanges = { week: f.local.today };
+  const stats = f.aggregate();
+  stats.fixedRangeRevisions = { local: 'older', remote: 'published' };
+  f.context.sendPush({ event: 'stats', data: { stats } });
+  const captured = f.context.latestStats;
+  assert.equal(captured.localFixedRangeRevision, JSON.stringify(['local', f.local.updatedAt]));
+  assert.equal(captured.fixedRangeRevisions.remote, 'published');
+  assert.equal(Object.hasOwn(captured.fixedRangeRevisions, 'local'), false);
+  assert.equal(f.context.snapshotLocalDevices.get(captured).localDevice, f.local);
+
+  f.context.lastCollectedDevice = { ...f.local, nativeRanges: undefined };
+  f.context.sendPush({ event: 'stats', data: { stats: { ...f.aggregate(), fixedRangeRevisions: { local: 'older' } } } });
+  assert.equal(f.context.latestStats.localFixedRangeRevision, undefined);
+  assert.equal(Object.hasOwn(f.context.latestStats.fixedRangeRevisions, 'local'), false);
+});
+
 test('full aggregates and reads preserve local waiting and unknown clears without changing accounting', async () => {
   for (const mode of ['host', 'icloud']) {
     const f = mainActivityHarness(mode);
