@@ -32,8 +32,6 @@
     '#6366f1', '#10b981', '#f59e0b', '#f43f5e',
     '#8b5cf6', '#06b6d4', '#f97316', '#64748b'
   ]);
-  const CUSTOM_SERVICE_SYMBOLS = Object.freeze(['zap', 'key', 'calendar', 'archive', 'pin', 'shield-check']);
-  const CUSTOM_SERVICE_EMOJI = Object.freeze(['✨', '🤖', '☁️', '🎨', '📚', '🎶', '🎮', '🌐']);
   const CUSTOM_ICON_SIZE = 64;
   const MAX_CUSTOM_ICON_LENGTH = 24 * 1024;
   const PNG_DATA_PREFIX = 'data:image/png;base64,';
@@ -176,8 +174,6 @@
 
   function normalizeCustomIcon(value) {
     if (typeof value !== 'string') return '';
-    if (CUSTOM_SERVICE_SYMBOLS.some((id) => value === `symbol:${id}`)) return value;
-    if (CUSTOM_SERVICE_EMOJI.some((emoji) => value === `emoji:${emoji}`)) return value;
     if (value.length > MAX_CUSTOM_ICON_LENGTH || !value.startsWith(PNG_DATA_PREFIX + CUSTOM_ICON_PNG_HEADER)) return '';
     const encoded = value.slice(PNG_DATA_PREFIX.length);
     if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return '';
@@ -370,7 +366,7 @@
       customName: isCustomProvider(provider) ? cleanText(input.customName) : '',
       customColor: isCustomProvider(provider) ? normalizeCustomColor(input.customColor) : '',
       ...(customIcon ? { customIcon } : {}),
-      ...(customIcon.startsWith(PNG_DATA_PREFIX) && input.customIconMonochrome === true ? { customIconMonochrome: true } : {}),
+      ...(customIcon && input.customIconMonochrome === true ? { customIconMonochrome: true } : {}),
       kind,
       bindingMode,
       binding,
@@ -1598,8 +1594,6 @@
     BINDING_MODES,
     CUSTOM_PROVIDER_ID,
     CUSTOM_SERVICE_COLORS,
-    CUSTOM_SERVICE_SYMBOLS,
-    CUSTOM_SERVICE_EMOJI,
     CUSTOM_ICON_SIZE,
     PNG_DATA_PREFIX,
     INTERVALS,

@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const customIcon = require('../fixtures/subscriptionIcon');
 
 const { createHub, resolveBindHost } = require('../../src/hub/server');
 const { MAX_JSON_BODY_BYTES } = require('../../src/shared/http');
@@ -477,7 +478,6 @@ test('the Node hub stores and resets custom icons through the version 2 endpoint
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
     });
-    const customIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJ0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAIB3A0BAAAGP8slRAAAAAElFTkSuQmCC';
     const record = {
       id: 'sub_1', provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon, customIconMonochrome: true,
       amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'

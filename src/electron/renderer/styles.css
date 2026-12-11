@@ -11466,10 +11466,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   height: 56%;
   color: var(--text);
 }
-.subs-tile-symbol {
-  background: currentColor;
-  mask: var(--action-icon) center / contain no-repeat;
-}
 .subs-tile-image,
 .subs-tile-image-mask {
   width: 76%;
@@ -11486,7 +11482,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   mask-size: contain;
 }
 .subs-tile-image-mask > .subs-tile-image { opacity: 0; }
-.subs-tile-emoji { font-size: calc(var(--subs-tile-size) * 0.54); line-height: 1; }
 .subs-tile-initial {
   font-size: calc(var(--subs-tile-size) * 0.46);
   font-weight: 600;

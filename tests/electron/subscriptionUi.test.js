@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 class FakeElement {
   constructor(tag) {
@@ -36,7 +37,7 @@ global.document = { createElement: (tag) => new FakeElement(tag), createElementN
 const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
 
 test('individual subscription tiles are needed only when records differ in appearance', () => {
-  const lead = { provider: 'custom', customIcon: 'emoji:🎨', customColor: '#6366f1' };
+  const lead = { provider: 'custom', customIcon: uploadedIcon, customColor: '#6366f1' };
   const distinct = (...subscriptions) => subscriptionUi.hasDistinctRecordAppearance({
     records: subscriptions.map((subscription) => ({ subscription }))
   });
@@ -45,6 +46,14 @@ test('individual subscription tiles are needed only when records differ in appea
   assert.equal(distinct(lead, { ...lead, customIcon: '' }), true);
   assert.equal(distinct(lead, { ...lead, customColor: '#10b981' }), true);
   assert.equal(distinct(lead, { ...lead, customIconMonochrome: true }), true);
+});
+
+test('custom tiles fall back to the service initial for preview icon values', () => {
+  for (const customIcon of ['emoji:🎨', 'symbol:zap']) {
+    const tile = subscriptionUi.brandTile({ label: 'Mosaic', customIcon });
+    assert.equal(tile.children[0].className, 'subs-tile-initial');
+    assert.equal(tile.children[0].textContent, 'M');
+  }
 });
 
 test('unnamed subscriptions compare the palette colors derived from their IDs', () => {

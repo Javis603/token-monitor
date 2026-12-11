@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 const {
   atomicWriteJson,
@@ -319,11 +320,15 @@ test('iCloud carries custom icons in version 2 snapshots', async () => {
     fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
     const alpha = storeFor(root.root, 'alpha');
     const beta = storeFor(root.root, 'beta');
-    const service = { ...subscription('custom', 'custom'), customName: 'Mosaic', customColor: '#36c7ab', customIcon: 'emoji:🎨' };
+    const service = {
+      ...subscription('custom', 'custom'), customName: 'Mosaic', customColor: '#36c7ab',
+      customIcon: uploadedIcon, customIconMonochrome: true
+    };
     await alpha.writeSubscriptions([service]);
     const read = await beta.discoverSubscriptions();
     assert.equal(read.winner.schemaVersion, 2);
     assert.equal(read.winner.subscriptions[0].customIcon, service.customIcon);
+    assert.equal(read.winner.subscriptions[0].customIconMonochrome, true);
     assert.equal(read.winner.subscriptions[0].customColor, service.customColor);
     await beta.writeSubscriptions([{ ...service, customIcon: '' }], { baseRevision: read.revisionToken });
     const result = await storeFor(root.root, 'alpha').discoverSubscriptions();
@@ -331,6 +336,7 @@ test('iCloud carries custom icons in version 2 snapshots', async () => {
     assert.equal(result.winner.writerId, 'beta');
     assert.equal(result.winner.subscriptions[0].id, service.id);
     assert.equal(result.winner.subscriptions[0].customIcon, undefined);
+    assert.equal(result.winner.subscriptions[0].customIconMonochrome, undefined);
   } finally {
     root.cleanup();
   }

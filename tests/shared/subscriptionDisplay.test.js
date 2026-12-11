@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const png = require('../fixtures/subscriptionIcon');
 
 const subscriptions = require('../../src/shared/subscriptionDisplay');
 const currency = require('../../src/shared/currency');
@@ -590,22 +591,17 @@ test('a currency with no exchange rate is not silently reinterpreted as USD', ()
   );
 });
 
-test('custom service icons accept bounded PNG thumbnails and known choices without accepting SVG or URLs', () => {
-  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJ0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAIB3A0BAAAGP8slRAAAAAElFTkSuQmCC';
+test('custom service icons only accept bounded PNG thumbnails', () => {
   const record = { id: 'mosaic', provider: 'custom', customName: 'Mosaic', startDate: '2026-05-31' };
-  for (const icon of ['symbol:zap', 'emoji:🎨', png]) {
-    assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, icon);
-  }
-  for (const icon of ['symbol:unknown', 'emoji:some text', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/logo.png',
+  for (const icon of ['', 'symbol:zap', 'emoji:🎨', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/logo.png',
     png.replace('AAAEAAAABA', 'AAACAAAABA'), png + 'A'.repeat(24 * 1024),
     png.slice(0, 'data:image/png;base64,'.length + 48), png.slice(0, -16)]) {
-    assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, undefined);
+    const normalized = normalizeSubscription({ ...record, customIcon: icon, customIconMonochrome: true });
+    assert.equal(normalized.customIcon, undefined);
+    assert.equal(normalized.customIconMonochrome, undefined);
   }
   assert.equal(normalizeSubscription({ ...record, provider: 'codex', customIcon: png }).customIcon, undefined);
   assert.equal(normalizeSubscription({ ...record, customIcon: png }).customIconMonochrome, undefined);
-  for (const icon of ['', 'symbol:zap', 'emoji:🎨']) {
-    assert.equal(normalizeSubscription({ ...record, customIcon: icon, customIconMonochrome: true }).customIconMonochrome, undefined);
-  }
   assert.equal(normalizeSubscription({ ...record, customIcon: png, customIconMonochrome: 'true' }).customIconMonochrome, undefined);
   const stored = subscriptions.subscriptionDocument([{ ...record, customIcon: png, customIconMonochrome: true }]);
   assert.equal(stored.version, 2);

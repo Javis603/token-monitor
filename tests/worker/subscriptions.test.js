@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 function fakeState() {
   const map = new Map();
@@ -101,12 +102,16 @@ test('the Worker refuses subscription reads without the secret and never publish
 
 test('the Worker stores custom icons through the version 2 endpoint', async () => {
   const { hub } = await hubDO();
-  const custom = { ...RECORD, provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon: 'emoji:🎨' };
+  const custom = {
+    ...RECORD, provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab',
+    customIcon: uploadedIcon, customIconMonochrome: true
+  };
   const response = await hub.fetch(request('PUT', { subscriptions: [custom], baseUpdatedAt: '' }));
   assert.equal(response.status, 200);
   const written = await response.json();
   assert.equal(written.version, 2);
   assert.equal(written.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(written.subscriptions[0].customIconMonochrome, true);
   assert.equal(written.subscriptions[0].customColor, custom.customColor);
   assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
   const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };

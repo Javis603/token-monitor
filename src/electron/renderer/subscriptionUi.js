@@ -63,13 +63,7 @@
     const initial = () => el('span', 'subs-tile-initial',
       graphemes.segment(String(label || '?').trim())[Symbol.iterator]().next().value?.segment?.toUpperCase() || '?');
     if (iconClass) tile.append(el('span', `subs-tile-glyph ${iconClass}`));
-    else if (customIcon.startsWith('symbol:')) {
-      const glyph = el('span', 'subs-tile-glyph subs-tile-symbol');
-      glyph.dataset.icon = customIcon.slice('symbol:'.length);
-      tile.append(glyph);
-    } else if (customIcon.startsWith('emoji:')) {
-      tile.append(el('span', 'subs-tile-emoji', customIcon.slice('emoji:'.length)));
-    } else if (customIcon.startsWith('data:image/png;base64,')) {
+    else if (customIcon.startsWith('data:image/png;base64,')) {
       const image = el('img', 'subs-tile-image');
       image.alt = '';
       const logo = customIconMonochrome ? el('span', 'subs-tile-image-mask') : image;

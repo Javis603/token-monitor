@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { rendererStyles } = require('../helpers/rendererStyles');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
@@ -4739,8 +4740,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
   // An older hub has no such route and stores nothing; its old route is never
   // tried, because it would keep the latest plan only.
   assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(404, 'symbol:zap'), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(200, 'symbol:zap'), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
+  assert.deepEqual(await write(404, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(200, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
   // A refused seed puts back only the document it installed, never another hub's.
   assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
 });
