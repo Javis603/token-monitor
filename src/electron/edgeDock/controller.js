@@ -358,6 +358,7 @@ function createDisplayDock(deps, fixedDisplay) {
   let railHitPolygons = [];
   let railPointerMode = null;
   let placementOverride = null;
+  let handledDisplayId = null;
   let fullScreen = false;
   let fullScreenCheckedAt = -Infinity;
   const shapes = { peek: null, rail: null, bubble: null };
@@ -528,7 +529,7 @@ function createDisplayDock(deps, fixedDisplay) {
         workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
     const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, railBounds: rail, metrics: m });
-    return { side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
+    return { displayId: current.id, side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
   }
 
   function alive(win) {
@@ -1350,7 +1351,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function positionRail(current = layout()) {
-    if (!current || !alive(windows.rail)) return;
+    if (!current || !alive(windows.rail)) return null;
     syncPageZoom();
     const rail = railMotion ? { ...current.rail, x: Math.round(railMotion.fromX + (current.rail.x - railMotion.fromX) * railMotionEase()) } : current.rail;
     placeSurface('rail', rail);
@@ -1358,6 +1359,7 @@ function createDisplayDock(deps, fixedDisplay) {
     if (peekMode === 'handle' && !railVisible) placeSurface('peek', current.peek);
     if (railVisible) syncRefresh(current);
     if (bubbleCell !== null) placeBubble();
+    return current.displayId;
   }
 
   function revealRail(withHaptic = false) {
@@ -1543,6 +1545,9 @@ function createDisplayDock(deps, fixedDisplay) {
       if (drag) {
         spendTooltip.close();
         tickDrag(point, current);
+      } else if (!fixedDisplay && current && current.displayId !== handledDisplayId) {
+        // Recover when the saved display becomes available between display notifications.
+        onDisplayChange(null);
       } else if (current) {
         if (refreshFullScreen(Date.now())) {
           syncAlwaysVisible();
@@ -1683,7 +1688,12 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     applyEffects(intent.setAlways(alwaysVisible()));
     send('rail', 'edgeDock:dragEnded', cancelled ? { gestureId, cancelled: true } : { gestureId });
-    positionRail();
+    const displayId = positionRail();
+    if (!fixedDisplay && displayId !== null && displayId !== handledDisplayId && final?.displayId === String(displayId)) {
+      // The drop already placed the rail. Apply the target's visibility without cancelling its morph.
+      if (refreshFullScreen(Date.now(), true)) syncAlwaysVisible();
+      handledDisplayId = displayId;
+    }
     render('rail');
     render('peek');
     // Dragging suspends foreground plugin demand even when the render payload is unchanged.
@@ -1920,9 +1930,10 @@ function createDisplayDock(deps, fixedDisplay) {
     fixedDisplay = nextDisplay;
     if (geometryChanged) cancelRailMotion();
     repark();
+    let displayId = null;
     if (geometryChanged) {
       if (bubbleCell !== null) invalidateBubblePlacement();
-      positionRail();
+      displayId = positionRail();
       if (bubbleCell !== null) render('bubble');
     }
     // The dock may now sit on another display (a removed one falls back to the
@@ -1932,6 +1943,7 @@ function createDisplayDock(deps, fixedDisplay) {
       render('rail');
     }
     if (!railVisible) showPeek();
+    handledDisplayId = displayId;
   }
 
   function start() {
@@ -1972,6 +1984,7 @@ function createDisplayDock(deps, fixedDisplay) {
     pollTimer = null;
     drag = null;
     placementOverride = null;
+    handledDisplayId = null;
     // Forget always-visible too: an always-visible rail ignores a retract, and
     // a restart (such as unlocking the screen) would otherwise find it already
     // revealed and show it without the unfurl it plays at launch.
@@ -2011,8 +2024,10 @@ function createDisplayDock(deps, fixedDisplay) {
       refreshFullScreen(Date.now(), true);
       syncAlwaysVisible();
       if (!drag) {
-        positionRail();
+        const displayId = positionRail();
         showPeek();
+        // Only seed the initial display here. A later switch still needs onDisplayChange.
+        handledDisplayId ??= displayId;
       }
       for (const surface of SURFACES) render(surface);
     },
