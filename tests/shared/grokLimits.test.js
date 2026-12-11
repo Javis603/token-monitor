@@ -774,9 +774,65 @@ test('fetchGrokLimits credits the unified login when auth.json also contains a l
   assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
   assert.equal(webCalls, 0);
 
-  entries['cursor::session'].key = oidcToken(unifiedClaims, 'rotated');
-  writeAuthJson(home, entries);
-  assert.equal((await fetchGrokLimits({}, deps)).accountKey, row.accountKey);
+  const rotated = await fetchGrokLimits({}, {
+    ...deps,
+    execFile(command, args, options, callback) {
+      if (args[0] === 'usage') {
+        entries['cursor::session'].key = oidcToken(unifiedClaims, 'rotated');
+        writeAuthJson(home, entries);
+      }
+      return deps.execFile(command, args, options, callback);
+    }
+  });
+  assert.equal(rotated.accountKey, row.accountKey);
+});
+
+test('fetchGrokLimits binds unified quota to the login around the usage command', async (t) => {
+  for (const switchDuring of ['--version', 'usage']) {
+    const { deps, home, entries, unifiedClaims } = unifiedGrokFixture(t);
+    const newClaims = { ...unifiedClaims, sub: 'new-account' };
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      execFile(command, args, options, callback) {
+        if (args[0] === switchDuring) {
+          entries['cursor::session'] = { key: oidcToken(newClaims), email: 'new@example.com' };
+          writeAuthJson(home, entries);
+        }
+        return deps.execFile(command, args, options, callback);
+      },
+      fetchWebGrpcBilling: async () => [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }]
+    });
+    if (switchDuring === '--version') {
+      assert.equal(row.accountKey, hashKey('grok', 'oidc', newClaims.iss, newClaims.sub));
+      assert.equal(row.accountEmail, 'new@example.com');
+      assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+    } else {
+      assert.equal(row.source, 'web');
+      assert.equal(row.accountEmail, 'legacy@example.com');
+      assert.equal(row.windows[0].usedPercent, 67);
+    }
+  }
+});
+
+test('fetchGrokLimits tries unified quota after legacy RPC authorization fails', async (t) => {
+  for (const quotaAvailable of [true, false]) {
+    const { calls, deps } = unifiedGrokFixture(t);
+    let webCalls = 0;
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      fetchRpcBilling: async () => { throw new Error('Authentication required'); },
+      execFile(command, args, options, callback) {
+        return deps.execFile(command, args, options, (error, stdout) => {
+          callback(error, args[0] === 'usage' && !quotaAvailable ? '{"status":"unavailable"}' : stdout);
+        });
+      },
+      fetchWebGrpcBilling: async () => { webCalls += 1; return []; }
+    });
+    assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+    assert.equal(row.status, quotaAvailable ? 'ok' : 'unauthorized');
+    assert.equal(row.windows[0]?.usedPercent, quotaAvailable ? unifiedGrokQuota.usedPercent : undefined);
+    assert.equal(webCalls, 0);
+  }
 });
 
 test('fetchGrokLimits reads quota on Grok 2.0.6 unified', async (t) => {
@@ -1113,6 +1169,7 @@ test('fetchGrokLimits falls back to ~/.grok/auth.json when no env or settings', 
     {
       env: {},
       grokHome: home,
+      fetchRpcBilling: async () => { throw new Error('RPC unavailable'); },
       fetch: async (_url, init) => {
         capturedAuth = init.headers.Authorization;
         return { status: 200, ok: true, json: async () => ({ config: { monthlyLimit: 1, used: 0 } }) };

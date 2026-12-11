@@ -678,8 +678,8 @@ async function readGrokCliQuota(options, deps, credential) {
   if (GROK_UNIFIED_AUTH_OVERRIDES.some(name => cleanSecret(envValue(inheritedEnv, name)))) return null;
   // Unified Grok reads cursor::session even when a legacy xAI login is still on disk.
   const grokHome = path.dirname(credential.path);
-  const unifiedCredential = readAuthJson(inheritedEnv, { ...deps, grokHome }, GROK_UNIFIED_SCOPE);
-  if (!unifiedCredential) return null;
+  const readUnifiedCredential = () => readAuthJson(inheritedEnv, { ...deps, grokHome }, GROK_UNIFIED_SCOPE);
+  if (!readUnifiedCredential()) return null;
 
   const env = { ...inheritedEnv, GROK_HOME: grokHome };
   const command = grokRpcCommand(env, options);
@@ -689,8 +689,14 @@ async function readGrokCliQuota(options, deps, credential) {
   const match = /^grok (\d+)\.\d+\.\d+(?=\s|$)/.exec(version.trim());
   if (!match || Number(match[1]) < 2) return null;
 
+  // A login can switch while the CLI is running. Match its account key across
+  // the quota read so a token refresh can still keep the reading.
+  const before = readUnifiedCredential();
+  if (!before) return null;
   const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
   const stdout = await runGrokQuotaCommand(command, ['usage', '--json'], childEnv, timeoutMs, deps);
+  const unifiedCredential = readUnifiedCredential();
+  if (!unifiedCredential || grokAccountKey(unifiedCredential) !== grokAccountKey(before)) return null;
   const data = JSON.parse(stdout);
   const { period, usedPercent, resetsAt, plan } = data || {};
   const label = period === 'weekly' ? 'Weekly' : period === 'monthly' ? 'Monthly' : null;
@@ -709,7 +715,7 @@ async function fetchGrokCliBilling(options, deps, credential) {
     const body = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
     return { windows: parseGrokBilling(body), credential };
   } catch (error) {
-    if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT' || classifyGrokRpcError(error) === 'unauthorized') throw error;
+    if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT') throw error;
     const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
     if (deps.signal?.aborted) throw abortError(deps.signal);
     if (reading) return reading;
