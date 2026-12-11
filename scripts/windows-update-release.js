@@ -1,7 +1,7 @@
 'use strict';
 
 const { createPrivateKey, createPublicKey } = require('node:crypto');
-const { copyFile, readFile, writeFile } = require('node:fs/promises');
+const { readFile, stat, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
 const {
@@ -83,8 +83,8 @@ async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy,
     await verifyWindowsInstaller(join(bridgeDirectory, bridgeInstaller), bridge);
     legacy = await readWindowsUpdaterMetadata(bridgeDirectory);
     verifyLegacyMetadata(legacy.metadata, bridge);
-    await copyFile(join(bridgeDirectory, bridgeInstaller), join(directory, bridgeInstaller));
-    await copyFile(join(bridgeDirectory, bridgeInstaller + '.blockmap'), join(directory, bridgeInstaller + '.blockmap'));
+    const blockmap = await stat(join(bridgeDirectory, bridgeInstaller + '.blockmap'));
+    if (!blockmap.isFile() || blockmap.size === 0) throw new Error('The original Windows bridge blockmap is required');
   }
 
   // Older GitHub updaters derive both blockmap URLs from the installer's tag.

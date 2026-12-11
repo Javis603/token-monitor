@@ -102,12 +102,14 @@ async function createUpdater(t, {
   return { updater, requested };
 }
 
-test('a delayed Windows 0.108 client gets the signed 0.109 installer from a later release', async (t) => {
+test('a delayed Windows 0.108 client follows later metadata to the original signed 0.109 installer', async (t) => {
   const root = await tempDir(t);
   const bridge = join(root, 'bridge');
   const release = join(root, 'later');
   const original = await makeRelease(bridge, '0.109.0', '');
   await makeRelease(release, '0.112.0', 'manifest-only', bridge);
+  await assert.rejects(readFile(join(release, basename(original))), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(release, basename(original) + '.blockmap')), { code: 'ENOENT' });
   const { updater, requested } = await createUpdater(t, {
     version: '0.108.0', latestVersion: '0.112.0', release, channel: 'latest.yml',
     assetVersion: '0.109.0', assets: bridge
@@ -132,7 +134,6 @@ test('a delayed Windows 0.108 client gets the signed 0.109 installer from a late
   assert.ok(requested.includes(`${releaseBase}/v0.112.0/latest.yml`));
   assert.ok(requested.includes(`${releaseBase}/v0.109.0/Token-Monitor-Setup-0.109.0.exe`));
   assert.equal(await readFile(join(release, 'latest.yml'), 'utf8'), await readFile(join(bridge, 'latest.yml'), 'utf8'));
-  assert.deepEqual(await readFile(join(release, basename(original) + '.blockmap')), await readFile(original + '.blockmap'));
 });
 
 test('0.109 follows the signed channel directly and verifies a cached installer before starting it', async (t) => {

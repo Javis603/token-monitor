@@ -34,7 +34,7 @@ Windows installations on versions through v0.108.0 use the legacy `latest.yml` a
 
 Register the configuration under the slug `installer-only` in the SignPath project before releasing v0.109.0. When using the local approval watcher, pass `--expect application,installer-only`.
 
-Every later release mirrors the original v0.109.0 installer, its blockmap, and its `latest.yml`. Keep the original release published. Older clients see v0.109.0 in the mirrored metadata and use its pinned tag to resolve the installer and differential blockmaps. Installations from v0.109.0 onward check the new channel.
+Keep the original v0.109.0 release published with its installer and blockmap. Later releases carry the bridge's `latest.yml`, whose pinned tag directs older clients to the original installer and lets them resolve differential blockmaps from their release tags. Installations from v0.109.0 onward check `windows-v2.yml` for the current release.
 
 Set the repository variable `WINDOWS_UPDATE_PUBLIC_KEY` to the base64 Ed25519 SPKI DER public key and the repository secret `WINDOWS_UPDATE_SIGNING_KEY` to the base64 PKCS#8 DER private key. Build preflight checks the pair and verifies the public key in the packaged app before submitting to SignPath. Preserve the key across releases. Changing it requires a migration from installations that already trust it.
 
