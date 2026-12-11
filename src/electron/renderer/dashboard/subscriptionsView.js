@@ -225,6 +225,9 @@
         && (limitProviders?.LIMIT_PROVIDER_CATALOG || []).some((p) => p.id === sub.provider);
       return subscriptionUi.brandTile({
         iconClass: known ? `row-icon row-icon-${sub.provider}` : '',
+        customIcon: sub.customIcon,
+        customIconMonochrome: sub.customIconMonochrome,
+        customColor: subscriptionApi.isCustomProvider(sub.provider),
         color: subscriptionText.serviceColor(sub, deps.brandColors),
         label: subscriptionText.serviceLabel(sub, deps.t),
         size
@@ -376,7 +379,9 @@
     }
 
     function chartServiceColor(subscription) {
-      return subscriptionUi.usableBrandColor(subscriptionText.serviceColor(subscription, deps.brandColors));
+      return subscriptionUi.serviceBrandColor(
+        subscriptionText.serviceColor(subscription, deps.brandColors), subscriptionApi.isCustomProvider(subscription.provider)
+      );
     }
 
     function monthName(locale, ym) {

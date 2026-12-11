@@ -590,6 +590,28 @@ test('a currency with no exchange rate is not silently reinterpreted as USD', ()
   );
 });
 
+test('custom service icons accept bounded PNG thumbnails and known choices without accepting SVG or URLs', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJ0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAIB3A0BAAAGP8slRAAAAAElFTkSuQmCC';
+  const record = { id: 'mosaic', provider: 'custom', customName: 'Mosaic', startDate: '2026-05-31' };
+  for (const icon of ['symbol:zap', 'emoji:🎨', png]) {
+    assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, icon);
+  }
+  for (const icon of ['symbol:unknown', 'emoji:some text', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/logo.png',
+    png.replace('AAAEAAAABA', 'AAACAAAABA'), png + 'A'.repeat(24 * 1024)]) {
+    assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, undefined);
+  }
+  assert.equal(normalizeSubscription({ ...record, provider: 'codex', customIcon: png }).customIcon, undefined);
+  assert.equal(normalizeSubscription({ ...record, customIcon: png }).customIconMonochrome, undefined);
+  for (const icon of ['', 'symbol:zap', 'emoji:🎨']) {
+    assert.equal(normalizeSubscription({ ...record, customIcon: icon, customIconMonochrome: true }).customIconMonochrome, undefined);
+  }
+  assert.equal(normalizeSubscription({ ...record, customIcon: png, customIconMonochrome: 'true' }).customIconMonochrome, undefined);
+  const stored = subscriptions.subscriptionDocument([{ ...record, customIcon: png, customIconMonochrome: true }]);
+  assert.equal(stored.version, 3);
+  assert.equal(stored.subscriptions[0].customIcon, png);
+  assert.equal(stored.subscriptions[0].customIconMonochrome, true);
+});
+
 test('explicitly unbound subscriptions and custom services never hijack a sole provider account', () => {
   const unbound = subscription({
     provider: 'qoder',

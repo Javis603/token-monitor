@@ -99,6 +99,23 @@ test('the Worker refuses subscription reads without the secret and never publish
   assert.doesNotMatch(JSON.stringify(stats), /amountMinor/);
 });
 
+test('the Worker uses version 3 for custom icons and refuses lossy version 2 writes', async () => {
+  const { hub } = await hubDO();
+  const route = '/api/v3/subscriptions';
+  const custom = { ...RECORD, provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon: 'emoji:🎨' };
+  const first = { subscriptions: [custom], baseUpdatedAt: '' };
+  assert.equal((await hub.fetch(request('PUT', first))).status, 426);
+  const written = await (await hub.fetch(request('PUT', first, route))).json();
+  assert.equal(written.version, 3);
+  assert.equal(written.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(written.subscriptions[0].customColor, custom.customColor);
+  assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
+  const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };
+  assert.equal((await hub.fetch(request('PUT', cleared))).status, 426);
+  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions[0].customIcon, custom.customIcon);
+  assert.equal((await (await hub.fetch(request('PUT', cleared, route))).json()).version, 2);
+});
+
 test('the Worker announces an accepted write on the stream and stamps stats with the version', async () => {
   const { hub } = await hubDO();
 

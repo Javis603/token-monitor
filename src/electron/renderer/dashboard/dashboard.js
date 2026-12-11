@@ -3404,6 +3404,7 @@ function drawerStatGrid(pairs) {
 function closeDrawer({ restoreFocus = true } = {}) {
   const focusDate = state.drawer?.returnHeatmapDate;
   const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
+  state.subscriptionColorPicker?.close();
   drawerRequestToken += 1;
   state.drawer = null;
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
@@ -3564,6 +3565,7 @@ function subscriptionDrawerOpener() {
 }
 
 function openDrawer(payload) {
+  state.subscriptionColorPicker?.close();
   // Moving to another record inside the drawer keeps the control it came from.
   if (payload.kind === 'subscription') {
     payload = { ...payload, opener: subscriptionDrawerOpener() || (state.drawer?.kind === 'subscription' ? state.drawer.opener : null) };
@@ -3583,6 +3585,7 @@ function openDrawer(payload) {
   }
 
   if (payload.kind === 'subscription' && typeof window !== 'undefined' && window.TokenMonitorDashboardSubscriptionsDrawer) {
+    state.subscriptionColorPicker ??= window.TokenMonitorAppearanceColorPicker.create({ document, window, t });
     const subsCtrl = getDashboardSubscriptions();
     const sub = payload.id ? subsCtrl?.getList?.().find((e) => e.id === payload.id) : null;
     els.drawerTitle.textContent = sub
@@ -3594,6 +3597,7 @@ function openDrawer(payload) {
       : t('dashboard.tab.subscriptions');
     window.TokenMonitorDashboardSubscriptionsDrawer.renderDrawer(els.drawerBody, payload, {
       t,
+      colorPicker: state.subscriptionColorPicker,
       currencyApi,
       brandColors: BRAND_VENDOR_COLORS,
       getLocale: () => state.locale,

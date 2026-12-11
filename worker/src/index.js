@@ -47,9 +47,9 @@ function jsonResponse(status, payload, extra = {}, request = null) {
   });
 }
 
-// Bound full and delta ingest bytes before JSON materialization, including
-// requests without Content-Length.
-async function readIngestJson(request) {
+// Bound the request body before JSON materialization, including requests
+// without Content-Length.
+async function readBoundedJson(request) {
   const reader = request.body?.getReader();
   if (!reader) return JSON.parse('');
   const chunks = [];
@@ -227,7 +227,7 @@ export class HubDO {
     const key = `projectIndex:${id}`;
     if (request.method === 'PUT') {
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) { return jsonResponse(error.status === 413 ? 413 : 400, { error: 'bad_project_page' }); }
       const result = await this.mutate(async () => {
         const storage = this.state.storage;
@@ -277,7 +277,7 @@ export class HubDO {
     const key = `fixedRanges:${deviceId}`;
     if (request.method === 'PUT') {
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) { return jsonResponse(error.status === 413 ? 413 : 400, { error: 'bad_fixed_range_page' }); }
       const result = await this.mutate(() => this.withStorageTransaction(async (storage) => {
         const pages = fixedRangeUploads.fixedRangeRequestPages(payload);
@@ -820,7 +820,7 @@ export class HubDO {
       const compact = url.pathname === '/api/ingest/compact';
       const delta = compact || url.pathname === '/api/ingest/delta';
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) {
         return jsonResponse(error.status === 413 ? 413 : 400, {
           error: error.status === 413 ? 'payload_too_large' : 'bad_request', message: error.message
@@ -937,17 +937,18 @@ export class HubDO {
       return jsonResponse(200, { ok: true, ...(await this.getSubscriptions()) });
     }
 
-    // Writes are taken on the version 2 route only, matching the Node hub: an
-    // older device's write to the old route would put every record back without
-    // plan history, unbinding, custom services and credits.
+    // The unversioned writer strips plan history and custom services. The v2
+    // writer can still edit a list without custom icons.
     if (request.method === 'PUT' && url.pathname === '/api/subscriptions') {
       return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
     }
 
-    if (request.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
+    if (request.method === 'PUT' && ['/api/v2/subscriptions', '/api/v3/subscriptions'].includes(url.pathname)) {
       let payload;
-      try { payload = await request.json(); }
-      catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
+      try { payload = await readBoundedJson(request); }
+      catch (error) {
+        return jsonResponse(error.status || 400, { error: error.status ? error.message : 'bad_request', message: error.message });
+      }
       // A non-array would normalize to an empty list and store as a perfectly
       // successful replacement, wiping records that exist nowhere else. An
       // intentional clear still sends [].
@@ -961,6 +962,11 @@ export class HubDO {
         // 400 for a request that is both stale and malformed would withhold it.
         if (subscriptionDisplay.isStaleSubscriptionWrite(stored, payload?.baseUpdatedAt)) {
           return jsonResponse(409, { error: 'stale_write', ...stored });
+        }
+        if (url.pathname === '/api/v2/subscriptions' && (
+          subscriptionDisplay.hasCustomSubscriptionIcons(stored.subscriptions) || subscriptionDisplay.hasCustomSubscriptionIcons(payload.subscriptions)
+        )) {
+          return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions with custom icons' });
         }
         // A currency with no exchange rate would be coerced to USD and reported as
         // an amount the user never entered.

@@ -463,6 +463,46 @@ test('the shared subscription list survives a hub restart and needs the secret',
   }
 });
 
+test('custom icons survive Node hub reads and an older writer cannot drop them', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const get = () => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+      headers: { authorization: 'Bearer shh' }
+    });
+    const put = (version, body) => fetch(`http://127.0.0.1:${port}/api/v${version}/subscriptions`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
+      body: JSON.stringify(body)
+    });
+    const customIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJ0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAIB3A0BAAAGP8slRAAAAAElFTkSuQmCC';
+    const record = {
+      id: 'sub_1', provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon, customIconMonochrome: true,
+      amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
+    };
+    const first = { subscriptions: [record], baseUpdatedAt: '' };
+    assert.equal((await put(2, first)).status, 426);
+    const written = await (await put(3, first)).json();
+    assert.equal(written.version, 3);
+    const read = await (await get()).json();
+    assert.equal(read.subscriptions[0].customIcon, customIcon);
+    assert.equal(read.subscriptions[0].customColor, record.customColor);
+    assert.equal(read.subscriptions[0].customIconMonochrome, true);
+    const unchanged = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
+    assert.equal((await put(2, unchanged)).status, 426);
+    assert.equal((await (await get()).json()).subscriptions[0].customIcon, customIcon);
+    const reset = await (await put(3, unchanged)).json();
+    assert.equal(reset.version, 2);
+    assert.equal(reset.subscriptions[0].customIcon, undefined);
+    assert.equal(reset.subscriptions[0].customIconMonochrome, undefined);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
 test('a malformed subscription write is refused instead of emptying the ledger', async () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });

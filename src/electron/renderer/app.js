@@ -4278,6 +4278,9 @@ function subscriptionTile(subscription, size = 'md') {
     : '';
   return subscriptionUi.brandTile({
     iconClass,
+    customIcon: subscription.customIcon,
+    customIconMonochrome: subscription.customIconMonochrome,
+    customColor: custom,
     color: subscriptionText.serviceColor(subscription, clientColors),
     label: subscriptionText.serviceLabel(subscription, t),
     size
@@ -4291,15 +4294,7 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   const lead = group.records[0].subscription;
   const label = document.createElement('div');
   label.className = 'settings-list-group-label subscription-group-label';
-  const iconClass = toolIconsEnabled(state.settings?.showToolIcons) && !subscriptionApi.isCustomProvider(lead.provider)
-    ? subscriptionProviderIconClass(lead.provider)
-    : '';
-  const tile = subscriptionUi.brandTile({
-    iconClass,
-    color: subscriptionText.serviceColor(lead, clientColors),
-    label: subscriptionText.serviceLabel(lead, t),
-    size: 'sm'
-  });
+  const tile = subscriptionTile(lead, 'sm');
   tile.classList.add('subscription-group-icon');
   const name = document.createElement('span');
   name.className = 'subscription-group-name';
@@ -4814,6 +4809,7 @@ function mountSubscriptionEditor(start = {}) {
     getChoices: subscriptionAccountChoices,
     defaultCurrency: state.settings?.currency,
     tile: subscriptionTile,
+    colorPicker: appearanceColorPicker,
     serviceColor: (record) => subscriptionText.serviceColor(record, clientColors),
     suggestedPlan: subscriptionSuggestedPlanName,
     // An edit names the version the form was filled from, not the one on screen
@@ -4850,6 +4846,7 @@ function mountSubscriptionEditor(start = {}) {
 }
 
 function unmountSubscriptionEditor() {
+  state.subscriptionEditor?.closeAppearance?.();
   state.subscriptionEditingId = '';
   state.subscriptionEditor = null;
   els.subscriptionEditorHost?.replaceChildren();
@@ -4894,6 +4891,8 @@ function beginSubscriptionAddFor(providerId, lead = null, preset = null) {
   showSubscriptionEditor({
     provider: providerId,
     customColor: subscriptionApi.isCustomProvider(providerId) ? lead?.customColor || '' : '',
+    customIcon: subscriptionApi.isCustomProvider(providerId) ? lead?.customIcon || '' : '',
+    customIconMonochrome: lead?.customIconMonochrome,
     // Adding to a custom service keeps its name, or the record would start a new group.
     customName: subscriptionApi.isCustomProvider(providerId) ? lead?.customName || '' : '',
     kind: preset?.kind || '',
@@ -9520,7 +9519,8 @@ function subscriptionHero(list, groups, today, spend) {
   if (paying.length) {
     summary.push(subscriptionUi.shareBar(paying.map((group) => ({
       weight: groupUsd(group),
-      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
+      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors),
+      customColor: subscriptionApi.isCustomProvider(group.provider)
     }))));
     const legend = document.createElement('div');
     legend.className = 'subs-legend';
@@ -9584,7 +9584,8 @@ function subscriptionSpendBars(list, groups, today) {
         current: index === history.length - 1,
         segments: Object.entries(bucket.byProvider || {}).map(([key, usd]) => ({
           weight: usd,
-          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || ''
+          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || '',
+          customColor: key.startsWith('custom:')
         }))
       };
     })

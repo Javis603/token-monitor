@@ -35,6 +35,7 @@
       : { provider: payload.provider || '', customColor: payload.customColor || '', kind: payload.recordKind || '', account: payload.account || '' };
     return editorApi.mount(container, {
       t: deps.t,
+      colorPicker: deps.colorPicker,
       currencyApi: deps.currencyApi,
       locale: deps.getLocale(),
       start,
@@ -44,6 +45,9 @@
       defaultCurrency: settings?.currency,
       tile: (record, size) => subscriptionUi.brandTile({
         iconClass: !subscriptionApi.isCustomProvider(record.provider) && catalog.includes(record.provider) ? `row-icon row-icon-${record.provider}` : '',
+        customIcon: record.customIcon,
+        customIconMonochrome: record.customIconMonochrome,
+        customColor: subscriptionApi.isCustomProvider(record.provider),
         color: subscriptionText.serviceColor(record, deps.brandColors),
         label: subscriptionText.serviceLabel(record, deps.t),
         size

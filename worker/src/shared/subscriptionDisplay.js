@@ -32,6 +32,13 @@
     '#6366f1', '#10b981', '#f59e0b', '#f43f5e',
     '#8b5cf6', '#06b6d4', '#f97316', '#64748b'
   ]);
+  const CUSTOM_SERVICE_SYMBOLS = Object.freeze(['zap', 'key', 'calendar', 'archive', 'pin', 'shield-check']);
+  const CUSTOM_SERVICE_EMOJI = Object.freeze(['✨', '🤖', '☁️', '🎨', '📚', '🎶', '🎮', '🌐']);
+  const CUSTOM_ICON_SIZE = 64;
+  const MAX_CUSTOM_ICON_LENGTH = 24 * 1024;
+  const PNG_DATA_PREFIX = 'data:image/png;base64,';
+  // PNG signature, IHDR length/type and the 64 × 64 dimensions, in base64.
+  const CUSTOM_ICON_PNG_HEADER = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABA';
   const MS_PER_DAY = 86400000;
 
   function finiteNumber(value) {
@@ -165,6 +172,20 @@
   function normalizeCustomColor(value) {
     const color = cleanText(value).toLowerCase();
     return /^#[0-9a-f]{6}$/.test(color) ? color : '';
+  }
+
+  function normalizeCustomIcon(value) {
+    if (typeof value !== 'string') return '';
+    if (CUSTOM_SERVICE_SYMBOLS.some((id) => value === `symbol:${id}`)) return value;
+    if (CUSTOM_SERVICE_EMOJI.some((emoji) => value === `emoji:${emoji}`)) return value;
+    if (value.length > MAX_CUSTOM_ICON_LENGTH || !value.startsWith(PNG_DATA_PREFIX + CUSTOM_ICON_PNG_HEADER)) return '';
+    const encoded = value.slice(PNG_DATA_PREFIX.length);
+    return encoded.length > 44 && encoded.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ? value : '';
+  }
+
+  function hasCustomSubscriptionIcons(subscriptions) {
+    return Array.isArray(subscriptions) && subscriptions.some((entry) =>
+      isCustomProvider(entry?.provider) && Boolean(normalizeCustomIcon(entry.customIcon)));
   }
 
   // Legacy records written before `bindingMode` existed were always created
@@ -334,11 +355,14 @@
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : normalizeBinding(input.binding);
 
+    const customIcon = isCustomProvider(provider) ? normalizeCustomIcon(input.customIcon) : '';
     return {
       id: cleanText(input.id) || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       provider,
       customName: isCustomProvider(provider) ? cleanText(input.customName) : '',
       customColor: isCustomProvider(provider) ? normalizeCustomColor(input.customColor) : '',
+      ...(customIcon ? { customIcon } : {}),
+      ...(customIcon.startsWith(PNG_DATA_PREFIX) && input.customIconMonochrome === true ? { customIconMonochrome: true } : {}),
       kind,
       bindingMode,
       binding,
@@ -413,11 +437,10 @@
   // is a delete, with no tombstone needed to stop another device resurrecting it.
   // ---------------------------------------------------------------------------
 
-  // The document shape this build writes. Version 2 added plan history,
-  // explicit unbinding, custom services and credited top-ups, which a version 1
-  // build drops when it re-normalizes a list; hubs take version 2 writes on their
-  // own route (see docs/API.md).
+  // A list with custom icons needs the version 3 writer. Lists without them
+  // remain editable by version 2 clients (see docs/API.md).
   const SUBSCRIPTION_DOCUMENT_VERSION = 2;
+  const SUBSCRIPTION_ICON_DOCUMENT_VERSION = 3;
 
   // A hub that has never been written to. The empty `updatedAt` is meaningful:
   // it is what lets the very first write through the staleness check below.
@@ -444,7 +467,9 @@
       const bumped = Date.parse(previous) + 1;
       if (Number.isFinite(bumped)) updatedAt = new Date(bumped).toISOString();
     }
-    return { version: SUBSCRIPTION_DOCUMENT_VERSION, updatedAt, subscriptions: normalizeSubscriptions(subscriptions, options) };
+    const normalized = normalizeSubscriptions(subscriptions, options);
+    const version = normalized.some((entry) => entry.customIcon) ? SUBSCRIPTION_ICON_DOCUMENT_VERSION : SUBSCRIPTION_DOCUMENT_VERSION;
+    return { version, updatedAt, subscriptions: normalized };
   }
 
   // Optimistic concurrency, and the reason writes are a full list rather than a
@@ -1568,6 +1593,10 @@
     BINDING_MODES,
     CUSTOM_PROVIDER_ID,
     CUSTOM_SERVICE_COLORS,
+    CUSTOM_SERVICE_SYMBOLS,
+    CUSTOM_SERVICE_EMOJI,
+    CUSTOM_ICON_SIZE,
+    PNG_DATA_PREFIX,
     INTERVALS,
     KINDS,
     activePeriod,
@@ -1616,6 +1645,8 @@
     nextRenewalDate,
     normalizeBindingMode,
     normalizeCustomColor,
+    normalizeCustomIcon,
+    hasCustomSubscriptionIcons,
     normalizePeriod,
     normalizePeriods,
     normalizeSubscription,

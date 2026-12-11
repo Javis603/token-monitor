@@ -3780,6 +3780,7 @@ test('a successful subscription save defers the full render until close complete
     subscriptionList: () => [],
     subscriptionAccountChoices: () => [],
     subscriptionTile() {},
+    appearanceColorPicker: {},
     subscriptionText: { serviceColor() {} },
     clientColors: {},
     subscriptionSuggestedPlanName() {},
@@ -4368,12 +4369,14 @@ test('every provider a subscription can name has a mark to identify it by', () =
   // wiring, and lives here, is that a subscription row asks for one.
   const iconClass = functionBody(app, 'subscriptionProviderIconClass', 'isCreditsProvider');
   const label = functionBody(app, 'subscriptionSettingsGroupLabel', 'renderSubscriptionRows');
+  const tile = functionBody(app, 'subscriptionTile', 'subscriptionSettingsGroupLabel');
   // Unknown ids are the case the mask list cannot cover: a record stays bound to
   // its provider even after that provider leaves the list.
   assert.match(iconClass, /LIMIT_PROVIDERS\.some\(/);
   // Rows are grouped by service, and the group heading carries the mark.
-  assert.match(label, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
-  assert.match(label, /subscriptionProviderIconClass\(lead\.provider\)/);
+  assert.match(label, /subscriptionTile\(lead, 'sm'\)/);
+  assert.match(tile, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
+  assert.match(tile, /subscriptionProviderIconClass\(subscription\.provider\)/);
   assert.ok(cssBlock(styles, '.subscription-group-icon'));
 });
 
@@ -4704,17 +4707,20 @@ test('a refused write says which problem it was', () => {
 
 test('a hub without the version 2 route is never sent a list it would strip', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const write = async (v2Status) => {
+  const write = async (status, customIcon = '', previousIcon = '') => {
     const context = vm.createContext({
       settings: { hubMode: 'client' },
       hubSubscriptions: null,
       hubSubscriptionsHub: '',
       sent: [],
-      subscriptionsDocumentFor: () => null,
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
+      subscriptionsDocumentFor: () => previousIcon ? { updatedAt: '', subscriptions: [{ customIcon: previousIcon }] } : null,
+      subscriptionsEndpoint: () => ({
+        url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions',
+        v3Url: 'https://hub.example/api/v3/subscriptions', headers: {}
+      }),
       fetchFromHub: async (url) => {
         context.sent.push(url);
-        return { ok: v2Status === 200, status: v2Status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
+        return { ok: status === 200, status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
       },
       subscriptionOpIsCurrent: () => true,
       cacheSharedSubscriptions: () => true,
@@ -4724,7 +4730,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
     });
     vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`, context);
     let error = null;
-    await vm.runInContext('writeSharedSubscriptionsNow([{ id: "sub_1" }], "hub", "")', context).catch((caught) => { error = caught; });
+    await vm.runInContext(`writeSharedSubscriptionsNow([{ id: "sub_1", customIcon: ${JSON.stringify(customIcon)} }], "hub", "")`, context)
+      .catch((caught) => { error = caught; });
     return { sent: [...context.sent], error: error?.code || null };
   };
   // A current hub takes the write on the version 2 route.
@@ -4732,6 +4739,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
   // An older hub has no such route and stores nothing; its old route is never
   // tried, because it would keep the latest plan only.
   assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(404, 'symbol:zap'), { sent: ['https://hub.example/api/v3/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(200, '', 'symbol:zap'), { sent: ['https://hub.example/api/v3/subscriptions'], error: null });
   // A refused seed puts back only the document it installed, never another hub's.
   assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
 });

@@ -313,6 +313,33 @@ test('subscription winner is deterministic by counter then writer id and stale b
   }
 });
 
+test('iCloud custom icons promote the list and an older snapshot cannot win after an icon is reset', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const alpha = storeFor(root.root, 'alpha');
+    const beta = storeFor(root.root, 'beta');
+    const service = { ...subscription('custom', 'custom'), customName: 'Mosaic', customIcon: 'emoji:🎨' };
+    await alpha.writeSubscriptions([service]);
+    const read = await beta.discoverSubscriptions();
+    assert.equal(read.winner.schemaVersion, 3);
+    assert.equal(read.winner.subscriptions[0].customIcon, service.customIcon);
+    await beta.writeSubscriptions([{ ...service, customIcon: '' }], { baseRevision: read.revisionToken });
+    const old = {
+      ...read.winner, schemaVersion: 2, writerId: 'older', revision: { counter: 99, writerId: 'older' },
+      subscriptions: [subscription('outdated')]
+    };
+    await atomicWriteJson(fs.promises, path.join(alpha.status().subscriptionsRoot, writerFilenameForId('older')), old);
+    const { winner } = await alpha.discoverSubscriptions();
+    assert.equal(winner.schemaVersion, 3);
+    assert.equal(winner.writerId, 'beta');
+    assert.equal(winner.subscriptions[0].id, service.id);
+    assert.equal(winner.subscriptions[0].customIcon, undefined);
+  } finally {
+    root.cleanup();
+  }
+});
+
 test('iCloud storage performs core read/write/reconcile through injected async filesystem APIs', async () => {
   const root = makeRoot();
   try {
