@@ -21,7 +21,7 @@ Why use this instead of the Node hub:
 ## Prerequisites
 
 - Cloudflare account (free).
-- Node.js 22+ (Wrangler v4 requires `>=22.0.0`).
+- Node.js `22.19.0` or later.
 
 ## Deploy
 
