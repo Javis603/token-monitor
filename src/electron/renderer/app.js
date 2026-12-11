@@ -441,7 +441,7 @@ const els = {
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
   shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
-  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
+  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
   sessionSortToggle: document.getElementById('sessionSortToggle'),
@@ -4147,10 +4147,9 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
-  if (subscriptionApi.isCustomProvider(subscription?.provider)) {
-    return accountIdentityApi.customSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
+  if (!subscriptionApi.isBoundSubscription(subscription)) {
+    return accountIdentityApi.manualSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
   }
-  if (subscription?.bindingMode === 'none') return '';
   const entry = peerGroup?.bySubId?.get(subscription.id);
   const identity = entry?.identity || {
     ...(account || {}),
@@ -4464,7 +4463,6 @@ function renderSubscriptionTotal() {
 
 function renderSubscriptionSettings() {
   if (!isSettingsSurfaceVisible()) return;
-  renderSubscriptionNote();
   renderSubscriptionOrphanNotice();
   renderSubscriptionSyncError();
   renderSubscriptionRows();
@@ -4571,21 +4569,6 @@ function renderSubscriptionSyncError() {
   const key = state.subscriptionSyncError;
   el.textContent = key ? t(key) : '';
   el.classList.toggle('hidden', !key);
-}
-
-// The note promises the data never leaves this device, which stops being true
-// the moment a hub is configured. Retargeting data-i18n as well as the text
-// keeps a later language switch on whichever key currently applies.
-function renderSubscriptionNote() {
-  const el = els.subscriptionNote;
-  if (!el) return;
-  const key = state.settings?.hubMode === 'icloud'
-    ? 'settings.subscriptions.noteIcloud'
-    : state.settings?.subscriptionsShared
-      ? 'settings.subscriptions.noteShared'
-      : 'settings.subscriptions.note';
-  el.dataset.i18n = key;
-  el.textContent = t(key);
 }
 
 /** @type {Set<Element & { inert: boolean }>} */
@@ -9304,8 +9287,10 @@ function subscriptionMultiAccountIds(groups, accounts = []) {
 
 function subscriptionUpcomingLabels(subscription, baseSub, { multiIds = null, accounts = [], peersBySubId = null } = {}) {
   const service = subscriptionText.serviceLabel(subscription, t);
-  if (!multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
-  const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
+  const bound = subscriptionApi.isBoundSubscription(subscription);
+  const namedUnbound = !bound && subscription.customAccountName && !subscriptionApi.isCustomProvider(subscription.provider);
+  if (!namedUnbound && !multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
+  const account = bound ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
   const peers = peersBySubId?.get(subscription.id) || null;
   const label = subscriptionRowAccountLabel(subscription, account, peers) || String(subscription.note || '').trim();
   if (!label || label === service) return { title: service, sub: baseSub };
