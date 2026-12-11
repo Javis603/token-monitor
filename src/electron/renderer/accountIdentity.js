@@ -20,7 +20,7 @@
     return String(account?.email || account?.accountEmail || '').trim();
   }
 
-  function customSubscriptionAccountLabel(subscription, maskEmail) {
+  function manualSubscriptionAccountLabel(subscription, maskEmail) {
     const name = subscription.customAccountName || '';
     return maskEmail && /^[^\s@]+@[^\s@]+$/.test(name) ? maskEmailAddress(name) : name;
   }
@@ -736,7 +736,7 @@
     codexAccountMatchesProvider,
     codexManagedAccountPlanLabel,
     configuredAccounts,
-    customSubscriptionAccountLabel,
+    manualSubscriptionAccountLabel,
     dedupeAccounts,
     groupSubscriptionAccountPeers,
     isCodexLiveAccount,

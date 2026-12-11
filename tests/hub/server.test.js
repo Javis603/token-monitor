@@ -483,7 +483,11 @@ test('the Node hub stores and resets custom icons through the version 2 endpoint
       customColor: '#36c7ab', customIcon, customIconMonochrome: true,
       amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
     };
-    const response = await put({ subscriptions: [record], baseUpdatedAt: '' });
+    const unbound = {
+      id: 'sub_2', provider: 'codex', bindingMode: 'none', customAccountName: 'Work',
+      amountMinor: 2000, currency: 'USD', startDate: '2026-05-31'
+    };
+    const response = await put({ subscriptions: [record, unbound], baseUpdatedAt: '' });
     assert.equal(response.status, 200);
     const written = await response.json();
     assert.equal(written.version, 2);
@@ -491,6 +495,8 @@ test('the Node hub stores and resets custom icons through the version 2 endpoint
     assert.equal(read.subscriptions[0].customIcon, customIcon);
     assert.equal(read.subscriptions[0].customColor, record.customColor);
     assert.equal(read.subscriptions[0].customAccountName, 'Personal');
+    assert.equal(read.subscriptions[1].customAccountName, 'Work');
+    assert.equal(read.subscriptions[1].bindingMode, 'none');
     assert.equal(read.subscriptions[0].customIconMonochrome, true);
     const resetIcon = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
     assert.equal((await put(resetIcon, '/api/subscriptions')).status, 426);

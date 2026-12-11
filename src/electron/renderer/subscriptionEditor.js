@@ -520,17 +520,20 @@
     const customNameInput = field('text');
     customNameInput.value = editing?.customName || start.customName || '';
     customNameInput.placeholder = t('settings.subscriptions.customNamePlaceholder');
-    const customAccountInput = field('text');
-    customAccountInput.value = editing?.customAccountName || '';
-    customAccountInput.placeholder = t('settings.subscriptions.customAccountNamePlaceholder');
+    const customNameRow = sheetRow(t('settings.subscriptions.customName'), customNameInput);
+    const accountNameInput = field('text');
+    accountNameInput.value = editing?.customAccountName || '';
+    accountNameInput.placeholder = t('settings.subscriptions.customAccountNamePlaceholder');
+    const accountNameRow = sheetRow(t('settings.subscriptions.customAccountName'), accountNameInput);
+    const accountNameDrafts = new Map();
     const appearance = subscriptionAppearance.create({
       t, colorPicker: options.colorPicker, color: initialColor, icon: initialIcon, monochrome: initialMonochrome,
       onChange: () => renderHead()
     });
     const iconStyleRow = sheetRow(t('subscriptions.appearance.iconStyle'), appearance.iconStyle);
     const customSheet = sheet(
-      sheetRow(t('settings.subscriptions.customName'), customNameInput),
-      sheetRow(t('settings.subscriptions.customAccountName'), customAccountInput),
+      customNameRow,
+      accountNameRow,
       sheetRow(t('settings.subscriptions.customColor'), appearance.swatches),
       iconStyleRow
     );
@@ -1156,8 +1159,9 @@
       accountList.inert = !open;
       accountChange.setAttribute('aria-expanded', String(open));
     };
+    const accountSheet = sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange));
     const accountSection = el('div', 'subs-editor-section subs-editor-account');
-    accountSection.append(sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange)), accountList);
+    accountSection.append(accountSheet, accountList);
     const serviceChoices = () => (subscriptionApi.isCustomProvider(draft.provider) ? [] : choices.filter((choice) => choice.provider.provider === draft.provider));
     /** @param {any} choice */
     const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, accounts) : null);
@@ -1204,6 +1208,12 @@
       const current = available.find((choice) => choice.value === accountChoice);
       accountCurrent.textContent = current ? current.label : t('subscriptions.summary.unbound');
       accountCurrent.classList.toggle('is-muted', !current);
+      const custom = subscriptionApi.isCustomProvider(draft.provider);
+      if (accountNameRow.parentElement !== (custom ? customSheet : accountSheet)) {
+        if (custom) customNameRow.after(accountNameRow);
+        else accountSheet.append(accountNameRow);
+      }
+      accountNameRow.classList.toggle('hidden', Boolean(current));
       // With nothing to choose between there is nothing to change.
       accountChange.classList.toggle('hidden', available.length === 0);
     };
@@ -1222,6 +1232,10 @@
 
     /** @param {string} id */
     const setProvider = (id) => {
+      if (id !== draft.provider) {
+        accountNameDrafts.set(draft.provider, accountNameInput.value);
+        accountNameInput.value = accountNameDrafts.get(id) || '';
+      }
       draft.provider = id;
       accountChoice = '';
       setAccountListOpen(false);
@@ -1338,9 +1352,9 @@
       if (!editing) return;
       const selected = choices.find((choice) => choice.value === accountChoice);
       const bound = subscriptionApi.isBoundSubscription(editing);
-      const accountLabel = subscriptionApi.isCustomProvider(editing.provider)
-        ? accountIdentityApi.customSubscriptionAccountLabel(editing, options.maskAccountEmails)
-        : (bound && selected ? selected.label : '');
+      const accountLabel = bound
+        ? (selected?.label || '')
+        : accountIdentityApi.manualSubscriptionAccountLabel(editing, options.maskAccountEmails);
       const { rows, plans } = subscriptionText.recordSummary(t, currencyApi, locale, editing, today, accountLabel);
       /** @type {Record<string, any>} */
       const actions = {};
@@ -1424,7 +1438,7 @@
       const fields = {
         provider: draft.provider,
         customName,
-        customAccountName: customAccountInput.value,
+        customAccountName: accountNameInput.value,
         customColor: keepAutomaticColor ? '' : appearance.color,
         customIcon: appearance.icon,
         customIconMonochrome: appearance.monochrome,
