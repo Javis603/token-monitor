@@ -435,10 +435,12 @@
     const choices = options.getChoices();
     const accounts = choices.map((choice) => choice.provider);
     const editing = start.id ? list.find((entry) => entry.id === start.id) || null : null;
-    const service = editing && subscriptionApi.isCustomProvider(editing.provider)
-      ? (serviceLead(list, editing, currencyApi, today) || editing)
-      : (editing || start);
-    const initialColor = service.customColor || subscriptionApi.CUSTOM_SERVICE_COLORS[0];
+    const source = editing || start;
+    const existingService = subscriptionApi.isCustomProvider(source.provider) && (editing || start.customName)
+      ? serviceLead(list, source, currencyApi, today)
+      : null;
+    const service = existingService || source;
+    const initialColor = service.customColor || (existingService ? options.serviceColor(service) : subscriptionApi.CUSTOM_SERVICE_COLORS[0]);
     const initialIcon = service.customIcon || '';
     const initialMonochrome = service.customIconMonochrome === true;
     /** @type {{ provider: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
@@ -1419,7 +1421,7 @@
         provider: draft.provider,
         customName: customNameInput.value,
         customAccountName: customAccountInput.value,
-        customColor: appearance.color,
+        customColor: existingService && appearance.color === initialColor ? service.customColor : appearance.color,
         customIcon: appearance.icon,
         customIconMonochrome: appearance.monochrome,
         account: accountChoice,

@@ -4852,6 +4852,9 @@ function mountSubscriptionEditor(start = {}) {
 
 function unmountSubscriptionEditor() {
   state.subscriptionEditor?.closeAppearance?.();
+  // Cancel can remount the form, giving its new swatch ownership of the picker.
+  const swatch = els.subscriptionEditorHost?.querySelector('.subs-editor-custom-color');
+  if (swatch) appearanceColorPicker.close(swatch);
   state.subscriptionEditingId = '';
   state.subscriptionEditor = null;
   els.subscriptionEditorHost?.replaceChildren();
