@@ -1956,6 +1956,64 @@ function dualDisplays() {
   ];
 }
 
+test('the single dock returns to its saved display without a display event', (t) => {
+  const tick = mockDockClock(t);
+  const [primary, secondary] = dualDisplays();
+  const fullScreenDisplayIds = [];
+  const fixture = createFixture({
+    displays: [primary],
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockSide: 'left', edgeDockDisplayId: String(secondary.id) },
+    isFullScreen(display) {
+      fullScreenDisplayIds.push(display.id);
+      return false;
+    }
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.bounds.x, primary.workArea.x);
+
+  fixture.screen.displays = [primary, { ...secondary, id: 3 }];
+  tick(48);
+  assert.equal(rail.bounds.x, primary.workArea.x, 'only the saved display ID restores placement');
+
+  fixture.screen.displays = [primary, secondary];
+  tick(48);
+  assert.equal(rail.bounds.x, secondary.workArea.x);
+  assert.equal(fullScreenDisplayIds.at(-1), secondary.id, 'full-screen state follows the dock immediately');
+
+  const fullScreenChecks = fullScreenDisplayIds.length;
+  tick(160);
+  assert.equal(fullScreenDisplayIds.length, fullScreenChecks, 'steady placement keeps the usual full-screen polling interval');
+
+  fixture.screen.displays = [primary];
+  tick(48);
+  assert.equal(rail.bounds.x, primary.workArea.x);
+  assert.equal(fixture.settings.edgeDockDisplayId, String(secondary.id));
+  assert.equal(fixture.placements.length, 0, 'temporary fallback is not saved');
+});
+
+test('a content update does not skip the full-screen check when the saved display returns', (t) => {
+  const tick = mockDockClock(t);
+  const [primary, secondary] = dualDisplays();
+  const fixture = createFixture({
+    displays: [primary],
+    settings: { edgeDockMode: 'alwaysExceptFullScreen', edgeDockSide: 'left', edgeDockDisplayId: String(secondary.id) },
+    isFullScreen: (display) => display.id === secondary.id
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  tick(48);
+  assert.equal(rail.bounds.x, primary.workArea.x);
+  assert.equal(rail.opacity, 1);
+
+  fixture.screen.displays = [primary, secondary];
+  fixture.controller.setCells([{ id: 'cursor', kind: 'provider' }]);
+  tick(64);
+
+  assert.equal(rail.bounds.x, secondary.workArea.x);
+  assert.equal(rail.opacity, 0, 'the next dock poll applies the full-screen state of the restored display');
+});
+
 for (const platform of ['darwin', 'win32']) {
   test(`${platform} all-displays mode shares content and routes interactions to the owning display`, (t) => {
     const fixture = createFixture({ platform, displays: dualDisplays(), settings: { edgeDockAllDisplays: true } });
@@ -3135,6 +3193,27 @@ test('detaching morphs the shared silhouette over several frames without rebuild
   advance(200);
   assert.equal(rail.bounds.x, 1136);
   assert.equal(sentPayload(rail, 'rail').shape.d, attached);
+});
+
+test('a quick drop on another display keeps animating after release', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ displays: dualDisplays(), prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  fixture.paintRail();
+  advance(650);
+  const rail = fixture.windowFor('rail');
+
+  fixture.screen.point = { x: -450, y: 300 };
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 20, grabOffsetY: 30 });
+  advance(16);
+  fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+
+  const releaseX = rail.bounds.x;
+  advance(64);
+  const intermediateX = rail.bounds.x;
+  advance(200);
+  assert.ok(releaseX > intermediateX && intermediateX > rail.bounds.x, 'the rail moves through intermediate positions after release');
+  assert.equal(fixture.settings.edgeDockDisplayId, '2');
 });
 
 test('stopping a morph cancels its native window updates', (t) => {
