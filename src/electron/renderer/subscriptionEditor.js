@@ -577,7 +577,7 @@
       title.append(el('span', '', facts.join(' · ')));
       if (custom && mode === 'form') {
         appearance.paintTile(name);
-        head.append(appearance.iconButton, title, appearance.resetIcon);
+        head.append(appearance.iconActions, title);
       } else {
         head.append(options.tile(record, 'lg'), title);
       }

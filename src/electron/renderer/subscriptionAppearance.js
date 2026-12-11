@@ -131,9 +131,12 @@
     iconButton.setAttribute('aria-haspopup', 'dialog');
     const resetIcon = document.createElement('button');
     resetIcon.type = 'button';
-    resetIcon.className = 'subs-sheet-link subs-editor-icon-reset';
-    resetIcon.dataset.icon = 'undo-2';
-    resetIcon.textContent = t('subscriptions.appearance.resetIcon');
+    resetIcon.className = 'subs-editor-icon-reset';
+    resetIcon.dataset.icon = 'x';
+    resetIcon.setAttribute('aria-label', t('subscriptions.appearance.resetIcon'));
+    const iconActions = document.createElement('span');
+    iconActions.className = 'subs-editor-icon-actions';
+    iconActions.append(iconButton, resetIcon);
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
     fileInput.hidden = true;
@@ -220,7 +223,7 @@
     syncIconControls();
 
     return {
-      swatches, iconButton, resetIcon, fileInput, status, iconStyle,
+      swatches, iconActions, fileInput, status, iconStyle,
       get color() { return color; },
       get icon() { return icon; },
       get monochrome() { return monochrome; },
