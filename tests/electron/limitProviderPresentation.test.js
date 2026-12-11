@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { rendererStyles } = require('../helpers/rendererStyles');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
@@ -3780,6 +3781,7 @@ test('a successful subscription save defers the full render until close complete
     subscriptionList: () => [],
     subscriptionAccountChoices: () => [],
     subscriptionTile() {},
+    appearanceColorPicker: {},
     subscriptionText: { serviceColor() {} },
     clientColors: {},
     subscriptionSuggestedPlanName() {},
@@ -4052,8 +4054,9 @@ test('the settings row is titled by account and carries the plan name in its met
       state: { settings: {} },
       t: (key) => key,
       subscriptionApi: require('../../src/shared/subscriptionDisplay'),
-      subscriptionText: { serviceLabel: (entry) => entry.provider },
+      subscriptionText: require('../../src/shared/subscriptionText'),
       accountIdentityApi: {
+        customSubscriptionAccountLabel: accountIdentityApi.customSubscriptionAccountLabel,
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
     }
@@ -4066,6 +4069,9 @@ test('the settings row is titled by account and carries the plan name in its met
   assert.equal(run(record, null), 'b@example.com');
   assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
   assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'subscriptions.binding.unbound');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro', customAccountName: 'Studio' }, null), 'Studio');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro' }, null), 'Pro');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic' }, null), 'subscriptions.plans.untitled');
 
   // Which leaves the plan name a place of its own — except on the row where the
   // title already spent itself on it. The second line is the one that runs out of
@@ -4368,12 +4374,14 @@ test('every provider a subscription can name has a mark to identify it by', () =
   // wiring, and lives here, is that a subscription row asks for one.
   const iconClass = functionBody(app, 'subscriptionProviderIconClass', 'isCreditsProvider');
   const label = functionBody(app, 'subscriptionSettingsGroupLabel', 'renderSubscriptionRows');
+  const tile = functionBody(app, 'subscriptionTile', 'subscriptionSettingsGroupLabel');
   // Unknown ids are the case the mask list cannot cover: a record stays bound to
   // its provider even after that provider leaves the list.
   assert.match(iconClass, /LIMIT_PROVIDERS\.some\(/);
   // Rows are grouped by service, and the group heading carries the mark.
-  assert.match(label, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
-  assert.match(label, /subscriptionProviderIconClass\(lead\.provider\)/);
+  assert.match(label, /subscriptionTile\(lead, 'sm'\)/);
+  assert.match(tile, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
+  assert.match(tile, /subscriptionProviderIconClass\(subscription\.provider\)/);
   assert.ok(cssBlock(styles, '.subscription-group-icon'));
 });
 
@@ -4704,17 +4712,20 @@ test('a refused write says which problem it was', () => {
 
 test('a hub without the version 2 route is never sent a list it would strip', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const write = async (v2Status) => {
+  const write = async (status, customIcon = '') => {
     const context = vm.createContext({
       settings: { hubMode: 'client' },
       hubSubscriptions: null,
       hubSubscriptionsHub: '',
       sent: [],
       subscriptionsDocumentFor: () => null,
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
+      subscriptionsEndpoint: () => ({
+        url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions',
+        headers: {}
+      }),
       fetchFromHub: async (url) => {
         context.sent.push(url);
-        return { ok: v2Status === 200, status: v2Status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
+        return { ok: status === 200, status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
       },
       subscriptionOpIsCurrent: () => true,
       cacheSharedSubscriptions: () => true,
@@ -4724,7 +4735,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
     });
     vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`, context);
     let error = null;
-    await vm.runInContext('writeSharedSubscriptionsNow([{ id: "sub_1" }], "hub", "")', context).catch((caught) => { error = caught; });
+    await vm.runInContext(`writeSharedSubscriptionsNow([{ id: "sub_1", customIcon: ${JSON.stringify(customIcon)} }], "hub", "")`, context)
+      .catch((caught) => { error = caught; });
     return { sent: [...context.sent], error: error?.code || null };
   };
   // A current hub takes the write on the version 2 route.
@@ -4732,6 +4744,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
   // An older hub has no such route and stores nothing; its old route is never
   // tried, because it would keep the latest plan only.
   assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(404, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(200, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
   // A refused seed puts back only the document it installed, never another hub's.
   assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
 });

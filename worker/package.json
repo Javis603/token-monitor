@@ -29,6 +29,9 @@
     "url": "https://github.com/Javis603/token-monitor/issues"
   },
   "devDependencies": {
-    "wrangler": "^4.155.0"
+    "wrangler": "^4.173.1"
+  },
+  "overrides": {
+    "undici": "^8.14.1"
   }
 }

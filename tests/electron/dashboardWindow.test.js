@@ -90,7 +90,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
     },
-    windowsAccentActive: win => backdrops.get(win) === 'accent',
+    windowsAppliedBackdrop: win => backdrops.get(win) || 'transparent',
+    windowsBackdropFallback: () => false,
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
     ...require('../../src/electron/windowBehavior'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},

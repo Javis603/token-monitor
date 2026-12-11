@@ -503,11 +503,11 @@ Unlike usage and limits, subscriptions are **not** part of a device record. A su
 
 Devices in `local` mode keep their own list in the widget's `settings.json` and never call these endpoints. In `client` and `host` mode `settings.json` holds only the last-known copy, so a hub that is unreachable at startup still shows the records; writes made while it is unreachable are refused rather than applied locally, which would fork the shared list.
 
-Both endpoints sit behind the same `secret` gate as every other data route, and the list is never included in `publicStats` / `publicLimits`, which are built from device records alone.
+Subscription endpoints sit behind the same `secret` gate as every other data route. The list is kept out of `publicStats` / `publicLimits`, which are built from device records alone.
 
 `topUps[]` entries are `{ id, date, amountMinor }`, newest first. Amounts are integer hundredths of a unit in the record's own `currency`. Dates are plain `YYYY-MM-DD` calendar days, never timestamps.
 
-`version` is the shape the document was written in. Version 2 added fields that a version 1 build drops when it re-normalizes a list: plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), custom services (`customName`, `customColor`), and credited top-ups (`creditAmountMinor`, `creditCurrency`).
+`version` describes the stored shape. Version 2 includes plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), custom services (`customName`, `customAccountName`, `customColor`, `customIcon`, `customIconMonochrome`), and credited top-ups (`creditAmountMinor`, `creditCurrency`). `customAccountName` is optional display text for an individual custom subscription or top-up. The record retains `bindingMode: "none"`. Custom service colors use six-digit HEX. An optional custom icon is a 64 × 64 PNG data URL limited to 24 KiB. The desktop app imports PNG and SVG as PNG thumbnails. The optional `customIconMonochrome: true` displays the thumbnail in the theme's text color while preserving its original pixels and alpha. An omitted flag displays the original colors.
 
 ## `PUT /api/v2/subscriptions`
 
@@ -520,7 +520,7 @@ Replaces the shared list.
 }
 ```
 
-This is the only write route. A version 1 hub does not have it and responds `404` without storing anything; its `PUT /api/subscriptions` would store the list without the version 2 fields and still respond `200`, so a client reports that the hub needs updating instead of falling back.
+This route accepts version 2 writes, including additions, changes and removal of custom icons. A version 1 Hub returns `404` for this route before storing anything, and the client reports that the Hub needs an update.
 
 `subscriptions` must be an array; anything else responds `400` and stores nothing. An empty array is a valid clear, but a malformed or truncated body would otherwise normalize to an empty list and be stored as a perfectly successful replacement.
 

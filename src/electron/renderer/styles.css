@@ -302,7 +302,7 @@ html.native-high-contrast .shell { border: 1px solid var(--line-strong); }
 html.is-windows {
   --windows-widget-radius: 8px;
 }
-html.is-windows.windows-accent-square {
+html.is-windows.windows-glass-square {
   --windows-widget-radius: 0px;
 }
 html.is-windows, html.is-windows body {
@@ -11466,6 +11466,22 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   height: 56%;
   color: var(--text);
 }
+.subs-tile-image,
+.subs-tile-image-mask {
+  width: 76%;
+  height: 76%;
+}
+.subs-tile-image {
+  object-fit: contain;
+}
+.subs-tile-image-mask {
+  background: currentColor;
+  mask-mode: alpha;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+.subs-tile-image-mask > .subs-tile-image { opacity: 0; }
 .subs-tile-initial {
   font-size: calc(var(--subs-tile-size) * 0.46);
   font-weight: 600;
@@ -12456,6 +12472,10 @@ button[data-icon=""]::before { content: none; }
 [data-icon="circle-pause"] { --action-icon: url("icons/actions/circle-pause.svg"); }
 [data-icon="rotate-cw"] { --action-icon: url("icons/actions/rotate-cw.svg"); }
 [data-icon="archive"] { --action-icon: url("icons/actions/archive.svg"); }
+[data-icon="zap"] { --action-icon: url("icons/actions/zap.svg"); }
+[data-icon="key"] { --action-icon: url("icons/actions/key.svg"); }
+[data-icon="pin"] { --action-icon: url("icons/actions/pin.svg"); }
+[data-icon="shield-check"] { --action-icon: url("icons/actions/shield-check.svg"); }
 [data-icon="chevron-down"] { --action-icon: url("icons/actions/chevron-down.svg"); }
 .subs-sheet-link {
   flex: 0 0 auto;
@@ -12511,6 +12531,37 @@ button[data-icon=""]::before { content: none; }
 }
 .subs-editor-back:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
 .subs-editor-head { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.subs-editor-icon-button {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  cursor: pointer;
+}
+.subs-editor-icon-button::before,
+.subs-editor-icon-button::after {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  content: "";
+}
+.subs-editor-icon-button::before {
+  border-radius: 50%;
+  background: var(--text);
+}
+.subs-editor-icon-button::after {
+  background: rgb(var(--panel-rgb));
+  mask: url("icons/actions/pencil-line.svg") center / 8px no-repeat;
+}
+.subs-editor-icon-button:hover { box-shadow: 0 0 0 1px var(--line-strong); }
+.subs-editor-icon-reset { white-space: nowrap; }
+.subs-editor-icon-error { margin: 4px 0 0; color: var(--red); font-size: 0.625rem; }
 .subs-editor-title { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
 .subs-editor-title > strong {
   overflow: hidden;
@@ -12565,7 +12616,9 @@ button[data-icon=""]::before { content: none; }
 .subs-editor-input::placeholder { color: var(--muted); }
 .subs-editor-seg { display: flex; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
 .subs-editor-seg .subs-seg-btn { padding: 3px 9px; font-size: 0.625rem; }
-.subs-editor-swatches { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.subs-editor-swatches,
+.subs-editor-preset-colors { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.subs-editor-swatches { flex: 1 1 auto; }
 .subs-editor-swatch {
   width: 16px;
   height: 16px;
@@ -12577,6 +12630,14 @@ button[data-icon=""]::before { content: none; }
   cursor: pointer;
 }
 .subs-editor-swatch.is-selected { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.35), 0 0 0 1.5px var(--text); }
+.subs-editor-custom-color { background: var(--swatch-color); }
+.subs-editor-custom-color:not(.is-selected, [aria-expanded="true"]) {
+  background: conic-gradient(#f43f5e, #f59e0b, #10b981, #06b6d4, #8b5cf6, #f43f5e);
+}
+.subs-editor :is(.subs-editor-icon-button, .subs-editor-icon-reset, .subs-editor-swatch):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 /* Plans over time: the fields sit alone for one plan and inside the open
    card of the timeline (.subs-plans) for more. */
 .subs-editor-plan { display: flex; min-width: 0; flex-direction: column; gap: 4px; }

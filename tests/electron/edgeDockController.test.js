@@ -20,6 +20,7 @@ class FakeWebContents extends EventEmitter {
   }
 
   setWindowOpenHandler() {}
+  setZoomMode(mode) { this.zoomMode = mode; }
   getZoomFactor() { return this.zoomFactor ?? 1; }
   setZoomFactor(value) { this.zoomFactor = value; }
 }
@@ -60,6 +61,7 @@ class FakeBrowserWindow extends EventEmitter {
 
   loadFile(_file, options) {
     this.surface = options.query.surface;
+    this.zoomModeAtLoad = this.webContents.zoomMode;
     return Promise.resolve();
   }
 
@@ -210,8 +212,14 @@ function createFixture(options = {}) {
       haptics.push(pattern);
       hapticCalls.push({ pattern, performanceTime });
     },
-    onPlacementChange: (placement) => {
+    onPlacementChange: (placement, { allDisplays }) => {
       placements.push(placement);
+      if (allDisplays) {
+        const { displayId, ...position } = placement;
+        settings.edgeDockDisplayPlacements ??= {};
+        settings.edgeDockDisplayPlacements[displayId] = position;
+        return;
+      }
       settings.edgeDockSide = placement.side;
       settings.edgeDockFloatingX = placement.floatingX;
       settings.edgeDockOffset = placement.offset;
@@ -1939,6 +1947,251 @@ test('a display change re-checks full screen for the display the dock lands on',
   assert.equal(rail.opacity, 0);
   assert.equal(sentPayload(rail, 'rail').always, false);
   assert.equal(sentPayload(peek, 'peek').peeking, true);
+});
+
+function dualDisplays() {
+  return [
+    { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 24, width: 1200, height: 850 } },
+    { id: 2, scaleFactor: 1, bounds: { x: -900, y: -40, width: 900, height: 650 }, workArea: { x: -900, y: -40, width: 900, height: 610 } }
+  ];
+}
+
+for (const platform of ['darwin', 'win32']) {
+  test(`${platform} all-displays mode shares content and routes interactions to the owning display`, (t) => {
+    const fixture = createFixture({ platform, displays: dualDisplays(), settings: { edgeDockAllDisplays: true } });
+    const { controller, ipcMain, screen } = fixture;
+    t.after(() => controller.stop());
+    const [mainRail, sideRail] = FakeBrowserWindow.instances.filter(win => win.surface === 'rail');
+    const [mainCard, sideCard] = FakeBrowserWindow.instances.filter(win => win.surface === 'bubble');
+    const click = (win) => ipcMain.emit('edgeDock:click', { sender: win.webContents }, { cellIndex: 1 });
+
+    assert.equal(mainRail.opacity, 1);
+    assert.equal(sideRail.opacity, 1);
+    for (const win of FakeBrowserWindow.instances) assert.equal(win.zoomModeAtLoad, 'isolated');
+    assert.ok(mainRail.bounds.x > 1000);
+    assert.ok(sideRail.bounds.x < 0);
+    assert.equal(ipcMain.listenerCount('edgeDock:click'), 1);
+    assert.equal(screen.listenerCount('display-removed'), 1);
+    assert.equal(fixture.powerMonitor.listenerCount('resume'), platform === 'win32' ? 1 : 0);
+
+    const cells = [
+      { id: 'claude', kind: 'provider', label: 'Claude' },
+      { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 45 }
+    ];
+    controller.setCells(cells);
+    for (const rail of [mainRail, sideRail]) assert.deepEqual(sentPayload(rail, 'rail').cells, cells);
+    click(sideRail);
+    assert.equal(sentPayload(sideCard, 'bubble').cell.id, 'codex');
+    assert.equal(sentPayload(mainCard, 'bubble').cell, null);
+    assert.equal(controller.owns(sideCard), true);
+    assert.equal(controller.webSurface(sideCard.webContents).kind, 'bubble');
+
+    const [removed] = screen.displays.splice(1, 1);
+    screen.emit('display-removed', {}, removed);
+    assert.equal(sideRail.destroyed, true);
+    assert.equal(sideCard.destroyed, true);
+    assert.equal(mainRail.destroyed, false);
+    assert.equal(controller.owns(sideCard), false);
+    assert.equal(controller.webSurface(sideCard.webContents), null);
+    click(sideRail);
+    assert.equal(sentPayload(mainCard, 'bubble').cell, null);
+
+    screen.displays.push(removed);
+    screen.emit('display-added', {}, removed);
+    const newRail = fixture.windowFor('rail');
+    assert.notEqual(newRail, sideRail);
+    newRail.webContents.emit('did-finish-load');
+    assert.deepEqual(sentPayload(newRail, 'rail').cells, cells);
+    assert.equal(newRail.opacity, 1);
+    assert.equal(ipcMain.listenerCount('edgeDock:click'), 1);
+
+    controller.stop();
+    assert.equal(screen.listenerCount('display-removed'), 0);
+    assert.equal(fixture.powerMonitor.listenerCount('resume'), 0);
+    assert.equal(FakeBrowserWindow.instances.filter(win => !win.destroyed).length, 0);
+  });
+}
+
+for (const platform of ['darwin', 'win32']) {
+  test(`${platform} drags each dock within its display and restores its own placement`, (t) => {
+    const fixture = createFixture({ platform, displays: dualDisplays(), settings: { edgeDockAllDisplays: true } });
+    const { controller, ipcMain, screen, settings } = fixture;
+    t.after(() => controller.stop());
+    const [main, secondary] = FakeBrowserWindow.instances.filter(win => win.surface === 'rail');
+    const untouched = main.getBounds();
+    const drag = (rail, point) => {
+      const event = { sender: rail.webContents };
+      const gestureId = fixture.placements.length + 1;
+      ipcMain.emit('edgeDock:dragStart', event, { gestureId, grabOffsetX: 32, grabOffsetY: 20 });
+      screen.point = point;
+      ipcMain.emit('edgeDock:dragEnd', event, { gestureId, releasePoint: point });
+    };
+
+    drag(secondary, { x: -895, y: 275 });
+    assert.equal(secondary.bounds.x, screen.displays[1].workArea.x);
+    assert.equal(settings.edgeDockDisplayPlacements['2'].side, 'left');
+    assert.deepEqual(main.getBounds(), untouched);
+
+    drag(secondary, { x: -440, y: 390 });
+    assert.ok(secondary.bounds.x > -550 && secondary.bounds.x < -350);
+    assert.ok(Number.isFinite(settings.edgeDockDisplayPlacements['2'].floatingX));
+    const savedSecondary = secondary.getBounds();
+    settings.edgeDockAllDisplaysSide = 'left';
+    controller.sync();
+    assert.equal(main.bounds.x, screen.displays[0].workArea.x, 'the unplaced dock follows the selected default edge');
+    assert.deepEqual(secondary.getBounds(), savedSecondary, 'the dragged dock keeps its saved placement');
+    settings.edgeDockAllDisplaysSide = 'right';
+    controller.sync();
+    drag(main, { x: -75, y: 390 }); // The pointer enters display 2; the rail stays on display 1.
+    assert.equal(main.bounds.x, screen.displays[0].workArea.x);
+    assert.equal(settings.edgeDockDisplayPlacements['1'].side, 'left');
+    assert.deepEqual([settings.edgeDockDisplayId, settings.edgeDockSide, settings.edgeDockOffset], ['1', 'right', 0.3]);
+    const savedMain = main.getBounds();
+
+    const [removed] = screen.displays.splice(1, 1);
+    screen.emit('display-removed', {}, removed);
+    assert.equal(secondary.destroyed, true);
+    screen.displays.push(removed);
+    screen.emit('display-added', {}, removed);
+    const reconnected = fixture.windowFor('rail');
+    reconnected.webContents.emit('did-finish-load');
+    assert.deepEqual(reconnected.getBounds(), savedSecondary);
+    assert.deepEqual(main.getBounds(), savedMain);
+
+    settings.edgeDockAllDisplays = false;
+    controller.sync();
+    const single = fixture.windowFor('rail');
+    single.webContents.emit('did-finish-load');
+    assert.equal(sentPayload(single, 'rail').side, 'right');
+    settings.edgeDockAllDisplays = true;
+    controller.sync();
+    const restored = FakeBrowserWindow.instances.filter(win => !win.destroyed && win.surface === 'rail');
+    for (const rail of restored) rail.webContents.emit('did-finish-load');
+    assert.deepEqual(restored.map(rail => rail.getBounds()), [savedMain, savedSecondary]);
+  });
+}
+
+test('all-displays dragging suspends and restores web surface demand', (t) => {
+  let rail;
+  let visible;
+  const fixture = createFixture({
+    displays: dualDisplays(),
+    settings: { edgeDockAllDisplays: true, edgeDockMode: 'autoHide', edgeDockRefreshEnabled: false },
+    onWebSurfaceChanged: () => {
+      if (rail) visible = fixture.controller.webSurface(rail.webContents)?.visible;
+    }
+  });
+  const { controller, ipcMain, screen } = fixture;
+  t.after(() => controller.stop());
+  rail = fixture.windowFor('rail');
+  const peek = fixture.windowFor('peek');
+  const card = fixture.windowFor('bubble');
+  const event = { sender: rail.webContents };
+  ipcMain.emit('edgeDock:click', { sender: peek.webContents });
+  ipcMain.emit('edgeDock:click', event, { cellIndex: 1 });
+  ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 180 });
+  assert.equal(card.opacity, 1);
+  assert.equal(visible, true);
+
+  ipcMain.emit('edgeDock:dragStart', event, { gestureId: 1, grabOffsetX: 32, grabOffsetY: 10 });
+  assert.equal(visible, false, 'the foreground surface is suspended during the drag');
+  screen.point = { x: -4, y: 360 };
+  ipcMain.emit('edgeDock:dragEnd', event, { gestureId: 1 });
+  assert.equal(controller.webSurface(rail.webContents).visible, true);
+  assert.equal(visible, true, 'subscribers see the foreground surface again');
+
+  ipcMain.emit('edgeDock:dragStart', event, { gestureId: 2, grabOffsetX: 32, grabOffsetY: 10 });
+  assert.equal(controller.webSurface(rail.webContents).visible, false);
+  assert.equal(visible, false, 'subscribers see the suspension even without an open card');
+  ipcMain.emit('edgeDock:dragEnd', event, { gestureId: 2 });
+  assert.equal(visible, true);
+});
+
+test('changing one display work area keeps the other display card open', (t) => {
+  const displays = dualDisplays();
+  const { controller, ipcMain, screen } = createFixture({ displays, settings: { edgeDockAllDisplays: true } });
+  t.after(() => controller.stop());
+  const rail = FakeBrowserWindow.instances.find(win => win.surface === 'rail');
+  const card = FakeBrowserWindow.instances.find(win => win.surface === 'bubble');
+  ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 180 });
+  const cardBounds = card.getBounds();
+  assert.equal(card.opacity, 1);
+
+  displays[1] = { ...displays[1], workArea: { ...displays[1].workArea, width: 875 } };
+  screen.emit('display-metrics-changed', {}, displays[1], ['workArea']);
+  assert.deepEqual(card.getBounds(), cardBounds);
+  assert.equal(card.opacity, 1);
+  assert.equal(controller.webSurface(card.webContents).visible, true);
+});
+
+test('the all-displays edge is independent of the single-display edge', (t) => {
+  const { controller, settings, windowFor } = createFixture({ displays: dualDisplays(), settings: { edgeDockAllDisplays: true } });
+  t.after(() => controller.stop());
+  const rails = FakeBrowserWindow.instances.filter(win => win.surface === 'rail');
+  assert.ok(rails.every(rail => sentPayload(rail, 'rail').side === 'right'), 'inherits the single edge before any choice');
+
+  settings.edgeDockAllDisplaysSide = 'left';
+  controller.sync();
+  assert.ok(rails.every(rail => sentPayload(rail, 'rail').side === 'left'));
+
+  settings.edgeDockAllDisplays = false;
+  controller.sync();
+  const single = windowFor('rail');
+  single.webContents.emit('did-finish-load');
+  assert.equal(sentPayload(single, 'rail').side, 'right');
+});
+
+test('each dock tracks its own display metrics and full-screen state and restores legacy placement on exit', (t) => {
+  const displays = dualDisplays();
+  const fixture = createFixture({ displays, isFullScreen: display => display.id === 2, settings: {
+    edgeDockAllDisplays: true, edgeDockDisplayId: '2', edgeDockFloatingX: 0.5, edgeDockMode: 'alwaysExceptFullScreen'
+  } });
+  const { controller, screen, settings } = fixture;
+  t.after(() => controller.stop());
+  const [mainRail, sideRail] = FakeBrowserWindow.instances.filter(win => win.surface === 'rail');
+  assert.equal(mainRail.opacity, 1);
+  assert.equal(sideRail.opacity, 0);
+  const before = mainRail.bounds.x;
+  displays[0] = { ...displays[0], workArea: { ...displays[0].workArea, width: 1040 } };
+  screen.emit('display-metrics-changed', {}, displays[0], ['workArea']);
+  assert.equal(mainRail.bounds.x, before - 160);
+  assert.equal(sideRail.opacity, 0);
+
+  settings.edgeDockAllDisplays = false;
+  controller.sync();
+  assert.equal(mainRail.destroyed, true);
+  assert.equal(sideRail.destroyed, true);
+  const restoredRail = fixture.windowFor('rail');
+  restoredRail.webContents.emit('did-finish-load');
+  assert.equal(restoredRail.opacity, 1, 'the original floating dock stays visible even on the full-screen display');
+  assert.ok(restoredRail.bounds.x < -200 && restoredRail.bounds.x > -700, 'restores the original display and floating position');
+  assert.equal(settings.edgeDockDisplayId, '2');
+  assert.equal(settings.edgeDockFloatingX, 0.5);
+});
+
+test('simultaneous refreshes join one request across displays', async (t) => {
+  let calls = 0;
+  let complete;
+  const fixture = createFixture({ displays: dualDisplays(), settings: { edgeDockAllDisplays: true, edgeDockMode: 'autoHide' },
+    canRefreshLimits: () => true, onRefreshLimits: () => {
+      calls += 1;
+      return new Promise(resolve => { complete = resolve; });
+    } });
+  const { controller, ipcMain } = fixture;
+  t.after(() => controller.stop());
+  const invoke = ipcMain.handlers.get('edgeDock:refreshLimits');
+  const requests = FakeBrowserWindow.instances.filter(win => win.surface === 'peek').map(peek => {
+    const event = { sender: peek.webContents };
+    ipcMain.emit('edgeDock:click', event);
+    const { peekMode, shape } = sentPayload(peek, 'peek');
+    ipcMain.emit('edgeDock:peekPainted', event, { mode: peekMode, shapeKey: shape.key });
+    return invoke(event);
+  });
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  complete({ ok: true });
+  assert.deepEqual(await Promise.all(requests), [{ ok: true }, { ok: true }]);
 });
 
 test('only the full-screen mode probes for full-screen apps', async (t) => {

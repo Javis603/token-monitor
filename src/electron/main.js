@@ -378,6 +378,7 @@ const {
   createRendererSnapshots,
   createStatsPresentationCache,
   createStatsPublicationBatcher,
+  projectDesktopPlanLabels,
   rendererStats
 } = require('./statsPublisher');
 const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
@@ -387,7 +388,7 @@ const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
 const { createLatestWinsReconciler } = require('./latestWinsReconciler');
 const { createIcloudSyncStore } = require('./icloudSync');
-const { createIcloudSyncRuntime } = require('./icloudSyncRuntime');
+const { createIcloudSyncRuntime, ICLOUD_DEVICE_PUBLISH_INTERVAL_MS } = require('./icloudSyncRuntime');
 
 const {
   classifySettingsChange,
@@ -459,10 +460,12 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockDisplayPlacements,
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
+  edgeDockSideForMode,
   normalizeEdgeDockSize,
   normalizeEdgeDockTriggerRange,
   normalizeEdgeDockBubbleSize
@@ -495,7 +498,7 @@ const {
   normalizeWindowsBackdropMode,
   normalizeWindowsDockBackdropMode
 } = require('./windowsBackdropMode');
-const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAccentActive, windowsBackdropFallback } = require('./windowsBackdrop');
+const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAppliedBackdrop, windowsBackdropFallback } = require('./windowsBackdrop');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
@@ -720,6 +723,7 @@ function defaultSettings() {
     notchSize: 'medium',
     notchCustomScale: 1,
     edgeDockEnabled: false,
+    edgeDockAllDisplays: false,
     edgeDockRefreshEnabled: false,
     edgeDockRunningIndicatorEnabled: true,
     edgeDockMode: 'autoHide',
@@ -734,6 +738,8 @@ function defaultSettings() {
     edgeDockBubbleCustomScale: 1,
     edgeDockCustomScale: 1,
     edgeDockSide: 'right',
+    edgeDockAllDisplaysSide: null,
+    edgeDockDisplayPlacements: {},
     edgeDockFloatingX: null,
     edgeDockOffset: null,
     edgeDockDisplayId: null,
@@ -891,7 +897,7 @@ function resettableSettingsDefaults() {
     'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
     'windowBehavior', 'keepAboveTaskbar', 'floatingBubbleTrigger', 'floatingBubbleContent',
     'hideAppIcon', 'trayContent', 'showTrayProviderBadge',
-    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
+    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockAllDisplays', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
     'edgeDockBubbleSize', 'edgeDockBubbleCustomScale', 'edgeDockMacBackdrop', 'edgeDockWindowsBackdrop',
     'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHistoryOpenMode', 'edgeDockHaptic',
     'notchHoverAction', 'notchShape', 'notchSize', 'notchCustomScale',
@@ -1317,7 +1323,7 @@ let settingsLocalLimits = null;
 let settingsLimitsRevision = 0;
 let settingsLimitsPushQueued = false;
 function updateSettingsLocalLimits(limits) {
-  settingsLocalLimits = { deviceId: settings.deviceId, limits, revision: ++settingsLimitsRevision };
+  settingsLocalLimits = projectDesktopPlanLabels({ deviceId: settings.deviceId, limits, revision: ++settingsLimitsRevision });
   if (settingsLimitsPushQueued) return;
   settingsLimitsPushQueued = true;
   // Limit rows commit before probe-finish. Send the result and the final probe
@@ -2361,9 +2367,12 @@ function readSettings() {
     merged.notchCustomLayout = normalizeTrayLayout(merged.notchCustomLayout);
     merged.notchDisplayId = normalizeEdgeDockDisplayId(merged.notchDisplayId);
     merged.edgeDockEnabled = parseBoolean(merged.edgeDockEnabled, false);
+    merged.edgeDockAllDisplays = parseBoolean(merged.edgeDockAllDisplays, false);
     merged.edgeDockRefreshEnabled = parseBoolean(merged.edgeDockRefreshEnabled, false);
     merged.edgeDockRunningIndicatorEnabled = parseBoolean(merged.edgeDockRunningIndicatorEnabled, true);
     merged.edgeDockSide = normalizeEdgeDockSide(merged.edgeDockSide);
+    merged.edgeDockAllDisplaysSide = merged.edgeDockAllDisplaysSide == null ? null : normalizeEdgeDockSide(merged.edgeDockAllDisplaysSide);
+    merged.edgeDockDisplayPlacements = normalizeEdgeDockDisplayPlacements(merged.edgeDockDisplayPlacements);
     merged.edgeDockFloatingX = normalizeEdgeDockFloatingX(merged.edgeDockFloatingX);
     merged.edgeDockOffset = normalizeEdgeDockOffset(merged.edgeDockOffset);
     merged.edgeDockDisplayId = normalizeEdgeDockDisplayId(merged.edgeDockDisplayId);
@@ -2756,11 +2765,12 @@ function applyNativeMaterial(source = settings) {
   syncNativeMaterialVisibility(mainWindow, nativeMaterialOptions(source));
   syncNativeMaterialVisibility(dashboardWindow, nativeMaterialOptions(source, true));
   const windowsMaterial = { enabled: nativeBlurEnabled(source), mode: source.windowsBackdrop };
-  const hadAccent = windowsAccentActive(mainWindow);
+  const previousBackdrop = windowsAppliedBackdrop(mainWindow);
+  const previousFallback = windowsBackdropFallback(mainWindow);
   syncWindowsBackdrop(mainWindow, windowsMaterial);
   syncDashboardWindowsBackdrop(dashboardWindow, source);
   limitsHistoryController?.syncMaterial();
-  return hadAccent !== windowsAccentActive(mainWindow);
+  return previousBackdrop !== windowsAppliedBackdrop(mainWindow) || previousFallback !== windowsBackdropFallback(mainWindow);
 }
 
 function withHistoryPreview(stats, devices) {
@@ -4309,6 +4319,7 @@ async function startIcloudCollector() {
     store,
     deviceId: settings.deviceId,
     retiredDeviceIds: settings.icloudRetiredDeviceIds || [],
+    devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
     historyEnabled: () => settings?.historyEnabled !== false,
     staleAfterMs: 10 * 60 * 1000,
     onStats: (stats) => {
@@ -4463,10 +4474,11 @@ function startSyncCollector() {
   const syncUploadScheduler = createSyncUploadScheduler({
     intervalMs: syncUploadIntervalMs(),
     upload: postToHub,
+    canUpload: () => !isExternalAgentActive(),
     onError: (error) => console.log(`[sync-collector] post failed: ${error.message}`)
   });
   const sink = {
-    async enqueue(summary, revision) {
+    async enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       if (isExternalAgentActive()) { usageTransform.forget(); return; }
       const visibleSummary = {
@@ -4480,7 +4492,7 @@ function startSyncCollector() {
         generation: hubModeGeneration,
         widgetProducerOwner
       });
-      await syncUploadScheduler.enqueue(visibleSummary, revision);
+      await syncUploadScheduler.enqueue(visibleSummary, revision, deferUpload);
     },
     flush: () => syncUploadScheduler.flush(),
     stop: () => syncUploadScheduler.stop()
@@ -4656,10 +4668,18 @@ function injectLocalDeviceStatus(stats) {
   if (mode !== 'local') {
     snapshotLocalDevices.set(stats, { localDevice: lastCollectedDevice });
     delete stats.localFixedRangeRevision;
-    if (settings?.hubMode === 'client' && ownsUsageRuntime() && lastCollectedDevice?.nativeRanges
+    const icloud = settings?.hubMode === 'icloud';
+    if ((settings?.hubMode === 'client' || icloud) && ownsUsageRuntime() && lastCollectedDevice
       && stats.devices.some(device => device.deviceId === lastCollectedDevice.deviceId
         && device.updatedAt === lastCollectedDevice.updatedAt)) {
-      stats.localFixedRangeRevision = JSON.stringify([lastCollectedDevice.deviceId, lastCollectedDevice.updatedAt]);
+      const { deviceId, updatedAt, nativeRanges } = lastCollectedDevice;
+      if (nativeRanges) stats.localFixedRangeRevision = JSON.stringify([deviceId, updatedAt]);
+      // The cloud revision may still describe an older scan during the queued
+      // write. The captured local scan owns this device's detail for these stats.
+      if (icloud && stats.fixedRangeRevisions && Object.hasOwn(stats.fixedRangeRevisions, deviceId)) {
+        const { [deviceId]: _published, ...remoteRevisions } = stats.fixedRangeRevisions;
+        stats.fixedRangeRevisions = remoteRevisions;
+      }
     }
   }
   return stats;
@@ -5587,6 +5607,9 @@ function settingsForRenderer() {
     expose: ['hubHostSecret', 'secret']
   });
   const rendererSettings = { ...settings };
+  rendererSettings.edgeDockSide = edgeDockSideForMode(settings);
+  delete rendererSettings.edgeDockAllDisplaysSide;
+  delete rendererSettings.edgeDockDisplayPlacements;
   delete rendererSettings.icloudRetiredDeviceIds;
   delete rendererSettings.icloudWriterId;
   delete rendererSettings.limitAccountPresentationCacheIdentity;
@@ -5601,7 +5624,7 @@ function settingsForRenderer() {
   const locale = trayMenuLocale();
   return {
     ...rendererSettings,
-    windowsAccentActive: windowsAccentActive(mainWindow),
+    windowsAppliedBackdrop: windowsAppliedBackdrop(mainWindow),
     windowsBackdropFallback: windowsBackdropFallback(mainWindow),
     syncContentStatus: getSyncContentRuntime().status(),
     locale,
@@ -6506,7 +6529,12 @@ function ensureEdgeDockController() {
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
-    onPlacementChange: ({ side, offset, displayId, floatingX }) => {
+    onPlacementChange: ({ side, offset, displayId, floatingX }, { allDisplays }) => {
+      if (allDisplays) {
+        settings.edgeDockDisplayPlacements[displayId] = { side, offset, floatingX };
+        saveSettings();
+        return;
+      }
       settings.edgeDockSide = normalizeEdgeDockSide(side);
       settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
       settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
@@ -6696,8 +6724,11 @@ function setEdgeDockFromMenu(patch = {}) {
   if (patch.edgeDockEnabled !== undefined) settings.edgeDockEnabled = parseBoolean(patch.edgeDockEnabled, false);
   if (patch.edgeDockMode !== undefined) settings.edgeDockMode = normalizeEdgeDockMode(patch.edgeDockMode);
   if (patch.edgeDockSide !== undefined) {
-    settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
-    settings.edgeDockFloatingX = null;
+    if (settings.edgeDockAllDisplays === true) settings.edgeDockAllDisplaysSide = normalizeEdgeDockSide(patch.edgeDockSide);
+    else {
+      settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
+      settings.edgeDockFloatingX = null;
+    }
   }
   saveSettings();
   // Also re-syncs the dock itself (pushSettingsToRenderer → syncEdgeDock).
@@ -6884,7 +6915,7 @@ function ensureTray() {
         notchHideSummaryInFullScreen: settings?.notchHideSummaryInFullScreen,
         edgeDockEnabled: settings?.edgeDockEnabled === true,
         edgeDockMode: settings?.edgeDockMode,
-        edgeDockSide: settings?.edgeDockSide,
+        edgeDockSide: edgeDockSideForMode(settings || {}),
         viewEnabled: {
           home: true,
           project: settings?.projectsEnabled !== false,
@@ -8196,7 +8227,7 @@ function replaceMainWindow(bounds, options = {}) {
     const next = mainWindow;
     if (process.platform === 'win32') {
       if (windowsBackdropFallback(old) !== windowsBackdropFallback(next)
-        || windowsAccentActive(old) !== windowsAccentActive(next)) pushSettingsToRenderer();
+        || windowsAppliedBackdrop(old) !== windowsAppliedBackdrop(next)) pushSettingsToRenderer();
       sendFloatingBubbleState();
       if (old?.isMinimized()) next.minimize();
       else if (old?.isVisible()) {
@@ -8972,6 +9003,7 @@ app.whenReady().then(() => {
     // The history card writes its own window choice per provider; anything else
     // saved here keeps the stored value rather than clearing it.
     if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
+    const edgeDockAllDisplays = parseBoolean(patch.edgeDockAllDisplays ?? settings.edgeDockAllDisplays, false);
     settings = normalizeWindowBehaviorSettings({
       ...settings,
       ...normalizedPatch,
@@ -9046,10 +9078,14 @@ app.whenReady().then(() => {
       notchCustomLayout: normalizeTrayLayout(patch.notchCustomLayout ?? settings.notchCustomLayout),
       notchDisplayId: normalizeEdgeDockDisplayId(patch.notchDisplayId ?? settings.notchDisplayId),
       edgeDockEnabled: parseBoolean(patch.edgeDockEnabled ?? settings.edgeDockEnabled, false),
+      edgeDockAllDisplays,
       edgeDockRefreshEnabled: parseBoolean(patch.edgeDockRefreshEnabled ?? settings.edgeDockRefreshEnabled, false),
       edgeDockRunningIndicatorEnabled: parseBoolean(patch.edgeDockRunningIndicatorEnabled ?? settings.edgeDockRunningIndicatorEnabled, true),
-      edgeDockSide: normalizeEdgeDockSide(patch.edgeDockSide ?? settings.edgeDockSide),
-      edgeDockFloatingX: patch.edgeDockSide !== undefined ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
+      edgeDockSide: normalizeEdgeDockSide((edgeDockAllDisplays ? undefined : patch.edgeDockSide) ?? settings.edgeDockSide),
+      edgeDockAllDisplaysSide: edgeDockAllDisplays && patch.edgeDockSide != null
+        ? normalizeEdgeDockSide(patch.edgeDockSide) : settings.edgeDockAllDisplaysSide,
+      edgeDockDisplayPlacements: settings.edgeDockDisplayPlacements,
+      edgeDockFloatingX: patch.edgeDockSide !== undefined && !edgeDockAllDisplays ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
       edgeDockOffset: normalizeEdgeDockOffset(patch.edgeDockOffset ?? settings.edgeDockOffset),
       edgeDockDisplayId: normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? settings.edgeDockDisplayId),
       edgeDockMode: normalizeEdgeDockMode(patch.edgeDockMode ?? settings.edgeDockMode),

@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 
 const DEFAULT_WIDGET_KIND = 'com.tokenmonitor.dashboard';
 const DEFAULT_MIN_INTERVAL_MS = 30_000;
@@ -11,18 +10,19 @@ let lastReloadAt = null;
 let pendingReload = null;
 let trailingTimer = null;
 let trailingClearTimeout = clearTimeout;
+let nativeReload;
 
-function resolveWidgetReloaderPath(options = {}) {
-  const platform = options.platform || process.platform;
-  if (platform !== 'darwin') return null;
-  const candidates = [];
-  if (options.helperPath) candidates.push(options.helperPath);
-  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'TokenMonitorWidgetReloader'));
-  // `src/electron/macWidget/` is three hops below the repository root, and the
-  // development build of the helper stays at `<repo>/build/macos-widget` however
-  // deep this module sits, so the hop count follows the file, not the artifact.
-  candidates.push(path.resolve(__dirname, '..', '..', '..', 'build', 'macos-widget', 'TokenMonitorWidgetReloader'));
-  return candidates.find((candidate) => candidate && fs.existsSync(candidate)) || null;
+function resolveWidgetReloadLibrary(resourcesPath = process.resourcesPath) {
+  if (!resourcesPath) return null;
+  const libraryPath = path.join(resourcesPath, '..', 'Frameworks', 'libTokenMonitorWidgetReload.dylib');
+  return fs.existsSync(libraryPath) ? libraryPath : null;
+}
+
+function loadWidgetReload(libraryPath) {
+  // Keep the native binding alive for the lifetime of the main process.
+  nativeReload ??= require('koffi').load(libraryPath)
+    .func('void token_monitor_reload_widget_timelines(str kind)');
+  return nativeReload;
 }
 
 function schedulerFor(options = {}) {
@@ -49,26 +49,23 @@ function log(logger, message) {
   try { logger?.(message); } catch (_) {}
 }
 
-function launchReload(request, now) {
+function dispatchReload(request, now) {
   if (request.isCurrent && !request.isCurrent()) {
     return { ok: false, reason: 'superseded' };
   }
-  const helperPath = resolveWidgetReloaderPath(request);
-  if (!helperPath) return { ok: false, reason: 'helper-missing' };
+  const libraryPath = resolveWidgetReloadLibrary(request.resourcesPath);
+  if (!libraryPath) return { ok: false, reason: 'library-missing' };
   const widgetKind = String(request.widgetKind || DEFAULT_WIDGET_KIND).trim() || DEFAULT_WIDGET_KIND;
-  const execFileImpl = request.execFile || execFile;
   try {
-    execFileImpl(helperPath, [widgetKind], (error) => {
-      if (error) log(request.logger, `[mac-widget] reload helper failed: ${error.message || error}`);
-    });
+    const reload = (request.loadWidgetReload || loadWidgetReload)(libraryPath);
+    reload(widgetKind);
   } catch (error) {
-    log(request.logger, `[mac-widget] reload helper failed: ${error.message || error}`);
-    return { ok: false, reason: 'helper-failed', error };
+    log(request.logger, `[mac-widget] timeline reload failed: ${error.message || error}`);
+    return { ok: false, reason: 'reload-failed', error };
   }
-  // Only record a launch after execFile accepted the process start. A thrown
-  // launch must not suppress the next valid request.
+  // WidgetKit's void API confirms dispatch only, with scheduling left to macOS.
   lastReloadAt = now;
-  return { ok: true, helperPath, widgetKind };
+  return { ok: true, widgetKind };
 }
 
 function scheduleTrailingReload(request, minIntervalMs, now, scheduler) {
@@ -87,16 +84,8 @@ function scheduleTrailingReload(request, minIntervalMs, now, scheduler) {
       scheduleTrailingReload(pending, pending.minIntervalMs, pendingNow, pendingScheduler);
       return;
     }
-    const result = launchReload(pending, pendingNow);
-    if (result.ok) {
-      pendingReload = null;
-    } else if (result.reason === 'helper-missing') {
-      // Keep the latest request available for the next refresh after the
-      // helper becomes available; do not silently consume the update.
-      pendingReload = pending;
-    } else {
-      pendingReload = null;
-    }
+    dispatchReload(pending, pendingNow);
+    pendingReload = null;
   }, delay);
 }
 
@@ -112,12 +101,10 @@ function requestMacWidgetReload(options = {}) {
     : DEFAULT_MIN_INTERVAL_MS;
   const request = { ...options, scheduler, now, minIntervalMs };
   if (lastReloadAt === null || now - lastReloadAt >= minIntervalMs) {
-    const result = launchReload(request, now);
+    const result = dispatchReload(request, now);
     if (result.ok) {
       pendingReload = null;
       clearTrailingTimer();
-    } else if (result.reason === 'helper-missing') {
-      pendingReload = request;
     }
     return result;
   }
@@ -136,6 +123,5 @@ function resetMacWidgetReloadThrottle() {
 module.exports = {
   DEFAULT_WIDGET_KIND,
   requestMacWidgetReload,
-  resetMacWidgetReloadThrottle,
-  resolveWidgetReloaderPath
+  resetMacWidgetReloadThrottle
 };

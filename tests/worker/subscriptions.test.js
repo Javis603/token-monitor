@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 function fakeState() {
   const map = new Map();
@@ -97,6 +98,29 @@ test('the Worker refuses subscription reads without the secret and never publish
   const stats = await (await publicHub.fetch(new Request('https://hub.example/api/public/stats'))).json();
   assert.doesNotMatch(JSON.stringify(stats), /subscription/i);
   assert.doesNotMatch(JSON.stringify(stats), /amountMinor/);
+});
+
+test('the Worker stores custom icons through the version 2 endpoint', async () => {
+  const { hub } = await hubDO();
+  const custom = {
+    ...RECORD, provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
+    customIcon: uploadedIcon, customIconMonochrome: true
+  };
+  const response = await hub.fetch(request('PUT', { subscriptions: [custom], baseUpdatedAt: '' }));
+  assert.equal(response.status, 200);
+  const written = await response.json();
+  assert.equal(written.version, 2);
+  assert.equal(written.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(written.subscriptions[0].customIconMonochrome, true);
+  assert.equal(written.subscriptions[0].customColor, custom.customColor);
+  assert.equal(written.subscriptions[0].customAccountName, 'Personal');
+  assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
+  const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };
+  assert.equal((await hub.fetch(request('PUT', cleared, '/api/subscriptions'))).status, 426);
+  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions[0].customIcon, custom.customIcon);
+  const reset = await (await hub.fetch(request('PUT', cleared))).json();
+  assert.equal(reset.version, 2);
+  assert.deepEqual(reset.subscriptions, []);
 });
 
 test('the Worker announces an accepted write on the stream and stamps stats with the version', async () => {

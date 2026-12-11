@@ -45,6 +45,15 @@
     "directories": {
       "output": "dist"
     },
+    "electronLanguages": [
+      "en",
+      "zh-TW",
+      "zh-CN",
+      "ko",
+      "ja",
+      "pt-BR",
+      "es"
+    ],
     "files": [
       "src/electron/**/*",
       "src/shared/**/*",
@@ -52,13 +61,28 @@
       "src/hub/**/*",
       "assets/icon.png",
       "assets/icons/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.d.{cts,mts}",
+      "!node_modules/koffi/{lib,vendor,doc}/**/*",
+      "!node_modules/koffi/cnoke.cjs",
+      "!node_modules/koffi/src/koffi/CMakeLists.txt",
+      "!node_modules/koffi/src/koffi/src/abi/**/*",
+      "!node_modules/koffi/src/koffi/src/trampolines.cjs",
+      "!node_modules/koffi/src/koffi/src/**/*.{hh,h,c,inc,S,asm,def}",
+      "!node_modules/markdown-it/dist/browser/**/*",
+      "!node_modules/markdown-it/dist/markdown-it.mjs",
+      "!node_modules/js-yaml/dist/**/*",
+      "!node_modules/undici/docs/**/*"
     ],
     "asarUnpack": [
       "node_modules/@tokscale/**/*",
       "node_modules/tokscale/**/*",
-      "node_modules/koffi/**/*"
+      "node_modules/@koromix/koffi-*/**/*.node"
     ],
+    "dmg": {
+      "format": "ULFO"
+    },
     "mac": {
       "artifactName": "Token-Monitor-${version}-${arch}.${ext}",
       "target": [
@@ -162,17 +186,16 @@
     "url": "https://github.com/Javis603/token-monitor/issues"
   },
   "dependencies": {
-    "@xhayper/discord-rpc": "^1.5.1",
     "chokidar": "6.0.0",
     "chokidar-macos": "npm:chokidar@4.0.3",
     "dotenv": "^17.4.2",
     "electron-updater": "6.8.12",
     "image-size": "^2.0.4",
-    "koffi": "^3.4.0",
+    "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
     "semver": "^7.8.5",
     "tokscale": "^4.25.0",
-    "undici": "^7.30.2"
+    "undici": "^7.30.4"
   },
   "devDependencies": {
     "@electron/asar": "^3.4.1",
@@ -180,7 +203,7 @@
     "@eslint/compat": "^2.1.1",
     "@eslint/js": "^10.0.1",
     "c8": "^12.0.0",
-    "electron": "45.6.0",
+    "electron": "45.7.0",
     "electron-builder": "26.18.1",
     "eslint": "^10.16.0",
     "espree": "^11.2.0",
