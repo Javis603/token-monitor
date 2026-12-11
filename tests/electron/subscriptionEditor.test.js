@@ -7,9 +7,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
+const subscriptionText = require('../../src/shared/subscriptionText');
+const { customSubscriptionAccountLabel } = require('../../src/electron/renderer/accountIdentity');
 
 const renderer = path.join(__dirname, '../../src/electron/renderer');
 const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
@@ -47,6 +50,42 @@ function plan(fields = {}) {
 }
 
 const build = (fields, extra = {}) => editor.buildRecord({ fields, list: [], choices, currencyApi, today, ...extra });
+
+test('an optional custom account name is display text and can be cleared', () => {
+  const fields = plan({ provider: 'custom', customName: 'Mosaic', customAccountName: '  personal@example.com  ' });
+  const { record } = build(fields);
+  assert.equal(record.customAccountName, 'personal@example.com');
+  assert.equal(record.bindingMode, 'none');
+  assert.equal(customSubscriptionAccountLabel(record, true), 'p***l@example.com');
+  const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
+  assert.equal(summary.rows.find((row) => row.key === 'account').value, 'personal@example.com');
+
+  const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
+  assert.equal(cleared.customAccountName, undefined);
+  assert.equal(subscriptionText.recordSummary((key) => key, currencyApi, 'en', cleared, today, '').rows.some((row) => row.key === 'account'), false);
+  assert.equal(build(plan({ customAccountName: 'Personal' })).record.customAccountName, undefined);
+});
+
+test('changing a custom service icon through one plan updates its service group', () => {
+  const custom = { provider: 'custom', customName: '🎨 Mosaic', customColor: '#6366f1' };
+  const plus = build(plan(custom)).record;
+  const lite = build(plan({ ...custom, planName: 'Lite', amount: '10' })).record;
+  const other = build(plan({ ...custom, customName: 'Metric' })).record;
+  const updatedLite = { ...lite, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' };
+  const saved = editor.replaceRecord([plus, lite, other], updatedLite, true, currencyApi, today);
+  assert.deepEqual(saved[0], { ...plus, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+  assert.deepEqual(saved[1], updatedLite);
+  assert.equal(saved[2], other);
+
+  const added = build(plan({ ...custom, planName: 'Pro', amount: '30' })).record;
+  const expanded = editor.replaceRecord(saved, added, false, currencyApi, today);
+  assert.deepEqual(expanded.slice(0, 3), saved);
+  assert.deepEqual(expanded[3], { ...added, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+
+  const reset = editor.replaceRecord(expanded, { ...updatedLite, customIcon: undefined, customIconMonochrome: undefined }, true, currencyApi, today);
+  assert.ok([reset[0], reset[1], reset[3]].every((record) => !record.customIcon && !record.customIconMonochrome));
+  assert.equal(reset[2], other);
+});
 
 test('the account picker tells two address-only accounts apart', () => {
   const value = editor.accountValue;

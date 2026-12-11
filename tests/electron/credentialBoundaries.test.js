@@ -51,6 +51,8 @@ test('the main settings IPC projection hides provider secrets while retaining co
   settings.icloudRetiredDeviceIds = ['private-retired-device'];
   settings.syncContentState = { privateCleanupState: true };
   settings.archivedClientUsage = { version: 1, clients: { retired: { privateSentinel: 'private-archive-sentinel' } } };
+  Object.assign(settings, { edgeDockAllDisplays: true, edgeDockSide: 'right', edgeDockAllDisplaysSide: 'left' });
+  settings.edgeDockDisplayPlacements = { 1: { side: 'right', offset: 0.25, floatingX: null } };
   const snapshot = structuredClone(settings);
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf('function settingsForRenderer(');
@@ -62,6 +64,7 @@ test('the main settings IPC projection hides provider secrets while retaining co
   // no source map and deliberately receives no credit against main.js coverage.
   const project = vm.runInNewContext(`${main.slice(start, end)}; settingsForRenderer`, {
     settings, mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
+    edgeDockSideForMode: require('../../src/electron/edgeDock/geometry').edgeDockSideForMode,
     networkProxySource, normalizePluginAuthorSkin, credentialSettingsForRenderer, hubProfilesForRenderer, accountFieldProjection, accountStatusProjection,
     limitAccountFormsForRenderer,
   limitConnectionSourcesForRenderer, rendererOmittedAccountKeys, process: { env: {} },
@@ -77,6 +80,9 @@ test('the main settings IPC projection hides provider secrets while retaining co
     currentWindowToggleShortcutStatus: () => ({})
   });
   const projected = structuredClone(project());
+  assert.equal(projected.edgeDockSide, 'left');
+  assert.equal(projected.edgeDockAllDisplaysSide, undefined);
+  assert.equal(projected.edgeDockDisplayPlacements, undefined);
   const encoded = JSON.stringify(projected);
   for (const secret of secrets) assert.ok(!encoded.includes(secret), secret);
   assert.equal(projected.hubHostSecret, settings.hubHostSecret);

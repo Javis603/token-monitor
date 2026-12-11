@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 class FakeElement {
   constructor(tag) {
@@ -34,6 +35,23 @@ class FakeElement {
 
 global.document = { createElement: (tag) => new FakeElement(tag), createElementNS: (_, tag) => new FakeElement(tag) };
 const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
+
+test('the service name supplies a complete leading character until an icon is uploaded', () => {
+  for (const [label, initial] of [['mosaic', 'M'], ['👩🏽‍💻 Mosaic', '👩🏽‍💻'], ['✦ Mosaic', '✦']]) {
+    assert.equal(subscriptionUi.brandTile({ label }).children[0].textContent, initial);
+    const image = subscriptionUi.brandTile({ label, customIcon: uploadedIcon }).children[0];
+    assert.equal(image.tagName, 'IMG');
+    assert.equal(image.src, uploadedIcon);
+  }
+});
+
+test('custom tiles fall back to the service initial for preview icon values', () => {
+  for (const customIcon of ['emoji:🎨', 'symbol:zap']) {
+    const tile = subscriptionUi.brandTile({ label: 'Mosaic', customIcon });
+    assert.equal(tile.children[0].className, 'subs-tile-initial');
+    assert.equal(tile.children[0].textContent, 'M');
+  }
+});
 
 test('an account that already holds a record leads to it instead of being a choice', () => {
   const calls = [];
@@ -317,8 +335,8 @@ test('rows show the plan a record is on and each payment its own plan', () => {
   const dashboard = read('dashboard/dashboard.js');
   const windows = read('limits/windowsView.js');
   // Upcoming payments name the plan they bill, not the record's latest one.
-  assert.match(view, /\{ tags: planTags\(item\.planName\) \}/);
-  assert.match(app, /\{ tags: item\.planName \? \[subscriptionUi\.planTag\(item\.planName\)\] : \[\] \}/);
+  assert.match(view, /\{ tags: planTags\(item\.planName, title\) \}/);
+  assert.match(app, /\{ tags: item\.planName && item\.planName !== title \? \[subscriptionUi\.planTag\(item\.planName\)\] : \[\] \}/);
   // Record rows, the drawer and the limits tooltip read the current plan.
   assert.match(view, /const plan = subscriptionApi\.currentPeriod\(sub, today\) \|\| sub;/);
   assert.match(view, /reading\(price\(plan\.currency, plan\.amountMinor\), `\/ \$\{subscriptionText\.cadenceText\(t, plan\)\}`\)/);
@@ -332,8 +350,8 @@ test('Dashboard tags name the plan, and a filter with nothing left stops applyin
   const view = read('dashboard/subscriptionsView.js');
   // planTags takes a plan name; every caller passes one.
   for (const [, arg] of view.matchAll(/planTags\(([^)]*)\)/g)) {
-    if (arg === 'planName') continue;
-    assert.match(arg, /planName$/, arg);
+    if (arg === 'planName, title') continue;
+    assert.match(arg, /planName, title$/, arg);
   }
   assert.match(view, /if \(viewState\.filter !== 'all' && !\(counts\[viewState\.filter\] > 0\)\) viewState\.filter = 'all';\s*placeChildren\(view\.catalogTools/);
 });
@@ -589,6 +607,14 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         amountMinor: 1000, currency: 'USD', billingCycle: 'monthly', startDate: '2026-10-01',
         topUps: [{ id: 't3', date: '2026-10-01', amountMinor: 1000, currency: 'USD', creditAmountMinor: 1000, creditCurrency: 'CREDITS' }],
         bindingMode: 'account', binding: { accountKey: 'mm:pts', profileName: 'Points', accountEmail: '' }
+      },
+      {
+        id: 'custom-pro', provider: 'custom', customName: 'Mosaic', customAccountName: 'Pro', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
+      },
+      {
+        id: 'custom-team', provider: 'custom', customName: 'Mosaic', customAccountName: 'Studio', planName: 'Team',
+        amountMinor: 3000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
       }
     ];
     const liveAccounts = [
@@ -619,6 +645,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
           : key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}`
             : key),
         brandColors: {},
+        chartMotion: { reduced: () => true },
         rerender() {},
         openSubscriptionDrawer() {}
       });
@@ -627,6 +654,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
 
       const calList = container.querySelector('.dash-subs-calendar-list');
       const rowsById = new Map(calList.querySelectorAll('.subs-row').map((r) => [r.dataset.subscriptionId, r]));
+      assert.equal(rowsById.get('custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
+      assert.equal(rowsById.get('custom-team').querySelector('.subs-tag').textContent, 'Team');
 
       // S1 + S4: neither Antigravity upcoming row leaks a raw email, and both are disambiguated.
       const ag1Name = rowsById.get('ag-1').querySelector('.subs-row-name').children[0].textContent;
@@ -697,6 +726,12 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(ptsRing.querySelector('.subs-ring-label').textContent, '—');
       assert.equal(ptsRing.classList.contains('is-quiet'), true);
       assert.match(ptsRing.getAttribute('aria-label'), /Balance/);
+
+      container.querySelectorAll('.subs-cal-cell').find(cell => cell.dataset.date === '2026-12-20').click();
+      controller.render(container);
+      const dateRows = container.querySelector('.dash-subs-calendar-list').querySelectorAll('.subs-row');
+      assert.equal(dateRows.find(row => row.dataset.subscriptionId === 'custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
+      assert.equal(dateRows.find(row => row.dataset.subscriptionId === 'custom-team').querySelector('.subs-tag').textContent, 'Team');
     } finally {
       subscriptionApi.todayString = fakeToday;
     }
@@ -709,6 +744,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     const app = read('app.js');
     const slice = (start, end) => app.slice(app.indexOf(start), app.indexOf(end));
     const widgetCtx = {
+      document: global.document,
       state: { settings: { subscriptions: subs, maskLimitAccountEmails: true }, stats: { limits: { providers: liveAccounts } } },
       accountSlotLists: {},
       localDeviceLimitsProviders: () => [],
@@ -718,6 +754,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       subscriptionText,
       accountIdentityApi,
       clientColors: {},
+      subscriptionTile: () => new TestEl('span'),
       currencyApi,
       currentLocale: () => 'en-US',
       t: (key, vars) => (key === 'subscriptions.record.balance' ? `Balance ${vars?.balance}`
@@ -730,7 +767,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       slice('function subscriptionRowAccountLabel(', '\nfunction subscriptionRowMeta('),
       slice('function subscriptionRecordDetail(', '\n// What a record costs'),
       slice('function subscriptionCycleRing(', '\n// A top-up ledger'),
-      slice('function subscriptionGroupAccountPeers(', '\nfunction subscriptionUpcomingRow('),
+      slice('function subscriptionRowNode(', '\n// The next 30 days as a line'),
       slice('function subscriptionAccountCount(', '\nfunction subscriptionAccountRow(')
     ].join('\n'), widgetCtx);
 
@@ -738,6 +775,12 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     const groups = subscriptionApi.groupSubscriptionsByService(subs, currencyApi, '2026-12-09');
     const multiIds = widgetCtx.subscriptionMultiAccountIds(groups, widgetAccounts);
     const peersBySubId = widgetCtx.subscriptionPeerMap(groups, widgetAccounts);
+    const upcoming = subscriptionApi.upcomingCharges(subs, '2026-12-09');
+    const widgetRow = id => widgetCtx.subscriptionUpcomingRow(upcoming.find(item => item.subscription.id === id), {
+      interactive: false, multiIds, accounts: widgetAccounts, peersBySubId
+    });
+    assert.equal(widgetRow('custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
+    assert.equal(widgetRow('custom-team').querySelector('.subs-tag').textContent, 'Team');
     assert.equal(multiIds.has('ag-1'), true);
     assert.equal(multiIds.has('ds-plan'), false);
     assert.equal(multiIds.has('gk-plan'), false);

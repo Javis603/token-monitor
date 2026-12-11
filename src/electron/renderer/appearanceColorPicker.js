@@ -160,7 +160,9 @@
       Object.assign(popover.style, { left: `${result.left}px`, top: `${result.top}px`, maxHeight: `${result.maxHeight}px` });
     }
 
-    function close() {
+    /** @param {HTMLButtonElement} [button] */
+    function close(button) {
+      if (button && target?.button !== button) return;
       if (popover.matches(':popover-open')) popover.hidePopover();
     }
 
@@ -249,6 +251,7 @@
       draft = value;
       hsv = hexToHsv(draft);
       paint(false);
+      target?.preview(draft);
       commit();
       position();
     });

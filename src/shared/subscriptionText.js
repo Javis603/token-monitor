@@ -43,6 +43,15 @@
     return providerLabel(subscription?.provider, t);
   }
 
+  function recordRowTitle(subscription, accountLabel, planName, t) {
+    if (subscriptionApi.isCustomProvider(subscription.provider)) {
+      return accountLabel || planName || t(subscriptionApi.isTopUp(subscription)
+        ? 'settings.subscriptions.kindTopUp' : 'subscriptions.plans.untitled');
+    }
+    if (!subscriptionApi.isBoundSubscription(subscription)) return t('subscriptions.binding.unbound');
+    return accountLabel || planName || serviceLabel(subscription, t);
+  }
+
   function serviceColor(subscription, brandColors) {
     if (subscriptionApi?.isCustomProvider?.(subscription?.provider)) {
       if (subscription?.customColor) return subscription.customColor;
@@ -146,7 +155,8 @@
   // the plan, stop renewing beside the next charge).
   function recordSummary(t, currencyApi, locale, record, today, accountLabel) {
     const rows = [];
-    const account = { key: 'account', label: t('settings.subscriptions.account'), value: accountLabel || t('subscriptions.summary.unbound'), muted: !accountLabel };
+    const custom = subscriptionApi.isCustomProvider(record.provider);
+    const account = { key: 'account', label: t(custom ? 'settings.subscriptions.customAccountName' : 'settings.subscriptions.account'), value: accountLabel || t('subscriptions.summary.unbound'), muted: !accountLabel };
     if (subscriptionApi.isTopUp(record)) {
       const last = subscriptionApi.lastTopUp(record);
       if (last) {
@@ -161,7 +171,7 @@
         label: t('subscriptions.summary.entries'),
         value: t('subscriptions.summary.entryCount', { count: subscriptionApi.topUpEntries(record).length })
       });
-      rows.push(account);
+      if (!custom || accountLabel) rows.push(account);
       if (record.note) rows.push({ key: 'note', label: t('settings.subscriptions.noteField'), value: record.note });
       return { rows, plans: [] };
     }
@@ -182,7 +192,7 @@
     } else if (stop) {
       rows.push({ key: 'next', label: t('subscriptions.summary.ended'), value: shortDateText(locale, stop), muted: true, state: 'ended' });
     }
-    rows.push(account);
+    if (!custom || accountLabel) rows.push(account);
     if (record.note) rows.push({ key: 'note', label: t('settings.subscriptions.noteField'), value: record.note });
     const periods = subscriptionApi.subscriptionPeriods(record);
     return { rows, plans: periods.length > 1 ? periodSummaries(t, currencyApi, locale, subscriptionApi.periodDrafts(record), today) : [] };
@@ -341,6 +351,7 @@
     priceMinorText,
     priceText,
     providerLabel,
+    recordRowTitle,
     recordSummary,
     serviceColor,
     serviceLabel,

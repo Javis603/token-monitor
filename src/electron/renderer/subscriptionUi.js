@@ -11,6 +11,7 @@
   if (root) root.TokenMonitorSubscriptionUi = api;
 })(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionUi() {
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const graphemes = new Intl.Segmenter();
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -39,21 +40,40 @@
     return luminance < 0.045 ? '' : `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
   }
 
-  function setBrand(node, color) {
-    const brand = usableBrandColor(color);
+  function setBrand(node, color, custom = false) {
+    const brand = serviceBrandColor(color, custom);
     if (brand) node.style.setProperty('--sub-brand', brand);
     else node.classList.add('is-ink');
     return node;
   }
 
-  // The service's glyph on a quiet tint of its brand. Without a glyph (a custom
-  // service, or icons turned off) the tile carries the name's first letter.
-  function brandTile({ iconClass = '', color = '', label = '', size = 'md' } = {}) {
+  // Explicit custom colors also work near black. Built-in near-black brands
+  // still use the existing neutral treatment.
+  function serviceBrandColor(color, custom = false) {
+    return custom && /^#[0-9a-f]{6}$/i.test(color) ? color : usableBrandColor(color);
+  }
+
+  // The service's glyph on a quiet tint of its brand, with its first grapheme
+  // as the fallback when it has no glyph.
+  function brandTile({ iconClass = '', customIcon = '', customIconMonochrome = false, color = '', customColor = false, label = '', size = 'md' } = {}) {
     const tile = el('span', `subs-tile subs-tile--${size}`);
     tile.setAttribute('aria-hidden', 'true');
-    setBrand(tile, color);
+    setBrand(tile, color, customColor);
+    const initial = () => el('span', 'subs-tile-initial',
+      graphemes.segment(String(label || '?').trim())[Symbol.iterator]().next().value?.segment?.toUpperCase() || '?');
     if (iconClass) tile.append(el('span', `subs-tile-glyph ${iconClass}`));
-    else tile.append(el('span', 'subs-tile-initial', String(label || '?').trim().charAt(0).toUpperCase() || '?'));
+    else if (customIcon.startsWith('data:image/png;base64,')) {
+      const image = el('img', 'subs-tile-image');
+      image.alt = '';
+      const logo = customIconMonochrome ? el('span', 'subs-tile-image-mask') : image;
+      if (customIconMonochrome) {
+        logo.style.maskImage = `url(${JSON.stringify(customIcon)})`;
+        logo.append(image);
+      }
+      image.addEventListener('error', () => logo.replaceWith(initial()), { once: true });
+      image.src = customIcon;
+      tile.append(logo);
+    } else tile.append(initial());
     return tile;
   }
 
@@ -120,7 +140,7 @@
       if (!(segment.weight > 0)) continue;
       const part = el('span', 'subs-share-seg');
       part.style.flexGrow = String(segment.weight);
-      setBrand(part, segment.color);
+      setBrand(part, segment.color, segment.customColor);
       bar.append(part);
     }
     return bar;
@@ -146,7 +166,7 @@
         if (!(segment.weight > 0)) continue;
         const part = el('span', 'subs-bars-seg');
         part.style.flexGrow = String(segment.weight);
-        setBrand(part, segment.color);
+        setBrand(part, segment.color, segment.customColor);
         stack.append(part);
       }
       track.append(stack);
@@ -339,6 +359,10 @@
   }
 
   // Buttons acting as a radio group, for choices short enough to sit side by side.
+  /**
+   * @param {{ options?: {value: string, label: string}[], value?: string,
+   *   onChange?: ((value: string) => void) | null, label?: string, className?: string }} [config]
+   */
   function segmented({ options = [], value = '', onChange = null, label = '', className = '' } = {}) {
     const group = el('div', `subs-seg${className ? ` ${className}` : ''}`);
     group.setAttribute('role', 'radiogroup');
@@ -614,6 +638,7 @@
     summarySheet,
     tileStack,
     usableBrandColor,
+    serviceBrandColor,
     weekdayLabels
   };
 });
