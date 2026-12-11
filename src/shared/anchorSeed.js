@@ -1,6 +1,7 @@
 'use strict';
 
 const { archivedHistory, collectorAnchorTrust, composeNativeRanges, computePeriodWindows, matchingNativePastRanges } = require('./collector');
+const { composeRolling24h } = require('./usage/rolling24h');
 const { mergePeriods } = require('./usage');
 const { filterReasonixSyntheticSessions } = require('./providers/reasonix/sessionGuard');
 
@@ -105,6 +106,20 @@ function deviceRecordFromAnchor(saved, options = {}) {
   for (const [name, period] of Object.entries(nativeRangeSnapshot?.nativeRanges || {})) {
     nativeRangeSnapshot.nativeRanges[name] = cleanPeriod(period);
   }
+  const rolling24hSnapshot = pastRanges?.periods?.yesterday
+    ? composeRolling24h({
+      yesterday: pastRanges.periods.yesterday,
+      yesterdayHourly: saved.yesterdayHourly || null,
+      today: saved.today,
+      now,
+      allTimeSince,
+      wslAllTime: wsl?.allTime,
+      codexDotsUsage: codexDotsVisible && trackedClients.includes('codex') && pastRanges?.codexDotsUsage !== false,
+      projectsEnabled
+    }) : null;
+  if (rolling24hSnapshot?.rolling24hPeriod) {
+    rolling24hSnapshot.rolling24hPeriod = cleanPeriod(rolling24hSnapshot.rolling24hPeriod);
+  }
   const at = new Date(trust.capturedAtMs).toISOString();
   // History waits for `tokscale graph`, which runs after all three windows. The
   // daily archive already holds every day the last graphs saw, so show that in
@@ -148,6 +163,7 @@ function deviceRecordFromAnchor(saved, options = {}) {
     ...(Object.prototype.hasOwnProperty.call(saved, 'nativeSessions') ? { nativeSessions: nativeView(saved.nativeSessions, filterReasonixSyntheticSessions) } : {}),
     ...(Object.prototype.hasOwnProperty.call(saved, 'nativeProjects') ? { nativeProjects: nativeView(saved.nativeProjects, cleanNativeProjects) } : {}),
     ...nativeRangeSnapshot,
+    ...rolling24hSnapshot,
     ...(history ? { historyAvailable: true, history } : {})
   };
 }

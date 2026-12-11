@@ -11,32 +11,40 @@
   if (root) root.TokenMonitorSessionActivityProjection = api;
 })(typeof window !== 'undefined' ? window : null, function createApi(live, providers) {
   const indexes = new WeakMap();
-  // Local native ranges (Yesterday, Week, Last 7 days, Last 30 days) list the same live
-  // sessions, so their rows take the same observations.
-  const names = ['today', 'month', 'allTime', 'yesterday', 'week', 'last7', 'last30'];
+  // Local native ranges (Last 24h, Yesterday, Week, Last 7 days, Last 30 days)
+  // list the same live sessions, so their rows take the same observations.
+  const names = ['today', 'month', 'allTime', 'last24h', 'yesterday', 'week', 'last7', 'last30'];
   const nativeSessionNames = ['today', 'month', 'allTime'];
   const LOOKUP_CACHE_LIMIT = 512;
   const clients = providers.SESSION_ACTIVITY_CLIENTS;
   const { isSessionActivityClient } = providers;
   function periods(summary) { return summary?.periods || summary; }
-  // A collector summary keeps its native ranges under `nativeRanges`; display
-  // stats carry them as ordinary periods.
+  // A collector summary keeps its native ranges under `nativeRanges` (and its
+  // rolling 24h period under `rolling24hPeriod`); display stats carry them as
+  // ordinary periods.
+  function rolling24hHeld(summary, name) {
+    return name === 'last24h' && !periods(summary)?.last24h && Boolean(summary?.rolling24hPeriod);
+  }
   function rangeHeld(summary, name) {
     return !periods(summary)?.[name] && !nativeSessionNames.includes(name) && Boolean(summary?.nativeRanges?.[name]);
   }
   function periodNamed(summary, name) {
+    if (rolling24hHeld(summary, name)) return summary.rolling24hPeriod;
     return rangeHeld(summary, name) ? summary.nativeRanges[name] : periods(summary)?.[name];
   }
   function withPeriods(summary, updates) {
     let nextPeriods = null;
     let nextRanges = null;
+    let nextRolling24h = null;
     for (const [name, period] of updates) {
-      if (rangeHeld(summary, name)) (nextRanges ||= { ...summary.nativeRanges })[name] = period;
+      if (rolling24hHeld(summary, name)) nextRolling24h = period;
+      else if (rangeHeld(summary, name)) (nextRanges ||= { ...summary.nativeRanges })[name] = period;
       else (nextPeriods ||= { ...periods(summary) })[name] = period;
     }
     let result = summary;
     if (nextPeriods) result = summary.periods ? { ...summary, periods: nextPeriods } : nextPeriods;
     if (nextRanges) result = { ...result, nativeRanges: nextRanges };
+    if (nextRolling24h) result = { ...result, rolling24hPeriod: nextRolling24h };
     return result;
   }
   function remember(cache, key, value) {

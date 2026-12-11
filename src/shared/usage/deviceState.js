@@ -23,6 +23,8 @@ const PARTIAL_USAGE_CARRY_FIELDS = Object.freeze([
   // replaces or drops them, instead of flashing the History fallback.
   'nativeRanges',
   'nativeRangeWindows',
+  'rolling24hPeriod',
+  'rolling24hWindow',
   'syncUploadIntervalMs'
 ]);
 
