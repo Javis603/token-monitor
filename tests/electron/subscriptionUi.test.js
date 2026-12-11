@@ -615,6 +615,18 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       {
         id: 'custom-team', provider: 'custom', customName: 'Mosaic', customAccountName: 'Studio', planName: 'Team',
         amountMinor: 3000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
+      },
+      {
+        id: 'cx-manual', provider: 'codex', bindingMode: 'none', customAccountName: 'work@example.com', planName: 'Plus',
+        amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
+      },
+      {
+        id: 'gemini-manual', provider: 'gemini', bindingMode: 'none', customAccountName: 'personal@example.com', planName: 'Pro',
+        amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
+      },
+      {
+        id: 'zai-manual', provider: 'zai', bindingMode: 'none', customAccountName: 'Work credits', kind: 'topup', planName: 'API',
+        currency: 'USD', topUps: [{ id: 'zai-charge', date: '2026-12-20', amountMinor: 1000 }]
       }
     ];
     const liveAccounts = [
@@ -656,6 +668,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       const rowsById = new Map(calList.querySelectorAll('.subs-row').map((r) => [r.dataset.subscriptionId, r]));
       assert.equal(rowsById.get('custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
       assert.equal(rowsById.get('custom-team').querySelector('.subs-tag').textContent, 'Team');
+      assert.equal(rowsById.get('cx-manual').querySelector('.subs-row-name').children[0].textContent, 'w***k@example.com');
+      assert.equal(rowsById.get('gemini-manual').querySelector('.subs-row-name').children[0].textContent, 'p***l@example.com');
 
       // S1 + S4: neither Antigravity upcoming row leaks a raw email, and both are disambiguated.
       const ag1Name = rowsById.get('ag-1').querySelector('.subs-row-name').children[0].textContent;
@@ -708,6 +722,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(cardRows.get('cx-topup').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-plan').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-other').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com');
+      assert.equal(cardRows.get('cx-manual').querySelector('.subs-row-name').children[0].textContent, 'w***k@example.com');
       // Cadence sits on the right beside the price, not repeated in the left subtitle.
       const ag1SubText = cardRows.get('ag-1').querySelector('.subs-row-sub').children[0].textContent;
       assert.match(ag1SubText, /settings\.subscriptions\.renewsOn/);
@@ -732,6 +747,7 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       const dateRows = container.querySelector('.dash-subs-calendar-list').querySelectorAll('.subs-row');
       assert.equal(dateRows.find(row => row.dataset.subscriptionId === 'custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
       assert.equal(dateRows.find(row => row.dataset.subscriptionId === 'custom-team').querySelector('.subs-tag').textContent, 'Team');
+      assert.equal(dateRows.find(row => row.dataset.subscriptionId === 'zai-manual').querySelector('.subs-row-name').children[0].textContent, 'Work credits');
     } finally {
       subscriptionApi.todayString = fakeToday;
     }
@@ -781,6 +797,8 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
     });
     assert.equal(widgetRow('custom-pro').querySelector('.subs-row-name').textContent, 'Pro');
     assert.equal(widgetRow('custom-team').querySelector('.subs-tag').textContent, 'Team');
+    assert.equal(multiIds.has('gemini-manual'), false);
+    assert.equal(widgetRow('gemini-manual').querySelector('.subs-row-name').children[0].textContent, 'p***l@example.com');
     assert.equal(multiIds.has('ag-1'), true);
     assert.equal(multiIds.has('ds-plan'), false);
     assert.equal(multiIds.has('gk-plan'), false);

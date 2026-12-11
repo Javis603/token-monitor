@@ -4147,10 +4147,9 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
-  if (subscriptionApi.isCustomProvider(subscription?.provider)) {
-    return accountIdentityApi.customSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
+  if (!subscriptionApi.isBoundSubscription(subscription)) {
+    return accountIdentityApi.manualSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
   }
-  if (subscription?.bindingMode === 'none') return '';
   const entry = peerGroup?.bySubId?.get(subscription.id);
   const identity = entry?.identity || {
     ...(account || {}),
@@ -9288,8 +9287,10 @@ function subscriptionMultiAccountIds(groups, accounts = []) {
 
 function subscriptionUpcomingLabels(subscription, baseSub, { multiIds = null, accounts = [], peersBySubId = null } = {}) {
   const service = subscriptionText.serviceLabel(subscription, t);
-  if (!multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
-  const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
+  const bound = subscriptionApi.isBoundSubscription(subscription);
+  const namedUnbound = !bound && subscription.customAccountName && !subscriptionApi.isCustomProvider(subscription.provider);
+  if (!namedUnbound && !multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
+  const account = bound ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
   const peers = peersBySubId?.get(subscription.id) || null;
   const label = subscriptionRowAccountLabel(subscription, account, peers) || String(subscription.note || '').trim();
   if (!label || label === service) return { title: service, sub: baseSub };

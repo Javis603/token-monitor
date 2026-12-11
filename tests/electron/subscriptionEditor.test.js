@@ -12,7 +12,7 @@ const editor = require('../../src/electron/renderer/subscriptionEditor');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
 const subscriptionText = require('../../src/shared/subscriptionText');
-const { customSubscriptionAccountLabel } = require('../../src/electron/renderer/accountIdentity');
+const { manualSubscriptionAccountLabel } = require('../../src/electron/renderer/accountIdentity');
 
 const renderer = path.join(__dirname, '../../src/electron/renderer');
 const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
@@ -56,14 +56,36 @@ test('an optional custom account name is display text and can be cleared', () =>
   const { record } = build(fields);
   assert.equal(record.customAccountName, 'personal@example.com');
   assert.equal(record.bindingMode, 'none');
-  assert.equal(customSubscriptionAccountLabel(record, true), 'p***l@example.com');
+  assert.equal(manualSubscriptionAccountLabel(record, true), 'p***l@example.com');
   const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
   assert.equal(summary.rows.find((row) => row.key === 'account').value, 'personal@example.com');
 
   const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
   assert.equal(cleared.customAccountName, undefined);
   assert.equal(subscriptionText.recordSummary((key) => key, currencyApi, 'en', cleared, today, '').rows.some((row) => row.key === 'account'), false);
-  assert.equal(build(plan({ customAccountName: 'Personal' })).record.customAccountName, undefined);
+});
+
+test('an unbound built-in service saves an optional account name for a plan or top-up', () => {
+  const fields = plan({ customAccountName: '  a@example.com  ' });
+  const { record } = build(fields);
+  assert.equal(record.customAccountName, 'a@example.com');
+  assert.equal(record.bindingMode, 'none');
+  assert.equal(subscriptionDisplay.matchProviderAccount(record, accounts), null);
+  const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
+  assert.deepEqual(summary.rows.find((row) => row.key === 'account'), {
+    key: 'account', label: 'settings.subscriptions.customAccountName', value: 'a@example.com', muted: false
+  });
+
+  const topUp = build({ ...fields, kind: 'topup', topUps: [{ date: today, amountMinor: 500 }] }).record;
+  assert.equal(topUp.customAccountName, 'a@example.com');
+  assert.equal(topUp.bindingMode, 'none');
+
+  const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
+  assert.equal(cleared.customAccountName, undefined);
+  const linked = build({ ...fields, account: choices[0].value }, { editing: record, list: [record] }).record;
+  assert.equal(linked.customAccountName, undefined);
+  assert.equal(linked.bindingMode, 'account');
+  assert.equal(subscriptionDisplay.matchProviderAccount(linked, accounts), accounts[0]);
 });
 
 test('changing a custom service icon through one plan updates its service group', () => {

@@ -181,8 +181,7 @@
 
     function accountLabel(sub, account, peerGroup = null) {
       const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
-      if (subscriptionApi.isCustomProvider(sub.provider)) return accountIdentityApi.customSubscriptionAccountLabel(sub, maskEmail);
-      if (!subscriptionApi.isBoundSubscription(sub)) return '';
+      if (!subscriptionApi.isBoundSubscription(sub)) return accountIdentityApi.manualSubscriptionAccountLabel(sub, maskEmail);
       const entry = peerGroup?.bySubId?.get(sub.id);
       const identity = entry?.identity || accountIdentityFor(sub, account);
       const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
@@ -652,9 +651,10 @@
     function chargeRowLabels(sub, baseSub) {
       const t = deps.t;
       const service = subscriptionText.serviceLabel(sub, t);
-      if (!view.multiAccountIds?.has(sub.id)) return { title: service, sub: baseSub };
-      const accounts = view.accounts || [];
-      const account = subscriptionApi.isBoundSubscription(sub) ? subscriptionApi.matchProviderAccount(sub, accounts) : null;
+      const bound = subscriptionApi.isBoundSubscription(sub);
+      const namedUnbound = !bound && sub.customAccountName && !subscriptionApi.isCustomProvider(sub.provider);
+      if (!namedUnbound && !view.multiAccountIds?.has(sub.id)) return { title: service, sub: baseSub };
+      const account = bound ? subscriptionApi.matchProviderAccount(sub, view.accounts || []) : null;
       const peers = view.peersBySubId?.get(sub.id) || null;
       const label = accountLabel(sub, account, peers) || String(sub.note || '').trim();
       if (!label || label === service) return { title: service, sub: baseSub };

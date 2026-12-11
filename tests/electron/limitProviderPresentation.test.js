@@ -4064,7 +4064,7 @@ test('the settings row is titled by account and carries the plan name in its met
       subscriptionApi: require('../../src/shared/subscriptionDisplay'),
       subscriptionText: require('../../src/shared/subscriptionText'),
       accountIdentityApi: {
-        customSubscriptionAccountLabel: accountIdentityApi.customSubscriptionAccountLabel,
+        manualSubscriptionAccountLabel: accountIdentityApi.manualSubscriptionAccountLabel,
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
     }
@@ -4077,6 +4077,7 @@ test('the settings row is titled by account and carries the plan name in its met
   assert.equal(run(record, null), 'b@example.com');
   assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
   assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'subscriptions.binding.unbound');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none', customAccountName: 'Work' }, null), 'Work');
   assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro', customAccountName: 'Studio' }, null), 'Studio');
   assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro' }, null), 'Pro');
   assert.equal(run({ provider: 'custom', customName: 'Mosaic' }, null), 'subscriptions.plans.untitled');

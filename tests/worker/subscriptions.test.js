@@ -106,7 +106,8 @@ test('the Worker stores custom icons through the version 2 endpoint', async () =
     ...RECORD, provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
     customIcon: uploadedIcon, customIconMonochrome: true
   };
-  const response = await hub.fetch(request('PUT', { subscriptions: [custom], baseUpdatedAt: '' }));
+  const unbound = { ...RECORD, id: 'unbound', bindingMode: 'none', customAccountName: 'Work' };
+  const response = await hub.fetch(request('PUT', { subscriptions: [custom, unbound], baseUpdatedAt: '' }));
   assert.equal(response.status, 200);
   const written = await response.json();
   assert.equal(written.version, 2);
@@ -117,7 +118,10 @@ test('the Worker stores custom icons through the version 2 endpoint', async () =
   assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
   const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };
   assert.equal((await hub.fetch(request('PUT', cleared, '/api/subscriptions'))).status, 426);
-  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions[0].customIcon, custom.customIcon);
+  const read = await (await hub.fetch(request('GET'))).json();
+  assert.equal(read.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(read.subscriptions[1].customAccountName, 'Work');
+  assert.equal(read.subscriptions[1].bindingMode, 'none');
   const reset = await (await hub.fetch(request('PUT', cleared))).json();
   assert.equal(reset.version, 2);
   assert.deepEqual(reset.subscriptions, []);

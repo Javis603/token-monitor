@@ -361,7 +361,7 @@
 
     const isCustom = isCustomProvider(provider);
     const customIcon = isCustom ? normalizeCustomIcon(input.customIcon) : '';
-    const customAccountName = isCustom && typeof input.customAccountName === 'string' ? input.customAccountName.trim() : '';
+    const customAccountName = bindingMode === 'none' && typeof input.customAccountName === 'string' ? input.customAccountName.trim() : '';
     return {
       id: cleanText(input.id) || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       provider,
