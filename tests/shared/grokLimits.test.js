@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough, Writable } = require('node:stream');
 const test = require('node:test');
+const { hashKey } = require('../../src/shared/hashKey');
 
 const {
   GROK_WEB_BILLING_GRPC_URL,
@@ -708,10 +709,15 @@ const unifiedGrokQuota = {
   partialFailure: null
 };
 
-function unifiedGrokFixture(t) {
+function unifiedGrokFixture(t, version = '2.0.7') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-unified-quota-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  writeAuthJson(home, { 'https://auth.x.ai::client': { key: 'fixture-token', email: 'user@example.com' } });
+  const unifiedClaims = { iss: 'https://authentication.cursor.sh', sub: 'unified-user' };
+  const entries = {
+    'https://auth.x.ai::client': { key: 'legacy-token', email: 'legacy@example.com' },
+    'cursor::session': { key: oidcToken(unifiedClaims), email: 'unified@example.com' }
+  };
+  writeAuthJson(home, entries);
   const calls = [];
   const deps = {
     env: { GROK_HOME: home, GROK_CLI_PATH: 'grok-fixture' },
@@ -729,18 +735,19 @@ function unifiedGrokFixture(t) {
       assert.equal(command, 'grok-fixture');
       assert.equal(options.env.GROK_HOME, home);
       assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
-      assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+      assert.equal(options.timeout, args[0] === '--version' ? 2000 : 12000);
+      assert.ok(options.maxBuffer > 0);
       calls.push(args);
-      const stdout = args[0] === '--version' ? 'grok 2.0.7 (fixture) [unified]' : JSON.stringify(unifiedGrokQuota);
+      const stdout = args[0] === '--version' ? `grok ${version} (fixture) [unified]` : JSON.stringify(unifiedGrokQuota);
       queueMicrotask(() => callback(null, stdout));
       return {};
     }
   };
-  return { calls, deps };
+  return { calls, deps, home, entries, unifiedClaims };
 }
 
-test('fetchGrokLimits recovers the Grok 2.0.7 weekly quota when legacy RPC cannot serve it', async (t) => {
-  const { calls, deps } = unifiedGrokFixture(t);
+test('fetchGrokLimits credits the unified login when auth.json also contains a legacy account', async (t) => {
+  const { calls, deps, home, entries, unifiedClaims } = unifiedGrokFixture(t);
   const legacy = await fetchGrokLimits({}, {
     ...deps,
     fetchRpcBilling: async () => ({ monthlyLimit: { val: 100 }, usage: { totalUsed: { val: 25 } } })
@@ -752,8 +759,11 @@ test('fetchGrokLimits recovers the Grok 2.0.7 weekly quota when legacy RPC canno
   });
   assert.equal(row.status, 'ok');
   assert.equal(row.source, 'rpc');
-  assert.equal(row.accountKey, legacy.accountKey);
-  assert.equal(row.accountEmail, 'user@example.com');
+  assert.equal(legacy.accountEmail, 'legacy@example.com');
+  assert.notEqual(row.accountKey, legacy.accountKey);
+  assert.equal(row.accountKey, hashKey('grok', 'oidc', unifiedClaims.iss, unifiedClaims.sub));
+  assert.equal(row.accountEmail, 'unified@example.com');
+  assert.doesNotMatch(JSON.stringify(row), /legacy-token|"credential"/);
   assert.equal(row.planLabel, 'Premium');
   assert.equal(row.windows.length, 1);
   assert.equal(row.windows[0].kind, 'billing');
@@ -763,10 +773,53 @@ test('fetchGrokLimits recovers the Grok 2.0.7 weekly quota when legacy RPC canno
   assert.equal(row.windows[0].windowMinutes, 7 * 24 * 60);
   assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
   assert.equal(webCalls, 0);
+
+  entries['cursor::session'].key = oidcToken(unifiedClaims, 'rotated');
+  writeAuthJson(home, entries);
+  assert.equal((await fetchGrokLimits({}, deps)).accountKey, row.accountKey);
+});
+
+test('fetchGrokLimits reads quota on Grok 2.0.6 unified', async (t) => {
+  const { calls, deps } = unifiedGrokFixture(t, '2.0.6');
+  const row = await fetchGrokLimits({}, { ...deps, fetchWebGrpcBilling: async () => [] });
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'rpc');
+  assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+  assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+});
+
+test('fetchGrokLimits keeps web billing bound to the legacy credential when unified login cannot be identified', async (t) => {
+  const { calls, deps, home, entries } = unifiedGrokFixture(t);
+  delete entries['cursor::session'];
+  writeAuthJson(home, entries);
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    fetchWebGrpcBilling: async ({ token }) => {
+      assert.equal(token, 'legacy-token');
+      return [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }];
+    }
+  });
+  assert.equal(row.source, 'web');
+  assert.equal(row.accountEmail, 'legacy@example.com');
+  assert.deepEqual(calls, []);
+});
+
+test('fetchGrokLimits skips unified quota when a CLI auth override may select another account', async (t) => {
+  const { calls, deps } = unifiedGrokFixture(t);
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    env: { ...deps.env, CURSOR_AUTH_TOKEN: 'override-token' },
+    fetchWebGrpcBilling: async ({ token }) => {
+      assert.equal(token, 'legacy-token');
+      return [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }];
+    }
+  });
+  assert.equal(row.source, 'web');
+  assert.deepEqual(calls, []);
 });
 
 test('fetchGrokLimits uses web billing for older Grok CLIs and malformed unified quota', async (t) => {
-  for (const [version, expected] of [['grok 2.0.6', ['--version']], ['grok 2.0.7', ['--version', 'usage']]]) {
+  for (const [version, expected] of [['grok 1.0.106', ['--version']], ['grok 2.0.7', ['--version', 'usage']]]) {
     const { calls, deps } = unifiedGrokFixture(t);
     const row = await fetchGrokLimits({}, {
       ...deps,
