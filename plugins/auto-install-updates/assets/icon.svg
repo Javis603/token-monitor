@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Auto install updates">
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="#1f2430"/>
+  <circle cx="64" cy="64" r="39.5" fill="none" stroke="#5e81ac" stroke-width="7"/>
+  <path d="M64 40 V74" stroke="#eceff4" stroke-width="7" stroke-linecap="round"/>
+  <path d="M52 62 L64 75 L76 62" fill="none" stroke="#eceff4" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M46 92 H82 M46 84 V92 M82 84 V92" fill="none" stroke="#8fa1b3" stroke-width="5" stroke-linecap="round"/>
+</svg>

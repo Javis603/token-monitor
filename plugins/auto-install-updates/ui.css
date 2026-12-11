@@ -1,0 +1,100 @@
+.tmai {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: inherit;
+}
+
+.tmai-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tmai-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.tmai-badge {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.55;
+  font-size: 11px;
+}
+
+.tmai-line {
+  margin: 0;
+  color: inherit;
+  opacity: 0.9;
+}
+
+.tmai-line[data-tone='warn'] {
+  color: color-mix(in srgb, #f0a33a 82%, currentColor);
+  opacity: 1;
+}
+
+.tmai-line[data-tone='muted'] {
+  opacity: 0.6;
+}
+
+.tmai-sub,
+.tmai-foot {
+  margin: 0;
+  font-size: 11px;
+  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.tmai-sub.hidden,
+.tmai-foot:empty {
+  display: none;
+}
+
+.tmai-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.tmai-btn {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: transparent;
+  color: inherit;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tmai-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.tmai-btn:disabled,
+.tmai-btn[hidden] {
+  display: none;
+}
+
+.tmai-btn-primary {
+  border-color: color-mix(in srgb, currentColor 34%, transparent);
+  font-weight: 600;
+}
+
+.tmai[data-state='countdown'] .tmai-btn-primary {
+  border-color: color-mix(in srgb, #f0a33a 60%, currentColor);
+  color: color-mix(in srgb, #f0a33a 78%, currentColor);
+}
+
+@media (prefers-color-scheme: light) {
+  .tmai {
+    border-color: color-mix(in srgb, currentColor 18%, transparent);
+  }
+}
