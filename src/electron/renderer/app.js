@@ -4147,7 +4147,10 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
-  if (subscription?.bindingMode === 'none' || subscription?.provider === 'custom') return '';
+  if (subscriptionApi.isCustomProvider(subscription?.provider)) {
+    return accountIdentityApi.customSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
+  }
+  if (subscription?.bindingMode === 'none') return '';
   const entry = peerGroup?.bySubId?.get(subscription.id);
   const identity = entry?.identity || {
     ...(account || {}),
@@ -4170,7 +4173,8 @@ function subscriptionRowMeta(subscription, account, peers = null) {
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
   const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
-  const parts = subscriptionRowAccountLabel(subscription, account, peers) && plan.planName
+  const accountLabel = subscriptionRowAccountLabel(subscription, account, peers);
+  const parts = accountLabel && plan.planName && accountLabel !== plan.planName
     ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
@@ -4278,6 +4282,9 @@ function subscriptionTile(subscription, size = 'md') {
     : '';
   return subscriptionUi.brandTile({
     iconClass,
+    customIcon: subscription.customIcon,
+    customIconMonochrome: subscription.customIconMonochrome,
+    customColor: custom,
     color: subscriptionText.serviceColor(subscription, clientColors),
     label: subscriptionText.serviceLabel(subscription, t),
     size
@@ -4291,15 +4298,7 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   const lead = group.records[0].subscription;
   const label = document.createElement('div');
   label.className = 'settings-list-group-label subscription-group-label';
-  const iconClass = toolIconsEnabled(state.settings?.showToolIcons) && !subscriptionApi.isCustomProvider(lead.provider)
-    ? subscriptionProviderIconClass(lead.provider)
-    : '';
-  const tile = subscriptionUi.brandTile({
-    iconClass,
-    color: subscriptionText.serviceColor(lead, clientColors),
-    label: subscriptionText.serviceLabel(lead, t),
-    size: 'sm'
-  });
+  const tile = subscriptionTile(lead, 'sm');
   tile.classList.add('subscription-group-icon');
   const name = document.createElement('span');
   name.className = 'subscription-group-name';
@@ -4321,9 +4320,9 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   return label;
 }
 
-function subscriptionRowTags(subscription, status) {
+function subscriptionRowTags(subscription, status, title) {
   const tags = [];
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (status === 'ended' || status === 'scheduled') tags.push(subscriptionUi.planTag(t(`subscriptions.status.${status}`), 'ended'));
   if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
     tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
@@ -4386,7 +4385,7 @@ function renderSubscriptionRows() {
       const titleText = document.createElement('span');
       titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
       if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
-      title.append(titleText, ...subscriptionRowTags(subscription, status));
+      title.append(titleText, ...subscriptionRowTags(subscription, status, titleText.textContent));
       const meta = document.createElement('span');
       meta.className = 'subscription-row-meta';
       const metaParts = [subscriptionRowMeta(subscription, account, peers)];
@@ -4813,7 +4812,9 @@ function mountSubscriptionEditor(start = {}) {
     getList: subscriptionList,
     getChoices: subscriptionAccountChoices,
     defaultCurrency: state.settings?.currency,
+    maskAccountEmails: state.settings?.maskLimitAccountEmails === true,
     tile: subscriptionTile,
+    colorPicker: appearanceColorPicker,
     serviceColor: (record) => subscriptionText.serviceColor(record, clientColors),
     suggestedPlan: subscriptionSuggestedPlanName,
     // An edit names the version the form was filled from, not the one on screen
@@ -4850,6 +4851,10 @@ function mountSubscriptionEditor(start = {}) {
 }
 
 function unmountSubscriptionEditor() {
+  state.subscriptionEditor?.closeAppearance?.();
+  // Cancel can remount the form, giving its new swatch ownership of the picker.
+  const swatch = els.subscriptionEditorHost?.querySelector('.subs-editor-custom-color');
+  if (swatch) appearanceColorPicker.close(swatch);
   state.subscriptionEditingId = '';
   state.subscriptionEditor = null;
   els.subscriptionEditorHost?.replaceChildren();
@@ -4894,6 +4899,8 @@ function beginSubscriptionAddFor(providerId, lead = null, preset = null) {
   showSubscriptionEditor({
     provider: providerId,
     customColor: subscriptionApi.isCustomProvider(providerId) ? lead?.customColor || '' : '',
+    customIcon: subscriptionApi.isCustomProvider(providerId) ? lead?.customIcon || '' : '',
+    customIconMonochrome: lead?.customIconMonochrome,
     // Adding to a custom service keeps its name, or the record would start a new group.
     customName: subscriptionApi.isCustomProvider(providerId) ? lead?.customName || '' : '',
     kind: preset?.kind || '',
@@ -9092,14 +9099,8 @@ function subscriptionSectionHead(label, meta = '', action = null) {
 // What a record's own line says: the account it is paid from, or the plan when
 // there is no account to name.
 function subscriptionRecordTitle(subscription, account, today, peers = null) {
-  if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
-    return t('subscriptions.binding.unbound');
-  }
-  return subscriptionRowAccountLabel(subscription, account, peers) || subscriptionCurrentPlan(subscription, today).planName || subscriptionText.serviceLabel(subscription, t);
-}
-
-function subscriptionTitleIsPlan(subscription, account, peers = null) {
-  return !subscriptionRowAccountLabel(subscription, account, peers) && subscriptionApi.isBoundSubscription(subscription);
+  return subscriptionText.recordRowTitle(subscription, subscriptionRowAccountLabel(subscription, account, peers),
+    subscriptionCurrentPlan(subscription, today).planName, t);
 }
 
 // The plan a record is on today; its top-level fields are the latest plan,
@@ -9324,7 +9325,7 @@ function subscriptionUpcomingRow(item, { interactive = true, multiIds = null, ac
   const main = subscriptionRowText(
     title,
     sub,
-    { tags: item.planName ? [subscriptionUi.planTag(item.planName)] : [] }
+    { tags: item.planName && item.planName !== title ? [subscriptionUi.planTag(item.planName)] : [] }
   );
   const value = item.ends ? t('subscriptions.upcoming.ends') : subscriptionText.priceMinorText(currencyApi, item.currency, item.amountMinor);
   row.append(subscriptionTile(subscription, 'sm'), main, subscriptionReadingNode(value, subscriptionText.daysText(t, item.days), { urgent: item.days <= 3 }));
@@ -9369,9 +9370,10 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
   row.classList.add('subs-acc', `is-${status}`);
   row.dataset.key = subscription.id;
   const tags = [];
+  const title = subscriptionRecordTitle(subscription, account, today, peers);
   const planName = subscriptionCurrentPlan(subscription, today).planName;
-  if (planName && !subscriptionTitleIsPlan(subscription, account, peers)) tags.push(subscriptionUi.planTag(planName));
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (planName && planName !== title) tags.push(subscriptionUi.planTag(planName));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
   const detail = subscriptionRecordDetail(subscription, status, account, today);
   let detailText = detail.text;
@@ -9380,7 +9382,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
     detailText = [t('subscriptions.record.balance', { balance: balance.text }),
       balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
   }
-  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account, today, peers), detailText, {
+  const main = subscriptionRowText(title, detailText, {
     nameClass: unbound ? 'is-unbound' : '',
     tags,
     urgent: detail.urgent
@@ -9520,7 +9522,8 @@ function subscriptionHero(list, groups, today, spend) {
   if (paying.length) {
     summary.push(subscriptionUi.shareBar(paying.map((group) => ({
       weight: groupUsd(group),
-      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
+      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors),
+      customColor: subscriptionApi.isCustomProvider(group.provider)
     }))));
     const legend = document.createElement('div');
     legend.className = 'subs-legend';
@@ -9584,7 +9587,8 @@ function subscriptionSpendBars(list, groups, today) {
         current: index === history.length - 1,
         segments: Object.entries(bucket.byProvider || {}).map(([key, usd]) => ({
           weight: usd,
-          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || ''
+          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || '',
+          customColor: key.startsWith('custom:')
         }))
       };
     })

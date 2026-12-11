@@ -180,10 +180,11 @@
     }
 
     function accountLabel(sub, account, peerGroup = null) {
+      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
+      if (subscriptionApi.isCustomProvider(sub.provider)) return accountIdentityApi.customSubscriptionAccountLabel(sub, maskEmail);
       if (!subscriptionApi.isBoundSubscription(sub)) return '';
       const entry = peerGroup?.bySubId?.get(sub.id);
       const identity = entry?.identity || accountIdentityFor(sub, account);
-      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
       const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
       const index = entry?.index;
       if (accountIdentityApi?.accountTitleLabel) {
@@ -225,6 +226,9 @@
         && (limitProviders?.LIMIT_PROVIDER_CATALOG || []).some((p) => p.id === sub.provider);
       return subscriptionUi.brandTile({
         iconClass: known ? `row-icon row-icon-${sub.provider}` : '',
+        customIcon: sub.customIcon,
+        customIconMonochrome: sub.customIconMonochrome,
+        customColor: subscriptionApi.isCustomProvider(sub.provider),
         color: subscriptionText.serviceColor(sub, deps.brandColors),
         label: subscriptionText.serviceLabel(sub, deps.t),
         size
@@ -376,7 +380,9 @@
     }
 
     function chartServiceColor(subscription) {
-      return subscriptionUi.usableBrandColor(subscriptionText.serviceColor(subscription, deps.brandColors));
+      return subscriptionUi.serviceBrandColor(
+        subscriptionText.serviceColor(subscription, deps.brandColors), subscriptionApi.isCustomProvider(subscription.provider)
+      );
     }
 
     function monthName(locale, ym) {
@@ -627,8 +633,8 @@
     }
 
     // The plan a payment bills, named beside its service as the cards name it.
-    function planTags(planName) {
-      return planName ? [subscriptionUi.planTag(planName)] : [];
+    function planTags(planName, title) {
+      return planName && planName !== title ? [subscriptionUi.planTag(planName)] : [];
     }
 
     function multiAccountIds(groups, accounts = []) {
@@ -666,7 +672,7 @@
       const { title, sub: subtitle } = chargeRowLabels(sub, day);
       row.append(
         tile(sub, 'sm'),
-        textRow(title, subtitle, { tags: planTags(item.planName) }),
+        textRow(title, subtitle, { tags: planTags(item.planName, title) }),
         reading(item.ends ? t('subscriptions.upcoming.ends') : price(item.currency, item.amountMinor), subscriptionText.daysText(t, item.days), item.days <= 3)
       );
       return row;
@@ -732,7 +738,7 @@
           const { title, sub: subtitle } = chargeRowLabels(sub, kindText);
           row.append(
             tile(sub, 'sm'),
-            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
+            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName, title) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);
@@ -799,10 +805,10 @@
       const unbound = !subscriptionApi.isBoundSubscription(sub) && !subscriptionApi.isCustomProvider(sub.provider);
       // The plan it is on today, not a switch still to come.
       const plan = subscriptionApi.currentPeriod(sub, today) || sub;
-      const name = unbound ? t('subscriptions.binding.unbound') : (label || plan.planName || subscriptionText.serviceLabel(sub, t));
+      const name = subscriptionText.recordRowTitle(sub, label, plan.planName, t);
       const tags = [];
       if (plan.planName && name !== plan.planName) tags.push(subscriptionUi.planTag(plan.planName));
-      if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+      if (status === 'topup' && name !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
       if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
       const parts = [];
       let urgent = false;
