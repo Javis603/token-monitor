@@ -12531,6 +12531,7 @@ button[data-icon=""]::before { content: none; }
 }
 .subs-editor-back:hover { background: rgba(var(--overlay-rgb), 0.06); color: var(--text); }
 .subs-editor-head { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.subs-editor-icon-actions { position: relative; display: inline-flex; flex: none; }
 .subs-editor-icon-button {
   position: relative;
   display: inline-flex;
@@ -12560,7 +12561,26 @@ button[data-icon=""]::before { content: none; }
   mask: url("icons/actions/pencil-line.svg") center / 8px no-repeat;
 }
 .subs-editor-icon-button:hover { box-shadow: 0 0 0 1px var(--line-strong); }
-.subs-editor-icon-reset { white-space: nowrap; }
+.subs-editor-icon-reset {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: rgb(var(--panel-rgb));
+  color: var(--text);
+  cursor: pointer;
+}
+.subs-editor-icon-reset:hover { color: var(--red); }
+@media (hover: hover) {
+  .subs-editor-icon-actions:not(:hover, :focus-within) .subs-editor-icon-reset {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .subs-editor-icon-error { margin: 4px 0 0; color: var(--red); font-size: 0.625rem; }
 .subs-editor-title { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
 .subs-editor-title > strong {
