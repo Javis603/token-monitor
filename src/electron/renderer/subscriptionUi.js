@@ -83,6 +83,15 @@
     return tile;
   }
 
+  // A single heading tile is enough until the records have different looks.
+  function hasDistinctRecordAppearance(group) {
+    const lead = group.records[0].subscription;
+    return group.records.some(({ subscription }) =>
+      subscription.customIcon !== lead.customIcon
+      || subscription.customIconMonochrome !== lead.customIconMonochrome
+      || subscription.customColor !== lead.customColor);
+  }
+
   // Overlapping tiles for a day that holds several services.
   function tileStack(tiles, max = 3) {
     const stack = el('span', 'subs-tile-stack');
@@ -644,6 +653,7 @@
     summarySheet,
     tileStack,
     usableBrandColor,
+    hasDistinctRecordAppearance,
     serviceBrandColor,
     weekdayLabels
   };

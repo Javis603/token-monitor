@@ -4361,6 +4361,7 @@ function renderSubscriptionRows() {
     const records = group.records.filter(({ subscription, status }) => subscriptionSettingsShowsRecord(subscription, status));
     if (records.length === 0) continue;
     const peers = subscriptionGroupAccountPeers(group, displayAccounts);
+    const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group);
     listEl.append(subscriptionSettingsGroupLabel(group, records));
     for (const { subscription, status } of records) {
       const account = subscriptionApi.isBoundSubscription(subscription)
@@ -4404,6 +4405,7 @@ function renderSubscriptionRows() {
         warn.textContent = t('settings.subscriptions.needsRebind');
         text.append(warn);
       }
+      if (showRecordTiles) main.append(subscriptionTile(subscription, 'sm'));
       main.append(text);
 
       const side = document.createElement('div');
@@ -9360,7 +9362,7 @@ function subscriptionAccountCount(group, accounts = []) {
   return peers.length + unbound;
 }
 
-function subscriptionAccountRow(record, accounts, today, peers = null) {
+function subscriptionAccountRow(record, accounts, today, peers = null, showRecordTile = false) {
   const { subscription, status } = record;
   const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
   const unbound = !subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider);
@@ -9401,6 +9403,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
     spacer.className = 'subs-ring-spacer';
     end.append(spacer);
   }
+  if (showRecordTile) row.append(subscriptionTile(subscription, 'sm'));
   row.append(main, end);
   row.setAttribute('aria-label', [subscriptionText.serviceLabel(subscription, t), main.textContent, reading.value].join(', '));
   row.addEventListener('click', () => openSubscriptionSheet('edit', subscription.id));
@@ -9436,9 +9439,10 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
   // A live service folds its finished records under a count at its foot, as
   // the page folds finished services; a finished service shows them all.
   const peers = subscriptionGroupAccountPeers(group, accounts);
+  const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group);
   const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
   for (const record of group.records) {
-    if (!ended.includes(record)) card.append(subscriptionAccountRow(record, accounts, today, peers));
+    if (!ended.includes(record)) card.append(subscriptionAccountRow(record, accounts, today, peers, showRecordTiles));
   }
   if (ended.length) {
     const { toggle, body } = subscriptionUi.foldSection({
@@ -9451,7 +9455,7 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
         else state.subscriptionsEndedOpen.delete(group.key);
       }
     });
-    for (const record of ended) body.append(subscriptionAccountRow(record, accounts, today, peers));
+    for (const record of ended) body.append(subscriptionAccountRow(record, accounts, today, peers, showRecordTiles));
     card.append(toggle, body);
   }
   return card;

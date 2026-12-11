@@ -35,6 +35,18 @@ class FakeElement {
 global.document = { createElement: (tag) => new FakeElement(tag), createElementNS: (_, tag) => new FakeElement(tag) };
 const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
 
+test('individual subscription tiles are needed only when records differ in appearance', () => {
+  const lead = { customIcon: 'emoji:🎨', customColor: '#6366f1' };
+  const distinct = (...subscriptions) => subscriptionUi.hasDistinctRecordAppearance({
+    records: subscriptions.map((subscription) => ({ subscription }))
+  });
+  assert.equal(distinct(lead), false);
+  assert.equal(distinct(lead, { ...lead }), false);
+  assert.equal(distinct(lead, { ...lead, customIcon: '' }), true);
+  assert.equal(distinct(lead, { ...lead, customColor: '#10b981' }), true);
+  assert.equal(distinct(lead, { ...lead, customIconMonochrome: true }), true);
+});
+
 test('an account that already holds a record leads to it instead of being a choice', () => {
   const calls = [];
   const options = {
