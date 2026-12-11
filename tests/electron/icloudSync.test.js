@@ -1364,3 +1364,177 @@ test('an interrupted iCloud range publication leaves the previous device revisio
   await second.discoverDevices();
   assert.equal((await second.readFixedRange('mac-a', 'yesterday', range, String(retried.revision))).totalTokens, 30);
 });
+
+test('iCloud reuses unchanged fixed-range pages across revisions', async (t) => {
+  const root = makeRoot();
+  t.after(root.cleanup);
+  const cloudDocsRoot = path.join(root.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot, { recursive: true });
+  const fixedRangesRoot = path.join(cloudDocsRoot, 'Token Monitor', 'sync-v1', 'fixed-ranges');
+  const rangeFiles = () => fs.readdirSync(fixedRangesRoot).sort();
+  const writes = [];
+  const writer = createIcloudSyncStore({
+    platform: 'darwin', home: root.root, cloudDocsRoot, writerId: 'writer-a',
+    fsApi: {
+      ...fs.promises,
+      async rename(from, to) {
+        if (path.dirname(to) === fixedRangesRoot) writes.push(path.basename(to));
+        return fs.promises.rename(from, to);
+      }
+    }
+  });
+  const reader = storeFor(root.root, 'writer-b');
+  const sessions = {};
+  for (let i = 0; i < 1600; i += 1) {
+    sessions[`claude:s${i}`] = {
+      client: 'claude', sessionId: `s${i}`, totalTokens: 100,
+      title: `session ${i} ${'x'.repeat(900)}`, projectLabel: 'Project'
+    };
+  }
+  const makeRecord = (changedTokens) => ({
+    ...device('mac-a'),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: {
+      yesterday: { start: '2026-09-05', end: '2026-09-05' },
+      week: { start: '2026-08-31', end: '2026-09-06' }
+    },
+    nativeRanges: {
+      yesterday: { totalTokens: 160_000, sessions },
+      week: { totalTokens: changedTokens, sessions: { 'claude:live': {
+        client: 'claude', sessionId: 'live', totalTokens: changedTokens, projectLabel: 'Project'
+      } } }
+    }
+  });
+
+  const firstWrite = await writer.writeDevice(makeRecord(10));
+  assert.equal(firstWrite.fixedRanges, true);
+  const firstFiles = rangeFiles();
+  const firstPageFiles = firstFiles.filter(name => name.includes('-sha256-'));
+  assert.ok(firstPageFiles.length > 2, 'the unchanged range must span multiple pages');
+  const firstWriteCount = writes.length;
+  assert.ok(firstWriteCount > 2);
+
+  // Only the week range changes; every yesterday page must be reused.
+  writes.length = 0;
+  const secondWrite = await writer.writeDevice(makeRecord(20));
+  assert.ok(secondWrite.revision > firstWrite.revision);
+  assert.equal(secondWrite.fixedRanges, true);
+  const newPageFiles = writes.filter(name => name.includes('-sha256-'));
+  assert.equal(newPageFiles.length, 1, 'only the changed page is written');
+  assert.ok(writes.some(name => name.endsWith(`-${secondWrite.revision}-index.json`)));
+  assert.equal(writes.length, 2, 'one changed page plus the new index');
+  for (const name of firstPageFiles) {
+    if (!newPageFiles.includes(name) && !rangeFiles().includes(name)) {
+      // A reused page may only disappear when its rows changed, never here.
+      assert.fail(`unchanged page ${name} was removed`);
+    }
+  }
+
+  await reader.discoverDevices();
+  const yesterday = makeRecord(20).nativeRangeWindows.yesterday;
+  const week = makeRecord(20).nativeRangeWindows.week;
+  const readYesterday = await reader.readFixedRange('mac-a', 'yesterday', yesterday, String(secondWrite.revision));
+  assert.equal(readYesterday.totalTokens, 160_000);
+  assert.equal(Object.keys(readYesterday.sessions).length, 1600);
+  const readWeek = await reader.readFixedRange('mac-a', 'week', week, String(secondWrite.revision));
+  assert.equal(readWeek.totalTokens, 20);
+
+  // A third revision that changes yesterday drops the old week page and keeps
+  // the previous revision readable until the reader discovers the new document.
+  const changedSessions = { ...sessions, 'claude:s0': { ...sessions['claude:s0'], totalTokens: 101 } };
+  const thirdRecord = { ...makeRecord(20), nativeRanges: {
+    yesterday: { totalTokens: 160_001, sessions: changedSessions },
+    week: makeRecord(20).nativeRanges.week
+  } };
+  const thirdWrite = await writer.writeDevice(thirdRecord);
+  const retained = await reader.readFixedRange('mac-a', 'week', week, String(secondWrite.revision));
+  assert.equal(retained.totalTokens, 20);
+  await reader.discoverDevices();
+  const readThird = await reader.readFixedRange('mac-a', 'week', week, String(thirdWrite.revision));
+  assert.equal(readThird.totalTokens, 20);
+  const filesAfterThird = rangeFiles();
+  assert.ok(!filesAfterThird.some(name => name.endsWith(`-${firstWrite.revision}-index.json`)),
+    'indexes older than the previous revision are pruned');
+  await writer.close();
+  await reader.close();
+});
+
+test('iCloud rewrites a referenced fixed-range page that is missing on disk', async (t) => {
+  const root = makeRoot();
+  t.after(root.cleanup);
+  const cloudDocsRoot = path.join(root.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot, { recursive: true });
+  const fixedRangesRoot = path.join(cloudDocsRoot, 'Token Monitor', 'sync-v1', 'fixed-ranges');
+  const writer = storeFor(root.root, 'writer-a');
+  const reader = storeFor(root.root, 'writer-b');
+  const record = (tokens) => ({
+    ...device('mac-a'),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: { yesterday: { start: '2026-09-05', end: '2026-09-05' } },
+    nativeRanges: { yesterday: { totalTokens: tokens, sessions: { 'claude:s': {
+      client: 'claude', sessionId: 's', totalTokens: tokens, projectLabel: 'Project'
+    } } } }
+  });
+  const first = await writer.writeDevice(record(10));
+  // Simulate iCloud evicting or losing a content page between publications.
+  for (const name of fs.readdirSync(fixedRangesRoot)) {
+    if (name.includes('-sha256-')) fs.unlinkSync(path.join(fixedRangesRoot, name));
+  }
+  const second = await writer.writeDevice(record(20));
+  assert.ok(second.revision > first.revision);
+  assert.equal(second.fixedRanges, true);
+  assert.ok(fs.readdirSync(fixedRangesRoot).some(name => name.includes('-sha256-')),
+    'the missing page is written again');
+  await reader.discoverDevices();
+  const window = record(20).nativeRangeWindows.yesterday;
+  const read = await reader.readFixedRange('mac-a', 'yesterday', window, String(second.revision));
+  assert.equal(read.totalTokens, 20);
+  await writer.close();
+  await reader.close();
+});
+
+test('iCloud reads a legacy revision-addressed publication and migrates on the next write', async (t) => {
+  const root = makeRoot();
+  t.after(root.cleanup);
+  const cloudDocsRoot = path.join(root.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot, { recursive: true });
+  const fixedRangesRoot = path.join(cloudDocsRoot, 'Token Monitor', 'sync-v1', 'fixed-ranges');
+  const writer = storeFor(root.root, 'writer-a');
+  const reader = storeFor(root.root, 'writer-b');
+  const record = (tokens) => ({
+    ...device('mac-a'),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: { yesterday: { start: '2026-09-05', end: '2026-09-05' } },
+    nativeRanges: { yesterday: { totalTokens: tokens, sessions: { 'claude:s': {
+      client: 'claude', sessionId: 's', totalTokens: tokens, projectLabel: 'Project'
+    } } } }
+  });
+  const first = await writer.writeDevice(record(10));
+  const filename = deviceFilenameForId('mac-a').slice(0, -5);
+  const prefix = path.join(fixedRangesRoot, `${filename}-`);
+  // Rewrite the publication in the pre-content-addressed layout: page files
+  // bound to the revision and an index without pageHashes.
+  const indexFile = `${prefix}${first.revision}-index.json`;
+  const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  const pageHashes = index.pageHashes;
+  delete index.pageHashes;
+  fs.writeFileSync(indexFile, JSON.stringify(index));
+  for (let page = 0; page < index.totalPages; page += 1) {
+    const content = JSON.parse(fs.readFileSync(`${prefix}sha256-${pageHashes[page]}.json`, 'utf8'));
+    fs.writeFileSync(`${prefix}${first.revision}-${page}.json`, JSON.stringify(content));
+    fs.unlinkSync(`${prefix}sha256-${pageHashes[page]}.json`);
+  }
+  await reader.discoverDevices();
+  const window = record(10).nativeRangeWindows.yesterday;
+  const legacyRead = await reader.readFixedRange('mac-a', 'yesterday', window, String(first.revision));
+  assert.equal(legacyRead.totalTokens, 10);
+  const second = await writer.writeDevice(record(20));
+  assert.equal(second.fixedRanges, true);
+  assert.ok(fs.readdirSync(fixedRangesRoot).some(name => name.includes('-sha256-')),
+    'the next write publishes content-addressed pages');
+  await reader.discoverDevices();
+  const read = await reader.readFixedRange('mac-a', 'yesterday', window, String(second.revision));
+  assert.equal(read.totalTokens, 20);
+  await writer.close();
+  await reader.close();
+});

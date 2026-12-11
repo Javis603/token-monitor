@@ -931,13 +931,40 @@ function createIcloudSyncStore(options = {}) {
     return path.join(paths.fixedRangesRoot, `${filename.slice(0, -5)}-${revision}-${part}.json`);
   }
 
-  async function pruneFixedRanges(paths, filename, previousRevision, revision) {
+  // Content-addressed page files let a new revision reuse every page whose rows
+  // did not change, the way the Worker backend does since #1905. iCloud turns
+  // each created or deleted file into a CloudKit operation, so a live tick that
+  // only moves today's totals must not republish the other pages under new
+  // revision-addressed names.
+  function contentRangeFile(paths, filename, hash) {
+    return path.join(paths.fixedRangesRoot, `${filename.slice(0, -5)}-sha256-${hash}.json`);
+  }
+
+  function fixedRangePageHash(rows) {
+    return crypto.createHash('sha256').update(stableSerialize(rows)).digest('hex');
+  }
+
+  function validPageHashes(pageHashes, pageCount) {
+    return Array.isArray(pageHashes) && pageHashes.length === pageCount
+      && pageHashes.every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+      ? pageHashes : null;
+  }
+
+  async function pruneFixedRanges(paths, filename, previousRevision, revision, retainedHashes) {
     const prefix = filename.slice(0, -5) + '-';
     const { files } = await listFiles(paths.fixedRangesRoot, name => name.startsWith(prefix));
     for (const name of files || []) {
-      const match = /^(\d+)-(?:index|\d+)\.json$/.exec(name.slice(prefix.length));
-      const prior = Number(match?.[1]);
-      if (prior < revision && prior !== previousRevision) {
+      const suffix = name.slice(prefix.length);
+      const legacy = /^(\d+)-(?:index|\d+)\.json$/.exec(suffix);
+      if (legacy) {
+        const prior = Number(legacy[1]);
+        if (prior < revision && prior !== previousRevision) {
+          await fsApi.unlink(path.join(paths.fixedRangesRoot, name)).catch(() => {});
+        }
+        continue;
+      }
+      const content = /^sha256-([a-f0-9]{64})\.json$/.exec(suffix);
+      if (content && !retainedHashes.has(content[1])) {
         await fsApi.unlink(path.join(paths.fixedRangesRoot, name)).catch(() => {});
       }
     }
@@ -958,21 +985,29 @@ function createIcloudSyncStore(options = {}) {
     if (available.error || !available.paths.available) return null;
     const { paths } = available;
     const bound = { deviceId, revision: document.revision };
-    const readPart = async (part, maxBytes) => {
-      const file = await readJsonFile(fsApi, rangeFile(paths, filename, document.revision, part), maxBytes, platform, hostPlatform);
-      return file.ok && file.value?.deviceId === bound.deviceId && file.value?.revision === bound.revision
+    // A content-addressed index binds pages by hash instead of by revision, so
+    // an unchanged page written by an earlier revision stays valid. Legacy
+    // revision-addressed publications keep their original revision binding.
+    const readIndexPart = async (indexRevision) => {
+      const file = await readJsonFile(fsApi, rangeFile(paths, filename, indexRevision, 'index'), MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
+      return file.ok && file.value?.deviceId === bound.deviceId && file.value?.revision === indexRevision
         ? file.value : null;
     };
-    const index = await readPart('index', MAX_ICLOUD_DOCUMENT_BYTES);
+    const index = await readIndexPart(document.revision);
+    const pageHashes = validPageHashes(index?.pageHashes, index?.totalPages);
     const ranges = index && admitFixedRangeIndex(index.ranges, index.totalPages);
     const range = ranges?.[name];
     if (range?.start !== window.start || range.end !== window.end
       || !rangesMatchDeviceDay(ranges, document.record.periodWindows?.today?.key)) return null;
     const pages = [];
     for (let page = range.firstPage; page < range.firstPage + range.pageCount; page += 1) {
-      const part = await readPart(page, FIXED_RANGE_PAGE_BYTES + 2048);
+      const file = pageHashes
+        ? await readJsonFile(fsApi, contentRangeFile(paths, filename, pageHashes[page]), FIXED_RANGE_PAGE_BYTES + 2048, platform, hostPlatform)
+        : await readJsonFile(fsApi, rangeFile(paths, filename, document.revision, page), FIXED_RANGE_PAGE_BYTES + 2048, platform, hostPlatform);
+      const part = file.ok && file.value?.deviceId === bound.deviceId
+        && (pageHashes || file.value?.revision === bound.revision) ? file.value : null;
       const rows = part && admitFixedRangePage(part.rows, { projectsEnabled: document.record.projectsEnabled !== false });
-      if (!rows) return null;
+      if (!rows || (pageHashes && fixedRangePageHash(rows) !== pageHashes[page])) return null;
       pages.push(rows);
     }
     if (String(deviceCache.get(filename)?.document.revision) !== revision
@@ -980,11 +1015,10 @@ function createIcloudSyncStore(options = {}) {
     return decodeFixedRangePeriod(ranges, pages, name);
   }
 
-  async function writeFixedRanges(paths, filename, deviceId, revision, encoded, writtenFiles) {
+  async function writeFixedRanges(paths, filename, deviceId, revision, encoded, writtenFiles, previousIndex) {
     await ensureDirectory(fsApi, paths.fixedRangesRoot);
     const { ranges, pages } = encoded;
-    const writePart = async (part, data, maxBytes) => {
-      const target = rangeFile(paths, filename, revision, part);
+    const writePart = async (target, data, maxBytes) => {
       try {
         await atomicWriteJson(fsApi, target, { deviceId, revision, ...data }, { platform, hostPlatform, maxBytes });
         writtenFiles.push(target);
@@ -993,10 +1027,38 @@ function createIcloudSyncStore(options = {}) {
         throw error;
       }
     };
-    for (const [page, rows] of pages.entries()) {
-      await writePart(page, { rows }, FIXED_RANGE_PAGE_BYTES + 2048);
+    // Reuse is best effort: only pages whose file is confirmed present with
+    // matching rows are skipped. A missing or unreadable referenced page is
+    // written again under its content name.
+    const reusableHashes = new Set();
+    for (const hash of new Set(previousIndex?.pageHashes || [])) {
+      const file = await readJsonFile(fsApi, contentRangeFile(paths, filename, hash), FIXED_RANGE_PAGE_BYTES + 2048, platform, hostPlatform);
+      if (file.ok && file.value?.deviceId === deviceId && Array.isArray(file.value?.rows)
+        && fixedRangePageHash(file.value.rows) === hash) reusableHashes.add(hash);
     }
-    await writePart('index', { ranges, totalPages: pages.length }, MAX_ICLOUD_DOCUMENT_BYTES);
+    const pageHashes = [];
+    for (const rows of pages) {
+      const hash = fixedRangePageHash(rows);
+      pageHashes.push(hash);
+      if (reusableHashes.has(hash)) continue;
+      await writePart(contentRangeFile(paths, filename, hash), { rows }, FIXED_RANGE_PAGE_BYTES + 2048);
+    }
+    await writePart(rangeFile(paths, filename, revision, 'index'),
+      { ranges, totalPages: pages.length, pageHashes }, MAX_ICLOUD_DOCUMENT_BYTES);
+    // Keep the previous revision's pages (and its index, which prune also
+    // retains) until readers discover the new device document, matching the
+    // one-revision grace the revision-addressed layout gave slow iCloud sync.
+    return new Set([...pageHashes, ...(previousIndex?.pageHashes || [])]);
+  }
+
+  // The previous index tells the writer which content-addressed pages already
+  // exist, so an unchanged page is never rewritten. A revision-addressed index
+  // from an older build carries no hashes and simply forces one full write.
+  async function previousFixedRangeIndex(paths, filename, revision) {
+    if (!Number.isSafeInteger(revision) || revision < 1) return null;
+    const file = await readJsonFile(fsApi, rangeFile(paths, filename, revision, 'index'), MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
+    if (!file.ok || !validPageHashes(file.value?.pageHashes, file.value?.totalPages)) return null;
+    return file.value;
   }
 
   async function writeDeviceNow(record) {
@@ -1057,9 +1119,13 @@ function createIcloudSyncStore(options = {}) {
       writtenRangeFiles.splice(0).map(target => fsApi.unlink(target).catch(() => {}))
     );
     let fixedRanges = false;
+    let retainedHashes = new Set();
     if (encoded) {
       try {
-        await writeFixedRanges(available.paths, filename, deviceId, revision, encoded, writtenRangeFiles);
+        const previousIndex = existingDocument?.fixedRanges
+          ? await previousFixedRangeIndex(available.paths, filename, publishedRevision)
+          : null;
+        retainedHashes = await writeFixedRanges(available.paths, filename, deviceId, revision, encoded, writtenRangeFiles, previousIndex);
         fixedRanges = true;
       } catch (_) {
         await discardUnpublishedRanges();
@@ -1091,7 +1157,7 @@ function createIcloudSyncStore(options = {}) {
     lastDeviceFingerprint = encoded && !fixedRanges ? null : fingerprint;
     lastDeviceWriteAt = now();
     if (fixedRanges || existingDocument?.fixedRanges) {
-      await pruneFixedRanges(available.paths, filename, publishedRevision, revision);
+      await pruneFixedRanges(available.paths, filename, publishedRevision, revision, retainedHashes);
     }
     return { ...normalized, skipped: false, visible: cachedDeviceIsVisible(deviceId, revision) };
   }
