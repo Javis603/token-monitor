@@ -106,6 +106,27 @@ class FakeIpcMain extends EventEmitter {
 
   handle(channel, handler) { this.handlers.set(channel, handler); }
   removeHandler(channel) { this.handlers.delete(channel); }
+
+  emit(channel, event, payload) {
+    const handled = super.emit(channel, event, payload);
+    if (channel === 'edgeDock:bubbleSize' && !this.deferBubblePaint) {
+      this.paintBubble(event.sender);
+    }
+    if (channel === 'edgeDock:bubbleSize' && !this.deferBubbleGrowth) {
+      const pending = sentPayload({ webContents: event.sender }, 'bubble')?.growthRevision;
+      if (pending) this.emit('edgeDock:bubbleGrowReady', event, pending);
+    }
+    return handled;
+  }
+
+  paintBubble(sender) {
+    const payload = sentPayload({ webContents: sender }, 'bubble');
+    if (payload?.opening && payload.placed?.cellId === payload.cell?.id && payload.shape) {
+      this.emit('edgeDock:bubblePainted', { sender }, {
+        reveal: payload.reveal, cellId: payload.cell.id, shapeKey: payload.shape.key
+      });
+    }
+  }
 }
 
 class FakeScreen extends EventEmitter {
@@ -2957,7 +2978,7 @@ test('Windows drag frames follow the native cursor between polls and reject stal
   assert.equal(fixture.placements.length, 1);
 });
 
-test('Windows card switches follow renderer frames and reject stale motion ids', (t) => {
+test('Windows card switches follow rail frames and reject stale motion ids', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
   t.after(() => fixture.controller.stop());
@@ -2973,30 +2994,32 @@ test('Windows card switches follow renderer frames and reject stale motion ids',
   open(0, 'claude', 180);
   advance(160);
   open(2, 'cursor', 300);
-  const start = card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
+  const start = rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
   assert.equal(start.active, true);
   assert.equal(typeof start.motionId, 'number');
   const paintedAtStart = paintedCardBounds(card);
-  t.mock.timers.tick(8);
-  emitFrame(card, start.motionId - 1);
-  emitFrame(rail, start.motionId);
-  assert.deepEqual(paintedCardBounds(card), paintedAtStart, 'stale or foreign renderer frames do nothing');
-  t.mock.timers.tick(8);
-  assert.notDeepEqual(paintedCardBounds(card), paintedAtStart, 'the fallback starts before the first renderer frame');
+  t.mock.timers.tick(7);
+  emitFrame(rail, start.motionId - 1);
   emitFrame(card, start.motionId);
+  assert.deepEqual(paintedCardBounds(card), paintedAtStart, 'stale or foreign renderer frames do nothing');
+  t.mock.timers.tick(1);
+  const paintedByFallback = paintedCardBounds(card);
+  assert.notDeepEqual(paintedByFallback, paintedAtStart, 'the fallback starts within one Windows timer tick');
+  t.mock.timers.tick(7);
+  emitFrame(rail, start.motionId);
   const paintedByRenderer = paintedCardBounds(card);
-  assert.notDeepEqual(paintedByRenderer, paintedAtStart, 'a renderer frame also advances the spring');
+  assert.notDeepEqual(paintedByRenderer, paintedByFallback, 'a renderer frame also advances the spring');
   t.mock.timers.tick(32);
   assert.deepEqual(paintedCardBounds(card), paintedByRenderer, 'the fallback timer does not double-paint while frames arrive');
   advance(80);
   assert.notDeepEqual(paintedCardBounds(card), paintedByRenderer, 'the timer resumes only after renderer frames stop');
 
   advance(720);
-  const stop = card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
+  const stop = rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
   assert.deepEqual(stop, { motionId: start.motionId, active: false });
   const settled = paintedCardBounds(card);
   t.mock.timers.tick(8);
-  emitFrame(card, start.motionId);
+  emitFrame(rail, start.motionId);
   assert.deepEqual(paintedCardBounds(card), settled, 'frames queued after completion cannot restart the spring');
 });
 
@@ -3011,7 +3034,7 @@ test('sidebar history transitions animate while settled history size updates sta
   const resize = (height, historyExpanded = false, historyAnimating = false) => {
     fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height, historyExpanded, historyAnimating });
   };
-  const isAnimating = () => card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
+  const isAnimating = () => rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload.active;
 
   resize(180);
   advance(720);
@@ -3043,9 +3066,9 @@ test('Windows card retargets do not restart the frame fallback grace period', (t
   open(0, 'claude', 180);
   advance(160);
   open(2, 'cursor', 300);
-  const first = card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
+  const first = rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
   t.mock.timers.tick(16);
-  fixture.ipcMain.emit('edgeDock:cardFrame', { sender: card.webContents }, { motionId: first.motionId });
+  fixture.ipcMain.emit('edgeDock:cardFrame', { sender: rail.webContents }, { motionId: first.motionId });
   t.mock.timers.tick(32);
 
   open(0, 'claude', 180);
@@ -3480,7 +3503,7 @@ test('macOS floating rail retains a held press before the renderer crosses its d
 
 
 for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']) {
-  test(`detail card screenshot bounds follow the spring without delaying content (${platform}, ${side})`, (t) => {
+  test(`detail card switches move the outline without delaying content (${platform}, ${side})`, (t) => {
     const advance = mockDockClock(t);
     const fixture = createFixture({ platform, nativeGlass: true, prefersReducedMotion: () => false, settings: { edgeDockSide: side } });
     t.after(() => fixture.controller.stop());
@@ -3497,6 +3520,7 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     assert.deepEqual(card.getBounds(), from, 'a window screenshot contains only the visible card');
     const opacity = card.opacity;
     open(2, 'cursor', 300);
+    const transitionBounds = card.getBounds();
     assert.deepEqual(paintedCardBounds(card), from, 'switch starts at the painted position, not the destination');
     assert.equal(sentPayload(card, 'bubble').cell.id, 'cursor', 'new content is acknowledged immediately');
     assert.deepEqual(sentPayload(card, 'bubble').placed, { cellId: 'cursor', height: 300 });
@@ -3513,7 +3537,15 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     const retargetFrom = paintedCardBounds(card);
     assert.ok(middle.height > from.height && middle.height < 300);
     assert.notEqual(middle.y, from.y);
-    assert.deepEqual(card.getBounds(), paintedCardBounds(card), 'native screenshot bounds stay fitted during motion');
+    if (platform === 'win32') {
+      assert.deepEqual(card.getBounds(), transitionBounds, 'the Windows host stays fixed while the outline moves');
+      const point = { x: middle.x + middle.width / 2, y: middle.y - 2 };
+      assert.ok(point.y >= transitionBounds.y, 'the test point is in the host above the painted card');
+      assert.notEqual(FakeBrowserWindow.atPoint(point), card, 'unused host area passes input through');
+      assert.equal(FakeBrowserWindow.atPoint({ ...point, y: middle.y + middle.height / 2 }), card, 'the moving card takes input');
+    } else {
+      assert.deepEqual(card.getBounds(), retargetFrom, 'macOS bounds follow the outline');
+    }
     assert.equal(card.opacity, opacity, 'no fade-out or hidden interval');
     assert.equal(card.webContents.messages.filter(m => m.channel === 'edgeDock:render').length, renders, 'animation does not rebuild content');
     assert.ok(card.webContents.messages.some(m => m.channel === 'edgeDock:shapeFrame'));
@@ -3549,8 +3581,8 @@ for (const side of ['left', 'right']) {
     const advanceCardFrames = (ms) => {
       for (let elapsed = 0; elapsed < ms; elapsed += 16) {
         t.mock.timers.tick(Math.min(16, ms - elapsed));
-        const motion = card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
-        if (motion?.active) fixture.ipcMain.emit('edgeDock:cardFrame', { sender: card.webContents }, { motionId: motion.motionId });
+        const motion = rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
+        if (motion?.active) fixture.ipcMain.emit('edgeDock:cardFrame', { sender: rail.webContents }, { motionId: motion.motionId });
       }
     };
     open(0);
@@ -3605,6 +3637,190 @@ test('reopening a dismissed card starts a new reveal without moving from the old
   assert.equal(reopened.height, 300, 'new geometry is placed directly before fading in');
 });
 
+test('hovering a different card after dismissal waits for its placed frame to paint', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const { ipcMain, screen } = fixture;
+  const sender = { sender: card.webContents };
+  const hover = (index) => {
+    const layout = sentPayload(rail, 'rail').cellLayout;
+    screen.point = { x: rail.bounds.x + rail.bounds.width / 2,
+      y: rail.bounds.y + layout.tops[index] + layout.heights[index] / 2 };
+    advance(200);
+  };
+  hover(0);
+  ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'claude', height: 180 });
+  advance(200);
+  assert.equal(card.opacity, 1);
+  const previous = sentPayload(card, 'bubble');
+  screen.point = { x: 100, y: 800 };
+  advance(500);
+  assert.equal(card.opacity, 0);
+
+  ipcMain.deferBubblePaint = true;
+  hover(2);
+  ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'cursor', height: 340 });
+  const next = sentPayload(card, 'bubble');
+  ipcMain.emit('edgeDock:bubblePainted', sender, {
+    reveal: previous.reveal, cellId: 'cursor', shapeKey: next.shape.key
+  });
+  ipcMain.emit('edgeDock:bubblePainted', sender, {
+    reveal: next.reveal, cellId: 'cursor', shapeKey: previous.shape.key
+  });
+  advance(200);
+  assert.equal(card.opacity, 0, 'placement and stale paint reports must leave the card transparent');
+  assert.equal(paintedCardBounds(card).height, 340);
+  assert.equal(card.ignoreMouse, true);
+
+  ipcMain.paintBubble(card.webContents);
+  advance(200);
+  assert.equal(card.opacity, 1);
+  assert.equal(card.ignoreMouse, false);
+});
+
+test('Windows reserves the return to a dismissed tall card even when native bounds round differently', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const setBounds = card.setBounds.bind(card);
+  const getBounds = card.getBounds.bind(card);
+  let boundsWrites = 0;
+  card.setBounds = (bounds) => { boundsWrites++; setBounds(bounds); };
+  card.getBounds = () => ({ ...getBounds(), height: card.bounds.height + 1 });
+  const { ipcMain, screen } = fixture;
+  const sender = { sender: card.webContents };
+  const hover = (index, ms) => {
+    const layout = sentPayload(rail, 'rail').cellLayout;
+    screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[index] + layout.heights[index] / 2 };
+    advance(ms);
+  };
+  hover(2, 200);
+  ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'cursor', height: 560 });
+  advance(160);
+  screen.point = { x: 100, y: 800 };
+  advance(500);
+  assert.equal(card.opacity, 0);
+  ipcMain.deferBubblePaint = true;
+  hover(1, 200);
+  ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'codex', height: 220 });
+  const reserved = card.getBounds();
+  const short = paintedCardBounds(card);
+  assert.equal(card.opacity, 0);
+  assert.ok(reserved.y < short.y, 'space above the short card is reserved before any visible frame');
+  assert.equal(short.height, 220);
+  ipcMain.paintBubble(card.webContents);
+  advance(100);
+  const aboveCard = { x: short.x + short.width / 2, y: short.y - 4 };
+  assert.notEqual(FakeBrowserWindow.atPoint(aboveCard), card, 'the reserved space stays click-through');
+
+  const writesBeforeReturn = boundsWrites;
+  hover(2, 48);
+  ipcMain.emit('edgeDock:bubbleSize', sender, { cellId: 'cursor', height: 560 });
+  assert.deepEqual(paintedCardBounds(card), short, 'the short outline begins the spring at its painted position');
+  assert.deepEqual(card.getBounds(), reserved, 'switching back does not shift the visible host origin');
+  advance(720);
+  assert.equal(paintedCardBounds(card).height, 560);
+  assert.deepEqual(card.getBounds(), reserved, 'settling the spring does not shift the visible host origin');
+  assert.equal(boundsWrites, writesBeforeReturn, 'a one-DIP readback difference does not resize the fixed host again');
+});
+
+for (const route of ['reconnect', 'drag']) test(`Windows discards the dismissed card frame on a stacked display ${route}`, (t) => {
+  const advance = mockDockClock(t);
+  const primary = { id: 1, scaleFactor: 1.75, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 0, width: 1200, height: 860 } };
+  const saved = { ...primary, id: 2, bounds: { ...primary.bounds, y: -900 }, workArea: { ...primary.workArea, y: -900 } };
+  const reconnecting = route === 'reconnect';
+  const fixture = createFixture({ displays: reconnecting ? [primary] : [primary, saved], prefersReducedMotion: () => false,
+    settings: { edgeDockDisplayId: reconnecting ? '2' : '1' } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const { ipcMain, screen } = fixture;
+  const hover = (index) => {
+    const layout = sentPayload(rail, 'rail').cellLayout;
+    screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[index] + layout.heights[index] / 2 };
+    advance(200);
+  };
+  hover(2);
+  ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'cursor', height: 560 });
+  advance(160);
+  screen.point = { x: 100, y: 800 };
+  advance(500);
+  assert.equal(card.opacity, 0);
+
+  if (reconnecting) {
+    screen.displays.push(saved);
+    advance(48);
+  } else {
+    ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30 });
+    screen.point = { x: 1198, y: -530 };
+    ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents });
+    screen.point = { x: 100, y: -200 };
+    advance(700);
+  }
+  assert.ok(rail.bounds.y < 0, 'the dock sits on the upper display');
+  hover(1);
+  ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 220 });
+  const { y, height } = card.getBounds();
+  assert.equal(paintedCardBounds(card).height, 220);
+  assert.ok(y >= saved.workArea.y && y + height <= saved.workArea.y + saved.workArea.height,
+    'the short card host stays on the saved display');
+});
+
+test('Windows grows a measured card after renderer readiness or a bounded wait', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const { ipcMain, screen } = fixture;
+  ipcMain.deferBubbleGrowth = true;
+  const select = (cellIndex) => {
+    const layout = sentPayload(rail, 'rail').cellLayout;
+    screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[cellIndex] + layout.heights[cellIndex] / 2 };
+    ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
+  };
+  const measure = (cellId, height) => {
+    ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
+    return sentPayload(card, 'bubble').growthRevision;
+  };
+  select(0);
+  measure('claude', 180);
+  advance(160);
+  const short = paintedCardBounds(card);
+
+  select(1);
+  const stale = measure('codex', 420);
+  advance(100);
+  const current = measure('codex', 440);
+  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, stale);
+  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: rail.webContents }, current);
+  advance(399);
+  assert.deepEqual(paintedCardBounds(card), short, 'the old outline holds until paint or the original deadline');
+  advance(61);
+  assert.ok(paintedCardBounds(card).height > short.height, 'missing readiness starts the spring at the original deadline');
+  assert.ok(paintedCardBounds(card).height < 440, 'the timeout still animates');
+  advance(650);
+  assert.equal(paintedCardBounds(card).height, 440, 'the latest measurement wins');
+
+  select(0);
+  measure('claude', 180);
+  advance(720);
+  select(1);
+  const ready = measure('codex', 440);
+  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, ready);
+  advance(64);
+  assert.ok(paintedCardBounds(card).height > 180, 'a valid paint starts before the deadline');
+  select(2);
+  const superseded = measure('cursor', 600);
+  assert.ok(superseded > ready);
+  select(0);
+  measure('claude', 180);
+  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, superseded);
+  advance(720);
+  assert.equal(paintedCardBounds(card).height, 180, 'a superseded card cannot expand by paint or timeout');
+});
+
 test('detail card motion stops on dismissal and reduced motion switches directly', (t) => {
   const advance = mockDockClock(t);
   let reduced = false;
@@ -3650,8 +3866,8 @@ test('rapid card reversal carries velocity instead of restarting from rest', (t)
   const advanceCardFrames = (ms) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 16) {
       t.mock.timers.tick(Math.min(16, ms - elapsed));
-      const motion = card.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
-      if (motion?.active) fixture.ipcMain.emit('edgeDock:cardFrame', { sender: card.webContents }, { motionId: motion.motionId });
+      const motion = rail.webContents.messages.filter(message => message.channel === 'edgeDock:cardMotion').at(-1)?.payload;
+      if (motion?.active) fixture.ipcMain.emit('edgeDock:cardFrame', { sender: rail.webContents }, { motionId: motion.motionId });
     }
   };
   open(0, 'claude', 180);

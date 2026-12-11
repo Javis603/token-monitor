@@ -53,6 +53,7 @@ const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
 const RAIL_MORPH_MS = 160;
 const MAC_DRAG_RELEASE_GRACE_MS = 32;
+const BUBBLE_GROW_PAINT_WAIT_MS = 500;
 // An always-visible rail appearing on its own (launch, leaving a full-screen
 // app) grows out of the edge from a nub at its centre to its full length.
 const RAIL_UNFURL_MS = 600;
@@ -292,6 +293,7 @@ function createDisplayDock(deps, fixedDisplay) {
   const placed = { rail: null, bubble: null };
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
+  const fixedBubbleRequests = new WeakMap();
   const intent = createEdgeDockIntent();
   let running = false;
   let pollTimer = null;
@@ -305,6 +307,8 @@ function createDisplayDock(deps, fixedDisplay) {
   // measures a new card off-screen and only swaps it in once this matches, so a
   // card never paints into a window still at the previous card's size.
   let bubblePlaced = null;
+  let dismissedBubbleFrame = null;
+  let reopenedBubbleBounds = null;
   let bubbleShapeFailed = false;
   let bubbleVisible = false;
   let bubbleReveal = 0;
@@ -343,6 +347,8 @@ function createDisplayDock(deps, fixedDisplay) {
   let drag = null;
   let bubbleFrame = null;
   let bubbleMotion = null;
+  let pendingBubbleGrowth = null;
+  let bubbleGrowthRevision = 0;
   let railMotion = null;
   let railMotionTimer = null;
   let railUnfurl = null;
@@ -816,7 +822,9 @@ function createDisplayDock(deps, fixedDisplay) {
         ...base,
         cell: bubbleCell !== null ? cells[bubbleCell] || null : null,
         placed: bubblePlaced,
+        growthRevision: pendingBubbleGrowth?.revision,
         reveal: bubbleReveal,
+        opening: !bubbleVisible,
         cardWidth: layout()?.bubbleWidth / bubbleScale(),
         maxCardHeight: maxCardHeight()
       };
@@ -983,6 +991,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function destroyWindows() {
+    cancelBubbleGrowth();
     spendTooltip.close();
     cancelBubbleMotion();
     bubbleFrame = null;
@@ -1023,6 +1032,8 @@ function createDisplayDock(deps, fixedDisplay) {
     bubbleVisible = false;
     bubbleCell = null;
     bubblePlaced = null;
+    dismissedBubbleFrame = null;
+    reopenedBubbleBounds = null;
     builtGlass = null;
     bubbleShapeFailed = false;
     builtMaterial = null;
@@ -1068,7 +1079,7 @@ function createDisplayDock(deps, fixedDisplay) {
   // Moves a surface and, when its silhouette changed, re-derives the shape: the
   // mask is applied in the same tick as the bounds change so the material is
   // never visible as a rectangle, and the renderer is re-rendered with the path.
-  function placeSurface(surface, bounds) {
+  function placeSurface(surface, bounds, fixedHost = false) {
     const win = windows[surface];
     if (!alive(win) || !bounds) return;
     if (parks(surface)) placed[surface] = { ...bounds };
@@ -1079,12 +1090,20 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     const { x, y, width, height } = bounds;
     const previousBounds = win.getBounds();
-    if (previousBounds.x !== x || previousBounds.y !== y || previousBounds.width !== width || previousBounds.height !== height) {
-      win.setBounds({ x, y, width, height });
-    }
-    const side = layout()?.side || placement().side;
     const currentDisplay = display();
     const displayKey = `${currentDisplay?.id ?? ''}:${currentDisplay?.scaleFactor ?? ''}`;
+    const applied = fixedHost ? fixedBubbleRequests.get(win) : null;
+    // At fractional DPI Chromium can report a different DIP size after the
+    // requested bounds land. Reuse that request only while the HWND has not moved.
+    const alreadyApplied = applied?.displayKey === displayKey && sameRect(applied.request, bounds)
+      && sameRect(applied.readback, previousBounds);
+    if (!fixedHost && surface === 'bubble') fixedBubbleRequests.delete(win);
+    if (!alreadyApplied && !sameRect(previousBounds, bounds)) {
+      const request = { x, y, width, height };
+      win.setBounds(request);
+      if (fixedHost) fixedBubbleRequests.set(win, { displayKey, request, readback: win.getBounds() });
+    }
+    const side = layout()?.side || placement().side;
     const key = `${displayKey}:${side}:${surface === 'rail' ? `${railMorphProgress()}${railUnfurl ? `:u${railBodyLength(height)}` : ''}` : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
     if (shapes[surface]?.key === key) return;
     const built = commandsFor(surface, bounds, side);
@@ -1124,6 +1143,7 @@ function createDisplayDock(deps, fixedDisplay) {
       }
       if (surface === 'bubble' && !shaped && !bubbleShapeFailed) {
         bubbleShapeFailed = true;
+        reopenedBubbleBounds = null;
         cancelBubbleMotion();
         // Remove any previously accepted region before using a small rectangle.
         try { win.setShape?.([]); } catch {
@@ -1416,29 +1436,36 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function showBubble(cellIndex) {
-    if (bubbleCell !== cellIndex) spendTooltip.close();
-    if (!bubbleVisible) bubbleReveal += 1;
+    if (bubbleCell !== cellIndex) {
+      spendTooltip.close();
+      cancelBubbleGrowth();
+    }
+    if (!bubbleVisible) {
+      bubbleReveal += 1;
+      const bubble = windows.bubble;
+      // An interrupted fade-out must reach zero before the window can move.
+      if (alive(bubble) && bubble.isVisible() && bubble.getOpacity() > 0) setVisible('bubble', false, 0);
+    }
     bubbleCell = cellIndex;
-    // Reopening the card that was last shown produces the same payload as the
-    // one already sent, which the render de-duplication would swallow, and then
-    // nothing would ever report a size to reveal it. Send it again, and reveal
-    // straight away when the window is already sized for this card.
+    // The last card's cached height can position a reopen immediately. The
+    // renderer still has to acknowledge this opening before it is revealed.
     lastSent.bubble = '';
-    render('bubble');
-    render('rail');
     const cellId = cells[cellIndex]?.id;
     if (cellId && bubblePlaced?.cellId === cellId && bubblePlaced.historyAnchor === undefined) {
       bubbleHeight = bubblePlaced.height;
       placeBubble();
     }
-    // Positioned and revealed once the renderer reports its content height, so
-    // the card never appears at a stale size or position.
+    render('bubble');
+    render('rail');
   }
 
   function invalidateBubblePlacement() {
+    cancelBubbleGrowth();
     cancelBubbleMotion();
     bubbleFrame = null;
     bubblePlaced = null;
+    dismissedBubbleFrame = null;
+    reopenedBubbleBounds = null;
     bubbleHeight = 0;
     lastSent.bubble = '';
     if (!bubbleVisible) return;
@@ -1448,6 +1475,9 @@ function createDisplayDock(deps, fixedDisplay) {
 
   function hideBubble() {
     spendTooltip.close();
+    if (platform === 'win32' && bubbleVisible) dismissedBubbleFrame = bubbleMotion?.to || bubbleFrame;
+    reopenedBubbleBounds = null;
+    cancelBubbleGrowth();
     cancelBubbleMotion();
     const bubble = windows.bubble;
     const hadCell = bubbleCell !== null;
@@ -1459,58 +1489,118 @@ function createDisplayDock(deps, fixedDisplay) {
     setVisible('bubble', false, FADE_OUT_MS);
   }
 
+  // The rail stays the same size throughout a card switch, so its frame clock
+  // does not depend on Chromium presenting the card's newly resized window.
   const cardFrameDriver = createCardMotionDriver({ platform, advance: advanceBubbleMotion,
-    notify: payload => send('bubble', 'edgeDock:cardMotion', payload) });
+    // Keep the fallback below one coarse Windows timer tick. A 16 ms
+    // interval can span two ticks and leave the card still for ~31 ms.
+    fallbackInterval: platform === 'win32' ? 8 : undefined,
+    notify: payload => send('rail', 'edgeDock:cardMotion', payload) });
   function cancelBubbleMotion(options) {
     cardFrameDriver.cancel(options);
     bubbleMotion = null;
   }
 
-  function paintBubble(frame, target = frame) {
+  function cancelBubbleGrowth() {
+    clearTimeout(pendingBubbleGrowth?.timer);
+    pendingBubbleGrowth = null;
+  }
+
+  function resumeBubbleGrowth() {
+    const { cellId, interruptedMotion } = pendingBubbleGrowth;
+    cancelBubbleGrowth();
+    if (!bubbleVisible || cells[bubbleCell]?.id !== cellId) return;
+    placeBubble({ animate: true, switchingCell: true, interruptedMotion });
+    render('bubble');
+  }
+
+  function bubbleTransitionBounds(motion, previousBounds) {
+    const { from, to, initialVelocity } = motion;
+    if (from.x !== to.x || from.width !== to.width || initialVelocity.x || initialVelocity.width) return null;
+    let top = previousBounds?.y ?? from.y;
+    let bottom = previousBounds ? previousBounds.y + previousBounds.height : from.y + from.height;
+    // Cover the rounded spring samples, including overshoot and velocity from
+    // a retarget. Keep the existing host if the new path already fits in it.
+    const preview = { ...motion, keys: ['y', 'height'], velocity: {} };
+    for (let elapsed = 0; elapsed <= CARD_MOVE_MS; elapsed += 1) {
+      const frame = advanceCardFrame(preview, elapsed, cardSpring, elapsed === CARD_MOVE_MS);
+      top = Math.min(top, frame.y);
+      bottom = Math.max(bottom, frame.y + frame.height);
+    }
+    return { x: from.x, y: top, width: from.width, height: bottom - top };
+  }
+
+  function paintBubble(frame, target = frame, transitionBounds = null) {
     bubbleFrame = frame;
-    placeSurface('bubble', { ...cardCanvasBounds(frame, target), tailY: frame.tailY });
+    const bounds = { ...cardCanvasBounds(frame, target), tailY: frame.tailY };
+    if (transitionBounds) {
+      // Move the visual, the glass clip and the input region within one host.
+      Object.assign(bounds, transitionBounds, { cardY: frame.y - transitionBounds.y, contentY: target.y - transitionBounds.y });
+    }
+    placeSurface('bubble', bounds, transitionBounds !== null);
     syncBubblePointer();
   }
 
   function advanceBubbleMotion(motion) {
     if (bubbleMotion !== motion) return;
-    const elapsed = Date.now() - motion.startedAt;
-    const done = elapsed >= CARD_MOVE_MS || prefersReducedMotion();
+    const elapsed = Math.max(0, Date.now() - motion.startedAt);
+    const reduced = prefersReducedMotion();
+    const done = elapsed >= CARD_MOVE_MS || reduced;
     // The silhouette and its shared content layer follow one spring.
     // Rapid retargets preserve the outline's velocity.
     advanceCardFrame(motion, elapsed, cardSpring, done);
-    paintBubble(motion.frame, motion.to);
+    if (reduced) reopenedBubbleBounds = null;
+    paintBubble(motion.frame, motion.to, done ? reopenedBubbleBounds : motion.transitionBounds);
     if (done) cancelBubbleMotion();
   }
 
-  function placeBubble({ animate = false } = {}) {
+  function placeBubble({ animate = false, switchingCell = false, interruptedMotion = null } = {}) {
+    if (pendingBubbleGrowth) return;
     const bubble = windows.bubble;
     const current = layout();
     if (!alive(bubble) || !current?.bubble || bubbleHeight <= 0 || !railVisible) return;
+    if (!bubbleVisible && bubblePlaced?.cellId !== cells[bubbleCell]?.id) return;
     const target = current.bubble;
+    const reduced = prefersReducedMotion();
+    if (reduced) reopenedBubbleBounds = null;
+    if (!bubbleVisible && !reduced && !bubbleShapeFailed && dismissedBubbleFrame?.height > target.height) {
+      // Prepare this geometry while transparent. Moving a visible HWND up to
+      // fit a taller card can expose its previous renderer frame at the new
+      // origin before Chromium has applied the matching local offset.
+      reopenedBubbleBounds = bubbleTransitionBounds({ from: target, to: dismissedBubbleFrame, initialVelocity: {} }, reopenedBubbleBounds);
+    }
     const keys = ['x', 'y', 'width', 'height', 'tailY'];
     if (bubbleMotion && keys.every(key => bubbleMotion.to[key] === target[key])) return;
     // Retarget from the painted frame, never from the previous destination.
     // Card switches and history transitions animate. Live size updates stay direct at rest.
     const from = bubbleFrame || target;
-    const moving = bubbleVisible && (animate || bubbleMotion) && !prefersReducedMotion() && !bubbleShapeFailed
+    const moving = bubbleVisible && (animate || bubbleMotion) && !reduced && !bubbleShapeFailed
       && keys.some(key => from[key] !== target[key]);
-    const velocity = bubbleMotion?.velocity || {};
+    const previousMotion = bubbleMotion || interruptedMotion;
+    const velocity = previousMotion?.velocity || {};
+    const previousBounds = previousMotion?.transitionBounds ?? reopenedBubbleBounds;
     // A retarget keeps the renderer clock so it does not extend the fallback's
     // stale-frame grace period beyond the last frame that actually arrived.
     cancelBubbleMotion({ preserveFrameClock: bubbleMotion !== null });
     if (moving) {
       const motion = { keys, from, to: target, frame: from, initialVelocity: velocity, velocity: {},
         startedAt: Date.now(), workArea: current.workArea };
+      if (platform === 'win32' && (switchingCell || previousBounds)) {
+        motion.transitionBounds = bubbleTransitionBounds(motion, previousBounds);
+        if (reopenedBubbleBounds) reopenedBubbleBounds = motion.transitionBounds;
+      }
       bubbleMotion = motion;
       cardFrameDriver.start(motion);
     } else {
-      paintBubble(target);
+      if (reopenedBubbleBounds && (target.x !== reopenedBubbleBounds.x || target.width !== reopenedBubbleBounds.width
+        || target.y < reopenedBubbleBounds.y || target.y + target.height > reopenedBubbleBounds.y + reopenedBubbleBounds.height)) {
+        reopenedBubbleBounds = null;
+      }
+      paintBubble(target, target, reopenedBubbleBounds);
     }
-    if (!bubbleVisible) {
-      bubbleVisible = true;
-      setVisible('bubble', true, FADE_IN_MS);
-    }
+    // Set the final on-screen bounds while still transparent, including when
+    // preparing a previously parked macOS window.
+    if (!bubbleVisible) unpark('bubble');
   }
 
   function applyEffects(effects, options = {}) {
@@ -1691,6 +1781,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const displayId = positionRail();
     if (!fixedDisplay && displayId !== null && displayId !== handledDisplayId && final?.displayId === String(displayId)) {
       // The drop already placed the rail. Apply the target's visibility without cancelling its morph.
+      dismissedBubbleFrame = null;
       if (refreshFullScreen(Date.now(), true)) syncAlwaysVisible();
       handledDisplayId = displayId;
     }
@@ -1795,7 +1886,7 @@ function createDisplayDock(deps, fixedDisplay) {
       tickDrag(screen.getCursorScreenPoint(), layout());
     });
     ipc.on('edgeDock:cardFrame', (event, payload) => {
-      if (surfaceFor(event.sender) === 'bubble') cardFrameDriver.frame(payload?.motionId);
+      if (surfaceFor(event.sender) === 'rail') cardFrameDriver.frame(payload?.motionId);
     });
     ipc.on('edgeDock:dragEnd', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
@@ -1837,8 +1928,32 @@ function createDisplayDock(deps, fixedDisplay) {
         ? bubblePlaced.historyAnchor ?? bubblePlaced.height : undefined;
       bubblePlaced = { cellId, height: bubbleHeight, ...(historyAnchor === undefined ? {} : { historyAnchor }) };
       const expanded = historyAnchor !== undefined;
-      placeBubble({ animate: switched || wasExpanded !== expanded || (expanded && payload.historyAnimating === true) });
+      const grows = platform === 'win32' && switched && bubbleVisible && bubbleFrame
+        && !prefersReducedMotion() && !bubbleShapeFailed && layout()?.bubble?.height > bubbleFrame.height;
+      if (grows || pendingBubbleGrowth) {
+        // Let the incoming reading commit before uncovering more glass. Keep
+        // one deadline per switch, even if the incoming size changes again.
+        if (!pendingBubbleGrowth) {
+          pendingBubbleGrowth = { cellId, interruptedMotion: bubbleMotion, timer: setTimeout(resumeBubbleGrowth, BUBBLE_GROW_PAINT_WAIT_MS) };
+          cancelBubbleMotion();
+        }
+        pendingBubbleGrowth.revision = ++bubbleGrowthRevision;
+        render('bubble');
+        return;
+      }
+      placeBubble({ animate: switched || wasExpanded !== expanded || (expanded && payload.historyAnimating === true), switchingCell: switched });
       render('bubble');
+    });
+    ipc.on('edgeDock:bubbleGrowReady', (event, revision) => {
+      if (surfaceFor(event.sender) !== 'bubble' || !pendingBubbleGrowth || revision !== pendingBubbleGrowth.revision) return;
+      resumeBubbleGrowth();
+    });
+    ipc.on('edgeDock:bubblePainted', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'bubble' || bubbleVisible || !railVisible || bubbleCell === null
+        || payload?.reveal !== bubbleReveal || payload.cellId !== cells[bubbleCell]?.id
+        || bubblePlaced?.cellId !== payload.cellId || payload.shapeKey !== shapes.bubble?.key) return;
+      bubbleVisible = true;
+      setVisible('bubble', true, FADE_IN_MS);
     });
     ipc.on('edgeDock:showSpendTooltip', (event, payload) => {
       if (!bubbleVisible || surfaceFor(event.sender) !== 'bubble') return;
@@ -1932,6 +2047,8 @@ function createDisplayDock(deps, fixedDisplay) {
     repark();
     let displayId = null;
     if (geometryChanged) {
+      dismissedBubbleFrame = null;
+      fixedBubbleRequests.delete(windows.bubble);
       if (bubbleCell !== null) invalidateBubblePlacement();
       displayId = positionRail();
       if (bubbleCell !== null) render('bubble');

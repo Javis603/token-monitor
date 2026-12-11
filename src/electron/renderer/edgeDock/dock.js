@@ -1611,7 +1611,7 @@ function renderRail(payload) {
 
 const cardFrames = window.TokenMonitorCardMotion.createCardFrameLoop({ sendFrame: id => bridge.cardFrame(id) });
 bridge.onCardMotion?.(next => {
-  if (state.payload?.platform === 'win32') cardFrames.update(next);
+  if (surface === 'rail' && state.payload?.platform === 'win32') cardFrames.update(next);
 });
 
 let gesture = null;
@@ -2334,6 +2334,7 @@ function fitCardTotal(card, scale = 1) {
   if (base > 0) number.style.fontSize = `${Math.max(12, Math.floor(base * (available - 1) / natural))}px`;
 }
 
+let bubblePaintKey;
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
     const limit = payload.maxCardHeight || Infinity;
@@ -2358,8 +2359,30 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const historyExpanded = card.dataset.historyExpanded === 'true';
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
-    if (commit && placed) commitCard(card, cellId);
-    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+    if (!placed) {
+      bubblePaintKey = undefined;
+      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+      return;
+    }
+    if (commit) commitCard(card, cellId);
+    const shapeKey = payload.shape?.key;
+    const growthRevision = payload.growthRevision;
+    if ((!payload.opening && !growthRevision) || !shapeKey || card.parentNode !== contentLayer) return;
+    const key = JSON.stringify([payload.reveal, cellId, shapeKey, growthRevision]);
+    if (bubblePaintKey === key) return;
+    bubblePaintKey = key;
+    // Start the fallback only after the reading commits. A stalled Chromium
+    // frame callback must not leave a committed card hidden or clipped.
+    let reported = false;
+    const reportPaint = () => {
+      if (reported || bubblePaintKey !== key) return;
+      reported = true;
+      clearTimeout(fallback);
+      if (growthRevision) bridge.bubbleGrowReady(growthRevision);
+      else bridge.bubblePainted(payload.reveal, cellId, shapeKey);
+    };
+    const fallback = setTimeout(reportPaint, 50);
+    requestAnimationFrame(() => requestAnimationFrame(reportPaint));
   }
 });
 
@@ -2383,8 +2406,7 @@ function renderBubble(payload) {
   }
   const previous = contentLayer.querySelector('.edge-dock-card');
   if (previous && previous.dataset.reveal !== String(payload.reveal)) {
-    // Native fade-in can start before the placement ACK reaches this page.
-    // Hide the old reading before reporting a size, even with reduced motion.
+    // Hide the retained reading while the replacement is staged.
     clearCardSwitch();
     previous.style.visibility = 'hidden';
   }

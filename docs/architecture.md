@@ -181,7 +181,11 @@ Windows 11 Edge Dock uses a single helper with HostBackdrop clipped to the rende
 
 Changing the Windows dock material attaches or disposes only the native underlays. Content windows and any open detail card stay alive; a callback from a disposed underlay cannot update its replacement's material state.
 
-Windows rail dragging and detail-card transitions follow renderer animation frames: a nominal 16 ms main-process timeout can round up to about 31 ms on Windows. Main still owns native cursor coordinates, placement, geometry and button-state checks; its timers and cursor polling remain fallbacks if frame delivery stops.
+Windows rail dragging and detail-card transitions use the rail renderer's animation frames. The rail keeps its size during a card transition, so the clock can run independently of card-window resizes. Main owns native cursor coordinates, placement, geometry and button-state checks. If renderer frames stop, the card's fallback interval stays below one coarse Windows timer tick to avoid the roughly 31 ms gap a nominal 16 ms interval can produce.
+
+When a visible card switches cells without a horizontal size or position change, keep the content and glass windows fixed over the spring's path. The renderer, glass and input region follow the moving outline within those bounds. Retargets reuse the bounds if the new path fits. The host normally fits the settled card for window captures. When a shorter card reopens after dismissing a taller one, reserve the return path while the host is transparent and keep the reserve until dismissal so the visible origin stays stable on the return.
+
+When a visible switch grows the card, hold the outline until the incoming reading commits and gets a paint opportunity. The renderer can acknowledge a committed reading if frame callbacks stall. Main bounds the wait from the first measurement, and a superseded switch cannot start a later expansion.
 
 Share renderer curves at physical display scale and position against `GetWindowRect`, not rounded Electron DIP bounds. Unchanged hover updates must not re-show underlays. Lower the tinted fallback only after native attachment succeeds; a failed generation retries only after all its surfaces are disposed. EOF, parent exit and content-window closure must remove native windows.
 

@@ -112,7 +112,7 @@ const cardMotionApi = require('../../src/electron/renderer/cardMotion');
 test('a long detail total shrinks beside its compact reading instead of wrapping', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const css = readRendererFile(path.join('edgeDock', 'dock.css'));
-  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('const bubbleLayout =')).trim();
+  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('let bubblePaintKey;')).trim();
   const fitCardTotal = Function('getComputedStyle', `return (${source})`)((node) => (
     node.columnGap === undefined ? { fontSize: '30px' } : { columnGap: '8px' }
   ));
@@ -264,17 +264,17 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   assert.equal(choices.length, 1, 'a folded history section cannot save a choice');
 });
 
-test('reopening hides the previous reading before a delayed placement acknowledgement', () => {
+test('card paint acknowledgements wait for committed content and survive stalled frames', () => {
   const { Element } = require('../helpers/notchPanel');
   const document = { createElement: tag => new Element(tag, document) };
   const contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
   const root = document.createElement('main'); root.append(contentLayer, stagingLayer);
-  const reports = [], switches = [];
+  const reports = [], switches = [], painted = [], growthReady = [], frames = [], fallbacks = new Set();
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
-  const renderSource = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const renderSource = dock.slice(dock.indexOf('let bubblePaintKey;'), dock.indexOf('const bubbleSizeObserver ='));
   const renderBubble = Function('deps', `
-    const { document, root, contentLayer, stagingLayer, reports, switches } = deps;
+    const { document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks } = deps;
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const CARD_SCROLL_SELECTOR = '.scroll';
     const overflowText = { refresh() {}, preserveReading() {} };
@@ -290,7 +290,14 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     };
     const statCard = providerCard;
     const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
-    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
+    const bridge = {
+      reportBubbleSize: (cellId, height) => reports.push({ cellId, height }),
+      bubblePainted: (...args) => painted.push(args),
+      bubbleGrowReady: (revision) => growthReady.push(revision)
+    };
+    const requestAnimationFrame = callback => frames.push(callback);
+    const setTimeout = callback => { fallbacks.add(callback); return callback; };
+    const clearTimeout = callback => fallbacks.delete(callback);
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     const dockHistory = null;
@@ -299,28 +306,54 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     ${commitSource}
     ${renderSource}
     return renderBubble;
-  `)({ document, root, contentLayer, stagingLayer, reports, switches, cardLayoutApi });
+  `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks, cardLayoutApi });
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
-  const paint = (cell, reveal, placed) => renderBubble({ side: 'right', cell, reveal, placed });
+  const paint = (cell, reveal, placed, opening = false, growthRevision) => renderBubble({
+    side: 'right', cell, reveal, placed, opening, growthRevision, shape: { key: placed.cellId }
+  });
   const placed = cell => ({ cellId: cell.id, height: cell.height });
   paint(today, 1, placed(today));
   const old = contentLayer.children[0];
-  // Delay the ACK: the native window can already be opaque at this point,
-  // particularly with reduced motion, so the old DOM must not be paintable.
-  paint(month, 2, placed(today));
+  paint(month, 2, placed(today), true);
   assert.deepEqual(reports, [placed(month)]);
   assert.equal(contentLayer.children[0], old, 'retain DOM until the measured size is accepted');
   assert.equal(old.style.visibility, 'hidden', 'old content cannot flash while waiting for placement');
-  paint(month, 2, placed(month));
+  assert.equal(frames.length, 0, 'an unplaced card cannot acknowledge a paint');
+  paint(month, 2, placed(month), true);
   const current = contentLayer.children[0];
   assert.equal(current.dataset.cellId, 'month');
   assert.notEqual(current.style.visibility, 'hidden', 'the committed reading is visible');
   assert.equal(switches.at(-1), true, 'reopening does not crossfade the hidden old reading');
+  frames.shift()();
+  assert.deepEqual(painted, [], 'the first frame callback runs before paint');
+  frames.shift()();
+  assert.deepEqual(painted, [[2, 'month', 'month']]);
+  assert.equal(fallbacks.size, 0, 'a normal paint cancels the fallback');
   paint(today, 2, placed(month));
   assert.notEqual(current.style.visibility, 'hidden', 'a continuous switch keeps the current reading visible while measuring');
   paint(today, 2, placed(today));
   assert.equal(switches.at(-1), false, 'continuous switches retain their animation');
+  paint(month, 3, placed(month), true);
+  for (const fallback of fallbacks) fallback();
+  frames.shift()();
+  frames.shift()();
+  assert.deepEqual(painted, [[2, 'month', 'month'], [3, 'month', 'month']], 'a stalled frame still reveals the committed card once');
+  paint(month, 3, placed(today), true);
+  paint(month, 3, placed(month), true);
+  frames.shift()();
+  frames.shift()();
+  assert.deepEqual(painted.at(-1), [3, 'month', 'month']);
+  paint(today, 3, placed(today));
+  paint(month, 3, placed(today), false, 4);
+  assert.equal(fallbacks.size, 0, 'growth cannot be acknowledged before placement');
+  paint(month, 3, placed(month), false, 4);
+  assert.equal(contentLayer.children[0].dataset.cellId, 'month');
+  for (const fallback of fallbacks) fallback();
+  frames.shift()();
+  frames.shift()();
+  assert.deepEqual(growthReady, [4], 'the timer acknowledges the committed long card once');
+  assert.equal(painted.length, 3, 'an invalidated placement can be acknowledged again at the same size');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {
@@ -3524,10 +3557,11 @@ for (const platform of ['win32', 'darwin']) {
     const source = dock.slice(dock.indexOf('const cardFrames ='), dock.indexOf('let gesture = null;'));
     const frames = [], callbacks = [];
     let motion;
-    Function('bridge', 'state', 'window', `${source};`)(
+    Function('bridge', 'state', 'window', 'surface', `${source};`)(
       { cardFrame: id => frames.push(id), onCardMotion: fn => { motion = fn; } },
       { payload: { platform } },
-      { TokenMonitorCardMotion: { createCardFrameLoop: options => cardMotionApi.createCardFrameLoop({ ...options, requestFrame: fn => callbacks.push(fn) }) } }
+      { TokenMonitorCardMotion: { createCardFrameLoop: options => cardMotionApi.createCardFrameLoop({ ...options, requestFrame: fn => callbacks.push(fn) }) } },
+      'rail'
     );
     motion({ motionId: 42, active: true });
     assert.equal(callbacks.length, platform === 'win32' ? 1 : 0, 'only Windows starts a paint loop');

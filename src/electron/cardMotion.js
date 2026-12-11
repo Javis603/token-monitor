@@ -6,7 +6,7 @@ const CARD_FRAME_STALE_MS = 64;
 // Windows main-process timers can run at ~31ms. Accept the visible renderer's
 // paint clock, with main still owning geometry and a bounded timer fallback.
 function createCardMotionDriver({ platform = process.platform, now = Date.now, advance, notify,
-  setTimer = setInterval, clearTimer = clearInterval }) {
+  setTimer = setInterval, clearTimer = clearInterval, fallbackInterval = CARD_FRAME_MS }) {
   let current = null, timer = null, lastFrameAt = null, sequence = 0;
   function cancel({ preserveFrameClock = false } = {}) {
     const previous = current;
@@ -27,7 +27,7 @@ function createCardMotionDriver({ platform = process.platform, now = Date.now, a
       if (current !== motion) return;
       if (platform === 'win32' && lastFrameAt !== null && now() - lastFrameAt < CARD_FRAME_STALE_MS) return;
       advance(motion);
-    }, CARD_FRAME_MS);
+    }, fallbackInterval);
   }
   function frame(motionId) {
     if (platform !== 'win32' || !current || current.id !== motionId) return;
