@@ -112,7 +112,7 @@ const cardMotionApi = require('../../src/electron/renderer/cardMotion');
 test('a long detail total shrinks beside its compact reading instead of wrapping', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const css = readRendererFile(path.join('edgeDock', 'dock.css'));
-  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('let bubblePaintKey;')).trim();
+  const source = dock.slice(dock.indexOf('function fitCardTotal('), dock.indexOf('let bubblePaintRequest;')).trim();
   const fitCardTotal = Function('getComputedStyle', `return (${source})`)((node) => (
     node.columnGap === undefined ? { fontSize: '30px' } : { columnGap: '8px' }
   ));
@@ -272,7 +272,7 @@ test('card paint acknowledgements wait for committed content and survive stalled
   const reports = [], switches = [], painted = [], growthReady = [], frames = [], fallbacks = new Set();
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
-  const renderSource = dock.slice(dock.indexOf('let bubblePaintKey;'), dock.indexOf('const bubbleSizeObserver ='));
+  const renderSource = dock.slice(dock.indexOf('let bubblePaintRequest;'), dock.indexOf('const bubbleSizeObserver ='));
   const renderBubble = Function('deps', `
     const { document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks } = deps;
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
@@ -309,8 +309,8 @@ test('card paint acknowledgements wait for committed content and survive stalled
   `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks, cardLayoutApi });
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
-  const paint = (cell, reveal, placed, opening = false, growthRevision) => renderBubble({
-    side: 'right', cell, reveal, placed, opening, growthRevision, shape: { key: placed.cellId }
+  const paint = (cell, reveal, placed, opening = false, growthRevision, shapeKey = placed.cellId) => renderBubble({
+    side: 'right', cell, reveal, placed, opening, growthRevision, shape: { key: shapeKey }
   });
   const placed = cell => ({ cellId: cell.id, height: cell.height });
   paint(today, 1, placed(today));
@@ -354,6 +354,21 @@ test('card paint acknowledgements wait for committed content and survive stalled
   frames.shift()();
   assert.deepEqual(growthReady, [4], 'the timer acknowledges the committed long card once');
   assert.equal(painted.length, 3, 'an invalidated placement can be acknowledged again at the same size');
+
+  const taller = { ...today, height: 220 };
+  paint(today, 4, placed(today), true);
+  const [oldFallback] = fallbacks;
+  frames.shift()();
+  paint(taller, 4, placed(today), true);
+  paint(taller, 4, placed(taller), true, undefined, 'today-taller');
+  paint(today, 4, placed(taller), true, undefined, 'today-taller');
+  paint(today, 4, placed(today), true);
+  oldFallback();
+  assert.equal(painted.length, 3, 'the old fallback cannot acknowledge the restored height');
+  frames.shift()();
+  assert.equal(painted.length, 3, 'the old frame cannot acknowledge the restored height');
+  for (const fallback of fallbacks) fallback();
+  assert.deepEqual(painted.slice(3), [[4, 'today', 'today']], 'the latest commit acknowledges its own paint once');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {

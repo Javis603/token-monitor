@@ -2334,7 +2334,7 @@ function fitCardTotal(card, scale = 1) {
   if (base > 0) number.style.fontSize = `${Math.max(12, Math.floor(base * (available - 1) / natural))}px`;
 }
 
-let bubblePaintKey;
+let bubblePaintRequest;
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
     const limit = payload.maxCardHeight || Infinity;
@@ -2360,7 +2360,7 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
     if (!placed) {
-      bubblePaintKey = undefined;
+      bubblePaintRequest = undefined;
       bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
       return;
     }
@@ -2369,13 +2369,15 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const growthRevision = payload.growthRevision;
     if ((!payload.opening && !growthRevision) || !shapeKey || card.parentNode !== contentLayer) return;
     const key = JSON.stringify([payload.reveal, cellId, shapeKey, growthRevision]);
-    if (bubblePaintKey === key) return;
-    bubblePaintKey = key;
+    if (bubblePaintRequest?.key === key) return;
+    const request = { key };
+    bubblePaintRequest = request;
     // Start the fallback only after the reading commits. A stalled Chromium
     // frame callback must not leave a committed card hidden or clipped.
     let reported = false;
     const reportPaint = () => {
-      if (reported || bubblePaintKey !== key) return;
+      // The shape key can recur after another measurement invalidates it.
+      if (reported || bubblePaintRequest !== request) return;
       reported = true;
       clearTimeout(fallback);
       if (growthRevision) bridge.bubbleGrowReady(growthRevision);
