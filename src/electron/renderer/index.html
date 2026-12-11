@@ -1282,6 +1282,7 @@
                           <select id="thirdpartyPlatformInput">
                             <option value="newapi" data-i18n="settings.thirdparty.presetNewApi">New API-compatible</option>
                             <option value="sub2api" data-i18n="settings.thirdparty.presetSub2Api">Sub2API-compatible</option>
+                            <option value="nanogpt">NanoGPT</option>
                             <option value="custom" data-i18n="settings.thirdparty.presetCustom">Custom</option>
                           </select>
                         </div>
@@ -1298,7 +1299,7 @@
                         <label for="thirdpartyProfileName" data-i18n="settings.thirdparty.profileName">Account name</label>
                         <input id="thirdpartyProfileName" type="text" data-i18n-placeholder="settings.thirdparty.profileNamePlaceholder" placeholder="e.g. work, personal">
                       </div>
-                      <div class="thirdparty-field">
+                      <div id="thirdpartyBaseUrlRow" class="thirdparty-field">
                         <label for="thirdpartyBaseUrlInput" data-i18n="settings.thirdparty.baseUrl">Base URL</label>
                         <input id="thirdpartyBaseUrlInput" type="url" inputmode="url" spellcheck="false" data-i18n-placeholder="settings.thirdparty.baseUrlPlaceholder" placeholder="https://api.example.com">
                       </div>

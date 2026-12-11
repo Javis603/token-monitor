@@ -1920,7 +1920,7 @@ test('Balance and token quota values omit the redundant left suffix', () => {
   const renderProviderWindows = windowOwnerSource('openrouter') + windowOwnerSource('thirdparty');
 
   assert.match(renderProviderWindows, /'Balance',\s*\{ \.\.\.balanceWindow, label: 'Balance' \},\s*color,\s*0\.95,\s*formatMoney\(balanceAmount, currency\)/);
-  assert.match(renderProviderWindows, /const meterPercent = creditsMeterPercent\(provider, quotaWindow\);/);
+  assert.match(renderProviderWindows, /const meterPercent = creditsMeterPercent\(provider, quotaWindow, \{ inferBalance: provider\.adapterId !== 'nanogpt' \}\);/);
   assert.match(renderProviderWindows, /\{\s*\.\.\.\(quotaWindow \|\| \{ showMeter: false \}\),\s*label: balanceLabel,/);
   assert.match(renderProviderWindows, /\.\.\.\(meterPercent !== null \? \{ remainingPercent: meterPercent, showMeter: true \} : \{\}\)/);
   assert.match(renderProviderWindows, /\},\s*color,\s*0\.95,\s*balanceValue/);

@@ -201,6 +201,29 @@ test('Claude legacy renewal uses the existing owner and rejects a replaced cooki
   assert.equal(service.renewCookie({ previousCookie: settings.claudeWebCookie, cookie: 'sessionKey=sk-ant-sid01-next' }), true);
   assert.equal(saves, 1);
 });
+test('the NanoGPT preset saves from an API key alone and keeps the key out of the renderer', async () => {
+  let profiles = {};
+  const calls = [];
+  const service = createThirdpartyAccountService({
+    getThirdPartyProfiles: () => profiles,
+    setThirdPartyProfiles: (next) => { profiles = next; },
+    env: {}, saveSettings() {}, queueLimitInvalidation() {},
+    electronProviderDeps: () => ({ env: {}, fetch: async (url, request) => {
+      calls.push([url, request.method]);
+      return { ok: true, json: async () => ({ usd_balance: '1.53' }) };
+    } })
+  });
+  assert.deepEqual(await service.saveProfile({ name: 'NanoGPT', adapter: 'nanogpt' }), { ok: false, errorCode: 'missingApiKey' });
+  assert.deepEqual(await service.saveProfile({ name: 'NanoGPT', adapter: 'nanogpt', apiKey: 'private-fixture' }), { ok: true });
+  assert.deepEqual(calls, [['https://api.nano-gpt.com/api/check-balance', 'POST']]);
+  assert.equal(profiles.NanoGPT.apiKey, 'private-fixture');
+  const { profiles: safe } = await service.getProfiles();
+  assert.equal(safe.NanoGPT.adapter, 'nanogpt');
+  assert.equal(safe.NanoGPT.baseUrl, 'https://api.nano-gpt.com');
+  assert.equal(safe.NanoGPT.apiKey, 'set');
+  assert.doesNotMatch(JSON.stringify(safe), /private-fixture/);
+});
+
 test('thirdparty validation rejects malformed custom configuration before any probe', async () => {
   const service = createThirdpartyAccountService({ getThirdPartyProfiles: () => ({}), env: {}, electronProviderDeps() { throw Error('must not probe invalid input'); } });
   assert.deepEqual(await service.saveProfile({ name: 'fixture', adapter: 'custom', baseUrl: 'https://fixture.example', apiKey: 'private-key', endpointPath: 'https://other.example' }), { ok: false, errorCode: 'invalidEndpointPath' });

@@ -48,6 +48,9 @@ test('third-party settings separate presets, scope, and safe custom mappings', (
   assert.match(html, /<label for="thirdpartyPlatformInput"[^>]*data-i18n="settings\.thirdparty\.preset"/);
   assert.match(html, /<select id="thirdpartyPlatformInput">[\s\S]*?<option value="newapi"[^>]*>[\s\S]*?<option value="custom"/);
   assert.match(html, /<option value="sub2api"[^>]*data-i18n="settings\.thirdparty\.presetSub2Api"/);
+  assert.match(html, /<option value="nanogpt">NanoGPT<\/option>/);
+  assert.match(app, /if \(platform === 'nanogpt'\) return 'nanogpt'/);
+  assert.match(app, /thirdpartyBaseUrlRow[\s\S]*?classList\.toggle\('hidden', nanoGptMode\)/);
   assert.match(html, /<label for="thirdpartyModeInput"[^>]*data-i18n="settings\.thirdparty\.scope"/);
   assert.match(html, /<select id="thirdpartyModeInput">[\s\S]*?<option value="account"[^>]*>[\s\S]*?<option value="token"/);
   assert.match(html, /class="thirdparty-choice-grid"/);
@@ -106,7 +109,7 @@ test('third-party credentials stay local while renderer metadata is redacted', (
   assert.match(main, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
   assert.match(accountSettings, /function redactThirdPartyProfilesForRenderer[\s\S]*?const out = Object\.create\(null\)/);
   assert.match(accountSettings, /const adapter = thirdPartyLimits\.normalizeAdapterId\(profile\?\.adapter\)/);
-  assert.match(accountSettings, /baseUrl: thirdPartyLimits\.normalizeThirdPartyBaseUrl\(profile\?\.baseUrl, \{/);
+  assert.match(accountSettings, /baseUrl: thirdPartyLimits\.normalizeThirdPartyProfileBaseUrl\(profile\?\.baseUrl, adapter\)/);
   assert.match(accountSettings, /accessToken: profile\?\.accessToken \? 'set' : ''/);
   assert.match(accountSettings, /apiKey: profile\?\.apiKey \? 'set' : ''/);
   assert.match(accountSettings, /refreshToken: profile\?\.refreshToken \? 'set' : ''/);
@@ -167,7 +170,7 @@ test('third-party Limits presentation uses compact scope labels and a details to
   assert.match(read('src/electron/renderer/limits/windowOwners.js'), /thirdparty: require\('\.\.\/providers\/thirdparty\/windows'\)/);
   assert.match(read('src/electron/renderer/limits/windowsView.js'), /function thirdPartyQuotaWindow/);
   assert.match(read('src/electron/renderer/limits/windowsView.js'), /quotaWindow\?\.label \|\| 'Balance'/);
-  assert.match(read('src/electron/renderer/limits/windowsView.js'), /const meterPercent = creditsMeterPercent\(provider, quotaWindow\)/);
+  assert.match(read('src/electron/renderer/limits/windowsView.js'), /const meterPercent = creditsMeterPercent\(provider, quotaWindow, \{ inferBalance: provider\.adapterId !== 'nanogpt' \}\)/);
   assert.match(read('src/electron/renderer/limits/windowsView.js'), /\.\.\.\(meterPercent !== null \? \{ remainingPercent: meterPercent, showMeter: true \} : \{\}\)/);
   // The adapter's own name, mark and colour are provider presentation, so they
   // live in the module both surfaces load rather than in the page that happened
