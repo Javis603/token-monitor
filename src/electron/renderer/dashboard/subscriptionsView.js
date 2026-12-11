@@ -633,8 +633,8 @@
     }
 
     // The plan a payment bills, named beside its service as the cards name it.
-    function planTags(planName) {
-      return planName ? [subscriptionUi.planTag(planName)] : [];
+    function planTags(planName, title) {
+      return planName && planName !== title ? [subscriptionUi.planTag(planName)] : [];
     }
 
     function multiAccountIds(groups, accounts = []) {
@@ -672,7 +672,7 @@
       const { title, sub: subtitle } = chargeRowLabels(sub, day);
       row.append(
         tile(sub, 'sm'),
-        textRow(title, subtitle, { tags: planTags(item.planName) }),
+        textRow(title, subtitle, { tags: planTags(item.planName, title) }),
         reading(item.ends ? t('subscriptions.upcoming.ends') : price(item.currency, item.amountMinor), subscriptionText.daysText(t, item.days), item.days <= 3)
       );
       return row;
@@ -738,7 +738,7 @@
           const { title, sub: subtitle } = chargeRowLabels(sub, kindText);
           row.append(
             tile(sub, 'sm'),
-            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
+            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName, title) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);

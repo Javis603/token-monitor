@@ -9325,7 +9325,7 @@ function subscriptionUpcomingRow(item, { interactive = true, multiIds = null, ac
   const main = subscriptionRowText(
     title,
     sub,
-    { tags: item.planName ? [subscriptionUi.planTag(item.planName)] : [] }
+    { tags: item.planName && item.planName !== title ? [subscriptionUi.planTag(item.planName)] : [] }
   );
   const value = item.ends ? t('subscriptions.upcoming.ends') : subscriptionText.priceMinorText(currencyApi, item.currency, item.amountMinor);
   row.append(subscriptionTile(subscription, 'sm'), main, subscriptionReadingNode(value, subscriptionText.daysText(t, item.days), { urgent: item.days <= 3 }));
